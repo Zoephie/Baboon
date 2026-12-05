@@ -110,6 +110,7 @@ pub(super) unsafe fn bind_preview_vertex_layout(
     program: glow::NativeProgram,
 ) -> Result<(), String> {
     let stride = std::mem::size_of::<RenderModelPreviewVertex>() as i32;
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let position = gl
             .get_attrib_location(program, "a_position")
@@ -175,6 +176,7 @@ pub(in crate::app::model_preview) unsafe fn link_pass_program(
     vertex_source: &str,
     fragment_source: &str,
 ) -> Result<glow::NativeProgram, String> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let mut attributes = Vec::new();
         for (_, name) in MAIN_ATTRIBUTES {

@@ -1,11 +1,11 @@
 //! The panel's variant controls: the picker, the selector and the header
 //! actions that write a new variant to the tag.
 
-use super::super::super::super::core::document::ops::{BlockOpKind, ModelVariantOp};
-use super::super::super::ui_kit::button_icons::{
+use crate::core::document::ops::{BlockOpKind, ModelVariantOp};
+use crate::app::ui_kit::button_icons::{
     ButtonIcon, close_menu, icon_button, icon_text_button, icon_text_dropdown_button,
 };
-use super::super::super::ui_kit::style::{ICON_BUTTON_SIZE, subtle_dark, text_dark};
+use crate::app::ui_kit::style::{ICON_BUTTON_SIZE, subtle_dark, text_dark};
 use super::rows::{CardRows, name_cell, name_column_width};
 use super::super::{
     BlockConfirm, FieldEditContext, ModelPreviewData, ModelPreviewState, ModelRegionSelection,
@@ -21,7 +21,7 @@ use eframe::egui::{RichText, Ui};
 /// The names of the weapons the preview was read holding: their regions
 /// are named `"{weapon}: {region}"`, and show in the Weapons card.
 pub(in crate::app::model_preview) fn held_weapon_names(state: &ModelPreviewState) -> Vec<&str> {
-    [state.loaded_weapon.as_deref(), state.loaded_secondary_weapon.as_deref()]
+    [state.loaded.weapon.as_deref(), state.loaded.secondary_weapon.as_deref()]
         .into_iter()
         .flatten()
         .map(crate::core::tag_path::name)

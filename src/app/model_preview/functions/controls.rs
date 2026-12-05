@@ -1,6 +1,6 @@
 //! The panel's function controls and event effects.
 
-use super::super::super::ui_kit::button_icons::ButtonIcon;
+use crate::app::ui_kit::button_icons::ButtonIcon;
 use super::super::panel::{CardRows, name_cell, name_column_width, play_row, value_slider};
 use crate::app::ui_kit::ThemedCheckbox;
 use super::read::{FunctionInputs, FunctionValues, ObjectFunctions};

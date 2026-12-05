@@ -291,6 +291,7 @@ impl Dx9Binds for H2Binds {
         let Some(prt) = &frame.preview.h2.prt else {
             return;
         };
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let location = program.location(gl, "u_prt");
             if location.is_some() {
@@ -338,6 +339,7 @@ impl VertexStream for H2PrtStream {
         let stride = std::mem::size_of::<[f32; 5]>() as i32;
         let attributes = [(PRT_CLUSTER_ATTRIBUTE, 1, 0), (PRT_WEIGHTS_ATTRIBUTE, 4, 4)];
         let vertices = preview.h2.prt.as_ref().map(|prt| prt.vertices.as_slice());
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe { upload_float_stream(gl, buffer, vertices, stride, &attributes) }
     }
 

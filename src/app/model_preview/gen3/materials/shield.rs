@@ -128,22 +128,21 @@ pub(super) fn gen3_shield(
     reader: &TagReader,
     caches: &mut ResolveCaches,
 ) -> Option<Arc<Gen3Shield>> {
-    if let Some(found) = caches.gen3_shield.get() {
-        return found.clone();
-    }
-    let settings = read_shield_settings(reader, "globals\\global_shield_impact_settings");
-    let sources = caches
-        .gen3_sources
-        .get_or_insert_with(|| Gen3Sources::new(&reader.source));
-    let shield = settings.and_then(|settings| {
-        let pass = sources.explicit_pass("shield_impact").ok()?;
-        let procedural = sources.explicit_pass("shield_impact_procedural_uv").ok();
-        Some(Arc::new(Gen3Shield {
-            pass,
-            procedural,
-            settings,
-        }))
-    });
-    caches.gen3_shield = std::cell::OnceCell::from(shield.clone());
-    shield
+    let sources = &mut caches.gen3_sources;
+    caches
+        .gen3_shield
+        .get_or_try(|| {
+            let settings = read_shield_settings(reader, "globals\\global_shield_impact_settings");
+            let sources = sources.get_or_insert_with(|| Gen3Sources::new(&reader.source));
+            settings.and_then(|settings| {
+                let pass = sources.explicit_pass("shield_impact").ok()?;
+                let procedural = sources.explicit_pass("shield_impact_procedural_uv").ok();
+                Some(Arc::new(Gen3Shield {
+                    pass,
+                    procedural,
+                    settings,
+                }))
+            })
+        })
+        .cloned()
 }

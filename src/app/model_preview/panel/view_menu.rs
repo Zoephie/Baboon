@@ -1,17 +1,17 @@
 //! The preview header's controls: its model and armature toggles, and the
 //! View, Shading and Camera menus.
 
-use super::super::super::GameId;
-use super::super::super::ui_kit::button_icons::{
+use crate::app::GameId;
+use crate::app::ui_kit::button_icons::{
     ButtonIcon, fixed_width_icon_text_menu_button, icon_dropdown_button, icon_menu_button, icon_text_dropdown_button,
     paint_button_icon_at, paint_checkbox_row_hover, selectable_icon_text_button, selectable_text_button,
 };
-use super::super::super::ui_kit::checkbox::ThemedCheckbox;
-use super::super::super::ui_kit::style::{
+use crate::app::ui_kit::checkbox::ThemedCheckbox;
+use crate::app::ui_kit::style::{
     BUTTON_HEIGHT, foundation_input_edge, menu_control_margin, placeholder_text, subtle_dark,
     text_dark,
 };
-use super::super::super::ui_kit::tag_icons::{
+use crate::app::ui_kit::tag_icons::{
     ARMATURE_ICON, TagIcon, tag_icon, tag_icon_accent, tag_icon_image, tag_icon_image_in,
 };
 use super::super::load::{DetailLevels, OwnViewSettings};

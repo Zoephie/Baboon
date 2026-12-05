@@ -1,6 +1,6 @@
 //! Attaching a held weapon to its marker.
 
-use super::super::super::tag_path;
+use crate::app::tag_path;
 use super::super::{RenderModelPreview, TagReader};
 use super::graph::{descendants, string_id_in};
 use super::unit::UnitWeapons;

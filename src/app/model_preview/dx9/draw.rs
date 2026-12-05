@@ -9,7 +9,7 @@ use super::super::dx9::passes::{
 };
 use super::super::dx9::stage::Dx9VertexStage;
 use super::super::gl::buffer::model_draw_range;
-use super::super::gl::pass_state::PassState;
+use super::super::gl::pass_state::{PassState, TextureUnit};
 use super::super::gl::program::Linked;
 use super::super::gl::scope::PostScope;
 use super::super::gl::target::SceneTarget;
@@ -218,7 +218,7 @@ pub(in crate::app::model_preview) fn dx9_passes_done_state(
         .depth_func(glow::LESS)
         .depth_mask(true)
         .color_mask([true; 4])
-        .active_texture(glow::TEXTURE0)
+        .active_texture(TextureUnit(0))
 }
 
 /// Where a batch sorts from. The game keys a part by the depth of its rigid
@@ -679,7 +679,7 @@ impl RenderCore {
                             }
                         };
                         let state = PassState::new()
-                            .active_texture(glow::TEXTURE0 + texture.slot)
+                            .active_texture(TextureUnit(texture.slot))
                             .bind_texture(target, bound);
                         // A sampler the program compiled away keeps its unit unset.
                         let location = program.location(gl, &format!("s{}", texture.slot));
@@ -765,14 +765,14 @@ impl RenderCore {
                 {
                     let location = program.location(gl, "u_shadow_map");
                     PassState::new()
-                        .sampler(SHADOW_MAP_UNIT, glow::TEXTURE_2D, Some(map), location)
+                        .sampler(TextureUnit(SHADOW_MAP_UNIT), glow::TEXTURE_2D, Some(map), location)
                         .apply(gl);
                 }
                 if let Some(normal) = style.normal {
                     let location = program.location(gl, "u_normal_target");
                     PassState::new()
                         .sampler(
-                            normal.unit,
+                            TextureUnit(normal.unit),
                             glow::TEXTURE_2D,
                             Some(normal.texture),
                             location,
@@ -910,7 +910,7 @@ impl RenderCore {
             ) {
                 PassState::new()
                     .sampler(
-                        GEL_UNIT,
+                        TextureUnit(GEL_UNIT),
                         glow::TEXTURE_2D,
                         gel.or(self.placeholder),
                         Some(location),

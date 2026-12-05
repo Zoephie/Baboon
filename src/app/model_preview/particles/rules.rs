@@ -121,23 +121,46 @@ pub(super) const SEEDS: usize = 8;
 
 pub(super) const SYSTEM_SEEDS: usize = 4;
 
-/// `c_particle_system_definition::postprocess`' LOD: in, out, feather in and
-/// feather out. Only what ignores the camera mode gets the near pair, and that
-/// from how fast it emits. Out and its feather default to 20 and 5 in both
-/// MCC tools (Halo 3 0x1407E4A30, ODST 0x140828DE0); the tag's "defaults to
-/// 30.0 / 10.0" is Halo 2's text, carried over.
-pub(super) fn baked_lod(
+/// What a tool's particle system postprocess fills a LOD with: out and its
+/// feather where they are nothing, and whether a feather left at nothing
+/// becomes 1.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app::model_preview) struct LodDefaults {
+    pub(in crate::app::model_preview) far: f32,
+    pub(in crate::app::model_preview) feather_out: f32,
+    pub(in crate::app::model_preview) unset_feather_is_one: bool,
+}
+
+/// Halo 2's (`h2_baked_lod`).
+pub(in crate::app::model_preview) const H2_LOD: LodDefaults = LodDefaults {
+    far: 30.0,
+    feather_out: 10.0,
+    unset_feather_is_one: false,
+};
+
+/// Halo 3's and ODST's ([`baked_lod`]).
+pub(in crate::app::model_preview) const GEN3_LOD: LodDefaults = LodDefaults {
+    far: 20.0,
+    feather_out: 5.0,
+    unset_feather_is_one: true,
+};
+
+/// A particle system postprocess' LOD: in, out, feather in and feather out,
+/// with `defaults` for what is nothing. Only what ignores the camera mode
+/// gets the near pair, and that from how fast it emits.
+pub(in crate::app::model_preview) fn baked_lod_with(
     raw: [f32; 4],
     any_camera: bool,
     rates: impl Iterator<Item = f32>,
+    defaults: LodDefaults,
 ) -> [f32; 4] {
     let empty = |value: f32| value.abs() < 0.0001;
     let [mut near, mut far, mut feather_in, mut feather_out] = raw;
     if empty(far) {
-        far = 20.0;
+        far = defaults.far;
     }
     if empty(feather_out) {
-        feather_out = 5.0;
+        feather_out = defaults.feather_out;
     }
     if any_camera {
         let busy = ((rates.map(|rate| rate / 30.0).sum::<f32>() - 2.0) / 3.0).clamp(0.0, 1.0);
@@ -148,9 +171,24 @@ pub(super) fn baked_lod(
             feather_in = (1.0 - busy) + busy * 3.0;
         }
     }
+    if !defaults.unset_feather_is_one {
+        return [near, far, feather_in, feather_out];
+    }
     // Its inverses, which a feather of nothing leaves at 1.
     let feather = |value: f32| if empty(value) { 1.0 } else { value };
     [near, far, feather(feather_in), feather(feather_out)]
+}
+
+/// `c_particle_system_definition::postprocess`' LOD ([`GEN3_LOD`]). Out and
+/// its feather default to 20 and 5 in both MCC tools (Halo 3 0x1407E4A30,
+/// ODST 0x140828DE0); the tag's "defaults to 30.0 / 10.0" is Halo 2's text,
+/// carried over.
+pub(super) fn baked_lod(
+    raw: [f32; 4],
+    any_camera: bool,
+    rates: impl Iterator<Item = f32>,
+) -> [f32; 4] {
+    baked_lod_with(raw, any_camera, rates, GEN3_LOD)
 }
 
 /// What Reach tool's postprocesses take as nothing.

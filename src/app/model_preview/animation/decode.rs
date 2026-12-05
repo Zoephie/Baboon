@@ -1,6 +1,6 @@
 //! Decoding an animation into poses: held layers over a base, and Halo CE's own clips.
 
-use super::super::super::{TagEntry, TagSource};
+use crate::app::{TagEntry, TagSource};
 use super::super::{load_referenced_tag_from_source, preview_model_tag};
 use super::graph::{inherited_animation_order, load_graph_chain};
 use super::pose::DecodedAnimationPose;

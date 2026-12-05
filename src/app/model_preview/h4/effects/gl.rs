@@ -12,7 +12,7 @@ use super::super::super::common::image::Image;
 use super::super::super::gen3::shaders::{Gen3Pass, Gen3Value, Gen3Values};
 use super::super::super::gl::buffer::slice_bytes;
 use super::super::super::gl::texture::{
-    SamplerFallbacks, bind_sampler, gl_format, signed_bytes, upload_solid, upload_solid_volume,
+    SamplerFallbacks, bind_sampler, gl_format, signed_bytes, upload_solid,
 };
 use super::super::super::gl::program::Linked;
 use super::super::super::h4::materials::H4EffectMaterial;
@@ -97,8 +97,8 @@ impl H4EffectGl {
             SamplerFallbacks {
                 flat: None,
                 cube: upload_solid(gl, glow::TEXTURE_CUBE_MAP, [0, 0, 0, 255]),
-                volume: upload_solid_volume(gl, glow::TEXTURE_3D, [0, 0, 0, 255]),
-                array: upload_solid_volume(gl, glow::TEXTURE_2D_ARRAY, [255; 4]),
+                volume: upload_solid(gl, glow::TEXTURE_3D, [0, 0, 0, 255]),
+                array: upload_solid(gl, glow::TEXTURE_2D_ARRAY, [255; 4]),
             }
         });
         SamplerFallbacks {

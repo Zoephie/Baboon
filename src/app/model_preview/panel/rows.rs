@@ -2,9 +2,9 @@
 //! between them, a name column at their left and controls filling the rest,
 //! so every card's rows line up.
 
-use super::super::super::ui_kit::button_icons::{ButtonIcon, icon_button};
-use super::super::super::ui_kit::railed_slider;
-use super::super::super::ui_kit::style::{BUTTON_HEIGHT, grid_line, text_dark};
+use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button};
+use crate::app::ui_kit::railed_slider;
+use crate::app::ui_kit::style::{BUTTON_HEIGHT, grid_line, text_dark};
 use eframe::egui;
 use eframe::egui::{FontId, RichText, Ui, Vec2};
 

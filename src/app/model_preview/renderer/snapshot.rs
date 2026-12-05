@@ -38,6 +38,7 @@ pub(in crate::app::model_preview) fn snapshot_size_limit() -> Option<i32> {
 
 /// Note the largest texture, renderbuffer and viewport `gl` takes.
 pub(super) fn note_size_limit(gl: &glow::Context) {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let mut viewport = [0; 2];
         gl.get_parameter_i32_slice(glow::MAX_VIEWPORT_DIMS, &mut viewport);
@@ -74,15 +75,18 @@ pub(in crate::app::model_preview) fn paint_snapshot(
         if let Some(panic) = failed.get(&request.frame.geometry_id) {
             return Err(format!("this model crashed while drawing, so it has no snapshot: {panic}"));
         }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let scope = unsafe { PostScope::capture(gl) };
         let texture_of = |id| painter.texture(id);
         // The viewport's notes are kept aside, so what the snapshot's draws
         // note is the snapshot's own and goes back with its image.
         let viewport_notes = std::mem::take(&mut renderer.core.notes);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             draw_snapshot(gl, &texture_of, renderer, request)
         }));
         request.set_notes(std::mem::replace(&mut renderer.core.notes, viewport_notes));
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             renderer.core.frame_texels = Texels::RGBA8;
             // Unconditionally: a tile that panicked left its bloom window and
@@ -119,6 +123,7 @@ pub(in crate::app::model_preview) unsafe fn draw_snapshot(
     request: &SnapshotRequest,
 ) -> Result<SnapshotImage, String> {
     let limit = snapshot_size_limit().unwrap_or(TILE_LIMIT);
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe { draw_snapshot_in_tiles(gl, texture_of, renderer, request, limit) }
 }
 
@@ -147,6 +152,7 @@ pub(in crate::app::model_preview) unsafe fn draw_snapshot_in_tiles(
     let tiles = snapshot_tiles(request.size, limit, margin)?;
     let core = &mut renderer.core;
     core.tile_view_scale = 1.0;
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         // The bloom, from the whole picture at the viewport's size on black:
         // the viewport's own, which every render after adds.
@@ -277,6 +283,7 @@ unsafe fn draw_tile(
     let mut frame = (*request.frame).clone();
     frame.camera = frame.camera.windowed(window);
     renderer.core.bloom_window = [x as f32 / width, y as f32 / height, w as f32 / width, h as f32 / height];
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let black = SceneTarget::new(gl, w, h, Texels::RGBA16F)?;
         let white = match SceneTarget::new(gl, w, h, Texels::RGBA16F) {
@@ -353,6 +360,7 @@ unsafe fn draw_on(
     frame.background = [background; 3];
     frame.show_grid = false;
     frame.highlight.clear();
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
         gl.viewport(0, 0, width, height);
@@ -399,6 +407,7 @@ unsafe fn draw_helpers(
     if meshes.is_empty() {
         return;
     }
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let stages = [(glow::VERTEX_SHADER, HELPERS_VERTEX), (glow::FRAGMENT_SHADER, HELPERS_FRAGMENT)];
         let program = match crate::app::model_preview::gl::link::link(gl, &stages, &[]) {
@@ -478,6 +487,7 @@ unsafe fn draw_helpers(
 /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) -> Result<SnapshotImage, String> {
     let [width, height] = black.size;
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         // Linked for this call alone, so every way out deletes it, and the
         // target and vertex array made after it.
@@ -495,7 +505,7 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
                 return Err(format!("the snapshot's matte vertex array was not made: {error}"));
             }
         };
-        let release = || {
+        let release = |target: ColorTarget| {
             gl.bind_vertex_array(None);
             gl.delete_vertex_array(array);
             target.delete(gl);
@@ -519,7 +529,7 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
         let bytes = width as usize * height as usize * 4;
         let mut rgba = Vec::new();
         if rgba.try_reserve_exact(bytes).is_err() {
-            release();
+            release(target);
             return Err(format!("there is not the memory for a {width} × {height} snapshot"));
         }
         rgba.resize(bytes, 0u8);
@@ -532,7 +542,7 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
             glow::UNSIGNED_BYTE,
             glow::PixelPackData::Slice(Some(&mut rgba)),
         );
-        release();
+        release(target);
         Ok(SnapshotImage { width: width as usize, height: height as usize, rgba })
     }
 }
@@ -554,6 +564,7 @@ pub(in crate::app::model_preview) unsafe fn draw_floats(
     held_bloom: bool,
 ) -> Vec<f32> {
     let request = SnapshotRequest::new(frame.clone(), size, Vec::new(), [size[0] as f32, size[1] as f32], 1.0);
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let target = SceneTarget::new(gl, size[0], size[1], Texels::RGBA16F).expect("a float target");
         renderer.core.held_bloom = held_bloom;

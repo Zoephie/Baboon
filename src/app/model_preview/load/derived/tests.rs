@@ -887,7 +887,7 @@ fn overlay_toggles_never_invalidate_but_the_bsp_selection_does() {
 
     state.scenario_bsp_selection.insert(2);
     assert!(state.needs_preview_load("file:a.model"));
-    state.loaded_scenario_selection.insert(2);
+    state.loaded.scenario_selection.insert(2);
     assert!(!state.needs_preview_load("file:a.model"));
 
     assert!(state.needs_preview_load("file:b.model"), "a different tag");

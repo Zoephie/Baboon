@@ -1536,7 +1536,7 @@ fn a_gbxmodel_preview_loads_on_a_worker() {
         app.maybe_request_model_preview(0, &entry.key, &ctx);
         let state = &app.views[app.model.kits[0].id].caches.model_previews[&entry.key];
         assert!(state.preview_load_id.is_some(), "the level's load never started");
-        assert_eq!(state.loaded_detail_level, Some(0));
+        assert_eq!(state.loaded.detail_level, Some(0));
     }
 }
 

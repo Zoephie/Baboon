@@ -15,6 +15,7 @@ pub(in crate::app::model_preview) unsafe fn link(
     stages: &[(u32, &str)],
     attributes: &[(u32, &str)],
 ) -> Result<glow::NativeProgram, String> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let program = gl.create_program()?;
         let mut shaders = Vec::with_capacity(stages.len());
@@ -103,6 +104,7 @@ mod gl_tests {
         // Shaders and programs share one run of names, from 1.
         let held = |gl: &glow::Context| -> Vec<u32> {
             (1..=32u32)
+                // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
                 .filter(|name| unsafe {
                     let name = std::num::NonZeroU32::new(*name).unwrap();
                     gl.is_shader(glow::NativeShader(name))
@@ -110,6 +112,7 @@ mod gl_tests {
                 })
                 .collect()
         };
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let program = link(
                 &gl,

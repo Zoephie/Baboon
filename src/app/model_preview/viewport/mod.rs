@@ -2,7 +2,7 @@
 //! overlays drawn on top (error reports, markers, the armature, the
 //! bounding sphere).
 
-use super::super::ui_kit::style::foundation_input_edge;
+use crate::app::ui_kit::style::foundation_input_edge;
 use super::{
     MAX_PREVIEW_SCALE, ModelPreviewData, ModelPreviewState, PreviewCamera, armature_node_matrices,
     armature_node_positions, pose_beneath,
@@ -35,64 +35,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     crate::app::ui_kit::autoscroll::reserve_middle_drag(ui, &response);
     let painter = ui.painter_at(rect);
 
-    // Pixels → world units at the current zoom, for the pan and zoom-to-cursor
-    // math below. Uses the same bounds-derived fit as `PreviewCamera`.
-    let (_, radius) = preview_center_radius(&data.preview);
-    let fit = rect.width().min(rect.height()) / (radius * 2.2).max(0.001);
-    let world_per_pixel = 1.0 / (fit * state.scale).max(0.0001);
-
-    // Panning moves the world-space orbit point, not a screen offset: the
-    // camera then orbits and zooms around whatever the user framed, which is
-    // what makes a corner of a BSP inspectable. Screen-space panning kept the
-    // orbit pivot at the model's center, so orbiting a panned view swung the
-    // framed geometry away.
-    let pan_world = |state: &mut ModelPreviewState, delta: Vec2| {
-        let moved = unrotate_view_vector(
-            state.yaw,
-            state.pitch,
-            [-delta.x * world_per_pixel, 0.0, delta.y * world_per_pixel],
-        );
-        state.focus[0] += moved[0];
-        state.focus[1] += moved[1];
-        state.focus[2] += moved[2];
-    };
-    state.pose.follow(data.geometry_id);
-    let wheel = viewport_wheel_zoom(ui, &response);
-    let posing = state.pose.on && pose_drag(ui, &response, data, state, rect, wheel);
-    if response.dragged_by(egui::PointerButton::Middle) {
-        pan_world(state, response.drag_delta());
-    } else if response.dragged_by(egui::PointerButton::Primary) && !posing {
-        let delta = response.drag_delta();
-        if ui.input(|i| i.modifiers.shift) {
-            pan_world(state, delta);
-        } else {
-            state.yaw += delta.x * 0.01;
-            state.pitch = (state.pitch + delta.y * 0.01).clamp(-1.45, 1.45);
-        }
-    }
-    let camera_moving = !posing && (response.dragged() || wheel.is_some());
-    let camera_settling = camera_settling(ui, response.id, camera_moving);
-    if let Some(scroll) = wheel.filter(|_| !posing) {
-        let least = min_preview_scale(&data.preview);
-        let old_scale = state.scale.clamp(least, MAX_PREVIEW_SCALE);
-        let new_scale = (old_scale * (scroll / 450.0).exp()).clamp(least, MAX_PREVIEW_SCALE);
-        // Zoom toward the cursor: shift the orbit point so the geometry
-        // under the pointer stays put. Without this, zooming into a BSP
-        // always dives at its center and the doorway drifts offscreen.
-        if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
-            let towards = pointer - rect.center();
-            let factor = 1.0 / (fit * old_scale) - 1.0 / (fit * new_scale);
-            let moved = unrotate_view_vector(
-                state.yaw,
-                state.pitch,
-                [towards.x * factor, 0.0, -towards.y * factor],
-            );
-            state.focus[0] += moved[0];
-            state.focus[1] += moved[1];
-            state.focus[2] += moved[2];
-        }
-        state.scale = new_scale;
-    }
+    let camera_settling = handle_camera_input(ui, &response, data, state, rect);
 
     follow_snapshot(ui.ctx(), state);
     let time = preview_clock(ui);
@@ -355,6 +298,77 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
         inspect::draw_face_outline(&painter, &data.preview, face);
         inspect::draw_face_details(ui, data, face, rect);
     }
+}
+
+/// The viewport's camera input this pass: orbit, pan (the middle button, or
+/// Shift with the primary) and zoom toward the pointer, unless a pose drag
+/// takes the pointer first. Whether the camera is still settling.
+fn handle_camera_input(
+    ui: &mut Ui,
+    response: &egui::Response,
+    data: &ModelPreviewData,
+    state: &mut ModelPreviewState,
+    rect: egui::Rect,
+) -> bool {
+    // Pixels → world units at the current zoom, for the pan and zoom-to-cursor
+    // math below. Uses the same bounds-derived fit as `PreviewCamera`.
+    let (_, radius) = preview_center_radius(&data.preview);
+    let fit = rect.width().min(rect.height()) / (radius * 2.2).max(0.001);
+    let world_per_pixel = 1.0 / (fit * state.scale).max(0.0001);
+
+    // Panning moves the world-space orbit point, not a screen offset: the
+    // camera then orbits and zooms around whatever the user framed, which is
+    // what makes a corner of a BSP inspectable. Screen-space panning kept the
+    // orbit pivot at the model's center, so orbiting a panned view swung the
+    // framed geometry away.
+    let pan_world = |state: &mut ModelPreviewState, delta: Vec2| {
+        let moved = unrotate_view_vector(
+            state.yaw,
+            state.pitch,
+            [-delta.x * world_per_pixel, 0.0, delta.y * world_per_pixel],
+        );
+        state.focus[0] += moved[0];
+        state.focus[1] += moved[1];
+        state.focus[2] += moved[2];
+    };
+    state.pose.follow(data.geometry_id);
+    let wheel = viewport_wheel_zoom(ui, &response);
+    let posing = state.pose.on && pose_drag(ui, &response, data, state, rect, wheel);
+    if response.dragged_by(egui::PointerButton::Middle) {
+        pan_world(state, response.drag_delta());
+    } else if response.dragged_by(egui::PointerButton::Primary) && !posing {
+        let delta = response.drag_delta();
+        if ui.input(|i| i.modifiers.shift) {
+            pan_world(state, delta);
+        } else {
+            state.yaw += delta.x * 0.01;
+            state.pitch = (state.pitch + delta.y * 0.01).clamp(-1.45, 1.45);
+        }
+    }
+    let camera_moving = !posing && (response.dragged() || wheel.is_some());
+    let camera_settling = camera_settling(ui, response.id, camera_moving);
+    if let Some(scroll) = wheel.filter(|_| !posing) {
+        let least = min_preview_scale(&data.preview);
+        let old_scale = state.scale.clamp(least, MAX_PREVIEW_SCALE);
+        let new_scale = (old_scale * (scroll / 450.0).exp()).clamp(least, MAX_PREVIEW_SCALE);
+        // Zoom toward the cursor: shift the orbit point so the geometry
+        // under the pointer stays put. Without this, zooming into a BSP
+        // always dives at its center and the doorway drifts offscreen.
+        if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
+            let towards = pointer - rect.center();
+            let factor = 1.0 / (fit * old_scale) - 1.0 / (fit * new_scale);
+            let moved = unrotate_view_vector(
+                state.yaw,
+                state.pitch,
+                [towards.x * factor, 0.0, -towards.y * factor],
+            );
+            state.focus[0] += moved[0];
+            state.focus[1] += moved[1];
+            state.focus[2] += moved[2];
+        }
+        state.scale = new_scale;
+    }
+    camera_settling
 }
 
 /// A gizmo handle a press takes.

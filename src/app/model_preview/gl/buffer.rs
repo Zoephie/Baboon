@@ -18,6 +18,9 @@ pub(in crate::app::model_preview) fn model_draw_range(
 }
 
 pub(in crate::app::model_preview) fn slice_bytes<T>(slice: &[T]) -> &[u8] {
+    // SAFETY: the slice's own `size_of_val(slice)` bytes, borrowed as long as
+    // it is, and u8 has no alignment; callers pass padding-free vertex and
+    // float types, so every byte is initialized.
     unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), std::mem::size_of_val(slice)) }
 }
 

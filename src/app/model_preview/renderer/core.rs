@@ -9,7 +9,7 @@ use super::super::gl::scope::PostScope;
 use super::super::gl::target::ColorTarget;
 use super::super::gl::target::SceneTarget;
 use super::super::gl::texture::{
-    upload_black_cube, upload_black_flat, upload_placeholder_texture, upload_solid_volume,
+    upload_black_cube, upload_black_flat, upload_placeholder_texture, upload_solid,
 };
 use super::super::particles::{CheapGl, ParticleGl};
 use super::super::{
@@ -179,6 +179,7 @@ impl RenderCore {
         let (vertex_source, fragment_source) =
             model_shader_sources(shader_version.version_declaration(), modern, precision);
 
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let stages = [
                 (glow::VERTEX_SHADER, vertex_source.as_str()),
@@ -195,7 +196,7 @@ impl RenderCore {
             let context = gl_context_description(gl, version);
             eprintln!("model preview: {context}");
             // Made in this order so every texture keeps the name it had.
-            let black_array = upload_solid_volume(gl, glow::TEXTURE_2D_ARRAY, [0, 0, 0, 255]);
+            let black_array = upload_solid(gl, glow::TEXTURE_2D_ARRAY, [0, 0, 0, 255]);
             let black_flat = upload_black_flat(gl);
             Ok(Self {
                 gen3_targets: Vec::new(),
@@ -213,8 +214,8 @@ impl RenderCore {
                 cheap_gl: Tried::Untried,
                 sprites_advanced: false,
                 distortion_copy: None,
-                black_volume: upload_solid_volume(gl, glow::TEXTURE_3D, [0, 0, 0, 255]),
-                white_volume: upload_solid_volume(gl, glow::TEXTURE_3D, [255; 4]),
+                black_volume: upload_solid(gl, glow::TEXTURE_3D, [0, 0, 0, 255]),
+                white_volume: upload_solid(gl, glow::TEXTURE_3D, [255; 4]),
                 dx9: Dx9Gl::new(gl),
                 scene: None,
                 spare_scenes: Vec::new(),
@@ -269,6 +270,7 @@ impl RenderCore {
         gl: &glow::Context,
         frame: &ModelGpuFrame,
     ) -> Option<(usize, bool)> {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let (slot, upload) = self.lru.acquire(frame.geometry_id, MODEL_GPU_SLOTS);
             if slot == self.slots.len() {
@@ -306,6 +308,7 @@ impl RenderCore {
         frame: &ModelGpuFrame,
         slot: usize,
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.use_program(Some(self.program));
             gl.bind_vertex_array(Some(self.slots[slot].vertex_array));
@@ -423,6 +426,7 @@ impl RenderCore {
         gl: &glow::Context,
         slot: usize,
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe { gl.bind_vertex_array(Some(self.slots[slot].vertex_array)) }
     }
 
@@ -454,6 +458,7 @@ impl RenderCore {
         slot: usize,
         replaced: &dyn Fn(&Self, usize) -> bool,
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             self.draw_batches(
                 gl,
@@ -477,6 +482,7 @@ impl RenderCore {
         frame: &ModelGpuFrame,
         slot: usize,
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             if frame.render_mode.draws_wireframe() {
                 // The gen3 passes end on their own programs; the camera and
@@ -520,6 +526,7 @@ impl RenderCore {
         if frame.overlay_batches.is_empty() {
             return;
         }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.use_program(Some(self.program));
             gl.bind_vertex_array(Some(self.slots[slot].vertex_array));
@@ -588,6 +595,7 @@ impl RenderCore {
         // fixed: the editor's highlight reads the same over every background.
         let fill = Color32::from_rgb(255, 176, 32);
         let edge = Color32::from_rgb(255, 255, 255);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.use_program(Some(self.program));
             gl.bind_vertex_array(Some(self.slots[slot].vertex_array));
@@ -646,6 +654,7 @@ impl RenderCore {
     ///
     /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn end_frame(&mut self, gl: &glow::Context, scene: Option<PostScope>) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             // Polygon mode is not reset by egui_glow's generic callback-state
             // restoration and would otherwise turn subsequent UI meshes into wireframes.
@@ -675,6 +684,7 @@ impl RenderCore {
         if tiled {
             self.tile_view_scale = view_scale;
         }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.uniform_1_f32(
                 gl.get_uniform_location(program, "view_scale").as_ref(),
@@ -734,6 +744,7 @@ impl RenderCore {
         {
             self.note("Halo 3, ODST and Reach shaders need desktop OpenGL 4.1 or later");
         }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let state = PostScope::capture(gl);
             let size = state.size();
@@ -743,7 +754,7 @@ impl RenderCore {
                 if let Some(old) = self.scene.take()
                     && let Some(evicted) = keep_sized(&mut self.spare_scenes, old)
                 {
-                    self.delete_scene(gl, &evicted);
+                    self.delete_scene(gl, evicted);
                 }
                 match take_sized(&mut self.spare_scenes, fits) {
                     Some(scene) => self.scene = Some(scene),
@@ -772,11 +783,12 @@ impl RenderCore {
     /// its depth: GL may hand that renderbuffer's name to a new scene, and
     /// targets still holding it would then match a scene they are not
     /// attached to.
-    unsafe fn delete_scene(&mut self, gl: &glow::Context, scene: &SceneTarget) {
+    unsafe fn delete_scene(&mut self, gl: &glow::Context, scene: SceneTarget) {
         let (stale, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.gen3_targets)
             .into_iter()
             .partition(|targets| targets.depth == scene.depth);
         self.gen3_targets = kept;
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             for targets in stale {
                 targets.delete(gl);
@@ -795,6 +807,7 @@ impl RenderCore {
         let Some(scene) = &self.scene else {
             return;
         };
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let [x, y, width, height] = state.viewport;
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(scene.framebuffer));
@@ -851,11 +864,13 @@ impl RenderCore {
             if let Some(material) = material {
                 scales[index] = material.uv_scales[index];
             }
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             unsafe {
                 gl.active_texture(glow::TEXTURE0 + index as u32);
                 gl.bind_texture(glow::TEXTURE_2D, texture.or(self.placeholder));
             }
         }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.active_texture(glow::TEXTURE0);
             if let Some(location) = &self.shaded {
@@ -904,6 +919,7 @@ impl RenderCore {
         materials: &[MaterialGlTextures],
     ) {
         let look = BatchColor { wire, fixed: None };
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe { self.draw_batches_in(gl, frame, batches, look, replaced, materials) }
     }
 
@@ -970,6 +986,7 @@ impl RenderCore {
             let material = (!wire)
                 .then(|| materials.get(batch.material_index as usize))
                 .flatten();
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             unsafe {
                 self.bind_material(gl, material);
                 gl.uniform_3_f32(
@@ -1006,6 +1023,7 @@ const HIGHLIGHT_FILL_OPACITY: f32 = 0.45;
 ///
 /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 unsafe fn gl_context_description(gl: &glow::Context, version: &glow::Version) -> String {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     let (renderer, vendor, glsl) = unsafe {
         (
             gl.get_parameter_string(glow::RENDERER),

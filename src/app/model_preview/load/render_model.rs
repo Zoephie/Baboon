@@ -8,7 +8,9 @@ use super::super::{
     object_reference, tag_path,
 };
 use super::errors::append_model_errors;
-use super::super::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
+use super::super::common::geometry::{
+    Overflow, VertexBase, empty_preview, expand_preview_bounds_local,
+};
 use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
 use blam_tags::render_model::{Marker, Node, RenderMesh};
 
@@ -98,11 +100,7 @@ pub(in crate::app::model_preview) fn build_particle_model_preview(
 ) -> Result<RenderModelPreview, String> {
     let meshes = blam_tags::particle_model_meshes(tag, stem).map_err(|e| e.to_string())?;
 
-    let mut preview = RenderModelPreview {
-        bounds_min: [f32::INFINITY; 3],
-        bounds_max: [f32::NEG_INFINITY; 3],
-        ..Default::default()
-    };
+    let mut preview = empty_preview();
 
     for mesh in &meshes {
         let Some(vertex_base) = VertexBase::of(
@@ -331,9 +329,7 @@ pub(in crate::app::model_preview) fn render_model_to_preview(
             })
             .collect(),
         nodes: preview_skeleton_nodes(&model.nodes),
-        bounds_min: [f32::INFINITY; 3],
-        bounds_max: [f32::NEG_INFINITY; 3],
-        ..Default::default()
+        ..empty_preview()
     };
 
     for (region, permutation, mesh_index) in preview_mesh_order(model, render_meshes.len()) {
@@ -782,7 +778,7 @@ pub(in crate::app::model_preview) fn vector3_to_array(v: RealVector3d) -> [f32; 
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{RenderModel, RenderModelPreview};
+    use super::super::super::RenderModel;
     use super::*;
     use blam_tags::math::{RealPoint2d, RealPoint3d, RealVector3d};
     use blam_tags::render_model::RenderMesh;
@@ -832,11 +828,7 @@ mod tests {
             use_region_index_for_sorting: false,
             has_lightmap_uvs: false,
         };
-        let mut preview = RenderModelPreview {
-            bounds_min: [f32::INFINITY; 3],
-            bounds_max: [f32::NEG_INFINITY; 3],
-            ..Default::default()
-        };
+        let mut preview = empty_preview();
 
         append_render_mesh_to_preview(&mut preview, &mesh, "body", "default", PartRule::Every);
 

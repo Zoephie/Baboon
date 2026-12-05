@@ -8,13 +8,9 @@ use eframe::egui;
 
 /// Every piece of text a frame painted, in paint order.
 pub(super) fn painted_texts(output: &egui::FullOutput) -> Vec<String> {
-    output
-        .shapes
-        .iter()
-        .filter_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
-            _ => None,
-        })
+    crate::app::painted_texts(output)
+        .into_iter()
+        .map(|(text, _)| text)
         .collect()
 }
 

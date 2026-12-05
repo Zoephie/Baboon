@@ -33,6 +33,7 @@ impl Linked {
         if let Some(found) = self.locations.borrow().get(name) {
             return *found;
         }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let found = unsafe { gl.get_uniform_location(self.program, name) };
         self.locations.borrow_mut().insert(name.to_owned(), found);
         found
@@ -55,6 +56,7 @@ mod gl_tests {
         const FRAGMENT: &str =
             "#version 410\nuniform vec4 tint;\nout vec4 colour;\nvoid main() { colour = tint; }\n";
         let gl = headless_gl();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let linked = Linked::new(
                 link(

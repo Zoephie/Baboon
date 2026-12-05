@@ -1,8 +1,8 @@
 //! A decorator set's cards: what the set is, its types to show or hide, and
 //! the patch its placements fill (`model_preview::decorators`).
 
-use super::super::super::editor::fields::BoxPart;
-use super::super::super::ui_kit::style::subtle_dark;
+use crate::app::editor::fields::BoxPart;
+use crate::app::ui_kit::style::subtle_dark;
 use super::super::decorators::{DecoratorSet, Layout};
 use super::super::{ModelPreviewData, ModelPreviewState, ModelRegionSelection};
 use super::functions::setup_section;

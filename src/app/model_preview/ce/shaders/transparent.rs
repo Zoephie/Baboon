@@ -17,6 +17,7 @@ use super::{
     FADE_MODES, FramebufferBlend, Image, PASS_GLSL_VERSION, SamplerKind, TagReader, argb, has_flag,
     translate_fx,
 };
+use crate::app::model_preview::common::fields;
 use blam_tags::{TagBlock, TagFieldData, TagStruct};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -240,10 +241,7 @@ fn read_transparent_maps(
             textures.push(texture(slot as u32, kind, (!cube).then(|| flat(0))));
             continue;
         };
-        let image = element
-            .read_tag_ref_path("map")
-            .filter(|path| !path.is_empty())
-            .and_then(|path| bitmap(&path, kind));
+        let image = fields::ref_path(element, "map").and_then(|path| bitmap(&path, kind));
         let has = |flag: &str| has_flag(element, "flags", flag);
         let image = match image.as_deref() {
             Some(Image::Flat(flat)) if has("u-clamped") || has("v-clamped") => {
@@ -284,9 +282,8 @@ fn first_map_digits(root: TagStruct<'_>) -> Option<CeNumeric> {
         .find_map(|name| root.field(name).and_then(|field| field.as_block()))?;
     Some(CeNumeric {
         map: block
-            .element(0)?
-            .read_tag_ref_path("map")
-            .filter(|path| !path.is_empty())?,
+            .element(0)
+            .and_then(|element| fields::ref_path(element, "map"))?,
         count: 0,
         limit: i32::try_from(root.read_int_any("numeric counter limit").unwrap_or(0)).unwrap_or(0),
         digit: 0,

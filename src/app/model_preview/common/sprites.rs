@@ -15,7 +15,7 @@ use super::super::gl::target::copy_frame;
 
 use super::super::common::sprite_gl::{SpriteGl, link_sprite_gl};
 
-use super::super::gl::pass_state::PassState;
+use super::super::gl::pass_state::{PassState, TextureUnit};
 use super::super::{
     ModelGpuCamera, ModelGpuFrame, ModelGpuSlot, RenderCore, antennas, clip_position, gen3, gl,
     particles,
@@ -92,7 +92,7 @@ fn sprite_program_state(flares: &SpriteGl) -> PassState {
         .use_program(flares.program)
         .bind_vertex_array(flares.vertex_array)
         .bind_buffer(glow::ARRAY_BUFFER, flares.buffer)
-        .active_texture(glow::TEXTURE0)
+        .active_texture(TextureUnit(0))
 }
 
 /// How sprites blend over the model: tested against its depth, not
@@ -153,7 +153,7 @@ fn flares_state(flares: &SpriteGl, placeholder: Option<glow::NativeTexture>) -> 
         .use_program(flares.program)
         .bind_vertex_array(flares.vertex_array)
         .bind_buffer(glow::ARRAY_BUFFER, flares.buffer)
-        .active_texture(glow::TEXTURE0)
+        .active_texture(TextureUnit(0))
         // The occlusion tests draw with this program too, before any sprite
         // binds a map; an unbound sampler makes drivers complain.
         .bind_texture(glow::TEXTURE_2D, placeholder)
@@ -401,6 +401,44 @@ pub(in crate::app::model_preview) unsafe fn begin_flares(
 pub(crate) struct AntennaQuad {
     pub(crate) corners: [[f32; 5]; 4],
     pub(crate) color: [f32; 4],
+}
+
+/// A screen-facing quad's two axes, turned by `cos` and `sin` in the view's
+/// plane: its side (the view's right at no turn) and its lift (the view's up).
+pub(in crate::app::model_preview) fn screen_axes(
+    cos: f32,
+    sin: f32,
+    view: &super::view::ViewFrame,
+) -> ([f32; 3], [f32; 3]) {
+    let side = std::array::from_fn(|axis| view.right[axis] * cos + view.up[axis] * sin);
+    let lift = std::array::from_fn(|axis| view.up[axis] * cos - view.right[axis] * sin);
+    (side, lift)
+}
+
+/// A quad about `center`, `half[0]` along `side` and `half[1]` along `lift`
+/// each way, its map across it from the top left, in `color`.
+pub(in crate::app::model_preview) fn facing_quad(
+    center: [f32; 3],
+    side: [f32; 3],
+    lift: [f32; 3],
+    half: [f32; 2],
+    color: [f32; 4],
+) -> AntennaQuad {
+    let corner = |x: f32, y: f32, u: f32, v: f32| -> [f32; 5] {
+        let [a, b, c] = std::array::from_fn(|axis| {
+            center[axis] + side[axis] * x * half[0] + lift[axis] * y * half[1]
+        });
+        [a, b, c, u, v]
+    };
+    AntennaQuad {
+        corners: [
+            corner(-1.0, 1.0, 0.0, 0.0),
+            corner(1.0, 1.0, 1.0, 0.0),
+            corner(-1.0, -1.0, 0.0, 1.0),
+            corner(1.0, -1.0, 1.0, 1.0),
+        ],
+        color,
+    }
 }
 
 /// A distance to sort by, far first, that puts `sort layer` before it.

@@ -1,7 +1,7 @@
 //! An animation pose: node transforms, decoded and preview poses, and the blends between them.
 
 #[cfg(test)]
-use super::super::super::{TagEntry, TagSource};
+use crate::app::{TagEntry, TagSource};
 use super::super::RenderModelPreviewNode;
 #[cfg(test)]
 use super::super::{ModelPreviewData, ModelPreviewState};

@@ -2,7 +2,7 @@
 //! and applies: the casters, `render_shadow_generate`'s biased depth, the
 //! scene's depth, and an apply blended by its least into the mask.
 
-use super::super::gl::pass_state::PassState;
+use super::super::gl::pass_state::{PassState, TextureUnit};
 use super::super::{ModelGpuFrame, RenderCore, RenderModelPreviewBatch};
 use super::shaders::{Gen3Material, Gen3Pass};
 use super::state::Gen3State;
@@ -147,10 +147,10 @@ impl Gen3State {
             let samplers = textures.into_iter().enumerate().fold(
                 PassState::new().use_program(program),
                 |state, (unit, (name, texture))| {
-                    state.sampler(unit as u32, glow::TEXTURE_2D, Some(texture), at(name))
+                    state.sampler(TextureUnit(unit as u32), glow::TEXTURE_2D, Some(texture), at(name))
                 },
             );
-            samplers.active_texture(glow::TEXTURE0).apply(gl);
+            samplers.active_texture(TextureUnit(0)).apply(gl);
             gl.uniform_matrix_4_f32_slice(
                 at("screen_to_world").as_ref(),
                 true,

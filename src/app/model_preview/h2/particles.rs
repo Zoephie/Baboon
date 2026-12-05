@@ -14,37 +14,22 @@ use super::super::particles::{
     SeedAllocator, SpriteShader, plate_aspect, read_collider_of, read_movement, sprite_corner,
     sprite_frame,
 };
+use crate::app::model_preview::particles::{H2_LOD, baked_lod_with};
 use crate::core::shader_translate::SamplerKind;
 use std::sync::Arc;
 
-/// Halo 2 tool's particle system postprocess (`sub_80D2A0`): out and its
-/// feather default to 30 and 10, and only a system shown in any camera mode
-/// gets the near pair, from how fast it emits. A feather left at nothing stays
-/// so: `calc_lod_amount` (tag_test `sub_5D7990`) tests `near + feather` with
-/// it, so there is no fade, and only multiplies by the inverse it bakes.
+/// Halo 2 tool's particle system postprocess (`sub_80D2A0`), [`H2_LOD`]: out
+/// and its feather default to 30 and 10, and only a system shown in any
+/// camera mode gets the near pair, from how fast it emits. A feather left at
+/// nothing stays so: `calc_lod_amount` (tag_test `sub_5D7990`) tests `near +
+/// feather` with it, so there is no fade, and only multiplies by the inverse
+/// it bakes.
 pub(in crate::app::model_preview) fn h2_baked_lod(
     raw: [f32; 4],
     any_camera: bool,
     rates: impl Iterator<Item = f32>,
 ) -> [f32; 4] {
-    let empty = |value: f32| value.abs() < 0.0001;
-    let [mut near, mut far, mut feather_in, mut feather_out] = raw;
-    if empty(far) {
-        far = 30.0;
-    }
-    if empty(feather_out) {
-        feather_out = 10.0;
-    }
-    if any_camera {
-        let busy = ((rates.map(|rate| rate / 30.0).sum::<f32>() - 2.0) / 3.0).clamp(0.0, 1.0);
-        if empty(near) {
-            near = busy * -0.1;
-        }
-        if empty(feather_in) {
-            feather_in = (1.0 - busy) + busy * 3.0;
-        }
-    }
-    [near, far, feather_in, feather_out]
+    baked_lod_with(raw, any_camera, rates, H2_LOD)
 }
 
 /// A Halo 2 `particle_physics`' movements, its own or its template's.

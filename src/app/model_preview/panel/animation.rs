@@ -1,8 +1,8 @@
 //! The animation player: the clip picker, the transport, the scrubber and its clock.
 
-use super::super::super::ui_kit::button_icons::{ButtonIcon, selectable_icon_button};
-use super::super::super::ui_kit::railed_slider;
-use super::super::super::ui_kit::style::{BUTTON_HEIGHT, subtle_dark, text_dark};
+use crate::app::ui_kit::button_icons::{ButtonIcon, selectable_icon_button};
+use crate::app::ui_kit::railed_slider;
+use crate::app::ui_kit::style::{BUTTON_HEIGHT, subtle_dark, text_dark};
 use super::super::{
     TICKS_PER_SECOND, ModelPreviewState, PreviewAnimationEntry, PreviewAnimationPlayback,
     picker_button, picker_popup_width, picker_results, picker_search_field,

@@ -14,7 +14,7 @@ use eframe::glow::{self, HasContext};
 
 use super::super::dx9::passes::{Dx9Layer, PASS_GLSL_VERSION};
 use super::super::frame::ModelGpuFrame;
-use super::super::gl::pass_state::PassState;
+use super::super::gl::pass_state::{PassState, TextureUnit};
 use super::super::gl::target::{ColorTarget, Made, Sampling, Texels};
 use super::super::renderer::RenderCore;
 use super::prt::H2Binds;
@@ -56,6 +56,7 @@ struct BloomUniforms {
 
 impl BloomUniforms {
     unsafe fn of(gl: &glow::Context, program: glow::NativeProgram) -> Self {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let at = |name: &str| unsafe { gl.get_uniform_location(program, name) };
         Self {
             source: at("u_source"),
@@ -79,6 +80,7 @@ impl H2Bloom {
         gl: &glow::Context,
         version: &str,
     ) -> Result<Self, String> {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let (vertex, fragment) = (format!("{version}{VERTEX}"), format!("{version}{FRAGMENT}"));
             let stages = [
@@ -124,6 +126,7 @@ impl H2Bloom {
             size,
         } = scene;
         let small = [(size[0] / DOWNSAMPLE).max(1), (size[1] / DOWNSAMPLE).max(1)];
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             // Held, it adds what the last draw built, at that draw's size.
             let keep = held && self.surfaces.is_some();
@@ -134,7 +137,7 @@ impl H2Bloom {
                     .is_none_or(|(_, current)| *current != small)
             {
                 if let Some((old, _)) = self.surfaces.take() {
-                    old.iter().for_each(|surface| surface.delete(gl));
+                    old.into_iter().for_each(|surface| surface.delete(gl));
                 }
                 let mut made = Made::new(gl);
                 let both =
@@ -205,7 +208,7 @@ fn bloom_state(program: glow::NativeProgram, vertex_array: glow::NativeVertexArr
         .disable(glow::BLEND)
         .depth_mask(false)
         .color_mask([true, true, true, true])
-        .active_texture(glow::TEXTURE0)
+        .active_texture(TextureUnit(0))
 }
 
 /// How the blurred mask goes onto the scene: `sub_9206D0(19, 10)`,
@@ -254,6 +257,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_bloom(
     }) else {
         return;
     };
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         PassState::new()
             .color_mask([false, false, false, true])

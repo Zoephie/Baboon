@@ -15,6 +15,7 @@ pub(in crate::app::model_preview) unsafe fn blit_depth(
     size: [i32; 2],
 ) {
     let [width, height] = size;
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(from));
         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(to));
@@ -45,6 +46,7 @@ pub(in crate::app::model_preview) unsafe fn blit_color(
 ) {
     let [width, height] = size;
     let (top, bottom) = if flip_y { (height, 0) } else { (0, height) };
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(from));
         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(to));
@@ -73,5 +75,6 @@ pub(in crate::app::model_preview) unsafe fn empty_vertex_array(
     gl: &glow::Context,
     held: &mut Option<glow::NativeVertexArray>,
 ) -> glow::NativeVertexArray {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe { *held.get_or_insert_with(|| gl.create_vertex_array().expect("a vertex array")) }
 }

@@ -98,9 +98,14 @@ pub(in crate::app::model_preview) fn light_can_shine(root: TagStruct<'_>) -> boo
             .is_some_and(|field| field.enum_is("lightmaps only"))
 }
 
-/// A light read: the light, whether it lights the model on the sphere path, its
-/// frustum and its flare.
-type H2LightRead = (H2Light, bool, Option<H2Frustum>, Option<Arc<H2Flare>>);
+/// A light read.
+pub(super) struct ReadLight {
+    pub(super) light: H2Light,
+    /// Whether it lights the model on the sphere path.
+    pub(super) lights_model: bool,
+    pub(super) frustum: Option<H2Frustum>,
+    pub(super) flare: Option<Arc<H2Flare>>,
+}
 
 /// `sub_8EB720`, and what tool's postprocess gives a tag for the game: the
 /// light, whether it lights the model on the sphere path, and its flare. `None`
@@ -108,7 +113,7 @@ type H2LightRead = (H2Light, bool, Option<H2Frustum>, Option<Arc<H2Flare>>);
 pub(super) fn read_h2_light(
     reader: &TagReader,
     path: &str,
-) -> Option<H2LightRead> {
+) -> Option<ReadLight> {
     let tag = reader.load(path, "light", *b"ligh").ok()?;
     let root = tag.root();
     let flag = |option: &str| has_flag(root, "flags", option);
@@ -184,7 +189,12 @@ pub(super) fn read_h2_light(
     };
     let lights_model = kind("sphere") && lit;
     let frustum = lit.then(|| read_h2_frustum(reader, root)).flatten();
-    Some((light, lights_model, frustum, flare))
+    Some(ReadLight {
+        light,
+        lights_model,
+        frustum,
+        flare,
+    })
 }
 
 /// The shape `sub_8EB100` and `sub_8E84F0` read from a frustum `light`, with

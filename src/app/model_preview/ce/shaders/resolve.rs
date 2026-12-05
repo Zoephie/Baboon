@@ -10,6 +10,8 @@ use super::super::super::materials::{
 };
 use super::super::super::{TagFile, TagReader};
 use crate::core::shader_translate::SamplerKind;
+use crate::app::model_preview::common::fields::scale_or_one;
+use blam_tags::TagStruct;
 use std::collections::HashMap;
 
 /// What a resolve keeps of Halo CE's across a model's materials.
@@ -55,10 +57,8 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
     let root = shader.root();
     let flags = super::ShaderFlags::of(root);
     let has = |flag: &str| flags.has(flag);
-    // Both scale fields store 0 for "unset"; a 0 at runtime would collapse
-    // every texel to one (the cyborg ships `detail map v-scale` 0), so it can
-    // only mean 1.
-    let factor = |value: Option<f32>| value.filter(|v| v.is_finite() && *v != 0.0).unwrap_or(1.0);
+    // Both scale fields store 0 for "unset" (the cyborg ships `detail map
+    // v-scale` 0): `scale_or_one` reads that as 1.
     let mut bind = |path: Option<String>, scale: [f32; 2]| {
         let path = path.filter(|path| !path.is_empty())?;
         let image_index = ce_image_index(reader, &path, permutation, &mut caches.ce.image_counts);
@@ -80,12 +80,11 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
     let mut textures = MaterialTextures::default();
     match &group {
         b"soso" => {
-            let map = [
-                factor(root.read_real("map u-scale")),
-                factor(root.read_real("map v-scale")),
-            ];
-            let detail = factor(root.read_real("detail map scale"));
-            let detail_v = factor(root.read_real("detail map v-scale"));
+            let SosoScales {
+                map,
+                detail,
+                detail_v,
+            } = SosoScales::of(root);
             textures.slots[TextureSlot::Base as usize] =
                 bind(root.read_tag_ref_path("base map"), map);
             textures.slots[TextureSlot::Multipurpose as usize] =
@@ -112,7 +111,7 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
                 bind(root.read_tag_ref_path("base map"), [1.0; 2]);
             textures.slots[TextureSlot::Detail as usize] = bind(
                 root.read_tag_ref_path("primary detail map"),
-                [factor(root.read_real("primary detail map scale")); 2],
+                [scale_or_one(root.read_real("primary detail map scale")); 2],
             );
             textures.detail = DetailComposition {
                 function: detail_function(root.read_enum_option("detail map function")),
@@ -294,4 +293,25 @@ fn ce_image_index(
             .unwrap_or(1)
     });
     permutation % count.max(1)
+}
+
+/// A `shader_model`'s map scales, each 0 read as 1 ([`scale_or_one`]):
+/// `map u-scale`/`map v-scale`, `detail map scale` and `detail map v-scale`.
+pub(super) struct SosoScales {
+    pub(super) map: [f32; 2],
+    pub(super) detail: f32,
+    pub(super) detail_v: f32,
+}
+
+impl SosoScales {
+    pub(super) fn of(root: TagStruct<'_>) -> Self {
+        Self {
+            map: [
+                scale_or_one(root.read_real("map u-scale")),
+                scale_or_one(root.read_real("map v-scale")),
+            ],
+            detail: scale_or_one(root.read_real("detail map scale")),
+            detail_v: scale_or_one(root.read_real("detail map v-scale")),
+        }
+    }
 }

@@ -3,7 +3,7 @@
 
 use eframe::glow::{self, HasContext};
 
-use super::pass_state::PassState;
+use super::pass_state::{PassState, TextureUnit};
 use super::scope::PostScope;
 use super::screen::screen_program;
 use super::target::{ColorTarget, Made, Sampling, Texels};
@@ -44,6 +44,7 @@ impl<const N: usize> SurfaceSet<N> {
         let mut made = Made::new(gl);
         let mut targets = Vec::with_capacity(N);
         for size in sizes {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             targets.push(unsafe { made.color(size, Texels::RGBA16F, Sampling::LINEAR_CLAMPED) }?);
         }
         let targets = targets.try_into().ok()?;
@@ -67,8 +68,10 @@ impl<const N: usize> SurfaceSet<N> {
     ) {
         if slot.as_ref().is_none_or(|held| held.frame != frame) {
             if let Some(old) = slot.take() {
+                // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
                 unsafe { old.delete(gl) };
             }
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             *slot = unsafe { Self::new(gl, frame, sizes(frame)) };
         }
     }
@@ -76,8 +79,9 @@ impl<const N: usize> SurfaceSet<N> {
     /// # Safety
     ///
     /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
-        for target in &self.targets {
+    pub(in crate::app::model_preview) unsafe fn delete(self, gl: &glow::Context) {
+        for target in self.targets {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             unsafe { target.delete(gl) };
         }
     }
@@ -97,6 +101,7 @@ impl ScreenChain {
         nothing: Option<glow::NativeTexture>,
     ) -> Option<Self> {
         Some(Self {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             program: unsafe { screen_program(gl, fragment) }?,
             nothing,
         })
@@ -117,6 +122,7 @@ impl ScreenChain {
         vertex_array: glow::NativeVertexArray,
         input: glow::NativeTexture,
     ) -> ChainRun {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let scope = PostScope::capture(gl);
             chain_state(self.program, vertex_array).apply(gl);
@@ -140,6 +146,7 @@ impl ScreenChain {
         gl: &glow::Context,
         name: &str,
     ) -> Option<glow::NativeUniformLocation> {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe { gl.get_uniform_location(self.program, name) }
     }
 
@@ -157,11 +164,12 @@ impl ScreenChain {
         added: Option<glow::NativeTexture>,
         uniforms: impl FnOnce(&dyn Fn(&str) -> Option<glow::NativeUniformLocation>),
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
             gl.viewport(0, 0, target.size[0], target.size[1]);
             PassState::new()
-                .texture_on(glow::TEXTURE1, glow::TEXTURE_2D, added.or(self.nothing))
+                .texture_on(TextureUnit(1), glow::TEXTURE_2D, added.or(self.nothing))
                 .bind_texture(glow::TEXTURE_2D, Some(source))
                 .apply(gl);
             uniforms(&|name| self.uniform(gl, name));
@@ -187,6 +195,7 @@ impl ScreenChain {
         scale: [f32; 4],
     ) {
         let pass = pass.into();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             self.pass(gl, target, source.0, added, |uniform| {
                 gl.uniform_1_i32(uniform("pass").as_ref(), pass);
@@ -216,6 +225,7 @@ impl ScreenChain {
         [horizontal, kernel]: [impl Into<i32>; 2],
         scale: [f32; 4],
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             self.indexed_pass(
                 gl,
@@ -249,9 +259,10 @@ impl ScreenChain {
         run: &ChainRun,
         scene: glow::NativeFramebuffer,
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             PassState::new()
-                .texture_on(glow::TEXTURE1, glow::TEXTURE_2D, None)
+                .texture_on(TextureUnit(1), glow::TEXTURE_2D, None)
                 .bind_texture(glow::TEXTURE_2D, Some(run.input))
                 .apply(gl);
             for name in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
@@ -301,6 +312,7 @@ mod gl_tests {
             "void main() { colour = texelFetch(source, ivec2(0), 0) + texelFetch(added, ivec2(0), 0); }\n",
         );
         let gl = headless_gl();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let program = link(
                 &gl,

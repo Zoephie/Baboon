@@ -1,6 +1,6 @@
 //! The caches a resolve shares across a model's materials.
 
-use super::super::super::TagNameIndex;
+use crate::app::TagNameIndex;
 use super::super::TextureImage;
 use super::{Gen3Shield, Gen3Sources, Image, SamplerKind};
 use blam_tags::render_method::{RenderMethod, RenderMethodDefinition, RenderMethodOption};
@@ -18,7 +18,7 @@ pub(in crate::app::model_preview) struct ResolveCaches {
     /// Halo 4's: its material shaders, bitmap kinds, hologram screens and
     /// camo texture.
     pub(in crate::app::model_preview) h4: super::super::h4::materials::H4ResolveCaches,
-    pub(in crate::app::model_preview) gen3_shield: std::cell::OnceCell<Option<Arc<Gen3Shield>>>,
+    pub(in crate::app::model_preview) gen3_shield: super::super::common::lazy::Tried<Arc<Gen3Shield>>,
     pub(in crate::app::model_preview) gen3_sources: Option<Gen3Sources>,
     pub(in crate::app::model_preview) definitions:
         HashMap<String, Option<Arc<RenderMethodDefinition>>>,

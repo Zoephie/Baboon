@@ -1,6 +1,8 @@
 //! Appending geometry to a preview: where an append's indices count from, and
 //! what each append does once the vertices no longer fit a 32-bit index.
 
+use super::super::RenderModelPreview;
+
 /// What an append does when the preview's vertices, with its own, outgrow a
 /// `u32` index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,24 @@ impl VertexBase {
     /// `DropsTriangle`.
     pub(in crate::app::model_preview) fn checked_offset(self, index: u32) -> Option<u32> {
         self.first.checked_add(index)
+    }
+}
+
+/// A preview with nothing in it yet: bounds every append can only shrink
+/// onto what it adds.
+pub(in crate::app::model_preview) fn empty_preview() -> RenderModelPreview {
+    RenderModelPreview {
+        bounds_min: [f32::INFINITY; 3],
+        bounds_max: [f32::NEG_INFINITY; 3],
+        ..Default::default()
+    }
+}
+
+/// Bounds no append reached, still infinite, made a point at the origin.
+pub(in crate::app::model_preview) fn zero_unreached_bounds(preview: &mut RenderModelPreview) {
+    if !preview.bounds_min.iter().all(|bound| bound.is_finite()) {
+        preview.bounds_min = [0.0; 3];
+        preview.bounds_max = [0.0; 3];
     }
 }
 

@@ -1,6 +1,6 @@
 //! The weapon pickers: what a unit holds, in either hand.
 
-use super::super::super::ui_kit::style::{subtle_dark, text_dark};
+use crate::app::ui_kit::style::{subtle_dark, text_dark};
 use super::rows::{CardRows, name_cell, name_column_width};
 use super::variants::{draw_region_rows, weapon_region};
 use super::super::{
@@ -15,7 +15,7 @@ pub(in crate::app::model_preview) const WEAPON_PICKER_HEIGHT: f32 = 300.0;
 /// Whether the weapon list overflows its popup: `None`, a heading per class,
 /// and a row per weapon.
 pub(in crate::app::model_preview) fn weapon_picker_scrolls(
-    weapons: &[super::super::weapons::WeaponOption],
+    weapons: &[&super::super::weapons::WeaponOption],
     row_height: f32,
 ) -> bool {
     let classes = weapons.chunk_by(|a, b| a.class == b.class).count();
@@ -47,7 +47,7 @@ pub(in crate::app::model_preview) fn weapon_dropdown(
     label: &str,
     label_width: f32,
     salt: (&str, &str),
-    weapons: Option<&[super::super::weapons::WeaponOption]>,
+    weapons: Option<&[&super::super::weapons::WeaponOption]>,
     held: Option<&str>,
 ) -> WeaponPick {
     let mut chosen = None;
@@ -113,7 +113,7 @@ pub(in crate::app::model_preview) fn weapon_dropdown(
                         }
                     }
                     let mut class = None;
-                    for weapon in weapons {
+                    for &weapon in weapons {
                         if !weapon_matches(weapon, &query) {
                             continue;
                         }
@@ -186,7 +186,7 @@ pub(in crate::app::model_preview) fn draw_unit_weapon_pickers(
         }
         state.weapon = choice;
     }
-    let primary = state.loaded_weapon.clone();
+    let primary = state.loaded.weapon.clone();
     draw_held_regions(ui, data, state, &mut rows, primary.as_deref());
     let secondaries = weapons.secondaries(state.weapon.as_deref());
     if secondaries.is_empty() {
@@ -209,7 +209,7 @@ pub(in crate::app::model_preview) fn draw_unit_weapon_pickers(
         carry_through_reload(data, state);
         state.secondary_weapon = choice;
     }
-    let secondary = state.loaded_secondary_weapon.clone();
+    let secondary = state.loaded.secondary_weapon.clone();
     draw_held_regions(ui, data, state, &mut rows, secondary.as_deref());
 }
 

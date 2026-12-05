@@ -23,7 +23,7 @@ use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{cross, dot};
 use crate::app::model_preview::common::random::{high16_times_inverse_65535, lcg_step};
-use crate::app::model_preview::common::sprites::AntennaQuad;
+use crate::app::model_preview::common::sprites::{AntennaQuad, facing_quad, screen_axes};
 
 const OCTAVES: usize = 9;
 /// `liquid_arc_state_new`'s random starts, which never need to be the game's.
@@ -424,33 +424,17 @@ impl H2LiquidAt {
                     } else {
                         (1.0, 0.0)
                     };
-                    let side: [f32; 3] =
-                        std::array::from_fn(|axis| view.right[axis] * cos + view.up[axis] * sin);
-                    let lift: [f32; 3] =
-                        std::array::from_fn(|axis| view.up[axis] * cos - view.right[axis] * sin);
+                    let (side, lift) = screen_axes(cos, sin, view);
                     let center: [f32; 3] =
                         std::array::from_fn(|axis| (points[at][axis] + points[at + 1][axis]) * 0.5);
-                    let corner = |x: f32, y: f32, u: f32, v: f32| -> [f32; 5] {
-                        let [a, b, c] = std::array::from_fn(|axis| {
-                            center[axis] + side[axis] * x * long + lift[axis] * y * thick
-                        });
-                        [a, b, c, u, v]
-                    };
                     let color = core.color.evaluate_color(along, 0.0);
                     let tint = [color.red, color.green, color.blue]
                         .map(|channel| channel.clamp(0.0, 1.0) * alpha);
-                    quads.push(AntennaQuad {
-                        corners: [
-                            corner(-1.0, 1.0, 0.0, 0.0),
-                            corner(1.0, 1.0, 1.0, 0.0),
-                            corner(-1.0, -1.0, 0.0, 1.0),
-                            corner(1.0, -1.0, 1.0, 1.0),
-                        ],
-                        // `widget_light_volume`'s pixel shader: colour by its alpha by the
-                        // map's colour, and an alpha of 0, so under `ONE, INV_SRC_ALPHA`
-                        // it only adds light and never darkens what is behind.
-                        color: [tint[0], tint[1], tint[2], 0.0],
-                    });
+                    // `widget_light_volume`'s pixel shader: colour by its alpha by the
+                    // map's colour, and an alpha of 0, so under `ONE, INV_SRC_ALPHA`
+                    // it only adds light and never darkens what is behind.
+                    let color = [tint[0], tint[1], tint[2], 0.0];
+                    quads.push(facing_quad(center, side, lift, [long, thick], color));
                 }
             }
         }

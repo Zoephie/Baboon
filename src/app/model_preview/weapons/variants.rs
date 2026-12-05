@@ -1,7 +1,7 @@
 //! A model variant's child objects, `model_variant_create_children`'s list,
 //! attached at their markers.
 
-use super::super::super::tag_path;
+use crate::app::tag_path;
 use super::super::common::fields::elements;
 use super::super::common::fields::holder_of;
 use super::super::load::build_render_preview;

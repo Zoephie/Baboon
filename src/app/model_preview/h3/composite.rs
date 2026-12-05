@@ -7,7 +7,7 @@ use super::super::gen3::effects::screen::Gen3ScreenSettings;
 use super::super::gen3::pipeline::HALF_LENS;
 use super::super::gen3::render::Gen3Cx;
 use super::render::H3Game;
-use crate::app::model_preview::gl::pass_state::PassState;
+use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
 use crate::app::model_preview::gl::screen::{premultiplied_over, screen_program};
 
 /// `final_composite`'s `tone_curve_constants` at a white point of one: the
@@ -46,9 +46,9 @@ impl H3Game {
             let at = |name: &str| gl.get_uniform_location(program, name);
             PassState::new()
                 .use_program(program)
-                .sampler(0, glow::TEXTURE_2D, Some(accumulation), at("accumulation"))
-                .sampler(1, glow::TEXTURE_2D, bloom.or(core.black_flat), at("bloom"))
-                .active_texture(glow::TEXTURE0)
+                .sampler(TextureUnit(0), glow::TEXTURE_2D, Some(accumulation), at("accumulation"))
+                .sampler(TextureUnit(1), glow::TEXTURE_2D, bloom.or(core.black_flat), at("bloom"))
+                .active_texture(TextureUnit(0))
                 .apply(gl);
             let location = gl.get_uniform_location(program, "tone_curve_constants");
             gl.uniform_4_f32_slice(location.as_ref(), &TONE_CURVE);

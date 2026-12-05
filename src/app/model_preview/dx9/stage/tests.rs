@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::model_preview::gl::glslang::{assert_links_under_glslang, glslang_missing};
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::core::game::GameId;
 use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
@@ -57,12 +58,7 @@ const STAGES: [Dx9VertexStage; 47] = [
 /// renamed on one side fails here rather than as a preview drawing nothing.
 #[test]
 fn every_stage_links_with_a_translated_pixel_shader() {
-    if std::process::Command::new("glslangValidator")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipping: glslangValidator is not on PATH");
+    if glslang_missing() {
         return;
     }
     let source = "float4 c1 : register(C1);\nfloat4 main(\n)\n{\n    float4 r0;\n    \
@@ -71,23 +67,9 @@ fn every_stage_links_with_a_translated_pixel_shader() {
     let fragment = translate(source, "#version 330\n", &PixelShaderOptions::default())
         .unwrap()
         .glsl;
-    let dir = crate::core::test_kits::unique_temp_dir("h2_vertex_stages");
-    let pixel = dir.join("pass.frag");
-    std::fs::write(&pixel, fragment).unwrap();
     for stage in STAGES {
-        let vertex = dir.join("pass.vert");
-        std::fs::write(&vertex, stage.source("#version 330\n")).unwrap();
-        let output = std::process::Command::new("glslangValidator")
-            .arg("-l")
-            .arg(&vertex)
-            .arg(&pixel)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{stage:?} does not link:\n{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
+        let vertex = stage.source("#version 330\n");
+        assert_links_under_glslang(&format!("{stage:?}"), &vertex, &fragment);
     }
 }
 
@@ -97,34 +79,16 @@ fn the_texaccum_stage_links_with_the_kit_shader() {
     let Some(root) = kit_root(GameId::Halo2) else {
         return;
     };
-    if std::process::Command::new("glslangValidator")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipping: glslangValidator is not on PATH");
+    if glslang_missing() {
         return;
     }
     let file = std::path::Path::new(&root)
         .join("rasterizer/pixel_shaders_dx9")
         .join("shaders_shader_passes_texture_mapping_default_texture_zwrite_0.psh");
     let source = String::from_utf8_lossy(&std::fs::read(file).unwrap()).into_owned();
-    let dir = crate::core::test_kits::unique_temp_dir("h2_texaccum_stage");
-    let (vertex, pixel) = (dir.join("pass.vert"), dir.join("pass.frag"));
-    std::fs::write(&vertex, Dx9VertexStage::Texaccum.source("#version 330\n")).unwrap();
+    let vertex = Dx9VertexStage::Texaccum.source("#version 330\n");
     let shader = translate(&source, "#version 330\n", &PixelShaderOptions::default()).unwrap();
-    std::fs::write(&pixel, shader.glsl).unwrap();
-    let output = std::process::Command::new("glslangValidator")
-        .arg("-l")
-        .arg(&vertex)
-        .arg(&pixel)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+    assert_links_under_glslang("the texaccum pass", &vertex, &shader.glsl);
 }
 
 /// With `BLAM_TEST_H2EK`: real object lightmap shaders link with their
@@ -134,16 +98,10 @@ fn lightmap_stages_link_with_the_kit_shaders() {
     let Some(root) = kit_root(GameId::Halo2) else {
         return;
     };
-    if std::process::Command::new("glslangValidator")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipping: glslangValidator is not on PATH");
+    if glslang_missing() {
         return;
     }
     let directory = std::path::Path::new(&root).join("rasterizer/pixel_shaders_dx9");
-    let dir = crate::core::test_kits::unique_temp_dir("h2_lightmap_stages");
     for (pass, stage) in [
         ("lightmap_tex_detail", Dx9VertexStage::Lightmap),
         ("lightmap_tex_env", Dx9VertexStage::LightmapEnv),
@@ -164,8 +122,7 @@ fn lightmap_stages_link_with_the_kit_shaders() {
     ] {
         let file = directory.join(format!("shaders_shader_passes_lightmap_{pass}_3.psh"));
         let source = String::from_utf8_lossy(&std::fs::read(file).unwrap()).into_owned();
-        let vertex = dir.join("pass.vert");
-        std::fs::write(&vertex, stage.source("#version 330\n")).unwrap();
+        let vertex = stage.source("#version 330\n");
         // A variant that does not translate is skipped, but a pass none of
         // whose variants translate would link nothing and pass unseen.
         let mut translated = 0;
@@ -181,34 +138,27 @@ fn lightmap_stages_link_with_the_kit_shaders() {
                 continue;
             };
             translated += 1;
-            let pixel = dir.join("pass.frag");
-            std::fs::write(&pixel, shader.glsl).unwrap();
-            let output = std::process::Command::new("glslangValidator")
-                .arg("-l")
-                .arg(&vertex)
-                .arg(&pixel)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{pass} specular {specular_type} does not link:\n{}",
-                String::from_utf8_lossy(&output.stdout)
-            );
+            let name = format!("{pass} specular {specular_type}");
+            assert_links_under_glslang(&name, &vertex, &shader.glsl);
         }
         assert!(translated > 0, "{pass}: no specular variant translated");
     }
 }
 
-/// Every stage's source, and the shadow passes' fragments, through the
-/// shader dump (`BABOON_SHADER_DUMP`), so a change to how they are built is
-/// checked even for the stages no shot draws.
+/// Every stage's source, and the shadow passes' fragments, is a whole
+/// program with a `main`; and each goes through the shader dump
+/// (`BABOON_SHADER_DUMP`), so a change to how they are built is checked even
+/// for the stages no shot draws.
 #[test]
-fn every_stage_source_goes_through_the_shader_dump() {
+fn every_stage_source_has_a_main_and_goes_through_the_shader_dump() {
     use crate::app::model_preview::gl::glsl::record_source;
     for stage in STAGES {
-        record_source(&stage.source("#version 330\n"));
+        let source = stage.source("#version 330\n");
+        assert!(source.contains("void main"), "{stage:?} has no main");
+        record_source(&source);
     }
-    for (_, pass) in crate::app::model_preview::load::shadow_passes() {
+    for (name, pass) in crate::app::model_preview::load::shadow_passes() {
+        assert!(pass.fragment.contains("void main"), "{name:?} has no main");
         record_source(&pass.fragment);
     }
 }

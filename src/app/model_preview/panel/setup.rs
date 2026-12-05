@@ -1,6 +1,6 @@
 //! The Permutations card's variant actions and the scenario BSP list.
 
-use super::super::super::ui_kit::style::subtle_dark;
+use crate::app::ui_kit::style::subtle_dark;
 use super::super::{FieldEditContext, ModelPreviewData, ModelPreviewState, bsp_display_name};
 use super::layout::{PreviewPanel, SetupRequests};
 use super::variants::draw_variant_header_actions;

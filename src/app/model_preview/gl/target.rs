@@ -106,6 +106,7 @@ impl<'a> Made<'a> {
         sampling: Sampling,
     ) -> Option<glow::NativeTexture> {
         let gl = self.gl;
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let texture = gl.create_texture().ok()?;
             self.objects.push(Object::Texture(texture));
@@ -146,6 +147,7 @@ impl<'a> Made<'a> {
         format: u32,
     ) -> Option<glow::NativeRenderbuffer> {
         let gl = self.gl;
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let renderbuffer = gl.create_renderbuffer().ok()?;
             self.objects.push(Object::Renderbuffer(renderbuffer));
@@ -166,6 +168,7 @@ impl<'a> Made<'a> {
         textures: &[(u32, glow::NativeTexture)],
     ) -> Option<glow::NativeFramebuffer> {
         let gl = self.gl;
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let framebuffer = gl.create_framebuffer().ok()?;
             self.objects.push(Object::Framebuffer(framebuffer));
@@ -194,6 +197,7 @@ impl<'a> Made<'a> {
         texels: Texels,
         sampling: Sampling,
     ) -> Option<ColorTarget> {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let texture = self.texture(size, texels, sampling)?;
             let framebuffer = self.framebuffer(&[(glow::COLOR_ATTACHMENT0, texture)])?;
@@ -224,6 +228,7 @@ impl<'a> Made<'a> {
         sampling: Sampling,
         attachment: u32,
     ) -> Option<DepthTarget> {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let texture = self.texture(size, texels, sampling)?;
             let framebuffer = self.framebuffer(&[(attachment, texture)])?;
@@ -245,6 +250,7 @@ impl<'a> Made<'a> {
         &self,
         framebuffers: &[glow::NativeFramebuffer],
     ) -> bool {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         framebuffers.iter().all(|framebuffer| unsafe {
             self.gl
                 .bind_framebuffer(glow::FRAMEBUFFER, Some(*framebuffer));
@@ -261,6 +267,7 @@ impl<'a> Made<'a> {
 impl Drop for Made<'_> {
     fn drop(&mut self) {
         for object in self.objects.drain(..).rev() {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             unsafe {
                 match object {
                     Object::Texture(texture) => self.gl.delete_texture(texture),
@@ -292,6 +299,7 @@ impl ColorTarget {
         sampling: Sampling,
     ) -> Option<Self> {
         let mut made = Made::new(gl);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let target = unsafe { made.color(size, texels, sampling) }?;
         made.keep();
         Some(target)
@@ -300,7 +308,8 @@ impl ColorTarget {
     /// # Safety
     ///
     /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
+    pub(in crate::app::model_preview) unsafe fn delete(self, gl: &glow::Context) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.delete_framebuffer(self.framebuffer);
             gl.delete_texture(self.texture);
@@ -350,6 +359,7 @@ impl<const N: usize> ShadowTargets<N> {
         layout: ShadowLayout,
     ) -> Option<Self> {
         let mut made = Made::new(gl);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let square = [map_size; 2];
             let map = made.depth(square, Texels::DEPTH24, layout.map, glow::DEPTH_ATTACHMENT)?;
@@ -395,9 +405,11 @@ impl<const N: usize> ShadowTargets<N> {
             .as_ref()
             .is_some_and(|targets| targets.map_size != map_size || targets.mask.size != mask_size);
         if stale && let Some(old) = slot.take() {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             unsafe { old.delete(gl) };
         }
         if slot.is_none() {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             *slot = unsafe { Self::new(gl, map_size, mask_size, layout) };
         }
     }
@@ -405,11 +417,12 @@ impl<const N: usize> ShadowTargets<N> {
     /// # Safety
     ///
     /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
+    pub(in crate::app::model_preview) unsafe fn delete(self, gl: &glow::Context) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.delete_framebuffer(self.map.framebuffer);
             gl.delete_texture(self.map.texture);
-            for target in &self.extra {
+            for target in self.extra {
                 target.delete(gl);
             }
             self.mask.delete(gl);
@@ -441,6 +454,7 @@ impl SceneTarget {
     ) -> Result<Self, String> {
         let size = [width, height];
         let mut made = Made::new(gl);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let color = made
                 .texture(size, texels, Sampling::NEAREST_CLAMPED)
@@ -477,7 +491,8 @@ impl SceneTarget {
     /// # Safety
     ///
     /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
-    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
+    pub(in crate::app::model_preview) unsafe fn delete(self, gl: &glow::Context) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.delete_framebuffer(self.framebuffer);
             gl.delete_texture(self.color);
@@ -501,6 +516,7 @@ pub(in crate::app::model_preview) unsafe fn framebuffer_texels(
     if framebuffer.is_none() {
         return Texels::RGBA8;
     }
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     let kind = unsafe {
         let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, framebuffer);
@@ -526,6 +542,7 @@ pub(in crate::app::model_preview) unsafe fn copy_frame(
     gl: &glow::Context,
     copy: &mut Option<ColorTarget>,
 ) -> Option<glow::NativeTexture> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let mut viewport = [0; 4];
         gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
@@ -586,6 +603,7 @@ mod gl_tests {
         // Each kind numbers its own names from 1.
         let held = |gl: &glow::Context| -> usize {
             (1..=32u32)
+                // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
                 .map(|name| unsafe {
                     let name = std::num::NonZeroU32::new(name).unwrap();
                     usize::from(gl.is_texture(glow::NativeTexture(name)))
@@ -594,6 +612,7 @@ mod gl_tests {
                 })
                 .sum()
         };
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let mut made = Made::new(&gl);
             made.color([4, 4], Texels::RGBA8, Sampling::LINEAR_CLAMPED)
@@ -628,6 +647,7 @@ mod gl_tests {
             ColorTarget, Sampling, Texels, framebuffer_texels,
         };
         let gl = headless_gl();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let float = ColorTarget::new(&gl, [4, 4], Texels::RGBA16F, Sampling::NEAREST_CLAMPED)
                 .expect("a half-float target");

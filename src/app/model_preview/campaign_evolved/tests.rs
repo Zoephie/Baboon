@@ -1,4 +1,4 @@
-use super::super::super::read_entry;
+use crate::app::read_entry;
 use super::packages::{CevMount, cev_package_entry, cev_package_location};
 use crate::core::source::{ContainerPackageIndex, container_package_name};
 use super::*;

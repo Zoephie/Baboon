@@ -1,10 +1,10 @@
-use super::super::super::ui_kit::button_icons::{
+use crate::app::ui_kit::button_icons::{
     ButtonIcon, icon_button, icon_text_button, icon_text_dropdown_button, selectable_icon_text_button,
 };
-use super::super::super::ui_kit::style::{
+use crate::app::ui_kit::style::{
     BUTTON_HEIGHT, ICON_BUTTON_SIZE, foundation_fonts, foundation_style,
 };
-use super::super::super::{Baboon, TagSource};
+use crate::app::{Baboon, TagSource};
 use super::super::{
     TICKS_PER_SECOND, MIN_MODEL_SETUP_WIDTH, ModelPreviewData, ModelPreviewLayer,
     ModelPreviewState, ModelRegionSelection, ModelShading, PHYSICS_REGION,
@@ -135,6 +135,7 @@ fn bitmap_header_control_rows(screen_width: f32, wrap_width: f32) -> (f32, f32) 
             egui::CentralPanel::default().show(context, |ui| {
                 draw_model_preview_section_with_header_wrap(
                     ui,
+                    SectionKind::Bitmap,
                     "Bitmap Preview",
                     Some(1.0),
                     Some(wrap_width),
@@ -1162,16 +1163,9 @@ fn a_shading_choice_is_picked_inside_the_shading_menu() {
                 });
             },
         );
-        output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.text().trim().to_owned(),
-                    text.galley.rect.translate(text.pos.to_vec2()),
-                )),
-                _ => None,
-            })
+        crate::app::painted_texts(&output)
+            .into_iter()
+            .map(|(text, rect)| (text.trim().to_owned(), rect))
             .collect()
     };
     fn click(
@@ -1228,8 +1222,9 @@ fn the_weapon_picker_filters_only_a_list_that_scrolls() {
         class: class.to_owned(),
     };
     let few = [weapon("pistol", "pistol"), weapon("rifle", "needler")];
-    assert!(!weapon_picker_scrolls(&few, 20.0));
-    let many = vec![weapon("rifle", "shotgun"); 15];
+    assert!(!weapon_picker_scrolls(&few.iter().collect::<Vec<_>>(), 20.0));
+    let shotgun = weapon("rifle", "shotgun");
+    let many = vec![&shotgun; 15];
     assert!(weapon_picker_scrolls(&many, 20.0));
 
     assert!(weapon_matches(&few[0], ""));
@@ -1404,17 +1399,7 @@ impl SetupBody {
                     });
             },
         );
-        output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.text().to_owned(),
-                    text.galley.rect.translate(text.pos.to_vec2()),
-                )),
-                _ => None,
-            })
-            .collect()
+        crate::app::painted_texts(&output)
     }
 
     /// Where `title`'s section header puts its Reset: at the row's right.

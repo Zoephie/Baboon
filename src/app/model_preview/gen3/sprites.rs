@@ -7,7 +7,7 @@ use super::state::Gen3State;
 use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
 
-use super::super::super::effects::EffectOnsets;
+use crate::app::effects::EffectOnsets;
 use super::effects::flares::Gen3FlareFrame;
 use super::super::particles::{ParticleDraw, ParticleLight, ParticleMaps};
 use super::super::common::sprite_gl::{SpriteGl, draw_flare_sprites, sprite_occlusion};

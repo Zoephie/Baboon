@@ -1366,17 +1366,24 @@ mod tests {
     /// reads them; none without the game's kit. With the kit set, a physics
     /// model that will not load fails the test rather than skipping it.
     fn stock_limits(game: GameId, path: &str) -> Option<(Vec<RenderModelPreviewNode>, Vec<Matrix4>, Vec<ResolvedLimit>)> {
+        use crate::app::model_preview::{ModelPreviewState, pose_beneath};
+        let (data, limits) = stock_rig(game, path)?;
+        let base = pose_beneath(&data, &ModelPreviewState::default());
+        Some((data.preview.nodes.clone(), base, limits))
+    }
+
+    /// The kit's render model at `path` as the panel loads it, and its
+    /// physics model's limits resolved on its nodes; `None` without the kit.
+    fn stock_rig(game: GameId, path: &str) -> Option<(crate::app::model_preview::ModelPreviewData, Vec<ResolvedLimit>)> {
         use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
         use crate::app::model_preview::load::TagReader;
-        use crate::app::model_preview::{ModelPreviewState, pose_beneath};
         let (root, source) = (kit_root(game)?, kit_source(game)?);
         let physics = TagReader::new(&source)
             .load(path, "physics_model", *b"phmo")
             .unwrap_or_else(|error| panic!("{game:?} {path}.physics_model: {error}"));
         let data = kit_preview(&root, game, path, "render_model", *b"mode");
-        let base = pose_beneath(&data, &ModelPreviewState::default());
         let limits = resolve_limits(&data.preview.nodes, &read_joint_limits(&physics, Some(game)));
-        Some((data.preview.nodes.clone(), base, limits))
+        Some((data, limits))
     }
 
     /// `node` turned by `angle` about the world `axis`, over `edit`.
@@ -2145,30 +2152,13 @@ mod tests {
     /// pelvis: his feet stay put, his knees bend within their hinges.
     #[test]
     fn the_chief_crouches_on_pinned_feet() {
-        use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
-        use crate::app::model_preview::load::TagReader;
         use crate::app::model_preview::{ModelPreviewState, armature_node_matrices, pose_beneath};
         use crate::core::game::GameId;
-        let (Some(root), Some(source)) = (kit_root(GameId::Halo3), kit_source(GameId::Halo3))
+        let Some((data, limits)) = stock_rig(GameId::Halo3, "objects\\characters\\masterchief\\masterchief")
         else {
             return;
         };
-        let physics = TagReader::new(&source)
-            .load(
-                "objects\\characters\\masterchief\\masterchief",
-                "physics_model",
-                *b"phmo",
-            )
-            .unwrap();
-        let data = kit_preview(
-            &root,
-            GameId::Halo3,
-            "objects\\characters\\masterchief\\masterchief",
-            "render_model",
-            *b"mode",
-        );
         let nodes = &data.preview.nodes;
-        let limits = resolve_limits(nodes, &read_joint_limits(&physics, Some(GameId::Halo3)));
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let mut state = ModelPreviewState::default();
         state.pose.follow(data.geometry_id);
@@ -2251,30 +2241,13 @@ mod tests {
     /// rising as high as his arm and its limits let it.
     #[test]
     fn a_hand_held_to_an_axis_stays_on_it_past_its_reach() {
-        use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
-        use crate::app::model_preview::load::TagReader;
         use crate::app::model_preview::{ModelPreviewState, armature_node_matrices, pose_beneath};
         use crate::core::game::GameId;
-        let (Some(root), Some(source)) = (kit_root(GameId::Halo3), kit_source(GameId::Halo3))
+        let Some((data, limits)) = stock_rig(GameId::Halo3, "objects\\characters\\masterchief\\masterchief")
         else {
             return;
         };
-        let physics = TagReader::new(&source)
-            .load(
-                "objects\\characters\\masterchief\\masterchief",
-                "physics_model",
-                *b"phmo",
-            )
-            .unwrap();
-        let data = kit_preview(
-            &root,
-            GameId::Halo3,
-            "objects\\characters\\masterchief\\masterchief",
-            "render_model",
-            *b"mode",
-        );
         let nodes = &data.preview.nodes;
-        let limits = resolve_limits(nodes, &read_joint_limits(&physics, Some(GameId::Halo3)));
         let hand = nodes.iter().position(|node| node.name == "l_hand").unwrap();
         for limited in [false, true] {
             let mut state = ModelPreviewState::default();
@@ -2314,30 +2287,13 @@ mod tests {
     /// where it stood. Ragdolls are built so the legs splay but don't cross.
     #[test]
     fn a_leg_splays_outward_but_does_not_cross() {
-        use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
-        use crate::app::model_preview::load::TagReader;
         use crate::app::model_preview::{ModelPreviewState, armature_node_matrices, pose_beneath};
         use crate::core::game::GameId;
-        let (Some(root), Some(source)) = (kit_root(GameId::Halo3), kit_source(GameId::Halo3))
+        let Some((data, limits)) = stock_rig(GameId::Halo3, "objects\\characters\\masterchief\\masterchief")
         else {
             return;
         };
-        let physics = TagReader::new(&source)
-            .load(
-                "objects\\characters\\masterchief\\masterchief",
-                "physics_model",
-                *b"phmo",
-            )
-            .unwrap();
-        let data = kit_preview(
-            &root,
-            GameId::Halo3,
-            "objects\\characters\\masterchief\\masterchief",
-            "render_model",
-            *b"mode",
-        );
         let nodes = &data.preview.nodes;
-        let limits = resolve_limits(nodes, &read_joint_limits(&physics, Some(GameId::Halo3)));
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let (thigh, foot) = (find("l_thigh"), find("l_foot"));
         let hip = limits

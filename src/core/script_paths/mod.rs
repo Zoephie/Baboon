@@ -667,7 +667,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn resolve(&self, written: &str, expected: &Expected) -> Option<Resolution> {
-        let normalized = written.replace('/', "\\").to_ascii_lowercase();
+        let normalized = tag_path::comparable(written);
         let (base, explicit) = match tag_path::split_extension(&normalized) {
             Some((base, extension))
                 if self

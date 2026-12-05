@@ -26,6 +26,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_point_lights(
     slot: usize,
     order: &[usize],
 ) {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         // `render_lights`: real lights draw whichever rig stands behind them.
         let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
@@ -70,6 +71,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_gel_lights(
     order: &[usize],
     gels: &[Option<glow::NativeTexture>],
 ) {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
         let mut masked = false;

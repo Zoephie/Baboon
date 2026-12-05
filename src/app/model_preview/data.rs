@@ -1,7 +1,7 @@
 //! The preview data a load produces: the renderer-facing geometry, its
 //! materials, markers and nodes, and the resolved variants beside it.
 
-use super::super::GameId;
+use crate::app::GameId;
 use super::{
     ChangeColors, MaterialTextures, PreviewAnimationEntry, antennas, ce, cloth, gen3, h2, h3, h4,
     particles, reach,

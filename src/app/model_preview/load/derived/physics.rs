@@ -7,8 +7,8 @@ use super::super::super::{
 };
 use super::super::errors::append_model_errors;
 use super::{
-    JMS_SCALE, Overflow, PHYSICS_COLOR, PHYSICS_REGION, VertexBase, empty_preview,
-    ensure_preview_region, face_normal, finish_preview, point, rotate,
+    Overflow, PHYSICS_COLOR, PHYSICS_REGION, VertexBase, empty_preview, ensure_preview_region,
+    face_normal, finish_preview, place, point, rotate, to_world,
 };
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
 use blam_tags::JmsFile;
@@ -74,12 +74,7 @@ pub(super) fn append_physics_shape(
     });
     for &(mut position, mut normal) in triples {
         if let Some(node) = source_node {
-            let rotated = rotate(&node.rotation, position);
-            position = [
-                rotated[0] + node.translation.x / JMS_SCALE,
-                rotated[1] + node.translation.y / JMS_SCALE,
-                rotated[2] + node.translation.z / JMS_SCALE,
-            ];
+            position = place(&node.rotation, to_world(point(&node.translation)), position);
             normal = rotate(&node.rotation, normal);
         }
         let (node_indices, node_weights) = target_node
@@ -163,10 +158,9 @@ const OUTLINE_SEGMENTS: usize = 32;
 
 /// Line pairs along `points`, a point after point, scaled into world units.
 fn push_polyline(lines: &mut Vec<([f32; 3], [f32; 3])>, points: &[[f32; 3]]) {
-    let scale = |p: [f32; 3]| [p[0] / JMS_SCALE, p[1] / JMS_SCALE, p[2] / JMS_SCALE];
     for pair in points.windows(2) {
-        lines.push((scale(pair[0]), [0.0, 0.0, 1.0]));
-        lines.push((scale(pair[1]), [0.0, 0.0, 1.0]));
+        lines.push((to_world(pair[0]), [0.0, 0.0, 1.0]));
+        lines.push((to_world(pair[1]), [0.0, 0.0, 1.0]));
     }
 }
 
@@ -190,10 +184,7 @@ pub(super) fn push_sphere_outline(
     if !(radius.is_finite() && radius > 0.0) {
         return;
     }
-    let place = |local: [f32; 3]| {
-        let r = rotate(rotation, local);
-        [r[0] + center[0], r[1] + center[1], r[2] + center[2]]
-    };
+    let place = |local: [f32; 3]| place(rotation, center, local);
     let (s, c) = (|a: f32| radius * a.sin(), |a: f32| radius * a.cos());
     push_polyline(lines, &arc(0.0, 1.0, |a| place([c(a), s(a), 0.0])));
     push_polyline(lines, &arc(0.0, 1.0, |a| place([c(a), 0.0, s(a)])));
@@ -214,10 +205,7 @@ pub(super) fn push_capsule_outline(
     let height = capsule.height.max(0.0);
     // Local +Z is the pill's axis, its body from 0 to `height`, as
     // `push_capsule` lays it.
-    let place = |local: [f32; 3]| {
-        let r = rotate(&capsule.rotation, local);
-        [r[0] + center[0], r[1] + center[1], r[2] + center[2]]
-    };
+    let place = |local: [f32; 3]| place(&capsule.rotation, center, local);
     let (s, c) = (|a: f32| radius * a.sin(), |a: f32| radius * a.cos());
     for z in [0.0, height] {
         push_polyline(lines, &arc(0.0, 1.0, |a| place([c(a), s(a), z])));
@@ -283,8 +271,7 @@ fn emit_cm_triangle(
     b: [f32; 3],
     c: [f32; 3],
 ) {
-    let scale = |p: [f32; 3]| [p[0] / JMS_SCALE, p[1] / JMS_SCALE, p[2] / JMS_SCALE];
-    let (a, b, c) = (scale(a), scale(b), scale(c));
+    let (a, b, c) = (to_world(a), to_world(b), to_world(c));
     let normal = face_normal(a, b, c);
     triples.push((a, normal));
     triples.push((b, normal));
@@ -312,8 +299,7 @@ pub(super) fn push_sphere(
             radius * theta.sin() * phi.sin(),
             radius * theta.cos(),
         ];
-        let r = rotate(rotation, local);
-        [r[0] + center[0], r[1] + center[1], r[2] + center[2]]
+        place(rotation, center, local)
     };
     for ring in 0..SPHERE_RINGS {
         for segment in 0..SPHERE_SEGMENTS {
@@ -341,8 +327,7 @@ pub(super) fn push_box(triples: &mut Vec<([f32; 3], [f32; 3])>, shape: &blam_tag
     let center = point(&shape.translation);
     let corner = |x: f32, y: f32, z: f32| -> [f32; 3] {
         let local = [x * half[0], y * half[1], z * half[2]];
-        let r = rotate(&shape.rotation, local);
-        [r[0] + center[0], r[1] + center[1], r[2] + center[2]]
+        place(&shape.rotation, center, local)
     };
     // Six faces, two triangles each, wound outward.
     let faces: [[[f32; 3]; 4]; 6] = [
@@ -392,8 +377,7 @@ pub(super) fn push_capsule(
             ring_radius * phi.sin(),
             z + z_offset,
         ];
-        let r = rotate(&capsule.rotation, local);
-        [r[0] + center[0], r[1] + center[1], r[2] + center[2]]
+        place(&capsule.rotation, center, local)
     };
     let height = capsule.height.max(0.0);
     // Cylinder wall.
@@ -444,10 +428,7 @@ pub(super) fn push_convex(triples: &mut Vec<([f32; 3], [f32; 3])>, convex: &blam
     let points: Vec<[f32; 3]> = convex
         .vertices
         .iter()
-        .map(|vertex| {
-            let r = rotate(&convex.rotation, point(vertex));
-            [r[0] + center[0], r[1] + center[1], r[2] + center[2]]
-        })
+        .map(|vertex| place(&convex.rotation, center, point(vertex)))
         .collect();
     if points.iter().flatten().any(|value| !value.is_finite()) {
         return;

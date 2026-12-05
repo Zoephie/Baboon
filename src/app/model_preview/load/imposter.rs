@@ -2,7 +2,9 @@
 //! game swaps in far away, its look baked into each vertex. Drawn on its own
 //! tab, and where its `.model` is under the Imposter toggle.
 
-use super::super::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
+use super::super::common::geometry::{
+    Overflow, VertexBase, empty_preview, expand_preview_bounds_local,
+};
 use super::super::{
     ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
     RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex, TagEntry,
@@ -142,10 +144,8 @@ pub(in crate::app::model_preview) fn build_imposter_preview(
     // model, the batches then point at a slot of theirs, not at the next
     // object attached after them.
     let mut preview = RenderModelPreview {
-        bounds_min: [f32::INFINITY; 3],
-        bounds_max: [f32::NEG_INFINITY; 3],
         materials: vec![RenderModelPreviewMaterial::default()],
-        ..Default::default()
+        ..empty_preview()
     };
     let regions = root.field("regions").and_then(|field| field.as_block());
     for region_index in 0..regions.as_ref().map_or(0, |regions| regions.len()) {

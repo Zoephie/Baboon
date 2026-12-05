@@ -1,6 +1,6 @@
 //! An object's animation graphs: their chain, inheritance and listed animations.
 
-use super::super::super::{TagEntry, TagSource};
+use crate::app::{TagEntry, TagSource};
 use super::super::{load_referenced_tag_from_source, preview_model_tag};
 use super::playback::PreviewAnimationEntry;
 use blam_tags::paths::tag_ref_path;

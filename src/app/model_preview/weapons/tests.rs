@@ -247,7 +247,7 @@ fn the_left_hand_opens_only_for_a_primary_that_pairs() {
     let names: Vec<_> = unit
         .secondaries(Some("magnum"))
         .into_iter()
-        .map(|w| w.name)
+        .map(|w| w.name.clone())
         .collect();
     assert_eq!(names, ["magnum", "shield"]);
 }
@@ -258,7 +258,7 @@ fn what_only_pairs_is_no_primary() {
         .primaries()
         .into_iter()
         .flatten()
-        .map(|w| w.name)
+        .map(|w| w.name.clone())
         .collect();
     assert_eq!(names, ["magnum", "rocket"]);
 }

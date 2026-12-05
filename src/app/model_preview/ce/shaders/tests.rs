@@ -2,7 +2,8 @@ use super::glass::decal_bias;
 use crate::core::source::TagSource;
 use super::*;
 use crate::app::export::load_referenced_tag_from_source;
-use crate::app::model_preview::harness::kit::{kit_root, kit_source};
+use crate::app::model_preview::gl::glslang::{assert_links_under_glslang, glslang_missing};
+use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};
 use crate::core::game::GameId;
 use std::sync::Arc;
 
@@ -13,24 +14,13 @@ fn every_model_shader_links_with_its_stage() {
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
-    if std::process::Command::new("glslangValidator")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipping: glslangValidator is not on PATH");
+    if glslang_missing() {
         return;
     }
-    let source = TagSource::LooseFolder {
-        root,
-        game: Some(crate::core::game::GameId::HaloCe),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
-    };
+    let source = kit_source_at(root, GameId::HaloCe);
     let common = read_common(&crate::app::model_preview::load::TagReader::new(&source))
         .expect("the kit's model shader translates");
-    let dir = crate::core::test_kits::unique_temp_dir("ce_model_shaders");
-    let (vertex, pixel) = (dir.join("pass.vert"), dir.join("pass.frag"));
-    std::fs::write(&vertex, Dx9VertexStage::CeModel.source(PASS_GLSL_VERSION)).unwrap();
+    let vertex = Dx9VertexStage::CeModel.source(PASS_GLSL_VERSION);
     for (environment, mask, function, before) in (0..2).flat_map(|environment| {
         (0..9).flat_map(move |mask| {
             (0..3).flat_map(move |function| {
@@ -39,18 +29,7 @@ fn every_model_shader_links_with_its_stage() {
         })
     }) {
         let call = format!("ShaderModel(i, {environment}, {mask}, {function}, {before}, false)");
-        std::fs::write(&pixel, common.entry(&call)).unwrap();
-        let output = std::process::Command::new("glslangValidator")
-            .arg("-l")
-            .arg(&vertex)
-            .arg(&pixel)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{call} does not link:\n{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
+        assert_links_under_glslang(&call, &vertex, &common.entry(&call));
     }
 }
 
@@ -78,39 +57,17 @@ fn active_camo_links_with_its_stage() {
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
-    if std::process::Command::new("glslangValidator")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipping: glslangValidator is not on PATH");
+    if glslang_missing() {
         return;
     }
-    let source = TagSource::LooseFolder {
-        root,
-        game: Some(crate::core::game::GameId::HaloCe),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
-    };
+    let source = kit_source_at(root, GameId::HaloCe);
     let settings = read_ce_camo_settings(&crate::app::model_preview::load::TagReader::new(&source))
         .expect("the kit's camo reads");
     assert!(settings.refraction > 0.0);
     assert!(settings.distortion.is_some());
     let pass = ce_camo_pass(&settings, false, &mut |_, _| None);
-    let dir = crate::core::test_kits::unique_temp_dir("ce_active_camo");
-    let (vertex, pixel) = (dir.join("pass.vert"), dir.join("pass.frag"));
-    std::fs::write(&vertex, pass.stage.source(PASS_GLSL_VERSION)).unwrap();
-    std::fs::write(&pixel, pass.fragment.as_bytes()).unwrap();
-    let output = std::process::Command::new("glslangValidator")
-        .arg("-l")
-        .arg(&vertex)
-        .arg(&pixel)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+    let vertex = pass.stage.source(PASS_GLSL_VERSION);
+    assert_links_under_glslang("the camo pass", &vertex, &pass.fragment);
 }
 
 /// With `BLAM_TEST_HCEEK`: every transparent shader in the kit translates
@@ -120,22 +77,11 @@ fn every_transparent_shader_links_with_its_stage() {
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
-    if std::process::Command::new("glslangValidator")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipping: glslangValidator is not on PATH");
+    if glslang_missing() {
         return;
     }
     let tags = root;
-    let source = TagSource::LooseFolder {
-        root: tags.clone(),
-        game: Some(crate::core::game::GameId::HaloCe),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
-    };
-    let dir = crate::core::test_kits::unique_temp_dir("ce_transparent_shaders");
-    let (vertex, pixel) = (dir.join("pass.vert"), dir.join("pass.frag"));
+    let source = kit_source_at(tags.clone(), GameId::HaloCe);
     let mut folders = vec![tags.clone()];
     let mut drawn = std::collections::HashSet::new();
     let mut shaders = 0;
@@ -182,20 +128,9 @@ fn every_transparent_shader_links_with_its_stage() {
                 if !drawn.insert((pass.stage, pass.fragment.to_string())) {
                     continue;
                 }
-                std::fs::write(&vertex, pass.stage.source(PASS_GLSL_VERSION)).unwrap();
-                std::fs::write(&pixel, pass.fragment.as_bytes()).unwrap();
-                let output = std::process::Command::new("glslangValidator")
-                    .arg("-l")
-                    .arg(&vertex)
-                    .arg(&pixel)
-                    .output()
-                    .unwrap();
-                assert!(
-                    output.status.success(),
-                    "{} does not link:\n{}",
-                    path.display(),
-                    String::from_utf8_lossy(&output.stdout)
-                );
+                let vertex = pass.stage.source(PASS_GLSL_VERSION);
+                let name = path.display().to_string();
+                assert_links_under_glslang(&name, &vertex, &pass.fragment);
             }
         }
     }

@@ -88,14 +88,14 @@ pub(in crate::app::model_preview) fn advance_ce_effects(
 /// A Halo CE sprite through the `effect` shader: its map, framebuffer blend
 /// function and nonlinear tint, each corner's color, its corners, and the
 /// shader's second map.
-type CeSprite = (
-    glow::NativeTexture,
-    ce::blend::FramebufferBlend,
-    bool,
-    [[f32; 4]; 4],
-    [[f32; 5]; 4],
-    Option<ce::sprite_sheet::CeSecondaryDraw>,
-);
+pub(in crate::app::model_preview) struct CeSprite {
+    texture: glow::NativeTexture,
+    blend: ce::blend::FramebufferBlend,
+    nonlinear: bool,
+    colors: [[f32; 4]; 4],
+    corners: [[f32; 5]; 4],
+    secondary: Option<ce::sprite_sheet::CeSecondaryDraw>,
+}
 
 /// What one of Halo CE's transparent groups draws.
 pub(in crate::app::model_preview) enum CeGroupDraw {
@@ -169,48 +169,57 @@ fn bounds_middle<'a>(quads: impl Iterator<Item = &'a [[f32; 5]; 4]>) -> [f32; 3]
 }
 
 /// Which source a sprite group comes from, in [`CeSpriteGroups`]' keys.
-const CE_LIGHTNING: u8 = 0;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SpriteSource {
+    Lightning,
+    EffectSystem,
+    System,
+    Glow,
+    Contrail,
+    Particle,
+}
 
-const CE_EFFECT_SYSTEM: u8 = 1;
-
-const CE_SYSTEM: u8 = 2;
-
-const CE_GLOW: u8 = 3;
-
-const CE_CONTRAIL: u8 = 4;
-
-const CE_PARTICLE: u8 = 5;
+/// One group of sprites, as the game submits them together.
+struct SpriteGroup {
+    /// The group's `sort bias`.
+    sort_bias: bool,
+    /// Whether its centroid is the middle of its bounds rather than the mean.
+    by_bounds: bool,
+    sprites: Vec<CeSprite>,
+}
 
 /// Sprites gathered into the groups the game submits them in, in the order
 /// each group first appears.
 #[derive(Default)]
 struct CeSpriteGroups {
-    /// Each group's `sort bias`, whether its centroid is the middle of its
-    /// bounds rather than the mean, and its sprites.
-    groups: Vec<(bool, bool, Vec<CeSprite>)>,
-    by_key: HashMap<(u8, usize, usize), usize>,
+    groups: Vec<SpriteGroup>,
+    by_key: HashMap<(SpriteSource, usize, usize), usize>,
 }
 
 impl CeSpriteGroups {
     fn push(
         &mut self,
-        key: (u8, usize, usize),
+        key: (SpriteSource, usize, usize),
         sort_bias: bool,
         by_bounds: bool,
         sprite: CeSprite,
     ) {
         let at = *self.by_key.entry(key).or_insert_with(|| {
-            self.groups.push((sort_bias, by_bounds, Vec::new()));
+            self.groups.push(SpriteGroup {
+                sort_bias,
+                by_bounds,
+                sprites: Vec::new(),
+            });
             self.groups.len() - 1
         });
-        self.groups[at].2.push(sprite);
+        self.groups[at].sprites.push(sprite);
     }
 
     fn sorted_by(self, view: &common::view::ViewFrame) -> impl Iterator<Item = CeGroup> {
         self.groups
             .into_iter()
-            .map(move |(sort_bias, by_bounds, sprites)| {
-                let corners = sprites.iter().map(|sprite| &sprite.4);
+            .map(move |SpriteGroup { sort_bias, by_bounds, sprites }| {
+                let corners = sprites.iter().map(|sprite| &sprite.corners);
                 let centroid = if by_bounds {
                     bounds_middle(corners)
                 } else {
@@ -263,11 +272,7 @@ pub(in crate::app::model_preview) fn ce_groups(
     ce.simulations
         .contrails
         .advance(contrails, switched, bones, ground, frame.time);
-    let change_colors = |object: u8| {
-        states
-            .get(object as usize)
-            .map_or([[1.0; 3]; 4], |state| state.change_colors)
-    };
+    let change_colors = |object: u8| frame.ce.state_of(object).1;
     let mut sprites = CeSpriteGroups::default();
     // Made afresh every frame, as the game draws it.
     let seed = (frame.time * 1000.0) as u32;
@@ -276,19 +281,17 @@ pub(in crate::app::model_preview) fn ce_groups(
             continue;
         };
         let seed = seed.wrapping_add(index as u32 * 7919);
-        let state = states.get(usize::from(lightning.object));
-        let outputs = state.map_or([0.0; 4], |state| state.outputs);
-        let colors = state.map_or([[1.0; 3]; 4], |state| state.change_colors);
+        let (outputs, colors) = frame.ce.state_of(lightning.object);
         for quad in lightning.quads(&outputs, &colors, bones, view, seed) {
-            let sprite = (
+            let sprite = CeSprite {
                 texture,
-                lightning.blend,
-                lightning.nonlinear_tint,
-                quad.colors,
-                quad.corners,
-                None,
-            );
-            sprites.push((CE_LIGHTNING, index, 0), lightning.sort_bias, true, sprite);
+                blend: lightning.blend,
+                nonlinear: lightning.nonlinear_tint,
+                colors: quad.colors,
+                corners: quad.corners,
+                secondary: None,
+            };
+            sprites.push((SpriteSource::Lightning, index, 0), lightning.sort_bias, true, sprite);
         }
     }
     // `particle_systems_render`, for those effects' parts made.
@@ -308,16 +311,16 @@ pub(in crate::app::model_preview) fn ce_groups(
             .copied()
             .flatten();
         if let Some(texture) = texture {
-            let sprite = (
+            let sprite = CeSprite {
                 texture,
-                quad.blend,
-                quad.nonlinear_tint,
-                [quad.color; 4],
-                quad.corners,
-                quad.secondary,
-            );
+                blend: quad.blend,
+                nonlinear: quad.nonlinear_tint,
+                colors: [quad.color; 4],
+                corners: quad.corners,
+                secondary: quad.secondary,
+            };
             sprites.push(
-                (CE_EFFECT_SYSTEM, quad.group, 0),
+                (SpriteSource::EffectSystem, quad.group, 0),
                 quad.sort_bias,
                 false,
                 sprite,
@@ -350,15 +353,15 @@ pub(in crate::app::model_preview) fn ce_groups(
                 .copied()
                 .flatten();
             if let Some(texture) = texture {
-                let sprite = (
+                let sprite = CeSprite {
                     texture,
-                    quad.blend,
-                    quad.nonlinear_tint,
-                    [quad.color; 4],
-                    quad.corners,
-                    quad.secondary,
-                );
-                sprites.push((CE_SYSTEM, quad.group, 0), quad.sort_bias, false, sprite);
+                    blend: quad.blend,
+                    nonlinear: quad.nonlinear_tint,
+                    colors: [quad.color; 4],
+                    corners: quad.corners,
+                    secondary: quad.secondary,
+                };
+                sprites.push((SpriteSource::System, quad.group, 0), quad.sort_bias, false, sprite);
             }
         }
     }
@@ -376,17 +379,17 @@ pub(in crate::app::model_preview) fn ce_groups(
     for (index, quad) in ce.simulations.glows.quads(glows, view, pixel) {
         if let Some(texture) = ce.textures.glows.get(index).copied().flatten() {
             sprites.push(
-                (CE_GLOW, index, 0),
+                (SpriteSource::Glow, index, 0),
                 false,
                 false,
-                (
+                CeSprite {
                     texture,
-                    ce::blend::FramebufferBlend::Add,
-                    false,
-                    quad.colors,
-                    quad.corners,
-                    None,
-                ),
+                    blend: ce::blend::FramebufferBlend::Add,
+                    nonlinear: false,
+                    colors: quad.colors,
+                    corners: quad.corners,
+                    secondary: None,
+                },
             );
         }
     }
@@ -406,16 +409,16 @@ pub(in crate::app::model_preview) fn ce_groups(
             .copied()
             .flatten();
         if let Some(texture) = texture {
-            let sprite = (
+            let sprite = CeSprite {
                 texture,
-                contrail.def.blend,
-                contrail.def.nonlinear_tint,
-                quad.colors,
-                quad.corners,
-                None,
-            );
+                blend: contrail.def.blend,
+                nonlinear: contrail.def.nonlinear_tint,
+                colors: quad.colors,
+                corners: quad.corners,
+                secondary: None,
+            };
             sprites.push(
-                (CE_CONTRAIL, quad.contrail, 0),
+                (SpriteSource::Contrail, quad.contrail, 0),
                 contrail.def.sort_bias,
                 false,
                 sprite,
@@ -432,16 +435,16 @@ pub(in crate::app::model_preview) fn ce_groups(
             .copied()
             .flatten();
         if let Some(texture) = texture {
-            let sprite = (
+            let sprite = CeSprite {
                 texture,
-                quad.blend,
-                quad.nonlinear_tint,
-                [quad.color; 4],
-                quad.corners,
-                quad.secondary,
-            );
+                blend: quad.blend,
+                nonlinear: quad.nonlinear_tint,
+                colors: [quad.color; 4],
+                corners: quad.corners,
+                secondary: quad.secondary,
+            };
             sprites.push(
-                (CE_PARTICLE, quad.effect, quad.def),
+                (SpriteSource::Particle, quad.effect, quad.def),
                 quad.sort_bias,
                 false,
                 sprite,
@@ -597,15 +600,22 @@ unsafe fn draw_ce_sprites(
         let zsprite_w = camera.scale * camera.perspective;
         let keys: Vec<Option<(glow::NativeTexture, ce::blend::FramebufferBlend, bool)>> = sprites
             .iter()
-            .map(|(texture, function, nonlinear, _, _, secondary)| {
-                secondary
+            .map(|sprite| {
+                sprite
+                    .secondary
                     .is_none()
-                    .then_some((*texture, *function, *nonlinear))
+                    .then_some((sprite.texture, sprite.blend, sprite.nonlinear))
             })
             .collect();
         let mut vertices: Vec<[f32; CE_EFFECT_FLOATS]> = Vec::new();
         for run in sprite_runs(&keys) {
-            let (texture, function, nonlinear, _, _, secondary) = &sprites[run.start];
+            let CeSprite {
+                texture,
+                blend: function,
+                nonlinear,
+                secondary,
+                ..
+            } = &sprites[run.start];
             // A second map that would not upload draws as none, not as black.
             let secondary = secondary.as_ref().and_then(|draw| {
                 let key = Arc::as_ptr(&draw.map) as usize;
@@ -642,7 +652,7 @@ unsafe fn draw_ce_sprites(
             gl.uniform_1_i32(effect_gl.blend.as_ref(), function.shader_number());
             gl.uniform_1_i32(effect_gl.nonlinear.as_ref(), i32::from(*nonlinear));
             vertices.clear();
-            for (_, _, _, colors, corners, _) in &sprites[run] {
+            for CeSprite { colors, corners, .. } in &sprites[run] {
                 vertices.extend(strip_quad_triangles(sprite_vertices(
                     camera, *corners, *colors,
                 )));
@@ -777,21 +787,21 @@ mod tests {
         let view = looking_along_x();
         let texture = glow::NativeTexture(std::num::NonZeroU32::new(1).unwrap());
         let at = |x: f32| {
-            (
+            CeSprite {
                 texture,
-                ce::blend::FramebufferBlend::AlphaBlend,
-                false,
-                [[1.0; 4]; 4],
-                [[x, 0.0, 0.0, 0.0, 0.0]; 4],
-                None,
-            )
+                blend: ce::blend::FramebufferBlend::AlphaBlend,
+                nonlinear: false,
+                colors: [[1.0; 4]; 4],
+                corners: [[x, 0.0, 0.0, 0.0, 0.0]; 4],
+                secondary: None,
+            }
         };
         let mut sprites = CeSpriteGroups::default();
-        sprites.push((CE_PARTICLE, 7, 0), false, false, at(2.0));
-        sprites.push((CE_LIGHTNING, 0, 0), false, true, at(1.0));
-        sprites.push((CE_PARTICLE, 7, 0), false, false, at(6.0));
-        sprites.push((CE_LIGHTNING, 0, 0), false, true, at(9.0));
-        sprites.push((CE_LIGHTNING, 0, 0), false, true, at(9.0));
+        sprites.push((SpriteSource::Particle, 7, 0), false, false, at(2.0));
+        sprites.push((SpriteSource::Lightning, 0, 0), false, true, at(1.0));
+        sprites.push((SpriteSource::Particle, 7, 0), false, false, at(6.0));
+        sprites.push((SpriteSource::Lightning, 0, 0), false, true, at(9.0));
+        sprites.push((SpriteSource::Lightning, 0, 0), false, true, at(9.0));
         let groups: Vec<CeGroup> = sprites.sorted_by(&view).collect();
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].z_sort, -4.0, "the particles' mean");

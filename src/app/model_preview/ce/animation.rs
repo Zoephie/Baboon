@@ -1,7 +1,7 @@
 //! Halo CE's animations: the object's `model_animations`, decoded as tool's
 //! JMA export would, with the rest pose from its gbxmodel.
 
-use super::super::super::TagSource;
+use crate::app::TagSource;
 use super::super::animation::{DecodedAnimationPose, PreviewAnimationEntry};
 use super::super::{load_referenced_tag_from_source, object_reference};
 use blam_tags::animation::classic::{CeAnimation, CeAnimations};

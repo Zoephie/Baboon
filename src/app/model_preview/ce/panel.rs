@@ -378,7 +378,10 @@ pub(in crate::app::model_preview) fn draw_ce_weapon_picker(
         "Weapon",
         label_width,
         salt,
-        options.as_deref(),
+        options
+            .as_ref()
+            .map(|options| options.iter().collect::<Vec<_>>())
+            .as_deref(),
         held.as_deref(),
     );
     if pick.opened && options.is_none() {
@@ -388,6 +391,6 @@ pub(in crate::app::model_preview) fn draw_ce_weapon_picker(
         carry_through_reload(data, state);
         state.weapon = choice;
     }
-    let held = state.loaded_weapon.clone();
+    let held = state.loaded.weapon.clone();
     draw_held_regions(ui, data, state, &mut rows, held.as_deref());
 }

@@ -1,7 +1,7 @@
 //! The variant, region and permutation selection: which variant and
 //! permutations a preview starts in, and which regions it draws.
 
-use super::super::ModelVariantRegionChoice;
+use crate::app::ModelVariantRegionChoice;
 use super::{
     ModelPreviewData, ModelPreviewLayer, ModelPreviewState, ModelRegionSelection,
     ModelVariantPreview, PHYSICS_REGION, RenderModelPreview, RenderModelPreviewRegion,

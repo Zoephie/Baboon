@@ -108,6 +108,13 @@ pub(crate) fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -
         .map(|_| &value[prefix.len()..])
 }
 
+/// A tag path as two spellings of one tag compare: `\` separators, ASCII
+/// letter case folded. `Objects/Props\Crate` and `objects\props\crate`
+/// are the same. For comparing; never written.
+pub(crate) fn comparable(path: &str) -> String {
+    path.replace('/', "\\").to_ascii_lowercase()
+}
+
 /// A tag path's last segment: `objects\props\crate` is `crate`.
 pub(crate) fn name(path: &str) -> &str {
     path.rsplit_once(SEPARATOR).map_or(path, |(_, name)| name)
@@ -167,6 +174,13 @@ pub(crate) fn from_input(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_spellings_of_one_tag_compare_the_same() {
+        assert_eq!(comparable("Objects/Props\\Crate"), "objects\\props\\crate");
+        assert_eq!(comparable("objects\\props\\crate"), comparable("OBJECTS/PROPS/CRATE"));
+        assert_ne!(comparable("objects\\props\\crate"), comparable("objects\\props\\crates"));
+    }
 
     #[test]
     fn a_folder_strips_whole_segments_whatever_their_case() {

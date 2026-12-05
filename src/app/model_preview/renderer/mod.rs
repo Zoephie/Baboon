@@ -72,6 +72,7 @@ unsafe fn drain_gl_errors(gl: &glow::Context) -> Vec<String> {
     let mut errors = Vec::new();
     // A lost context can return an error forever.
     for _ in 0..8 {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let error = unsafe { gl.get_error() };
         if error == glow::NO_ERROR {
             break;
@@ -98,6 +99,7 @@ pub(in crate::app::model_preview) fn paint_model_gl(
         return;
     }
 
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         gl.enable(glow::SCISSOR_TEST);
         gl.scissor(left, bottom, right - left, top - bottom);
@@ -125,14 +127,18 @@ pub(in crate::app::model_preview) fn paint_model_gl(
             return;
         }
         // What was raised before the preview drew is not the preview's.
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe { drain_gl_errors(gl) };
         renderer.core.notes.clear();
         // A panic part way through leaves the scene target bound; what the
         // frame drew into goes back, so the rest of the window still draws.
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let state = unsafe { PostScope::capture(gl) };
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             renderer.paint(gl, frame)
         }));
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let errors = unsafe { drain_gl_errors(gl) };
         if !errors.is_empty() {
             renderer
@@ -155,6 +161,7 @@ pub(in crate::app::model_preview) fn paint_model_gl(
         let resident = &renderer.core.lru;
         notes.retain(|&id, _| id == frame.geometry_id || resident.holds(id));
         if let Err(panic) = painted {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             unsafe {
                 state.restore(gl);
                 gl.use_program(None);
@@ -227,6 +234,7 @@ impl ModelGlRenderer {
     /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn paint(&mut self, gl: &glow::Context, frame: &ModelGpuFrame) {
         self.games.of(frame).begin(frame);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let Some((slot, uploaded)) = self.core.acquire_frame_slot(gl, frame) else {
                 return;

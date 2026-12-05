@@ -1,7 +1,7 @@
 //! The viewport with its stats footer.
 
-use super::super::super::ui_kit::button_icons::{ButtonIcon, icon_button};
-use super::super::super::ui_kit::style::{
+use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button};
+use crate::app::ui_kit::style::{
     foundation_input_edge, foundation_section_bar, subtle_dark, text_dark,
 };
 use super::super::{

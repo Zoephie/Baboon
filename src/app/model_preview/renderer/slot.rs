@@ -134,6 +134,9 @@ pub(in crate::app::model_preview) struct ModelGpuSlot {
     pub(in crate::app::model_preview) uploads: u64,
     /// Per batch, where its transparent passes sort from.
     pub(in crate::app::model_preview) sort_points: Vec<[f32; 3]>,
+    /// The vertices [`Self::rewrite_vertices`] sends, kept so a moving
+    /// sheet does not allocate them every frame.
+    cloth_vertices: Vec<RenderModelPreviewVertex>,
     /// Where particles land: [`particle_ground`] of the uploaded mesh, found
     /// with it rather than over every vertex on every frame.
     pub(in crate::app::model_preview) particle_ground: f32,
@@ -170,6 +173,7 @@ impl ModelGpuSlot {
         gl: &glow::Context,
         program: glow::NativeProgram,
     ) -> Result<Self, String> {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             // Everything is made before anything is bound, and a failure
             // deletes what was made, so a slot that cannot be had leaves
@@ -231,6 +235,7 @@ impl ModelGpuSlot {
                 mesh_id: None,
                 uploads: 0,
                 sort_points: Vec::new(),
+                cloth_vertices: Vec::new(),
                 particle_ground: 0.0,
                 vertex_array,
                 vertex_buffer,
@@ -268,17 +273,19 @@ impl ModelGpuSlot {
     ///
     /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn rewrite_vertices(
-        &self,
+        &mut self,
         gl: &glow::Context,
         frame: &ModelGpuFrame,
         first: usize,
-        moved: impl IntoIterator<Item = cloth::MovedClothVertex>,
+        moved: impl IntoIterator<Item = cloth::MovedClothVertex, IntoIter: ExactSizeIterator>,
     ) {
-        let moved: Vec<_> = moved.into_iter().collect();
+        let moved = moved.into_iter();
         let Some(loaded) = frame.preview.vertices.get(first..first + moved.len()) else {
             return;
         };
-        let mut vertices = loaded.to_vec();
+        let vertices = &mut self.cloth_vertices;
+        vertices.clear();
+        vertices.extend_from_slice(loaded);
         for (vertex, (position, normal, binormal)) in vertices.iter_mut().zip(moved) {
             vertex.position = position;
             vertex.normal = normal;
@@ -287,9 +294,10 @@ impl ModelGpuSlot {
             }
         }
         let offset = first * size_of::<RenderModelPreviewVertex>();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vertex_buffer));
-            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, offset as i32, slice_bytes(&vertices));
+            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, offset as i32, slice_bytes(vertices));
         }
     }
 
@@ -300,6 +308,7 @@ impl ModelGpuSlot {
         self.mesh_id = Some(frame.mesh_id);
         self.sort_points = sort_points(&frame.preview);
         self.particle_ground = particle_ground(&frame.preview);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.bind_vertex_array(Some(self.vertex_array));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vertex_buffer));
@@ -337,6 +346,7 @@ impl ModelGpuSlot {
         if self.flare_geometry == Some(frame.geometry_id) {
             return;
         }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let drained = self
                 .particle_textures
@@ -452,6 +462,7 @@ impl ModelGpuSlot {
             return;
         }
         let (vertices, axis_start) = grid_line_vertices(&frame.preview);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.grid_vertex_buffer));
             gl.buffer_data_u8_slice(
@@ -507,6 +518,7 @@ impl ModelGpuSlot {
                     uploaded.uv_scales[index] = image.scale;
                     let key = (Arc::as_ptr(&image.rgba) as usize, image.repeat_x, image.repeat_y);
                     uploaded.textures[index] =
+                        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
                         slots.get(key, || Arc::clone(&image.rgba), || unsafe { upload_image(gl, &Image::Flat(image.clone())) });
                 }
                 uploaded.detail = material.detail;
@@ -521,6 +533,7 @@ impl ModelGpuSlot {
                                     passes_shared.get(
                                         Arc::as_ptr(image) as usize,
                                         || Arc::clone(image),
+                                        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
                                         || unsafe { upload_image(gl, image) },
                                     )
                                 })
@@ -533,6 +546,7 @@ impl ModelGpuSlot {
                 uploaded
             })
             .collect();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             self.slot_pool.finish(gl);
             self.pass_pool.finish(gl);
@@ -594,6 +608,7 @@ impl<K: std::hash::Hash + Eq + Clone, A> TexturePool<K, A> {
         self.entries.retain(|key, (_, texture)| {
             let keep = used.contains(key);
             if !keep {
+                // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
                 unsafe { gl.delete_texture(*texture) };
             }
             keep
@@ -663,6 +678,7 @@ mod tests {
         let take = |pool: &mut TexturePool<usize, ()>, image: usize, uploads: &mut usize| {
             pool.get(image, || (), || {
                 *uploads += 1;
+                // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
                 unsafe { gl.create_texture().ok() }
             })
         };
@@ -670,6 +686,7 @@ mod tests {
         let first = take(&mut pool, 1, &mut uploads);
         assert_eq!(take(&mut pool, 1, &mut uploads), first, "a second binding shares the texture");
         take(&mut pool, 2, &mut uploads);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe { pool.finish(&gl) };
         assert_eq!((uploads, pool.len()), (2, 2));
 
@@ -677,6 +694,7 @@ mod tests {
         pool.begin();
         assert_eq!(take(&mut pool, 1, &mut uploads), first, "kept from the upload before");
         take(&mut pool, 3, &mut uploads);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe { pool.finish(&gl) };
         assert_eq!(uploads, 3, "only the new image went up");
         assert_eq!(pool.len(), 2, "the image no longer bound went");

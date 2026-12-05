@@ -16,6 +16,7 @@ impl PostScope {
     ///
     /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn capture(gl: &glow::Context) -> Self {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let (mut viewport, mut scissor) = ([0; 4], [0; 4]);
             gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
@@ -38,6 +39,7 @@ impl PostScope {
     ///
     /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn restore(&self, gl: &glow::Context) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, self.framebuffer);
             let [x, y, width, height] = self.viewport;
@@ -65,6 +67,7 @@ mod gl_tests {
         use crate::app::model_preview::gl::scope::PostScope;
         use crate::app::model_preview::gl::target::{ColorTarget, Sampling, Texels};
         let gl = headless_gl();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let found = ColorTarget::new(&gl, [8, 8], Texels::RGBA8, Sampling::NEAREST).unwrap();
             let other = ColorTarget::new(&gl, [8, 8], Texels::RGBA8, Sampling::NEAREST).unwrap();

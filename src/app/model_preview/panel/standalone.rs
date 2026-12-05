@@ -1,7 +1,7 @@
 //! Chimp's standalone mesh viewer, which draws an Unreal mesh with no tag.
 
-use super::super::super::ui_kit::checkbox::ThemedCheckbox;
-use super::super::super::ui_kit::style::subtle_dark;
+use crate::app::ui_kit::checkbox::ThemedCheckbox;
+use crate::app::ui_kit::style::subtle_dark;
 use super::super::{
     ModelPreviewData, ModelPreviewState, ModelRenderMode, RenderModelPreview,
     draw_model_viewport, min_preview_scale, model_preview_data,

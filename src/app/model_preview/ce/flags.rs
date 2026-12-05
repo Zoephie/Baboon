@@ -231,29 +231,36 @@ fn cell_shapes(
         }
     }
     let trailing = root.read_int_any("trailing edge shape").unwrap_or(0) as i32;
+    let offset = root.read_int_any("trailing edge shape offset").unwrap_or(0) as i32;
+    cut_trailing_edge(&mut cells, width, height, trailing, offset);
+    cells
+}
+
+/// `flag_set_trailing_shape`: the cells of a `width` by `height` flag cut to
+/// its `trailing edge shape` (0 none), moved by its `offset`.
+fn cut_trailing_edge(cells: &mut [i32], width: usize, height: usize, trailing: i32, offset: i32) {
+    let (w, h) = (width as i32, height as i32);
     if trailing != 0 {
         let size = if trailing == 3 || trailing == 4 {
             h - 1
         } else {
             h >> 1
         };
-        let offset = root.read_int_any("trailing edge shape offset").unwrap_or(0) as i32;
         let x = (w + offset - size - 1).max(0);
         match trailing {
             1 => {
-                tesselate_region(&mut cells, width, height, x, 0, size, 2);
-                tesselate_region(&mut cells, width, height, x, size, size, 3);
+                tesselate_region(cells, width, height, x, 0, size, 2);
+                tesselate_region(cells, width, height, x, size, size, 3);
             }
             2 => {
-                tesselate_region(&mut cells, width, height, x, 0, size, 3);
-                tesselate_region(&mut cells, width, height, x, size, size, 2);
+                tesselate_region(cells, width, height, x, 0, size, 3);
+                tesselate_region(cells, width, height, x, size, size, 2);
             }
-            3 => tesselate_region(&mut cells, width, height, x, 0, size, 3),
-            4 => tesselate_region(&mut cells, width, height, x, 0, size, 2),
+            3 => tesselate_region(cells, width, height, x, 0, size, 3),
+            4 => tesselate_region(cells, width, height, x, 0, size, 2),
             _ => {}
         }
     }
-    cells
 }
 
 /// The flags among `object`'s widgets, added to `preview` as meshes.
@@ -492,4 +499,27 @@ fn mesh(flag: &CeFlagAt, running: &RunningFlag) -> Vec<([f32; 3], [f32; 3])> {
             (place(x, y), normal)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each trailing edge shape cuts a 3 by 3 flag's four cells (column by
+    /// column) as `flag_set_trailing_shape` does: 0 two triangles, 1 none,
+    /// 2 and 3 the triangle each region keeps.
+    #[test]
+    fn each_trailing_edge_shape_cuts_its_cells() {
+        for (trailing, want) in [
+            (0, [0, 0, 0, 0]),
+            (1, [0, 0, 2, 3]),
+            (2, [0, 0, 3, 2]),
+            (3, [3, 0, 1, 3]),
+            (4, [0, 2, 2, 1]),
+        ] {
+            let mut cells = vec![0; 4];
+            cut_trailing_edge(&mut cells, 3, 3, trailing, 0);
+            assert_eq!(cells, want, "trailing edge shape {trailing}");
+        }
+    }
 }

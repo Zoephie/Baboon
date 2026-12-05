@@ -1,6 +1,6 @@
 //! The game table: what each game's renderer is handed per frame, the trait it implements, and the route from a preview to its game.
 
-use super::super::super::GameId;
+use crate::app::GameId;
 use super::super::dx9::render::Dx9Pipeline;
 use super::super::gen3::render::Gen3Pipeline;
 use super::super::{
@@ -104,6 +104,7 @@ impl GameRenders {
             h4,
         } = self;
         for game in [plain as &mut dyn GameRender, ce, h2, h3, reach, h4] {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             unsafe { game.slot_released(gl, slot) };
         }
     }
@@ -132,6 +133,7 @@ pub(super) unsafe fn game_flare_images(
     frame: &ModelGpuFrame,
 ) -> Vec<Vec<Option<glow::NativeTexture>>> {
     match Route::of(&frame.preview) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         Route::Halo4 => unsafe { h4::flares::pass::h4_flare_images(gl, frame) },
         _ => Vec::new(),
     }

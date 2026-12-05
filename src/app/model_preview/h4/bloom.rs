@@ -10,7 +10,7 @@
 //! pass steps by, the source's.
 
 use super::super::gl::chain::{ScreenChain, SurfaceSet, divided};
-use super::super::gl::pass_state::PassState;
+use super::super::gl::pass_state::{PassState, TextureUnit};
 use eframe::glow::{self, HasContext};
 
 /// What a chain runs on: a camera fx's bloom fields.
@@ -229,7 +229,7 @@ impl H4Bloom {
             gl.uniform_1_i32(uniform("grading").as_ref(), 2);
             PassState::new()
                 .texture_on(
-                    glow::TEXTURE2,
+                    TextureUnit(2),
                     glow::TEXTURE_3D,
                     grading.map(|grading| grading.texture).or(self.no_volume),
                 )
@@ -303,7 +303,7 @@ impl H4Bloom {
             chain.blur(gl, small2, small, BLUR, ones);
 
             PassState::new()
-                .texture_on(glow::TEXTURE2, glow::TEXTURE_3D, None)
+                .texture_on(TextureUnit(2), glow::TEXTURE_3D, None)
                 .apply(gl);
             chain.end(gl, &run, scene);
             // `small` holds `blur_11_horizontal` of the result.
