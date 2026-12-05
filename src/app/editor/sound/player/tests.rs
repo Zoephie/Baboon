@@ -273,7 +273,7 @@ impl Harness {
             .shapes
             .iter()
             .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Mesh(mesh) => Some(mesh),
+                egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() => Some(mesh),
                 _ => None,
             })
             .flat_map(|mesh| {

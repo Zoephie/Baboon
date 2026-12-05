@@ -1639,6 +1639,9 @@ mod tests {
                 egui::Shape::Rect(rect) if rect.fill_texture_id() != egui::TextureId::default() => {
                     Some(rect.fill_texture_id())
                 }
+                // The painted icon arrives as a textured mesh, the button's
+                // image as a textured rect: both count.
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.texture_id),
                 _ => None,
             }));
             painted.extend(super::super::icon_cache::cached(&ctx).into_iter().map(|(_, texture)| texture));
