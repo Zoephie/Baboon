@@ -1201,12 +1201,20 @@ mod tests {
         ReviewedCatalogHandle::embedded().expect("the engine's mapping catalog parses")
     }
 
-    fn reach_to_ce() -> Vec<PairReportHandle> {
+    /// Reach to Campaign Evolved, analysed afresh for a test that changes it.
+    fn analyze_reach_to_ce() -> Vec<PairReportHandle> {
         let catalog = catalog();
         vec![
             analyze_pair(&definitions(), &catalog, "haloreach_mcc", "haloce_evolved")
                 .expect("analyze Reach to Campaign Evolved"),
         ]
+    }
+
+    /// [`analyze_reach_to_ce`], once for every test that only reads it: each
+    /// analysis rebuilds both games' layouts for every shared group.
+    fn reach_to_ce() -> &'static [PairReportHandle] {
+        static REPORTS: std::sync::OnceLock<Vec<PairReportHandle>> = std::sync::OnceLock::new();
+        REPORTS.get_or_init(analyze_reach_to_ce)
     }
 
     /// Regenerating from the pinned submodule must reproduce the checked-in
@@ -1765,7 +1773,7 @@ mod tests {
     /// digest left out still makes the checked-in database stale.
     #[test]
     fn the_digest_changes_when_any_stored_column_does() {
-        let mut reports = reach_to_ce();
+        let mut reports = analyze_reach_to_ce();
         let before = content_digest(&reports);
         let PairReportHandle(report) = &mut reports[0];
         let group = report

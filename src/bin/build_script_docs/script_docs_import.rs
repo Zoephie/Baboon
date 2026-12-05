@@ -426,7 +426,21 @@ fn fill_database(source_root: &Path, transaction: &Transaction) -> Result<(), St
         let docs = parse_document(&text);
         let names: BTreeSet<String> = docs.functions.iter().map(|doc| doc.name.clone()).collect();
         for (order, function) in docs.functions.iter().enumerate() {
-            transaction.execute("INSERT INTO functions(game_id,name,return_type,signature,description,network_safe,source_order) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![game_id, function.name, function.return_type, function.signature, function.description, function.network_safe, order as i64]).map_err(|e| e.to_string())?;
+            transaction
+                .execute(
+                    "INSERT INTO functions(game_id,name,return_type,signature,description,network_safe,source_order) \
+                     VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                    params![
+                        game_id,
+                        function.name,
+                        function.return_type,
+                        function.signature,
+                        function.description,
+                        function.network_safe,
+                        order as i64
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
             for (role_order, value_type) in function.types.iter().enumerate() {
                 insert_type_usage(
                     transaction,
@@ -443,7 +457,20 @@ fn fill_database(source_root: &Path, transaction: &Transaction) -> Result<(), St
             }
         }
         for (order, global) in docs.globals.iter().enumerate() {
-            transaction.execute("INSERT INTO globals(game_id,name,value_type,signature,description,source_order) VALUES(?1,?2,?3,?4,?5,?6)", params![game_id, global.name, global.value_type, global.signature, global.description, order as i64]).map_err(|e| e.to_string())?;
+            transaction
+                .execute(
+                    "INSERT INTO globals(game_id,name,value_type,signature,description,source_order) \
+                     VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![
+                        game_id,
+                        global.name,
+                        global.value_type,
+                        global.signature,
+                        global.description,
+                        order as i64
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
             insert_type_usage(
                 transaction,
                 game_id,
@@ -470,7 +497,19 @@ fn fill_database(source_root: &Path, transaction: &Transaction) -> Result<(), St
         }
         for values in examples.values() {
             for example in values {
-                transaction.execute("INSERT INTO examples(game_id,function_name,source_file,source_line,code) VALUES(?1,?2,?3,?4,?5)", params![game_id, example.function_name, example.source_file, example.source_line as i64, example.code]).map_err(|e| e.to_string())?;
+                transaction
+                    .execute(
+                        "INSERT INTO examples(game_id,function_name,source_file,source_line,code) \
+                         VALUES(?1,?2,?3,?4,?5)",
+                        params![
+                            game_id,
+                            example.function_name,
+                            example.source_file,
+                            example.source_line as i64,
+                            example.code
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
             }
         }
     }
@@ -510,7 +549,13 @@ fn insert_type_usage(
             params![game, value_type],
         )
         .map_err(|e| e.to_string())?;
-    connection.execute("INSERT OR IGNORE INTO type_usages(game_id,type_name,role,symbol_name,signature) VALUES(?1,?2,?3,?4,?5)", params![game, value_type, role, symbol, signature]).map_err(|e| e.to_string())?;
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO type_usages(game_id,type_name,role,symbol_name,signature) \
+             VALUES(?1,?2,?3,?4,?5)",
+            params![game, value_type, role, symbol, signature],
+        )
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 

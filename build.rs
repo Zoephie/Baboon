@@ -56,29 +56,33 @@ struct IconEntry {
     image_offset: u32,
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=icon/baboon.ico");
 
-    copy_definitions_for_build().expect("copy blam-tags definitions");
-    copy_docs_for_build().expect("copy Baboon docs");
-    emit_build_commit();
+    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR unset")?);
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("OUT_DIR unset")?);
+
+    copy_definitions_for_build(&manifest_dir, &out_dir)
+        .map_err(|error| format!("copy blam-tags definitions: {error}"))?;
+    copy_docs_for_build(&manifest_dir, &out_dir).map_err(|error| format!("copy Baboon docs: {error}"))?;
+    emit_build_commit(&manifest_dir);
 
     if env::var_os("CARGO_CFG_WINDOWS").is_none() {
-        return;
+        return Ok(());
     }
 
-    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let ico_path = manifest_dir.join("icon").join("baboon.ico");
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let res_path = out_dir.join("Baboon.res");
 
-    write_icon_resource(&ico_path, &res_path).expect("write Baboon icon resource");
+    write_icon_resource(&ico_path, &res_path)
+        .map_err(|error| format!("write Baboon icon resource: {error}"))?;
     println!("cargo:rustc-link-arg-bin=Baboon={}", res_path.display());
     // The resource carries the application manifest; the linker must not
     // make one of its own (a second manifest resource fails the link).
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bin=Baboon=/MANIFEST:NO");
     }
+    Ok(())
 }
 
 /// Bakes the commit this binary was built from into `BABOON_BUILD_COMMIT`.
@@ -94,12 +98,11 @@ fn main() {
 /// to a tracked file (the index is not watched, as anything running
 /// `git status` touches it and would rebuild the crate each time). Git being absent is not an error: the value
 /// is left empty and the channel reports the local commit as unknown.
-fn emit_build_commit() {
-    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let commit = git_output(&manifest_dir, &["rev-parse", "HEAD"]).unwrap_or_default();
+fn emit_build_commit(manifest_dir: &Path) {
+    let commit = git_output(manifest_dir, &["rev-parse", "HEAD"]).unwrap_or_default();
     let commit = if commit.is_empty() {
         String::new()
-    } else if git_output(&manifest_dir, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty()) {
+    } else if git_output(manifest_dir, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty()) {
         format!("{commit}-dirty")
     } else {
         commit
@@ -119,7 +122,7 @@ fn emit_build_commit() {
     // and a branch that lives in `packed-refs` gets a file of its own under
     // `refs/heads` at its next commit, so that whole folder is watched then
     // (Cargo scans a directory recursively).
-    let Some(git_dir) = git_output(&manifest_dir, &["rev-parse", "--absolute-git-dir"]) else {
+    let Some(git_dir) = git_output(manifest_dir, &["rev-parse", "--absolute-git-dir"]) else {
         return;
     };
     let git_dir = PathBuf::from(git_dir);
@@ -128,12 +131,12 @@ fn emit_build_commit() {
     if head_log.exists() {
         watched.push(head_log);
     } else {
-        let common_dir = git_output(&manifest_dir, &["rev-parse", "--git-common-dir"])
+        let common_dir = git_output(manifest_dir, &["rev-parse", "--git-common-dir"])
             .map(|common| manifest_dir.join(common))
             .unwrap_or_else(|| git_dir.clone());
         watched.push(common_dir.join("packed-refs"));
         watched.push(common_dir.join("refs").join("heads"));
-        if let Some(head_ref) = git_output(&manifest_dir, &["symbolic-ref", "--quiet", "HEAD"]) {
+        if let Some(head_ref) = git_output(manifest_dir, &["symbolic-ref", "--quiet", "HEAD"]) {
             watched.push(common_dir.join(head_ref));
         }
     }
@@ -160,9 +163,8 @@ fn git_output(dir: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-fn copy_definitions_for_build() -> io::Result<()> {
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let Some(definitions_root) = find_definitions_submodule_root() else {
+fn copy_definitions_for_build(manifest_dir: &Path, out_dir: &Path) -> io::Result<()> {
+    let Some(definitions_root) = find_definitions_submodule_root(manifest_dir) else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "could not locate definitions submodule; run `git submodule update --init`",
@@ -176,7 +178,7 @@ fn copy_definitions_for_build() -> io::Result<()> {
     println!("cargo:rustc-env=BABOON_DEFINITIONS_ROOT={}", definitions_root.display());
     // Only the profile directory's copy is read (`locate_definitions_root`
     // tries the folder beside the exe first); nothing reads one in OUT_DIR.
-    if let Some(profile_dir) = target_profile_dir(&out_dir) {
+    if let Some(profile_dir) = target_profile_dir(out_dir) {
         mirror_dir(&definitions_root, &profile_dir.join("definitions"), &|relative| {
             has_runtime_extension(relative)
         })?;
@@ -184,14 +186,13 @@ fn copy_definitions_for_build() -> io::Result<()> {
     Ok(())
 }
 
-fn copy_docs_for_build() -> io::Result<()> {
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let docs_root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("docs");
+fn copy_docs_for_build(manifest_dir: &Path, out_dir: &Path) -> io::Result<()> {
+    let docs_root = manifest_dir.join("docs");
     println!("cargo:rerun-if-changed={}", docs_root.display());
     let help_markdown = help_markdown_files(&docs_root.join("help.json"))?;
     let shipped = |relative: &Path| is_shipped_doc(relative, &help_markdown);
     mirror_dir(&docs_root, &out_dir.join("docs"), &shipped)?;
-    if let Some(profile_dir) = target_profile_dir(&out_dir) {
+    if let Some(profile_dir) = target_profile_dir(out_dir) {
         mirror_dir(&docs_root, &profile_dir.join("docs"), &shipped)?;
     }
     Ok(())
@@ -244,8 +245,7 @@ fn has_runtime_extension(relative: &Path) -> bool {
     )
 }
 
-fn find_definitions_submodule_root() -> Option<PathBuf> {
-    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR")?);
+fn find_definitions_submodule_root(manifest_dir: &Path) -> Option<PathBuf> {
     [
         manifest_dir.join("definitions"),
         manifest_dir.join("..").join("definitions"),
