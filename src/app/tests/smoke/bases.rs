@@ -91,6 +91,7 @@ pub(in crate::app::tests) fn seed_port_review(h: &mut Harness) {
         skipped_files: 0,
         detected_game: None,
         game_is_settled: false,
+        game_from_kit: false,
         stamp: 0,
         included_stamp: None,
         layout: SourceLayout {
