@@ -26,7 +26,7 @@ pub(in crate::app::model_preview) fn read_effect_light(
     light.dynamic = true;
     Some(CeEffectLightDef {
         light,
-        duration: root.read_real("duration").unwrap_or(0.0) * 30.0,
+        duration: root.read_real("duration").unwrap_or(0.0) * super::super::super::common::time::TICKS_PER_SECOND,
         falloff: root.read_int_any("falloff function").unwrap_or(0) as i32,
     })
 }
