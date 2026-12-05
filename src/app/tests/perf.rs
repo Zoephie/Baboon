@@ -73,8 +73,10 @@ struct Scenario {
     step: fn(&mut Harness, usize) -> Vec<egui::Event>,
     /// Evidence the scenario showed what it claims, from the last frame.
     /// A scenario whose setup silently drew nothing would otherwise time an
-    /// empty window and report it as a baseline.
-    check: fn(&Harness, &Measured) -> Result<(), String>,
+    /// empty window and report it as a baseline. Runs after the measurement,
+    /// so it may first run untimed frames to let background work land, as a
+    /// search does.
+    check: fn(&mut Harness, &Measured) -> Result<(), String>,
 }
 
 const MIDDLE_TAG: &str = "folder_20\\sub_05\\tag_075.biped";
@@ -164,7 +166,7 @@ fn setup_real_tag_expanded(h: &mut Harness) {
 }
 
 /// The real tag's pane drew its fields.
-fn real_tag_shown(h: &Harness, _: &Measured) -> Result<(), String> {
+fn real_tag_shown(h: &mut Harness, _: &Measured) -> Result<(), String> {
     let open = h.app.model.kits[h.app.model.active].open_tabs.len();
     (open == 1 && h.painted.len() > 20)
         .then_some(())
@@ -305,6 +307,25 @@ const FILTER_KEYSTROKES: [&str; 16] = [
     "tag", "tag_", "tag_1", "tag_14",
 ];
 
+/// The last query typed filtered the tree. Typing a key a frame never lets
+/// the search run: it waits out a 120 ms debounce, then runs on a worker. So
+/// the check lets the last query's results land, untimed, and looks for a
+/// row matching it besides the search field's own text, and for no empty
+/// state.
+fn filtered_tree_shows_matches(h: &mut Harness, _: &Measured) -> Result<(), String> {
+    let query = h.app.views[h.app.model.kits[h.app.model.active].id].browser.filter.clone();
+    let deadline = Instant::now() + WORKER_WAIT;
+    while h.painted_contains("Searching…") && Instant::now() < deadline {
+        h.frame(Vec::new());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.idle(2);
+    let matching = h.painted.iter().filter(|text| text.contains(query.as_str())).count();
+    (matching >= 2 && !h.painted_contains("No matching results"))
+        .then_some(())
+        .ok_or_else(|| format!("the tree showed no match for {query:?}: {:?}", h.painted))
+}
+
 fn scenarios() -> Vec<Scenario> {
     vec![
         Scenario {
@@ -379,11 +400,7 @@ fn scenarios() -> Vec<Scenario> {
                 );
                 Vec::new()
             },
-            check: |h, _| {
-                (!h.painted_contains("No matching tags") && h.painted_contains("folder_"))
-                    .then_some(())
-                    .ok_or_else(|| "the filtered tree showed no matches".to_owned())
-            },
+            check: filtered_tree_shows_matches,
         },
         Scenario {
             name: "tag_pane_scenario_static",
@@ -458,7 +475,8 @@ fn scenarios() -> Vec<Scenario> {
             check: |h, _| {
                 // The clip's length is read from its inline samples: proof the
                 // player found 10 s of PCM, not an empty tag.
-                (h.painted_contains("24 permutations") && h.painted_contains("0:10.000"))
+                // The permutation picker counts the 24 beside the first.
+                (h.painted.iter().any(|text| text == "(24)") && h.painted_contains("/ 0:10.000"))
                     .then_some(())
                     .ok_or_else(|| "the sound player did not find the inline samples".to_owned())
             },
@@ -600,7 +618,7 @@ fn run_scenario(scenario: &Scenario, warmup: usize, frames: usize) -> (Measured,
             harness.painted
         );
     }
-    if let Err(problem) = (scenario.check)(&harness, &measured) {
+    if let Err(problem) = (scenario.check)(&mut harness, &measured) {
         panic!("{}: {problem}", scenario.name);
     }
     (measured, setup)
