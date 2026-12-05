@@ -129,8 +129,6 @@ impl Baboon {
     /// and skips an already-present index unless `force` is set (Tools →
     /// Rebuild). Loose-folder sources only; the result is persisted to disk so
     /// future launches load it instantly.
-    /// Starts source-scoped indexing or search work without blocking the UI thread.
-    /// Generation-tagged completion is ignored if the active source changes first.
     pub(in crate::app) fn begin_build_reverse_dependencies(&mut self, ctx: &egui::Context, force: bool) {
         self.begin_build_reverse_dependencies_in(self.model.active, ctx, force, false);
     }

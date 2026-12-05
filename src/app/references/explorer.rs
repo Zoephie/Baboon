@@ -192,12 +192,6 @@ pub(in crate::app) enum ExplorerAct {
 }
 
 impl Baboon {
-
-
-
-
-
-
     /// Open the Content Explorer centered on `key`.
     pub(in crate::app) fn open_content_explorer(&mut self, key: &str) {
         let Some(focus) = self.model.entry_for_key(key).cloned() else {

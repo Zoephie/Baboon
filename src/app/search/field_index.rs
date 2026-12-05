@@ -1,7 +1,6 @@
 //! In-memory cache of every tag's searchable text, so repeat field-value
 //! searches are instant (no per-query tag reads). Built once per session in the
 //! background and invalidated whenever the source changes (generation bump).
-//! Not persisted to disk yet — that's a safe follow-up.
 
 #[derive(Default)]
 pub(in crate::app) struct FieldValueIndex {
@@ -128,7 +127,6 @@ fn index_snippet(blob: &str, byte_pos: usize, query_byte_len: usize) -> String {
 #[cfg(test)]
 mod tests {
     //! Unit tests for field-index generation and query limits.
-    //! It owns test-only characterization and does not participate in runtime application behavior.
 
     use super::*;
 

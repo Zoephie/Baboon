@@ -1,4 +1,4 @@
-//! Field-value indexing, searching, and TSV header mapping.
+//! Field-value indexing and searching.
 
 use super::*;
 
@@ -142,30 +142,6 @@ pub(in crate::app) fn run_field_value_search(
     FieldValueSearch { matches, unreadable }
 }
 
-///
-/// Each field takes one column. Two fields of one name export two identical
-/// headers, so the nth such header maps to the nth such field; matching each
-/// to the first wrote the second column over the first field and never wrote
-/// the second.
-pub(in crate::app) fn map_tsv_header_to_fields(
-    header_line: &str,
-    columns: &[(String, String)],
-) -> Vec<Option<String>> {
-    let mut taken = vec![false; columns.len()];
-    header_line
-        .split('\t')
-        .map(|raw| {
-            let clean = raw.trim();
-            let index = columns
-                .iter()
-                .enumerate()
-                .position(|(index, (col_clean, _))| !taken[index] && col_clean.eq_ignore_ascii_case(clean))?;
-            taken[index] = true;
-            Some(columns[index].1.clone())
-        })
-        .collect()
-}
-
 pub(in crate::app) fn build_field_value_index(
     source: &TagSource,
     entries: &[TagEntry],
@@ -302,8 +278,6 @@ impl Baboon {
     /// Run a field-value search for the current query. If the in-memory index is
     /// ready it answers instantly from cache; otherwise it kicks off a live
     /// background scan (correct, slower) and builds the index for next time.
-    /// Starts source-scoped indexing or search work without blocking the UI thread.
-    /// Generation-tagged completion is ignored if the active source changes first.
     pub(in crate::app) fn begin_field_value_search(
         &mut self,
         query: &str,
@@ -417,8 +391,6 @@ impl Baboon {
 
     /// Build the in-memory searchable-text index in the background (idempotent —
     /// skips if already ready for this generation or already building).
-    /// Starts source-scoped indexing or search work without blocking the UI thread.
-    /// Generation-tagged completion is ignored if the active source changes first.
     pub(in crate::app) fn begin_build_field_index(&mut self, ctx: &egui::Context) {
         let stamp = self.model.kit_stamp();
         if self.model.kits[self.model.active]

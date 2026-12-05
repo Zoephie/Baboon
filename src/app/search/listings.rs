@@ -3,8 +3,6 @@
 use super::*;
 
 impl Baboon {
-
-
     /// List every scenario's map id (and name, where it has one).
     pub(in crate::app) fn show_map_ids(&mut self, ctx: &egui::Context) {
         self.show_source_listing(SourceListing::MapIds, ctx);
@@ -193,6 +191,9 @@ pub(in crate::app) fn build_source_listing(
 
 type ListingRows = (Vec<TagEntry>, Vec<String>, Option<String>);
 
+/// Scan every scenario (`scnr`) tag and list its map id (+ map name where
+/// present). Reads `map id` at the scenario root, which covers the modern
+/// engines (H2A/H3/ODST/Reach/H4); classic Halo 2 stores it elsewhere.
 pub(in crate::app) fn listing_map_ids(source: &TagSource, listed: &[TagEntry], unreadable: &mut usize) -> ListingRows {
     let mut entries = Vec::new();
     let mut annotations = Vec::new();
@@ -314,9 +315,6 @@ pub(in crate::app) fn listing_uncompressed_sounds(rows: Vec<(String, String, Tag
 }
 
 impl Model {
-    /// Scan every scenario (`scnr`) tag and list its map id (+ map name where
-    /// present). Reads `map id` at the scenario root, which covers the modern
-    /// engines (H2A/H3/ODST/Reach/H4); classic Halo 2 stores it elsewhere.
     /// Every tag a whole-source listing should walk, or why it cannot yet.
     ///
     /// A container mount enumerates every tag up front, into `entries`, and

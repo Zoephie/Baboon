@@ -11,7 +11,6 @@ use crate::app::references::ReferencesCommand;
 use crate::app::search::{
     FindDialogState, FindLookIn, FindPlans, FindRenderCell, FindRenderSnapshot, FindTargetKind, mark_find_render_cell,
     FindWithin, SearchCommand, find_render_cell_id, find_render_snapshot_id, find_text_ranges,
-    map_tsv_header_to_fields,
 };
 use crate::app::help::{
     DefDocs, DefEntry, GroupHierarchy, SectionTint, build_def_docs, bundled_group_hierarchy, documentation_path,
