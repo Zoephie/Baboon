@@ -566,7 +566,6 @@ pub(in crate::app::model_preview) fn draw_pose_tools(
         ui.separator();
     }
     use super::super::pose::GizmoMode;
-    use crate::app::ui_kit::button_icons::{ButtonIcon, selectable_icon_text_button};
     for (mode, icon, label, tip) in [
         (GizmoMode::Move, ButtonIcon::ToolMove, "Move", "The selected joint's gizmo moves it: an arrow along one axis, a square within one plane"),
         (GizmoMode::Rotate, ButtonIcon::ToolRotate, "Rotate", "The selected joint's gizmo turns it: drag round a ring to turn it about that axis"),

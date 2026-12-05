@@ -211,37 +211,39 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
         // Posing with the Armature toggle off, the joints are hidden but the
         // selected joint's gizmo stays, and a press can still take a joint.
         let joints_shown = state.show_armature;
-        for (index, node) in data.preview.nodes.iter().enumerate().filter(|_| joints_shown) {
-            let Some(&Some(joint)) = projected.get(index) else {
-                continue;
-            };
-            // The bone only where its parent projects; the joint is drawn
-            // and hovered whatever its parent, as a press can still take it.
-            if let Some(&Some(parent)) = usize::try_from(node.parent)
-                .ok()
-                .and_then(|parent| projected.get(parent))
-            {
-                painter.line_segment(
-                    [parent, joint],
-                    Stroke::new(3.5_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 180)),
-                );
-                painter.line_segment([parent, joint], Stroke::new(1.5_f32, ARMATURE_COLOR));
-            }
-            // Posing, joints are bigger targets, the ones selected marked,
-            // the active one, which carries the gizmo, larger.
-            let picked = state.pose.on && state.pose.is_selected(index);
-            let active = state.pose.on && state.pose.selected == Some(index);
-            if state.pose.on && state.pose.pins.contains_key(&index) {
-                painter.circle_stroke(joint, 7.0, Stroke::new(2.0_f32, PIN_COLOR));
-            }
-            let radius = if active { 5.5 } else if state.pose.on { 4.0 } else { 2.5 };
-            painter.circle_filled(joint, radius, if picked { ARMATURE_COLOR } else { Color32::WHITE });
-            painter.circle_stroke(joint, radius, Stroke::new(1.0_f32, Color32::BLACK));
-            if let Some(distance) = hover_pos.map(|pos| screen_edge_length(pos, joint))
-                && distance <= 6.0
-                && hovered.is_none_or(|(_, _, closest)| distance < closest)
-            {
-                hovered = Some((index, joint, distance));
+        if joints_shown {
+            for (index, node) in data.preview.nodes.iter().enumerate() {
+                let Some(&Some(joint)) = projected.get(index) else {
+                    continue;
+                };
+                // The bone only where its parent projects; the joint is drawn
+                // and hovered whatever its parent, as a press can still take it.
+                if let Some(&Some(parent)) = usize::try_from(node.parent)
+                    .ok()
+                    .and_then(|parent| projected.get(parent))
+                {
+                    painter.line_segment(
+                        [parent, joint],
+                        Stroke::new(3.5_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 180)),
+                    );
+                    painter.line_segment([parent, joint], Stroke::new(1.5_f32, ARMATURE_COLOR));
+                }
+                // Posing, joints are bigger targets, the ones selected marked,
+                // the active one, which carries the gizmo, larger.
+                let picked = state.pose.on && state.pose.is_selected(index);
+                let active = state.pose.on && state.pose.selected == Some(index);
+                if state.pose.on && state.pose.pins.contains_key(&index) {
+                    painter.circle_stroke(joint, 7.0, Stroke::new(2.0_f32, PIN_COLOR));
+                }
+                let radius = if active { 5.5 } else if state.pose.on { 4.0 } else { 2.5 };
+                painter.circle_filled(joint, radius, if picked { ARMATURE_COLOR } else { Color32::WHITE });
+                painter.circle_stroke(joint, radius, Stroke::new(1.0_f32, Color32::BLACK));
+                if let Some(distance) = hover_pos.map(|pos| screen_edge_length(pos, joint))
+                    && distance <= 6.0
+                    && hovered.is_none_or(|(_, _, closest)| distance < closest)
+                {
+                    hovered = Some((index, joint, distance));
+                }
             }
         }
         // The selected joint's move gizmo, but while it twists.
