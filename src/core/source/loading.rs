@@ -1144,7 +1144,10 @@ fn read_tag_bytes(
     }
     if ClassicHeader::parse(bytes).is_some() {
         let def_path = classic_layout()?;
-        let layout = TagLayout::from_json(&def_path)
+        // Shared, not copied: a classic tag writes no `blay`, so its layout's
+        // guid is never written and every tag of the group can read
+        // through the one cached build.
+        let (layout, _) = TagLayout::from_json_shared(&def_path)
             .with_context(|| format!("failed to load classic layout {}", def_path.display()))?;
         return read_classic_tag_file(bytes, layout)
             .map_err(|error| anyhow::anyhow!("failed to decode classic tag: {error}"));
@@ -1211,7 +1214,9 @@ fn read_halo5_with_layout(bytes: &[u8], group_tag: u32) -> Result<TagFile> {
     let path = crate::core::bundled::locate_definitions_root()
         .join(crate::core::format::HALO5_DEFINITIONS)
         .join(format!("{name}.json"));
-    let (layout, meta) = TagLayout::from_json_with_meta(path)?;
+    // Shared, not copied: a Halo 5 tag patches its native file and writes
+    // no `blay`.
+    let (layout, meta) = TagLayout::from_json_shared(path)?;
     blam_tags::halo5::read_halo5_tag_file(bytes, layout, meta.tag)
 }
 
