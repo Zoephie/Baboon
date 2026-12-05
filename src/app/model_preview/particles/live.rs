@@ -1,11 +1,9 @@
 //! The live particles of a system, each as the card's update shader leaves
 //! it, for a game that draws its particles through a material of its own.
 
-use super::property::{ParticleState, lod_amount};
-use super::rules::particle_game_time;
-use super::sim::{ParticleField, RunningEmitter, emitter_frame, location, system_state};
+use super::sim::{ParticleField, RunningEmitter, location};
 use super::system::ParticleSystem;
-use super::{FunctionValues, ViewFrame, dot, minus};
+use super::{FunctionValues, ViewFrame};
 
 /// One live particle as the card's update shader leaves it
 /// (`s_particle_state`), for a game that draws its particles from their
@@ -129,32 +127,9 @@ impl ParticleSystem {
     ) {
         let system = self;
         let look = &*system.look;
-        // What every emitter of the location shares; only the system seeds
-        // are each running emitter's.
-        let shared = system_state(system, values, time, time - onset);
-        let location = ParticleState {
-            system_age: system.times.age(system.event, time - onset).unwrap_or(1.0),
-            game_time: particle_game_time(look.later_look, time),
-            effect_a: shared.map_or(0.0, |state| state.effect_a),
-            effect_b: shared.map_or(1.0, |state| state.effect_b),
-            location_seed: system.location_seed,
-            lod: {
-                let away = minus(origin, view.eye);
-                lod_amount(system.lod, dot(away, away).sqrt())
-            },
-            ..Default::default()
-        };
+        let location = system.location_state(origin, values, view.eye, time, onset);
         for (emitter, running) in system.emitters.iter().zip(running) {
-            let base = ParticleState {
-                // The emitter's frame reads them, as the step's does.
-                system_seeds: running.system_seeds,
-                ..location
-            };
-            let (offset, turned) = if system.world {
-                ([0.0; 3], crate::app::model_preview::common::math::IDENTITY3)
-            } else {
-                emitter_frame(emitter, origin, axes, &base)
-            };
+            let (base, offset, turned) = system.emitter_space(emitter, running, (origin, axes), location);
             // `random u/v mirror` reads bit 0 of `256·random`.
             let mirror = |flip: bool| if flip { 1.5 / 256.0 } else { 0.5 / 256.0 };
             let mut live = Vec::with_capacity(running.particles.len());
