@@ -157,10 +157,8 @@ pub(in crate::app) struct FindFieldPlan {
     /// clean name otherwise.
     pub(in crate::app) label: Box<str>,
     pub(in crate::app) label_matches: bool,
-    pub(in crate::app) explanation_matches: bool,
     pub(in crate::app) inherited_parent: bool,
     pub(in crate::app) is_block: bool,
-    pub(in crate::app) is_documentation: bool,
     /// A `!` field: the editor draws it, and everything under it, only in
     /// expert mode. The marker comes from the definition, as the editor's does.
     pub(in crate::app) hidden: bool,
@@ -310,7 +308,6 @@ impl<'a> FindPlans<'a> {
                 }
                 let clean = field.clean_name().into_owned();
                 let is_block = field.as_block().is_some() || field.as_array().is_some();
-                let is_documentation = field.field_type() == TagFieldType::Explanation;
                 // What the editor shows, so a match is where it's painted.
                 let label = if is_block {
                     foundation_block_title(field.name())
@@ -321,13 +318,9 @@ impl<'a> FindPlans<'a> {
                     docs_before,
                     segment: format!("{clean}#{}", field.ordinal()).into(),
                     label_matches: self.matches(&label),
-                    explanation_matches: field
-                        .explanation()
-                        .is_some_and(|body| self.matches(body.trim_end())),
                     inherited_parent: field.as_struct().is_some()
                         && is_inherited_parent_name(field.name()),
                     is_block,
-                    is_documentation,
                     hidden,
                     read_only,
                     value_can_match: value_text_alphabet(field.field_type()).is_none_or(
@@ -528,14 +521,14 @@ impl FindWalk<'_> {
         // parent wrapper labels skipped by Foundation, advanced/internal fields
         // hidden by the editor, and inline function structures rendered as one
         // consolidated row.
-        let label_kind = if field_plan.is_documentation {
-            FindTargetKind::Documentation
-        } else if field_plan.is_block {
+        // Plans come from `TagStruct::fields`, which skips explanation
+        // fields: the only documentation Find sees is the injected docs.
+        let label_kind = if field_plan.is_block {
             FindTargetKind::Block
         } else {
             FindTargetKind::Label
         };
-        let include_label = if field_plan.is_block || field_plan.is_documentation {
+        let include_label = if field_plan.is_block {
             self.look_in.includes_blocks()
         } else {
             self.look_in.includes_field_names()
@@ -544,10 +537,6 @@ impl FindWalk<'_> {
             if field_plan.label_matches {
                 self.append(label_kind, &field_plan.label);
             }
-            if field_plan.is_documentation && field_plan.explanation_matches
-                && let Some(body) = field.explanation() {
-                    self.append(FindTargetKind::Documentation, body.trim_end());
-                }
         }
         let stop = if let Some(block) = field.as_block() {
             self.collect_elements(block.len(), |index| block.element(index), element, inner)
@@ -1347,9 +1336,7 @@ impl Baboon {
                 for (index, entry) in entries.iter().enumerate() {
                     if supports_field_search(entry, &groups) {
                         let docs = documentation_source.as_ref().and_then(|(root, game)| {
-                            let group = names
-                                .name_for(entry.group_tag)
-                                .or_else(|| group_tag_to_extension(entry.group_tag))?;
+                            let group = crate::app::references::group_extension(&names, entry.group_tag)?;
                             Some(
                                 docs_by_group
                                     .entry(entry.group_tag)
@@ -1853,6 +1840,9 @@ mod tests {
         assert_eq!(hit.field_path, expected);
     }
 
+    /// The cells Find collects are the ones the field widgets' own lookup
+    /// accepts: a frame marks the rendered cell the way the editor does and
+    /// asks the widget lookup, rather than rebuilding its probe here.
     #[test]
     fn collected_match_identity_is_accepted_by_widget_lookup() {
         let tag = tag_with_one_ai_properties_element();
@@ -1861,15 +1851,31 @@ mod tests {
             FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None },
             &FindSearch { query: "ai type name", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
-        let matching_cells = occurrences
-            .iter()
-            .map(|hit| (hit.tag_key.clone(), hit.field_path.clone(), hit.kind))
-            .collect::<HashSet<_>>();
-        assert!(matching_cells.contains(&(
-            "test.object".to_owned(),
-            rendered_path,
-            FindTargetKind::Label,
-        )));
+        let mut matching_cells = FindMatchingCells::default();
+        for hit in &occurrences {
+            matching_cells.insert(hit.tag_key.clone(), hit.field_path.clone(), hit.kind);
+        }
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                find_render_snapshot_id(),
+                std::sync::Arc::new(FindRenderSnapshot {
+                    query: "ai type name".to_owned(),
+                    match_case: false,
+                    whole_word: false,
+                    active: None,
+                    matching_cells: std::sync::Arc::new(matching_cells),
+                    string_context: None,
+                    filter_results: false,
+                }),
+            )
+        });
+        let mut accepted = None;
+        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+            mark_find_render_cell(ui, "test.object", &rendered_path);
+            accepted = Some(crate::app::editor::findable_text_has_match(ui, "ai type name", FindTargetKind::Label));
+        });
+        assert_eq!(accepted, Some(true), "the rendered label's cell was not accepted");
     }
 
     #[test]
@@ -1905,7 +1911,7 @@ mod tests {
     fn block_search_includes_injected_documentation_titles_and_bodies() {
         let tag = TagFile::new(test_definition_path("halo3_mcc/model.json"))
             .expect("model test definition");
-        let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "model");
+        let docs = build_def_docs(crate::core::test_kits::definitions(), GameId::Halo3, "model");
         let blocks_only = FindLookIn {
             field_names: false,
             field_values: false,
@@ -2060,8 +2066,8 @@ mod tests {
     fn a_sliced_walk_finds_what_an_unbroken_one_does() {
         let mut tag = TagFile::new(test_definition_path("halo3_mcc/scenario.json")).unwrap();
         fill_blocks(&mut tag.root_mut(), 2);
-        let names = TagNameIndex::load_game(std::path::Path::new("definitions"), GameId::Halo3).unwrap();
-        let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "scenario");
+        let names = TagNameIndex::load_game(crate::core::test_kits::definitions(), GameId::Halo3).unwrap();
+        let docs = build_def_docs(crate::core::test_kits::definitions(), GameId::Halo3, "scenario");
         let look_in = FindLookIn { field_names: true, field_values: true, blocks: true };
         for query in ["e", "point", "0"] {
             let whole = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs) }, &FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
@@ -2168,7 +2174,7 @@ mod tests {
     fn skipping_numbers_finds_every_value_match() {
         let mut tag = TagFile::new(test_definition_path("halo3_mcc/scenario.json")).unwrap();
         fill_blocks(&mut tag.root_mut(), 1);
-        let names = TagNameIndex::load_game(std::path::Path::new("definitions"), GameId::Halo3).unwrap();
+        let names = TagNameIndex::load_game(crate::core::test_kits::definitions(), GameId::Halo3).unwrap();
         let look_in = FindLookIn { field_names: false, field_values: true, blocks: false };
         fn every_value(tag_struct: TagStruct<'_>, names: &TagNameIndex, query: &str, count: &mut usize) {
             for field in tag_struct.fields() {
@@ -2203,8 +2209,8 @@ mod tests {
     fn narrowing_finds_what_a_fresh_walk_does() {
         let mut tag = TagFile::new(test_definition_path("halo3_mcc/scenario.json")).unwrap();
         fill_blocks(&mut tag.root_mut(), 1);
-        let names = TagNameIndex::load_game(std::path::Path::new("definitions"), GameId::Halo3).unwrap();
-        let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "scenario");
+        let names = TagNameIndex::load_game(crate::core::test_kits::definitions(), GameId::Halo3).unwrap();
+        let docs = build_def_docs(crate::core::test_kits::definitions(), GameId::Halo3, "scenario");
         let look_in = FindLookIn { field_names: true, field_values: true, blocks: true };
         let walk = |query: &str, match_case: bool| {
             collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs) }, &FindSearch { query, look_in, match_case, whole_word: false, expert_mode: true, limit: None })

@@ -182,6 +182,15 @@ impl Baboon {
     }
 }
 
+/// The tags around a Content Explorer focus.
+pub(in crate::app) struct ExplorerGraph {
+    pub(in crate::app) parents: Vec<TagEntry>,
+    pub(in crate::app) children: Vec<TagEntry>,
+    pub(in crate::app) missing_children: Vec<String>,
+    /// Neither the reverse index nor the focus's own references could be read.
+    pub(in crate::app) unavailable: bool,
+}
+
 /// What the Content Explorer can ask for.
 pub(in crate::app) enum ExplorerAct {
     Navigate(TagEntry),
@@ -192,53 +201,38 @@ pub(in crate::app) enum ExplorerAct {
 }
 
 impl Baboon {
-
-
-
-
-
-
     /// Open the Content Explorer centered on `key`.
     pub(in crate::app) fn open_content_explorer(&mut self, key: &str) {
         let Some(focus) = self.model.entry_for_key(key).cloned() else {
             return;
         };
-        let (parents, parents_unavailable) = match self.model.references_to_entry(&focus) {
-            Some(parents) => (parents, false),
-            None => (Vec::new(), true),
-        };
-        let (children, missing_children, children_unavailable) = self.model.children_of_entry(key);
+        let graph = self.model.explorer_graph(&focus, key);
         self.dialogs.open(ContentExplorer {
             kit: self.model.active_kit_id(),
             focus,
-            parents,
-            children,
+            parents: graph.parents,
+            children: graph.children,
             filter: String::new(),
-            index_unavailable: parents_unavailable && children_unavailable,
+            index_unavailable: graph.unavailable,
             back: Vec::new(),
             forward: Vec::new(),
             revision: next_explorer_revision(),
-            missing_children,
+            missing_children: graph.missing_children,
         });
     }
 
     /// Re-center the open Content Explorer on `entry`, recording history.
     pub(in crate::app) fn content_explorer_navigate(&mut self, entry: TagEntry) {
-        let key = entry.key.clone();
-        let (parents, parents_unavailable) = match self.model.references_to_entry(&entry) {
-            Some(parents) => (parents, false),
-            None => (Vec::new(), true),
-        };
-        let (children, missing_children, children_unavailable) = self.model.children_of_entry(&key);
+        let graph = self.model.explorer_graph(&entry, &entry.key);
         if let Some(explorer) = self.dialogs.get_mut::<ContentExplorer>() {
             explorer.back.push(explorer.focus.clone());
             explorer.forward.clear();
             explorer.focus = entry;
-            explorer.parents = parents;
-            explorer.children = children;
+            explorer.parents = graph.parents;
+            explorer.children = graph.children;
             explorer.revision = next_explorer_revision();
-            explorer.missing_children = missing_children;
-            explorer.index_unavailable = parents_unavailable && children_unavailable;
+            explorer.missing_children = graph.missing_children;
+            explorer.index_unavailable = graph.unavailable;
         }
     }
 
@@ -267,12 +261,7 @@ impl Baboon {
     /// Re-center without clearing history; pushes the current focus onto the
     /// opposite stack (used by back/forward).
     pub(in crate::app) fn recenter_explorer(&mut self, entry: TagEntry, going_back: bool) {
-        let key = entry.key.clone();
-        let (parents, parents_unavailable) = match self.model.references_to_entry(&entry) {
-            Some(parents) => (parents, false),
-            None => (Vec::new(), true),
-        };
-        let (children, missing_children, children_unavailable) = self.model.children_of_entry(&key);
+        let graph = self.model.explorer_graph(&entry, &entry.key);
         if let Some(explorer) = self.dialogs.get_mut::<ContentExplorer>() {
             let current = std::mem::replace(&mut explorer.focus, entry);
             if going_back {
@@ -280,11 +269,11 @@ impl Baboon {
             } else {
                 explorer.back.push(current);
             }
-            explorer.parents = parents;
-            explorer.children = children;
+            explorer.parents = graph.parents;
+            explorer.children = graph.children;
             explorer.revision = next_explorer_revision();
-            explorer.missing_children = missing_children;
-            explorer.index_unavailable = parents_unavailable && children_unavailable;
+            explorer.missing_children = graph.missing_children;
+            explorer.index_unavailable = graph.unavailable;
         }
     }
 
@@ -313,20 +302,34 @@ impl Baboon {
                 }));
             }
             None => {
-                self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
-                    kit: self.model.active_kit_id(),
+                self.dialogs.open(QueryResultsWindow::new(TagQueryResults::note_only(
+                    self.model.active_kit_id(),
                     title,
-                    entries: Vec::new(),
-                    annotations: Vec::new(),
-                    note: Some(self.model.reference_index_unavailable_note()),
-                    ref_target: None,
-                }));
+                    self.model.reference_index_unavailable_note(),
+                )));
             }
         }
     }
 }
 
 impl Model {
+    /// What the Content Explorer shows around `entry` (whose key is `key`):
+    /// the tags referencing it, the tags it references and the references it
+    /// names that no tag answers.
+    pub(in crate::app) fn explorer_graph(&self, entry: &TagEntry, key: &str) -> ExplorerGraph {
+        let (parents, parents_unavailable) = match self.references_to_entry(entry) {
+            Some(parents) => (parents, false),
+            None => (Vec::new(), true),
+        };
+        let (children, missing_children, children_unavailable) = self.children_of_entry(key);
+        ExplorerGraph {
+            parents,
+            children,
+            missing_children,
+            unavailable: parents_unavailable && children_unavailable,
+        }
+    }
+
     pub(in crate::app) fn references_to_entry(&self, entry: &TagEntry) -> Option<Vec<TagEntry>> {
         let source = self.source()?;
         let index = source.reverse_dependencies.as_ref()?;

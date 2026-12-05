@@ -24,24 +24,27 @@ fn entry_name_field(element: TagStruct<'_>, prefix: &str) -> Option<(String, Str
     None
 }
 
-/// What an entry without a name field is labelled from: the kit's names, the
-/// game, and its definitions.
-#[derive(Clone, Copy)]
-struct EntryLabels<'a> {
+/// The labeler an entry without a name field is labelled by, built once for
+/// `tag` rather than once per row: the game's label rules sit behind a lock.
+fn entry_labeler<'a>(
+    tag: &'a TagFile,
     names: &'a TagNameIndex,
     game: Option<GameId>,
-    definitions_root: Option<&'a std::path::Path>,
+    definitions_root: Option<&std::path::Path>,
+) -> crate::app::editor::fields::BlockLabeler<'a> {
+    crate::app::editor::fields::BlockLabeler::for_tag(definitions_root, game, tag.group().tag, Some(tag.root()), names)
 }
 
+/// One table row for entry `index` of `tag`'s block at `path`. `labeler` is
+/// [`entry_labeler`] for the same `tag`.
 fn table_row(
     tag: &TagFile,
     path: &str,
     index: usize,
     id: u64,
     original: Option<usize>,
-    labels: EntryLabels<'_>,
+    labeler: &crate::app::editor::fields::BlockLabeler<'_>,
 ) -> Result<BlockTableRow, String> {
-    let EntryLabels { names, game, definitions_root } = labels;
     let field = tag
         .root()
         .field_path(path)
@@ -51,11 +54,7 @@ fn table_row(
     let (name_field, name) = match entry_name_field(element, "") {
         Some((field, name)) => (Some(field), name),
         // No name to edit: show the label the game's editor gives the entry.
-        None => (
-            None,
-            crate::app::editor::fields::BlockLabeler::for_tag(definitions_root, game, tag.group().tag, Some(tag.root()), names)
-                .bare_label(path, block, index),
-        ),
+        None => (None, labeler.bare_label(path, block, index)),
     };
     Ok(BlockTableRow {
         id,
@@ -169,7 +168,7 @@ impl BlockTableState {
                             index,
                             next_id,
                             None,
-                            EntryLabels { names, game: self.game, definitions_root: self.definitions_root.as_deref() },
+                            &entry_labeler(&candidate, names, self.game, self.definitions_root.as_deref()),
                         )?,
                     );
                     next_id += 1;
@@ -181,7 +180,7 @@ impl BlockTableState {
                         rows.len(),
                         next_id,
                         None,
-                        EntryLabels { names, game: self.game, definitions_root: self.definitions_root.as_deref() },
+                        &entry_labeler(&candidate, names, self.game, self.definitions_root.as_deref()),
                     )?);
                     next_id += 1;
                 }
@@ -196,6 +195,7 @@ impl BlockTableState {
                     rows.remove(index);
                 }
                 BlockOpKind::Paste { at, elements } | BlockOpKind::Duplicates { at, elements } => {
+                    let labeler = entry_labeler(&candidate, names, self.game, self.definitions_root.as_deref());
                     for index in at..at + elements.len() {
                         rows.insert(
                             index,
@@ -205,7 +205,7 @@ impl BlockTableState {
                                 index,
                                 next_id,
                                 None,
-                                EntryLabels { names, game: self.game, definitions_root: self.definitions_root.as_deref() },
+                                &labeler,
                             )?,
                         );
                         next_id += 1;
@@ -504,8 +504,9 @@ pub(in crate::app) fn block_table_for(
         .and_then(|field| field.as_block())
         .ok_or("Field is not a block")?
         .len();
+    let labeler = entry_labeler(&tag, names, game, definitions_root.as_deref());
     let rows = (0..count)
-        .map(|index| table_row(&tag, &request.path, index, index as u64, Some(index), EntryLabels { names, game, definitions_root: definitions_root.as_deref() }))
+        .map(|index| table_row(&tag, &request.path, index, index as u64, Some(index), &labeler))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(BlockTableState {
         kit,
@@ -677,7 +678,7 @@ mod tests {
         let game = GameId::from_id("halo3_mcc");
         let tag = crate::core::source::read_tag_at_path(&chud, game, Some(&defs), u32::from_be_bytes(*b"chgd")).unwrap();
         let names = TagNameIndex::default();
-        let row = table_row(&tag, "skins", 1, 1, Some(1), EntryLabels { names: &names, game, definitions_root: Some(&defs) }).unwrap();
+        let row = table_row(&tag, "skins", 1, 1, Some(1), &entry_labeler(&tag, &names, game, Some(&defs))).unwrap();
         assert_eq!(row.name_field, None);
         assert_eq!(row.name, "dervish");
     }
@@ -702,9 +703,10 @@ mod tests {
         )
         .unwrap();
         let names = TagNameIndex::default();
+        let labeler = entry_labeler(&tag, &names, None, None);
         let rows = (0..3)
             .map(|index| {
-                table_row(&tag, "variants", index, index as u64, Some(index), EntryLabels { names: &names, game: None, definitions_root: None }).unwrap()
+                table_row(&tag, "variants", index, index as u64, Some(index), &labeler).unwrap()
             })
             .collect();
         BlockTableState {

@@ -231,7 +231,7 @@ pub(in crate::app) fn constant_function_hex(v: f32) -> String {
     blob[1] = FunctionFlags::GPU;
     blob[4..8].copy_from_slice(&v.to_le_bytes());
     blob[8..12].copy_from_slice(&v.to_le_bytes());
-    blob.iter().map(|b| format!("{b:02x}")).collect()
+    crate::core::document::value::encode_hex(&blob)
 }
 
 /// Halo 2 constant-scalar bytes for `value`. An existing scalar constant is
@@ -321,13 +321,13 @@ pub(in crate::app) fn constant_color_function_hex(r: f32, g: f32, b: f32, a: f32
     blob[0] = 1; // FunctionType::Constant
     blob[1] = FunctionFlags::GPU;
     blob[2] = 1; // ColorGraphType::OneColor
-    let a8 = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let r8 = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let g8 = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let b8 = (b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let a8 = crate::app::editor::material::float_channel_to_u8(a);
+    let r8 = crate::app::editor::material::float_channel_to_u8(r);
+    let g8 = crate::app::editor::material::float_channel_to_u8(g);
+    let b8 = crate::app::editor::material::float_channel_to_u8(b);
     let argb = ((a8 as u32) << 24) | ((r8 as u32) << 16) | ((g8 as u32) << 8) | (b8 as u32);
     blob[4..8].copy_from_slice(&argb.to_le_bytes());
-    blob.iter().map(|b| format!("{b:02x}")).collect()
+    crate::core::document::value::encode_hex(&blob)
 }
 
 /// The optional bitmap-transform output types, in Guerilla `sub_140651C30` order.
@@ -890,49 +890,15 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
             // Constant functions render as editable scalar rows (no graph
             // popup required by default). Non-constant curves stay orange.
             if let Some(const_val) = function.as_constant() {
-                let label = format!("{name}_{suffix}");
-                let data_path = view
-                    .edit
-                    .as_ref()
-                    .and_then(|e| e.data.data_field_path().map(str::to_owned))
-                    .unwrap_or_default();
-                let (block_path, block_index) = match view.edit.as_ref() {
-                    Some(e) => (e.block_path.clone(), e.block_index),
-                    None => (String::new(), 0),
-                };
-                rows.push(ShaderGridRow {
-                    label,
-                    default_cell: Some(shader_default_value_cell(bitmap_transform_default(kind, instance.real_parameter))),
-                    value_cell: shader_value_cell(format!(
-                        "value: {}",
-                        format_shader_float(const_val)
-                    )),
-                    parameter_type: Some("animated scalar".to_owned()),
-                    is_overridden: true,
-                    function: None,
-                    edit: if data_path.is_empty() {
-                        None
-                    } else {
-                        Some(ShaderRowEdit {
-                            path: data_path,
-                            current: format_shader_float(const_val),
-                            kind: ShaderRowEditKind::FunctionScalar {
-                                block_path,
-                                block_index,
-                            },
-                        })
-                    },
-                    context_menu: None,
-                    create_anim_op: None,
-                    constant_function_view: None,
-                    template: None,
-                    // FunctionView stored here so the user can open the full
-                    // graph editor via the "f()" button in draw_shader_grid_row.
-                });
-                // Patch constant_function_view back in.
-                if let Some(row) = rows.last_mut() {
-                    row.constant_function_view = Some(view);
-                }
+                // The FunctionView is kept so the user can open the full
+                // graph editor via the "f()" button in draw_shader_grid_row.
+                rows.push(constant_function_scalar_row(
+                    format!("{name}_{suffix}"),
+                    bitmap_transform_default(kind, instance.real_parameter),
+                    "animated scalar",
+                    view,
+                    const_val,
+                ));
             } else {
                 let mut row = shader_function_grid_row(format!("{name}_{suffix}"), view);
                 row.default_cell = Some(shader_default_value_cell(bitmap_transform_default(kind, instance.real_parameter)));
@@ -985,45 +951,13 @@ pub(in crate::app) fn shader_scalar_row(
             }
             // Constant animated scalar → editable FunctionScalar row.
             if let Some(const_val) = function.as_constant() {
-                let data_path = view
-                    .edit
-                    .as_ref()
-                    .and_then(|e| e.data.data_field_path().map(str::to_owned))
-                    .unwrap_or_default();
-                let (block_path, block_index) = match view.edit.as_ref() {
-                    Some(e) => (e.block_path.clone(), e.block_index),
-                    None => (String::new(), 0),
-                };
-                let current = format_shader_float(const_val);
-                let mut row = ShaderGridRow {
-                    label: parameter.parameter_name.clone(),
-                    default_cell: Some(shader_default_value_cell(format!(
-                        "value: {}",
-                        format_shader_float(parameter.default_real_value)
-                    ))),
-                    value_cell: shader_value_cell(format!("value: {current}")),
-                    parameter_type: Some("animated scalar".to_owned()),
-                    is_overridden: true,
-                    function: None,
-                    edit: if data_path.is_empty() {
-                        None
-                    } else {
-                        Some(ShaderRowEdit {
-                            path: data_path,
-                            current,
-                            kind: ShaderRowEditKind::FunctionScalar {
-                                block_path,
-                                block_index,
-                            },
-                        })
-                    },
-                    context_menu: None,
-                    create_anim_op: None,
-                    constant_function_view: None,
-                    template: None,
-                };
-                row.constant_function_view = Some(view);
-                return row;
+                return constant_function_scalar_row(
+                    parameter.parameter_name.clone(),
+                    format!("value: {}", format_shader_float(parameter.default_real_value)),
+                    "animated scalar",
+                    view,
+                    const_val,
+                );
             } else {
                 // Non-constant animated scalar → orange graph row.
                 let mut row = shader_function_grid_row(parameter.parameter_name.clone(), view);
@@ -1249,15 +1183,7 @@ pub(in crate::app) fn shader_color_row(
                 // the function's own alpha byte holds.
                 rgba[3] = 1.0;
                 // Constant 1-color: show as inline editable color swatch.
-                let data_path = view
-                    .edit
-                    .as_ref()
-                    .and_then(|e| e.data.data_field_path().map(str::to_owned))
-                    .unwrap_or_default();
-                let (block_path, block_index) = match view.edit.as_ref() {
-                    Some(e) => (e.block_path.clone(), e.block_index),
-                    None => (String::new(), 0),
-                };
+                let (data_path, block_path, block_index) = function_edit_target(&view);
                 let color_val = MaterialColorPopup::new(
                     &parameter.parameter_name,
                     rgba[0],
@@ -1374,45 +1300,13 @@ pub(in crate::app) fn shader_alpha_row(
                 view = view.with_edit(animated_param_paths(edit_prefix, i, j));
             }
             if let Some(const_val) = function.as_constant() {
-                let data_path = view
-                    .edit
-                    .as_ref()
-                    .and_then(|e| e.data.data_field_path().map(str::to_owned))
-                    .unwrap_or_default();
-                let (block_path, block_index) = match view.edit.as_ref() {
-                    Some(e) => (e.block_path.clone(), e.block_index),
-                    None => (String::new(), 0),
-                };
-                let current = format_shader_float(const_val);
-                let mut row = ShaderGridRow {
-                    label: format!("{}_alpha", parameter.parameter_name),
-                    default_cell: Some(shader_default_value_cell(format!(
-                        "value: {}",
-                        format_shader_float(default_alpha)
-                    ))),
-                    value_cell: shader_value_cell(format!("value: {current}")),
-                    parameter_type: Some("alpha".to_owned()),
-                    is_overridden: true,
-                    function: None,
-                    edit: if data_path.is_empty() {
-                        None
-                    } else {
-                        Some(ShaderRowEdit {
-                            path: data_path,
-                            current,
-                            kind: ShaderRowEditKind::FunctionScalar {
-                                block_path,
-                                block_index,
-                            },
-                        })
-                    },
-                    context_menu: None,
-                    create_anim_op: None,
-                    constant_function_view: None,
-                    template: None,
-                };
-                row.constant_function_view = Some(view);
-                return row;
+                return constant_function_scalar_row(
+                    format!("{}_alpha", parameter.parameter_name),
+                    format!("value: {}", format_shader_float(default_alpha)),
+                    "alpha",
+                    view,
+                    const_val,
+                );
             }
             let mut row =
                 shader_function_grid_row(format!("{}_alpha", parameter.parameter_name), view);
@@ -1691,6 +1585,58 @@ pub(in crate::app) fn shader_function_grid_row(
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
+    }
+}
+
+/// Where a function view's edits land: its `data` field path (empty when it
+/// has none) and its function block path and index.
+fn function_edit_target(view: &FunctionView) -> (String, String, usize) {
+    let data_path = view
+        .edit
+        .as_ref()
+        .and_then(|e| e.data.data_field_path().map(str::to_owned))
+        .unwrap_or_default();
+    let (block_path, block_index) = match view.edit.as_ref() {
+        Some(e) => (e.block_path.clone(), e.block_index),
+        None => (String::new(), 0),
+    };
+    (data_path, block_path, block_index)
+}
+
+/// A constant animated function drawn as an editable scalar row holding
+/// `value`, with `view` kept for the full graph editor.
+fn constant_function_scalar_row(
+    label: String,
+    default_text: String,
+    parameter_type: &'static str,
+    view: FunctionView,
+    value: f32,
+) -> ShaderGridRow {
+    let (data_path, block_path, block_index) = function_edit_target(&view);
+    let current = format_shader_float(value);
+    ShaderGridRow {
+        label,
+        default_cell: Some(shader_default_value_cell(default_text)),
+        value_cell: shader_value_cell(format!("value: {current}")),
+        parameter_type: Some(parameter_type.to_owned()),
+        is_overridden: true,
+        function: None,
+        edit: if data_path.is_empty() {
+            None
+        } else {
+            Some(ShaderRowEdit {
+                path: data_path,
+                current,
+                kind: ShaderRowEditKind::FunctionScalar {
+                    block_path,
+                    block_index,
+                },
+            })
+        },
+        context_menu: None,
+        create_anim_op: None,
+        constant_function_view: Some(view),
         template: None,
     }
 }

@@ -2,6 +2,29 @@
 
 use super::*;
 
+/// An extract of `items` reading banks under `tags_root` (the pane's tags
+/// folder); `label` names it on the status line.
+pub(in crate::app::editor) fn sound_extract_request(
+    items: Vec<ExtractItem>,
+    tags_root: Option<&std::path::Path>,
+    label: String,
+) -> ExtractRequest {
+    ExtractRequest {
+        skipped: 0,
+        items,
+        tags_root: tags_root.map(std::path::Path::to_path_buf),
+        label,
+    }
+}
+
+/// The status-line label for an extract into `base`: its folder name, or
+/// `sound` for a root with none.
+pub(in crate::app::editor) fn folder_label(base: &std::path::Path) -> String {
+    base.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "sound".to_owned())
+}
+
 /// What a row plays and extracts from: the Halo 2 language entries and the
 /// chosen language, and the FMOD subsound id inputs (see [`row_bank_id`]).
 #[derive(Clone, Copy)]

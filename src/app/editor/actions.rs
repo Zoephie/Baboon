@@ -470,12 +470,11 @@ impl Baboon {
         }
     }
 
-    /// The documentation overlay (help/units + explanations) for a group,
-    /// parsed once from its definition JSON and cached. `None` when the
-    /// definitions can't be located (e.g. non-loose sources).
-    /// Documentation overlay for `entry`'s group, resolved against `kit_index`
-    /// rather than the active kit — in a split the two panes can be different
-    /// games, whose definitions and group naming differ.
+    /// The documentation overlay (help/units + explanations) for `entry`'s
+    /// group, parsed once from its definition JSON and cached. `None` when
+    /// the definitions can't be located (e.g. non-loose sources). Resolved
+    /// against `kit_index` rather than the active kit — in a split the two
+    /// panes can be different games, whose definitions and group naming differ.
     pub(in crate::app) fn def_docs_for_entry(
         &mut self,
         kit_index: usize,
@@ -675,6 +674,32 @@ pub(in crate::app) fn tsv_paste_summary(
 /// from. So a blank line in a paste leaves its element as it is.
 fn tsv_data_rows<'a>(lines: impl Iterator<Item = &'a str>) -> impl Iterator<Item = (usize, &'a str)> {
     lines.enumerate().filter(|(_, line)| !line.trim().is_empty())
+}
+
+/// Map a pasted TSV header to field paths: `columns` pairs each field's
+/// clean name with its full path, and a header no field matches maps to `None`.
+///
+/// Each field takes one column. Two fields of one name export two identical
+/// headers, so the nth such header maps to the nth such field; matching each
+/// to the first wrote the second column over the first field and never wrote
+/// the second.
+pub(in crate::app) fn map_tsv_header_to_fields(
+    header_line: &str,
+    columns: &[(String, String)],
+) -> Vec<Option<String>> {
+    let mut taken = vec![false; columns.len()];
+    header_line
+        .split('\t')
+        .map(|raw| {
+            let clean = raw.trim();
+            let index = columns
+                .iter()
+                .enumerate()
+                .position(|(index, (col_clean, _))| !taken[index] && col_clean.eq_ignore_ascii_case(clean))?;
+            taken[index] = true;
+            Some(columns[index].1.clone())
+        })
+        .collect()
 }
 
 #[cfg(test)]

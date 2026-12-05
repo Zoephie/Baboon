@@ -244,12 +244,7 @@ pub(in crate::app::editor::shader) fn shader_action_button(
         .inner;
     #[cfg(test)]
     if icon == ButtonIcon::Clear {
-        ui.data_mut(|d| {
-            let rects = d.get_temp_mut_or_default::<Vec<egui::Rect>>(egui::Id::unique(
-                "shader_clear_test_rects",
-            ));
-            rects.push(response.rect);
-        });
+        crate::app::editor::shader::record_test_rect(ui, "shader_clear_test_rects", String::new(), response.rect);
     }
     response
 }

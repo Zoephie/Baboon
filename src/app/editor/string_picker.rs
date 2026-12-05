@@ -5,12 +5,17 @@ use blam_tags::string_editor::MenuItem;
 pub(super) const POPUP_MIN_WIDTH: f32 = 250.0;
 const MAX_WIDTH: f32 = 400.0;
 
-pub(super) fn caption(editor: &str, original: &str) -> String {
+/// Whether `editor` is one of the object-function string editors.
+pub(super) fn is_object_function_editor(editor: &str) -> bool {
+    matches!(editor, "object_function" | "object_function_no_own" | "object_function_panel")
+}
+
+/// The picker button's caption for `editor`, or the definition's `original`
+/// caption for an editor without one of its own. Borrowed: drawn per row.
+pub(super) fn caption<'a>(editor: &str, original: &'a str) -> std::borrow::Cow<'a, str> {
     let known = match editor {
         "material" => "Materials",
-        "object_function" | "object_function_no_own" | "object_function_panel" => {
-            "Object Functions"
-        }
+        _ if is_object_function_editor(editor) => "Object Functions",
         "object_marker" => "Cinematic Object Markers",
         "marker_names" => "Marker Names",
         "hud_message" => "HUD Messages",
@@ -45,17 +50,15 @@ pub(super) fn caption(editor: &str, original: &str) -> String {
         "supply_depot_selection" => "Supply Depots",
         "visor_color_selection" => "Visor Colors",
         "voice_selection" => "Voices",
-        _ => return original.to_owned(),
+        _ => return std::borrow::Cow::Borrowed(original),
     };
-    known.to_owned()
+    std::borrow::Cow::Borrowed(known)
 }
 
 pub(super) fn image(ui: &Ui, editor: &str) -> Option<egui::Image<'static>> {
     let icon = match editor {
         "material" => ButtonIcon::MaterialsLookup,
-        "object_function" | "object_function_no_own" | "object_function_panel" => {
-            ButtonIcon::Function
-        }
+        _ if is_object_function_editor(editor) => ButtonIcon::Function,
         "object_marker" | "marker_names" => ButtonIcon::MarkersLookup,
         "default_model_variant" | "child_model_variant" => ButtonIcon::Model,
         _ => return None,

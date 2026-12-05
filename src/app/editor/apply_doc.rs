@@ -5,14 +5,6 @@
 use super::*;
 
 impl Baboon {
-    /// Apply edits the UI collected to one open tag: the one entry every
-    /// UI-originated edit goes through, so each gets the same undo step, the
-    /// same read-only refusal, the same draft bookkeeping and the same
-    /// status line.
-    ///
-    /// `None` when nothing was applied: the tag is not open in `kit_index`,
-    /// or the kit is read-only (which says so on the status line when there
-    /// was something to refuse).
     /// Commit the changed drafts `which` names, in every kit, as their rows
     /// would have. Returns whether any did.
     pub(in crate::app) fn commit_drafts(&mut self, which: DraftFlush) -> bool {
@@ -32,6 +24,14 @@ impl Baboon {
         committed
     }
 
+    /// Apply edits the UI collected to one open tag: the one entry every
+    /// UI-originated edit goes through, so each gets the same undo step, the
+    /// same read-only refusal, the same draft bookkeeping and the same
+    /// status line.
+    ///
+    /// `None` when nothing was applied: the tag is not open in `kit_index`,
+    /// or the kit is read-only (which says so on the status line when there
+    /// was something to refuse).
     pub(in crate::app) fn apply_doc_ops(
         &mut self,
         kit_index: usize,

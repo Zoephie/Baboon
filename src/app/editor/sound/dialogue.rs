@@ -528,7 +528,7 @@ pub(in crate::app) fn draw_dialogue_summary(
     .show(ui, |ui| {
         if clips.is_empty() {
             // Nothing to play: just the volume, language and status.
-            ui.horizontal(|ui| draw_sound_output_controls(ui, edit, &languages, true));
+            ui.horizontal(|ui| draw_sound_output_controls(ui, edit, &languages));
             draw_sound_errors(ui, edit);
         } else {
             draw_clip_player(ui, None, edit, "dialogue", clips, &languages, &mut play);

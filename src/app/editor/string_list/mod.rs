@@ -236,8 +236,34 @@ struct StringTableFocus {
     pane: egui::Id,
 }
 
+/// One cell of a string row: its id, or its text in language `n`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum StringCell {
+    Id,
+    Text(usize),
+}
+
+/// The draft-buffer key of `row`'s `cell` in the string list `tag_key`.
+pub(in crate::app) fn string_cell_key(tag_key: &str, row: usize, cell: StringCell) -> String {
+    match cell {
+        StringCell::Id => format!("{tag_key}|strings|{row}|id"),
+        StringCell::Text(language) => format!("{tag_key}|strings|{row}|{language}"),
+    }
+}
+
+/// The prefix every string-cell draft key of `tag_key` starts with.
+pub(in crate::app) fn string_draft_prefix(tag_key: &str) -> String {
+    format!("{tag_key}|strings|")
+}
+
+/// The id a string list's view state is kept under: the one
+/// `FieldEditContext::widget_id("string list view")` gives in `scope`.
+pub(in crate::app) fn string_list_view_id(scope: &str, key: &str) -> egui::Id {
+    crate::app::editor::field_widget_id(scope, key, "string list view")
+}
+
 pub(in crate::app) fn select_pasted_rows(ctx: &egui::Context, scope: &str, key: &str, selected: BTreeSet<usize>) {
-    let id = egui::Id::unique(("field_edit", scope, key, "string list view"));
+    let id = string_list_view_id(scope, key);
     let mut view = ctx.data(|data| data.get_temp::<StringListView>(id)).unwrap_or_default();
     view.selected = selected;
     view.anchor = view.selected.first().copied();
@@ -248,7 +274,7 @@ pub(in crate::app) fn select_pasted_rows(ctx: &egui::Context, scope: &str, key: 
 
 /// Notify every pane showing this document that row indices were restored by
 /// history. Presentation choices remain pane-local and survive the step.
-pub(in crate::app) fn clear_selection_after_history(ctx: &egui::Context, document: u64) {
+pub(in crate::app) fn bump_history_epoch(ctx: &egui::Context, document: u64) {
     let id=egui::Id::unique(("string list history epoch",document));
     ctx.data_mut(|data| {
         let epoch=data.get_temp::<u64>(id).unwrap_or_default().wrapping_add(1);
@@ -371,9 +397,9 @@ pub(super) fn draw_string_list_tag(
         // Only a string row's match selects text in a box; any other kind,
         // or a range that falls inside a character, leaves the cursor alone.
         let target = match hit.kind {
-            FindTargetKind::StringId(row) => Some(("string id", format!("{}|strings|{row}|id", edit.tag_key))),
+            FindTargetKind::StringId(row) => Some(("string id", string_cell_key(edit.tag_key, row, StringCell::Id))),
             FindTargetKind::StringText { index: row, language } => {
-                Some(("string text", format!("{}|strings|{row}|{language}", edit.tag_key)))
+                Some(("string text", string_cell_key(edit.tag_key, row, StringCell::Text(language))))
             }
             _ => None,
         };

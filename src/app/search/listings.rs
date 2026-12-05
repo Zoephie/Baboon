@@ -3,8 +3,6 @@
 use super::*;
 
 impl Baboon {
-
-
     /// List every scenario's map id (and name, where it has one).
     pub(in crate::app) fn show_map_ids(&mut self, ctx: &egui::Context) {
         self.show_source_listing(SourceListing::MapIds, ctx);
@@ -40,14 +38,7 @@ impl Baboon {
                 .cloned()
                 .collect(),
             Err(note) => {
-                self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
-                    kit,
-                    title: listing.title().to_owned(),
-                    entries: Vec::new(),
-                    annotations: Vec::new(),
-                    note: Some(note),
-                    ref_target: None,
-                }));
+                self.dialogs.open(QueryResultsWindow::new(TagQueryResults::note_only(kit, listing.title(), note)));
                 return;
             }
         };
@@ -55,14 +46,11 @@ impl Baboon {
             return;
         };
         let count = entries.len();
-        let waiting = QueryResultsWindow::new(TagQueryResults {
+        let waiting = QueryResultsWindow::new(TagQueryResults::note_only(
             kit,
-            title: listing.title().to_owned(),
-            entries: Vec::new(),
-            annotations: Vec::new(),
-            note: Some(format!("{LISTING_READING}{count} tag(s)…")),
-            ref_target: None,
-        });
+            listing.title(),
+            format!("{LISTING_READING}{count} tag(s)…"),
+        ));
         let request = waiting.request;
         self.dialogs.open(waiting);
         let stamp = self.model.kit_stamp();
@@ -77,14 +65,7 @@ impl Baboon {
             move |error| WorkerMessage::SourceListingReady {
                 stamp,
                 request,
-                results: TagQueryResults {
-                    kit: stamp.kit,
-                    title: listing.title().to_owned(),
-                    entries: Vec::new(),
-                    annotations: Vec::new(),
-                    note: Some(error),
-                    ref_target: None,
-                },
+                results: TagQueryResults::note_only(stamp.kit, listing.title(), error),
             },
         );
     }
@@ -193,6 +174,9 @@ pub(in crate::app) fn build_source_listing(
 
 type ListingRows = (Vec<TagEntry>, Vec<String>, Option<String>);
 
+/// Scan every scenario (`scnr`) tag and list its map id (+ map name where
+/// present). Reads `map id` at the scenario root, which covers the modern
+/// engines (H2A/H3/ODST/Reach/H4); classic Halo 2 stores it elsewhere.
 pub(in crate::app) fn listing_map_ids(source: &TagSource, listed: &[TagEntry], unreadable: &mut usize) -> ListingRows {
     let mut entries = Vec::new();
     let mut annotations = Vec::new();
@@ -314,9 +298,6 @@ pub(in crate::app) fn listing_uncompressed_sounds(rows: Vec<(String, String, Tag
 }
 
 impl Model {
-    /// Scan every scenario (`scnr`) tag and list its map id (+ map name where
-    /// present). Reads `map id` at the scenario root, which covers the modern
-    /// engines (H2A/H3/ODST/Reach/H4); classic Halo 2 stores it elsewhere.
     /// Every tag a whole-source listing should walk, or why it cannot yet.
     ///
     /// A container mount enumerates every tag up front, into `entries`, and
@@ -438,14 +419,11 @@ mod tests {
     fn a_stale_listing_does_not_leave_its_window_reading() {
         let mut app = Baboon::for_test();
         let kit = app.model.kits[0].id;
-        app.dialogs.open(QueryResultsWindow::new(TagQueryResults {
+        app.dialogs.open(QueryResultsWindow::new(TagQueryResults::note_only(
             kit,
-            title: "Sounds by class".to_owned(),
-            entries: Vec::new(),
-            annotations: Vec::new(),
-            note: Some("Reading 3 tag(s)…".to_owned()),
-            ref_target: None,
-        }));
+            "Sounds by class",
+            "Reading 3 tag(s)…".to_owned(),
+        )));
         let request = app.dialogs.get::<QueryResultsWindow>().map_or(0, |window| window.request);
         let stamp = KitStamp { kit, generation: app.model.kits[0].generation.wrapping_sub(1) };
         let results = TagQueryResults {

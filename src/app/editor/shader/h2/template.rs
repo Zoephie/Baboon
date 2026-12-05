@@ -867,7 +867,7 @@ pub(super) fn h2_template_default_color(template_param: TagStruct<'_>) -> Option
     color_value_to_rgba(&value)
 }
 
-pub(super) fn color_value_to_rgba(value: &TagFieldData) -> Option<[f32; 4]> {
+pub(in crate::app::editor::shader) fn color_value_to_rgba(value: &TagFieldData) -> Option<[f32; 4]> {
     match value {
         TagFieldData::RealRgbColor(color) => Some([color.red, color.green, color.blue, 1.0]),
         TagFieldData::RealArgbColor(color) => {
@@ -885,8 +885,8 @@ pub(super) fn color_value_to_rgba(value: &TagFieldData) -> Option<[f32; 4]> {
     }
 }
 
-pub(super) fn h2_color_edit_current(rgba: [f32; 4]) -> String {
-    format!("{},{},{},{}", rgba[0], rgba[1], rgba[2], rgba[3])
+pub(in crate::app::editor::shader) fn h2_color_edit_current(rgba: [f32; 4]) -> String {
+    crate::core::color::format_rgba_text(rgba)
 }
 
 pub(in crate::app::editor::shader) fn h2_template_parameter_name(template_param: TagStruct<'_>) -> String {

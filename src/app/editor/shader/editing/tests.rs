@@ -974,7 +974,7 @@ fn shader_flags_row_keeps_tag_spacing_at_larger_control_sizes() {
                     (0..count).map(|index| format!("flag {index}")).collect(),
                 ),
             });
-            let height = shader_grid_row_height(ui, &row, 300.0);
+            let height = shader_grid_row_height(&row);
             assert_eq!(height, count as f32 * FLAG_OPTION_HEIGHT + 21.0);
             let rect = egui::Rect::from_min_size(
                 ui.cursor().min + Vec2::new(0.0, 4.0),
@@ -1121,11 +1121,9 @@ fn each_reference_cell_takes_a_dropped_tag() {
 /// tags, then press Enter. Returns what the list showed once typed and
 /// the field edits the cell committed.
 fn pick_in(kind: ShaderRowEditKind, game: GameId, typed: &str) -> (Vec<String>, Vec<String>) {
-    let root = std::env::temp_dir().join(format!(
-        "baboon-shader-completion-{}-{}",
-        std::process::id(),
-        typed.replace('\\', "-")
-    ));
+    // Removed on drop, so a failed unwrap below does not leave it behind.
+    let guard = crate::core::test_kits::guarded_temp_dir("shader-completion");
+    let root = guard.path();
     for (folder, file) in [
         ("objects/rifle", "rifle.bitmap"),
         ("objects/rifle", "rifle.weapon"),

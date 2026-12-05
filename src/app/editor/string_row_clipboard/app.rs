@@ -23,7 +23,7 @@ impl LanguageWarning {
     fn targets_open(&self, model: &Model, ctx: &egui::Context) -> bool {
         if self.command.document.resolve(model).is_none() { return false; }
         let Some(token) = &self.command.cut_token else { return true; };
-        cut(ctx).is_none_or(|active| active.token != *token || active.source.resolve(model).is_some())
+        cut(ctx).is_none_or(|active| active.data.token != *token || active.source.resolve(model).is_some())
     }
 }
 
@@ -112,7 +112,7 @@ impl Baboon {
     fn try_string_row_command(&mut self, mut command: RowCommand, ctx: &egui::Context) -> Result<(), String> {
         // The cut as it stood before this command's checks, so a paste that
         // finds it cancelled can say the rows were copied, not moved.
-        let cut_before = cut(ctx).map(|active| active.token.clone());
+        let cut_before = cut(ctx).map(|active| active.data.token.clone());
         refresh_cut(&self.model, ctx);
         let index = command.document.resolve(&self.model).ok_or("The string-list document is no longer open.")?;
         let document = &self.model.kits[index].parsed_tags[&command.document.key];
@@ -141,7 +141,7 @@ impl Baboon {
                     rows: indices.iter().map(|&index| Row { id: list.entries[index].id.clone(), texts: list.entries[index].texts.clone() }).collect(),
                 };
                 write(ctx, &data, &syntax)?;
-                let active = ActiveRows { cutting, source: command.document, revision: document.dirty.revision(), indices, token: data.token.clone(), data };
+                let active = ActiveRows { cutting, source: command.document, revision: document.dirty.revision(), indices, data };
                 set_active(ctx, active);
                 self.model.info(if cutting { "Cut rows ready to move. Escape cancels the move." } else { "Copied string rows, including all languages. Escape clears copy mode." }.to_owned());
             }
@@ -150,7 +150,7 @@ impl Baboon {
                 if cut(ctx).is_some_and(|active| self.views[active.source.kit].edit_buffers.has_changed_prefix(&format!("{}|", active.source.key))) {
                     cancel_cut(ctx);
                 }
-                let active = cut(ctx).filter(|active| active.token == data.token && active.data == data);
+                let active = cut(ctx).filter(|active| active.data == data);
                 if command.confirmed && command.cut_token.is_some() && active.is_none() {
                     return Err("The cut source changed. The move was cancelled; the clipboard can still be pasted as a copy.".to_owned());
                 }
@@ -173,7 +173,7 @@ impl Baboon {
                 let (unsupported, missing) = language_difference(&data, &list);
                 if active.is_some() && !command.confirmed && (!unsupported.is_empty() || !missing.is_empty()) {
                     command.revision = Some(document.dirty.revision());
-                    command.cut_token = active.as_ref().map(|active| active.token.clone());
+                    command.cut_token = active.as_ref().map(|active| active.data.token.clone());
                     self.dialogs.open(LanguageWarning { command, unsupported, missing });
                     return Ok(());
                 }
@@ -204,7 +204,7 @@ impl Baboon {
                     // the rows that moved up into their places. The
                     // destination keeps the selection of the pasted rows.
                     if address != command.document {
-                        super::string_list::clear_selection_after_history(&self.egui_ctx, doc.id);
+                        super::string_list::bump_history_epoch(&self.egui_ctx, doc.id);
                     }
                     linked.push((address.clone(), doc.journal.top_id().unwrap()));
                     self.views[address.kit].edit_buffers.forget_tag(&address.key);
@@ -322,7 +322,7 @@ impl Baboon {
             doc.dirty.touch();
             doc.note_layout_change();
             doc.settle_after_step();
-            super::string_list::clear_selection_after_history(&self.egui_ctx,doc.id);
+            super::string_list::bump_history_epoch(&self.egui_ctx,doc.id);
             let opposite = if redo { doc.journal.stacks().0 } else { doc.journal.stacks().1 };
             steps[i] = opposite.last().unwrap().id;
             self.views[address.kit].edit_buffers.forget_tag(&address.key);
@@ -569,7 +569,7 @@ mod tests {
     fn the_language_warning_closes_once_its_cut_source_or_destination_has_closed() {
         let (mut app, _kit, ctx, a, b) = fixture();
         copy(&mut app, &ctx, &a, &[0], true);
-        let token = cut(&ctx).unwrap().token.clone();
+        let token = cut(&ctx).unwrap().data.token.clone();
         let document = |key: &str| {
             let doc = &app.model.kits[0].parsed_tags[key];
             RowDocument { kit: app.model.kits[0].id, key: key.to_owned(), id: doc.id }

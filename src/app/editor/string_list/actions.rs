@@ -7,7 +7,7 @@ pub(super) fn draw_group_menu(ui: &mut Ui, cache: &ListCache, target: &GroupMenu
 ) {
     if target.revision != cache.revision { ui.label("The group changed. Open its menu again."); return; }
     if view.group_rename.is_some() { ui.label("Finish or cancel the group rename first."); return; }
-    let busy = edit.buffers.has_changed_prefix(&format!("{}|strings|",edit.tag_key)) || !edit.string_list_ops.is_empty();
+    let busy = edit.buffers.has_changed_prefix(&string_draft_prefix(edit.tag_key)) || !edit.string_list_ops.is_empty();
     let change = editable && !busy;
     if icon_text_button(ui,ButtonIcon::Rename,"Rename Group",change)
         .on_disabled_hover_text("Finish or cancel the current string edit before renaming a group.").clicked() {
@@ -89,7 +89,7 @@ pub(super) fn draw_group_merge(ui: &Ui, edit: &FieldEditContext<'_>, view: &mut 
 pub(super) fn insert_menu(ui: &mut Ui, count: usize, editable: bool, clipboard: Option<&RowData>, actions: &mut ToolbarActions) {
     let clipboard = clipboard.filter(|_| row_clipboard::insert_active(ui.ctx()));
     if let Some(data) = clipboard {
-        let cutting = row_clipboard::cut(ui.ctx()).is_some_and(|active| active.token == data.token);
+        let cutting = row_clipboard::cut(ui.ctx()).is_some_and(|active| active.data.token == data.token);
         let kind = if cutting { "Cut" } else { "Copied" };
         let rows = if data.rows.len() == 1 { format!("{kind} Row") } else { format!("{} {kind} Rows", data.rows.len()) };
         for (mode, position) in [(PasteMode::Above, "Above"), (PasteMode::Below, "Below")] {
@@ -238,9 +238,8 @@ pub(super) fn text_clipboard_menu(ui: &mut Ui, target: &StringTextMenu, editable
 
 /// Apply what the toolbar and keys asked for.
 pub(super) fn apply_actions(
-    _ui: &Ui,
+    ui: &Ui,
     list: &StringList,
-    _syntax: &TextSyntax,
     expert_mode: bool,
     edit: &mut FieldEditContext<'_>,
     view: &mut StringListView,
@@ -264,7 +263,7 @@ pub(super) fn apply_actions(
     // it there. Drag-drop, group rename and row paste refuse the same way.
     let structural = actions.add || actions.insert || actions.insert_below || actions.duplicate
         || actions.remove || actions.group_add.is_some() || actions.group_duplicate.is_some();
-    if structural && edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) {
+    if structural && edit.buffers.has_changed_prefix(&string_draft_prefix(edit.tag_key)) {
         set_status(edit, Status::warning("Finish or cancel the current string edit before adding, inserting, duplicating or deleting strings."));
         actions.add = false;
         actions.insert = false;
@@ -275,21 +274,21 @@ pub(super) fn apply_actions(
         actions.group_duplicate = None;
     }
     let count = list.entries.len();
-    if row_clipboard::cut(_ui.ctx()).is_some_and(|active| edit.string_row_document.as_ref() == Some(&active.source))
-        && edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) {
-        row_clipboard::cancel_cut(_ui.ctx());
+    if row_clipboard::cut(ui.ctx()).is_some_and(|active| edit.string_row_document.as_ref() == Some(&active.source))
+        && edit.buffers.has_changed_prefix(&string_draft_prefix(edit.tag_key)) {
+        row_clipboard::cancel_cut(ui.ctx());
         set_status(edit, Status::warning("Cut cancelled because the source changed. The clipboard can still be pasted as a copy."));
     }
     if actions.cancel_group_rename { view.group_rename = None; }
     if let Some((prefix,text)) = actions.group_rename {
-        if edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) || !edit.string_list_ops.is_empty() {
+        if edit.buffers.has_changed_prefix(&string_draft_prefix(edit.tag_key)) || !edit.string_list_ops.is_empty() {
             set_status(edit,Status::warning("Finish or cancel the current string edit before renaming a group."));
             if let Some(rename) = &mut view.group_rename { rename.focus = true; }
         } else { match super::string_group_edit::rename(list,&prefix,&text) {
             Err(error) => if let Some(rename) = &mut view.group_rename { rename.error=Some(error); rename.focus=true; },
             Ok(plan) if plan.merge && !actions.approve_group_merge => {
                 if let Some(rename) = &mut view.group_rename { rename.pending_merge=Some(plan.target); }
-                _ui.ctx().request_repaint();
+                ui.ctx().request_repaint();
             }
             Ok(plan) => {
                 edit.string_list_ops.extend(plan.edits.into_iter().map(|edit_op|StringListOp {game:edit.game,edit:edit_op}));

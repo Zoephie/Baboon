@@ -1,4 +1,4 @@
-//! Field-value indexing, searching, and TSV header mapping.
+//! Field-value indexing and searching.
 
 use super::*;
 
@@ -142,30 +142,6 @@ pub(in crate::app) fn run_field_value_search(
     FieldValueSearch { matches, unreadable }
 }
 
-///
-/// Each field takes one column. Two fields of one name export two identical
-/// headers, so the nth such header maps to the nth such field; matching each
-/// to the first wrote the second column over the first field and never wrote
-/// the second.
-pub(in crate::app) fn map_tsv_header_to_fields(
-    header_line: &str,
-    columns: &[(String, String)],
-) -> Vec<Option<String>> {
-    let mut taken = vec![false; columns.len()];
-    header_line
-        .split('\t')
-        .map(|raw| {
-            let clean = raw.trim();
-            let index = columns
-                .iter()
-                .enumerate()
-                .position(|(index, (col_clean, _))| !taken[index] && col_clean.eq_ignore_ascii_case(clean))?;
-            taken[index] = true;
-            Some(columns[index].1.clone())
-        })
-        .collect()
-}
-
 pub(in crate::app) fn build_field_value_index(
     source: &TagSource,
     entries: &[TagEntry],
@@ -302,8 +278,6 @@ impl Baboon {
     /// Run a field-value search for the current query. If the in-memory index is
     /// ready it answers instantly from cache; otherwise it kicks off a live
     /// background scan (correct, slower) and builds the index for next time.
-    /// Starts source-scoped indexing or search work without blocking the UI thread.
-    /// Generation-tagged completion is ignored if the active source changes first.
     pub(in crate::app) fn begin_field_value_search(
         &mut self,
         query: &str,
@@ -368,14 +342,11 @@ impl Baboon {
         let base_entries = match self.model.shared_listing_entries() {
             Ok(entries) => entries,
             Err(note) => {
-                self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
-                    kit: self.model.active_kit_id(),
-                    title: format!("Field value '{display}'"),
-                    entries: Vec::new(),
-                    annotations: Vec::new(),
-                    note: Some(note),
-                    ref_target: None,
-                }));
+                self.dialogs.open(QueryResultsWindow::new(TagQueryResults::note_only(
+                    self.model.active_kit_id(),
+                    format!("Field value '{display}'"),
+                    note,
+                )));
                 return;
             }
         };
@@ -417,8 +388,6 @@ impl Baboon {
 
     /// Build the in-memory searchable-text index in the background (idempotent —
     /// skips if already ready for this generation or already building).
-    /// Starts source-scoped indexing or search work without blocking the UI thread.
-    /// Generation-tagged completion is ignored if the active source changes first.
     pub(in crate::app) fn begin_build_field_index(&mut self, ctx: &egui::Context) {
         let stamp = self.model.kit_stamp();
         if self.model.kits[self.model.active]
@@ -462,9 +431,7 @@ impl Model {
         if format_group_tag(group_tag).to_ascii_lowercase() == filter_lower {
             return true;
         }
-        self.names()
-            .name_for(group_tag)
-            .or_else(|| group_tag_to_extension(group_tag))
+        crate::app::references::group_extension(self.names(), group_tag)
             .unwrap_or_default()
             .to_ascii_lowercase()
             .contains(filter_lower)
@@ -630,7 +597,7 @@ mod tests {
     /// few kilobytes is found by an indexed search as by a live one.
     #[test]
     fn the_index_keeps_text_past_the_first_kilobytes_of_a_tag() {
-        let mut tag = TagFile::new("definitions/halo2_mcc/model.json").unwrap();
+        let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("halo2_mcc/model.json")).unwrap();
         let mut dirty = Dirty::default();
         // Long names, as the block holds at most 64 variants.
         let mut ops: Vec<ModelVariantOp> = (0..40)
@@ -655,7 +622,7 @@ mod tests {
 
     #[test]
     fn first_match_finds_a_string_id_value_and_path() {
-        let mut tag = TagFile::new("definitions/halo2_mcc/model.json").unwrap();
+        let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("halo2_mcc/model.json")).unwrap();
         let mut dirty = Dirty::default();
         apply_model_variant_ops(
             &mut tag,

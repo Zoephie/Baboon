@@ -400,25 +400,13 @@ pub(super) fn push_h2_template_reference_edit(
     row_edit: &ShaderRowEdit,
     input: &str,
 ) {
-    let ops = h2_template_reference_ops(
-        &row_edit.path,
-        input,
-        edit.tags_root,
-        edit.game,
-        edit.definitions_root,
-    );
+    let ops = h2_template_reference_ops(&row_edit.path, input);
     edit.push_ops(ops);
 }
 
 /// The edits switching a Halo 2 shader to the template `input` names: the
 /// reference, retaining authored parameters for recovery and explicit cleanup.
-pub(super) fn h2_template_reference_ops(
-    path: &str,
-    input: &str,
-    _tags_root: Option<&std::path::Path>,
-    _game: Option<GameId>,
-    _definitions_root: Option<&std::path::Path>,
-) -> DeferredOps {
+pub(super) fn h2_template_reference_ops(path: &str, input: &str) -> DeferredOps {
     let normalized = h2_normalize_shader_template_reference(&sanitize_ref_path(input));
     let pending_input = if normalized.is_empty() || normalized.eq_ignore_ascii_case("none") {
         "none".to_owned()

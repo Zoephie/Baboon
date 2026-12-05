@@ -9,49 +9,36 @@ pub(in crate::app) const RELOADING_REFUSAL: &str = "This tag is reloading; try a
 
 impl Baboon {
     pub(in crate::app) fn undo_current_tag(&mut self) {
-        if let Some(window) = self.dialogs.get_mut::<crate::app::editor::FunctionPopupWindow>()
-            && let Some(popup) = window.popup.as_mut()
-        {
-            popup.step_history(false);
-            return;
-        }
-        if self.chimp_surface_is_active() {
-            self.step_current_chimp_journal(false);
-            return;
-        }
-        if self.refuse_read_only_edit(self.model.active) {
-            return;
-        }
-        let Some(key) = self.history_target() else {
-            self.model.warning("Nothing to undo");
-            return;
-        };
-        if self.refuse_while_reloading(&key) { return; }
-        if self.step_linked_replace(&key, false) || self.step_linked_string_rows(&key, false) { return; }
-        self.step_tag_history(&key, false);
+        self.step_current_history(false);
     }
 
     pub(in crate::app) fn redo_current_tag(&mut self) {
+        self.step_current_history(true);
+    }
+
+    /// Undo (`redo` false) or Redo in whatever is in front: the function
+    /// popup, Chimp's journal, a linked step, or the history target's journal.
+    fn step_current_history(&mut self, redo: bool) {
         if let Some(window) = self.dialogs.get_mut::<crate::app::editor::FunctionPopupWindow>()
             && let Some(popup) = window.popup.as_mut()
         {
-            popup.step_history(true);
+            popup.step_history(redo);
             return;
         }
         if self.chimp_surface_is_active() {
-            self.step_current_chimp_journal(true);
+            self.step_current_chimp_journal(redo);
             return;
         }
         if self.refuse_read_only_edit(self.model.active) {
             return;
         }
         let Some(key) = self.history_target() else {
-            self.model.warning("Nothing to redo");
+            self.model.warning(if redo { "Nothing to redo" } else { "Nothing to undo" });
             return;
         };
         if self.refuse_while_reloading(&key) { return; }
-        if self.step_linked_replace(&key, true) || self.step_linked_string_rows(&key, true) { return; }
-        self.step_tag_history(&key, true);
+        if self.step_linked_replace(&key, redo) || self.step_linked_string_rows(&key, redo) { return; }
+        self.step_tag_history(&key, redo);
     }
 
     /// Undo or Redo one step of `key`'s journal. The step's bytes are parsed
@@ -110,7 +97,7 @@ impl Baboon {
             doc.dirty.touch();
             doc.note_layout_change();
             doc.settle_after_step();
-            crate::app::editor::string_list::clear_selection_after_history(&self.egui_ctx,doc.id);
+            crate::app::editor::string_list::bump_history_epoch(&self.egui_ctx,doc.id);
         }
         let active = self.model.active;
         self.invalidate_tag_caches_in(active, key);
@@ -162,33 +149,22 @@ impl Baboon {
     }
 
     pub(in crate::app) fn can_undo_current(&self) -> bool {
-        if let Some(window) = self.dialogs.get::<crate::app::editor::FunctionPopupWindow>()
-            && let Some(popup) = window.popup.as_ref()
-        {
-            return popup.can_step_history(false);
-        }
-        if self.chimp_surface_is_active() {
-            return self.can_step_chimp_journal(false);
-        }
-        if self.model.editing_kit_is_read_only(self.model.active) {
-            return false;
-        }
-        let kit = &self.model.kits[self.model.active];
-        self.history_target()
-            .as_ref()
-            .filter(|key| !kit.loading_tags.contains(*key))
-            .and_then(|key| kit.parsed_tags.get(key))
-            .is_some_and(|doc| doc.journal.can_undo())
+        self.can_step_current(false)
     }
 
     pub(in crate::app) fn can_redo_current(&self) -> bool {
+        self.can_step_current(true)
+    }
+
+    /// Whether Undo (`redo` false) or Redo has a step in whatever is in front.
+    fn can_step_current(&self, redo: bool) -> bool {
         if let Some(window) = self.dialogs.get::<crate::app::editor::FunctionPopupWindow>()
             && let Some(popup) = window.popup.as_ref()
         {
-            return popup.can_step_history(true);
+            return popup.can_step_history(redo);
         }
         if self.chimp_surface_is_active() {
-            return self.can_step_chimp_journal(true);
+            return self.can_step_chimp_journal(redo);
         }
         if self.model.editing_kit_is_read_only(self.model.active) {
             return false;
@@ -198,7 +174,7 @@ impl Baboon {
             .as_ref()
             .filter(|key| !kit.loading_tags.contains(*key))
             .and_then(|key| kit.parsed_tags.get(key))
-            .is_some_and(|doc| doc.journal.can_redo())
+            .is_some_and(|doc| if redo { doc.journal.can_redo() } else { doc.journal.can_undo() })
     }
 }
 

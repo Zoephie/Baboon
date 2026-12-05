@@ -180,11 +180,22 @@ impl Baboon {
             // here would repeat O(all tags) work while blocking the UI.
         }
         if done.moved {
-            let moved_folders: Vec<_> = if done.moved_folders.is_empty() {done.moved_folder.iter().collect()}else{done.moved_folders.iter().collect()};
-            self.remap_favorites_for_folders(kit_index,&done.old_to_new_keys,&moved_folders.iter().map(|(from,to)|(from.as_path(),to.as_path())).collect::<Vec<_>>());
-            for (from,to) in &moved_folders {
-                let kit_id=self.model.kits[kit_index].id;
-                self.views[kit_id].browser.remap_folder_browser_paths(from,to);
+            let moved_folders: Vec<_> = if done.moved_folders.is_empty() {
+                done.moved_folder.iter().collect()
+            } else {
+                done.moved_folders.iter().collect()
+            };
+            self.remap_favorites_for_folders(
+                kit_index,
+                &done.old_to_new_keys,
+                &moved_folders
+                    .iter()
+                    .map(|(from, to)| (from.as_path(), to.as_path()))
+                    .collect::<Vec<_>>(),
+            );
+            let kit_id = self.model.kits[kit_index].id;
+            for (from, to) in &moved_folders {
+                self.views[kit_id].browser.remap_folder_browser_paths(from, to);
             }
             self.kit_and_view(kit_index).remap_tag_keys(&done.old_to_new_keys);
             // Keywords are filed by tag key: they move with the tags, and a
@@ -234,8 +245,19 @@ impl Baboon {
             pane.filter_cache = FilterCache::default();
             pane.date_cache = FolderDateCache::default();
         }
-        let open_tags: Vec<_> = kit.open_tabs.iter().filter(|key| kit.source.as_ref().is_some_and(|source| source.entry_for_key(key).is_some())).cloned().collect();
-        for key in open_tags { self.load_tag_in(kit_index, key, &ctx.clone(), true); }
+        let open_tags: Vec<_> = kit
+            .open_tabs
+            .iter()
+            .filter(|key| {
+                kit.source
+                    .as_ref()
+                    .is_some_and(|source| source.entry_for_key(key).is_some())
+            })
+            .cloned()
+            .collect();
+        for key in open_tags {
+            self.load_tag_in(kit_index, key, &ctx.clone(), true);
+        }
         self.kit_tools.terminal
             .lines
             .extend(done.lines.into_iter().map(TerminalLineEntry::new));
@@ -330,25 +352,40 @@ pub(in crate::app) fn dependency_entry_reference_path(
     reference_path_without_group_extension(&entry.display_path, entry.group_tag, names)
 }
 
+/// The file extension of `group_tag`: the definitions' name for it first
+/// (covers every group, e.g. collision_model/physics_model), then the
+/// built-in table.
+pub(in crate::app) fn group_extension(names: &TagNameIndex, group_tag: u32) -> Option<&str> {
+    names
+        .name_for(group_tag)
+        .or_else(|| group_tag_to_extension(group_tag))
+}
+
+/// `rel` without a trailing `.ext`, in any case: a reference that already
+/// carries its extension would otherwise get a second one appended.
+pub(in crate::app) fn strip_extension_ci<'a>(rel: &'a str, ext: &str) -> &'a str {
+    if ext.is_empty() {
+        return rel;
+    }
+    let Some(dot) = rel.len().checked_sub(ext.len() + 1) else {
+        return rel;
+    };
+    match rel.get(dot..) {
+        Some(tail) if tail.starts_with('.') && tail[1..].eq_ignore_ascii_case(ext) => &rel[..dot],
+        _ => rel,
+    }
+}
+
 pub(in crate::app) fn normalized_reference_lookup_path(
     path: &str,
     group_tag: u32,
     names: &TagNameIndex,
 ) -> String {
-    let mut path = sanitize_ref_path(path);
-    if let Some(extension) = names
-        .name_for(group_tag)
-        .or_else(|| group_tag_to_extension(group_tag))
-    {
-        let suffix = format!(".{extension}");
-        if path
-            .to_ascii_lowercase()
-            .ends_with(&suffix.to_ascii_lowercase())
-        {
-            path.truncate(path.len().saturating_sub(suffix.len()));
-        }
+    let path = sanitize_ref_path(path);
+    match group_extension(names, group_tag) {
+        Some(extension) => normalize_ref(strip_extension_ci(&path, extension)),
+        None => normalize_ref(&path),
     }
-    normalize_ref(&path)
 }
 
 pub(in crate::app) fn container_entry_for_reference<'a>(
@@ -376,22 +413,13 @@ pub(in crate::app) fn reference_path_without_group_extension(
     group_tag: u32,
     names: &TagNameIndex,
 ) -> Option<String> {
-    let extension = names
-        .name_for(group_tag)
-        .or_else(|| group_tag_to_extension(group_tag));
-    let mut path = path.to_owned();
-    if let Some(extension) = extension {
-        let suffix = format!(".{extension}");
-        if path
-            .to_ascii_lowercase()
-            .ends_with(&suffix.to_ascii_lowercase())
-        {
-            let keep = path.len().saturating_sub(suffix.len());
-            path.truncate(keep);
-            return Some(path);
+    if let Some(extension) = group_extension(names, group_tag) {
+        let stripped = strip_extension_ci(path, extension);
+        if stripped.len() != path.len() {
+            return Some(stripped.to_owned());
         }
     }
-    Some(tag_path::without_extension(&path).to_owned())
+    Some(tag_path::without_extension(path).to_owned())
 }
 
 pub(in crate::app) fn dependency_leaf_key(rel_path: &str) -> String {

@@ -161,7 +161,7 @@ fn string_find_reveals_language_highlights_and_filters_without_changing_checks()
     }]).unwrap();
     panel.frame(Vec::new());
     let key = "strings.multilingual_unicode_string_list";
-    let view_id = egui::Id::unique(("field_edit", "test", key, "string list view"));
+    let view_id = string_list_view_id("test", key);
     let mut view = panel.ctx.data(|data| data.get_temp::<StringListView>(view_id)).unwrap();
     view.selected = BTreeSet::from([0, 1]);
     panel.ctx.data_mut(|data| data.insert_temp(view_id, view));
@@ -304,7 +304,7 @@ fn group_context_menu_selects_members_and_hides_clipboard_actions() {
         row_clipboard::write(&panel.ctx,&data,&TextSyntax::unknown()).unwrap();
         row_clipboard::set_active(&panel.ctx,row_clipboard::ActiveRows {cutting:true,
             source:row_clipboard::RowDocument {kit:KitId(1),key:"strings.multilingual_unicode_string_list".into(),id:1},
-            revision:1,indices:BTreeSet::from([4]),token:data.token.clone(),data});
+            revision:1,indices:BTreeSet::from([4]),data});
         panel.frame(vec![]);
         let frame=panel.frame(vec![]);
         let menu=right_click_at(&mut panel,text_position(&frame,"A"));
@@ -394,8 +394,7 @@ fn group_grabber_moves_or_copies_three_whole_groups_and_excludes_partial_rows() 
                 assert!(dropped.edits.is_empty());
                 assert_eq!(dropped.orders,vec![if descending {vec![4,0,2,1,3,5,6,7,8]}else{vec![4,7,8,0,2,1,3,5,6]}]);
             }
-            let view=panel.ctx.data(|data|data.get_temp::<StringListView>(egui::Id::unique((
-                "field_edit","test","strings.multilingual_unicode_string_list","string list view")))).unwrap();
+            let view=panel.ctx.data(|data|data.get_temp::<StringListView>(string_list_view_id("test", "strings.multilingual_unicode_string_list"))).unwrap();
             for prefix in if copy {["A(1)","C(1)"]}else{["A","C"]} {assert!(view.expanded.contains(prefix));}
             assert!(!view.expanded.contains(if copy {"B(1)"}else{"B"}));
             let original=panel.tag.write_to_bytes().unwrap();
@@ -436,18 +435,17 @@ fn undo_and_redo_of_group_moves_clear_selection_without_resetting_view_options()
         doc.tag=TagFile::read_from_bytes(&snapshot).unwrap();
         panel.tag=TagFile::read_from_bytes(&snapshot).unwrap();
         panel.content_revision+=1;
-        clear_selection_after_history(&panel.ctx,original_doc);
+        bump_history_epoch(&panel.ctx,original_doc);
         let frame=panel.frame(vec![]);
         assert!(frame.selected.is_empty(),"history must not select unrelated rows at restored indices");
-        let view=panel.ctx.data(|data|data.get_temp::<StringListView>(egui::Id::unique((
-            "field_edit","test","strings.multilingual_unicode_string_list","string list view")))).unwrap();
+        let view=panel.ctx.data(|data|data.get_temp::<StringListView>(string_list_view_id("test", "strings.multilingual_unicode_string_list"))).unwrap();
         assert!(view.anchor.is_none() && view.scroll_to.is_none() && view.focus_new.is_none());
         assert_eq!(view.grouped,Some(true));
         assert_eq!(view.expanded,BTreeSet::from(["A".into(),"C".into()]));
         assert!(frame.edits.is_empty() && frame.orders.is_empty());
         // A different document's history cannot clear this pane's selection.
         set_selection(&panel,&[0]);
-        clear_selection_after_history(&panel.ctx,original_doc+100);
+        bump_history_epoch(&panel.ctx,original_doc+100);
         assert_eq!(panel.frame(vec![]).selected,BTreeSet::from([0]));
     }
 }
@@ -460,7 +458,7 @@ fn group_rename_survives_index_refresh_but_stops_when_document_contents_change()
         begin_group_rename(&mut panel,"A");
         panel.frame(vec![text("Draft")]);
         let focused=panel.ctx.memory(|memory|memory.focused()).unwrap();
-        let view_id=egui::Id::unique(("field_edit","test","strings.multilingual_unicode_string_list","string list view"));
+        let view_id=string_list_view_id("test", "strings.multilingual_unicode_string_list");
         // Periodic entry-index installation advances kit.generation without
         // replacing or editing this open document. Render metadata is also unrelated.
         for epoch in 2..=4 {
@@ -840,7 +838,7 @@ fn columns_resize_only_from_header_and_defer_full_wrap_reflow_until_release() {
         let divider=frame.lines.iter().find(|(points,_)|points[0].x==points[1].x
             && points[0].x>heading.x && points[0].y<heading.y && points[1].y>heading.y).unwrap().0;
         assert!(divider[1].y<text_position(&frame,"A_one").y,"divider must stop at the header");
-        let view_id=egui::Id::unique(("field_edit","test","strings.multilingual_unicode_string_list","string list view"));
+        let view_id=string_list_view_id("test", "strings.multilingual_unicode_string_list");
         let initial=panel.ctx.data(|data|data.get_temp::<StringListView>(view_id)).unwrap().wrapped_rows.unwrap().layout.widths.clone();
         let at=egui::pos2(divider[0].x,heading.y);
         let pointer=|pos,pressed|egui::Event::PointerButton {pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
@@ -1119,7 +1117,7 @@ fn control_drag_copies_rows_or_groups_at_the_drop_boundary_with_all_languages() 
                     assert_eq!(entries[1].id.as_deref(),Some("A(1)_alpha"));
                     assert_eq!(entries[1].texts[1].as_deref(),Some("Japanese 2"));
                     let view=panel.ctx.data(|data|data.get_temp::<StringListView>(
-                        egui::Id::unique(("field_edit","test","strings.multilingual_unicode_string_list","string list view")))).unwrap();
+                        string_list_view_id("test", "strings.multilingual_unicode_string_list"))).unwrap();
                     assert_eq!(view.expanded.contains("A(1)"),expanded);
                 }
                 let mut doc=crate::core::document::TagDocument::clean(panel.tag);
@@ -1276,7 +1274,7 @@ fn discarding_document_edits_keeps_view_options_until_the_pane_is_closed() {
         let mut panel=named_panel(&["A_one","A_two","plain"]);
         let saved=panel.tag.write_to_bytes().unwrap();
         set_display(&panel,grouped,StringSort::StringId,true,&["A",""]);
-        let id=egui::Id::unique(("field_edit","test","strings.multilingual_unicode_string_list","string list view"));
+        let id=string_list_view_id("test", "strings.multilingual_unicode_string_list");
         let mut view=panel.ctx.data(|data|data.get_temp::<StringListView>(id)).unwrap();
         view.collect_ungrouped=true;
         let width=if grouped {210.0}else{view.id_column_width};
@@ -1314,8 +1312,7 @@ fn discarding_document_edits_keeps_view_options_until_the_pane_is_closed() {
         panel.scope="reopened tile";
         panel.document_revision=3;
         panel.frame(vec![]);
-        let reopened=panel.ctx.data(|data|data.get_temp::<StringListView>(egui::Id::unique((
-            "field_edit","reopened tile","strings.multilingual_unicode_string_list","string list view")))).unwrap();
+        let reopened=panel.ctx.data(|data|data.get_temp::<StringListView>(string_list_view_id("reopened tile", "strings.multilingual_unicode_string_list"))).unwrap();
         assert_eq!(reopened.grouped,Some(false));
         assert!(!reopened.collect_ungrouped && !reopened.descending && reopened.expanded.is_empty());
         assert!(reopened.sort==StringSort::Index);
@@ -1479,7 +1476,7 @@ fn dragging_an_interleaved_group_compacts_only_its_members_in_one_operation() {
 }
 
 fn set_selection(panel: &Panel, selected: &[usize]) {
-    let id = egui::Id::unique(("field_edit", "test", "strings.multilingual_unicode_string_list", "string list view"));
+    let id = string_list_view_id("test", "strings.multilingual_unicode_string_list");
     let mut view = panel.ctx.data(|data| data.get_temp::<StringListView>(id)).unwrap();
     view.selected = selected.iter().copied().collect();
     view.anchor = selected.first().copied();
@@ -1612,7 +1609,7 @@ fn inserting_around_separate_groups_preserves_languages_and_selects_unique_new_e
             let mut view = StringListView { selected: BTreeSet::from([0, 1, 4]), ..Default::default() };
             let mut sinks = EditSinks::default();
             let mut edit = FieldEditContext::read_only(&mut sinks, "test", "strings");
-            apply_actions(ui, &list, &TextSyntax::unknown(), true, &mut edit, &mut view,
+            apply_actions(ui, &list, true, &mut edit, &mut view,
                 ToolbarActions { insert: !below, insert_below: below, ..Default::default() });
             let mut tag = string_list_tag(&["A", "B", "C", "D", "E"]);
             strings::apply_string_list_edits(&mut tag, Some(GameId::Halo3), &[
@@ -1645,7 +1642,7 @@ fn copied_and_cut_rows_have_the_requested_dashed_borders_and_escape_restores_ins
         row_clipboard::write(&panel.ctx, &data, &text_syntax(None, Some(GameId::Halo3))).unwrap();
         row_clipboard::set_active(&panel.ctx, row_clipboard::ActiveRows { cutting,
             source: row_clipboard::RowDocument { kit: KitId(1), key: "strings.multilingual_unicode_string_list".to_owned(), id: 1 },
-            revision: 1, indices: BTreeSet::from([0]), token: data.token.clone(), data });
+            revision: 1, indices: BTreeSet::from([0]), data });
         panel.frame(Vec::new());
         let frame = panel.frame(Vec::new());
         assert!(frame.row_borders.contains(&color), "the copied/cut row must paint its dashed border");
@@ -1893,7 +1890,7 @@ fn table_keyboard_scroll_keys_match_edge_buttons_and_leave_text_navigation_alone
     panel.frame(Vec::new());
     panel.frame(Vec::new());
     let offset = |panel: &Panel| {
-        let id = egui::Id::unique(("field_edit", "test", "strings.multilingual_unicode_string_list", "string list view"));
+        let id = string_list_view_id("test", "strings.multilingual_unicode_string_list");
         panel.ctx.data(|data| data.get_temp::<StringListView>(id)).unwrap().scroll_offset
     };
     panel.frame(vec![key(egui::Key::End)]);
@@ -1922,7 +1919,7 @@ fn table_keyboard_scroll_keys_match_edge_buttons_and_leave_text_navigation_alone
 #[test]
 fn header_and_footer_buttons_scroll_to_both_ends_of_a_long_list() {
     let edges = |panel: &Panel| {
-        let id = egui::Id::unique(("field_edit", "test", "strings.multilingual_unicode_string_list", "string list view"));
+        let id = string_list_view_id("test", "strings.multilingual_unicode_string_list");
         let view = panel.ctx.data(|data| data.get_temp::<StringListView>(id)).unwrap();
         (view.can_scroll_up, view.can_scroll_down)
     };
@@ -2369,12 +2366,11 @@ fn list_of(texts: &[(&str, &str)]) -> StringList {
 #[test]
 fn copying_requests_whole_rows_instead_of_language_only_tool_text() {
     let list = list_of(&[("a", "Say \"hi\" & \u{E100}"), ("b", "B")]);
-    let syntax = text_syntax(None, Some(GameId::Halo3));
     let ctx = egui::Context::default();
     crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
         crate::app::editor::fields::with_test_edit_context(|edit| {
             let mut view = StringListView { selected: BTreeSet::from([0, 1]), ..StringListView::default() };
-            apply_actions(ui, &list, &syntax, false, edit, &mut view, ToolbarActions { copy: true, ..ToolbarActions::default() });
+            apply_actions(ui, &list, false, edit, &mut view, ToolbarActions { copy: true, ..ToolbarActions::default() });
             let request = edit.string_row_request.take().unwrap();
             assert_eq!(request.selected, BTreeSet::from([0, 1]));
             assert!(matches!(request.action, RowAction::Copy { cut: false }));
@@ -2385,17 +2381,16 @@ fn copying_requests_whole_rows_instead_of_language_only_tool_text() {
 #[test]
 fn removing_is_immediate_in_every_mode() {
     let list = list_of(&[("a", "A"), ("b", "B")]);
-    let syntax = text_syntax(None, Some(GameId::Halo3));
     let ctx = egui::Context::default();
     crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
         crate::app::editor::fields::with_test_edit_context(|edit| {
             let remove = || ToolbarActions { remove: true, ..ToolbarActions::default() };
             let mut view = StringListView { selected: BTreeSet::from([1]), ..StringListView::default() };
-            apply_actions(ui, &list, &syntax, false, edit, &mut view, remove());
+            apply_actions(ui, &list, false, edit, &mut view, remove());
             assert_eq!(edit.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![1] }]);
             edit.string_list_ops.clear();
             let mut view = StringListView { selected: BTreeSet::from([0]), ..StringListView::default() };
-            apply_actions(ui, &list, &syntax, true, edit, &mut view, remove());
+            apply_actions(ui, &list, true, edit, &mut view, remove());
             assert_eq!(edit.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![0] }]);
         });
     });
@@ -2408,17 +2403,16 @@ fn removing_is_immediate_in_every_mode() {
 fn a_global_hud_lists_slots_change_only_in_expert_mode() {
     let mut list = list_of(&[("a", "A"), ("b", "B")]);
     list.storage = Storage::HudMessages;
-    let syntax = text_syntax(None, Some(GameId::Halo3));
     let ctx = egui::Context::default();
     crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
         crate::app::editor::fields::with_test_edit_context(|edit| {
             edit.hud_message_usage = super::super::hud_messages::HudMessageUsage::Global;
             let remove = || ToolbarActions { remove: true, ..ToolbarActions::default() };
             let mut view = StringListView { selected: BTreeSet::from([1]), ..StringListView::default() };
-            apply_actions(ui, &list, &syntax, false, edit, &mut view, remove());
+            apply_actions(ui, &list, false, edit, &mut view, remove());
             assert!(edit.string_list_ops.is_empty(), "locked outside expert mode");
             let mut view = StringListView { selected: BTreeSet::from([1]), ..StringListView::default() };
-            apply_actions(ui, &list, &syntax, true, edit, &mut view, remove());
+            apply_actions(ui, &list, true, edit, &mut view, remove());
             assert_eq!(edit.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![1] }]);
         });
     });
@@ -2427,7 +2421,6 @@ fn a_global_hud_lists_slots_change_only_in_expert_mode() {
 #[test]
 fn a_structural_action_waits_for_a_held_string_draft() {
     let list = list_of(&[("a", "A"), ("b", "B"), ("c", "C")]);
-    let syntax = text_syntax(None, Some(GameId::Halo3));
     let ctx = egui::Context::default();
     crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
         crate::app::editor::fields::with_test_edit_context(|edit| {
@@ -2443,7 +2436,7 @@ fn a_structural_action_waits_for_a_held_string_draft() {
                 ToolbarActions { insert: true, ..ToolbarActions::default() },
             ] {
                 let mut view = StringListView { selected: BTreeSet::from([0]), ..StringListView::default() };
-                apply_actions(ui, &list, &syntax, true, edit, &mut view, actions);
+                apply_actions(ui, &list, true, edit, &mut view, actions);
                 assert!(edit.string_list_ops.is_empty(), "a structural edit moved the rows under the draft");
             }
         });
@@ -2453,12 +2446,11 @@ fn a_structural_action_waits_for_a_held_string_draft() {
 #[test]
 fn duplicates_get_ids_of_their_own() {
     let list = list_of(&[("a", "A"), ("a_copy", "A2")]);
-    let syntax = text_syntax(None, Some(GameId::Halo3));
     let ctx = egui::Context::default();
     crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
         crate::app::editor::fields::with_test_edit_context(|edit| {
             let mut view = StringListView { selected: BTreeSet::from([0, 1]), ..StringListView::default() };
-            apply_actions(ui, &list, &syntax, false, edit, &mut view, ToolbarActions { duplicate: true, ..ToolbarActions::default() });
+            apply_actions(ui, &list, false, edit, &mut view, ToolbarActions { duplicate: true, ..ToolbarActions::default() });
             let StringListEdit::Insert { at, entries } = &edit.string_list_ops[0].edit else { panic!() };
             assert_eq!(*at, 2);
             let ids: Vec<_> = entries.iter().map(|entry| entry.id.clone().unwrap()).collect();
@@ -2503,4 +2495,21 @@ fn duplicate_and_empty_ids_are_problems() {
     for (index, id) in [(1, "a"), (0, "a"), (0, ""), (0, " a")] {
         assert_eq!(id_has_problem(&list, index, id), id_problem(&list, index, id).is_some(), "{index} {id:?}");
     }
+}
+
+/// `select_pasted_rows` finds a pane's view by `string_list_view_id`; the
+/// pane keeps it under its `widget_id`. The two have to name one id.
+#[test]
+fn the_pasted_rows_view_id_is_the_panes_own() {
+    let mut sinks = crate::app::editor::EditSinks::default();
+    let edit = FieldEditContext::read_only(&mut sinks, "some tile", "strings.unicode_string_list");
+    assert_eq!(
+        string_list_view_id("some tile", "strings.unicode_string_list"),
+        edit.widget_id("string list view")
+    );
+    assert_ne!(
+        string_list_view_id("another tile", "strings.unicode_string_list"),
+        edit.widget_id("string list view"),
+        "a view id that ignored the tile would agree with every pane"
+    );
 }

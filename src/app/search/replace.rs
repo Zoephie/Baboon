@@ -200,14 +200,12 @@ impl Baboon {
         let has_results = replace && self.search.find.open && !self.search.find.searching
             && !self.search.find.capped
             && self.search.find.within != FindWithin::AllTags && !self.search.find.query.is_empty()
-            && self.search.find.occurrences.iter().any(|hit| matches!(hit.kind,
-                FindTargetKind::Value | FindTargetKind::StringId(_) | FindTargetKind::StringText { .. }));
+            && self.search.find.occurrences.iter().any(|hit| hit.kind.is_replaceable());
         // Validate the existing Find results before capturing them. Opening
         // Replace on its own must still wait for an explicit Find.
         if has_results { self.refresh_find(ctx); }
         let carry_results = has_results && (!self.search.find.replace_mode || !self.search.find.replace_needs_refresh())
-            && self.search.find.occurrences.iter().any(|hit| matches!(hit.kind,
-                FindTargetKind::Value | FindTargetKind::StringId(_) | FindTargetKind::StringText { .. }))
+            && self.search.find.occurrences.iter().any(|hit| hit.kind.is_replaceable())
             && (!self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows)
                 || !self.search.find.selection_needs_refresh());
         let active = carry_results.then(|| self.search.find.active_occurrence().cloned()).flatten();
@@ -240,8 +238,7 @@ impl Baboon {
         find.all_closed_occurrences.clear();
         find.searching = false;
         if carry_results {
-            find.occurrences.retain(|hit| matches!(hit.kind,
-                FindTargetKind::Value | FindTargetKind::StringId(_) | FindTargetKind::StringText { .. }));
+            find.occurrences.retain(|hit| hit.kind.is_replaceable());
             if change_scope {
                 let selected = &find.string_context.as_ref().unwrap().selected;
                 find.occurrences.retain(|hit| hit.kind.string_row().is_some_and(|index| selected.contains(&index)));
@@ -347,7 +344,7 @@ impl Baboon {
         // Index refreshes change the kit generation without replacing its
         // open documents. Captures belong to those documents, not the index.
         let valid = self.search.find.replace_run.as_ref().is_some_and(|run|
-            run.query == self.search.find.query() && run.kit == kit.id
+            self.search.find.query_is(&run.query) && run.kit == kit.id
             && run.selected_tag.as_ref().is_none_or(|key| kit.selected_key.as_ref() == Some(key))
             && run.documents.iter().all(|captured| kit.parsed_tags.get(&captured.key).is_some_and(|doc|
                 doc.id == captured.id && (strings || doc.layout_stamp() == captured.layout))));
@@ -511,12 +508,7 @@ impl Baboon {
         let mut groups: Vec<Vec<FindOccurrence>> = Vec::new();
         let mut group_indices = HashMap::new();
         for hit in &hits {
-            if !matches!(
-                hit.kind,
-                FindTargetKind::Value
-                    | FindTargetKind::StringId(_)
-                    | FindTargetKind::StringText { .. }
-            ) {
+            if !hit.kind.is_replaceable() {
                 return Err(
                     "Only field values, string text and string IDs can be replaced.".to_owned(),
                 );
@@ -621,7 +613,7 @@ impl Baboon {
                                             Ok(text) => text,
                                             Err(_) => {
                                                 drafts.push(ReplaceDraft { tag_key: key.clone(),
-                                                    key: format!("{key}|strings|{row}|{language}"), kind: hit.kind,
+                                                    key: crate::app::editor::string_list::string_cell_key(&key, row, crate::app::editor::string_list::StringCell::Text(language)), kind: hit.kind,
                                                     original: current, input, syntax: Arc::new(syntax), game: context.game });
                                                 return Ok(());
                                             }
@@ -932,7 +924,7 @@ impl Baboon {
             doc.dirty.touch();
             doc.note_layout_change();
             doc.settle_after_step();
-            crate::app::editor::string_list::clear_selection_after_history(&self.egui_ctx,doc.id);
+            crate::app::editor::string_list::bump_history_epoch(&self.egui_ctx,doc.id);
             let opposite = if redo {
                 doc.journal.stacks().0
             } else {

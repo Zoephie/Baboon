@@ -84,7 +84,7 @@ pub(in crate::app) struct ActiveRows {
     pub source: RowDocument,
     pub revision: u64,
     pub indices: BTreeSet<usize>,
-    pub token: String,
+    /// The rows held, whose `token` is the one a Cut checks for.
     pub data: RowData,
 }
 
@@ -555,7 +555,7 @@ fn read_paste_payload(
         // cancels when the clipboard no longer holds the mode's rows. It used to be here
         // as well, which meant a menu opening could quietly end the app's copy mode from
         // inside a draw (WP07d-01).
-        if cut(ctx).is_some_and(|active| active.token == data.token) && (data.classic != (list.storage == Storage::Classic) || data.hud != (list.storage == Storage::HudMessages)) { return None; }
+        if cut(ctx).is_some_and(|active| active.data.token == data.token) && (data.classic != (list.storage == Storage::Classic) || data.hud != (list.storage == Storage::HudMessages)) { return None; }
         if !data.classic && !data.hud && list.storage == Storage::Multilingual && data.languages.iter().all(|name| !list.languages.iter().any(|language| language_key(name) == language_key(&language.name))) { return None; }
         return Some(std::sync::Arc::new(data));
     }
@@ -1002,8 +1002,7 @@ mod tests {
             source: RowDocument { kit: KitId(0), key: "tag".to_owned(), id: 1 },
             revision: 0,
             indices: [0].into_iter().collect(),
-            token: "token".to_owned(),
-            data: data(&list, &[0]),
+            data: RowData { token: "token".to_owned(), ..data(&list, &[0]) },
         });
         assert!(escape_dismisses(&ctx), "an active cut with nothing focused ends on Escape");
     }
@@ -1025,8 +1024,7 @@ mod tests {
                 },
                 revision: 0,
                 indices: [1].into_iter().collect(),
-                token: "other-token".to_owned(),
-                data: data(&list, &[1]),
+                data: RowData { token: "other-token".to_owned(), ..data(&list, &[1]) },
             },
         );
 

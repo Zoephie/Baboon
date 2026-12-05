@@ -966,6 +966,7 @@ pub(super) fn insert_function_point(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_tags::PeriodicParams;
 
     fn move_function_point(
         editor: &mut TagFunctionEditor,

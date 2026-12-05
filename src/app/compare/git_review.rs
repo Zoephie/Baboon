@@ -58,6 +58,29 @@ pub(in crate::app) struct GitReviewFile {
     pub(in crate::app) from: Option<String>,
 }
 
+/// What a changed file's Git status letter says happened to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum GitChangeKind {
+    Added,
+    Modified,
+    Moved,
+    Removed,
+}
+
+impl GitReviewFile {
+    /// The change the status's first letter names; `None` for a letter the
+    /// review doesn't count.
+    pub(in crate::app) fn change_kind(&self) -> Option<GitChangeKind> {
+        match self.status.chars().next() {
+            Some('A' | '?') => Some(GitChangeKind::Added),
+            Some('D') => Some(GitChangeKind::Removed),
+            Some('R') => Some(GitChangeKind::Moved),
+            Some('M' | 'C' | 'T' | 'U') => Some(GitChangeKind::Modified),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::app) struct GitReviewState {
     pub(in crate::app) repo_root: Option<PathBuf>,
@@ -167,7 +190,7 @@ fn can_restore_review_selection(
         }
 }
 
-fn profile_has_git_tracking(
+pub(in crate::app::compare) fn profile_has_git_tracking(
     identity: Option<&EditingKitProfileIdentity>,
     profiles: &[CustomEditingKitProfile],
 ) -> bool {

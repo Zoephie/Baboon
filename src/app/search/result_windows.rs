@@ -543,6 +543,20 @@ pub(in crate::app) struct TagQueryResults {
     pub(in crate::app) ref_target: Option<(u32, String)>,
 }
 
+impl TagQueryResults {
+    /// A result window with no rows, only `note` (why there are none yet).
+    pub(in crate::app) fn note_only(kit: KitId, title: impl Into<String>, note: String) -> Self {
+        Self {
+            kit,
+            title: title.into(),
+            entries: Vec::new(),
+            annotations: Vec::new(),
+            note: Some(note),
+            ref_target: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

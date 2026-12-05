@@ -142,24 +142,19 @@ impl FindFilterWalk<'_> {
             }
             self.canon.push_str(&field_plan.clean);
             let is_block = field_plan.is_block;
-            let is_documentation = field_plan.is_documentation;
-            let label_enabled = if is_block || is_documentation {
+            let label_enabled = if is_block {
                 self.look_in.includes_blocks()
             } else {
                 self.look_in.includes_field_names()
             };
             let label_matches = label_enabled && field_plan.label_matches;
-            let documentation_body_matches = is_documentation
-                && self.look_in.includes_blocks()
-                && field_plan.explanation_matches;
             let value_matches = !is_block
-                && !is_documentation
                 && self.look_in.includes_values()
                 && field.value().is_some_and(|value| {
                     self.plans
                         .matches(&format_foundation_scalar_value(self.names, &value))
                 });
-            let node_matches = label_matches || documentation_body_matches || value_matches;
+            let node_matches = label_matches || value_matches;
             let child_under_matched = under_matched_container || (is_block && label_matches);
             let mut child_matches = false;
 

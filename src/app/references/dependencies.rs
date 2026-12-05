@@ -111,14 +111,11 @@ impl Baboon {
                 }));
             }
             None => {
-                self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
-                    kit: self.model.active_kit_id(),
-                    title: "Unreferenced tags".to_owned(),
-                    entries: Vec::new(),
-                    annotations: Vec::new(),
-                    note: Some(self.model.reference_index_unavailable_note()),
-                    ref_target: None,
-                }));
+                self.dialogs.open(QueryResultsWindow::new(TagQueryResults::note_only(
+                    self.model.active_kit_id(),
+                    "Unreferenced tags",
+                    self.model.reference_index_unavailable_note(),
+                )));
             }
         }
     }
@@ -129,8 +126,6 @@ impl Baboon {
     /// and skips an already-present index unless `force` is set (Tools →
     /// Rebuild). Loose-folder sources only; the result is persisted to disk so
     /// future launches load it instantly.
-    /// Starts source-scoped indexing or search work without blocking the UI thread.
-    /// Generation-tagged completion is ignored if the active source changes first.
     pub(in crate::app) fn begin_build_reverse_dependencies(&mut self, ctx: &egui::Context, force: bool) {
         self.begin_build_reverse_dependencies_in(self.model.active, ctx, force, false);
     }
@@ -386,10 +381,7 @@ pub(in crate::app) fn fix_tag_dependencies_in_tag(
     };
     let mut fixes = Vec::new();
     for reference in refs {
-        let Some(extension) = names
-            .name_for(reference.group_tag)
-            .or_else(|| group_tag_to_extension(reference.group_tag))
-        else {
+        let Some(extension) = group_extension(names, reference.group_tag) else {
             report.skipped += 1;
             report.lines.push(format!(
                 "Skipped {}: unknown group {}",
@@ -484,41 +476,13 @@ pub(in crate::app) fn collect_tag_references(
     path_prefix: &str,
     refs: &mut Vec<TagReferenceUse>,
 ) {
-    for field in tag_struct.fields() {
-        let field_path = append_field_path_for(path_prefix, &field);
-        match field.value() {
-            Some(TagFieldData::TagReference(reference)) => {
-                let Some((group_tag, rel_path)) = reference.group_tag_and_name else {
-                    continue;
-                };
-                let rel_path = sanitize_ref_path(&rel_path);
-                if rel_path.is_empty() || rel_path.eq_ignore_ascii_case("none") {
-                    continue;
-                }
-                refs.push(TagReferenceUse {
-                    field_path,
-                    group_tag,
-                    rel_path,
-                });
-                continue;
-            }
-            Some(_) => continue,
-            None => {}
-        }
-        if let Some(nested) = struct_or_resource(&field) {
-            collect_tag_references(nested, &field_path, refs);
-        } else if let Some(block) = field.as_block() {
-            for (index, element) in block.iter().enumerate() {
-                let element_path = format!("{field_path}[{index}]");
-                collect_tag_references(element, &element_path, refs);
-            }
-        } else if let Some(array) = field.as_array() {
-            for (index, element) in array.iter().enumerate() {
-                let element_path = format!("{field_path}[{index}]");
-                collect_tag_references(element, &element_path, refs);
-            }
-        }
-    }
+    visit_tag_references(tag_struct, Some(path_prefix), &mut |field_path, group_tag, rel_path| {
+        refs.push(TagReferenceUse {
+            field_path: field_path.unwrap_or_default(),
+            group_tag,
+            rel_path,
+        });
+    });
 }
 
 /// Collect just the reference *targets* in a tag, without the field-path
@@ -530,7 +494,25 @@ pub(in crate::app) fn collect_tag_dependency_refs(
     tag_struct: TagStruct<'_>,
     refs: &mut Vec<DependencyRef>,
 ) {
+    visit_tag_references(tag_struct, None, &mut |_, group_tag, rel_path| {
+        refs.push(DependencyRef {
+            group_tag,
+            rel_path,
+        });
+    });
+}
+
+/// Every set reference under `tag_struct`, with its sanitized path and, when
+/// `path_prefix` is given, the field path it sits at below that prefix.
+/// Without a prefix no path is built: the dependency index walks every tag
+/// and has no use for them.
+fn visit_tag_references(
+    tag_struct: TagStruct<'_>,
+    path_prefix: Option<&str>,
+    visit: &mut impl FnMut(Option<String>, u32, String),
+) {
     for field in tag_struct.fields() {
+        let field_path = path_prefix.map(|prefix| append_field_path_for(prefix, &field));
         match field.value() {
             Some(TagFieldData::TagReference(reference)) => {
                 let Some((group_tag, rel_path)) = reference.group_tag_and_name else {
@@ -540,24 +522,23 @@ pub(in crate::app) fn collect_tag_dependency_refs(
                 if rel_path.is_empty() || rel_path.eq_ignore_ascii_case("none") {
                     continue;
                 }
-                refs.push(DependencyRef {
-                    group_tag,
-                    rel_path,
-                });
+                visit(field_path, group_tag, rel_path);
                 continue;
             }
             Some(_) => continue,
             None => {}
         }
         if let Some(nested) = struct_or_resource(&field) {
-            collect_tag_dependency_refs(nested, refs);
+            visit_tag_references(nested, field_path.as_deref(), visit);
         } else if let Some(block) = field.as_block() {
-            for element in block.iter() {
-                collect_tag_dependency_refs(element, refs);
+            for (index, element) in block.iter().enumerate() {
+                let element_path = field_path.as_ref().map(|path| format!("{path}[{index}]"));
+                visit_tag_references(element, element_path.as_deref(), visit);
             }
         } else if let Some(array) = field.as_array() {
-            for element in array.iter() {
-                collect_tag_dependency_refs(element, refs);
+            for (index, element) in array.iter().enumerate() {
+                let element_path = field_path.as_ref().map(|path| format!("{path}[{index}]"));
+                visit_tag_references(element, element_path.as_deref(), visit);
             }
         }
     }
@@ -1000,7 +981,8 @@ mod tests {
         // derive and nothing to clone.
         for group in ["object", "unit", "item", "device"] {
             let error = new_container_template_for(None, group)
-                .expect_err("{group} must not be authorable without a donor");
+                .err()
+                .unwrap_or_else(|| panic!("{group} must not be authorable without a donor"));
             assert!(
                 error.contains(group),
                 "the refusal should name the group, got: {error}"
@@ -1193,15 +1175,7 @@ mod tests {
     #[test]
     fn fix_dependencies_uses_the_completed_scan_without_rescanning() {
         // An empty folder on disk: a rescan would find nothing.
-        let root = std::env::temp_dir().join(format!(
-            "baboon-fix-deps-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::core::test_kits::unique_temp_dir("fix-deps");
         let known = TagEntry {
             key: "file:objects/a.model".to_owned(),
             display_path: "objects\\a.model".to_owned(),

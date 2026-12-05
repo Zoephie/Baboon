@@ -588,10 +588,7 @@ pub(super) fn draw_lock_toggle(
     };
     let rect = egui::Rect::from_center_size(egui::pos2(row_rect.left() + 14.0, row_rect.center().y), Vec2::splat(16.0));
     #[cfg(test)]
-    ui.data_mut(|data| {
-        data.get_temp_mut_or_default::<Vec<(String, egui::Rect)>>(egui::Id::unique("shader_lock_test_rects"))
-            .push((label.to_owned(), rect));
-    });
+    super::record_test_rect(ui, "shader_lock_test_rects", label.to_owned(), rect);
     let response = ui
         .interact(rect, ui.make_persistent_id(("shader_lock_toggle", label)), if edit.editable { Sense::click() } else { Sense::hover() })
         .on_hover_text(if toggle.locked {

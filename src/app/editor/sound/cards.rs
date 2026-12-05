@@ -77,18 +77,14 @@ pub(super) fn draw_wwise_event_player(
                     .set_file_name(format!("{}.wav", sanitize_component(name)))
                     .save_file()
             {
-                *edit.sound_extract_request = Some(ExtractRequest {
-                    skipped: 0,
-                    items: vec![ExtractItem {
-                        out_path: path,
-                        source: ExtractSource::Event {
-                            name: name.clone(),
-                            language: edit.sound_language.map(str::to_owned),
-                        },
-                    }],
-                    tags_root: edit.tags_root.map(std::path::Path::to_path_buf),
-                    label: name.clone(),
-                });
+                let item = ExtractItem {
+                    out_path: path,
+                    source: ExtractSource::Event {
+                        name: name.clone(),
+                        language: edit.sound_language.map(str::to_owned),
+                    },
+                };
+                *edit.sound_extract_request = Some(sound_extract_request(vec![item], edit.tags_root, name.clone()));
             }
             ui.label(RichText::new(*label).color(subtle_dark()));
         });
@@ -277,10 +273,7 @@ pub(super) fn draw_ce_wwise_player(
                     skipped: 0,
                     items,
                     tags_root: None,
-                    label: base
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "sound".to_owned()),
+                    label: folder_label(&base),
                 });
             }
 

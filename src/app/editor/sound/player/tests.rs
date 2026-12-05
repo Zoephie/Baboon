@@ -1290,12 +1290,31 @@ fn closing_a_tab_forgets_its_player() {
         })
     };
     assert_eq!(kept(&h), (true, true), "nothing was kept to forget");
+    // A second tab's player, seeded as drawing it would leave it.
+    h.ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<std::collections::HashSet<(String, String)>>(players_id())
+            .insert(("other".to_owned(), "other".to_owned()));
+        data.insert_temp(clip_selection_id("other", "other"), "clip".to_owned());
+        data.insert_temp(clip_region_id("other"), ("clip".to_owned(), 0.25, 0.75));
+    });
+    let other_kept = |h: &Harness| {
+        h.ctx.data(|data| {
+            (
+                data.get_temp::<String>(clip_selection_id("other", "other"))
+                    .is_some(),
+                data.get_temp::<(String, f64, f64)>(clip_region_id("other"))
+                    .is_some(),
+            )
+        })
+    };
 
-    forget_closed_players(&h.ctx, |tag_key| tag_key == "test");
+    forget_closed_players(&h.ctx, |tag_key| tag_key == "test" || tag_key == "other");
     assert_eq!(kept(&h), (true, true), "an open tab's player was forgotten");
+    assert_eq!(other_kept(&h), (true, true), "another open tab's player was forgotten");
 
-    forget_closed_players(&h.ctx, |_| false);
+    forget_closed_players(&h.ctx, |tag_key| tag_key == "other");
     assert_eq!(kept(&h), (false, false), "a closed tab's player was kept");
+    assert_eq!(other_kept(&h), (true, true), "closing one tab forgot another tab's player");
 }
 
 /// Stop clears the region as well as rewinding, from the button or Enter.

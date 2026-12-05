@@ -25,41 +25,16 @@ pub(super) fn classic_shader_row_edit(
     formatted: &str,
 ) -> Option<ShaderRowEdit> {
     match value {
-        TagFieldData::RealRgbColor(color) => Some(ShaderRowEdit {
+        TagFieldData::RealRgbColor(_)
+        | TagFieldData::RealArgbColor(_)
+        | TagFieldData::RgbColor(_)
+        | TagFieldData::ArgbColor(_) => color_value_to_rgba(value).map(|rgba| ShaderRowEdit {
             path: path.to_owned(),
-            current: format!("{},{},{},1", color.red, color.green, color.blue),
-            kind: ShaderRowEditKind::ColorField { argb: false },
+            current: h2_color_edit_current(rgba),
+            kind: ShaderRowEditKind::ColorField {
+                argb: matches!(value, TagFieldData::RealArgbColor(_) | TagFieldData::ArgbColor(_)),
+            },
         }),
-        TagFieldData::RealArgbColor(color) => Some(ShaderRowEdit {
-            path: path.to_owned(),
-            current: format!(
-                "{},{},{},{}",
-                color.red, color.green, color.blue, color.alpha
-            ),
-            kind: ShaderRowEditKind::ColorField { argb: true },
-        }),
-        TagFieldData::RgbColor(color) => {
-            let raw = color.0;
-            Some(ShaderRowEdit {
-                path: path.to_owned(),
-                current: {
-                    let [r, g, b] = crate::core::color::unpack_rgb(raw);
-                    crate::core::color::format_rgba_text([r, g, b, 1.0])
-                },
-                kind: ShaderRowEditKind::ColorField { argb: false },
-            })
-        }
-        TagFieldData::ArgbColor(color) => {
-            let raw = color.0;
-            Some(ShaderRowEdit {
-                path: path.to_owned(),
-                current: crate::core::color::format_rgba_text(crate::core::color::unpack_argb(
-                    raw,
-                    crate::core::color::AlphaRule::AsStored,
-                )),
-                kind: ShaderRowEditKind::ColorField { argb: true },
-            })
-        }
         TagFieldData::TagReference(reference) => {
             let stored = reference.group_tag_and_name.as_ref();
             // Group -1 is Guerilla's "type cleared to NONE"; it says nothing

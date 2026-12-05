@@ -327,7 +327,7 @@ pub(in crate::app) fn draw_string_editor_row(
                     let width = string_picker::menu_popup_width(ui, &items, &filter);
                     // Built only while the popup is open.
                     let search_hint = match editor {
-                        "object_function" | "object_function_no_own" | "object_function_panel" => "Search Functions".to_owned(),
+                        _ if string_picker::is_object_function_editor(editor) => "Search Functions".to_owned(),
                         _ if caption == "Select String" => "Search Strings".to_owned(),
                         _ => format!("Search {caption}"),
                     };
@@ -494,7 +494,7 @@ mod tests {
             let meta = field_display_meta(path.rsplit('/').next().unwrap());
             draw_string_editor_row(ui, FieldRow { meta: &meta, depth: 0, path }, &value, "string id", &mut edit, &editors, &editor);
             menu = Some(menu_for(&edit, &editors, &editor, path, false));
-            caption = string_picker::caption(&editor, editors.caption(&editor));
+            caption = string_picker::caption(&editor, editors.caption(&editor)).into_owned();
         });
         // Type labels follow picker controls, like tag-reference rows.
         let rendered: Vec<_> = output.shapes.iter().filter_map(|clipped| {

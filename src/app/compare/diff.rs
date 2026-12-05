@@ -956,8 +956,8 @@ mod tests {
     #[test]
     fn a_diff_row_knows_both_sides_paths() {
         let names = TagNameIndex::default();
-        let a = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
-        let mut b = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
+        let a = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
+        let mut b = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
         crate::core::document::apply::add_block_element(&mut b, "sound classes").unwrap();
         let (rows, _) = diff_tags(&a, &b, &names, 5000);
         assert!(!rows.is_empty());
@@ -969,12 +969,70 @@ mod tests {
         );
     }
 
+    /// A matched row below a deletion carries both paths: its edited-side
+    /// index, and the shipped index one higher.
+    #[test]
+    fn a_shifted_row_knows_its_shipped_path() {
+        let names = TagNameIndex::default();
+        let mut dirty = Dirty::default();
+        let mut three_classes = || {
+            let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
+            for priority in ["1", "2", "3"] {
+                let index = add_block_element(&mut tag, "sound classes").unwrap();
+                let applied = crate::core::document::apply::apply_pending_edits(
+                    &mut tag,
+                    vec![PendingFieldEdit {
+                        path: format!("sound classes[{index}]/priority"),
+                        input: priority.to_owned(),
+                    }],
+                    &mut dirty,
+                    None,
+                );
+                assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_ok()), "{:?}", applied.status);
+            }
+            tag
+        };
+        let a = three_classes();
+        let mut b = three_classes();
+        crate::core::document::apply::apply_block_ops(
+            &mut b,
+            vec![BlockOp {
+                path: "sound classes".to_owned(),
+                kind: BlockOpKind::Delete(0),
+            }],
+            &mut dirty,
+        );
+        // Shipped element 2 is now element 1.
+        let applied = crate::core::document::apply::apply_pending_edits(
+            &mut b,
+            vec![PendingFieldEdit {
+                path: "sound classes[1]/priority".to_owned(),
+                input: "9".to_owned(),
+            }],
+            &mut dirty,
+            None,
+        );
+        assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_ok()), "{:?}", applied.status);
+
+        let (rows, _) = diff_tags(&a, &b, &names, 5000);
+        let modified: Vec<&TagFieldDiff> = rows
+            .iter()
+            .filter(|row| !row.a.is_empty() && !row.b.is_empty())
+            .collect();
+        assert_eq!(modified.len(), 1, "{rows:?}");
+        assert!(modified[0].path.starts_with("sound classes[1]/"), "{rows:?}");
+        assert!(
+            modified[0].base_path.as_deref().is_some_and(|path| path.starts_with("sound classes[2]/")),
+            "{rows:?}"
+        );
+    }
+
     /// A data field has no readable form, but an added element's function
     /// curves or shader source are still part of what it ships.
     #[test]
     fn a_new_tag_lists_its_data_fields() {
         let names = TagNameIndex::default();
-        let tag = TagFile::new("definitions/halo3_mcc/hlsl_include.json").unwrap();
+        let tag = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/hlsl_include.json")).unwrap();
         let (rows, _) = describe_tag(&tag, &names, 5000);
         assert!(
             rows.iter()
@@ -990,7 +1048,7 @@ mod tests {
     #[test]
     fn removed_contents_under_a_shifted_ancestor_name_the_shipped_element() {
         let names = TagNameIndex::default();
-        let mut base = TagFile::new("definitions/halo3_mcc/render_model.json").unwrap();
+        let mut base = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/render_model.json")).unwrap();
         add_block_element(&mut base, "regions").unwrap();
         add_block_element(&mut base, "regions").unwrap();
         add_block_element(&mut base, "regions[1]/permutations").unwrap();
@@ -1074,7 +1132,7 @@ mod tests {
     /// Elements told apart only by a string ID fingerprint apart.
     #[test]
     fn a_string_id_tells_elements_apart_in_the_fingerprint() {
-        let mut tag = TagFile::new("definitions/halo3_mcc/render_model.json").unwrap();
+        let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/render_model.json")).unwrap();
         add_block_element(&mut tag, "regions").unwrap();
         add_block_element(&mut tag, "regions").unwrap();
         let mut dirty = Dirty::default();
@@ -1167,7 +1225,9 @@ mod tests {
         let removed = &removals[0].path;
         let strays: Vec<&String> = rows
             .iter()
-            .filter(|row| !row.path.starts_with(removed.as_str()))
+            .filter(|row| {
+                row.path != *removed && !row.path.starts_with(&format!("{removed}/"))
+            })
             .map(|row| &row.path)
             .collect();
         assert!(
@@ -1211,9 +1271,11 @@ mod tests {
             &mut dirty,
             None,
         );
+        // `status` is set on failure too, so the outcome is what says it landed.
         assert!(
-            applied.status.is_some(),
-            "the edit has to land for this to test anything"
+            applied.outcomes.len() == 1 && applied.outcomes.iter().all(|outcome| outcome.result.is_ok()),
+            "the edit has to land for this to test anything: {:?}",
+            applied.status
         );
 
         let (rows, _) = diff_tags(&base, &edited, &names, 5000);
@@ -1291,8 +1353,8 @@ mod tests {
     #[test]
     fn diff_detects_value_and_block_count_changes() {
         let names = TagNameIndex::default();
-        let a = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
-        let mut b = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
+        let a = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
+        let mut b = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
         // Two freshly-created identical tags must report no differences.
         let (diffs, truncated) = diff_tags(&a, &b, &names, 5000);
         assert!(diffs.is_empty(), "identical tags should have no diffs");

@@ -269,7 +269,7 @@ impl Layout {
         indices
     }
 
-    pub fn accepts_row_drop(&self, indices: &BTreeSet<usize>, row: Row, _below: bool) -> bool {
+    pub fn accepts_row_drop(&self, indices: &BTreeSet<usize>, row: Row) -> bool {
         if indices.is_empty() { return false; }
         if self.row_group(row).is_some() {return true;}
         indices.iter().all(|index| self.group_for(*index).is_none_or(|group| self.groups[group].is_ungrouped()))
@@ -442,9 +442,9 @@ mod tests {
                 assert!(!shown.rows.contains(&Row::AddGroup(collection)));
                 assert_eq!(shown.row_group(Row::Group(collection)),None,"collection has no destination prefix");
                 assert!(!shown.accepts_group_drop(Row::Group(collection),false));
-                assert!(!shown.accepts_row_drop(&BTreeSet::from([1]),Row::Group(collection),false));
+                assert!(!shown.accepts_row_drop(&BTreeSet::from([1]),Row::Group(collection)));
                 let a=shown.group_for(1).unwrap();
-                assert!(shown.accepts_row_drop(&BTreeSet::from([0,2]),Row::Group(a),true));
+                assert!(shown.accepts_row_drop(&BTreeSet::from([0,2]),Row::Group(a)));
                 let filtered=layout_with_ungrouped(&source, &[0], LayoutOptions { grouped: true, sort, descending, expanded: &BTreeSet::new(), filtered: true, editable: true }, true);
                 assert_eq!(filtered.groups[0].members,vec![0]);
                 assert_eq!(filtered.groups[0].indices,vec![0,2]);
@@ -465,18 +465,14 @@ mod tests {
             let b = layout.group_for(1).unwrap();
             let selected = BTreeSet::from([0,1,2,4]);
             assert_eq!(layout.selected_in_display_order(&selected), if descending {vec![4,1,2,0]} else {vec![0,2,1,4]});
-            for below in [false, true] {
-                assert!(layout.accepts_row_drop(&BTreeSet::from([0]), Row::Entry {index:2, group:Some(a)}, below));
-                assert!(layout.accepts_row_drop(&BTreeSet::from([0]), Row::Entry {index:1, group:Some(b)}, below));
-                assert!(!layout.accepts_row_drop(&BTreeSet::from([0]), Row::Entry {index:4, group:None}, below));
-                assert!(layout.accepts_row_drop(&BTreeSet::from([0,1]), Row::Entry {index:2, group:Some(a)}, below));
-                assert!(layout.accepts_row_drop(&BTreeSet::from([4]), Row::Entry {index:2, group:Some(a)}, below));
-            }
-            assert!(layout.accepts_row_drop(&BTreeSet::from([0]), Row::Group(a), true));
-            assert!(layout.accepts_row_drop(&BTreeSet::from([0]), Row::Group(a), false));
-            assert!(layout.accepts_row_drop(&BTreeSet::from([0]), Row::AddGroup(a), false));
-            assert!(layout.accepts_row_drop(&BTreeSet::from([0]), Row::AddGroup(a), true));
-            assert!(!layout.accepts_row_drop(&BTreeSet::from([0]), Row::Add, true));
+            assert!(layout.accepts_row_drop(&BTreeSet::from([0]), Row::Entry {index:2, group:Some(a)}));
+            assert!(layout.accepts_row_drop(&BTreeSet::from([0]), Row::Entry {index:1, group:Some(b)}));
+            assert!(!layout.accepts_row_drop(&BTreeSet::from([0]), Row::Entry {index:4, group:None}));
+            assert!(layout.accepts_row_drop(&BTreeSet::from([0,1]), Row::Entry {index:2, group:Some(a)}));
+            assert!(layout.accepts_row_drop(&BTreeSet::from([4]), Row::Entry {index:2, group:Some(a)}));
+            assert!(layout.accepts_row_drop(&BTreeSet::from([0]), Row::Group(a)));
+            assert!(layout.accepts_row_drop(&BTreeSet::from([0]), Row::AddGroup(a)));
+            assert!(!layout.accepts_row_drop(&BTreeSet::from([0]), Row::Add));
         }
     }
 

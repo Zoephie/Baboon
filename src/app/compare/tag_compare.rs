@@ -518,17 +518,10 @@ impl Dialog for TagDiffState {
                 _ => None,
             })
             .unwrap_or((Path::new(""), None));
-        let git_tracked = cx.model.kits[diff_kit]
-            .profile
-            .as_ref()
-            .and_then(|identity| {
-                cx.model
-                    .prefs
-                    .custom_editing_kit_profiles
-                    .iter()
-                    .find(|profile| profile.id == identity.id)
-            })
-            .is_some_and(|profile| profile.git_tracked);
+        let git_tracked = super::git_review::profile_has_git_tracking(
+            cx.model.kits[diff_kit].profile.as_ref(),
+            &cx.model.prefs.custom_editing_kit_profiles,
+        );
         let current_path = file_key_path(&state.a_key).map(Path::to_path_buf);
         let git_available =
             git_tracked && current_path.is_some() && !tags_root.as_os_str().is_empty();
@@ -1395,7 +1388,7 @@ mod tests {
 
     #[test]
     fn missing_tag_is_shown_as_added_or_removed() {
-        let tag = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
+        let tag = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
         let names = TagNameIndex::default();
         let added = comparison_results_with_missing(None, Some(&tag), &names);
         assert_eq!(added.tree.whole_tag_shown(false), Some(DiffSide::After));
@@ -1516,11 +1509,11 @@ mod tests {
         let mut second = Kit::empty(KitId(2), Default::default());
         first.parsed_tags.insert(
             key.clone(),
-            TagDocument::clean(TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap()),
+            TagDocument::clean(TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap()),
         );
         second.parsed_tags.insert(
             key.clone(),
-            TagDocument::clean(TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap()),
+            TagDocument::clean(TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap()),
         );
         let kits = [first, second];
         let selected = selected_open_tag(&kits, Some(KitId(2)), Some(&key)).unwrap();
@@ -1546,8 +1539,8 @@ mod tests {
     /// entry reads as removed.
     #[test]
     fn swap_shows_an_added_entry_as_removed() {
-        let a = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
-        let mut b = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
+        let a = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
+        let mut b = TagFile::new(crate::core::test_kits::test_definition_path("halo3_mcc/sound_classes.json")).unwrap();
         crate::core::document::apply::add_block_element(&mut b, "sound classes").unwrap();
         let results = comparison_results(&a, &b, &TagNameIndex::default());
         let side = |tree: &DiffTree, swapped: bool| {

@@ -224,7 +224,7 @@ pub(super) fn draw_strings_frame(
             }
     }
     draw_group_merge(ui, edit, view, &mut actions);
-    apply_actions(ui, list, &syntax, expert_mode, edit, view, actions);
+    apply_actions(ui, list, expert_mode, edit, view, actions);
     // A new String ID moves its row only when rows are ordered or grouped by
     // ID; otherwise it stays where it is, and centring on it would jump the
     // table after every commit.
@@ -884,7 +884,7 @@ pub(super) fn draw_entry_row(
             let selecting = text_row_selection_gesture(ui, checkboxes);
             let response = id_cell(ui, list, index, editable, !selecting, syntax, edit);
             let response = if selecting { response.interact(Sense::click()) } else { response };
-            text_cells.push((response, "string id", format!("{}|strings|{index}|id", edit.tag_key), entry.id.clone().unwrap_or_default()));
+            text_cells.push((response, "string id", string_cell_key(edit.tag_key, index, StringCell::Id), entry.id.clone().unwrap_or_default()));
         }));
     }
     string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
@@ -894,7 +894,7 @@ pub(super) fn draw_entry_row(
         let selecting = text_row_selection_gesture(ui, checkboxes);
         let response = text_cell(ui, &shown, target, editable, !selecting, edit, &mut view.completion);
         let response = if selecting { response.interact(Sense::click()) } else { response };
-        text_cells.push((response, "string text", format!("{}|strings|{index}|{language}", edit.tag_key), shown));
+        text_cells.push((response, "string text", string_cell_key(edit.tag_key, index, StringCell::Text(language)), shown));
     }));
     let mut row_response = row.response();
     row_response.rect = current_rect;
@@ -1074,7 +1074,7 @@ pub(super) fn apply_drop(
     view: &mut StringListView,
 ) {
     let StringDrop { indices: from, before, whole_group, copy, target_group } = drop;
-    if edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) {
+    if edit.buffers.has_changed_prefix(&string_draft_prefix(edit.tag_key)) {
         set_status(edit, Status::warning("Finish or cancel the current string edit before reordering."));
         return;
     }
@@ -1267,12 +1267,12 @@ pub(super) fn string_drop_target(ctx: &egui::Context, response: &egui::Response,
     let below = ctx.pointer_hover_pos().is_some_and(|pos| pos.y > response.rect.center().y);
     if response.dnd_hover_payload::<StringRowDrag>().is_some_and(|source| source.table == table
         && (if source.whole_group { layout.accepts_group_drop(row, below) }
-            else { layout.accepts_row_drop(&source.indices, row, below) })) {
+            else { layout.accepts_row_drop(&source.indices, row) })) {
         *indicator = Some((display_index, below));
     }
     response.dnd_release_payload::<StringRowDrag>().filter(|source| source.table == table
         && (if source.whole_group { layout.accepts_group_drop(row, below) }
-            else { layout.accepts_row_drop(&source.indices, row, below) }))
+            else { layout.accepts_row_drop(&source.indices, row) }))
         .map(|source| {
             let before = if !source.whole_group && matches!(row,DisplayRow::Group(group) if !layout.groups[group].open) && below {
                 display::insertion_index(&layout.groups[match row {DisplayRow::Group(group)=>group,_=>unreachable!()}],StringSort::Index,descending,count)

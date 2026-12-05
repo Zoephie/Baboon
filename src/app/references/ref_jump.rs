@@ -3,21 +3,6 @@
 
 use super::*;
 
-/// `rel` without a trailing `.ext`, in any case: a reference that already
-/// carries its extension would otherwise get a second one appended.
-fn without_extension<'a>(rel: &'a str, ext: &str) -> &'a str {
-    if ext.is_empty() {
-        return rel;
-    }
-    let Some(dot) = rel.len().checked_sub(ext.len() + 1) else {
-        return rel;
-    };
-    match rel.get(dot..) {
-        Some(tail) if tail.starts_with('.') && tail[1..].eq_ignore_ascii_case(ext) => &rel[..dot],
-        _ => rel,
-    }
-}
-
 impl Baboon {
     /// Once-per-frame driver for reference-jumps. Expires a finished glow, and —
     /// when a pending jump's referrer tag has become the focused, parsed tab —
@@ -356,14 +341,10 @@ impl Baboon {
         // Resolve the file extension from the definitions name index first
         // (covers every group, e.g. collision_model/physics_model), falling
         // back to the built-in table.
-        let ext = kit
-            .names
-            .name_for(group_tag)
-            .or_else(|| blam_tags::paths::group_tag_to_extension(group_tag))
-            .unwrap_or("");
+        let ext = group_extension(&kit.names, group_tag).unwrap_or("");
         // Tolerate a path that already carries its extension (e.g. a shader
         // bitmap ref), so we don't double-append.
-        let rel = without_extension(rel_path, ext).to_owned();
+        let rel = strip_extension_ci(rel_path, ext).to_owned();
         let abs = blam_tags::paths::resolve_tag_path(&root, &rel, ext);
         if !abs.exists() {
             return Err(format!(
@@ -465,18 +446,14 @@ mod tests {
     #[test]
     fn a_carried_extension_is_stripped_in_any_case() {
         for rel in [r"a\b.bitmap", r"a\b.BITMAP", r"a\b.Bitmap", r"a\b"] {
-            assert_eq!(without_extension(rel, "bitmap"), r"a\b", "{rel}");
+            assert_eq!(strip_extension_ci(rel, "bitmap"), r"a\b", "{rel}");
         }
-        assert_eq!(without_extension(r"a\bbitmap", "bitmap"), r"a\bbitmap");
-        assert_eq!(without_extension("map", "bitmap"), "map");
+        assert_eq!(strip_extension_ci(r"a\bbitmap", "bitmap"), r"a\bbitmap");
+        assert_eq!(strip_extension_ci("map", "bitmap"), "map");
     }
 
     fn scratch_root(name: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("baboon-{name}-{}-{nanos}", std::process::id()));
+        let root = crate::core::test_kits::unique_temp_dir(name);
         std::fs::create_dir_all(root.join("objects")).unwrap();
         root
     }

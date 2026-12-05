@@ -1,5 +1,4 @@
 //! Foundation H3+ function controls and binary-backed fields.
-//! It owns function decoding, visualization, and edit construction; applying edits to documents and unrelated shader layout belong elsewhere.
 
 use super::*;
 
@@ -403,7 +402,7 @@ fn draw_function_type_row(
                 if has_options {
                     icon_menu_button(ui, ButtonIcon::Other, "Curve options", |ui| {
                         changed |=
-                            draw_curve_panel(ui, editor, editable, selected_graph, selected_point);
+                            draw_curve_panel(ui, editor, editable);
                     });
                 }
             });
@@ -472,11 +471,7 @@ fn draw_function_editor_contents(
                 ui.columns(2, |columns| {
                     let mut input_height = 0.0;
                     for (slot, column) in columns.iter_mut().enumerate() {
-                        let fill = if slot == 0 {
-                            graph_curve_fill(0)
-                        } else {
-                            graph_curve_fill(1)
-                        };
+                        let fill = graph_curve_fill(slot);
                         let panel = egui::Frame::new()
                             .fill(fill)
                             .corner_radius(4.0)
@@ -1134,8 +1129,6 @@ fn draw_curve_panel(
     ui: &mut Ui,
     editor: &mut TagFunctionEditor,
     editable: bool,
-    _selected_graph: &mut usize,
-    _selected_point: &mut usize,
 ) -> bool {
     let mut changed = false;
     ui.vertical(|ui| {
@@ -1210,7 +1203,7 @@ fn draw_function_slot(
                 return false;
             };
             ui.label(RichText::new("Function").color(text_dark()).strong());
-            let mut slot_changed = periodic_function_combo(ui, slot, &mut params, names, editable);
+            let mut slot_changed = function_index_combo(ui, ("periodic_function", slot), &mut params.function_index, names, editable);
             ui.columns(2, |columns| {
                 slot_changed |= stacked_function_drag(
                     &mut columns[0],
@@ -1282,26 +1275,28 @@ fn function_bounds_row(ui: &mut Ui, min: &mut f32, max: &mut f32, editable: bool
     changed
 }
 
-fn periodic_function_combo(
+/// A periodic or transition slot's function picker: `salt` is the combo's
+/// id salt with the slot, and `index` the slot's `function_index`.
+fn function_index_combo(
     ui: &mut Ui,
-    slot: usize,
-    params: &mut PeriodicParams,
+    salt: (&str, usize),
+    index: &mut u8,
     names: &[&str],
     editable: bool,
 ) -> bool {
-    let current = params.function_index as usize;
+    let current = *index as usize;
     let label = names.get(current).copied().unwrap_or("unknown");
     let mut changed = false;
-    crate::app::ui_kit::ValueComboBox::from_id_salt(("periodic_function", slot))
+    crate::app::ui_kit::ValueComboBox::from_id_salt(salt)
         .selected_text(label)
         .width(ui.available_width())
         .show_ui(ui, |ui| {
-            for (index, label) in names.iter().enumerate() {
+            for (option, label) in names.iter().enumerate() {
                 if ui
-                    .selectable_label_enabled(editable, index == current, *label)
+                    .selectable_label_enabled(editable, option == current, *label)
                     .clicked()
                 {
-                    params.function_index = index as u8;
+                    *index = option as u8;
                     changed = true;
                 }
             }
@@ -1339,38 +1334,11 @@ fn draw_transition_slot(
         return false;
     };
     ui.label(RichText::new("Function").color(text_dark()).strong());
-    let mut slot_changed = transition_function_combo(ui, slot, &mut params, names, editable);
+    let mut slot_changed = function_index_combo(ui, ("transition_function", slot), &mut params.function_index, names, editable);
     slot_changed |= function_bounds_row(ui, &mut params.amplitude_min, &mut params.amplitude_max, editable);
     if slot_changed && editor.set_transition_params(slot, params).is_ok() {
         changed = true;
     }
-    changed
-}
-
-fn transition_function_combo(
-    ui: &mut Ui,
-    slot: usize,
-    params: &mut TransitionParams,
-    names: &[&str],
-    editable: bool,
-) -> bool {
-    let current = params.function_index as usize;
-    let label = names.get(current).copied().unwrap_or("unknown");
-    let mut changed = false;
-    crate::app::ui_kit::ValueComboBox::from_id_salt(("transition_function", slot))
-        .selected_text(label)
-        .width(ui.available_width())
-        .show_ui(ui, |ui| {
-            for (index, label) in names.iter().enumerate() {
-                if ui
-                    .selectable_label_enabled(editable, index == current, *label)
-                    .clicked()
-                {
-                    params.function_index = index as u8;
-                    changed = true;
-                }
-            }
-        });
     changed
 }
 
@@ -1689,6 +1657,7 @@ pub(in crate::app) fn draw_variable_function_editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_tags::PeriodicParams;
 
     fn draw_curve_selection(
         ui: &mut Ui,
@@ -1818,7 +1787,7 @@ mod tests {
         editor.insert_curve_point(0, 0.5).unwrap();
         let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
             ui.set_width(220.0);
-            draw_curve_panel(ui, &mut editor, true, &mut 0, &mut 0);
+            draw_curve_panel(ui, &mut editor, true);
         });
         let text_pos = |label: &str| {
             output
