@@ -1025,6 +1025,20 @@ fn removing_a_custom_sampler_warns_and_reenabling_starts_at_the_default() {
     assert_eq!(grid.count("p0_0_filter_mode"), 1);
 }
 
+/// A bitmap parameter's element shows its image index (`real`) even at 0,
+/// as Foundation shows the element's fields; with no element there is no
+/// row (WP06-b-S5-02).
+#[test]
+fn an_image_index_row_shows_for_every_bitmap_element_even_at_zero() {
+    let mut grid = Grid::new(1);
+    grid.idle(2);
+    assert_eq!(grid.count("p0_0_image_index"), 0, "no element, no row: {:?}", grid.texts());
+    grid.click("Override Default", 0);
+    grid.apply();
+    assert_eq!(RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters[0].real_parameter, 0.0);
+    assert_eq!(grid.count("p0_0_image_index"), 1, "{:?}", grid.texts());
+}
+
 #[test]
 fn undoing_clear_restores_an_explicit_default_valued_override() {
     let mut grid = Grid::new(1);

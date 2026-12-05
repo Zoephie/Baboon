@@ -882,18 +882,17 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
         }
         // The element's `real` is the bitmap's image index (tool's bake takes
         // it as the bitmap index unless a frame index function replaces it).
-        // Shown where the shader sets one; 0 is the first image.
-        if instance.real_parameter != 0.0 {
-            let current = format_shader_float(instance.real_parameter);
-            let mut row = shader_plain_value_row(format!("{name}_image_index"), "0".to_owned(), current.clone(), None);
-            row.is_overridden = param_index.is_some();
-            row.edit = shader_param_field_path(edit_prefix, param_index, "real").map(|path| ShaderRowEdit {
-                path,
-                current,
-                kind: ShaderRowEditKind::Int,
-            });
-            rows.push(row);
-        }
+        // Shown for every element, even at 0 (the first image), as Foundation
+        // shows the element's `real`; a parameter with no element has none.
+        let current = format_shader_float(instance.real_parameter);
+        let mut row = shader_plain_value_row(format!("{name}_image_index"), "0".to_owned(), current.clone(), None);
+        row.is_overridden = param_index.is_some();
+        row.edit = shader_param_field_path(edit_prefix, param_index, "real").map(|path| ShaderRowEdit {
+            path,
+            current,
+            kind: ShaderRowEditKind::Int,
+        });
+        rows.push(row);
         if flags & BITMAP_FLAG_COMPARISON != 0 && shader_parameters_have_field(tag, edit_prefix, "bitmap comparison function") {
             rows.push(shader_sampler_enum_row(
                 format!("{name}_comparison_function"),
