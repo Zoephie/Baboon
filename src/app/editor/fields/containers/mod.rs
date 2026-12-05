@@ -674,6 +674,7 @@ pub(in crate::app) fn draw_field(
                 draw_foundation_inline_function_row(
                     ui,
                     &inline_function_label(field.name(), path_prefix),
+                    meta.read_only,
                     function_view,
                     depth,
                     &data_path,

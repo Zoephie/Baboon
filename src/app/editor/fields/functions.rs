@@ -106,8 +106,27 @@ fn draw_foundation_function_row_contents(
         draw_function_under_labels(ui, ("function", path), view, edit.can_edit(meta), edit);
         return;
     }
+    let view = FunctionView::from_function(function.clone())
+        .with_edit(foundation_function_edit_paths(path, function.encoding()));
+    draw_function_surface(ui, meta, view, path, ("function_surface", "function"), edit);
+}
+
+/// The boxed, Guerilla-style surface of a function row: the grid text and the f() button
+/// that opens the full editor, over a read-only preview of the graph. Field functions and
+/// wrapped (struct-held) functions both draw through here, so the f() button greys for a
+/// read-only (`*`) field the same way in each, and the popup is titled with the
+/// canonical field path in each.
+fn draw_function_surface(
+    ui: &mut Ui,
+    meta: &FieldDisplayMeta,
+    view: FunctionView,
+    path: &str,
+    (surface_salt, preview_salt): (&'static str, &'static str),
+    edit: &mut FieldEditContext<'_>,
+) {
+    let can_edit = edit.can_edit(meta);
     foundation_function_row(ui, meta, |ui| {
-        crate::app::ScrollArea::horizontal().id_salt(("function_surface", path))
+        crate::app::ScrollArea::horizontal().id_salt((surface_salt, path))
             .auto_shrink([false, true]).show(ui, |ui| {
             Frame::NONE
                 .fill(foundation_group_bg())
@@ -123,8 +142,7 @@ fn draw_foundation_function_row_contents(
                     ui.vertical(|ui| {
                         ui.set_min_width(640.0);
                         ui.horizontal(|ui| {
-                            foundation_input_cell(ui, &shader_function_grid_text(function), 520.0);
-                            let can_edit = edit.can_edit(meta);
+                            foundation_input_cell(ui, &shader_function_grid_text(&view.function), 520.0);
                             let function_button = foundation_header_button_clicked_hint(
                                 ui,
                                 "f()",
@@ -135,9 +153,7 @@ fn draw_foundation_function_row_contents(
                                 *edit.function_request = Some(FunctionPopup::new(
                                     edit.tag_key.to_owned(),
                                     canonical_field_path(path),
-                                    FunctionView::from_function(function.clone()).with_edit(
-                                        foundation_function_edit_paths(path, function.encoding()),
-                                    ),
+                                    view.clone(),
                                     true,
                                 ));
                             }
@@ -145,14 +161,14 @@ fn draw_foundation_function_row_contents(
                         ui.add_space(4.0);
                         #[cfg(test)]
                         FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
-                        ui.push_id(("function", path), |ui| {
+                        ui.push_id((preview_salt, path), |ui| {
                             // Inline preview is always read-only; the editable
                             // editor lives in the f() popup.
-                            let mut view = FunctionView::from_function(function.clone());
+                            let mut preview = view.clone();
                             let (mut graph, mut point, mut no_popup) = (0usize, 0usize, None);
                             draw_function_editor(
                                 ui,
-                                &mut view,
+                                &mut preview,
                                 false,
                                 &mut graph,
                                 &mut point,
@@ -165,9 +181,12 @@ fn draw_foundation_function_row_contents(
     });
 }
 
+/// `read_only` is the owning field's `*` marker (its [`FieldDisplayMeta::read_only`]):
+/// the row edits under [`FieldEditContext::can_edit`], as a function field's does.
 pub(in crate::app) fn draw_foundation_inline_function_row(
     ui: &mut Ui,
     label: &str,
+    read_only: bool,
     mut view: FunctionView,
     depth: usize,
     data_path: &str,
@@ -178,7 +197,8 @@ pub(in crate::app) fn draw_foundation_inline_function_row(
 
     // Object functions and Halo 2 HUD functions edit directly in this row;
     // others use their preview and the f() button for the full editor.
-    draw_foundation_wrapped_function_row(ui, label, view, depth, edit);
+    let meta = FieldDisplayMeta { read_only, ..field_display_meta(label) };
+    draw_foundation_wrapped_function_row(ui, &meta, view, depth, edit);
 }
 
 /// Whether a function held in its own struct (an object's default function,
@@ -253,7 +273,7 @@ fn draw_function_under_labels(
 
 fn draw_foundation_wrapped_function_row(
     ui: &mut Ui,
-    label: &str,
+    meta: &FieldDisplayMeta,
     view: FunctionView,
     depth: usize,
     edit: &mut FieldEditContext<'_>,
@@ -261,81 +281,32 @@ fn draw_foundation_wrapped_function_row(
     let key = function_bytes_key(
         ui,
         &view.function.to_bytes(),
-        label,
+        &meta.label,
         depth,
-        edit.editable,
+        edit.can_edit(meta),
     );
     let id_source = ("wrapped_function_row", data_path_id(&view).to_owned());
     draw_function_row_unless_offscreen(ui, id_source, key, |ui| {
-        draw_foundation_wrapped_function_row_contents(ui, label, view, edit);
+        draw_foundation_wrapped_function_row_contents(ui, meta, view, edit);
         true
     });
 }
 
 fn draw_foundation_wrapped_function_row_contents(
     ui: &mut Ui,
-    label: &str,
+    meta: &FieldDisplayMeta,
     view: FunctionView,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let path = data_path_id(&view).to_owned();
     // A Halo 2 HUD effect's Scale, Theta or Offset sits under its section's heading.
-    if is_inline_field_function(data_path_id(&view), view.function.encoding(), edit.game, edit.group_tag) {
-        let id = egui::IdSalt::new(("wrapped_function", data_path_id(&view)));
-        draw_function_under_labels(ui, id, view, edit.editable, edit);
+    if is_inline_field_function(&path, view.function.encoding(), edit.game, edit.group_tag) {
+        let id = egui::IdSalt::new(("wrapped_function", path.as_str()));
+        let can_edit = edit.can_edit(meta);
+        draw_function_under_labels(ui, id, view, can_edit, edit);
         return;
     }
-    let meta = field_display_meta(label);
-    foundation_function_row(ui, &meta, |ui| {
-        crate::app::ScrollArea::horizontal().id_salt(("wrapped_function_surface", data_path_id(&view)))
-            .auto_shrink([false, true]).show(ui, |ui| {
-            Frame::NONE
-                .fill(foundation_group_bg())
-                .stroke(Stroke::new(1.0_f32, foundation_group_edge()))
-                // A 6-point inset: egui counts the stroke as padding.
-                .inner_margin(egui::Margin::same(5))
-                .show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.set_min_width(640.0);
-                        ui.horizontal(|ui| {
-                            foundation_input_cell(
-                                ui,
-                                &shader_function_grid_text(&view.function),
-                                520.0,
-                            );
-                            let function_button = foundation_header_button_clicked_hint(
-                                ui,
-                                "f()",
-                                edit.editable,
-                                Some("Function is read-only"),
-                            );
-                            if function_button {
-                                *edit.function_request = Some(FunctionPopup::new(
-                                    edit.tag_key.to_owned(),
-                                    label.to_owned(),
-                                    view.clone(),
-                                    true,
-                                ));
-                            }
-                        });
-                        ui.add_space(4.0);
-                        #[cfg(test)]
-                        FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
-                        ui.push_id(("wrapped_function", data_path_id(&view)), |ui| {
-                            let mut preview = view.clone();
-                            let (mut graph, mut point, mut no_popup) = (0usize, 0usize, None);
-                            draw_function_editor(
-                                ui,
-                                &mut preview,
-                                false,
-                                &mut graph,
-                                &mut point,
-                                &mut no_popup,
-                            );
-                        });
-                    });
-                });
-        });
-    });
+    draw_function_surface(ui, meta, view, &path, ("wrapped_function_surface", "wrapped_function"), edit);
 }
 
 #[cfg(test)]
@@ -853,7 +824,7 @@ mod tests {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1800.0, 1000.0))),
                 ..Default::default()
             }, |ui| with_test_edit_context(|edit| {
-                draw_foundation_wrapped_function_row_contents(ui, "default function", view.clone(), edit);
+                draw_foundation_wrapped_function_row_contents(ui, &field_display_meta("default function"), view.clone(), edit);
             }));
             assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == summary)));
             let plot = output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -931,7 +902,7 @@ mod tests {
                     events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1100.0, 1000.0))), ..Default::default()
                 }, |ui| with_test_edit_context(|edit| {
                     edit.game = Some(game);
-                    draw_foundation_wrapped_function_row_contents(ui, "default function", view.clone(), edit);
+                    draw_foundation_wrapped_function_row_contents(ui, &field_display_meta("default function"), view.clone(), edit);
                     assert!(edit.function_request.is_none());
                     assert!(edit.h2_shader_param_ops.is_empty());
                     pending.extend(edit.pending.iter().cloned());
@@ -2068,5 +2039,51 @@ mod tests {
                 &format!("after the change, frame {pass}"),
             );
         }
+    }
+
+    /// A wrapped (struct-held) function row greys its f() button for a read-only (`*`)
+    /// field, as a function field's row does. The wrapped row used to ask only whether
+    /// the tag was writable, so a read-only marker opened the full editor anyway (the
+    /// audit's WP05a-10). The editable case is the disagreeing half: the same click
+    /// on the same row must open the popup.
+    #[test]
+    fn a_read_only_wrapped_function_does_not_open_the_editor() {
+        fn opens_editor(read_only: bool) -> bool {
+            let ctx = egui::Context::default();
+            let frame = |events: Vec<egui::Event>| {
+                let mut opened = false;
+                let output = crate::app::run_ui_test(&ctx, egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 900.0))),
+                    ..Default::default()
+                }, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        with_test_edit_context(|edit| {
+                            draw_foundation_inline_function_row(
+                                ui, "scale", read_only, constant_view(), 0, "scale/function", edit,
+                            );
+                            opened = edit.function_request.is_some();
+                        });
+                    });
+                });
+                (output, opened)
+            };
+            let (output, _) = frame(vec![]);
+            let rect = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "f()" => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                }
+                _ => None,
+            }).expect("the wrapped row paints its f() button");
+            let pos = rect.center();
+            let (_, opened) = frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ]);
+            opened
+        }
+        assert!(opens_editor(false), "an editable wrapped function must open the editor");
+        assert!(!opens_editor(true), "a read-only wrapped function must not open the editor");
     }
 }
