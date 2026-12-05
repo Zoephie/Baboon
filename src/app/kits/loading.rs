@@ -465,7 +465,7 @@ fn refresh_touches_render_methods(refresh: &EntryIndexRefresh) -> bool {
 fn refresh_touches_shader_templates(refresh: &EntryIndexRefresh, game: Option<GameId>) -> bool {
     refresh.touched.iter().any(|entry| is_shader_grid_template_group(entry.group_tag, game))
         || refresh.removed_keys.iter().any(|key| {
-            key.rsplit_once('.')
+            crate::core::tag_path::split_extension(key)
                 .and_then(|(_, extension)| {
                     crate::core::document::value::extension_to_group_tag_in_game(extension, game)
                 })

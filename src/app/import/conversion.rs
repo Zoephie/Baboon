@@ -2188,12 +2188,7 @@ mod tests {
         let mut accounted: HashSet<String> = HashSet::new();
         for report in [&report, &second] {
             for file in &report.files {
-                let stem = file
-                    .source
-                    .rsplit_once('.')
-                    .map(|(stem, _)| stem)
-                    .unwrap_or(&file.source)
-                    .to_ascii_lowercase();
+                let stem = crate::core::tag_path::without_extension(&file.source).to_ascii_lowercase();
                 accounted.insert(stem.clone());
                 if let Some(output) = file.output.as_ref() {
                     assert!(
@@ -2215,30 +2210,19 @@ mod tests {
             }
             for entry in &report.held_back {
                 accounted.insert(
-                    entry
-                        .source
-                        .rsplit_once('.')
-                        .map(|(stem, _)| stem)
-                        .unwrap_or(&entry.source)
+                    crate::core::tag_path::without_extension(&entry.source)
                         .to_ascii_lowercase(),
                 );
             }
             for reference in &report.outside_references {
                 accounted.insert(
-                    reference
-                        .display_path
-                        .rsplit_once('.')
-                        .map(|(stem, _)| stem)
-                        .unwrap_or(&reference.display_path)
+                    crate::core::tag_path::without_extension(&reference.display_path)
                         .to_ascii_lowercase(),
                 );
             }
             for missing in &report.unresolved_references {
                 accounted.insert(
-                    missing
-                        .rsplit_once('.')
-                        .map(|(stem, _)| stem)
-                        .unwrap_or(missing)
+                    crate::core::tag_path::without_extension(missing)
                         .to_ascii_lowercase(),
                 );
             }

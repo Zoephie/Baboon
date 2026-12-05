@@ -21,7 +21,7 @@ use crate::core::folder_merge::Choice;
 use crate::core::game::GameFacts;
 use crate::core::kit_import::Clash;
 use crate::core::tag_path_completion::Wanted;
-use crate::core::tag_key::key_identity;
+use crate::core::tag_key::path_identity;
 
 const ROW_HEIGHT: f32 = 28.0;
 /// The space between the window's sections, across and down.
@@ -315,7 +315,7 @@ fn kit_box(
 ) -> Option<OtherKit> {
     let mut picked = None;
     let same = |a: &Path, b: &Path| {
-        key_identity(&a.to_string_lossy()) == key_identity(&b.to_string_lossy())
+        path_identity(a) == path_identity(b)
     };
     let response = ui.add_enabled_ui(enabled, |ui| {
         let icon = chosen.and_then(|_| game_icon(ui, game));
@@ -415,17 +415,6 @@ fn path_row(
     .inner
 }
 
-/// `path` inside the tags folder `kit`, as a tag path; `None` outside it.
-fn rel_in_kit(kit: &Path, path: &str) -> Option<String> {
-    let root = kit.to_string_lossy();
-    let (root_key, key) = (key_identity(&root), key_identity(path));
-    if key == root_key {
-        return Some(String::new());
-    }
-    key.starts_with(&format!("{root_key}\\"))
-        .then(|| path.get(root.len()..).unwrap_or_default().trim_start_matches(['\\', '/']).replace('/', "\\"))
-}
-
 /// Change where the Source picks from. A path the new mode can show is
 /// kept; otherwise the source is cleared.
 fn switch_source(dialog: &mut TagImportDialog, cx: &Ctx, to: PortFrom, action: &mut Option<ImportDialogAction>) {
@@ -489,7 +478,7 @@ fn source_panel(
         let kits = game.map(|game| port_source_kits(cx.model, game)).unwrap_or_default();
         let chosen_kit = dialog.source_kit.as_deref().and_then(|tags| {
             kits.iter()
-                .find(|kit| key_identity(&kit.tags.to_string_lossy()) == key_identity(&tags.to_string_lossy()))
+                .find(|kit| path_identity(&kit.tags) == path_identity(&tags))
         });
         let chosen = dialog.source_kit.as_deref().map(|tags| {
             let name = chosen_kit.map_or_else(|| tags.display().to_string(), |kit| kit.name.clone());
@@ -552,7 +541,7 @@ fn source_panel(
         let input = normalize_import_input(&dialog.source_input);
         let typing = ui.ctx().memory(|memory| memory.has_focus(edit_id));
         if !typing && !input.is_empty() {
-            match rel_in_kit(&kit, &input) {
+            match crate::core::tag_key::rel_within(Path::new(&input), &kit) {
                 Some(rel) => dialog.source_rel = rel,
                 None => {
                     dialog.port_from = PortFrom::Folder;
@@ -563,7 +552,7 @@ fn source_panel(
         let open_kit = cx.model.kits.iter().position(|open| {
             open.source.as_ref().is_some_and(|source| match &source.source {
                 TagSource::LooseFolder { root, .. } => {
-                    key_identity(&root.to_string_lossy()) == key_identity(&kit.to_string_lossy())
+                    path_identity(&root) == path_identity(&kit)
                 }
                 _ => false,
             })
@@ -714,8 +703,8 @@ fn destination_panel(
     let this_name = kits
         .iter()
         .find(|kit| {
-            key_identity(&kit.tags.to_string_lossy())
-                == key_identity(&dialog.target_tags_root.to_string_lossy())
+            path_identity(&kit.tags)
+                == path_identity(&dialog.target_tags_root)
         })
         .map(|kit| kit.name.clone())
         .or_else(|| {
@@ -853,7 +842,7 @@ fn routed_line(dialog: &TagImportDialog) -> Option<String> {
         .filter(|row| {
             row.output
                 .as_ref()
-                .is_none_or(|output| ported.contains(&key_identity(&output.to_string_lossy())))
+                .is_none_or(|output| ported.contains(&path_identity(&output)))
         })
         .collect();
     if routed.is_empty() {
@@ -1245,7 +1234,7 @@ fn ported_losses<'a>(staged: &'a Staged, include: bool, ported: &HashSet<String>
         .filter(|row| {
             row.output
                 .as_ref()
-                .is_none_or(|output| ported.contains(&key_identity(&output.to_string_lossy())))
+                .is_none_or(|output| ported.contains(&path_identity(&output)))
         })
         .collect()
 }

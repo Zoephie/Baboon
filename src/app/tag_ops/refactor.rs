@@ -461,8 +461,7 @@ impl Baboon {
                 && state.key == key && state.is_container
             {
                 state.whole_path_editable = true;
-                state.new_path_input = state.old_display.rsplit_once('.')
-                    .map(|(stem, _)| stem).unwrap_or(&state.old_display).to_owned();
+                state.new_path_input = tag_path::without_extension(&state.old_display).to_owned();
             }
             return;
         }

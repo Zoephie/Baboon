@@ -685,9 +685,9 @@ fn move_recovery_file_aside(path: &Path, now: f64, why: &str) -> SetAside {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("campaign-recovery.baboon-project");
-    let (stem, extension) = match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => (stem.to_owned(), format!(".{ext}")),
-        _ => (name.to_owned(), String::new()),
+    let (stem, extension) = match crate::core::tag_path::split_extension(name) {
+        Some((stem, ext)) => (stem.to_owned(), format!(".{ext}")),
+        None => (name.to_owned(), String::new()),
     };
     let stamp = now.max(0.0) as i64;
     // A file set aside twice in the same second must not overwrite the first one.

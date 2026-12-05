@@ -435,7 +435,7 @@ fn entry_reference_path(source: &TagSource, entry: &TagEntry) -> Option<String> 
     let strip = |path: &str| -> Option<String> {
         let reference = path
             .strip_suffix(&format!(".{extension}"))
-            .unwrap_or_else(|| path.rsplit_once('.').map_or(path, |(stem, _)| stem));
+            .unwrap_or_else(|| crate::core::tag_path::without_extension(path));
         (!reference.is_empty()).then(|| reference.to_owned())
     };
     match &entry.location {

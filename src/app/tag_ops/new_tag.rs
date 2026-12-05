@@ -721,8 +721,7 @@ pub(in crate::app) fn normalize_container_tag_rel(input: &str) -> String {
     let mut segments: Vec<&str> = tag_path::segments(&lowered).collect();
     // Drop a trailing tag extension on the leaf (`foo.biped` → `foo`).
     if let Some(last) = segments.last_mut()
-        && let Some((stem, _ext)) = last.rsplit_once('.')
-        && !stem.is_empty()
+        && let Some((stem, _ext)) = tag_path::split_extension(last)
     {
         *last = stem;
     }
@@ -860,14 +859,18 @@ pub(in crate::app) fn container_rel_to_package_path(rel: &str) -> Option<String>
 /// Strip a container's content root (`Meteorite/Content/`, or a bare
 /// `Content/`) however it is capitalised, leaving the rest untouched.
 pub(in crate::app) fn strip_content_root(rel: &str) -> &str {
-    for prefix in ["Meteorite/Content/", "Content/"] {
-        if let Some(candidate) = rel.get(..prefix.len())
-            && candidate.eq_ignore_ascii_case(prefix)
-        {
-            return &rel[prefix.len()..];
-        }
-    }
-    rel
+    ["Meteorite/Content/", "Content/"]
+        .into_iter()
+        .find_map(|prefix| strip_prefix_ignore_ascii_case(rel, prefix))
+        .unwrap_or(rel)
+}
+
+/// `value` after `prefix`, when it starts with it in any ASCII letter case.
+pub(in crate::app) fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    value
+        .get(..prefix.len())
+        .filter(|candidate| candidate.eq_ignore_ascii_case(prefix))
+        .map(|_| &value[prefix.len()..])
 }
 
 pub(in crate::app) fn register_created_tag_in_source(

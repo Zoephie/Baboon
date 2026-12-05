@@ -14,7 +14,7 @@ use crate::core::kit_import::{
     self, Clash, Incoming, ReferenceCheck, SourceLayout, SourceTag,
 };
 use crate::core::recovery::{self, RecoveryOrigin};
-use crate::core::tag_key::{file_entry_key, key_identity};
+use crate::core::tag_key::{file_entry_key, key_identity, path_identity, path_within, rel_within};
 use std::collections::BTreeSet;
 use crate::app::shell::{FolderRefactorProgress, FolderRefactorUiState};
 use crate::app::tag_ops::folder_merge_review::MergeControl;
@@ -264,7 +264,7 @@ pub(in crate::app) struct ReviewLookups {
 impl CopyReview {
     pub(in crate::app) fn lookups(&self) -> &ReviewLookups {
         self.lookups.get_or_init(|| ReviewLookups {
-            ported: self.items.iter().map(|item| key_identity(&item.source.to_string_lossy())).collect(),
+            ported: self.items.iter().map(|item| path_identity(&item.source)).collect(),
             item_by_id: self
                 .items
                 .iter()
@@ -1157,12 +1157,8 @@ impl Baboon {
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
             return;
         };
-        let root = dialog.target_tags_root.to_string_lossy().into_owned();
-        let picked_text = picked.to_string_lossy().into_owned();
-        let (root_key, picked_key) = (key_identity(&root), key_identity(&picked_text));
-        if picked_key == root_key || picked_key.starts_with(&format!("{root_key}\\")) {
-            let rel = picked_text[root.len()..].trim_start_matches(['\\', '/']);
-            dialog.destination_rel = tag_path::relative_tag_path(Path::new(rel));
+        if let Some(rel) = rel_within(picked, &dialog.target_tags_root) {
+            dialog.destination_rel = rel;
             dialog.destination_touched = true;
             dialog.error = None;
             return;
@@ -1413,13 +1409,7 @@ fn check_copy_import_job(
 ) -> Result<CopyCheck, String> {
     let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
     let layout = kit_import::source_layout(picked, known_roots);
-    let comparable = |path: &Path| key_identity(&path.to_string_lossy());
-    let kit_key = comparable(kit_root);
-    let picked_key = comparable(&layout.picked);
-    if picked_key == kit_key
-        || picked_key.starts_with(&format!("{kit_key}\\"))
-        || kit_key.starts_with(&format!("{picked_key}\\"))
-    {
+    if path_within(&layout.picked, kit_root) || path_within(kit_root, &layout.picked) {
         return Err("These tags are already in this kit. Use Copy or Move to put them somewhere else in it.".into());
     }
     let files: Vec<PathBuf> = if is_folder {

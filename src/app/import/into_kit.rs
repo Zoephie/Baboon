@@ -8,7 +8,7 @@
 use super::*;
 use super::port_window::PortFrom;
 use crate::app::kits::profile_tags_folder_unchecked;
-use crate::core::tag_key::key_identity;
+use crate::core::tag_key::{path_identity, rel_within};
 
 /// A kit tags can be copied into.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,10 +36,6 @@ pub(in crate::app) struct OtherKit {
 const READ_ONLY: &str =
     "This kit is read-only. Change its Editing Kit settings to allow changes.";
 
-fn same_folder(a: &Path, b: &Path) -> bool {
-    key_identity(&a.to_string_lossy()) == key_identity(&b.to_string_lossy())
-}
-
 /// The kits kit `from`'s tags could be ported into: those of its own game,
 /// then those of each game its tags convert into, each open ones first.
 /// Worked out without touching the disk, so a window can ask every frame.
@@ -63,8 +59,8 @@ pub(in crate::app) fn other_kits(model: &Model, from: usize) -> Vec<OtherKit> {
     let mut kits: Vec<OtherKit> = Vec::new();
     for game in games {
         for kit in kits_of_game(model, game) {
-            let mine = own.as_deref().is_some_and(|own| same_folder(own, &kit.tags));
-            if !mine && !kits.iter().any(|seen| same_folder(&seen.tags, &kit.tags)) {
+            let mine = own.as_deref().is_some_and(|own| path_identity(own) == path_identity(&kit.tags));
+            if !mine && !kits.iter().any(|seen| path_identity(&seen.tags) == path_identity(&kit.tags)) {
                 kits.push(kit);
             }
         }
@@ -81,7 +77,7 @@ pub(in crate::app) fn port_source_kits(model: &Model, target: GameId) -> Vec<Oth
             continue;
         };
         for kit in kits_of_game(model, game) {
-            if !kits.iter().any(|seen| same_folder(&seen.tags, &kit.tags)) {
+            if !kits.iter().any(|seen| path_identity(&seen.tags) == path_identity(&kit.tags)) {
                 kits.push(kit);
             }
         }
@@ -94,7 +90,7 @@ pub(in crate::app) fn port_source_kits(model: &Model, target: GameId) -> Vec<Oth
 /// kit that aren't open. An open kit's target is [`KitTarget::Open`].
 pub(in crate::app) fn kits_of_game(model: &Model, game: GameId) -> Vec<OtherKit> {
     fn push(kits: &mut Vec<OtherKit>, kit: OtherKit) {
-        if !kits.iter().any(|seen| same_folder(&seen.tags, &kit.tags)) {
+        if !kits.iter().any(|seen| path_identity(&seen.tags) == path_identity(&kit.tags)) {
             kits.push(kit);
         }
     }
@@ -122,7 +118,7 @@ pub(in crate::app) fn kits_of_game(model: &Model, game: GameId) -> Vec<OtherKit>
     }
     let opened = |tags: &Path| {
         open.iter()
-            .find(|(_, root)| same_folder(root, tags))
+            .find(|(_, root)| path_identity(root) == path_identity(tags))
             .map(|(index, _)| KitTarget::Open(model.kits[*index].id))
     };
     for profile in &model.prefs.custom_editing_kit_profiles {
@@ -162,28 +158,9 @@ pub(in crate::app) fn kit_holding<'a>(
     kits: &'a [OtherKit],
     path: &Path,
 ) -> Option<(&'a OtherKit, String)> {
-    let key = key_identity(&path.to_string_lossy());
     kits.iter()
-        .filter(|kit| {
-            let root = key_identity(&kit.tags.to_string_lossy());
-            key == root || key.starts_with(&format!("{root}\\"))
-        })
-        .max_by_key(|kit| kit.tags.components().count())
-        .map(|kit| {
-            let rel = path
-                .strip_prefix(&kit.tags)
-                .map(tag_path::relative_tag_path)
-                .unwrap_or_else(|_| {
-                    // Letter case differs: cut by length instead.
-                    let text = path.to_string_lossy();
-                    let cut = kit.tags.to_string_lossy().len();
-                    text.get(cut..)
-                        .unwrap_or_default()
-                        .trim_start_matches(['\\', '/'])
-                        .replace('/', "\\")
-                });
-            (kit, rel)
-        })
+        .filter_map(|kit| rel_within(path, &kit.tags).map(|rel| (kit, rel)))
+        .max_by_key(|(kit, _)| kit.tags.components().count())
 }
 
 /// What dropping a browser drag on kit `target`'s tab does: the label
@@ -638,7 +615,7 @@ mod tests {
         let kits = halo3(other_kits(&app.model, 0));
         assert_eq!(kits.len(), 2);
         assert_eq!(kits[1].target, KitTarget::Builtin(GameId::from_id("halo3_mcc").unwrap()));
-        assert!(same_folder(&kits[1].tags, &import_tags_root(&closed.root)));
+        assert!(path_identity(&kits[1].tags) == path_identity(&import_tags_root(&closed.root)));
         let (kit, rel) =
             kit_holding(&kits, &import_tags_root(&closed.root).join("objects").join("props")).unwrap();
         assert_eq!(kit.target, kits[1].target);
