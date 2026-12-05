@@ -1364,6 +1364,23 @@ fn kit_reach_particles_read_their_own_options_and_seeds() {
     );
 }
 
+/// With `BLAM_TEST_HREK`: a Reach distortion that authors no
+/// `distortion_scale` takes `specialized_rendering_distortion`'s default of
+/// 2 through the resolver, as the built shader does, not a hard-coded 1
+/// (WP19-b-S4-03).
+#[test]
+fn kit_reach_unauthored_distortion_scale_takes_its_option_default() {
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let ring = read_look(
+        &crate::app::model_preview::load::TagReader::new(&source),
+        "fx\\particles\\distortion\\distortion_ring",
+    )
+    .unwrap();
+    assert_eq!(ring.shader.distortion, Some(2.0));
+}
+
 /// With `BLAM_TEST_HREK`: `fly_swarm` emits from a plane flattened by its
 /// axis scale, with turbulence, on the card.
 #[test]
