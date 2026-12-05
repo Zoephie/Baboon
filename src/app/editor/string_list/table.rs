@@ -128,9 +128,9 @@ pub(super) fn draw_strings_frame(
     // shrink to their rows, with the footer immediately underneath.
     let footer_height = BUTTON_HEIGHT + 12.0;
     let body_height = (ui.available_height() - footer_height - HEADER_HEIGHT - ui.spacing().item_spacing.y * 2.0).max(0.0);
-    let _table_rect = ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
         ui.cursor().min, Vec2::new(ui.available_width(), body_height + HEADER_HEIGHT),
-    )), |ui| draw_table(ui, cache, &syntax, editable, edit, view, &mut actions)).inner;
+    )), |ui| draw_table(ui, cache, &syntax, editable, edit, view, &mut actions));
 
     let footer_background = ui.painter().add(egui::Shape::Noop);
     let footer = egui::Frame::NONE
@@ -234,7 +234,7 @@ pub(super) fn draw_strings_frame(
     }) { view.scroll_to = Some(index); }
 }
 
-/// Draw the table; returns the rect it took.
+/// Draw the table.
 pub(super) fn draw_table(
     ui: &mut Ui,
     cache: &ListCache,
@@ -243,10 +243,11 @@ pub(super) fn draw_table(
     edit: &mut FieldEditContext<'_>,
     view: &mut StringListView,
     actions: &mut ToolbarActions,
-) -> egui::Rect {
+) {
     if view.grouped == Some(true) {
-        return egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui|
-            draw_table_contents(ui, cache, syntax, editable, edit, view, actions)).inner;
+        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui|
+            draw_table_contents(ui, cache, syntax, editable, edit, view, actions));
+        return;
     }
     draw_table_contents(ui, cache, syntax, editable, edit, view, actions)
 }
@@ -307,7 +308,7 @@ pub(super) fn string_find_marks(
 pub(super) fn draw_table_contents(
     ui: &mut Ui, cache: &ListCache, syntax: &TextSyntax, editable: bool,
     edit: &mut FieldEditContext<'_>, view: &mut StringListView, actions: &mut ToolbarActions,
-) -> egui::Rect {
+) {
     let list = &cache.list;
     let structural = editable && !(list.storage == Storage::HudMessages && edit.hud_message_usage.locked(edit.expert_mode));
     if let Some(index) = view.scroll_to {
@@ -581,7 +582,6 @@ pub(super) fn draw_table_contents(
     if let Some(drop) = out.drop_move.take() {
         apply_drop(drop, list, &layout, edit, view);
     }
-    egui::Rect::from_min_max(top, ui.min_rect().max.max(top))
 }
 
 /// What every row of one frame's strings table draws with.
