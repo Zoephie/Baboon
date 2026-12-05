@@ -23,10 +23,7 @@ pub(super) fn meter_pass(
     flags: &ShaderFlags<'_>,
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
 ) -> Result<Dx9DrawPass, String> {
-    let rgb = |name: &str| {
-        let color = root.read_rgb(name);
-        [color.red, color.green, color.blue]
-    };
+    let rgb = |name: &str| crate::app::model_preview::common::fields::rgb(root, name);
     let has = |flag: &str| flags.has(flag);
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let meter = CeMeter {
