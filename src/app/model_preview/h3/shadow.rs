@@ -34,7 +34,7 @@ pub(in crate::app::model_preview) fn h3_shadow_style(
         map_size: H3_SHADOW_MAP_SIZE,
         bias: Some((
             H3_SHADOW_SLOPE_BIAS,
-            H3_SHADOW_DEPTH_BIAS * (1 << 24) as f32,
+            H3_SHADOW_DEPTH_BIAS * super::super::DEPTH_UNITS,
         )),
         stencil_mask: false,
         toward,
