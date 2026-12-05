@@ -12,19 +12,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-/// How a pass's alpha test compares, as the game's shader defines name it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AlphaCompare {
-    Greater,
-    Less,
-    NotEqual,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct AlphaTest {
-    pub(crate) compare: AlphaCompare,
-    pub(crate) reference: f32,
-}
+use super::*;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PixelShaderOptions {
@@ -41,89 +29,11 @@ pub(crate) struct ConstantBinding {
     pub(crate) source: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum SamplerKind {
-    Texture2D,
-    Cube,
-    Volume,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SamplerBinding {
-    pub(crate) slot: u32,
-    pub(crate) kind: SamplerKind,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TranslatedPixelShader {
     pub(crate) glsl: String,
     pub(crate) constants: Vec<ConstantBinding>,
     pub(crate) samplers: Vec<SamplerBinding>,
-}
-
-/// HLSL behaviour GLSL has no direct spelling for. `hlsl_any` keeps `any` of
-/// a scalar, which the generated alpha tests subtract from. The `toN`
-/// overloads are HLSL's implicit splat and truncation on assignment.
-pub(crate) const HELPERS: &str = "\
-float saturate(float x) { return clamp(x, 0.0, 1.0); }
-vec2 saturate(vec2 x) { return clamp(x, 0.0, 1.0); }
-vec3 saturate(vec3 x) { return clamp(x, 0.0, 1.0); }
-vec4 saturate(vec4 x) { return clamp(x, 0.0, 1.0); }
-float hlsl_any(float x) { return x != 0.0 ? 1.0 : 0.0; }
-void clip(float x) { if (x < 0.0) discard; }
-void clip(vec2 x) { if (any(lessThan(x, vec2(0.0)))) discard; }
-void clip(vec3 x) { if (any(lessThan(x, vec3(0.0)))) discard; }
-void clip(vec4 x) { if (any(lessThan(x, vec4(0.0)))) discard; }
-float to1(float x) { return x; }
-float to1(vec2 x) { return x.x; }
-float to1(vec3 x) { return x.x; }
-float to1(vec4 x) { return x.x; }
-vec2 to2(float x) { return vec2(x); }
-vec2 to2(vec2 x) { return x; }
-vec2 to2(vec3 x) { return x.xy; }
-vec2 to2(vec4 x) { return x.xy; }
-vec3 to3(float x) { return vec3(x); }
-vec3 to3(vec3 x) { return x; }
-vec3 to3(vec4 x) { return x.xyz; }
-vec4 to4(float x) { return vec4(x); }
-vec4 to4(vec4 x) { return x; }
-vec4 DX11_tex2D(sampler2D s, vec2 c) { return texture(s, c); }
-vec4 DX11_tex2D(sampler2D s, vec3 c) { return texture(s, c.xy); }
-vec4 DX11_tex2D(sampler2D s, vec4 c) { return texture(s, c.xy); }
-vec4 DX11_tex2Dproj(sampler2D s, vec4 c) { return texture(s, c.xy / c.w); }
-vec4 DX11_texCUBE(samplerCube s, vec3 c) { return texture(s, c); }
-vec4 DX11_texCUBE(samplerCube s, vec4 c) { return texture(s, c.xyz); }
-float hlsl_dot(float a, float b) { return a * b; }
-float hlsl_lerp(float a, float b, float t) { return mix(a, b, t); }
-float hlsl_max(float a, float b) { return max(a, b); }
-float hlsl_pow(float a, float b) { return pow(a, b); }
-";
-
-/// `dot`, `lerp` and `max` promote scalar arguments in HLSL, in any position.
-pub(crate) fn promoting_helpers() -> String {
-    let mut out = String::new();
-    for ty in ["vec2", "vec3", "vec4"] {
-        let _ = write!(out, "float hlsl_dot({ty} a, {ty} b) {{ return dot(a, b); }}\n\
-             float hlsl_dot({ty} a, float b) {{ return dot(a, {ty}(b)); }}\n\
-             float hlsl_dot(float a, {ty} b) {{ return dot({ty}(a), b); }}\n\
-             {ty} hlsl_max({ty} a, {ty} b) {{ return max(a, b); }}\n\
-             {ty} hlsl_max({ty} a, float b) {{ return max(a, {ty}(b)); }}\n\
-             {ty} hlsl_max(float a, {ty} b) {{ return max({ty}(a), b); }}\n\
-             {ty} hlsl_pow({ty} a, float b) {{ return pow(a, {ty}(b)); }}\n\
-             {ty} hlsl_pow({ty} a, {ty} b) {{ return pow(a, b); }}\n");
-        for (a, b, t) in [
-            (ty, ty, ty),
-            (ty, ty, "float"),
-            (ty, "float", ty),
-            (ty, "float", "float"),
-            ("float", ty, ty),
-            ("float", ty, "float"),
-            ("float", "float", ty),
-        ] {
-            let _ = writeln!(out, "{ty} hlsl_lerp({a} a, {b} b, {t} t) {{ return mix({ty}(a), {ty}(b), {ty}(t)); }}");
-        }
-    }
-    out
 }
 
 /// What the game's vertex stage hands the pixel stage. HLSL may write to its
@@ -223,19 +133,6 @@ pub(crate) fn translate(
     glsl.push_str(&body);
     glsl.push_str("}\nvoid main() { out_color = pixel_main(); }\n");
     Ok(TranslatedPixelShader { glsl, constants, samplers })
-}
-
-/// Generated files can end in a `/* */` copy of their combiner source, which
-/// reads as code to anything working line by line.
-pub(crate) fn strip_block_comments(source: &str) -> String {
-    let mut out = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        rest = rest[start + 2..].split_once("*/").map_or("", |(_, after)| after);
-    }
-    out.push_str(rest);
-    out
 }
 
 /// Split a file into its shared header and the section `cases` selects. A
@@ -393,188 +290,6 @@ fn translate_declaration(
         _ if code.contains('$') => Ok(None),
         _ => Err(format!("Unsupported declaration: {code}")),
     }
-}
-
-/// Rewrite one statement token by token. Integer literals become floats so
-/// the result does not lean on implicit conversions, except a loop's counter.
-pub(crate) fn translate_statement(code: &str, alpha_test: Option<AlphaTest>) -> String {
-    let bytes = code.as_bytes();
-    let integers = code.starts_with("for");
-    let mut out = String::with_capacity(code.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let byte = bytes[at];
-        if byte.is_ascii_alphabetic() || byte == b'_' {
-            let end = word_end(bytes, at);
-            let word = &code[at..end];
-            let after_dot = at > 0 && bytes[at - 1] == b'.';
-            if !after_dot
-                && word.ends_with("tex")
-                && code[end..].starts_with(".Sample(")
-            {
-                let sampler = word.trim_end_matches("tex");
-                let arguments = end + ".Sample(".len();
-                let comma = code[arguments..].find(',').map_or(arguments, |at| arguments + at + 1);
-                out.push_str("texture(");
-                out.push_str(sampler);
-                out.push(',');
-                at = comma;
-                continue;
-            }
-            match word {
-                _ if after_dot => out.push_str(word),
-                "float4" | "half4" => out.push_str("vec4"),
-                "float3" | "half3" => out.push_str("vec3"),
-                "float2" | "half2" => out.push_str("vec2"),
-                "half" => out.push_str("float"),
-                "frac" => out.push_str("fract"),
-                "lerp" => out.push_str("hlsl_lerp"),
-                "dot" => out.push_str("hlsl_dot"),
-                "max" => out.push_str("hlsl_max"),
-                "pow" => out.push_str("hlsl_pow"),
-                "any" => out.push_str("hlsl_any"),
-                "ALPHA_TEST" => out.push_str(&float_literal(
-                    alpha_test.map_or(0.0, |test| test.reference),
-                )),
-                _ => out.push_str(word),
-            }
-            at = end;
-        } else if byte.is_ascii_digit() || (byte == b'.' && bytes.get(at + 1).is_some_and(u8::is_ascii_digit)) {
-            let mut end = at;
-            // A `.` before a letter is a swizzle: `tc[0].xy`.
-            while end < bytes.len()
-                && (bytes[end].is_ascii_digit()
-                    || (bytes[end] == b'.'
-                        && !bytes.get(end + 1).is_some_and(|next| b"rgbaxyzw".contains(next))))
-            {
-                end += 1;
-            }
-            // An exponent belongs to the number: `1e-3`, not `1` and `e`.
-            let mut exponent = false;
-            if matches!(bytes.get(end), Some(b'e' | b'E')) {
-                let digits = end + 1 + usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
-                if bytes.get(digits).is_some_and(u8::is_ascii_digit) {
-                    end = digits;
-                    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
-                        end += 1;
-                    }
-                    exponent = true;
-                }
-            }
-            let number = &code[at..end];
-            let index = out.ends_with('[');
-            out.push_str(number);
-            if !number.contains('.') && !exponent && !integers && !index {
-                out.push_str(".0");
-            }
-            if bytes.get(end) == Some(&b'f') {
-                end += 1;
-            }
-            at = end;
-        } else {
-            out.push(byte as char);
-            at += 1;
-        }
-    }
-    out
-}
-
-/// The component count of a GLSL type name.
-fn type_width(word: &str) -> Option<usize> {
-    match word {
-        "float" => Some(1),
-        "vec2" => Some(2),
-        "vec3" => Some(3),
-        "vec4" => Some(4),
-        _ => None,
-    }
-}
-
-/// Split at each `=` that assigns, outside any parentheses.
-fn split_assignments(statement: &str) -> Vec<&str> {
-    let bytes = statement.as_bytes();
-    let mut parts = Vec::new();
-    let (mut depth, mut start) = (0usize, 0);
-    for (at, &byte) in bytes.iter().enumerate() {
-        match byte {
-            b'(' | b'[' => depth += 1,
-            b')' | b']' => depth = depth.saturating_sub(1),
-            b'=' if depth == 0
-                && !matches!(bytes.get(at + 1), Some(b'='))
-                && !matches!(bytes[..at].last(), Some(b'=' | b'<' | b'>' | b'!')) =>
-            {
-                parts.push(&statement[start..at]);
-                start = at + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&statement[start..]);
-    parts
-}
-
-/// The width of an assignment target: its swizzle, or its declared type.
-fn target_width(target: &str, widths: &HashMap<String, usize>) -> Option<usize> {
-    let target = target.trim();
-    match target.split_once('.') {
-        Some((_, swizzle)) if swizzle.bytes().all(|byte| b"rgbaxyzw".contains(&byte)) => {
-            Some(swizzle.len())
-        }
-        Some(_) => None,
-        None => widths.get(target).copied(),
-    }
-}
-
-/// Record declarations, and give each assignment HLSL's implicit conversion.
-pub(crate) fn convert_assignments(statement: &str, widths: &mut HashMap<String, usize>) -> String {
-    let Some(code) = statement.trim_end().strip_suffix(';') else {
-        return statement.to_owned();
-    };
-    let mut parts = split_assignments(code);
-    let first = parts[0].trim();
-    let mut declaration = None;
-    if let Some((word, names)) = first.split_once(char::is_whitespace)
-        && let Some(width) = type_width(word)
-    {
-        for name in names.split(',') {
-            widths.insert(name.trim().to_owned(), width);
-        }
-        declaration = Some((word, names.trim(), width));
-    }
-    if parts.len() == 1 {
-        return statement.to_owned();
-    }
-    let value = parts.pop().unwrap_or("").trim();
-    let mut converted = value.to_owned();
-    for target in parts.iter().rev() {
-        let width = match declaration {
-            Some((_, name, width)) if std::ptr::eq(*target, parts[0]) && !name.contains(',') => Some(width),
-            _ => target_width(target, widths),
-        };
-        converted = match width {
-            Some(width) => format!("{}= to{width}({converted})", target.trim()),
-            None => format!("{}= {converted}", target.trim()),
-        };
-    }
-    format!("{converted};")
-}
-
-/// The end of the identifier (letters, digits, `_`) starting at `start`.
-pub(super) fn word_end(bytes: &[u8], start: usize) -> usize {
-    let mut end = start;
-    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
-        end += 1;
-    }
-    end
-}
-
-/// A GLSL float literal. GLSL spells no NaN or infinity, so a value read
-/// from a tag that isn't finite becomes the nearest literal that is: an
-/// infinite reference is the largest float, and NaN, which no comparison
-/// passes, is zero.
-pub(crate) fn float_literal(value: f32) -> String {
-    let value = if value.is_nan() { 0.0 } else { value.clamp(f32::MIN, f32::MAX) };
-    format!("{value:?}")
 }
 
 #[cfg(test)]

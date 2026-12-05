@@ -13,10 +13,8 @@ use super::super::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
 use super::super::functions::object_input;
 use super::super::materials::TextureImage;
 use crate::app::model_preview::common::fields::has_flag;
-use crate::core::h2_pixel_shader::{
-    AlphaCompare, AlphaTest, ConstantBinding, PixelShaderOptions, SamplerBinding, SamplerKind,
-    translate,
-};
+use crate::core::shader_translate::h2::{ConstantBinding, PixelShaderOptions, translate};
+use crate::core::shader_translate::{AlphaCompare, AlphaTest, SamplerBinding, SamplerKind};
 
 mod layers;
 mod passes;

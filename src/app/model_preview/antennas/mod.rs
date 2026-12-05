@@ -20,7 +20,7 @@ use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::fields::argb;
 use crate::app::model_preview::common::math::UNSET;
 use crate::app::model_preview::common::sprites::AntennaQuad;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 pub(in crate::app::model_preview) use spring::AntennaSpring;
 use spring::posed_marker;

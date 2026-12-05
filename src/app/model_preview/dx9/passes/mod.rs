@@ -10,7 +10,7 @@ use super::super::functions::FunctionValues;
 
 use super::super::common::image::Image;
 use super::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 mod layer;
 pub(in crate::app::model_preview) use layer::*;

@@ -22,7 +22,7 @@ use super::lights::AttachmentDraw;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::dot;
 use crate::app::model_preview::common::sprites::AntennaQuad;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 /// `sprites[256]`.
 const MOST_SPRITES: usize = 256;

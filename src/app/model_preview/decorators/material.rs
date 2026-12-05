@@ -22,7 +22,7 @@ use super::super::materials::{SlotBitmap, cached_bitmap};
 use super::super::{MaterialTextures, ResolveCaches, TextureSlot};
 use super::{DecoratorShader, DetailFacing, WindDefinition, detail_object_pass};
 use crate::core::game::GameId;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 use crate::core::hlsl::emit::Stage;
 use crate::core::hlsl::parse::{Scalar, Type};
 use blam_tags::TagFile;

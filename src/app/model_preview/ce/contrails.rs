@@ -22,7 +22,7 @@ use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::common::fields::argb_alpha_first;
 use crate::app::model_preview::common::math::{cross, dot, unit_or_up};
 use crate::app::model_preview::common::point_physics::PointPhysics;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 /// A generous bound; the game's is a shared pool.
 const MOST_POINTS: usize = 256;

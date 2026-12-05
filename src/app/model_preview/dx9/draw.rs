@@ -20,7 +20,7 @@ use super::super::{
 };
 use super::binds::Dx9Binds;
 use super::shadow::{SHADOW_MAP_UNIT, ShadowStyle, shadow_matrix};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
 use std::collections::HashMap;

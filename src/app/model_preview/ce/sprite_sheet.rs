@@ -5,7 +5,7 @@ use super::super::common::image::Image;
 use super::super::common::view::ViewFrame;
 use super::super::materials::decode_image;
 use super::shaders::{CeMapAnimation, read_effect_map_animation};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFile, TagStruct};
 use std::sync::Arc;

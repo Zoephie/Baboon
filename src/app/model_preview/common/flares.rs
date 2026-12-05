@@ -174,7 +174,7 @@ impl FlareImages {
             let image = crate::app::model_preview::materials::decode_image(
                 reader,
                 bitmap,
-                crate::core::h2_pixel_shader::SamplerKind::Texture2D,
+                crate::core::shader_translate::SamplerKind::Texture2D,
                 index,
             )?;
             self.images.push(std::sync::Arc::new(image));

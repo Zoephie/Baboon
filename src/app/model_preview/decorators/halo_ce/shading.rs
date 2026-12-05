@@ -20,7 +20,7 @@ use super::super::super::dx9::stage::Dx9VertexStage;
 use super::super::super::load::TagReader;
 use super::super::super::materials::decode_image;
 use super::{DetailType, HaloCeCollection};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 use crate::core::hlsl::emit::{Stage, translate};
 use crate::core::hlsl::parse::parse;
 use crate::core::hlsl::pre::{Lines, Preprocessor};

@@ -15,7 +15,7 @@ use super::super::common::view::{ViewFrame, posed_on};
 use super::super::materials::decode_image;
 use super::markers::CeObjectMarkers;
 use crate::app::model_preview::common::fields::argb;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 /// One segment of an antenna: a bitmap sprite stretched along it.
 #[derive(Debug, Clone)]

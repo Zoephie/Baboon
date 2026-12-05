@@ -14,7 +14,7 @@ use super::super::particles::{
     SeedAllocator, SpriteShader, plate_aspect, read_collider_of, read_movement, sprite_corner,
     sprite_frame,
 };
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 use std::sync::Arc;
 
 /// Halo 2 tool's particle system postprocess (`sub_80D2A0`): out and its

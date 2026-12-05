@@ -22,7 +22,7 @@ use super::shaders::Gen3Pass;
 use super::state::Gen3State;
 use crate::app::model_preview::common::named_function::NamedFunction;
 use crate::app::model_preview::gl::blit::blit_depth;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 use eframe::glow::{self, HasContext as _};
 
 /// `shield_impact` `flags`.

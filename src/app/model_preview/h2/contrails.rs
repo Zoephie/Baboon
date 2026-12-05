@@ -22,7 +22,7 @@ use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{checked_unit, cross, unit_unless_under_micro};
 use crate::app::model_preview::common::random::{high16_over_65536, lcg_step};
 use crate::app::model_preview::common::sprites::AntennaQuad;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 const PRE_ROLL: f32 = 4.0;
 /// A generous bound; the game's is a shared pool.

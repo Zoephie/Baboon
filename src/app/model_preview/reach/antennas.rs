@@ -15,7 +15,7 @@ use super::super::common::marker::MarkerFrame;
 use super::super::gen3::materials::read_gen3_bitmap;
 use super::super::materials::decode_image;
 use super::super::{RenderModelPreviewMarker, TagReader};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 /// What Reach takes off a sprite's pixels besides its spacing:
 /// `get_vertex_scale_by_distance` (the 360's 0x82C93A88, its

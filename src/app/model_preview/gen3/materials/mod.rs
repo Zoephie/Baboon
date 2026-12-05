@@ -8,7 +8,7 @@ use super::super::gen3::shaders::{
     Gen3ShieldSettings, Gen3Sources, Gen3Texture, Gen3Value, RenderMethodDialect,
 };
 use crate::app::model_preview::common::image::{ImageTexels, Sampler};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 use crate::core::hlsl::parse::TextureKind;
 
 mod bitmap;

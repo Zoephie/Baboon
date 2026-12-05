@@ -9,7 +9,7 @@ use super::super::super::materials::{
     cached_bitmap, decode_image,
 };
 use super::super::super::{TagFile, TagReader};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 use std::collections::HashMap;
 
 /// What a resolve keeps of Halo CE's across a model's materials.
