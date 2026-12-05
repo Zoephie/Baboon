@@ -1539,9 +1539,26 @@ mod tests {
                         });
                         let top = ui.cursor().top();
                         header_top = top;
-                        draw_foundation_block_control(ui, "A block with a longer title", "0. example", 0, 4,
-                            None, true, true, "responsive", "test", "block", 1, true, None, false,
-                            PasteGate::Empty, Some("160 bytes"), |index| format!("{index}. example"), |_| {});
+                        draw_foundation_block_control(
+                            ui,
+                            BlockControl {
+                                name: "A block with a longer title",
+                                selected_label: "0. example",
+                                selected_index: 0,
+                                count: 4,
+                                max_count: None,
+                                editable: true,
+                                allow_structural: true,
+                                view_scope: "responsive",
+                                tag_key: "test",
+                                path_salt: "block",
+                                depth: 1,
+                                default_open: true,
+                                open_override: None,
+                                show_search_jump: false,
+                                paste_gate: PasteGate::Empty,
+                                block_size_label: Some("160 bytes"),
+                            }, |index| format!("{index}. example"), |_| {});
                         header_height = ui.cursor().top() - top;
                         overflow = ui.min_rect().right() - right;
                     });

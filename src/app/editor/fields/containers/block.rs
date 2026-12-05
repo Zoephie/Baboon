@@ -62,22 +62,24 @@ pub(in crate::app) fn draw_foundation_block(
         .then(|| format_block_size_label(count, block.element_size()));
     let actions = draw_foundation_block_control(
         ui,
-        name,
-        &selected_label,
-        sel,
-        count,
-        Some(block.definition().max_count()),
-        edit.editable,
-        !edit.structure_locked, // a real block allows add/delete
-        edit.view_scope,
-        edit.tag_key,
-        path_prefix,
-        depth,
-        block_default_open,
-        open_override,
-        edit.is_active_filter(),
-        paste_gate,
-        block_size_label.as_deref(),
+        BlockControl {
+            name,
+            selected_label: &selected_label,
+            selected_index: sel,
+            count,
+            max_count: Some(block.definition().max_count()),
+            editable: edit.editable,
+            allow_structural: !edit.structure_locked, // a real block allows add/delete
+            view_scope: edit.view_scope,
+            tag_key: edit.tag_key,
+            path_salt: path_prefix,
+            depth,
+            default_open: block_default_open,
+            open_override,
+            show_search_jump: edit.is_active_filter(),
+            paste_gate,
+            block_size_label: block_size_label.as_deref(),
+        },
         |i| labeler.label(path_prefix, block, i),
         |ui| {
             if count == 0 {

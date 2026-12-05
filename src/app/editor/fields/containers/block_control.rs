@@ -42,34 +42,57 @@ pub(in crate::app) enum PasteGate {
 pub(super) const PASTE_OTHER_GAME: &str =
     "The copied entries come from another game's tag, whose fields can differ even where the block looks the same.";
 
-#[allow(clippy::too_many_arguments)]
+/// What a block or array header shows and allows: the arguments
+/// [`draw_foundation_block_control`] draws from, apart from its closures.
+pub(in crate::app) struct BlockControl<'a> {
+    pub(in crate::app) name: &'a str,
+    pub(in crate::app) selected_label: &'a str,
+    pub(in crate::app) selected_index: usize,
+    pub(in crate::app) count: usize,
+    /// Schema element-count cap (`TagBlockDefinition::max_count()`); `0` or
+    /// `None` means unbounded. Gates the grow buttons at capacity.
+    pub(in crate::app) max_count: Option<u32>,
+    pub(in crate::app) editable: bool,
+    pub(in crate::app) allow_structural: bool,
+    pub(in crate::app) view_scope: &'a str,
+    pub(in crate::app) tag_key: &'a str,
+    pub(in crate::app) path_salt: &'a str,
+    pub(in crate::app) depth: usize,
+    pub(in crate::app) default_open: bool,
+    /// `Some(open)` forces the open-state this frame (Search-fields filter).
+    pub(in crate::app) open_override: Option<bool>,
+    /// A filtered result can be used as an anchor into the unfiltered editor.
+    pub(in crate::app) show_search_jump: bool,
+    /// Whether the clipboard can paste here — gates the paste / replace menu
+    /// items and explains a blocked cross-version paste.
+    pub(in crate::app) paste_gate: PasteGate,
+    pub(in crate::app) block_size_label: Option<&'a str>,
+}
+
 pub(in crate::app) fn draw_foundation_block_control(
     ui: &mut Ui,
-    name: &str,
-    selected_label: &str,
-    selected_index: usize,
-    count: usize,
-    // Schema element-count cap (`TagBlockDefinition::max_count()`); `0` or
-    // `None` means unbounded. Gates the grow buttons at capacity.
-    max_count: Option<u32>,
-    editable: bool,
-    allow_structural: bool,
-    view_scope: &str,
-    tag_key: &str,
-    path_salt: &str,
-    depth: usize,
-    default_open: bool,
-    // `Some(open)` forces the open-state this frame (Search-fields filter).
-    open_override: Option<bool>,
-    // A filtered result can be used as an anchor into the unfiltered editor.
-    show_search_jump: bool,
-    // Whether the clipboard can paste here — gates the paste / replace menu
-    // items and explains a blocked cross-version paste.
-    paste_gate: PasteGate,
-    block_size_label: Option<&str>,
+    control: BlockControl<'_>,
     element_label: impl Fn(usize) -> String,
     add_contents: impl FnOnce(&mut Ui),
 ) -> BlockHeaderActions {
+    let BlockControl {
+        name,
+        selected_label,
+        selected_index,
+        count,
+        max_count,
+        editable,
+        allow_structural,
+        view_scope,
+        tag_key,
+        path_salt,
+        depth,
+        default_open,
+        open_override,
+        show_search_jump,
+        paste_gate,
+        block_size_label,
+    } = control;
     let mut actions = BlockHeaderActions::default();
     // Key collapse state on the index-stripped path so a nested block/array
     // stays open/closed as the user pages through a parent element's indices

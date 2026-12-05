@@ -27,22 +27,24 @@ pub(in crate::app) fn draw_foundation_array(
     let paste_gate = clipboard_paste_gate(edit, path_prefix, None);
     let actions = draw_foundation_block_control(
         ui,
-        name,
-        &selected_label,
-        sel,
-        count,
-        None, // arrays are fixed-size — capacity gate not applicable
-        edit.editable,
-        false, // arrays are fixed-size — no add/delete
-        edit.view_scope,
-        edit.tag_key,
-        path_prefix,
-        depth,
-        array_default_open,
-        open_override,
-        edit.is_active_filter(),
-        paste_gate,
-        None,
+        BlockControl {
+            name,
+            selected_label: &selected_label,
+            selected_index: sel,
+            count,
+            max_count: None, // arrays are fixed-size — capacity gate not applicable
+            editable: edit.editable,
+            allow_structural: false, // arrays are fixed-size — no add/delete
+            view_scope: edit.view_scope,
+            tag_key: edit.tag_key,
+            path_salt: path_prefix,
+            depth,
+            default_open: array_default_open,
+            open_override,
+            show_search_jump: edit.is_active_filter(),
+            paste_gate,
+            block_size_label: None,
+        },
         |i| block_element_dropdown_label(array.element(i), names, i),
         |ui| {
             if count == 0 {

@@ -165,9 +165,26 @@ fn containers_leave_eight_points_before_fields_and_adjacent_containers() {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for index in 0..2 {
                     if blocks {
-                        draw_foundation_block_control(ui, "Block", "0. entry", 0, 1,
-                            None, true, true, "spacing", "test", &format!("block_{index}"), 0,
-                            true, Some(open), false, PasteGate::Empty, None, |_| "0. entry".to_owned(), |ui| {
+                        draw_foundation_block_control(
+                            ui,
+                            BlockControl {
+                                name: "Block",
+                                selected_label: "0. entry",
+                                selected_index: 0,
+                                count: 1,
+                                max_count: None,
+                                editable: true,
+                                allow_structural: true,
+                                view_scope: "spacing",
+                                tag_key: "test",
+                                path_salt: &format!("block_{index}"),
+                                depth: 0,
+                                default_open: true,
+                                open_override: Some(open),
+                                show_search_jump: false,
+                                paste_gate: PasteGate::Empty,
+                                block_size_label: None,
+                            }, |_| "0. entry".to_owned(), |ui| {
                                 ui.label("Field");
                             });
                     } else {
@@ -202,9 +219,26 @@ fn a_block_jump_for_another_tag_is_left_for_that_tags_pane() {
     ctx.data_mut(|data| data.insert_temp(jump_target_id("other"), "block_0".to_owned()));
     let draw = |tag_key: &'static str| {
         crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-            let _ = draw_foundation_block_control(ui, "Block", "0. entry", 0, 1,
-                None, true, true, "jump", tag_key, "block_0", 0,
-                true, None, false, PasteGate::Empty, None, |_| "0. entry".to_owned(), |_| {});
+            let _ = draw_foundation_block_control(
+                ui,
+                BlockControl {
+                    name: "Block",
+                    selected_label: "0. entry",
+                    selected_index: 0,
+                    count: 1,
+                    max_count: None,
+                    editable: true,
+                    allow_structural: true,
+                    view_scope: "jump",
+                    tag_key,
+                    path_salt: "block_0",
+                    depth: 0,
+                    default_open: true,
+                    open_override: None,
+                    show_search_jump: false,
+                    paste_gate: PasteGate::Empty,
+                    block_size_label: None,
+                }, |_| "0. entry".to_owned(), |_| {});
         });
     };
     draw("this");
@@ -220,9 +254,26 @@ fn a_block_jump_for_another_tag_is_left_for_that_tags_pane() {
 fn nested_blocks_and_fields_use_fixed_local_padding() {
     fn nested(ui: &mut Ui, depth: usize, flags: TagField<'_>, positions: &mut Vec<(usize, f32, f32)>) {
         let left = ui.cursor().left();
-        draw_foundation_block_control(ui, &format!("Depth {depth}"), "0. entry", 0, 1,
-            None, true, true, "padding", "test", &format!("block_{depth}"), depth,
-            true, Some(true), false, PasteGate::Empty, None, |_| "0. entry".to_owned(), |ui| {
+        draw_foundation_block_control(
+            ui,
+            BlockControl {
+                name: &format!("Depth {depth}"),
+                selected_label: "0. entry",
+                selected_index: 0,
+                count: 1,
+                max_count: None,
+                editable: true,
+                allow_structural: true,
+                view_scope: "padding",
+                tag_key: "test",
+                path_salt: &format!("block_{depth}"),
+                depth,
+                default_open: true,
+                open_override: Some(true),
+                show_search_jump: false,
+                paste_gate: PasteGate::Empty,
+                block_size_label: None,
+            }, |_| "0. entry".to_owned(), |ui| {
                 positions.push((depth, ui.max_rect().left(), ui.max_rect().left() - left));
                 with_test_edit_context(|edit| {
                     draw_foundation_editable_text_row(ui, &field_display_meta(&format!("field_depth_{depth}")),
@@ -291,16 +342,50 @@ fn parent_jump_does_not_reach_another_workspace_with_the_same_tag() {
                 ui.scope_builder(egui::UiBuilder::new().id_salt(pane).max_rect(area), |ui| {
                     let scope = format!("workspace_{pane}/tag_pane");
                     let key = "objects/characters/brute/brute.model";
-                    draw_foundation_block_control(ui, "Variants", "0. entry", 0, 1,
-                        None, true, true, &scope, key, "variants", 0,
-                        false, None, false, PasteGate::Empty, None, |_| "0. entry".to_owned(), |_| {
+                    draw_foundation_block_control(
+                        ui,
+                        BlockControl {
+                            name: "Variants",
+                            selected_label: "0. entry",
+                            selected_index: 0,
+                            count: 1,
+                            max_count: None,
+                            editable: true,
+                            allow_structural: true,
+                            view_scope: &scope,
+                            tag_key: key,
+                            path_salt: "variants",
+                            depth: 0,
+                            default_open: false,
+                            open_override: None,
+                            show_search_jump: false,
+                            paste_gate: PasteGate::Empty,
+                            block_size_label: None,
+                        }, |_| "0. entry".to_owned(), |_| {
                             *pane_opened = true;
                         });
                     // The child is drawn independently so opening the target
                     // parent exposes which pane consumed the actual click.
-                    draw_foundation_block_control(ui, &format!("Child {pane}"), "0. entry", 0, 1,
-                        None, true, true, &scope, key, "variants[0]/regions", 1,
-                        false, None, false, PasteGate::Empty, None, |_| "0. entry".to_owned(), |_| {});
+                    draw_foundation_block_control(
+                        ui,
+                        BlockControl {
+                            name: &format!("Child {pane}"),
+                            selected_label: "0. entry",
+                            selected_index: 0,
+                            count: 1,
+                            max_count: None,
+                            editable: true,
+                            allow_structural: true,
+                            view_scope: &scope,
+                            tag_key: key,
+                            path_salt: "variants[0]/regions",
+                            depth: 1,
+                            default_open: false,
+                            open_override: None,
+                            show_search_jump: false,
+                            paste_gate: PasteGate::Empty,
+                            block_size_label: None,
+                        }, |_| "0. entry".to_owned(), |_| {});
                 });
             }
         });
@@ -335,9 +420,26 @@ fn parent_jump_stays_at_the_top_right_in_both_header_layouts() {
                 ..Default::default()
             }, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    draw_foundation_block_control(ui, "Nested test", "0. selected", 0, 4,
-                        None, true, true, "jump", "test", "regions[0]/permutations", depth, false, None, false,
-                        PasteGate::Empty, Some("160 bytes"), |index| format!("{index}. selected"), |_| {});
+                    draw_foundation_block_control(
+                        ui,
+                        BlockControl {
+                            name: "Nested test",
+                            selected_label: "0. selected",
+                            selected_index: 0,
+                            count: 4,
+                            max_count: None,
+                            editable: true,
+                            allow_structural: true,
+                            view_scope: "jump",
+                            tag_key: "test",
+                            path_salt: "regions[0]/permutations",
+                            depth,
+                            default_open: false,
+                            open_override: None,
+                            show_search_jump: false,
+                            paste_gate: PasteGate::Empty,
+                            block_size_label: Some("160 bytes"),
+                        }, |index| format!("{index}. selected"), |_| {});
                 });
             });
             let output = frame(Vec::new());
@@ -418,9 +520,26 @@ fn single_entry_block_options_disable_insertion_paste() {
             events, ..Default::default()
         }, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                last_actions = draw_foundation_block_control(ui, "Limited", "0. entry", 0, 1,
-                    Some(1), true, true, "paste_limit", "test", "effect", 0, true, None, false,
-                    PasteGate::Ready { count: 1, whole_block: false }, None,
+                last_actions = draw_foundation_block_control(
+                    ui,
+                    BlockControl {
+                        name: "Limited",
+                        selected_label: "0. entry",
+                        selected_index: 0,
+                        count: 1,
+                        max_count: Some(1),
+                        editable: true,
+                        allow_structural: true,
+                        view_scope: "paste_limit",
+                        tag_key: "test",
+                        path_salt: "effect",
+                        depth: 0,
+                        default_open: true,
+                        open_override: None,
+                        show_search_jump: false,
+                        paste_gate: PasteGate::Ready { count: 1, whole_block: false },
+                        block_size_label: None,
+                    },
                     |_| "0. entry".to_owned(), |_| {});
             });
         });
@@ -589,9 +708,26 @@ fn stacked_block_toolbar_fills_its_row_without_wrapping() {
                 egui::CentralPanel::default().show(ui, |ui| {
                     top = ui.cursor().top();
                     expected_right = ui.max_rect().right() - 8.0;
-                    draw_foundation_block_control(ui, "Toolbar test", "0. selected", 0, 4,
-                        None, true, structural, "toolbar", "test", "block", depth, false, None, false,
-                        PasteGate::Empty, Some("160 bytes"), |index| format!("{index}. selected"), |_| {});
+                    draw_foundation_block_control(
+                        ui,
+                        BlockControl {
+                            name: "Toolbar test",
+                            selected_label: "0. selected",
+                            selected_index: 0,
+                            count: 4,
+                            max_count: None,
+                            editable: true,
+                            allow_structural: structural,
+                            view_scope: "toolbar",
+                            tag_key: "test",
+                            path_salt: "block",
+                            depth,
+                            default_open: false,
+                            open_override: None,
+                            show_search_jump: false,
+                            paste_gate: PasteGate::Empty,
+                            block_size_label: Some("160 bytes"),
+                        }, |index| format!("{index}. selected"), |_| {});
                 });
             });
             let buttons = output.shapes.iter().filter_map(|shape| match &shape.shape {
