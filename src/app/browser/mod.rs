@@ -15,6 +15,7 @@ use crate::app::export::is_scenario_group;
 
 mod filter;
 mod folder_table;
+mod entry_kinds;
 mod tree;
 mod search_folders;
 pub(in crate::app) use search_folders::{search_node_key, SearchFolders};
@@ -33,6 +34,7 @@ pub(in crate::app) use navigation::invalidate_browser_navigation;
 
 pub(super) use filter::*;
 pub(super) use folder_table::*;
+pub(super) use entry_kinds::*;
 pub(super) use tree::*;
 
 /// Which tags in a workspace carry edits that are not written into the game.
