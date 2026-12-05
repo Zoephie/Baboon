@@ -126,11 +126,7 @@ impl Baboon {
     }
 
     fn save_first_run_checkpoint(&mut self, complete: bool) -> Result<(), String> {
-        let prefs = self.current_prefs();
-        save_gui_prefs(&prefs, &self.kit_tools.terminal_open_games, complete)?;
-        self.saved_prefs = prefs;
-        self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
-        Ok(())
+        self.write_prefs(complete)
     }
 }
 

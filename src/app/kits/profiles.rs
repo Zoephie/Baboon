@@ -362,18 +362,12 @@ impl Baboon {
             &detected,
         );
         if added > 0 {
-            let prefs = self.current_prefs();
-            if let Err(error) = save_gui_prefs(
-                &prefs,
-                &self.kit_tools.terminal_open_games,
-                self.dialogs.get::<FirstRunWizardState>().is_none(),
-            ) {
+            let first_run_complete = self.dialogs.get::<FirstRunWizardState>().is_none();
+            if let Err(error) = self.write_prefs(first_run_complete) {
                 self.model.prefs.custom_editing_kit_profiles = previous;
                 self.model.error(error);
                 return;
             }
-            self.saved_prefs = prefs;
-            self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
         }
         self.refresh_editing_kit_validation();
         // Show what was found (or saved by an earlier run) in the path boxes.

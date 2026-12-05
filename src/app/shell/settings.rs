@@ -1372,8 +1372,7 @@ impl Baboon {
                 .custom_editing_kit_profiles
                 .push(profile.clone());
         }
-        let prefs = self.current_prefs();
-        if let Err(error) = save_gui_prefs(&prefs, &self.kit_tools.terminal_open_games, true) {
+        if let Err(error) = self.write_prefs(true) {
             self.model.prefs.custom_editing_kit_profiles = previous_profiles;
             if previous.as_ref().and_then(|profile| profile.icon.as_ref()) != profile.icon.as_ref()
                 && let Some(icon) = &profile.icon
@@ -1386,8 +1385,6 @@ impl Baboon {
             draft.error = Some(error);
             return false;
         }
-        self.saved_prefs = prefs;
-        self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
         self.shell.artwork.forget_custom_editing_kit(&id);
         self.refresh_editing_kit_validation();
 
@@ -1437,14 +1434,11 @@ impl Baboon {
             .prefs
             .custom_editing_kit_profiles
             .retain(|profile| profile.id != removal.id);
-        let prefs = self.current_prefs();
-        if let Err(error) = save_gui_prefs(&prefs, &self.kit_tools.terminal_open_games, true) {
+        if let Err(error) = self.write_prefs(true) {
             self.model.prefs.custom_editing_kit_profiles = previous_profiles;
             self.model.error(error);
             return;
         }
-        self.saved_prefs = prefs;
-        self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
         self.shell.artwork.forget_custom_editing_kit(&removal.id);
         self.refresh_editing_kit_validation();
         // A form left open on the removed kit would bring it back on Save,
@@ -1693,18 +1687,11 @@ impl Baboon {
         let previous = self.model.prefs.custom_editing_kit_profiles.clone();
         if reorder_editing_kit_profiles(&mut self.model.prefs.custom_editing_kit_profiles, request)
         {
-            let prefs = self.current_prefs();
-            if let Err(error) = save_gui_prefs(
-                &prefs,
-                &self.kit_tools.terminal_open_games,
-                self.dialogs.get::<FirstRunWizardState>().is_none(),
-            ) {
+            let first_run_complete = self.dialogs.get::<FirstRunWizardState>().is_none();
+            if let Err(error) = self.write_prefs(first_run_complete) {
                 self.model.prefs.custom_editing_kit_profiles = previous;
                 self.model.error(error);
             } else {
-                self.saved_prefs = prefs;
-                self.kit_tools.saved_terminal_open_games =
-                    self.kit_tools.terminal_open_games.clone();
                 self.model.info("Editing kit order saved");
             }
         }

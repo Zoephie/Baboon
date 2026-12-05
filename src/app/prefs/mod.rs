@@ -1229,6 +1229,16 @@ impl Baboon {
         let _ = self.try_persist_prefs();
     }
 
+    /// Write the current prefs, and on success note them as saved (both
+    /// mirrors), for a caller that has just changed them.
+    pub(in crate::app) fn write_prefs(&mut self, first_run_complete: bool) -> Result<(), String> {
+        let prefs = self.current_prefs();
+        save_gui_prefs(&prefs, &self.kit_tools.terminal_open_games, first_run_complete)?;
+        self.saved_prefs = prefs;
+        self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
+        Ok(())
+    }
+
     /// Write prefs if they changed; whether a write failed.
     pub(in crate::app) fn try_persist_prefs(&mut self) -> bool {
         if self.shell.prefs_writes_blocked {
