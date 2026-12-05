@@ -819,14 +819,13 @@ fn container_tag_path(payload: &str, tag_name: &str) -> String {
 /// Strip the leading `Tags/` root (optionally under `Meteorite/Content/`),
 /// case-insensitively. The remainder is relative to the Halo tags root.
 fn strip_tags_root(path: &str) -> &str {
-    // `get` rather than slicing: a mod's own directory index can hold any name,
-    // and a multi-byte character straddling the prefix length must not panic.
-    for prefix in ["Meteorite/Content/Tags/", "Tags/", "Meteorite/Content/"] {
-        if path.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)) {
-            return &path[prefix.len()..];
-        }
-    }
-    path
+    // A mod's own directory index can hold any name, and a multi-byte
+    // character straddling the prefix length must not panic: the helper
+    // answers `None` for it.
+    ["Meteorite/Content/Tags/", "Tags/", "Meteorite/Content/"]
+        .into_iter()
+        .find_map(|prefix| crate::core::tag_path::strip_prefix_ignore_ascii_case(path, prefix))
+        .unwrap_or(path)
 }
 
 /// Whether `utoc` looks like one of the game's own containers rather than a mod

@@ -870,12 +870,9 @@ impl SourceCandidates {
         let prefix = format!("{leaf}.");
         for entry in fs::read_dir(file.parent()?).ok()?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.len() <= prefix.len()
-                || !name.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
-            {
+            let Some(extension) = crate::core::tag_path::strip_prefix_ignore_ascii_case(&name, &prefix).filter(|rest| !rest.is_empty()) else {
                 continue;
-            }
-            let Some(extension) = name.get(prefix.len()..) else { continue };
+            };
             if entry.path().is_file() && self.lands_in(&extension.to_ascii_lowercase()) == Some(target_group) {
                 return Some(format!("{stem}.{extension}"));
             }

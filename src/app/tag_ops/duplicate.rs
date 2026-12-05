@@ -420,9 +420,9 @@ fn container_rel_to_package_path_for_duplicate(rel: &str) -> Result<String, Stri
 }
 
 fn container_logical_path(rel_path: &str) -> Option<String> {
-    let after = super::strip_prefix_ignore_ascii_case(rel_path, "Meteorite/Content/Tags/")
-        .or_else(|| super::strip_prefix_ignore_ascii_case(rel_path, "Tags/"))
-        .or_else(|| super::strip_prefix_ignore_ascii_case(rel_path, "Meteorite/Content/"))?;
+    let after = crate::core::tag_path::strip_prefix_ignore_ascii_case(rel_path, "Meteorite/Content/Tags/")
+        .or_else(|| crate::core::tag_path::strip_prefix_ignore_ascii_case(rel_path, "Tags/"))
+        .or_else(|| crate::core::tag_path::strip_prefix_ignore_ascii_case(rel_path, "Meteorite/Content/"))?;
     let source_file = after.rsplit('/').next()?;
     let (tag_name, _group_longname) = parse_ublock_stem(source_file)?;
     let directory = after.rsplit_once('/').map_or("", |(directory, _)| directory);

@@ -98,6 +98,16 @@ pub(crate) fn is_windows_invalid_file_char(c: char) -> bool {
 /// already calls it by.
 pub(crate) use blam_tags::paths::is_windows_reserved_name as is_windows_device_name;
 
+/// `value` after `prefix`, when it starts with it in any ASCII letter case,
+/// as tag paths and the containers' package paths are compared. `None`, not
+/// a panic, when `prefix`'s length falls inside one of `value`'s characters.
+pub(crate) fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    value
+        .get(..prefix.len())
+        .filter(|candidate| candidate.eq_ignore_ascii_case(prefix))
+        .map(|_| &value[prefix.len()..])
+}
+
 /// A tag path's last segment: `objects\props\crate` is `crate`.
 pub(crate) fn name(path: &str) -> &str {
     path.rsplit_once(SEPARATOR).map_or(path, |(_, name)| name)

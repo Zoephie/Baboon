@@ -182,10 +182,7 @@ fn strip_folder<'p>(path: &'p str, folder: &str) -> Option<&'p str> {
     if folder.is_empty() {
         return Some(path);
     }
-    let head = path.get(..folder.len())?;
-    let rest = &path[folder.len()..];
-    (head.eq_ignore_ascii_case(folder) && rest.starts_with(tag_path::SEPARATOR))
-        .then(|| &rest[1..])
+    tag_path::strip_prefix_ignore_ascii_case(path, folder)?.strip_prefix(tag_path::SEPARATOR)
 }
 
 /// What an input takes.

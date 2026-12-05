@@ -273,9 +273,7 @@ fn search_term_matches(term: &str, text: &str) -> bool {
     }
     match (start, end) {
         (true, true) => text.eq_ignore_ascii_case(inner),
-        (true, false) => text
-            .get(..inner.len())
-            .is_some_and(|text| text.eq_ignore_ascii_case(inner)),
+        (true, false) => tag_path::strip_prefix_ignore_ascii_case(text, inner).is_some(),
         (false, true) => text
             .get(text.len().saturating_sub(inner.len())..)
             .is_some_and(|text| text.eq_ignore_ascii_case(inner)),
@@ -301,9 +299,7 @@ pub(in crate::app) fn below_prefix<'p>(path: &'p str, prefix: &str) -> Option<&'
     if prefix.is_empty() {
         return Some(path);
     }
-    if let Some(rest) = path.get(prefix.len()..)
-        && path.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
-    {
+    if let Some(rest) = tag_path::strip_prefix_ignore_ascii_case(path, prefix) {
         return Some(rest);
     }
     // The folder itself: its path is the prefix without the separator.

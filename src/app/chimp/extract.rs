@@ -408,13 +408,7 @@ fn chimp_level_cells(world: &World, package: &str) -> Vec<String> {
     let mut cells: Vec<String> = world
         .packages()
         .iter()
-        .filter(|record| {
-            record
-                .name
-                .as_bytes()
-                .get(..prefix.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
-        })
+        .filter(|record| crate::core::tag_path::strip_prefix_ignore_ascii_case(&record.name, &prefix).is_some())
         .map(|record| record.name.clone())
         .collect();
     cells.sort();

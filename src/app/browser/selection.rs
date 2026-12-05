@@ -206,12 +206,9 @@ pub(in crate::app) fn selection_entries<'a>(
         .iter()
         .filter(|entry| {
             tags.contains(entry.key.as_str())
-                || folders.iter().any(|prefix| {
-                    entry
-                        .display_path
-                        .get(..prefix.len())
-                        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
-                })
+                || folders
+                    .iter()
+                    .any(|prefix| crate::core::tag_path::strip_prefix_ignore_ascii_case(&entry.display_path, prefix).is_some())
         })
         .collect()
 }

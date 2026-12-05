@@ -93,9 +93,7 @@ pub(in crate::app) struct GitReviewState {
 /// The part of a repository path below the kit's tags folder, or `None`
 /// for a file outside it. Letter case is ignored, as tag paths ignore it.
 fn path_in_tags_folder<'a>(git_path: &'a str, tags_prefix: &str) -> Option<&'a str> {
-    let head = git_path.get(..tags_prefix.len())?;
-    head.eq_ignore_ascii_case(tags_prefix)
-        .then(|| &git_path[tags_prefix.len()..])
+    crate::core::tag_path::strip_prefix_ignore_ascii_case(git_path, tags_prefix)
 }
 
 /// The file a repository path names, spelled from the kit's own tags
