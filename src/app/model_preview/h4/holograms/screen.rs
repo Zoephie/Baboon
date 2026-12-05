@@ -96,22 +96,36 @@ pub(in crate::app::model_preview) struct HologramScreen {
     pub(super) bloom_scale: f32,
 }
 
+/// The camera a hologram's sphere is seen from: its `right` and `up` axes,
+/// whether it sits inside the sphere's box, its `vertical_fov` in radians,
+/// and the picture's `size`.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct HologramCamera {
+    pub(in crate::app::model_preview) right: [f32; 3],
+    pub(in crate::app::model_preview) up: [f32; 3],
+    pub(in crate::app::model_preview) inside: bool,
+    pub(in crate::app::model_preview) vertical_fov: f32,
+    pub(in crate::app::model_preview) size: [i32; 2],
+}
+
 /// `GetHologramScreenBounds` (X360 0x83B2DE68), `GetHologramScreenCoverage`
 /// (0x83B2E210) and `GetHologramBloomIntensityScale` (0x83B2E170) for one
 /// sphere, its centre `center` and radius `radius`. `window` maps a world
-/// point to GL pixels and its view depth, or none behind the eye; `right` and
-/// `up` are the camera's; `vertical_fov` is in radians and `size` the
-/// picture's. None when nothing of it is on the picture.
+/// point to GL pixels and its view depth, or none behind the eye; `camera`
+/// is the view it is seen from. None when nothing of it is on the picture.
 pub(in crate::app::model_preview) fn hologram_screen(
     center: [f32; 3],
     radius: f32,
     window: impl Fn([f32; 3]) -> Option<([f32; 2], f32)>,
-    right: [f32; 3],
-    up: [f32; 3],
-    camera_inside: bool,
-    vertical_fov: f32,
-    size: [i32; 2],
+    camera: HologramCamera,
 ) -> Option<HologramScreen> {
+    let HologramCamera {
+        right,
+        up,
+        inside: camera_inside,
+        vertical_fov,
+        size,
+    } = camera;
     let [width, height] = size.map(|side| side as f32);
     let along = |axis: [f32; 3], by: f32| std::array::from_fn(|i| center[i] + axis[i] * by);
     // The world box of one sphere encloses both the last frame's sphere and

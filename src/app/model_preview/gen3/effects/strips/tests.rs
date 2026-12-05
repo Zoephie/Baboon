@@ -6,6 +6,7 @@ use super::contrail::RunningContrail;
 use super::geometry::*;
 use super::*;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source};
+use crate::app::model_preview::particles::ParticleDraw;
 use crate::core::game::GameId;
 use std::sync::Arc;
 
@@ -203,6 +204,19 @@ fn a_fade_gets_profiles_at_both_its_ends() {
     assert_eq!(lengths, [0.25, 0.75, 1.0]);
 }
 
+/// A draw at `time` with no values, bones, onset or exposure.
+fn at<'a>(view: &'a ViewFrame, lighting: &'a [[f32; 4]; 10], time: f32) -> ParticleDraw<'a> {
+    ParticleDraw {
+        values: None,
+        bones: None,
+        view,
+        lighting,
+        time,
+        onset: 0.0,
+        stops: 0.0,
+    }
+}
+
 fn carried_strip() -> Arc<Gen3StripAt> {
     Arc::new(Gen3StripAt {
         object: 0,
@@ -245,7 +259,7 @@ fn a_carried_contrail_trails_its_particle_and_fades_after_it_dies() {
         let time = step as f32 / 30.0;
         advance(&mut field, Some([time, 0.0, 0.0]), time);
     }
-    let drawn = field.vertices(0, &strip, None, None, &view, &lighting, 0.33, 0.0, 0.0);
+    let drawn = field.vertices(0, &strip, at(&view, &lighting, 0.33));
     assert!(!drawn.is_empty(), "a moving particle leaves a trail");
     let reach = drawn
         .iter()
@@ -255,7 +269,7 @@ fn a_carried_contrail_trails_its_particle_and_fades_after_it_dies() {
     advance(&mut field, None, 0.4);
     assert!(
         !field
-            .vertices(0, &strip, None, None, &view, &lighting, 0.4, 0.0, 0.0)
+            .vertices(0, &strip, at(&view, &lighting, 0.4))
             .is_empty(),
         "it outlives the particle"
     );
@@ -264,7 +278,7 @@ fn a_carried_contrail_trails_its_particle_and_fades_after_it_dies() {
     }
     assert!(
         field
-            .vertices(0, &strip, None, None, &view, &lighting, 3.5, 0.0, 0.0)
+            .vertices(0, &strip, at(&view, &lighting, 3.5))
             .is_empty()
     );
     assert!(field.carried[0].is_empty(), "nothing is left to run");

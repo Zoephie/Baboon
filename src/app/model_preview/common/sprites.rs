@@ -5,7 +5,9 @@
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::particles::{ParticleGl, gen3_particle_gl, particle_floats};
+use super::super::particles::{
+    ParticleDraw, ParticleGl, ParticleLight, ParticleMaps, SimFrame, gen3_particle_gl, particle_floats,
+};
 
 use super::super::gl::buffer::slice_bytes;
 
@@ -205,10 +207,12 @@ pub(in crate::app::model_preview) fn advance_sprite_simulations(
             systems,
             values,
             &mut simulations.effect_onsets,
-            bones,
-            view.eye,
+            SimFrame {
+                bones,
+                eye: view.eye,
+                time: frame.time,
+            },
             ground,
-            frame.time,
         );
     }
     if !frame.preview.gen3.cheap_emitters.is_empty() {
@@ -224,9 +228,11 @@ pub(in crate::app::model_preview) fn advance_sprite_simulations(
             shown,
             values,
             &mut simulations.effect_onsets,
-            bones,
-            view.eye,
-            frame.time,
+            SimFrame {
+                bones,
+                eye: view.eye,
+                time: frame.time,
+            },
         );
     }
     if !frame.preview.gen3.strips.is_empty() {
@@ -339,13 +345,15 @@ pub(in crate::app::model_preview) unsafe fn draw_particle_system(
         let drawn = uploaded.simulations.particles.vertices(
             index,
             system,
-            values,
-            bones,
-            view,
-            &lighting,
-            frame.time,
-            onset,
-            targets.stops,
+            ParticleDraw {
+                values,
+                bones,
+                view,
+                lighting: &lighting,
+                time: frame.time,
+                onset,
+                stops: targets.stops,
+            },
         );
         if drawn.is_empty() {
             return;
@@ -365,12 +373,16 @@ pub(in crate::app::model_preview) unsafe fn draw_particle_system(
             gl,
             &system.look.shader,
             &vertices,
-            textures,
-            targets.no_map,
-            targets.depth_copy,
+            ParticleMaps {
+                stages: textures,
+                no_map: targets.no_map,
+                depth: targets.depth_copy,
+            },
             camera,
-            &lighting,
-            targets.stops,
+            ParticleLight {
+                lighting: &lighting,
+                stops: targets.stops,
+            },
         );
     }
 }

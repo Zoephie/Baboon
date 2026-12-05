@@ -3,11 +3,11 @@
 use super::look::{Billboard, ParticleLighting, ravi};
 use super::property::{ParticleState, lod_amount};
 use super::rules::particle_game_time;
-use super::shader::{ParticleCorner, frame_variant, particle_exposure};
+use super::shader::{ParticleCorner, ParticleDraw, frame_variant, particle_exposure};
 use super::sim::{RunningEmitter, emitter_frame, system_state};
 use super::system::ParticleSystem;
 use super::{
-    FunctionValues, ViewFrame, clamped_unit, cross, dot, minus, probe_lightmap_tint,
+    ViewFrame, clamped_unit, cross, dot, minus, probe_lightmap_tint,
     probe_particle_light,
 };
 
@@ -152,18 +152,23 @@ fn sprite_uv(frame: [f32; 4], uv: [f32; 2], scroll: [f32; 2], scale: f32) -> [f3
 
 impl ParticleSystem {
     /// A location's quads, at the end of `vertices`.
-    #[allow(clippy::too_many_arguments)]
+    /// `draw.bones` is not read: `(origin, axes)` already stands posed.
     pub(super) fn vertices_at(
         &self,
         running: &[RunningEmitter],
-        (origin, axes, onset): ([f32; 3], [[f32; 3]; 3], f32),
-        values: Option<&FunctionValues>,
-        view: &ViewFrame,
-        lighting: &[[f32; 4]; 10],
-        time: f32,
-        stops: f32,
+        (origin, axes): ([f32; 3], [[f32; 3]; 3]),
+        draw: ParticleDraw<'_>,
         vertices: &mut Vec<ParticleCorner>,
     ) {
+        let ParticleDraw {
+            values,
+            view,
+            lighting,
+            time,
+            onset,
+            stops,
+            ..
+        } = draw;
         let system = self;
         let look = &*system.look;
         // Systems with their own material draw through it, from packed state.

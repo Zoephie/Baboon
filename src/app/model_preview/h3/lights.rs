@@ -124,16 +124,30 @@ fn cone_or_fallback(cone: f32) -> f32 {
     if cone > 0.0 { cone } else { FALLBACK_CONE }
 }
 
-fn simple_light(
-    position: [f32; 3],
-    direction: [f32; 3],
-    color: [f32; 3],
+/// How a simple light falls off: its size, its reach, its cone angle and
+/// the cone edge's smoothness, and how spherical it is.
+#[derive(Clone, Copy)]
+struct LightFalloff {
     size: f32,
     max_distance: f32,
     cone: f32,
     smoothness: f32,
     spherical: f32,
+}
+
+fn simple_light(
+    position: [f32; 3],
+    direction: [f32; 3],
+    color: [f32; 3],
+    falloff: LightFalloff,
 ) -> [[f32; 4]; 5] {
+    let LightFalloff {
+        size,
+        max_distance,
+        cone,
+        smoothness,
+        spherical,
+    } = falloff;
     let max_distance = if max_distance > 0.0 {
         max_distance
     } else {
@@ -284,11 +298,13 @@ impl H3Light {
             origin,
             forward,
             color,
-            self.diffusion,
-            self.maximum_distance,
-            cone_angle,
-            self.smoothness,
-            self.spherical,
+            LightFalloff {
+                size: self.diffusion,
+                max_distance: self.maximum_distance,
+                cone: cone_angle,
+                smoothness: self.smoothness,
+                spherical: self.spherical,
+            },
         );
         // `setup_shadow_camera_and_projection`'s axes, into a gel's 0 to 1.
         let across = unit_unless_under_micro(cross(forward, up));
@@ -528,18 +544,25 @@ pub(in crate::app::model_preview) fn light_flares(lights: &[H3Light]) -> Vec<Gen
 mod tests {
     use super::*;
 
+    fn falloff(
+        size: f32,
+        max_distance: f32,
+        cone: f32,
+        smoothness: f32,
+        spherical: f32,
+    ) -> LightFalloff {
+        LightFalloff {
+            size,
+            max_distance,
+            cone,
+            smoothness,
+            spherical,
+        }
+    }
+
     #[test]
     fn a_light_reaches_zero_at_its_maximum_distance() {
-        let rows = simple_light(
-            [0.0; 3],
-            [1.0, 0.0, 0.0],
-            [1.0; 3],
-            2.0,
-            10.0,
-            1.0,
-            1.0,
-            0.0,
-        );
+        let rows = simple_light([0.0; 3], [1.0, 0.0, 0.0], [1.0; 3], falloff(2.0, 10.0, 1.0, 1.0, 0.0));
         let [[_, _, _, size], _, _, [scale, _, offset, _], _] = rows;
         assert_eq!(size, 2.0, "the size is stored in the first row");
         let at = |distance: f32| (1.0 / (size + distance * distance)) * scale + offset;
@@ -562,7 +585,7 @@ mod tests {
 
     #[test]
     fn a_cone_closes_at_half_its_angle() {
-        let rows = simple_light([0.0; 3], [1.0, 0.0, 0.0], [1.0; 3], 1.0, 5.0, 1.0, 2.0, 0.0);
+        let rows = simple_light([0.0; 3], [1.0, 0.0, 0.0], [1.0; 3], falloff(1.0, 5.0, 1.0, 2.0, 0.0));
         let [_, _, _, [_, scale, _, offset], _] = rows;
         let at = |angle: f32| angle.cos() * scale + offset;
         assert!(at(0.5).abs() < 1e-5, "the edge is dark");
@@ -571,22 +594,13 @@ mod tests {
 
     #[test]
     fn a_light_with_no_distance_takes_the_game_s_fallback() {
-        let rows = simple_light([0.0; 3], [1.0, 0.0, 0.0], [1.0; 3], 1.0, 0.0, 1.0, 1.0, 0.0);
+        let rows = simple_light([0.0; 3], [1.0, 0.0, 0.0], [1.0; 3], falloff(1.0, 0.0, 1.0, 1.0, 0.0));
         assert_eq!(rows[4][0], FALLBACK_DISTANCE * FALLBACK_DISTANCE);
     }
 
     #[test]
     fn the_stored_direction_points_back_at_the_light() {
-        let rows = simple_light(
-            [0.0; 3],
-            [0.0, 0.0, 1.0],
-            [1.0; 3],
-            1.0,
-            5.0,
-            1.0,
-            1.0,
-            0.25,
-        );
+        let rows = simple_light([0.0; 3], [0.0, 0.0, 1.0], [1.0; 3], falloff(1.0, 5.0, 1.0, 1.0, 0.25));
         assert_eq!(rows[1], [0.0, 0.0, -1.0, 0.25]);
     }
 }

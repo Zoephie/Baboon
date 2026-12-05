@@ -2,7 +2,8 @@
 
 use super::contrail::RunningContrail;
 use super::load::{Gen3StripAt, StripKind, StripState};
-use super::{EffectOnsets, FunctionValues, ParticleCorner, ViewFrame, attached, dot, minus};
+use super::{EffectOnsets, FunctionValues, ParticleCorner, attached, dot, minus};
+use crate::app::model_preview::particles::ParticleDraw;
 use crate::app::model_preview::common::clock::SimClock;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -113,18 +114,12 @@ impl Gen3StripField {
     }
 
     /// The triangles of a beam or contrail this frame, at the area screen
-    /// effects' exposure `stops`.
+    /// effects' exposure `draw.stops`.
     pub(crate) fn vertices(
         &self,
         index: usize,
         strip: &Gen3StripAt,
-        values: Option<&FunctionValues>,
-        bones: Option<&[[f32; 4]]>,
-        view: &ViewFrame,
-        lighting: &[[f32; 4]; 10],
-        time: f32,
-        onset: f32,
-        stops: f32,
+        draw: ParticleDraw<'_>,
     ) -> Vec<ParticleCorner> {
         match &*strip.kind {
             StripKind::Contrail(contrail) if strip.carried => {
@@ -132,19 +127,17 @@ impl Gen3StripField {
                 followers
                     .flat_map(|(_, (born, follower))| {
                         strip.contrail_vertices(
-                            contrail, follower, None, view, lighting, time, *born, stops,
+                            contrail,
+                            follower,
+                            ParticleDraw { values: None, onset: *born, ..draw },
                         )
                     })
                     .collect()
             }
-            StripKind::Beam(beam) => {
-                strip.beam_vertices(beam, values, bones, view, time, onset, stops)
-            }
+            StripKind::Beam(beam) => strip.beam_vertices(beam, draw),
             StripKind::Contrail(contrail) => {
                 self.running.get(index).map_or_else(Vec::new, |running| {
-                    strip.contrail_vertices(
-                        contrail, running, values, view, lighting, time, onset, stops,
-                    )
+                    strip.contrail_vertices(contrail, running, draw)
                 })
             }
         }

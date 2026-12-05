@@ -8,9 +8,9 @@ use super::GameId;
 use super::look::{AlbedoConstants, ParticleAlbedo, ParticleLighting};
 use super::rules::ParticleRules;
 use super::{
-    FIXED_EXPOSURE, Gen3Bitmap, Gen3Blend, Sampler, SamplerKind, dot, elements, read_gen3_bitmap,
+    FIXED_EXPOSURE, FunctionValues, Gen3Bitmap, Gen3Blend, Sampler, SamplerKind, dot, elements, read_gen3_bitmap,
     read_h3_definition, read_resolved_map, resolve_embedded_method, stops_alt_exposure,
-    stops_exposure, tag_function_at,
+    stops_exposure, tag_function_at, ViewFrame,
 };
 use blam_tags::render_method::{
     BitmapAddressMode, BitmapFilterMode, ParameterSource, ResolvedRenderMethod, ResolvedValue,
@@ -433,6 +433,21 @@ pub(crate) struct ParticleCorner {
     pub(crate) lean: [[f32; 3]; 2],
     /// `per_pixel_ravi_order_3`'s normal, bent as `surface_basis` bends it.
     pub(crate) normal: [f32; 3],
+}
+
+/// What a particle system's or a strip's vertices are drawn from this frame:
+/// the object's function values and bones, the view, Halo 3's lighting
+/// constants, the time, the effect's onset and the area screen effects'
+/// exposure `stops`.
+#[derive(Clone, Copy)]
+pub(crate) struct ParticleDraw<'a> {
+    pub(crate) values: Option<&'a FunctionValues>,
+    pub(crate) bones: Option<&'a [[f32; 4]]>,
+    pub(crate) view: &'a ViewFrame,
+    pub(crate) lighting: &'a [[f32; 4]; 10],
+    pub(crate) time: f32,
+    pub(crate) onset: f32,
+    pub(crate) stops: f32,
 }
 
 /// `default_vs`' exposure: none for a multiply, nor for Halo 2, whose colours

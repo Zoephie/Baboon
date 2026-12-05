@@ -922,7 +922,14 @@ fn resolving_one_material_again_gives_what_the_whole_model_did() {
         let whole = resolve_model_textures(&source, None, materials, true);
         let mut caches = resolve_caches(&source);
         for index in (0..whole.len()).filter(|&index| !materials[index].shader_path.is_empty()).take(limit) {
-            let again = resolve_model_materials(&source, None, materials, &whole, &[index as u16], None, true, &mut caches);
+            let again = resolve_model_materials(
+                &source,
+                None,
+                materials,
+                MaterialEdit { previous: &whole, indices: &[index as u16], shader: None },
+                true,
+                &mut caches,
+            );
             for (at, (before, after)) in whole.iter().zip(&again).enumerate() {
                 if let Some(folder) = std::env::var_os("BABOON_RESOLVE_DUMP")
                     && fingerprint(before) != fingerprint(after)

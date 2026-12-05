@@ -8,6 +8,7 @@ use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
 
 use super::super::super::effects::EffectOnsets;
+use super::super::particles::{ParticleDraw, ParticleLight, ParticleMaps};
 use super::super::common::sprite_gl::{SpriteGl, draw_flare_sprites, sprite_occlusion};
 use super::super::common::sprites::{
     ParticleTargets, advance_sprite_simulations, begin_flares, draw_antennas, draw_particle_system,
@@ -485,7 +486,17 @@ impl SpritePass<'_> {
         );
         let lighting = gen3_lighting_constants(frame);
         let drawn = uploaded.simulations.strips.vertices(
-            index, strip, values, self.bones, &self.view, &lighting, frame.time, onset, stops,
+            index,
+            strip,
+            ParticleDraw {
+                values,
+                bones: self.bones,
+                view: &self.view,
+                lighting: &lighting,
+                time: frame.time,
+                onset,
+                stops,
+            },
         );
         if drawn.is_empty() {
             return;
@@ -501,12 +512,16 @@ impl SpritePass<'_> {
                 self.gl,
                 strip.shader(),
                 &vertices,
-                textures,
-                self.no_map,
-                self.depth_copy,
+                ParticleMaps {
+                    stages: textures,
+                    no_map: self.no_map,
+                    depth: self.depth_copy,
+                },
                 camera,
-                &lighting,
-                stops,
+                ParticleLight {
+                    lighting: &lighting,
+                    stops,
+                },
             )
         };
     }

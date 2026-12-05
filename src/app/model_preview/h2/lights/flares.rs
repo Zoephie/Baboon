@@ -370,16 +370,15 @@ impl H2FlareAt {
 
     /// `lens_flare_draw_callback`. `occlusion` is `rasterizer_occlusion_get_result`
     /// with the chained test, and of the outer test alone.
-    pub(crate) fn sprites(
-        &self,
-        values: Option<&FunctionValues>,
-        change_colors: &[[f32; 3]; 4],
-        bones: Option<&[[f32; 4]]>,
-        view: &ViewFrame,
-        time: f32,
-        onset: f32,
-        occlusion: [f32; 2],
-    ) -> Vec<FlareSprite> {
+    pub(crate) fn sprites(&self, draw: FlareDraw<'_>, occlusion: [f32; 2]) -> Vec<FlareSprite> {
+        let FlareDraw {
+            values,
+            change_colors,
+            bones,
+            view,
+            time,
+            onset,
+        } = draw;
         let flare = &*self.flare;
         let (position, forward) = self.posed(bones);
         let to_light = from_view(view, position);
@@ -503,4 +502,16 @@ impl H2FlareAt {
         }
         sprites
     }
+}
+
+/// What a flare's sprites are drawn from this frame: its object's function
+/// values, change colors and bones, the view, the time and the effect's onset.
+#[derive(Clone, Copy)]
+pub(crate) struct FlareDraw<'a> {
+    pub(crate) values: Option<&'a FunctionValues>,
+    pub(crate) change_colors: &'a [[f32; 3]; 4],
+    pub(crate) bones: Option<&'a [[f32; 4]]>,
+    pub(crate) view: &'a ViewFrame,
+    pub(crate) time: f32,
+    pub(crate) onset: f32,
 }

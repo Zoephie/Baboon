@@ -3,7 +3,7 @@
 use super::super::super::{ModelGpuFrame, RenderCore, clip_position};
 use super::super::lighting::h4_frame_values;
 use super::screen::{
-    H4Holograms, HologramPicture, IDENTITY_CURVE, hologram_screen, hologram_sphere,
+    H4Holograms, HologramCamera, HologramPicture, IDENTITY_CURVE, hologram_screen, hologram_sphere,
     set_alpha_blend_max,
 };
 use super::{
@@ -132,11 +132,13 @@ impl H4Game {
             center,
             radius,
             window,
-            view.right,
-            view.up,
-            inside,
-            vertical_fov,
-            size,
+            HologramCamera {
+                right: view.right,
+                up: view.up,
+                inside,
+                vertical_fov,
+                size,
+            },
         )?;
         unsafe {
             if self

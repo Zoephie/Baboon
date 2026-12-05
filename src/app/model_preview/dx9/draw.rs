@@ -26,6 +26,17 @@ use eframe::glow::{self, HasContext as _};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// What every pass of one dx9 layer draw binds alike: the frame, the eye
+/// the camera sits at, the light the layer draws under, and the slot's own
+/// binds.
+#[derive(Clone, Copy)]
+struct Dx9LayerDraw<'a> {
+    frame: &'a ModelGpuFrame,
+    eye: [f32; 3],
+    light: Option<&'a Dx9Light>,
+    own: &'a dyn Dx9Binds,
+}
+
 /// The DX9 pipeline's GL state on the shared core: the linked pass programs,
 /// the pass targets, the frame copy, the gel, bloom and the self shadow. The
 /// core owns it, not a `Dx9Pipeline`, because Halo 3's shadow draws through it.
@@ -613,7 +624,13 @@ impl RenderCore {
                 drew = true;
                 unsafe {
                     PassState::new().use_program(program.program).apply(gl);
-                    self.bind_dx9_uniforms(gl, frame, material, &program, pass, eye, light, own);
+                    self.bind_dx9_uniforms(
+                        gl,
+                        Dx9LayerDraw { frame, eye, light, own },
+                        material,
+                        &program,
+                        pass,
+                    );
                     let textures = self.slots[slot]
                         .materials
                         .get(material)
@@ -703,14 +720,12 @@ impl RenderCore {
     unsafe fn bind_dx9_uniforms(
         &self,
         gl: &glow::Context,
-        frame: &ModelGpuFrame,
+        layer: Dx9LayerDraw<'_>,
         material: usize,
         program: &Linked,
         pass: &Dx9DrawPass,
-        eye: [f32; 3],
-        light: Option<&Dx9Light>,
-        own: &dyn Dx9Binds,
     ) {
+        let Dx9LayerDraw { frame, eye, light, own } = layer;
         unsafe {
             own.bind_own_lights(gl, frame, material, program, pass);
             if matches!(pass.stage, Dx9VertexStage::Decorator(_)) {

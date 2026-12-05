@@ -1,6 +1,7 @@
 //! A strip's geometry: its basis, profiles and vertices, and the beam and contrail vertices for a frame.
 
 use super::contrail::RunningContrail;
+use crate::app::model_preview::particles::ParticleDraw;
 use super::load::{
     BEAM_SCROLL_PERIOD, BeamDefinition, CONTRAIL_SCROLL_PERIOD, ContrailDefinition,
     FEWEST_PROFILES, Gen3StripAt, MOST_PROFILES, StripLook, StripShape, StripState, saturate,
@@ -224,13 +225,9 @@ impl Gen3StripAt {
     pub(super) fn beam_vertices(
         &self,
         beam: &BeamDefinition,
-        values: Option<&FunctionValues>,
-        bones: Option<&[[f32; 4]]>,
-        view: &ViewFrame,
-        time: f32,
-        onset: f32,
-        stops: f32,
+        draw: ParticleDraw<'_>,
     ) -> Vec<ParticleCorner> {
+        let ParticleDraw { values, bones, view, time, onset, stops, .. } = draw;
         let Some(mut state) = self.state(values, time, onset) else {
             return Vec::new();
         };
@@ -311,13 +308,9 @@ impl Gen3StripAt {
         &self,
         contrail: &ContrailDefinition,
         running: &RunningContrail,
-        values: Option<&FunctionValues>,
-        view: &ViewFrame,
-        lighting: &[[f32; 4]; 10],
-        time: f32,
-        onset: f32,
-        stops: f32,
+        draw: ParticleDraw<'_>,
     ) -> Vec<ParticleCorner> {
+        let ParticleDraw { values, view, lighting, time, onset, stops, .. } = draw;
         if running.profiles.len() < 2 {
             return Vec::new();
         }

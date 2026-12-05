@@ -94,10 +94,19 @@ fn finish_materials(materials: &[RenderModelPreviewMaterial], textures: &mut [Ma
     );
 }
 
-/// The materials at `indices` resolved again, the rest as `previous` has
-/// them: the Material Editor's edit of one shader, which every material
-/// naming it draws. `shader`, when given, is that shader's document, read in
-/// place of its file. An object's shared passes are shared again from every
+/// The Material Editor's edit of one shader, which every material naming it
+/// draws: the materials as they were resolved before it (`previous`), the
+/// `indices` of those to resolve again, and, when given, the edited
+/// `shader`'s document, read in place of its file.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct MaterialEdit<'a> {
+    pub(in crate::app::model_preview) previous: &'a [MaterialTextures],
+    pub(in crate::app::model_preview) indices: &'a [u16],
+    pub(in crate::app::model_preview) shader: Option<&'a Arc<blam_tags::TagFile>>,
+}
+
+/// The materials at `edit.indices` resolved again, the rest as
+/// `edit.previous` has them (see [`MaterialEdit`]). An object's shared passes are shared again from every
 /// material's own, so an overlay shader edited hands its passes out anew,
 /// and a plain one keeps those it was given.
 ///
@@ -109,12 +118,15 @@ pub(in crate::app::model_preview) fn resolve_model_materials(
     // As [`resolve_model_textures`]'s.
     kit_root: Option<std::path::PathBuf>,
     materials: &[RenderModelPreviewMaterial],
-    previous: &[MaterialTextures],
-    indices: &[u16],
-    shader: Option<&Arc<blam_tags::TagFile>>,
+    edit: MaterialEdit<'_>,
     game_shaders: bool,
     caches: &mut ResolveCaches,
 ) -> Vec<MaterialTextures> {
+    let MaterialEdit {
+        previous,
+        indices,
+        shader,
+    } = edit;
     let reader = &TagReader::with_game_shaders(source, game_shaders).with_kit_root(kit_root);
     let mut textures = previous.to_vec();
     for &index in indices {

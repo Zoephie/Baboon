@@ -156,19 +156,40 @@ pub(in crate::app::model_preview) struct ParticleGl {
     unit_particle_alpha: Option<glow::NativeUniformLocation>,
 }
 
+/// The maps a particle draw binds: its four stages' (units 0, 1, 2 and 4),
+/// the map an unmapped stage samples, and the scene's depth for the soft
+/// fade (unit 3), none where the game has no depth copy.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct ParticleMaps {
+    pub(in crate::app::model_preview) stages: [Option<glow::NativeTexture>; 4],
+    pub(in crate::app::model_preview) no_map: Option<glow::NativeTexture>,
+    pub(in crate::app::model_preview) depth: Option<glow::NativeTexture>,
+}
+
+/// The light a particle draw is lit and exposed by: Halo 3's lighting
+/// constants and the area screen effects' exposure `stops`.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct ParticleLight<'a> {
+    pub(in crate::app::model_preview) lighting: &'a [[f32; 4]; 10],
+    pub(in crate::app::model_preview) stops: f32,
+}
+
 impl ParticleGl {
     pub(in crate::app::model_preview) unsafe fn draw(
         &self,
         gl: &glow::Context,
         look: &particles::SpriteShader,
         vertices: &[[f32; PARTICLE_FLOATS]],
-        textures: [Option<glow::NativeTexture>; 4],
-        no_map: Option<glow::NativeTexture>,
-        depth: Option<glow::NativeTexture>,
+        maps: ParticleMaps,
         camera: &ModelGpuCamera,
-        lighting: &[[f32; 4]; 10],
-        stops: f32,
+        light: ParticleLight<'_>,
     ) {
+        let ParticleMaps {
+            stages: textures,
+            no_map,
+            depth,
+        } = maps;
+        let ParticleLight { lighting, stops } = light;
         unsafe {
             gl.use_program(Some(self.program));
             gl.bind_vertex_array(Some(self.vertex_array));
