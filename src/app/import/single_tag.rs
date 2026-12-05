@@ -296,23 +296,30 @@ impl Baboon {
     }
 }
 
-/// Compare an imported tag's embedded layout against one profile's shipped JSON
-/// definition for its group. `None` if that profile ships no schema for the
-/// group, or the schema cannot be built.
 /// Why a Native import with no definition to compare against is refused.
 pub(in crate::app) const NO_NATIVE_SCHEMA: &str =
     "Campaign Evolved does not define this group, so the tag cannot be checked and is not imported.";
 
+/// A fresh tag of `group_tag` built from `game`'s shipped JSON definition.
+/// `None` if that profile ships no schema for the group, or the schema cannot
+/// be built.
+fn profile_schema_tag(game: &str, group_tag: u32) -> Option<TagFile> {
+    let group = load_new_tag_groups(game)
+        .ok()?
+        .into_iter()
+        .find(|g| g.group_tag == group_tag)?;
+    TagFile::new(&group.schema_path).ok()
+}
+
+/// Compare an imported tag's embedded layout against one profile's shipped JSON
+/// definition for its group. `None` if that profile ships no schema for the
+/// group, or the schema cannot be built.
 pub(in crate::app) fn compare_import_against_profile(
     game: &str,
     group_tag: u32,
     imported: &TagFile,
 ) -> Option<blam_tags::LayoutComparison> {
-    let group = load_new_tag_groups(game)
-        .ok()?
-        .into_iter()
-        .find(|g| g.group_tag == group_tag)?;
-    let expected = TagFile::new(&group.schema_path).ok()?;
+    let expected = profile_schema_tag(game, group_tag)?;
     Some(blam_tags::compare_root_layout(&expected, imported))
 }
 
@@ -323,11 +330,7 @@ pub(in crate::app) fn compare_import_against_profile(
 /// `model_animation_graph` and a Campaign Evolved one declare identical root
 /// structs and diverge four structs down.
 pub(in crate::app) fn profile_fit(game: &str, group_tag: u32, imported: &TagFile) -> Option<ProfileFit> {
-    let group = load_new_tag_groups(game)
-        .ok()?
-        .into_iter()
-        .find(|g| g.group_tag == group_tag)?;
-    let expected = TagFile::new(&group.schema_path).ok()?;
+    let expected = profile_schema_tag(game, group_tag)?;
     if expected.header.group_tag != imported.header.group_tag {
         return Some(ProfileFit::WrongGroup);
     }
