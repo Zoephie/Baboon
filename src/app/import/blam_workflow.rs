@@ -252,7 +252,7 @@ impl Baboon {
         );
         blam.status = tally.clone();
         if kit_index == self.model.active {
-            self.model.status = format!("Blam! — {tally}");
+            self.model.info(format!("Blam! — {tally}"));
         }
         false
     }

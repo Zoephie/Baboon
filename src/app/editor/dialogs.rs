@@ -469,12 +469,12 @@ impl Baboon {
                     // Unsaved edits would be dropped, so the button is greyed
                     // out for them; a reload landing on one is ignored too.
                     if self.model.kits[index].parsed_tags.get(&key).is_some_and(|doc| doc.dirty.is_set()) {
-                        self.model.status = "Save or undo the bitmap's edits before refreshing it".to_owned();
+                        self.model.warning("Save or undo the bitmap's edits before refreshing it");
                     } else {
                         self.load_tag_in(index, key, &ctx.clone(), true);
                         // Said now: the read landing leaves the status alone,
                         // and one that fails says so instead.
-                        self.model.status = "Bitmap refreshed from disk".to_owned();
+                        self.model.info("Bitmap refreshed from disk");
                     }
                 }
             }
@@ -482,11 +482,11 @@ impl Baboon {
             EditorCommand::ApplyBlockConfirm => self.apply_block_confirm(),
             EditorCommand::SaveBlockTable => self.save_block_table(ctx),
             EditorCommand::SetBlockClipboard { clip, cut } => {
-                self.model.status = if cut {
+                self.model.info(if cut {
                     format!("Cut {} '{}' element(s). Paste in the table moves them.", clip.elements.len(), clip.label)
                 } else {
                     format!("Copied {} '{}' element(s)", clip.elements.len(), clip.label)
-                };
+                });
                 self.editor.block_clipboard = Some(*clip);
             }
             EditorCommand::ApplyPopupOps {
@@ -500,7 +500,7 @@ impl Baboon {
                     return true;
                 };
                 let Some(doc) = self.model.kits[kit].parsed_tags.get(&tag_key) else {
-                    self.model.status = format!("{label}: the tag is no longer open; nothing was written.");
+                    self.model.warning(format!("{label}: the tag is no longer open; nothing was written."));
                     return true;
                 };
                 // The popup's path has element indices in it. Once the tag's
@@ -508,9 +508,9 @@ impl Baboon {
                 // color for the first parameter, written after that parameter
                 // was deleted, landed in the next one and reported success.
                 if opened_at.is_some_and(|stamp| stamp != doc.layout_stamp()) {
-                    self.model.status = format!(
+                    self.model.warning(format!(
                         "{label}: the tag's blocks changed while the editor was open, so nothing was written. Open it again."
-                    );
+                    ));
                     return true;
                 }
                 self.apply_doc_ops(kit, &tag_key, label, ops, UndoStep::Own);
@@ -566,17 +566,17 @@ impl Baboon {
         input: String,
     ) {
         let Some(kit) = self.model.kit_index(kit) else {
-            self.model.status = "The tag being edited is no longer open".to_owned();
+            self.model.warning("The tag being edited is no longer open");
             return;
         };
         let Some(doc) = self.model.kits[kit].parsed_tags.get(tag_key) else {
-            self.model.status = "The tag being edited is no longer open".to_owned();
+            self.model.warning("The tag being edited is no longer open");
             return;
         };
         // As for the color and function popups: an element added or removed
         // while the picker was open can shift the path onto another element.
         if opened_at.is_some_and(|stamp| stamp != doc.layout_stamp()) {
-            self.model.status = "Change tag reference: the tag's blocks changed while the picker was open, so nothing was written. Open it again.".to_owned();
+            self.model.warning("Change tag reference: the tag's blocks changed while the picker was open, so nothing was written. Open it again.");
             return;
         }
         let ops = DeferredOps {
@@ -642,7 +642,7 @@ mod tests {
             Some(crate::core::document::LayoutStamp { revision: opened.revision.wrapping_add(1), ..opened }),
             "objects\\crate.render_model".to_owned(),
         );
-        assert!(app.model.status.contains("blocks changed"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("blocks changed"), "{}", app.model.status);
         assert!(!app.model.kits[0].parsed_tags[&key].dirty.is_set(), "nothing was written");
     }
 
@@ -694,7 +694,7 @@ mod tests {
             } else {
                 // The stamp read before the frame's own text was applied is
                 // what refused the pick.
-                assert!(app.model.status.contains("blocks changed"), "{}", app.model.status);
+                assert!(app.model.status.text().contains("blocks changed"), "{}", app.model.status);
             }
         }
     }

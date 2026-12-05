@@ -408,17 +408,17 @@ impl Baboon {
         }
         let now = ctx.input(|input| input.time);
         if let Err(error) = self.checkpoint_campaign_project(kit, now) {
-            self.model.status = format!("Could not update the Campaign Evolved project: {error}");
+            self.model.error(format!("Could not update the Campaign Evolved project: {error}"));
             return;
         }
         for key in open {
             self.select_entry(key, &ctx.clone());
         }
-        self.model.status = match stashed {
+        self.model.info(match stashed {
             0 => "Cleared this workspace's unsaved modifications".to_owned(),
             1 => "Cleared 1 stashed modification".to_owned(),
             n => format!("Cleared {n} stashed modifications"),
-        };
+        });
     }
 
     /// Whether this kit's recovery file must not be written at all: it could be
@@ -443,7 +443,7 @@ impl Baboon {
         if let Some(session) = self.current_session_state()
             && let Err(error) = save_last_session(&session)
         {
-            self.model.status = format!("The session could not be recorded: {error}");
+            self.model.error(format!("The session could not be recorded: {error}"));
         }
     }
 }

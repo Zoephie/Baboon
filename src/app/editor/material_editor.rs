@@ -134,11 +134,11 @@ impl Baboon {
             MaterialEditorCommand::SwitchShader { kit, preview, render_model, paths, input, slot, opened_at } => {
                 let Some(index) = self.model.kit_index(kit) else { return };
                 let Some(document) = self.model.kits[index].parsed_tags.get(&render_model) else {
-                    self.model.status = "The render model is no longer open; nothing was written.".to_owned();
+                    self.model.warning("The render model is no longer open; nothing was written.");
                     return;
                 };
                 if document.layout_stamp() != opened_at {
-                    self.model.status = "The render model changed shape since the shader was picked; nothing was written. Pick it again.".to_owned();
+                    self.model.warning("The render model changed shape since the shader was picked; nothing was written. Pick it again.");
                     return;
                 }
                 let ops = DeferredOps {
@@ -178,7 +178,8 @@ impl Baboon {
                         }
                     }
                 }
-                self.model.status = material_save_status(saved, total, failure.as_deref());
+                let kind = if failure.is_some() { StatusKind::Error } else { StatusKind::Info };
+                self.model.set_status(Status::new(kind, material_save_status(saved, total, failure.as_deref())));
             }
             MaterialEditorCommand::Reset { kit, keys } => {
                 let Some(index) = self.model.kit_index(kit) else { return };
@@ -186,7 +187,7 @@ impl Baboon {
                     self.discard_tag_changes_keeping_selection(index, key, ctx);
                 }
                 if keys.len() > 1 {
-                    self.model.status = format!("Discarded the unsaved changes to {} materials", keys.len());
+                    self.model.info(format!("Discarded the unsaved changes to {} materials", keys.len()));
                 }
             }
             MaterialEditorCommand::Release { kit, preview } => {

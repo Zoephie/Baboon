@@ -79,7 +79,7 @@ impl Baboon {
             Ok(loaded) => loaded,
             Err(error) => {
                 self.release_source_load(kit);
-                self.model.status = error;
+                self.model.error(error);
                 return false;
             }
         };
@@ -90,9 +90,9 @@ impl Baboon {
             && let Err(error) =
                 self.checkpoint_campaign_project(outgoing, ctx.input(|input| input.time))
         {
-            self.model.status = format!(
+            self.model.error(format!(
                 "Could not switch sources because the Campaign Evolved project checkpoint failed: {error}"
-            );
+            ));
             return false;
         }
         // Order matters: `install_loaded_source` rebuilds the kit from empty,
@@ -115,7 +115,7 @@ impl Baboon {
         if runtime_source_changed {
             self.reset_runtime_poke_source_state();
         }
-        self.model.status = loaded_source_status(&loaded);
+        self.model.info(loaded_source_status(&loaded));
         self.install_loaded_source(loaded);
         // Every tag of the kit's old source is gone; another kit's popups
         // are not.
@@ -247,9 +247,10 @@ impl Baboon {
                 let kit = &mut self.model.kits[kit_index];
                 if let Some(source) = kit.source.as_mut() {
                     source.reverse_dependencies = None;
+                    // A field, not `Model::info`: `kit` still borrows the kits.
                     self.model.status = browser_refresh_error.map_or_else(
-                        || format!("Tag index complete: {n} tags; building reference index..."),
-                        |error| format!("Tag index complete, but browser refresh failed: {error}"),
+                        || Status::info(format!("Tag index complete: {n} tags; building reference index...")),
+                        |error| Status::error(format!("Tag index complete, but browser refresh failed: {error}")),
                     );
                     build_reference_index = true;
                     if let (Some(game), Some(root)) = (source.game, source.source.loose_root()) {
@@ -290,7 +291,7 @@ impl Baboon {
             Err(e) => {
                 self.close_indexing_notice_when_idle();
                 let kit = &mut self.model.kits[kit_index];
-                self.model.status = format!("Scan failed: {e}");
+                self.model.status = Status::error(format!("Scan failed: {e}"));
                 kit.index_jobs.scan_failed = Some((kit.generation, e));
             }
         }
@@ -311,20 +312,19 @@ impl Baboon {
             self.model.kits[kit_index].index_jobs.scan_cancel = None;
         }
         let Some(kit_index) = self.model.resolve_stamp(stamp) else {
-            self.model.status =
-                format!("The {label} folder changed while it was loading; load it again.");
+            self.model.warning(format!("The {label} folder changed while it was loading; load it again."));
             return true;
         };
         match result {
             Ok(entries) => {
                 let count = entries.len();
                 self.install_folder_extractables(kit_index, rel_path, entries);
-                self.model.status = format!(
+                self.model.info(format!(
                     "Loaded the entire {label} folder: {count} tag(s) available for extraction"
-                );
+                ));
             }
             Err(error) => {
-                self.model.status = format!("Could not load the entire {label} folder: {error}")
+                self.model.error(format!("Could not load the entire {label} folder: {error}"))
             }
         }
         false
@@ -418,7 +418,7 @@ impl Baboon {
                 self.apply_entry_index_refresh(kit_index, refresh, &ctx.clone())
             }
             Ok(_) => {}
-            Err(error) => self.model.status = format!("Index refresh failed: {error}"),
+            Err(error) => self.model.error(format!("Index refresh failed: {error}")),
         }
         false
     }
@@ -527,13 +527,13 @@ impl Baboon {
     /// Captured source identity prevents stale results from replacing newer state.
     pub(in crate::app) fn begin_load_single_path(&mut self, path: PathBuf, ctx: &egui::Context) {
         if self.open_kit_for(&path) {
-            self.model.status = format!("Switched to {}", path.display());
+            self.model.info(format!("Switched to {}", path.display()));
             return;
         }
         let tx = self.tx.clone();
         let kit = self.model.active_kit_id();
         let names = self.model.default_names.clone();
-        self.model.status = format!("Loading {}", path.display());
+        self.model.info(format!("Loading {}", path.display()));
         // Through `spawn_worker`: a loader that panicked used to send nothing,
         // leaving the kit reserved for this load ("starting up") for good.
         spawn_worker(
@@ -585,7 +585,7 @@ impl Baboon {
             return;
         }
         if self.open_kit_for(&path) {
-            self.model.status = format!("Switched to {}", path.display());
+            self.model.info(format!("Switched to {}", path.display()));
             return;
         }
         let tx = self.tx.clone();
@@ -597,14 +597,14 @@ impl Baboon {
             Ok(info) => info,
             Err(error) => {
                 self.release_source_load(kit);
-                self.model.status = error.to_string();
+                self.model.error(error.to_string());
                 return;
             }
         };
-        self.model.status = match folder_info.game {
+        self.model.info(match folder_info.game {
             Some(game) => format!("Indexing {} as {game}", folder_info.scan_root.display()),
             None => format!("Indexing {}", folder_info.scan_root.display()),
-        };
+        });
         let recent_path = clean_recent_path(&path);
         // Through `spawn_worker`: a loader that panicked used to send nothing,
         // leaving the kit reserved for this load ("starting up") for good.
@@ -659,13 +659,13 @@ impl Baboon {
     /// Captured source identity prevents stale results from replacing newer state.
     pub(in crate::app) fn begin_load_monolithic_path(&mut self, path: PathBuf, ctx: &egui::Context) {
         if self.open_kit_for(&path) {
-            self.model.status = format!("Switched to {}", path.display());
+            self.model.info(format!("Switched to {}", path.display()));
             return;
         }
         let tx = self.tx.clone();
         let kit = self.model.active_kit_id();
         let names = self.model.default_names.clone();
-        self.model.status = format!("Opening {}", path.display());
+        self.model.info(format!("Opening {}", path.display()));
         let recent_path = clean_recent_path(&path);
         // Through `spawn_worker`: a loader that panicked used to send nothing,
         // leaving the kit reserved for this load ("starting up") for good.
@@ -703,7 +703,7 @@ impl Baboon {
     /// is reported through `WorkerMessage::SourceLoaded` like the other loaders.
     pub(in crate::app) fn begin_load_iostore_container_path(&mut self, path: PathBuf, ctx: &egui::Context) {
         if self.open_kit_for(&path) {
-            self.model.status = format!("Switched to {}", path.display());
+            self.model.info(format!("Switched to {}", path.display()));
             return;
         }
         let tx = self.tx.clone();
@@ -714,7 +714,7 @@ impl Baboon {
         // installed in `Paks/~mods` carries no directory index of its own, and
         // only the base containers it overrides can name its chunks.
         let pak_root = self.model.campaign_evolved_pak_root();
-        self.model.status = format!("Mounting {}", path.display());
+        self.model.info(format!("Mounting {}", path.display()));
         let recent_path = clean_recent_path(&path);
         // Through `spawn_worker`: a loader that panicked used to send nothing,
         // leaving the kit reserved for this load ("starting up") for good.
@@ -749,14 +749,14 @@ impl Baboon {
         ctx: &egui::Context,
     ) {
         if self.open_kit_for(requested) {
-            self.model.status = format!("Switched to {}", requested.display());
+            self.model.info(format!("Switched to {}", requested.display()));
             return;
         }
         let tx = self.tx.clone();
         let kit = self.model.active_kit_id();
         let names = self.model.default_names.clone();
         let definitions_root = locate_definitions_root();
-        self.model.status = format!("Mounting containers in {}", paks_dir.display());
+        self.model.info(format!("Mounting containers in {}", paks_dir.display()));
         let recent_path = clean_recent_path(requested);
         // Through `spawn_worker`: a loader that panicked used to send nothing,
         // leaving the kit reserved for this load ("starting up") for good.
@@ -782,7 +782,7 @@ impl Baboon {
 
     pub(in crate::app) fn load_recent_folder(&mut self, path: PathBuf, ctx: egui::Context) {
         if !path.exists() {
-            self.model.status = format!("Folder not found: {}", path.display());
+            self.model.warning(format!("Folder not found: {}", path.display()));
             self.remove_recent_folder(&path);
             return;
         }
@@ -845,15 +845,15 @@ impl Baboon {
         match (opened, refused) {
             // One tag opened: opening it said what there was to say.
             (1, 0) if count == 1 => {}
-            (0, 0) if count == 1 => self.model.status = "Dropped file is not a supported tag".to_owned(),
-            (0, 0) => self.model.status = "No supported tag files were dropped".to_owned(),
-            (0, _) if reasons.len() == 1 => self.model.status = reasons.remove(0),
-            (opened, 0) => self.model.status = format!("Opened {opened} dropped tag(s)"),
+            (0, 0) if count == 1 => self.model.warning("Dropped file is not a supported tag"),
+            (0, 0) => self.model.warning("No supported tag files were dropped"),
+            (0, _) if reasons.len() == 1 => self.model.warning(reasons.remove(0)),
+            (opened, 0) => self.model.info(format!("Opened {opened} dropped tag(s)")),
             (opened, refused) => {
-                self.model.status = format!(
+                self.model.warning(format!(
                     "Opened {opened} dropped tag(s); skipped {refused}: {}",
                     reasons.join("; ")
-                );
+                ));
             }
         }
     }
@@ -966,7 +966,7 @@ impl Baboon {
             matched: 0,
         });
         self.dialogs.open(IndexingNotice);
-        self.model.status = label;
+        self.model.info(label);
         let progress_ctx = ctx.clone();
         spawn_worker(
             &self.tx,
@@ -1009,7 +1009,7 @@ impl Baboon {
     ) {
         let kit_index = self.model.active;
         if self.model.kits[kit_index].scanning_entries {
-            self.model.status = "A folder scan is already running".to_owned();
+            self.model.warning("A folder scan is already running");
             return;
         }
         let Some(source) = self.model.kits[kit_index].source.as_ref() else {
@@ -1034,7 +1034,7 @@ impl Baboon {
                 .cloned()
                 .collect();
             self.install_folder_extractables(kit_index, &rel_path, entries);
-            self.model.status = format!("Loaded the entire {label} folder for extraction");
+            self.model.info(format!("Loaded the entire {label} folder for extraction"));
             return;
         }
 
@@ -1056,7 +1056,7 @@ impl Baboon {
             total: 0,
             matched: 0,
         });
-        self.model.status = progress_label;
+        self.model.info(progress_label);
         let progress_ctx = ctx.clone();
         let worker_path = rel_path.clone();
         let worker_label = label.clone();
@@ -1339,20 +1339,20 @@ impl Baboon {
         for (key, deps) in touched_dependencies {
             self.model.kits[kit_index].set_tag_references(&key, Some(deps));
         }
-        self.model.status = browser_refresh_error.map_or_else(
+        self.model.set_status(browser_refresh_error.map_or_else(
             || {
-                format!(
+                Status::info(format!(
                     "Index updated: {n} tags ({added} added, {updated} changed, {removed} removed)"
-                )
+                ))
             },
-            |error| format!("Index updated, but browser refresh failed: {error}"),
-        );
+            |error| Status::error(format!("Index updated, but browser refresh failed: {error}")),
+        ));
         if let Some(first) = errors.first() {
-            self.model.status = format!(
+            self.model.error(format!(
                 "{}; {} tag(s) could not be indexed, first {first}",
                 self.model.status,
                 errors.len()
-            );
+            ));
         }
     }
 
@@ -2171,7 +2171,7 @@ mod tests {
         app.load_recent_folder(utoc, egui::Context::default());
         let status = app.model.status.clone();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(status.starts_with("Mounting "), "{status}");
+        assert!(status.text().starts_with("Mounting "), "{status}");
     }
 
     /// The per-frame import check used to refuse on every frame a read-only
@@ -2193,7 +2193,7 @@ mod tests {
             data_folder: None,
         }];
         let ctx = egui::Context::default();
-        app.model.status = "Saved".to_owned();
+        app.model.info("Saved");
         app.process_pending_tool_import(&ctx);
         app.process_pending_tool_import(&ctx);
         assert_eq!(app.model.status, "Saved");
@@ -2203,7 +2203,7 @@ mod tests {
             source_dir: "objects\\a".to_owned(),
         });
         app.process_pending_tool_import(&ctx);
-        assert!(app.model.status.contains("read-only"));
+        assert!(app.model.status.text().contains("read-only"));
         assert!(app.kit_tools.pending_tool_import.is_none());
     }
 

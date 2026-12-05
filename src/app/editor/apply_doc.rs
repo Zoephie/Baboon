@@ -25,7 +25,7 @@ impl Baboon {
                     Ok(ops) => {
                         self.apply_doc_ops(kit_index, &tag_key, "Edit", ops, UndoStep::Coalesce);
                     }
-                    Err(error) => self.model.status = error,
+                    Err(error) => self.model.error(error),
                 }
             }
         }
@@ -50,7 +50,7 @@ impl Baboon {
             return None;
         }
         if !ops.is_empty() && let Err(error) = self.check_hud_ops(kit_index, tag_key, &ops) {
-            self.model.status = error;
+            self.model.error(error);
             return None;
         }
         if !ops.block_ops.is_empty() {
@@ -90,7 +90,7 @@ impl Baboon {
             preview.invalidate_load();
         }
         if let Some(status) = &applied.status {
-            self.model.status = status.clone();
+            self.model.info(status.clone());
         }
         if let Some(ops) = find_ops { self.track_selected_string_find_edits(kit_id, tag_key, &ops); }
         Some(applied)
@@ -191,7 +191,7 @@ mod tests {
 
         assert!(applied.is_none());
         assert_eq!(value(&app), before, "the tag is unchanged");
-        assert!(app.model.status.contains("read-only"), "status: {}", app.model.status);
+        assert!(app.model.status.text().contains("read-only"), "status: {}", app.model.status);
         assert_eq!(undo_steps(&mut app), 0);
     }
 
@@ -254,7 +254,7 @@ mod tests {
         app.apply_doc_ops(0, KEY, "Block edit", add, UndoStep::Own);
         confirm(&mut app, opened, "9");
         assert_eq!(value(&app), "5", "nothing written");
-        assert!(app.model.status.contains("blocks changed"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("blocks changed"), "{}", app.model.status);
     }
 
     /// The same for a block delete waiting on its confirm: once the block has
@@ -294,7 +294,7 @@ mod tests {
         app.commands.send(EditorCommand::ApplyBlockConfirm);
         app.apply_commands(&ctx);
         assert_eq!(regions(&app), 3, "nothing deleted");
-        assert!(app.model.status.contains("nothing was deleted"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("nothing was deleted"), "{}", app.model.status);
 
         ask(&mut app);
         app.commands.send(EditorCommand::ApplyBlockConfirm);

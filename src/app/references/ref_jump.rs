@@ -112,10 +112,10 @@ impl Baboon {
             // the active one by the time the referrer has loaded.
             Some(reference) => self.navigate_to_field_in(ctx, jump.kit, &jump.tag_key, &reference.field_path),
             None => {
-                self.model.status = format!(
+                self.model.error(format!(
                     "Could not locate the referencing field in {}",
                     key_label(&jump.tag_key)
-                );
+                ));
             }
         }
     }
@@ -292,7 +292,7 @@ impl Baboon {
         let occurrences = match result {
             Ok(occurrences) => occurrences,
             Err(error) => {
-                self.model.status = format!("Could not read the referring tag: {error}");
+                self.model.error(format!("Could not read the referring tag: {error}"));
                 window.unreadable.insert(index, error);
                 Vec::new()
             }
@@ -312,7 +312,7 @@ impl Baboon {
         let key = match self.reference_entry_key(active, req.group_tag, &req.rel_path) {
             Ok(key) => key,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };

@@ -11,7 +11,7 @@ impl Dialog for TsvPasteState {
         // The rows go into a tag of one workspace: once it has closed there
         // is nothing to apply them to, so the window goes and says why.
         if cx.model.kit(self.kit).is_none() {
-            cx.set_status(super::block_table_window::WORKSPACE_CLOSED);
+            cx.set_status(Status::warning(super::block_table_window::WORKSPACE_CLOSED));
             return false;
         }
         // The window is modeless, so the block can grow or shrink while it is

@@ -140,12 +140,12 @@ impl Baboon {
             self.model.resolve_stamp(request.stamp)
         };
         let Some(kit_index) = resolved else {
-            self.model.status = "The workspace changed; select the items again".into();
+            self.model.warning("The workspace changed; select the items again");
             return;
         };
         request.stamp.generation = self.model.kits[kit_index].generation;
         if self.tag_ops.folder_refactor.is_some() {
-            self.model.status = "A file operation is already running".into();
+            self.model.warning("A file operation is already running");
             return;
         }
         self.focus_kit(kit_index);
@@ -166,7 +166,7 @@ impl Baboon {
         ) {
             let keys = export_keys(request.action, &entries);
             if keys.is_empty() {
-                self.model.status = "No compatible tags in this selection".into();
+                self.model.warning("No compatible tags in this selection");
                 return;
             }
             let action = match request.action {
@@ -246,11 +246,11 @@ impl Baboon {
             return;
         }
         if self.model.editing_kit_is_read_only(kit_index) {
-            self.model.status = "This editing kit is read-only".into();
+            self.model.warning("This editing kit is read-only");
             return;
         }
         let Some(root) = source.source.loose_root() else {
-            self.model.status = "This selection cannot be changed as loose files".into();
+            self.model.error("This selection cannot be changed as loose files");
             return;
         };
         let root = root.to_path_buf();
@@ -266,17 +266,17 @@ impl Baboon {
                 root.join(tag_path::to_relative(path))
             } else {
                 let Some(entry) = source.entry_for_key(key) else {
-                    self.model.status = "A selected tag no longer exists".into();
+                    self.model.warning("A selected tag no longer exists");
                     return;
                 };
                 let TagEntryLocation::LooseFile(path) = &entry.location else {
-                    self.model.status = "Every selected item must support this action".into();
+                    self.model.warning("Every selected item must support this action");
                     return;
                 };
                 path.clone()
             };
             if !path.starts_with(&root) || path == root || !path.exists() {
-                self.model.status = "A selected path is invalid or missing".into();
+                self.model.error("A selected path is invalid or missing");
                 return;
             }
             paths.push((key.clone(), path));
@@ -303,7 +303,7 @@ impl Baboon {
                 .collect();
             for key in keys {
                 if let Err(error) = self.save_tag_by_key(&key) {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             }
@@ -328,7 +328,7 @@ impl Baboon {
             let resolved = match recovery::resolved_path(&parent) {
                 Ok(path) => path,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             };
@@ -472,7 +472,7 @@ impl Baboon {
         let pane = outcome.pane;
         self.handle_folder_refactor_finished(stamp, Ok(outcome.done), ctx);
         if let Some(note) = outcome.note {
-            self.model.status = format!("{} {note}", self.model.status);
+            self.model.info(format!("{} {note}", self.model.status));
         }
         self.refresh_favorite_entries_for(index);
         self.model.kits[index].field_index.invalidate();

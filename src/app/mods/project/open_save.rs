@@ -52,7 +52,7 @@ impl Baboon {
 
     pub(in crate::app) fn save_campaign_project_file_as(&mut self, kit: usize, now: f64) {
         if !self.model.current_source_is_campaign_project_capable(kit) {
-            self.model.status = "Baboon projects require a Campaign Evolved container source".to_owned();
+            self.model.warning("Baboon projects require a Campaign Evolved container source");
             return;
         }
         let current = self.model.kits[kit]
@@ -93,19 +93,18 @@ impl Baboon {
         let snapshot = match self.capture_campaign_project(kit, now) {
             Ok(Some(snapshot)) => snapshot,
             Ok(None) => {
-                self.model.status =
-                    "Baboon projects require a Campaign Evolved container source".to_owned();
+                self.model.warning("Baboon projects require a Campaign Evolved container source");
                 return;
             }
             Err(error) => {
-                self.model.status = format!("Could not save the Baboon project: {error}");
+                self.model.error(format!("Could not save the Baboon project: {error}"));
                 return;
             }
         };
         // Nothing here knows what is in a file the user named, and it may be an
         // older project entirely, so it is replaced rather than merged into.
         if let Err(error) = save_campaign_project(path, &snapshot, None, project_scope_for(path)) {
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
         let count = snapshot.overlays.len();
@@ -115,13 +114,13 @@ impl Baboon {
         // The recovery file stays the live copy, so it is brought level with what
         // was just written out.
         if let Err(error) = self.checkpoint_campaign_project(kit, now) {
-            self.model.status = format!(
+            self.model.error(format!(
                 "Saved {}, but the recovery file failed: {error}",
                 path.display()
-            );
+            ));
             return;
         }
-        self.model.status = format!("Saved {count} modified tag(s) to {}", path.display());
+        self.model.info(format!("Saved {count} modified tag(s) to {}", path.display()));
         // Recorded whatever the checkpoint did: one with nothing new to write
         // skips the session file, and a crash would then reopen the old
         // project, or none, in place of the one just named.
@@ -132,7 +131,7 @@ impl Baboon {
         let snapshot = match load_campaign_project(&path) {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -150,7 +149,7 @@ impl Baboon {
                 .set_title("Locate Campaign Evolved Install or Paks Folder")
                 .pick_folder()
             else {
-                self.model.status = "Campaign Evolved project source was not found".to_owned();
+                self.model.warning("Campaign Evolved project source was not found");
                 return;
             };
             selected
@@ -196,7 +195,7 @@ impl Baboon {
             return;
         };
         if !self.model.current_source_is_campaign_project_capable(kit) {
-            self.model.status = "Baboon projects require a Campaign Evolved container source".to_owned();
+            self.model.warning("Baboon projects require a Campaign Evolved container source");
             return;
         }
         // A restored session stages its project file as a save target only; the
@@ -220,12 +219,12 @@ impl Baboon {
         if let (Some(source), Some(root)) = (pending.source.as_deref(), root.as_deref())
             && !campaign_source_is(root, source)
         {
-            self.model.status = format!(
+            self.model.info(format!(
                 "{} was opened for {}, not {}; open it again to use it here",
                 project_path.display(),
                 source.display(),
                 root.display()
-            );
+            ));
             return;
         }
         let recovery_path = campaign_recovery_path(root.as_deref());
@@ -329,10 +328,10 @@ impl Baboon {
             }
             ProjectOpenChoice::Cancel => {
                 self.ensure_campaign_project(kit, now);
-                self.model.status = format!(
+                self.model.warning(format!(
                     "Did not open {}; this workspace's stashed modifications are kept",
                     path.display()
-                );
+                ));
             }
         }
     }
@@ -530,7 +529,7 @@ impl Baboon {
         // session picks up, so it is brought level with them now rather than at
         // the mercy of whether anything is edited afterwards.
         if let Err(error) = self.checkpoint_campaign_project(kit, now) {
-            self.model.status = format!("Opened the project, but its recovery file failed: {error}");
+            self.model.error(format!("Opened the project, but its recovery file failed: {error}"));
             return;
         }
         let restored = if missing == 0 {
@@ -540,10 +539,10 @@ impl Baboon {
                 "Restored Campaign Evolved project; skipped {missing} missing or incompatible item(s)"
             )
         };
-        self.model.status = match note {
+        self.model.info(match note {
             Some(note) => format!("{restored}. {note}"),
             None => restored,
-        };
+        });
     }
 
     pub(in crate::app) fn load_campaign_overlay_for_key(&mut self, kit: usize, key: &str) -> bool {
@@ -587,7 +586,7 @@ impl Baboon {
                 true
             }
             Err(error) => {
-                self.model.status = format!("Could not restore {}: {error}", entry.display_path);
+                self.model.error(format!("Could not restore {}: {error}", entry.display_path));
                 false
             }
         }

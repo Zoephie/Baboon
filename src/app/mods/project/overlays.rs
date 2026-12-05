@@ -152,18 +152,18 @@ impl Baboon {
                 match set_recovery_file_aside(&path, now) {
                     SetAside::Nothing => None,
                     SetAside::Moved(kept) => {
-                        self.model.status = format!(
+                        self.model.error(format!(
                             "Could not read this workspace's stashed edits ({reason}). They are kept at {}, and nothing will overwrite that file.",
                             kept.display()
-                        );
+                        ));
                         None
                     }
                     SetAside::Blocked => {
                         recovery_writable = false;
-                        self.model.status = format!(
+                        self.model.error(format!(
                             "Could not read the stashed edits at {}, and could not move that file aside: autosave is off for this workspace until it is repaired or deleted.",
                             path.display()
-                        );
+                        ));
                         None
                     }
                 }
@@ -195,9 +195,9 @@ impl Baboon {
             .map(|snapshot| snapshot.overlays.len())
             .filter(|count| *count > 0)
         {
-            self.model.status = format!(
+            self.model.info(format!(
                 "Restored {count} stashed modification(s) from this workspace's last session"
-            );
+            ));
         }
         // The undo trails the same file carried. `adopted()` recorded their rows
         // as on-disk, so anything capture cannot see would be deleted; staging is
@@ -381,9 +381,9 @@ impl Baboon {
             )
         };
         match (adopted > 0, failed.is_empty()) {
-            (true, true) => self.model.status = restored,
-            (true, false) => self.model.status = format!("{restored}; {}", lost("could")),
-            (false, false) => self.model.status = lost("Could"),
+            (true, true) => self.model.info(restored),
+            (true, false) => self.model.error(format!("{restored}; {}", lost("could"))),
+            (false, false) => self.model.error(lost("Could")),
             (false, true) => {}
         }
     }

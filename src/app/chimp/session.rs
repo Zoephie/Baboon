@@ -52,7 +52,7 @@ impl Baboon {
         // The mapping in use already: remounting would drop every open package
         // and re-index every package's type for nothing.
         if path == self.model.prefs.chimp_usmap_path {
-            self.model.status = "Chimp is already using that USMAP.".to_owned();
+            self.model.warning("Chimp is already using that USMAP.");
             return;
         }
         // The cheap refusal first, so a change that will be refused does not
@@ -62,8 +62,7 @@ impl Baboon {
             .iter()
             .any(|kit| kit.chimp.documents.values().any(|document| document.dirty))
         {
-            self.model.status =
-                "Build or discard modified Chimp packages before changing the USMAP.".to_owned();
+            self.model.warning("Build or discard modified Chimp packages before changing the USMAP.");
             return;
         }
         // Parsed here to keep the old path on a bad file; the parse is then
@@ -71,7 +70,7 @@ impl Baboon {
         let mut parsed = match load_chimp_usmap(path.as_deref()) {
             Ok(usmap) => Some(usmap),
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -102,7 +101,7 @@ impl Baboon {
             self.reset_chimp(index);
             self.begin_chimp_mount_with(index, &ctx.clone(), parsed.take());
         }
-        self.model.status = match &self.model.prefs.chimp_usmap_path {
+        self.model.info(match &self.model.prefs.chimp_usmap_path {
             Some(path) if remount.is_empty() => {
                 format!("Chimp USMAP set to {}", path.display())
             }
@@ -111,7 +110,7 @@ impl Baboon {
                 "Chimp will use the bundled Campaign Evolved USMAP".to_owned()
             }
             None => "Using the bundled Campaign Evolved USMAP; remounting Chimp".to_owned(),
-        };
+        });
     }
 
     pub(in crate::app) fn commit_chimp_usmap_path_input(
@@ -319,15 +318,14 @@ impl Baboon {
                 self.model.kits[index].chimp.mount = ChimpMount::Ready(world.clone());
                 self.views[self.model.kits[index].id].chimp.type_indexing = true;
                 self.views[self.model.kits[index].id].chimp.package_types.clear();
-                self.model.status =
-                    format!("Chimp indexed {packages} Unreal packages and {files} pak files");
+                self.model.info(format!("Chimp indexed {packages} Unreal packages and {files} pak files"));
                 self.reconcile_chimp_providers(index, &world);
                 self.restore_chimp_recovery(index, &world);
                 self.finish_pending_chimp_session_restore(index, ctx);
             }
             Err(error) => {
                 self.model.kits[index].chimp.mount = ChimpMount::Failed(error.clone());
-                self.model.status = format!("Chimp could not open: {error}");
+                self.model.error(format!("Chimp could not open: {error}"));
             }
         }
         false
@@ -369,11 +367,11 @@ impl Baboon {
         }
         if !orphaned.is_empty() {
             orphaned.sort();
-            self.model.status = format!(
+            self.model.warning(format!(
                 "{} open Chimp package(s) are no longer in the mounted containers: {}",
                 orphaned.len(),
                 orphaned.join(", ")
-            );
+            ));
         }
     }
 
@@ -419,7 +417,7 @@ impl Baboon {
                 ),
             };
             let notice = &self.views[self.model.kits[kit_index].id].chimp.recovery_notice;
-            self.model.status = with_recovery_notice(status, notice.as_deref());
+            self.model.info(with_recovery_notice(status, notice.as_deref()));
         }
     }
 
@@ -445,10 +443,10 @@ impl Baboon {
         // The last line the mount writes, so the notice is said once more
         // here and then let go.
         let notice = chimp.recovery_notice.take();
-        self.model.status = with_recovery_notice(
+        self.model.info(with_recovery_notice(
             format!("Chimp classified {classified} packages into {kinds} Unreal file types"),
             notice.as_deref(),
-        );
+        ));
         false
     }
 
@@ -461,7 +459,7 @@ impl Baboon {
             Ok(Some(found)) => found,
             Ok(None) => return,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -529,15 +527,15 @@ impl Baboon {
                 failures.len()
             ));
         }
-        self.model.status = match (restored, failures.first()) {
+        self.model.set_status(match (restored, failures.first()) {
             (0, None) => return,
-            (restored, None) => format!("Chimp recovered {restored} unsaved package edit(s)"),
-            (restored, Some(first)) => format!(
+            (restored, None) => Status::info(format!("Chimp recovered {restored} unsaved package edit(s)")),
+            (restored, Some(first)) => Status::error(format!(
                 "Chimp recovered {restored} unsaved package edit(s); {} could not be \
                  restored ({first})",
                 failures.len()
-            ),
-        };
+            )),
+        });
     }
 
     /// Checkpoint every document in the kit whose edits have paused, and wake
@@ -585,7 +583,7 @@ impl Baboon {
         // Said, not swallowed: the user is relying on this copy to survive a
         // crash, and a failed one leaves them unprotected without knowing.
         if waiting && let Err(error) = self.checkpoint_chimp_document(kit_index, package) {
-            self.model.status = format!("Chimp could not save a recovery copy of {package}: {error}");
+            self.model.error(format!("Chimp could not save a recovery copy of {package}: {error}"));
         }
     }
 
@@ -711,7 +709,7 @@ impl Baboon {
         error: Option<String>,
     ) {
         if packages.is_empty() {
-            self.model.status = "Chimp has no modified packages".to_owned();
+            self.model.warning("Chimp has no modified packages");
             return;
         }
         self.dialogs.open(ChimpDiscardPrompt {
@@ -895,7 +893,7 @@ impl Baboon {
         let state = match scan {
             Ok(scan) => ChimpReferrerState::Done(scan),
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 ChimpReferrerState::Idle
             }
         };
@@ -918,7 +916,7 @@ impl Baboon {
             self.model.kits[index].chimp.loading_packages.remove(package);
         }
         let Some(index) = self.chimp_mount_current(stamp, mount) else {
-            self.model.status = format!("{package} finished loading after the workspace changed; open it again.");
+            self.model.warning(format!("{package} finished loading after the workspace changed; open it again."));
             return true;
         };
         match result {
@@ -926,7 +924,7 @@ impl Baboon {
                 self.insert_chimp_document(index, package.to_owned(), document, pane);
                 self.open_chimp_document_pane(index, package);
             }
-            Err(error) => self.model.status = error,
+            Err(error) => self.model.error(error),
         }
         if self.model.kits[index].chimp.loading_packages.is_empty()
             && let Some(active) = self.model.kits[index].restore.pending_restore_active_chimp_package.take()
@@ -1855,8 +1853,8 @@ mod tests {
             Some("1 unsaved package edit(s) could not be restored (gone)".to_owned());
         let index = ChimpTypeIndex { package_types: Vec::new(), type_counts: BTreeMap::new(), failures: 0 };
         assert!(!app.handle_chimp_types_indexed(stamp, mount, index));
-        assert!(app.model.status.starts_with("Chimp classified"), "{}", app.model.status);
-        assert!(app.model.status.contains("could not be restored (gone)"), "{}", app.model.status);
+        assert!(app.model.status.text().starts_with("Chimp classified"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("could not be restored (gone)"), "{}", app.model.status);
         assert!(app.views[id].chimp.recovery_notice.is_none(), "said, then let go");
     }
 

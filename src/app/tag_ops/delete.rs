@@ -412,20 +412,19 @@ impl Baboon {
             return;
         }
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "Tag is no longer in the source".to_owned();
+            self.model.warning("Tag is no longer in the source");
             return;
         };
         let kit = self.model.active_kit_id();
         if self.tag_ops.container_write_running(kit) {
-            self.model.status =
-                "A Campaign Evolved write is already running for this workspace".to_owned();
+            self.model.warning("A Campaign Evolved write is already running for this workspace");
             return;
         }
         let containers = self.model.mounted_containers().unwrap_or_default();
         let thresholds = container_appended_thresholds(&containers);
         if let Err(error) = delete_eligibility(&entry, &containers, &thresholds, &self.tag_ops.created_tags)
         {
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
         let (referrers, referrers_unavailable) = match self.model.references_to_entry(&entry) {
@@ -480,7 +479,7 @@ impl Baboon {
             return;
         };
         if !self.focus_navigation_kit(confirm.kit) {
-            self.model.status = "The workspace this delete came from is closed".to_owned();
+            self.model.warning("The workspace this delete came from is closed");
             return;
         }
         if self.refuse_read_only_edit(self.model.active) {
@@ -490,14 +489,14 @@ impl Baboon {
         // confirmation outlives the frame that opened it, and the source can
         // have moved on underneath.
         let Some(entry) = self.model.entry_for_key(&confirm.key).cloned() else {
-            self.model.status = "Tag is no longer in the source".to_owned();
+            self.model.warning("Tag is no longer in the source");
             return;
         };
         let containers = self.model.mounted_containers().unwrap_or_default();
         let thresholds = container_appended_thresholds(&containers);
         if let Err(error) = delete_eligibility(&entry, &containers, &thresholds, &self.tag_ops.created_tags)
         {
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
         match &entry.location {
@@ -509,13 +508,13 @@ impl Baboon {
                         // be undone. Only once the tag has moved; every refusal
                         // comes before any file does, and leaves the undo valid.
                         self.forget_import_undo();
-                        self.model.status = format!(
+                        self.model.info(format!(
                             "Deleted {} — moved to {}",
                             entry.display_path,
                             destination.display()
-                        );
+                        ));
                     }
-                    Err(error) => self.model.status = error,
+                    Err(error) => self.model.error(error),
                 }
             }
             TagEntryLocation::Container { .. }
@@ -524,14 +523,13 @@ impl Baboon {
                 // Checked again here, not only when the window opened: the
                 // confirmation is modeless, and another write can have started
                 // in this workspace since.
-                self.model.status =
-                    "A Campaign Evolved write is already running for this workspace".to_owned();
+                self.model.warning("A Campaign Evolved write is already running for this workspace");
             }
             TagEntryLocation::Container {
                 container,
                 rel_path,
             } => self.start_container_delete(&entry, *container, &rel_path.clone(), ctx),
-            _ => self.model.status = "This tag cannot be deleted".to_owned(),
+            _ => self.model.error("This tag cannot be deleted"),
         }
     }
 
@@ -567,18 +565,18 @@ impl Baboon {
         let kit = self.model.active_kit_id();
         let (root, containers, target_label, is_mod) = {
             let Some(source) = self.model.source() else {
-                self.model.status = "No source is loaded".to_owned();
+                self.model.warning("No source is loaded");
                 return;
             };
             let TagSource::IoStoreContainerSet {
                 root, containers, ..
             } = &source.source
             else {
-                self.model.status = "Source is not a Campaign Evolved container source".to_owned();
+                self.model.warning("Source is not a Campaign Evolved container source");
                 return;
             };
             let Some(target) = containers.get(target_container) else {
-                self.model.status = "Container provenance is stale".to_owned();
+                self.model.warning("Container provenance is stale");
                 return;
             };
             (
@@ -598,7 +596,7 @@ impl Baboon {
         ) {
             Ok(target) => target,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -609,7 +607,7 @@ impl Baboon {
             .get(target_container)
             .map(|container| container.utoc_path.clone())
         else {
-            self.model.status = "Container provenance is stale".to_owned();
+            self.model.warning("Container provenance is stale");
             return;
         };
         let lease = match self
@@ -617,13 +615,13 @@ impl Baboon {
         {
             Ok(lease) => lease,
             Err(failure) => {
-                self.model.status = failure.to_string();
+                self.model.error(failure.to_string());
                 return;
             }
         };
         let lease_id = self.park_container_write_lease(lease);
         self.tag_ops.container_delete_running.insert(kit);
-        self.model.status = format!("Deleting {} from {target_label}…", entry.display_path);
+        self.model.info(format!("Deleting {} from {target_label}…", entry.display_path));
         let input = ContainerDeleteWorkerInput {
             root,
             containers,
@@ -699,7 +697,7 @@ impl Baboon {
                     message,
                     failure_note: (!failure.landed).then_some(OperationNotice::CONTAINER_UNCHANGED),
                 });
-                self.model.status = failure.message;
+                self.model.error(failure.message);
                 self.note_ledger_error(ledger_error.as_deref());
                 return false;
             }
@@ -734,20 +732,20 @@ impl Baboon {
             result.target_container,
             &result.target_utoc,
         ) else {
-            self.model.status = format!(
+            self.model.warning(format!(
                 "Deleted {} from {}, but this workspace no longer has that container mounted — \
                  reload the source. Backup: {}",
                 result.display_path,
                 result.target_label,
                 backup_paths_text(&result.backup)
-            );
+            ));
             return false;
         };
         let mut result = result;
         result.target_container = target_container;
         {
             let Some(source) = self.model.kits[kit_index].source.as_mut() else {
-                self.model.status = "Delete completed after its source was unloaded".to_owned();
+                self.model.warning("Delete completed after its source was unloaded");
                 return false;
             };
             let TagSource::IoStoreContainerSet {
@@ -758,11 +756,11 @@ impl Baboon {
                 ..
             } = &mut source.source
             else {
-                self.model.status = "Delete completed against a non-container source".to_owned();
+                self.model.warning("Delete completed against a non-container source");
                 return false;
             };
             let Some(target) = containers.get_mut(result.target_container) else {
-                self.model.status = "Delete completed with stale container provenance".to_owned();
+                self.model.warning("Delete completed with stale container provenance");
                 return false;
             };
             target.archive = result.archive;
@@ -801,21 +799,21 @@ impl Baboon {
             message,
             failure_note: None,
         });
-        self.model.status = match ledger_error {
-            Some(error) => format!(
+        self.model.set_status(match ledger_error {
+            Some(error) => Status::error(format!(
                 "Deleted {} from {} (UTOC changed; UCAS bytes retained), but the duplicate \
                  record could not be updated ({error}). Backup: {}",
                 result.display_path,
                 result.target_label,
                 backup_paths_text(&result.backup)
-            ),
-            None => format!(
+            )),
+            None => Status::info(format!(
                 "Deleted {} from {} (UTOC changed; UCAS bytes retained). Backup: {}",
                 result.display_path,
                 result.target_label,
                 backup_paths_text(&result.backup)
-            ),
-        };
+            )),
+        });
         false
     }
 

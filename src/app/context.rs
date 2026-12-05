@@ -63,8 +63,8 @@ impl<'a> Ctx<'a> {
     }
 
     /// Replace the status line once this frame's drawing is over.
-    pub(in crate::app) fn set_status(&self, status: impl Into<String>) {
-        self.commands.send(Command::Status(status.into()));
+    pub(in crate::app) fn set_status(&self, status: Status) {
+        self.commands.send(Command::Status(status));
     }
 
     /// Change the live preferences with `edit` once this frame's drawing is
@@ -138,7 +138,7 @@ impl CommandQueue {
 /// feature's own command type.
 pub(in crate::app) enum Command {
     /// Replace the status line.
-    Status(String),
+    Status(Status),
     /// Show a folder in the platform's file manager; `label` names it in the
     /// status line if that fails.
     OpenFolder { path: PathBuf, label: String },
@@ -296,7 +296,7 @@ impl Baboon {
         match command {
             Command::Editor(command) => return self.apply_editor_command(command, ctx),
             Command::Chimp(command) => return self.apply_chimp_command(command, ctx),
-            Command::Status(status) => self.model.status = status,
+            Command::Status(status) => self.model.set_status(status),
             Command::OpenFolder { path, label } => self.open_folder_in_explorer(&path, &label),
             Command::EditPrefs(edit) => edit(&mut self.model.prefs),
             Command::Help(command) => self.apply_help_command(command),
@@ -392,7 +392,7 @@ mod tests {
         let mut app = Baboon::for_test();
         let egui = egui::Context::default();
         let before = app.model.status.clone();
-        cx!(app, &egui).set_status("from a draw");
+        cx!(app, &egui).set_status(Status::info("from a draw"));
         assert_eq!(app.model.status, before);
         app.apply_commands(&egui);
         assert_eq!(app.model.status, "from a draw");

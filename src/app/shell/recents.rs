@@ -107,11 +107,11 @@ impl Baboon {
             RecentAction::Open(path) => self.load_recent_folder(path, ctx.clone()),
             RecentAction::Forget(path) => {
                 self.remove_recent_folder(&path);
-                self.model.status = format!("Removed {} from recent folders", path.display());
+                self.model.info(format!("Removed {} from recent folders", path.display()));
             }
             RecentAction::ForgetAll => {
                 self.model.prefs.recent_folders.clear();
-                self.model.status = "Cleared recent folders".to_owned();
+                self.model.info("Cleared recent folders");
             }
         }
     }

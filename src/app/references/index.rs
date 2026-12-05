@@ -78,16 +78,16 @@ impl Baboon {
                 });
             }
             source.reverse_dependencies = Some(index);
-            self.model.status = if missing > 0 {
-                format!(
+            self.model.set_status(if missing > 0 {
+                Status::error(format!(
                     "Reference index built without {missing} tag(s): they could not be read. \
                      Tags referenced only by them may show as unreferenced. Rebuild it to try again."
-                )
+                ))
             } else if paired_entry_index_build {
-                format!("Tag and reference indexes complete: {n} tags")
+                Status::info(format!("Tag and reference indexes complete: {n} tags"))
             } else {
-                format!("Reference index complete: {n} tags")
-            };
+                Status::info(format!("Reference index complete: {n} tags"))
+            });
         }
         false
     }
@@ -126,7 +126,7 @@ impl Baboon {
             phase: progress.phase.clone(),
             progress: progress.progress,
         });
-        self.model.status = format!("{}: {}", progress.label, progress.phase);
+        self.model.info(format!("{}: {}", progress.label, progress.phase));
         false
     }
 
@@ -160,14 +160,14 @@ impl Baboon {
                         failure_note: None,
                     });
                 }
-                self.model.status = error;
+                self.model.error(error);
                 return false;
             }
         };
         // The kit was closed or reloaded while the job ran: the work on disk is
         // done, but there is no longer anything here to apply it to.
         let Some(kit_index) = self.model.resolve_stamp(stamp) else {
-            self.model.status = done.status;
+            self.model.info(done.status);
             return false;
         };
         if let Some(source) = self.model.kits[kit_index].source.as_mut() {
@@ -241,7 +241,7 @@ impl Baboon {
             .extend(done.lines.into_iter().map(TerminalLineEntry::new));
         trim_terminal_lines(&mut self.kit_tools.terminal.lines);
         self.kit_tools.terminal.scroll_to_bottom = true;
-        self.model.status = done.status;
+        self.model.info(done.status);
         false
     }
 }
@@ -433,7 +433,7 @@ mod tests {
 
         app.handle_reverse_dependencies_built(stamp, ReverseDependencyIndex::default(), 3);
 
-        assert!(app.model.status.contains("without 3 tag"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("without 3 tag"), "{}", app.model.status);
     }
 
     /// A build from before a reload must not touch the newer build's state:

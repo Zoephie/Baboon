@@ -40,15 +40,15 @@ impl Baboon {
     /// Undo the last import, on a worker.
     pub(in crate::app) fn undo_import(&mut self) {
         if self.import.undoing {
-            self.model.status = "The port is already being undone".to_owned();
+            self.model.warning("The port is already being undone");
             return;
         }
         if let Some(lock) = self.tag_ops.folder_refactor.as_ref() {
-            self.model.status = format!("Wait for {} to finish, then undo the port", lock.label);
+            self.model.warning(format!("Wait for {} to finish, then undo the port", lock.label));
             return;
         }
         let Some(undo) = self.import.undo.take() else {
-            self.model.status = "There is no port to undo".to_owned();
+            self.model.warning("There is no port to undo");
             return;
         };
         // An imported tag open with unsaved edits would have its file taken
@@ -89,7 +89,7 @@ impl Baboon {
             phase: "Taking the ported tags back out".to_owned(),
             progress: None,
         });
-        self.model.status = "Undoing the port".to_owned();
+        self.model.info("Undoing the port");
         self.spawn_job(
             move || WorkerMessage::ImportUndone(undo_import_job(undo)),
             |error| WorkerMessage::ImportUndone(Err((format!("Undoing the port crashed: {error}"), None))),
@@ -114,9 +114,7 @@ impl Baboon {
         }
         match result {
             Ok(kit) => {
-                self.model.status =
-                    "Port undone: the tags it added were taken out and any it replaced put back"
-                        .to_owned();
+                self.model.info("Port undone: the tags it added were taken out and any it replaced put back");
                 if let Some(dialog) = self
                     .dialogs
                     .get_mut::<TagImportDialog>()
@@ -161,7 +159,7 @@ impl Baboon {
         {
             dialog.error = Some(message.clone());
         }
-        self.model.status = message;
+        self.model.warning(message);
     }
 }
 
@@ -212,6 +210,6 @@ mod tests {
             progress: None,
         });
         app.undo_import();
-        assert!(app.model.status.contains("Wait for Rename Folder"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("Wait for Rename Folder"), "{}", app.model.status);
     }
 }

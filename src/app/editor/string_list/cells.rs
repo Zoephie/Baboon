@@ -74,7 +74,7 @@ pub(super) fn id_cell(ui: &mut Ui, list: &StringList, index: usize, editable: bo
         })
     });
     if let Some(status) = status {
-        set_status(edit, status);
+        set_status(edit, Status::warning(status));
     }
     response
 }
@@ -392,7 +392,7 @@ pub(super) fn text_cell(
         ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
     }
     if let Some(status) = status {
-        set_status(edit, status);
+        set_status(edit, Status::warning(status));
     }
     if let Some(write) = colour_request {
         *edit.color_request = Some(MaterialColorPopup::for_string_list_colour(tag_key, write));

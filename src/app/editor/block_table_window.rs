@@ -501,7 +501,7 @@ impl Dialog for BlockTableState {
         // window closes and says why, rather than taking clicks that do
         // nothing.
         if cx.model.kit(self.kit).is_none() {
-            cx.set_status(WORKSPACE_CLOSED);
+            cx.set_status(Status::warning(WORKSPACE_CLOSED));
             return false;
         }
         let clip = reads.editor.block_clipboard.as_ref();

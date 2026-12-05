@@ -801,7 +801,7 @@ impl Baboon {
         let raw_name = state.new_path_input.clone();
         let old_display = state.old_display.clone();
         let Some(entry) = self.model.entry_for_key(&key).cloned() else {
-            self.model.status = "Tag is no longer in the source".to_owned();
+            self.model.warning("Tag is no longer in the source");
             return;
         };
         let destination_display = duplicate_display_path(&old_display, raw_name.trim());
@@ -813,7 +813,7 @@ impl Baboon {
             ) {
                 Ok(name) => name,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             };
@@ -822,7 +822,7 @@ impl Baboon {
                 self.dialogs.close::<RenameTagState>();
                 match self.duplicate_loose_tag(&entry, &new_leaf) {
                     Ok(()) => {}
-                    Err(error) => self.model.status = error,
+                    Err(error) => self.model.error(error),
                 }
             }
             TagEntryLocation::Container { .. } => {
@@ -834,9 +834,7 @@ impl Baboon {
                 });
             }
             TagEntryLocation::Monolithic { .. } | TagEntryLocation::NewContainer { .. } => {
-                self.model.status =
-                    "Only loose-file and Campaign Evolved container tags can be duplicated"
-                        .to_owned();
+                self.model.warning("Only loose-file and Campaign Evolved container tags can be duplicated");
             }
         }
     }
@@ -883,11 +881,11 @@ impl Baboon {
         // Expand and scroll to the copy so it is visible beside the tag it came
         // from, rather than only selected somewhere in a collapsed tree.
         self.reveal_in_browser(&duplicate_key);
-        self.model.status = format!(
+        self.model.info(format!(
             "Duplicated {} → {}",
             entry.display_path,
             destination.display()
-        );
+        ));
         Ok(())
     }
 
@@ -899,22 +897,21 @@ impl Baboon {
         ctx: &egui::Context,
     ) {
         if !self.focus_navigation_kit(kit) {
-            self.model.status = "The workspace this duplicate came from is closed".to_owned();
+            self.model.warning("The workspace this duplicate came from is closed");
             return;
         }
         if self.tag_ops.container_write_running(kit) {
-            self.model.status =
-                "A Campaign Evolved write is already running for this workspace".to_owned();
+            self.model.warning("A Campaign Evolved write is already running for this workspace");
             return;
         }
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "Tag is no longer in the source".to_owned();
+            self.model.warning("Tag is no longer in the source");
             return;
         };
         let (target_container, source_rel_path) = match exact_container_provider(&entry) {
             Ok(provider) => provider,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -925,7 +922,7 @@ impl Baboon {
         ) {
             Ok(paths) => paths,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -934,7 +931,7 @@ impl Baboon {
             &paths.display,
             source_entries_display_paths(self.model.source()),
         ) {
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
         // Everything the write needs is read here, on the UI thread, against
@@ -953,7 +950,7 @@ impl Baboon {
             diagnostics,
         ) = {
             let Some(source) = self.model.source() else {
-                self.model.status = "No source is loaded".to_owned();
+                self.model.warning("No source is loaded");
                 return;
             };
             let TagSource::IoStoreContainerSet {
@@ -963,11 +960,11 @@ impl Baboon {
                 ..
             } = &source.source
             else {
-                self.model.status = "Source is not a Campaign Evolved container source".to_owned();
+                self.model.warning("Source is not a Campaign Evolved container source");
                 return;
             };
             let Some(target) = containers.get(target_container) else {
-                self.model.status = "Container provenance is stale".to_owned();
+                self.model.warning("Container provenance is stale");
                 return;
             };
             let resolved = match resolve_source_uasset(
@@ -978,14 +975,14 @@ impl Baboon {
             ) {
                 Ok(resolved) => resolved,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             };
             let wrapper = match read_effective_wrapper(containers, &resolved) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             };
@@ -999,10 +996,10 @@ impl Baboon {
                 match target.archive.read(&source_rel_path) {
                     Ok(bytes) => bytes,
                     Err(error) => {
-                        self.model.status = format!(
+                        self.model.error(format!(
                             "Could not read {} from {}: {error}",
                             source_rel_path, target.chunk_label
-                        );
+                        ));
                         return;
                     }
                 }
@@ -1013,7 +1010,7 @@ impl Baboon {
             ) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             };
@@ -1064,7 +1061,7 @@ impl Baboon {
         {
             Ok(lease) => lease,
             Err(failure) => {
-                self.model.status = failure.to_string();
+                self.model.error(failure.to_string());
                 return;
             }
         };
@@ -1074,7 +1071,7 @@ impl Baboon {
             generation: self.model.kits[self.model.active].generation,
         };
         self.tag_ops.container_duplicate_running.insert(kit);
-        self.model.status = format!("Duplicating {} in {}…", entry.display_path, target_label);
+        self.model.info(format!("Duplicating {} in {}…", entry.display_path, target_label));
         let input = ContainerDuplicateWorkerInput {
             root,
             containers,
@@ -1135,7 +1132,7 @@ impl Baboon {
         clear_container_duplicate_running(&mut self.tag_ops.container_duplicate_running, stamp.kit);
         if completion == ContainerDuplicateCompletion::Failed {
             if let Err(failure) = &result {
-                self.model.status.clone_from(&failure.message);
+                self.model.error(failure.message.clone());
                 self.dialogs.open(OperationNotice {
                     title: if failure.landed { "Duplicated — reload the source" } else { "Duplicate failed" }
                         .to_owned(),
@@ -1175,12 +1172,12 @@ impl Baboon {
             result.target_container,
             &result.target_utoc,
         ) else {
-            self.model.status = format!(
+            self.model.warning(format!(
                 "Duplicated into {}, but this workspace no longer has that container mounted — \
                  reload the source to see it. Backup: {}",
                 result.target_label,
                 backup_paths_text(&result.backup)
-            );
+            ));
             self.note_ledger_error(ledger_error.as_deref());
             return false;
         };
@@ -1197,17 +1194,17 @@ impl Baboon {
         let folder_seeds = self.model.kits[kit_index].folder_seeds();
         {
             let Some(source) = self.model.kits[kit_index].source.as_mut() else {
-                self.model.status = "Duplicate completed after its source was unloaded".to_owned();
+                self.model.warning("Duplicate completed after its source was unloaded");
                 self.note_ledger_error(ledger_error.as_deref());
                 return false;
             };
             let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source else {
-                self.model.status = "Duplicate completed against a non-container source".to_owned();
+                self.model.warning("Duplicate completed against a non-container source");
                 self.note_ledger_error(ledger_error.as_deref());
                 return false;
             };
             if result.target_container >= containers.len() {
-                self.model.status = "Duplicate completed with stale container provenance".to_owned();
+                self.model.warning("Duplicate completed with stale container provenance");
                 self.note_ledger_error(ledger_error.as_deref());
                 return false;
             }
@@ -1223,7 +1220,7 @@ impl Baboon {
                 &result.entry,
                 &folder_seeds,
             ) {
-                self.model.status = error;
+                self.model.error(error);
                 self.note_ledger_error(ledger_error.as_deref());
                 return false;
             }
@@ -1292,18 +1289,18 @@ impl Baboon {
             message,
             failure_note: None,
         });
-        self.model.status = match ledger_note {
-            Some(note) => format!(
+        self.model.set_status(match ledger_note {
+            Some(note) => Status::warning(format!(
                 "Duplicated into {} (UTOC/UCAS changed; PAK unchanged), but {note} Backup: {}",
                 result.target_label,
                 backup_paths_text(&result.backup)
-            ),
-            None => format!(
+            )),
+            None => Status::info(format!(
                 "Duplicated into {} (UTOC/UCAS changed; PAK unchanged). Backup: {}",
                 result.target_label,
                 backup_paths_text(&result.backup)
-            ),
-        };
+            )),
+        });
         false
     }
 }

@@ -52,10 +52,11 @@ impl Baboon {
             egui::DragAndDrop::clear_payload(ctx);
             ctx.data_mut(|data| data.remove_temp::<egui::CursorIcon>(cursor_id));
             self.end_kit_tool_hover(ctx);
-            self.model.status = match plan {
+            let status = match plan {
                 Ok(plan) => self.drop_tag_on_kit_tool(&target, &plan),
-                Err(objection) => objection,
+                Err(objection) => Status::warning(objection),
             };
+            self.model.set_status(status);
             return;
         }
 
@@ -75,7 +76,7 @@ impl Baboon {
             self.kit_tools.kit_tool_drag.saved_status = Some((interrupted, self.status_changed_at));
         }
         self.kit_tools.kit_tool_drag.hover = Some(target);
-        self.model.status = message;
+        self.model.info(message);
     }
 
     /// Undo the hover feedback: the drag left the tool's window, ended
@@ -89,10 +90,10 @@ impl Baboon {
         if !left_a_tool {
             return;
         }
-        self.model.status = match saved {
+        self.model.set_status(match saved {
             Some((saved, shown_at)) if ctx.input(|input| input.time) - shown_at < STATUS_LINGER_SECS => saved,
-            _ => String::new(),
-        };
+            _ => Status::default(),
+        });
     }
 
     /// Every reason the drop cannot or should not happen, or the plan for it.
@@ -207,17 +208,17 @@ impl Baboon {
         &mut self,
         target: &KitToolDropTarget,
         plan: &KitToolDropPlan,
-    ) -> String {
+    ) -> Status {
         let leaf = file_leaf(&plan.file);
         match deliver_file_drop(target, &plan.file) {
-            Ok(()) => match (target.tool, &plan.palette) {
+            Ok(()) => Status::info(match (target.tool, &plan.palette) {
                 (KitTool::Sapien, Some(palette)) => {
                     format!("Handed {leaf} to Sapien for its {palette}")
                 }
                 (KitTool::Sapien, None) => format!("Handed {leaf} to Sapien"),
                 (KitTool::Guerilla, _) => format!("Handed {leaf} to Guerilla to open"),
-            },
-            Err(error) => error,
+            }),
+            Err(error) => Status::error(error),
         }
     }
 }
@@ -275,7 +276,7 @@ pub(in crate::app) struct KitToolDragState {
     /// The status line as it was before the hover feedback replaced it, and
     /// when it was shown; put back when the drag leaves the tool's window
     /// without dropping, unless it had already run its course.
-    pub(in crate::app) saved_status: Option<(String, f64)>,
+    pub(in crate::app) saved_status: Option<(Status, f64)>,
     /// What the drag learned about each process it passed over, by process
     /// id, so a drag hovering a window costs one process query rather than
     /// one per frame. Emptied between drags: a process id can be reused.
@@ -376,8 +377,8 @@ mod tests {
             true,
             0,
         ));
-        app.kit_tools.kit_tool_drag.saved_status = Some((String::new(), -100.0));
-        app.model.status = "Release to add rifle.weapon to Sapien's weapons palette".to_owned();
+        app.kit_tools.kit_tool_drag.saved_status = Some((Status::default(), -100.0));
+        app.model.info("Release to add rifle.weapon to Sapien's weapons palette");
         app.end_kit_tool_hover(&ctx);
         assert_eq!(app.model.status, "");
 
@@ -389,8 +390,8 @@ mod tests {
             true,
             0,
         ));
-        app.kit_tools.kit_tool_drag.saved_status = Some(("Saved rifle.weapon".to_owned(), 0.0));
-        app.model.status = "Release to add rifle.weapon to Sapien's weapons palette".to_owned();
+        app.kit_tools.kit_tool_drag.saved_status = Some((Status::info("Saved rifle.weapon"), 0.0));
+        app.model.info("Release to add rifle.weapon to Sapien's weapons palette");
         app.end_kit_tool_hover(&ctx);
         assert_eq!(app.model.status, "Saved rifle.weapon");
     }

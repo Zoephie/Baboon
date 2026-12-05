@@ -688,7 +688,7 @@ fn draw_foundation_component_cells(
                         }
                     }
                 }
-                Err(reason) => { if let Some(status) = edit.status.as_deref_mut() { *status = reason; } }
+                Err(reason) => { if let Some(status) = edit.status.as_deref_mut() { *status = Status::error(reason); } }
             }
             for (_, draft) in &mut drafts {
                 draft.mark_committed();

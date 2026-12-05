@@ -130,6 +130,8 @@ mod ui_kit;
 use ui_kit::*;
 mod model;
 use model::Model;
+mod status;
+use status::{Status, StatusKind};
 mod context;
 use context::{CommandQueue, Ctx, cx};
 mod dialogs;
@@ -198,7 +200,7 @@ pub struct Baboon {
     /// is assigned from well over a hundred places, so rather than route them
     /// all through a setter, the change is detected by comparison — which
     /// cannot be bypassed by a new assignment site.
-    status_shown: String,
+    status_shown: Status,
     status_changed_at: f64,
     /// Sound-tag audition: FMOD bank playback (rodio output + bank cache).
     audio: audio::AudioState,
@@ -322,14 +324,14 @@ impl Baboon {
         app.shell.prefs_writes_blocked = prefs_writes_blocked;
         app.shell.unrestored_session_kept = unrestored_session_kept;
         if let Some(notice) = prefs_notice.or(theme_status) {
-            app.model.status = notice;
+            app.model.warning(notice);
         }
         // Before setup chooses a storage location, `data_path` means the
         // Installed folder; the wizard runs this migration once one is chosen.
         if crate::core::storage::active_mode().is_some()
             && let Err(error) = crate::core::recovery::migrate_legacy(&crate::core::storage::data_path("deleted-tags"))
         {
-            app.model.status = format!("Deleted-tags migration: {error}");
+            app.model.error(format!("Deleted-tags migration: {error}"));
             eprintln!("{}", app.model.status);
         }
         if let Some(kits) = auto_restore_session {
@@ -342,7 +344,7 @@ impl Baboon {
                 app.begin_command_line_launch(launch, cc.egui_ctx.clone())
             }
             StartupArguments::Invalid(error) => {
-                app.model.status = format!("Command line: {error}");
+                app.model.error(format!("Command line: {error}"));
             }
         }
         if app.model.should_check_updates_on_startup() {
@@ -444,7 +446,7 @@ impl Baboon {
             egui_ctx: ctx.clone(),
             kit_tree: egui_tiles::Tree::empty(egui::Id::unique("kit_tree")),
             saved_prefs: prefs.clone(),
-            status_shown: String::new(),
+            status_shown: Status::default(),
             status_changed_at: 0.0,
             audio: audio::AudioState::default(),
             ce_usmap: None,
@@ -565,7 +567,7 @@ impl Baboon {
                 active: 0,
                 next_kit_id: 1,
                 prefs: live_prefs,
-                status: "Ready".to_owned(),
+                status: Status::info("Ready"),
                 keyword_catalog: {
                     use crate::core::keyword_catalog::KeywordCatalog;
                     let mut catalog = KeywordCatalog::default();

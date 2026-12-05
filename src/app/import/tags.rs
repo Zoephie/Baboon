@@ -448,7 +448,7 @@ impl Baboon {
         match self.model.kit_index(kit) {
             Some(index) => self.refuse_read_only_edit(index),
             None => {
-                self.model.status = "The kit this import was going into has closed".to_owned();
+                self.model.warning("The kit this import was going into has closed");
                 true
             }
         }
@@ -464,11 +464,11 @@ impl Baboon {
             return;
         }
         let Some(target_game) = self.model.source().and_then(|source| source.game).map(|game| game.as_str().to_owned()) else {
-            self.model.status = format!("{title} needs a loaded editing kit with a detected game");
+            self.model.warning(format!("{title} needs a loaded editing kit with a detected game"));
             return;
         };
         let Some(target_tags_root) = self.model.loaded_tags_root() else {
-            self.model.status = format!("{title} needs a loaded tags folder");
+            self.model.warning(format!("{title} needs a loaded tags folder"));
             return;
         };
         let source_game = target_game.clone();
@@ -1517,7 +1517,7 @@ mod tests {
         let mut app = crate::app::loose_fixture::app();
         kit.install(&mut app);
         app.open_port_tags_dialog(None);
-        app.model.status = "Saved".to_owned();
+        app.model.info("Saved");
         let run = Arc::new(AtomicBool::new(false));
         app.dialogs.get_mut::<TagImportDialog>().unwrap().copy.stage_stop =
             Some(crate::app::import::port_convert::StopOnDrop::new(run.clone()));

@@ -494,7 +494,7 @@ impl Baboon {
                     && let Err(error) = crate::core::keywords::check_sidecar(path)
                 {
                     let file = path.file_name().unwrap_or_default().to_string_lossy();
-                    self.model.status = format!("Nothing changed: {file}: {error}");
+                    self.model.error(format!("Nothing changed: {file}: {error}"));
                     return;
                 }
             }
@@ -549,25 +549,25 @@ impl Baboon {
             if let Some(new) = new {
                 catalog.ensure(new);
             }
-            self.model.status = format!(
+            self.model.error(format!(
                 "\u{201c}{old_name}\u{201d} is still in the keyword list: could not change {}",
                 problems.join("; ")
-            );
+            ));
             return;
         }
         match new {
             Some(new) => {
                 let merged = catalog.rename(old, new);
                 let into = catalog.display(new).to_owned();
-                self.model.status = if merged {
+                self.model.info(if merged {
                     format!("Merged \u{201c}{old_name}\u{201d} into \u{201c}{into}\u{201d}")
                 } else {
                     format!("Renamed \u{201c}{old_name}\u{201d} to \u{201c}{into}\u{201d}")
-                };
+                });
             }
             None => {
                 catalog.remove(old);
-                self.model.status = format!("Deleted keyword \u{201c}{old_name}\u{201d}");
+                self.model.info(format!("Deleted keyword \u{201c}{old_name}\u{201d}"));
             }
         }
     }

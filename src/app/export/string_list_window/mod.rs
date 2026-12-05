@@ -78,17 +78,17 @@ impl Baboon {
     pub(in crate::app) fn open_string_transfer(&mut self, key: &str, import: bool, ctx: &egui::Context) {
         if import && self.refuse_read_only_edit(self.model.active) { return; }
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "That string list is no longer available".to_owned(); return;
+            self.model.warning("That string list is no longer available"); return;
         };
         if !crate::app::editor::string_list::supports_group(entry.group_tag) {
-            self.model.status = "String import/export requires a supported string tag".to_owned(); return;
+            self.model.warning("String import/export requires a supported string tag"); return;
         }
         let kit = self.model.active;
         if !self.model.kits[kit].parsed_tags.contains_key(key) {
             let Some(source) = self.model.source() else { return; };
             match read_entry(&source.source, &entry) {
                 Ok(tag) => self.insert_read_document(kit, key, tag),
-                Err(error) => { self.model.status = format!("Could not read strings: {error:#}"); return; }
+                Err(error) => { self.model.error(format!("Could not read strings: {error:#}")); return; }
             }
         }
         let Some(list) = strings::read_string_list(&self.model.kits[kit].parsed_tags[key].tag) else { return; };
@@ -113,11 +113,11 @@ impl Baboon {
         let result = self.run_string_transfer_options(stamp, key, import, language, path, options);
         match result {
             Ok(message) => {
-                self.model.status = message;
+                self.model.info(message);
                 self.dialogs.close::<StringTransferWindow>();
             }
             Err(error) => {
-                self.model.status = format!("Could not {} strings: {error}", if import { "import" } else { "export" });
+                self.model.error(format!("Could not {} strings: {error}", if import { "import" } else { "export" }));
                 if let Some(window) = self.dialogs.get_mut::<StringTransferWindow>() { window.error = Some(error); }
             }
         }
@@ -214,7 +214,7 @@ impl Baboon {
             // kit-stamped command does.
             self.focus_kit(index);
             self.submit_terminal_command(&command, &ctx.clone());
-            if !self.kit_tools.terminal.running { return Err(self.model.status.clone()); }
+            if !self.kit_tools.terminal.running { return Err(self.model.status.text().to_owned()); }
             if import {
                 self.export.pending_string_tool_reload = Some(StringToolReload {
                     run_id: self.kit_tools.terminal.running_id.unwrap(), kit: stamp.kit, source_session, documents,
@@ -225,7 +225,7 @@ impl Baboon {
             Ok(())
         })();
         if let Err(error) = result {
-            self.model.status = error.clone();
+            self.model.error(error.clone());
             if let Some(window) = self.dialogs.get_mut::<StringTransferWindow>() { window.error = Some(error); }
         }
     }
@@ -267,7 +267,8 @@ impl Baboon {
         if !unreadable.is_empty() {
             let _ = write!(status, "; could not reload {}", unreadable.join("; "));
         }
-        self.model.status = status;
+        let kind = if unreadable.is_empty() { StatusKind::Info } else { StatusKind::Warning };
+        self.model.set_status(Status::new(kind, status));
     }
 }
 

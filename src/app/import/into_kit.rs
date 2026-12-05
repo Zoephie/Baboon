@@ -340,12 +340,12 @@ impl Baboon {
     /// `rel_path` in its tags folder.
     pub(in crate::app) fn open_copy_to_kit(&mut self, rel_path: &Path) {
         let Some(root) = self.model.loaded_tags_root() else {
-            self.model.status = "Copy to Another Kit needs a loaded tags folder".to_owned();
+            self.model.warning("Copy to Another Kit needs a loaded tags folder");
             return;
         };
         let source = root.join(rel_path);
         if !source.exists() {
-            self.model.status = format!("{} is no longer on disk", source.display());
+            self.model.warning(format!("{} is no longer on disk", source.display()));
             return;
         }
         let label = rel_path
@@ -371,7 +371,7 @@ impl Baboon {
         ctx: &egui::Context,
     ) {
         let Some(from_index) = self.model.kit_index(from) else {
-            self.model.status = "The kit these came from has closed".to_owned();
+            self.model.warning("The kit these came from has closed");
             return;
         };
         let from_name = crate::app::kits::kit_strip_label(&self.model.kits[from_index]);
@@ -391,7 +391,7 @@ impl Baboon {
         match target {
             KitTarget::Open(kit) => {
                 let Some(index) = self.model.kit_index(kit) else {
-                    self.model.status = "That kit has closed".to_owned();
+                    self.model.warning("That kit has closed");
                     return;
                 };
                 self.focus_kit(index);
@@ -406,7 +406,7 @@ impl Baboon {
                     .find(|profile| profile.id == id)
                     .cloned()
                 else {
-                    self.model.status = "That editing kit is no longer set up".to_owned();
+                    self.model.warning("That editing kit is no longer set up");
                     return;
                 };
                 // A refused load leaves the focus wherever it was, which need
@@ -438,25 +438,23 @@ impl Baboon {
     pub(in crate::app) fn picked_outside_kit(&mut self, picked: &Path, sources: &[PathBuf], copying: bool) {
         let kits = other_kits(&self.model, self.model.active);
         let Some((kit, rel)) = kit_holding(&kits, picked) else {
-            self.model.status = "That folder isn't in this kit. To copy into another kit, open it \
-                                 in Baboon or set it up under Editing Kits."
-                .to_owned();
+            self.model.warning("That folder isn't in this kit. To copy into another kit, open it \
+                                 in Baboon or set it up under Editing Kits.");
             return;
         };
         if let Some(refusal) = &kit.refusal {
-            self.model.status = refusal.clone();
+            self.model.warning(refusal.clone());
             return;
         }
         if !copying {
-            self.model.status = format!(
+            self.model.error(format!(
                 "Tags can't be moved into another kit. Copy them to {} instead, then delete them here.",
                 kit.name
-            );
+            ));
             return;
         }
         let [source] = sources else {
-            self.model.status =
-                "Copy one tag or folder at a time into another kit".to_owned();
+            self.model.warning("Copy one tag or folder at a time into another kit");
             return;
         };
         let target = kit.target.clone();
@@ -858,10 +856,10 @@ mod tests {
         let folder = source.path("objects\\props");
         let elsewhere = std::env::temp_dir();
         app.picked_outside_kit(&elsewhere, std::slice::from_ref(&folder), true);
-        assert!(app.model.status.starts_with("That folder isn't in this kit"), "{}", app.model.status);
+        assert!(app.model.status.text().starts_with("That folder isn't in this kit"), "{}", app.model.status);
         let inside = import_tags_root(&destination.root).join("objects");
         app.picked_outside_kit(&inside, std::slice::from_ref(&folder), false);
-        assert!(app.model.status.starts_with("Tags can't be moved into another kit"));
+        assert!(app.model.status.text().starts_with("Tags can't be moved into another kit"));
         app.picked_outside_kit(&inside, &[folder.clone(), folder.clone()], true);
         assert_eq!(app.model.status, "Copy one tag or folder at a time into another kit");
         assert!(app.dialogs.get::<TagImportDialog>().is_none());

@@ -159,7 +159,7 @@ impl Baboon {
                 } else if let Some(dialog) = self.dialogs.get_mut::<ModExportDialog>() {
                     // Every failure is said on the status line; the review
                     // keeps it too, beside the selection it was for.
-                    dialog.export_error = Some(self.model.status.clone());
+                    dialog.export_error = Some(self.model.status.text().to_owned());
                 }
             }
             ModsCommand::SaveReviewDiagnostic => self.save_review_diagnostic_to_picked_folder(),
@@ -237,7 +237,7 @@ mod tests {
         });
         app.apply_commands(&egui::Context::default());
         let review = app.dialogs.get::<ModExportDialog>().expect("the review stays open");
-        assert_eq!(review.export_error.as_deref(), Some(app.model.status.as_str()));
+        assert_eq!(review.export_error.as_deref(), Some(app.model.status.text()));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

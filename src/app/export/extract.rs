@@ -15,16 +15,15 @@ impl Baboon {
     /// expensive half of the job.
     pub(in crate::app) fn begin_dump_tag_references(&mut self, key: &str, _ctx: egui::Context) {
         let Some(source) = self.model.source() else {
-            self.model.status = "No tag source is loaded".to_owned();
+            self.model.warning("No tag source is loaded");
             return;
         };
         let Some(index) = source.reverse_dependencies.as_ref() else {
-            self.model.status = "Build the reference index first — Tools ▸ Build/Rebuild Reference Index"
-                .to_owned();
+            self.model.warning("Build the reference index first — Tools ▸ Build/Rebuild Reference Index");
             return;
         };
         let Some(root) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "That tag is no longer in the source".to_owned();
+            self.model.warning("That tag is no longer in the source");
             return;
         };
         // Asked first: the lookup below walks the whole entry set, which is
@@ -50,10 +49,10 @@ impl Baboon {
             }
         }
         let report = tag_reference_tree_text(index, &by_dependency_key, &root);
-        self.model.status = match fs::write(&output, report) {
-            Ok(()) => format!("Wrote {}", output.display()),
-            Err(error) => format!("Could not write {}: {error}", output.display()),
-        };
+        self.model.set_status(match fs::write(&output, report) {
+            Ok(()) => Status::info(format!("Wrote {}", output.display())),
+            Err(error) => Status::error(format!("Could not write {}: {error}", output.display())),
+        });
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
@@ -70,7 +69,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Dumping JSON for {}", entry.display_path);
+        self.model.info(format!("Dumping JSON for {}", entry.display_path));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             export_tag_json(&source, &entry, &output).map_err(|e| e.to_string())
@@ -89,7 +88,7 @@ impl Baboon {
         };
         let entries = entries_for_keys(source_data, keys);
         if entries.is_empty() {
-            self.model.status = "No loaded tags found in folder".to_owned();
+            self.model.warning("No loaded tags found in folder");
             return;
         }
         let source = source_data.source.clone();
@@ -99,7 +98,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Dumping {} loaded tag(s) to JSON", entries.len());
+        self.model.info(format!("Dumping {} loaded tag(s) to JSON", entries.len()));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             export_tag_json_entries(&source, &entries, &output).map_err(|e| e.to_string())
@@ -128,7 +127,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Dumping JSON for folder {label}");
+        self.model.info(format!("Dumping JSON for folder {label}"));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             export_loose_folder_json(&source, &rel_path, &names, &output)
@@ -149,7 +148,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Extracting raw tag {}", entry.display_path);
+        self.model.info(format!("Extracting raw tag {}", entry.display_path));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             extract_raw_tag(&source, &entry, &output).map_err(|e| e.to_string())
@@ -168,7 +167,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Extracting bitmap {}", entry.display_path);
+        self.model.info(format!("Extracting bitmap {}", entry.display_path));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             extract_bitmap_images(&source, &entry, &output).map_err(|e| e.to_string())
@@ -189,7 +188,7 @@ impl Baboon {
         };
         let entries = entries_for_keys(source_data, keys);
         if entries.is_empty() {
-            self.model.status = "No bitmap tags found".to_owned();
+            self.model.warning("No bitmap tags found");
             return;
         }
         let source = source_data.source.clone();
@@ -200,10 +199,10 @@ impl Baboon {
         let Some(output) = dialog.pick_folder() else {
             return;
         };
-        self.model.status = match entries.as_slice() {
+        self.model.info(match entries.as_slice() {
             [entry] if !folder => format!("Extracting bitmap source for {}", entry.display_path),
             entries => format!("Extracting {} bitmap source(s)", entries.len()),
-        };
+        });
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             match entries.as_slice() {
@@ -222,7 +221,7 @@ impl Baboon {
         };
         let entries = entries_for_keys(source_data, keys);
         if entries.is_empty() {
-            self.model.status = "No bitmap tags found in folder".to_owned();
+            self.model.warning("No bitmap tags found in folder");
             return;
         }
         let source = source_data.source.clone();
@@ -232,7 +231,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Extracting {} bitmap tag(s)", entries.len());
+        self.model.info(format!("Extracting {} bitmap tag(s)", entries.len()));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             extract_bitmap_entries(&source, &entries, &output).map_err(|e| e.to_string())
@@ -250,7 +249,7 @@ impl Baboon {
             .filter(|entry| crate::app::editor::is_sound_group(entry.group_tag))
             .collect();
         if entries.is_empty() {
-            self.model.status = "No loaded sound tags found".to_owned();
+            self.model.warning("No loaded sound tags found");
             return;
         }
 
@@ -260,7 +259,7 @@ impl Baboon {
                 let game = self.model.source().and_then(|source| source.game);
                 let selected_language = self.audio.language.clone();
                 let Some(layout) = self.model.kit_layout_for(self.model.active) else {
-                    self.model.status = "Could not resolve the editing kit's data folder".to_owned();
+                    self.model.error("Could not resolve the editing kit's data folder");
                     return;
                 };
                 let mut items = Vec::new();
@@ -288,11 +287,11 @@ impl Baboon {
                     }
                 }
                 if items.is_empty() {
-                    self.model.status = if read_errors > 0 {
-                        format!("Could not read {read_errors} sound tag(s)")
+                    self.model.set_status(if read_errors > 0 {
+                        Status::error(format!("Could not read {read_errors} sound tag(s)"))
                     } else {
-                        "The selected sound tags contain no extractable audio".to_owned()
-                    };
+                        Status::warning("The selected sound tags contain no extractable audio")
+                    });
                     return;
                 }
                 let count = entries.len();
@@ -365,7 +364,7 @@ impl Baboon {
                     }
                 }
                 if items.is_empty() {
-                    self.model.status = "The selected sound tags have no audio bound".to_owned();
+                    self.model.warning("The selected sound tags have no audio bound");
                     return;
                 }
                 self.export.pending_sound_extract = Some(crate::app::export::sound_extract::ExtractRequest {
@@ -376,8 +375,7 @@ impl Baboon {
                 });
             }
             _ => {
-                self.model.status =
-                    "Sound extraction requires an editing-kit or container source".to_owned();
+                self.model.warning("Sound extraction requires an editing-kit or container source");
             }
         }
     }
@@ -391,7 +389,7 @@ impl Baboon {
     /// scoped twin below carries no such gate, because it is bounded and aimed.
     pub(in crate::app) fn begin_extract_all_container_tags(&mut self, _ctx: egui::Context) {
         if !self.model.prefs.expert_mode {
-            self.model.status = "Extracting all tags requires Expert mode".to_owned();
+            self.model.warning("Extracting all tags requires Expert mode");
             return;
         }
         self.raise_container_dump_confirm(ContainerDumpScope::AllShipped, "Extract All Tags");
@@ -413,14 +411,14 @@ impl Baboon {
     /// destination, and keep that destination out of the game's own Paks folder.
     pub(in crate::app) fn raise_container_dump_confirm(&mut self, scope: ContainerDumpScope, dialog_title: &str) {
         if self.export.container_dump_job.is_some() {
-            self.model.status = "An extraction is already running".to_owned();
+            self.model.warning("An extraction is already running");
             return;
         }
         let Some(source_data) = self.model.source() else {
             return;
         };
         let TagSource::IoStoreContainerSet { root, .. } = &source_data.source else {
-            self.model.status = "Extracting tags needs a Campaign Evolved container".to_owned();
+            self.model.warning("Extracting tags needs a Campaign Evolved container");
             return;
         };
         let root = root.clone();
@@ -428,14 +426,14 @@ impl Baboon {
         // set — there is no background scan to wait on first.
         let total = container_dump_entries(&source_data.entries, &scope).len();
         if total == 0 {
-            self.model.status = match &scope {
+            self.model.warning(match &scope {
                 ContainerDumpScope::AllShipped => {
                     "This workspace has no container tags to extract".to_owned()
                 }
                 ContainerDumpScope::Folder { label, .. } => {
                     format!("{label} has no shipped tags to extract")
                 }
-            };
+            });
             return;
         }
         let Some(output) = rfd::FileDialog::new().set_title(dialog_title).pick_folder() else {
@@ -444,11 +442,11 @@ impl Baboon {
         // Files landing in the game's own Paks folder would be found by the next
         // mount and are a nuisance to unpick by hand.
         if crate::core::tag_key::path_within(&output, &root) {
-            self.model.status = format!(
+            self.model.warning(format!(
                 "Choose a folder outside {} — extracting into the game's own Paks folder would \
                  leave the extracted tags beside its containers",
                 root.display()
-            );
+            ));
             return;
         }
         self.dialogs.open(ContainerDumpConfirm {
@@ -468,7 +466,7 @@ impl Baboon {
         ctx: &egui::Context,
     ) {
         if self.export.container_dump_job.is_some() {
-            self.model.status = "An extraction is already running".to_owned();
+            self.model.warning("An extraction is already running");
             return;
         }
         let Some(index) = self.model.kit_index(kit) else {
@@ -489,14 +487,14 @@ impl Baboon {
             .collect();
         let total = entries.len();
         if total == 0 {
-            self.model.status = match &scope {
+            self.model.warning(match &scope {
                 ContainerDumpScope::AllShipped => {
                     "This workspace has no container tags to extract".to_owned()
                 }
                 ContainerDumpScope::Folder { label, .. } => {
                     format!("{label} has no shipped tags to extract")
                 }
-            };
+            });
             return;
         }
         let stamp = KitStamp {
@@ -512,7 +510,7 @@ impl Baboon {
             started: std::time::Instant::now(),
             cancel: cancel.clone(),
         });
-        self.model.status = format!("Extracting {total} tag(s) to {}", output.display());
+        self.model.info(format!("Extracting {total} tag(s) to {}", output.display()));
         let tx = self.tx.clone();
         let worker_ctx = ctx.clone();
         spawn_worker(&self.tx, ctx, move || {
@@ -570,7 +568,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Extracting geometry from {}", entry.display_path);
+        self.model.info(format!("Extracting geometry from {}", entry.display_path));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             extract_geometry_for_entry(&source, &entry, &output, target)
@@ -590,7 +588,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Extracting import info from {}", entry.display_path);
+        self.model.info(format!("Extracting import info from {}", entry.display_path));
         let tx = self.tx.clone();
         let is_model = entry.group_tag == u32::from_be_bytes(*b"hlmt");
         spawn_export(&tx, ctx, move || {
@@ -620,7 +618,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Extracting animations from {}", entry.display_path);
+        self.model.info(format!("Extracting animations from {}", entry.display_path));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             extract_animations_for_entry(&source, &entry, &output, target)
@@ -644,7 +642,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Extracting source shaders from {}", entry.display_path);
+        self.model.info(format!("Extracting source shaders from {}", entry.display_path));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             extract_material_shader_sources(&source, &entry, &output)
@@ -664,7 +662,7 @@ impl Baboon {
         };
         let entries = entries_for_keys(source_data, keys);
         if entries.is_empty() {
-            self.model.status = "No material shaders found in folder".to_owned();
+            self.model.warning("No material shaders found in folder");
             return;
         }
         let source = source_data.source.clone();
@@ -674,10 +672,10 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!(
+        self.model.info(format!(
             "Extracting source shaders from {} material shader(s)",
             entries.len()
-        );
+        ));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             extract_material_shader_source_entries(&source, &entries, &output)
@@ -689,7 +687,7 @@ impl Baboon {
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn begin_extract_scenario_scripts(&mut self, key: &str, ctx: &egui::Context) {
         if !self.model.active_game_is_campaign_evolved() {
-            self.model.status = "Script extraction is only available for Campaign Evolved".to_owned();
+            self.model.warning("Script extraction is only available for Campaign Evolved");
             return;
         }
         let Some((source, entry)) = self.model.export_context(key) else {
@@ -701,7 +699,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Extracting scripts from {}", entry.display_path);
+        self.model.info(format!("Extracting scripts from {}", entry.display_path));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             extract_scenario_scripts(&source, &entry, &output).map_err(|e| e.to_string())
@@ -720,15 +718,15 @@ impl Baboon {
             return;
         }
         if !self.model.active_game_is_campaign_evolved() {
-            self.model.status = "Script import is only available for Campaign Evolved".to_owned();
+            self.model.warning("Script import is only available for Campaign Evolved");
             return;
         }
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "Tag is no longer in the browser".to_owned();
+            self.model.warning("Tag is no longer in the browser");
             return;
         };
         if !is_scenario_group(entry.group_tag) {
-            self.model.status = "Script import is only available for scenario tags".to_owned();
+            self.model.warning("Script import is only available for scenario tags");
             return;
         }
         let Some(folder) = rfd::FileDialog::new()
@@ -740,21 +738,21 @@ impl Baboon {
 
         if !self.model.kits[self.model.active].parsed_tags.contains_key(key) {
             let Some(source) = self.model.source().map(|source| source.source.clone()) else {
-                self.model.status = "No tag source is loaded".to_owned();
+                self.model.warning("No tag source is loaded");
                 return;
             };
-            self.model.status = format!("Loading {}", entry.display_path);
+            self.model.info(format!("Loading {}", entry.display_path));
             match read_entry(&source, &entry) {
                 Ok(tag) => self.insert_read_document(self.model.active, key, tag),
                 Err(error) => {
-                    self.model.status = format!("Could not load {}: {error:#}", entry.display_path);
+                    self.model.error(format!("Could not load {}: {error:#}", entry.display_path));
                     return;
                 }
             }
         }
 
         let Some(document) = self.model.kits[self.model.active].parsed_tags.get_mut(key) else {
-            self.model.status = "Load the tag before importing scripts".to_owned();
+            self.model.warning("Load the tag before importing scripts");
             return;
         };
         match replace_scenario_scripts(&mut document.tag, &folder) {
@@ -762,11 +760,11 @@ impl Baboon {
                 document.dirty.touch();
                 self.kit_and_view(self.model.active).open_tag_pane(key);
                 self.model.kits[self.model.active].selected_key = Some(key.to_owned());
-                self.model.status = format!("{message} (unsaved)");
+                self.model.info(format!("{message} (unsaved)"));
             }
             // A failed read leaves the block untouched — `replace_scenario_scripts`
             // reads the whole folder before it clears anything.
-            Err(error) => self.model.status = format!("Could not import scripts: {error:#}"),
+            Err(error) => self.model.error(format!("Could not import scripts: {error:#}")),
         }
     }
 
@@ -782,7 +780,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Extracting HLSL include from {}", entry.display_path);
+        self.model.info(format!("Extracting HLSL include from {}", entry.display_path));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             extract_hlsl_include_source(&source, &entry, &output).map_err(|e| e.to_string())
@@ -801,7 +799,7 @@ impl Baboon {
         };
         let entries = entries_for_keys(source_data, keys);
         if entries.is_empty() {
-            self.model.status = "No HLSL includes found in folder".to_owned();
+            self.model.warning("No HLSL includes found in folder");
             return;
         }
         let source = source_data.source.clone();
@@ -811,7 +809,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Extracting {} HLSL include(s)", entries.len());
+        self.model.info(format!("Extracting {} HLSL include(s)", entries.len()));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || {
             extract_hlsl_include_entries(&source, &entries, &output).map_err(|e| e.to_string())

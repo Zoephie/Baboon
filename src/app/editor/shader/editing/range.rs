@@ -445,7 +445,7 @@ pub(super) fn draw_shader_range_values(
                     }
                     Err(error) => {
                         if let Some(status) = edit.status.as_deref_mut() {
-                            *status = error;
+                            *status = Status::error(error);
                         }
                     }
                 }

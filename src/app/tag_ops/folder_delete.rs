@@ -150,7 +150,7 @@ impl Baboon {
                 self.dialogs.open(confirm);
                 if needs_index { self.begin_build_reverse_dependencies(ctx, false); }
             }
-            Err(error) => self.model.status = error,
+            Err(error) => self.model.error(error),
         }
     }
 
@@ -158,18 +158,18 @@ impl Baboon {
         let Some(confirm) = self.dialogs.close::<DeleteFolderConfirm>() else { return; };
         if !self.focus_navigation_kit(confirm.kit) || self.refuse_read_only_edit(self.model.active) { return; }
         if self.model.loaded_tags_root().as_ref() != Some(&confirm.root) {
-            self.model.status = "The folder's source has changed; deletion was cancelled".into();
+            self.model.warning("The folder's source has changed; deletion was cancelled");
             return;
         }
         if self.tag_ops.folder_refactor.is_some() || referrers(&self.model, &confirm).is_none() {
-            self.model.status = "Wait for the folder operation or reference check to finish before deleting".into();
+            self.model.warning("Wait for the folder operation or reference check to finish before deleting");
             return;
         }
         let stamp = self.model.kit_stamp();
         let game = self.model.source().and_then(|source| source.game);
         let recovery_target = match self.prepare_loose_recovery_target(self.model.active) {
             Ok(target) => target,
-            Err(error) => { self.model.status = error; return; }
+            Err(error) => { self.model.error(error); return; }
         };
         let names = self.model.names().clone();
         let tx = self.tx.clone();
@@ -190,7 +190,7 @@ impl Baboon {
         self.tag_ops.folder_refactor = None;
         let done = match result {
             Ok(done) => done,
-            Err(error) => { self.model.status = error; return; }
+            Err(error) => { self.model.error(error); return; }
         };
         // By kit id and tags folder, not by generation: the folder is already
         // gone from disk, and anything that moved the generation while the job
@@ -241,8 +241,9 @@ impl Baboon {
                 browser.reveal_target = None;
             }
         }
-        self.model.status = format!("Deleted {} ({} tags) — moved to {}{}", tag_path::relative_tag_path(&done.relative),
-            done.keys.len(), done.destination.display(), done.warning.map(|warning| format!("; {warning}")).unwrap_or_default());
+        let kind = if done.warning.is_some() { StatusKind::Warning } else { StatusKind::Info };
+        self.model.set_status(Status::new(kind, format!("Deleted {} ({} tags) — moved to {}{}", tag_path::relative_tag_path(&done.relative),
+            done.keys.len(), done.destination.display(), done.warning.map(|warning| format!("; {warning}")).unwrap_or_default())));
         ctx.request_repaint();
     }
 }
@@ -507,7 +508,7 @@ mod tests {
             app.tag_ops.folder_refactor.is_none()
         });
         assert!(!kit.root.join("doomed").exists(), "{}", app.model.status);
-        let destination = PathBuf::from(app.model.status.split(" — moved to ").nth(1).unwrap());
+        let destination = PathBuf::from(app.model.status.text().split(" — moved to ").nth(1).unwrap());
         assert!(destination.starts_with(custom.canonicalize().unwrap()));
         assert_eq!(
             fs::read(destination.join("readme.txt")).unwrap(),
@@ -542,7 +543,7 @@ mod tests {
         crate::app::loose_fixture::pump_until(&mut app, "folder delete", |app| app.tag_ops.folder_refactor.is_none());
         assert!(!kit.root.join("doomed").exists(), "{}", app.model.status);
         assert_eq!(app.model.source().unwrap().full_entry_set().len(), 1);
-        let destination = PathBuf::from(app.model.status.split(" — moved to ").nth(1).expect("recovery location"));
+        let destination = PathBuf::from(app.model.status.text().split(" — moved to ").nth(1).expect("recovery location"));
         assert!(destination.starts_with(recovery.canonicalize().unwrap()));
         assert!(destination.join("render.render_model").is_file());
         let _ = fs::remove_dir_all(&kit.base);

@@ -336,12 +336,12 @@ impl Baboon {
             self.focus_kit(index);
             match self.save_tag_by_key(&key) {
                 Ok(path) => {
-                    self.model.status = format!("Saved {}", path.display());
+                    self.model.info(format!("Saved {}", path.display()));
                     // The save the save-changes prompt (closing a tab,
                     // quitting) stopped on: carry on with it.
                     self.resume_save_changes_prompt(ctx);
                 }
-                Err(error) => self.model.status = format!("Save failed: {error}"),
+                Err(error) => self.model.error(format!("Save failed: {error}")),
             }
             return;
         }
@@ -959,7 +959,7 @@ mod tests {
         let kit = &app.model.kits[0];
         assert!(kit.disk.notices.is_empty());
         assert!(!kit.parsed_tags[&key].dirty.is_set());
-        assert!(app.model.status.starts_with("Saved "), "{}", app.model.status);
+        assert!(app.model.status.text().starts_with("Saved "), "{}", app.model.status);
     }
 
     /// The save backstop: a file changed while Baboon kept the focus, so no

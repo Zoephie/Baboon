@@ -769,7 +769,7 @@ fn ask_snapshot(
     }
     let Some(source) = &state.snapshot_source else {
         state.snapshot = SnapshotPhase::Idle;
-        state.snapshot_message = Some("The preview has drawn nothing to copy yet".to_owned());
+        state.snapshot_message = Some(crate::app::status::Status::warning("The preview has drawn nothing to copy yet"));
         return None;
     };
     if !source.shows(geometry_id, textures_id) {
@@ -793,7 +793,7 @@ fn follow_snapshot(ctx: &egui::Context, state: &mut ModelPreviewState) {
                 state.snapshot = SnapshotPhase::Copying(super::snapshot::copy_to_clipboard(image, notes, ctx));
             }
             Some(Err(error)) => {
-                state.snapshot_message = Some(format!("Could not snapshot the preview: {error}"));
+                state.snapshot_message = Some(crate::app::status::Status::error(format!("Could not snapshot the preview: {error}")));
                 state.snapshot = SnapshotPhase::Idle;
             }
             None => ctx.request_repaint(),

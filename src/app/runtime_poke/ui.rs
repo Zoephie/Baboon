@@ -66,13 +66,13 @@ impl Baboon {
             .get::<PokeDialog>()
             .is_some_and(|dialog| matches!(dialog.state, PokeDialogState::Writing));
         if self.poke.poke_direct_running || self.poke.poke_undo_running || writing {
-            self.model.status = "A runtime poke or undo is already in progress".to_owned();
+            self.model.warning("A runtime poke or undo is already in progress");
             return;
         }
         let request = match self.current_poke_request() {
             Ok(request) => request,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -86,7 +86,7 @@ impl Baboon {
             prior,
         } = request;
         let tx = self.tx.clone();
-        self.model.status = "Preparing runtime poke…".to_owned();
+        self.model.info("Preparing runtime poke…");
         let preflight = next_poke_preflight();
         self.dialogs.open(PokeDialog {
             kit,
@@ -121,13 +121,13 @@ impl Baboon {
             || self.poke.poke_undo_running
             || self.dialogs.get::<PokeDialog>().is_some()
         {
-            self.model.status = "A runtime poke or undo is already in progress".to_owned();
+            self.model.warning("A runtime poke or undo is already in progress");
             return;
         }
         let request = match self.current_poke_request() {
             Ok(request) => request,
             Err(error) => {
-                self.model.status = format!("Poke failed: {error}");
+                self.model.error(format!("Poke failed: {error}"));
                 return;
             }
         };
@@ -141,7 +141,7 @@ impl Baboon {
             prior,
         } = request;
         self.poke.poke_direct_running = true;
-        self.model.status = "Poking current tag…".to_owned();
+        self.model.info("Poking current tag…");
         let panic_key = key.clone();
         spawn_worker(
             &self.tx,
@@ -176,7 +176,7 @@ impl Baboon {
         let kit = dialog.kit;
         let key = dialog.key.clone();
         dialog.state = PokeDialogState::Writing;
-        self.model.status = "Poking current tag…".to_owned();
+        self.model.info("Poking current tag…");
         let panic_key = key.clone();
         spawn_worker(
             &self.tx,
@@ -199,11 +199,11 @@ impl Baboon {
             || self.poke.poke_direct_running
             || self.dialogs.get::<PokeDialog>().is_some()
         {
-            self.model.status = "A runtime poke or undo is already in progress".to_owned();
+            self.model.warning("A runtime poke or undo is already in progress");
             return;
         }
         let Some(last) = self.poke.last_poke.take() else {
-            self.model.status = "There is no runtime poke to undo".to_owned();
+            self.model.warning("There is no runtime poke to undo");
             return;
         };
         // The next Undo Last Poke takes the poke before this one, on another
@@ -254,25 +254,25 @@ impl Baboon {
         let (state, status) = match result {
             Ok(plan) => {
                 let status = if plan.patches.is_empty() {
-                    "Runtime poke preflight: no changed fields".to_owned()
+                    Status::info("Runtime poke preflight: no changed fields")
                 } else {
-                    format!(
+                    Status::info(format!(
                         "Runtime poke ready: {} field change(s), {} byte(s)",
                         plan.patches.len(),
                         plan.byte_count()
-                    )
+                    ))
                 };
                 (PokeDialogState::Ready(Box::new(plan)), status)
             }
             Err(error) => {
-                let status = format!("Poke failed: {error}");
+                let status = Status::error(format!("Poke failed: {error}"));
                 (PokeDialogState::Error(error), status)
             }
         };
         if let Some(dialog) = self.dialogs.get_mut::<PokeDialog>() {
             dialog.state = state;
         }
-        self.model.status = status;
+        self.model.set_status(status);
     }
 
     pub(in crate::app) fn handle_poke_write(
@@ -293,13 +293,13 @@ impl Baboon {
         match result {
             Ok((last, report)) => {
                 self.poke.record(last);
-                self.model.status = report.status();
+                self.model.info(report.status());
                 if this_dialog {
                     self.dialogs.close::<PokeDialog>();
                 }
             }
             Err(error) => {
-                self.model.status = format!("Poke failed: {error}");
+                self.model.error(format!("Poke failed: {error}"));
                 if this_dialog
                     && let Some(dialog) = self.dialogs.get_mut::<PokeDialog>()
                 {
@@ -332,17 +332,17 @@ impl Baboon {
                 // status line has to name the tag the poke landed on, or "poked" is
                 // not enough to know what to undo.
                 let status = report.status();
-                self.model.status = if shown_in_dialog {
+                self.model.info(if shown_in_dialog {
                     status
                 } else {
                     format!("{status} — {target}")
-                };
+                });
             }
             Ok(None) => {
-                self.model.status = "Poke complete: no changed fields".to_owned();
+                self.model.info("Poke complete: no changed fields");
             }
             Err(error) => {
-                self.model.status = format!("Poke failed: {error}");
+                self.model.error(format!("Poke failed: {error}"));
             }
         }
     }
@@ -354,9 +354,9 @@ impl Baboon {
     ) {
         self.poke.poke_undo_running = false;
         match result {
-            Ok(report) => self.model.status = report.status(),
+            Ok(report) => self.model.info(report.status()),
             Err(error) => {
-                self.model.status = format!("Undo Last Poke failed: {error}");
+                self.model.error(format!("Undo Last Poke failed: {error}"));
                 // A failed undo is intentionally not offered again. Its
                 // process-bound state may now be only partially applicable.
                 // An undo that crashed is the exception: its record comes back
@@ -486,7 +486,7 @@ impl Dialog for PokeDialog {
         self.dont_ask = dont_ask;
         if !open || close {
             if cancellable {
-                cx.set_status("Runtime poke cancelled");
+                cx.set_status(Status::info("Runtime poke cancelled"));
             }
             return false;
         }

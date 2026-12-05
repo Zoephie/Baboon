@@ -573,7 +573,7 @@ impl Baboon {
                 )
             });
             self.invalidate_tag_caches_in(kit_index, &table.tag_key);
-            self.model.status = format!("Reorganized {} (unsaved)", table.request.label);
+            self.model.info(format!("Reorganized {} (unsaved)", table.request.label));
             ctx.request_repaint();
             Ok(())
         })();

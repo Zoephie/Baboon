@@ -679,7 +679,7 @@ pub(in crate::app) struct FieldEditContext<'a> {
     pub(in crate::app) tag_reference_catalog: Option<TagReferenceCatalog<'a>>,
     /// Shared state for the movable Campaign Evolved reference-picker window.
     pub(in crate::app) tag_reference_picker: &'a mut Option<TagReferencePickerState>,
-    pub(in crate::app) status: Option<&'a mut String>,
+    pub(in crate::app) status: Option<&'a mut Status>,
     pub(in crate::app) editable: bool,
     /// The kit's open tags, by reference: the shader grid reads a template
     /// open in another tab with its unsaved edits. `None` where there are

@@ -23,7 +23,7 @@ impl Baboon {
             return;
         }
         let Some(key) = self.history_target() else {
-            self.model.status = "Nothing to undo".to_owned();
+            self.model.warning("Nothing to undo");
             return;
         };
         if self.refuse_while_reloading(&key) { return; }
@@ -46,7 +46,7 @@ impl Baboon {
             return;
         }
         let Some(key) = self.history_target() else {
-            self.model.status = "Nothing to redo".to_owned();
+            self.model.warning("Nothing to redo");
             return;
         };
         if self.refuse_while_reloading(&key) { return; }
@@ -63,13 +63,13 @@ impl Baboon {
             (if redo { doc.journal.peek_redo() } else { doc.journal.peek_undo() }).cloned()
         });
         let Some(bytes) = peeked else {
-            self.model.status = format!("Nothing to {}", verb.to_ascii_lowercase());
+            self.model.warning(format!("Nothing to {}", verb.to_ascii_lowercase()));
             return;
         };
         let tag = match self.parse_snapshot(key, &bytes) {
             Ok(tag) => tag,
             Err(error) => {
-                self.model.status = format!("{verb} failed: {error}");
+                self.model.error(format!("{verb} failed: {error}"));
                 return;
             }
         };
@@ -83,7 +83,7 @@ impl Baboon {
             // back to it; said rather than discovered on the next keypress.
             if lost {
                 let back = if redo { "undone" } else { "redone" };
-                self.model.status = format!("{verb}: {label} (this step cannot be {back})");
+                self.model.error(format!("{verb}: {label} (this step cannot be {back})"));
             }
         }
     }
@@ -114,7 +114,7 @@ impl Baboon {
         }
         let active = self.model.active;
         self.invalidate_tag_caches_in(active, key);
-        self.model.status = format!("{verb}: {label}");
+        self.model.info(format!("{verb}: {label}"));
     }
 
     /// The document Undo and Redo act on: one a window over the tabs claimed
@@ -136,7 +136,7 @@ impl Baboon {
     pub(in crate::app) fn refuse_while_reloading(&mut self, key: &str) -> bool {
         let reloading = self.model.kits[self.model.active].loading_tags.contains(key);
         if reloading {
-            self.model.status = RELOADING_REFUSAL.to_owned();
+            self.model.warning(RELOADING_REFUSAL);
         }
         reloading
     }
@@ -153,10 +153,10 @@ impl Baboon {
         match restored {
             Some((bytes, label)) => match self.parse_snapshot(key, &bytes) {
                 Ok(tag) => self.install_restored_tag(key, tag, &label, verb),
-                Err(error) => self.model.status = format!("{verb} failed: {error}"),
+                Err(error) => self.model.error(format!("{verb} failed: {error}")),
             },
             None => {
-                self.model.status = format!("Nothing to {}", verb.to_ascii_lowercase());
+                self.model.warning(format!("Nothing to {}", verb.to_ascii_lowercase()));
             }
         }
     }
@@ -286,7 +286,7 @@ mod tests {
         assert!(!app.can_undo_current(), "the Edit menu's Undo is disabled");
         app.undo_current_tag();
         assert!(can_undo_tag(&app), "the tag's history is untouched");
-        assert!(app.model.status.contains("reloading"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("reloading"), "{}", app.model.status);
         app.model.kits[0].loading_tags.clear();
         app.undo_current_tag();
         assert!(!can_undo_tag(&app));
@@ -304,7 +304,7 @@ mod tests {
             .journal
             .push_undo_bytes_for_test(b"not a tag".to_vec(), "Broken");
         app.undo_current_tag();
-        assert!(app.model.status.starts_with("Undo failed"), "{}", app.model.status);
+        assert!(app.model.status.text().starts_with("Undo failed"), "{}", app.model.status);
         let journal = &app.model.kits[0].parsed_tags[KEY].journal;
         assert!(journal.can_undo(), "the broken step is still there");
         assert!(!journal.can_redo(), "nothing was stepped past");

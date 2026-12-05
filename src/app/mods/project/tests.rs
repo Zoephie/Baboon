@@ -606,7 +606,7 @@ fn an_autosave_that_panics_is_no_longer_in_flight() {
     );
     let project = app.model.kits[0].project.active.as_ref().unwrap();
     assert_eq!(project.save_in_flight, None);
-    assert!(app.model.status.contains("crashed"), "{}", app.model.status);
+    assert!(app.model.status.text().contains("crashed"), "{}", app.model.status);
     let _ = fs::remove_file(&recovery);
 }
 
@@ -1216,7 +1216,7 @@ fn an_overlay_that_cannot_be_placed_is_not_retried_every_frame() {
         .unwrap()
         .pending_new_overlays;
     assert!(queue.is_empty(), "dropped from the retry queue");
-    assert!(app.model.status.contains("Could not restore 1"), "{}", app.model.status);
+    assert!(app.model.status.text().contains("Could not restore 1"), "{}", app.model.status);
 }
 
 // Characterization of Campaign Evolved project persistence and mod-export
@@ -2151,7 +2151,7 @@ fn a_project_staged_for_another_source_is_not_applied() {
         source: Some(elsewhere),
     });
     app.apply_pending_campaign_project(0, 2.0, &ctx());
-    assert!(app.model.status.contains("was opened for"), "{}", app.model.status);
+    assert!(app.model.status.text().contains("was opened for"), "{}", app.model.status);
     assert!(app.model.kits[0].project.pending.is_none(), "taken, not left waiting");
     assert!(
         app.model.kits[0].project.active.as_ref().is_none_or(|project| project.project_path.is_none()),
@@ -2606,7 +2606,7 @@ fn the_export_review_lists_the_stash_and_refuses_what_it_cannot_write() {
     let write = |app: &mut Baboon, included: &[&str], output: &Path| {
         let included = included.iter().map(|id| (*id).to_owned()).collect();
         app.write_reviewed_mod(&snapshot, &included, output, &ctx());
-        app.model.status.clone()
+        app.model.status.text().to_owned()
     };
     assert_eq!(write(&mut app, &[], &output), "Nothing selected to export");
     // The tag left out is counted, not passed over in silence: a

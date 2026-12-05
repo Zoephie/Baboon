@@ -499,13 +499,11 @@ impl Baboon {
     pub(in crate::app) fn open_git_review(&mut self, ctx: &egui::Context) {
         let kit = self.model.active;
         if !self.model.kits[kit].source.as_ref().is_some_and(|source| source.source.is_loose_folder()) {
-            self.model.status = "Git Review is available for folder-based editing kits".to_owned();
+            self.model.info("Git Review is available for folder-based editing kits");
             return;
         }
         if !self.model.git_review_enabled_for_kit(kit) {
-            self.model.status =
-                "Enable Tracked in Git in this editing kit's settings to use Git Review"
-                    .to_owned();
+            self.model.info("Enable Tracked in Git in this editing kit's settings to use Git Review");
             return;
         }
         self.kit_and_view(kit).open_tag_pane(GIT_REVIEW_KEY);
@@ -654,14 +652,14 @@ impl Baboon {
         // Only a file inside this kit's tags folder is one of its tags; a
         // path climbing out of it would be added to the browser as one.
         if !path_stays_inside(root, &absolute) {
-            self.model.status = format!(
+            self.model.warning(format!(
                 "{} is not in this editing kit's tags folder",
                 native_git_display_path(path)
-            );
+            ));
             return;
         }
         if !absolute.is_file() {
-            self.model.status = format!("Cannot open deleted tag {}", native_git_display_path(path));
+            self.model.error(format!("Cannot open deleted tag {}", native_git_display_path(path)));
             return;
         }
         let mut key = file_entry_key(&absolute);
@@ -675,10 +673,10 @@ impl Baboon {
                     .flatten()
             });
             let Some(entry) = new_entry else {
-                self.model.status = format!(
+                self.model.error(format!(
                     "Cannot find tag {} in the loaded editing kit",
                     native_git_display_path(path)
-                );
+                ));
                 return;
             };
             // The entry is keyed by the path as the disk spells it, which can

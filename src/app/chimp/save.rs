@@ -69,7 +69,7 @@ impl Baboon {
             .filter(|document| document.dirty)
             .count();
         if dirty == 0 {
-            self.model.status = "Chimp has no modified packages to save".to_owned();
+            self.model.warning("Chimp has no modified packages to save");
             return false;
         }
         // Already open for this kit (Ctrl+S or the pane's button again while
@@ -84,7 +84,7 @@ impl Baboon {
             return true;
         }
         let Some(folder) = self.model.chimp_default_output_folder(kit_index) else {
-            self.model.status = "Chimp does not have a Paks output folder".to_owned();
+            self.model.warning("Chimp does not have a Paks output folder");
             return false;
         };
         self.dialogs.open(ChimpSaveDialog {
@@ -115,7 +115,7 @@ impl Baboon {
                 kit,
                 packages,
                 pending_action: Some(action),
-                error: Some(self.model.status.clone()),
+                error: Some(self.model.status.text().to_owned()),
             });
         }
     }
@@ -133,7 +133,7 @@ impl Baboon {
         match self.discard_chimp_packages(index, &prompt.packages) {
             Ok(count) => {
                 self.focus_kit(index);
-                self.model.status = format!("Discarded {count} modified Chimp package(s)");
+                self.model.info(format!("Discarded {count} modified Chimp package(s)"));
                 if let Some(action) = prompt.pending_action {
                     self.request_close_action(action, ctx);
                 }
@@ -168,7 +168,7 @@ impl Baboon {
                     // folder chosen in Settings all the same.
                     self.model.prefs.chimp_output_dir = folder;
                 } else if let Some(action) = pending_close_action {
-                    let reason = self.model.status.clone();
+                    let reason = self.model.status.text().to_owned();
                     self.finish_chimp_close_after_save(kit_index, action, Some(reason), ctx);
                 }
             }
@@ -176,17 +176,15 @@ impl Baboon {
             // the app that edits the installed game's own containers, and it
             // should not be reachable by any route expert mode has not opened.
             ChimpSaveAction::Overwrite if !self.model.prefs.expert_mode => {
-                self.model.status =
-                    "Overwriting the game's own PAKs needs expert mode — save this as a mod \
-                     instead"
-                        .to_owned();
+                self.model.warning("Overwriting the game's own PAKs needs expert mode — save this as a mod \
+                     instead");
             }
             ChimpSaveAction::Overwrite => {
                 let action = ChimpSaveAction::Overwrite;
                 if !self.begin_chimp_write(kit_index, action, pending_close_action.clone(), ctx)
                     && let Some(action) = pending_close_action
                 {
-                    let reason = self.model.status.clone();
+                    let reason = self.model.status.text().to_owned();
                     self.finish_chimp_close_after_save(kit_index, action, Some(reason), ctx);
                 }
             }
@@ -237,26 +235,26 @@ impl Baboon {
     ) -> bool {
         let kit = self.model.kits[kit_index].id;
         if self.chimp.chimp_writes.contains_key(&kit) {
-            self.model.status = "A Chimp save is already running".to_owned();
+            self.model.warning("A Chimp save is already running");
             return false;
         }
         let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
             // Said, not only refused: a close waiting on this save shows the
             // status as its reason, and would otherwise show whatever was last
             // there.
-            self.model.status = "Chimp is not mounted, so its packages cannot be saved".to_owned();
+            self.model.error("Chimp is not mounted, so its packages cannot be saved");
             return false;
         };
         let world = world.clone();
         let rebuilt = match self.model.rebuild_dirty_chimp_documents(kit_index, &world) {
             Ok(rebuilt) => rebuilt,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return false;
             }
         };
         if rebuilt.is_empty() {
-            self.model.status = "Chimp has no modified packages to save".to_owned();
+            self.model.warning("Chimp has no modified packages to save");
             return false;
         }
         match action {
@@ -264,10 +262,10 @@ impl Baboon {
                 if let Some(parent) = output.parent()
                     && let Err(error) = fs::create_dir_all(parent)
                 {
-                    self.model.status = format!("Could not create {}: {error}", parent.display());
+                    self.model.error(format!("Could not create {}: {error}", parent.display()));
                     return false;
                 }
-                self.model.status = format!("Building {}…", output.display());
+                self.model.info(format!("Building {}…", output.display()));
                 // Staged under the output's own file name: the writer stamps
                 // CityHash64 of the file stem into the container as its id.
                 let temporary = staging_utoc_for(&output);
@@ -327,12 +325,12 @@ impl Baboon {
                                     );
                                 }
                             }
-                            self.model.status = failure.to_string();
+                            self.model.error(failure.to_string());
                             return false;
                         }
                     }
                 }
-                self.model.status = format!("Overwriting {} source container(s)…", groups.len());
+                self.model.info(format!("Overwriting {} source container(s)…", groups.len()));
                 let panic_leases = leases.clone();
                 spawn_worker(
                     &self.tx,
@@ -436,7 +434,7 @@ impl Baboon {
     fn finish_chimp_write(&mut self, kit: KitId, saved: bool, ctx: &egui::Context) {
         let pending = self.chimp.chimp_writes.remove(&kit).flatten();
         if let (Some(action), Some(kit_index)) = (pending, self.model.kit_index(kit)) {
-            let failure = (!saved).then(|| self.model.status.clone());
+            let failure = (!saved).then(|| self.model.status.text().to_owned());
             self.finish_chimp_close_after_save(kit_index, action, failure, ctx);
         }
     }
@@ -468,7 +466,7 @@ impl Baboon {
     ) -> bool {
         if let Err(error) = result {
             discard_staging(temporary);
-            self.model.status = format!("Could not build {}: {error}", output.display());
+            self.model.error(format!("Could not build {}: {error}", output.display()));
             return false;
         }
         let Some(kit_index) = self.model.kit_index(kit) else {
@@ -486,13 +484,13 @@ impl Baboon {
                 Ok(lease) => lease,
                 Err(failure) => {
                     discard_staging(temporary);
-                    self.model.status = failure.to_string();
+                    self.model.error(failure.to_string());
                     return false;
                 }
             };
         if let Err(failure) = self.unmap_leased_containers(&mut lease) {
             discard_staging(temporary);
-            self.model.status = failure.to_string();
+            self.model.error(failure.to_string());
             self.release_container_write_lease(lease, ContainerWriteOutcome::Unchanged, ctx);
             return false;
         }
@@ -511,25 +509,26 @@ impl Baboon {
             ctx,
         );
         if let Err(error) = replaced {
-            self.model.status = format!("Could not install {}: {error}", output.display());
+            self.model.error(format!("Could not install {}: {error}", output.display()));
             return false;
         }
         if let Err(error) = self.settle_chimp_written(kit_index, written, false) {
-            self.model.status = format!(
+            self.model.error(format!(
                 "Built {} but could not clear Chimp recovery: {error}",
                 output.display()
-            );
+            ));
             // Installed: what is left modified is not the save's failure.
             return true;
         }
-        self.model.status = format!(
+        self.model.info(format!(
             "Built {} modified Unreal package(s) into {}",
             written.len(),
             output.display()
-        );
+        ));
         if !report.reopen_failures.is_empty() {
             let _ = write!(self.model.status, "; {} tag mount(s) could not be reopened",
                 report.reopen_failures.len());
+            self.model.status.escalate(StatusKind::Warning);
         }
         true
     }
@@ -563,20 +562,21 @@ impl Baboon {
         self.drain_pending_chimp_remounts(ctx);
         let saved = result.is_ok();
         match (result, self.model.kit_index(kit)) {
-            (Err(error), _) => self.model.status = error,
+            (Err(error), _) => self.model.error(error),
             (Ok(()), None) => {}
             (Ok(()), Some(kit_index)) => {
-                self.model.status = match self.settle_chimp_written(kit_index, written, true) {
-                    Ok(()) => format!(
+                let status = match self.settle_chimp_written(kit_index, written, true) {
+                    Ok(()) => Status::info(format!(
                         "Overwrote {} modified Unreal package(s) across {containers} source \
                          container(s)",
                         written.len()
-                    ),
-                    Err(error) => format!(
+                    )),
+                    Err(error) => Status::error(format!(
                         "Overwrote the source packages, but could not clear Chimp recovery: \
                          {error}"
-                    ),
+                    )),
                 };
+                self.model.set_status(status);
             }
         }
         self.finish_chimp_write(kit, saved, ctx);
@@ -1459,7 +1459,7 @@ mod tests {
     #[test]
     fn a_close_after_a_landed_save_names_what_changed_meanwhile() {
         let (_install, mut app, _staging) = edited();
-        app.model.status = "Built 1 modified Unreal package(s) into ChimpMod_P".to_owned();
+        app.model.info("Built 1 modified Unreal package(s) into ChimpMod_P");
         let kit = app.model.kits[0].id;
         app.finish_chimp_close_after_save(0, PendingCloseAction::Kit(kit), None, &egui::Context::default());
         let prompt = app.dialogs.get::<ChimpDiscardPrompt>().expect("asked again");

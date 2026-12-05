@@ -219,7 +219,7 @@ impl Baboon {
     pub(in crate::app) fn open_model_library(&mut self) {
         let kit = self.model.active;
         if self.model.kits[kit].source.is_none() {
-            self.model.status = "Load an editing kit before browsing its models".to_owned();
+            self.model.warning("Load an editing kit before browsing its models");
             return;
         }
         self.kit_and_view(kit).open_tag_pane(MODEL_LIBRARY_KEY);

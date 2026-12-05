@@ -113,6 +113,8 @@ pub(in crate::app) const ALIASES: &[(&str, Token)] = &[
     ("menu_bar", Token::MenuBarBackground),
     ("status_bar", Token::StatusBarBackground),
     ("status_bar_text", Token::StatusBarText),
+    ("status_bar_warning_text", Token::StatusWarning),
+    ("status_bar_error_text", Token::StatusError),
     ("tag_tab_active", Token::TagTabActiveBackground),
     ("kit_tab_active", Token::KitTabActiveBackground),
     ("active_tab_text", Token::TabActiveText),

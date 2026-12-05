@@ -310,10 +310,10 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = match std::fs::write(&path, csv) {
-            Ok(()) => format!("Wrote {}", path.display()),
-            Err(error) => format!("Could not write {}: {error}", path.display()),
-        };
+        self.model.set_status(match std::fs::write(&path, csv) {
+            Ok(()) => Status::info(format!("Wrote {}", path.display())),
+            Err(error) => Status::error(format!("Could not write {}: {error}", path.display())),
+        });
     }
 }
 

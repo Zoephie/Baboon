@@ -34,7 +34,7 @@ impl Baboon {
             .is_some_and(|document| document.dirty.is_set());
         let had_overlay = self.discard_campaign_stash_for(kit, key);
         if !was_dirty && !had_overlay {
-            self.model.status = "That tag has no unsaved changes".to_owned();
+            self.model.warning("That tag has no unsaved changes");
             return;
         }
         let label = self.model.tag_path_label(key);
@@ -57,7 +57,7 @@ impl Baboon {
         // just dropped WAS the tag. Take its browser entry with it instead of
         // leaving a row that errors on every reopen.
         if self.forget_new_container_entry(kit, key) {
-            self.model.status = format!("Discarded the unsaved new tag {label}{failure}");
+            self.model.error(format!("Discarded the unsaved new tag {label}{failure}"));
             return;
         }
         // Still open: reload it as the source has it, rather than leaving an
@@ -69,7 +69,7 @@ impl Baboon {
                 self.load_tag_in(kit, key.to_owned(), ctx, false);
             }
         }
-        self.model.status = format!("Discarded unsaved changes to {label}{failure}");
+        self.model.error(format!("Discarded unsaved changes to {label}{failure}"));
     }
 
     /// Drop a brand-new (never-saved) container tag's browser entry, closing its
@@ -207,7 +207,7 @@ impl Baboon {
         };
         if let Some(kit) = writing {
             self.chimp.chimp_writes.insert(kit, Some(action));
-            self.model.status = "Closing once the Chimp save finishes…".to_owned();
+            self.model.info("Closing once the Chimp save finishes…");
             return;
         }
         // The save prompt and every save path below it address documents by
@@ -292,7 +292,7 @@ impl Baboon {
         // Quitting would kill the worker partway through rewriting references,
         // leaving some tags pointing at a path that no longer exists.
         if self.tag_ops.folder_refactor.is_some() {
-            self.model.status = "Wait for the folder move/rename to finish before closing".to_owned();
+            self.model.warning("Wait for the folder move/rename to finish before closing");
             return;
         }
         if self.dialogs.get::<SaveChangesPrompt>().is_some()
@@ -313,7 +313,7 @@ impl Baboon {
                 // to be counted by this check but omitted from the tag prompt,
                 // creating an infinite PendingCloseAction::App -> request_close_action loop.
                 if self.model.any_kit_dirty() {
-                    self.model.status = "Could not close while unsaved workspace data remains".to_owned();
+                    self.model.error("Could not close while unsaved workspace data remains");
                     return;
                 }
                 // A session file that will not save (an unwritable prefs
@@ -352,7 +352,7 @@ impl Baboon {
             PendingCloseAction::Kit(id) => {
                 self.remove_kit(id);
                 self.close_tag_popups(id, |_| true);
-                self.model.status = "Closed kit".to_owned();
+                self.model.info("Closed kit");
             }
         }
     }
@@ -413,7 +413,7 @@ impl Baboon {
                 | SaveChangesPromptAction::ConfirmDiscard
         );
         if acts && !self.focus_navigation_kit(prompt.kit) {
-            self.model.status = "The workspace these changes were in is closed.".to_owned();
+            self.model.warning("The workspace these changes were in is closed.");
             return;
         }
         match action {
@@ -440,7 +440,7 @@ impl Baboon {
                                 document.dirty.clear();
                             }
                         }
-                        self.model.status = match self.model.kits[self.model.active]
+                        self.model.info(match self.model.kits[self.model.active]
                             .project.active
                             .as_ref()
                             .and_then(|project| project.project_path.clone())
@@ -452,7 +452,7 @@ impl Baboon {
                                 path.display()
                             ),
                             None => "Stashed for Export Mod".to_owned(),
-                        };
+                        });
                         self.request_close_action(action, ctx);
                     }
                     Err(error) => {
@@ -495,7 +495,7 @@ impl Baboon {
                 }
                 let now = ctx.input(|input| input.time);
                 if let Err(error) = self.checkpoint_campaign_project(kit, now) {
-                    self.model.status = format!("Could not update the Campaign Evolved project: {error}");
+                    self.model.error(format!("Could not update the Campaign Evolved project: {error}"));
                 }
                 self.request_close_action(action, ctx);
             }
@@ -510,11 +510,11 @@ impl Baboon {
                 }
                 if errors.is_empty() {
                     let action = prompt.pending_action;
-                    self.model.status = if saved.is_empty() {
-                        "No files selected to save".to_owned()
+                    self.model.set_status(if saved.is_empty() {
+                        Status::warning("No files selected to save")
                     } else {
-                        format!("Saved {} file(s)", saved.len())
-                    };
+                        Status::info(format!("Saved {} file(s)", saved.len()))
+                    });
                     self.request_close_action(action, ctx);
                 } else {
                     let message = format!("Save failed: {}", errors.join("; "));
@@ -524,7 +524,7 @@ impl Baboon {
                     // A failed save leaves the prompt up, and an armed discard
                     // has no business surviving into it.
                     prompt.confirm_discard = false;
-                    self.model.status = message.clone();
+                    self.model.error(message.clone());
                     prompt.error = Some(message);
                     self.dialogs.open(prompt);
                 }
@@ -1612,7 +1612,7 @@ mod tests {
         app.save_tag_as_to(&key, &kit.path(COPY));
 
         let copy = kit.key(COPY);
-        assert!(app.model.status.starts_with("Saved as"), "{}", app.model.status);
+        assert!(app.model.status.text().starts_with("Saved as"), "{}", app.model.status);
         assert_eq!(app.model.kits[0].selected_key.as_deref(), Some(copy.as_str()));
         assert!(tab_open(&app, &copy) && !tab_open(&app, &key));
         assert!(!app.model.kits[0].parsed_tags.contains_key(&key));
@@ -1633,7 +1633,7 @@ mod tests {
 
         app.save_tag_as_to(&key, &kit.path(OTHER));
 
-        assert!(app.model.status.contains("unsaved changes"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("unsaved changes"), "{}", app.model.status);
         assert_eq!(distance_on_disk(&kit, OTHER), 0.0, "nothing was written");
         assert_eq!(distance_in_document(&app, &other), 3.0);
         assert!(tab_open(&app, &key) && is_dirty(&app, &key));
@@ -1665,7 +1665,7 @@ mod tests {
         app.save_tag_as_to(&key, &outside);
 
         assert!(outside.is_file());
-        assert!(app.model.status.contains("outside the loaded tags folder"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("outside the loaded tags folder"), "{}", app.model.status);
         assert!(tab_open(&app, &key) && is_dirty(&app, &key));
     }
 
@@ -1797,13 +1797,13 @@ mod tests {
 
         app.undo_current_tag();
         assert_eq!(distance_in_document(&app, &key), 12.5);
-        assert!(app.model.status.starts_with("Undo"), "{}", app.model.status);
+        assert!(app.model.status.text().starts_with("Undo"), "{}", app.model.status);
         app.undo_current_tag();
         assert_eq!(distance_in_document(&app, &key), 0.0);
         app.redo_current_tag();
         app.redo_current_tag();
         assert_eq!(distance_in_document(&app, &key), 20.0);
-        assert!(app.model.status.starts_with("Redo"), "{}", app.model.status);
+        assert!(app.model.status.text().starts_with("Redo"), "{}", app.model.status);
         assert!(is_dirty(&app, &key));
 
         app.model.kits[0].selected_key = None;

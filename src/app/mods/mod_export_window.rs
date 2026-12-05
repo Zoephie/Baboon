@@ -1112,10 +1112,11 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = match self.save_review_diagnostic(&folder.clone()) {
-            Ok(count) => format!("Wrote a diagnostic for {count} tag(s) to {}", folder.display()),
-            Err(error) => error,
+        let status = match self.save_review_diagnostic(&folder.clone()) {
+            Ok(count) => Status::info(format!("Wrote a diagnostic for {count} tag(s) to {}", folder.display())),
+            Err(error) => Status::error(error),
         };
+        self.model.set_status(status);
     }
 }
 

@@ -114,7 +114,7 @@ impl ThemeEditorWindow {
     /// draft, whose edits are dropped.
     fn switch_to(&mut self, cx: &Ctx, entry: ThemeEntry) {
         self.edit_theme(&entry);
-        cx.set_status(format!("Switched to the theme {}", entry.name));
+        cx.set_status(Status::info(format!("Switched to the theme {}", entry.name)));
         cx.edit_prefs(move |prefs| super::settings::choose_theme(prefs, &entry));
     }
 
@@ -385,7 +385,7 @@ impl Dialog for ThemeEditorWindow {
                 ctx.request_repaint();
             }
             if draft.is_dirty() {
-                cx.set_status("Theme edits cancelled");
+                cx.set_status(Status::info("Theme edits cancelled"));
             }
         }
         open && !cancel
@@ -543,10 +543,10 @@ fn draw_editor(
                                 prefs.dark_mode = dark;
                             }
                         });
-                        cx.set_status(format!(
+                        cx.set_status(Status::info(format!(
                             "Saved the theme as {} and chose it",
                             path.display()
-                        ));
+                        )));
                         // The new theme is now the one in use, as drawn.
                         *open = false;
                         *saved_as = true;

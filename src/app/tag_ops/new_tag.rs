@@ -184,7 +184,7 @@ impl Baboon {
             }
         };
         self.register_created_tag(entry, tag);
-        self.model.status = format!("Created {}", output.display());
+        self.model.info(format!("Created {}", output.display()));
         true
     }
 
@@ -226,7 +226,7 @@ impl Baboon {
         match self.add_new_container_tag(&rel, group.group_tag, &group.name, &group.extension, tag)
         {
             Ok(()) => {
-                self.model.status = format!("Created {rel}.{} (unsaved)", group.extension);
+                self.model.info(format!("Created {rel}.{} (unsaved)", group.extension));
                 true
             }
             Err(error) => {

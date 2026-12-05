@@ -345,8 +345,7 @@ impl Baboon {
             }
         }
         if blocked {
-            self.model.status =
-                "Save or discard modified Chimp packages before closing them.".to_owned();
+            self.model.warning("Save or discard modified Chimp packages before closing them.");
         }
     }
 }

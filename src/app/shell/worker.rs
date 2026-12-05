@@ -1020,12 +1020,12 @@ mod tests {
     fn an_export_that_panics_still_reports_and_replaces_its_status() {
         let mut app = crate::app::Baboon::for_test();
         let ctx = egui::Context::default();
-        app.model.status = "Extracting bitmap objects/rock".to_owned();
+        app.model.info("Extracting bitmap objects/rock");
         with_panicking_workers(|| {
             spawn_export(&app.tx, &ctx, || Ok("Extracted objects/rock".to_owned()))
         });
         assert!(apply_next_worker_message(&mut app), "the export answered");
-        assert!(app.model.status.starts_with("The export failed"), "{}", app.model.status);
+        assert!(app.model.status.text().starts_with("The export failed"), "{}", app.model.status);
 
         // And one that runs reports its own result.
         spawn_export(&app.tx, &ctx, || Ok("Extracted objects/rock".to_owned()));

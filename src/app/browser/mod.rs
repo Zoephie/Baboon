@@ -547,10 +547,10 @@ impl Baboon {
             }
             BrowserCommand::NewKeyword(name) => {
                 if !self.model.keyword_catalog_mut().ensure(&name) {
-                    self.model.status = format!(
+                    self.model.warning(format!(
                         "\u{201c}{}\u{201d} is already a keyword",
                         self.model.keyword_catalog.display(&name)
-                    );
+                    ));
                 }
             }
             BrowserCommand::RenameKeyword { old, new } => self.rename_keyword(&old, &new),
@@ -652,7 +652,7 @@ impl Baboon {
             },
         };
         if let Some(status) = status {
-            self.model.status = status;
+            self.model.info(status);
         }
     }
 }

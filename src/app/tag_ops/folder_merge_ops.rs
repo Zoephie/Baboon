@@ -51,7 +51,7 @@ impl Baboon {
         // operation starts afresh from the folder path below anyway.
         if self.model.resolve_kit(request.kit.kit) != Some(self.model.active) {
             self.dialogs.close::<review::SaveBeforeFolderOperation>();
-            self.model.status = "The workspace changed; start the folder operation again".into();
+            self.model.warning("The workspace changed; start the folder operation again");
             return;
         }
         let keys: Vec<_> = self.model.kits[self.model.active]

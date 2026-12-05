@@ -24,7 +24,7 @@ impl Baboon {
             return;
         }
         if !self.model.current_source_is_container() {
-            self.model.status = "Import tag is only for Campaign Evolved containers".to_owned();
+            self.model.warning("Import tag is only for Campaign Evolved containers");
             return;
         }
         let Some(picked) = rfd::FileDialog::new().set_title("Import Tag").pick_file() else {
@@ -33,19 +33,19 @@ impl Baboon {
         let bytes = match fs::read(&picked) {
             Ok(bytes) => bytes,
             Err(error) => {
-                self.model.status = format!("Could not read {}: {error}", picked.display());
+                self.model.error(format!("Could not read {}: {error}", picked.display()));
                 return;
             }
         };
         let tag = match TagFile::read_from_bytes(&bytes) {
             Ok(tag) => tag,
             Err(error) => {
-                self.model.status = format!("Not a valid MCC tag file: {error}");
+                self.model.error(format!("Not a valid MCC tag file: {error}"));
                 return;
             }
         };
         if tag.classic_engine().is_some() || tag.endian != Endian::Le {
-            self.model.status = "Only little-endian MCC tags can be imported".to_owned();
+            self.model.warning("Only little-endian MCC tags can be imported");
             return;
         }
         let group_tag = tag.header.group_tag;
@@ -128,7 +128,7 @@ impl Baboon {
         };
         if !self.focus_navigation_kit(kit) {
             self.dialogs.close::<ImportTagDialog>();
-            self.model.status = "The workspace this import came from is closed".to_owned();
+            self.model.warning("The workspace this import came from is closed");
             return;
         }
         if self.refuse_read_only_edit(self.model.active) {
@@ -251,7 +251,7 @@ impl Baboon {
             });
             let Some(key) = key else {
                 self.dialogs.close::<ImportTagDialog>();
-                self.model.status = "Could not resolve the existing tag to overwrite".to_owned();
+                self.model.error("Could not resolve the existing tag to overwrite");
                 return;
             };
             // Unsaved edits, open or stashed → confirm discard first.
@@ -269,7 +269,7 @@ impl Baboon {
         } else if let Some(entry) = new_entry {
             self.register_in_memory_tag(entry, tag);
             self.dialogs.close::<ImportTagDialog>();
-            self.model.status = format!("Imported {logical}.{extension} (unsaved)");
+            self.model.info(format!("Imported {logical}.{extension} (unsaved)"));
         }
     }
 
@@ -285,7 +285,7 @@ impl Baboon {
             .parsed_tags
             .insert(key.to_owned(), TagDocument::modified(tag));
         let label = self.model.tag_path_label(key);
-        self.model.status = format!("Imported over {label} (unsaved)");
+        self.model.info(format!("Imported over {label} (unsaved)"));
     }
 
 
@@ -295,7 +295,7 @@ impl Baboon {
             return;
         };
         if !self.focus_navigation_kit(pending.kit) {
-            self.model.status = "The workspace this import came from is closed".to_owned();
+            self.model.warning("The workspace this import came from is closed");
             return;
         }
         self.apply_import_over_existing(&pending.target_key, pending.tag);

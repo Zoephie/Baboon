@@ -71,7 +71,7 @@ impl Baboon {
         // none, which is why a pane sends this every frame.
         if row_command.as_ref().is_some_and(|command| command.revision.is_some_and(|revision| self.model.kits[kit_index].parsed_tags.get(&key).is_none_or(|doc| doc.id != command.document.id || doc.dirty.revision() != revision))) {
             row_command = None;
-            self.model.status = "The string list changed. Select the destination and paste again.".to_owned();
+            self.model.info("The string list changed. Select the destination and paste again.");
         }
         // One tag can be drawn by several panes in a pass (split tiles, a
         // popped-out window, the Material Editor card), and each sends its
@@ -500,7 +500,7 @@ pub(in crate::app) fn draw_tag_body(
     ) {
         Ok(targets) => (Some(targets), doc.tag.is_halo5()),
         Err(error) => {
-            status = error;
+            status = Status::error(error);
             (None, true)
         }
     };
@@ -829,7 +829,7 @@ pub(in crate::app) fn draw_tag_body(
     // Element(s) were copied: stash them on the clipboard, with text on the
     // system clipboard too, so Ctrl+V reaches the Block Entry Table.
     if let Some(clip) = block_clip_request {
-        cx.set_status(format!("Copied {} '{}' element(s)", clip.elements.len(), clip.label));
+        cx.set_status(Status::info(format!("Copied {} '{}' element(s)", clip.elements.len(), clip.label)));
         cx.egui.copy_text(clip.summary_text());
         editor.block_clipboard = Some(clip);
     }
@@ -850,7 +850,7 @@ pub(in crate::app) fn draw_tag_body(
     if let Some(request) = block_table_request {
         match block_table_for(kit_id, &key, doc, source, names, request) {
             Ok(table) => cx.open_dialog(table),
-            Err(error) => cx.set_status(format!("Could not open block table: {error}")),
+            Err(error) => cx.set_status(Status::error(format!("Could not open block table: {error}"))),
         }
     }
     // New entries may not match Find. Reveal them so the requested scroll/focus

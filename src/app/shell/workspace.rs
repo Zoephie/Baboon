@@ -86,9 +86,7 @@ impl Baboon {
             Some(kit) => {
                 let index = self.model.resolve_kit(kit);
                 if index.is_none() {
-                    self.model.status =
-                        "The editing kit this was opened from has closed; the edit was dropped."
-                            .to_owned();
+                    self.model.warning("The editing kit this was opened from has closed; the edit was dropped.");
                 }
                 index
             }
@@ -145,7 +143,7 @@ impl Baboon {
         if let Some(request) = self.export.pending_sound_extract.take() {
             self.audio.run_extract(request, ctx);
             if let Some(status) = self.audio.status.clone() {
-                self.model.status = status;
+                self.model.info(status);
             }
         }
         self.process_pending_tool_import(ctx);
@@ -159,7 +157,7 @@ impl Baboon {
     pub(in crate::app) fn expire_status(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|input| input.time);
         if self.model.status != self.status_shown {
-            self.status_shown = self.model.status.clone();
+            self.status_shown.clone_from(&self.model.status);
             self.status_changed_at = now;
         }
         if self.model.status.is_empty() {
@@ -167,7 +165,7 @@ impl Baboon {
         }
         let elapsed = now - self.status_changed_at;
         if elapsed >= STATUS_LINGER_SECS {
-            self.model.status.clear();
+            self.model.clear_status();
             self.status_shown.clear();
         } else {
             // Nothing else may be animating, so ask for the frame that will
@@ -200,8 +198,7 @@ impl Baboon {
             Some(_) => {}
             None if names_its_target => {}
             None => {
-                self.model.status =
-                    "The editing kit this was asked for in has closed.".to_owned();
+                self.model.warning("The editing kit this was asked for in has closed.");
                 return;
             }
         }
@@ -235,9 +232,7 @@ impl Baboon {
                 if let Some(package) = self.model.kits[self.model.active].chimp.selected_package.clone() {
                     let kit = self.model.active;
                     if !self.close_chimp_package(kit, &package) {
-                        self.model.status =
-                            "Save or discard modified Chimp packages before closing them."
-                                .to_owned();
+                        self.model.warning("Save or discard modified Chimp packages before closing them.");
                     }
                 }
             }
@@ -276,7 +271,7 @@ impl Baboon {
             keyword_notice = self.model.keyword_catalog_mut().take_notice().or(keyword_notice);
         }
         if let Some(notice) = keyword_notice {
-            self.model.status = notice;
+            self.model.error(notice);
         }
     }
 
@@ -301,7 +296,7 @@ impl Baboon {
     fn apply_theme(&mut self, ctx: &egui::Context) {
         let (id, slot) = self.model.prefs.active_theme(ctx.system_theme());
         if let Some(status) = crate::app::ui_kit::apply_theme(id, slot) {
-            self.model.status = status;
+            self.model.warning(status);
         }
         crate::app::ui_kit::forget_icon_images(ctx);
     }
@@ -746,10 +741,16 @@ fn status_text_room(
 }
 
 /// The status text, cut to `room` with an ellipsis; a cut label shows the
-/// whole text on hover.
-fn status_text_label(ui: &mut Ui, status: &str, room: f32) {
+/// whole text on hover. A caution or a failure takes its kind's colour;
+/// anything else is the bar's own text.
+fn status_text_label(ui: &mut Ui, status: &Status, room: f32) {
+    let text = match status.kind() {
+        StatusKind::Info => RichText::new(status.text()),
+        StatusKind::Warning => RichText::new(status.text()).color(status_bar_warning_text()),
+        StatusKind::Error => RichText::new(status.text()).color(status_bar_error_text()),
+    };
     ui.allocate_ui(egui::vec2(room, ui.available_height()), |ui| {
-        ui.add(egui::Label::new(status).truncate());
+        ui.add(egui::Label::new(text).truncate());
     });
 }
 
@@ -926,7 +927,7 @@ pub(in crate::app) fn draw_terminal_panel(
                                         && let Some(path) = kit_tools.terminal.last_log_path.clone()
                                         && let Err(error) = open_terminal_log(&path)
                                     {
-                                        cx.set_status(error);
+                                        cx.set_status(Status::error(error));
                                     }
                                     if kit_tools.terminal.running {
                                         if kit_tools.terminal.process.is_some()
@@ -1360,7 +1361,7 @@ pub(in crate::app) mod tests {
         let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
             ui.horizontal(|ui| {
                 let before = ui.cursor().left();
-                status_text_label(ui, &status, 200.0);
+                status_text_label(ui, &Status::error(status.clone()), 200.0);
                 width = ui.cursor().left() - before;
             });
         });
@@ -1385,7 +1386,7 @@ pub(in crate::app) mod tests {
         app.focus_kit(1);
         app.defer_file_action(DeferredFileAction::CloseCurrentTab, &ctx);
         app.remove_kit(second);
-        app.model.status.clear();
+        app.model.clear_status();
         app.run_deferred_file_action(&ctx);
         assert!(app.editor.deferred_file_action.is_none());
         assert_eq!(app.model.status, "The editing kit this was asked for in has closed.");

@@ -122,16 +122,16 @@ impl Baboon {
             if !failures.is_empty() {
                 // The rest of the project is still stashed; this says which
                 // tag's latest edits are not.
-                self.model.status = format!(
+                self.model.warning(format!(
                     "Campaign project autosave left out a tag: {}",
                     failures.join("; ")
-                );
+                ));
             }
             let snapshot = match captured {
                 Ok(Some(snapshot)) => snapshot,
                 Ok(None) => return,
                 Err(error) => {
-                    self.model.status = format!("Campaign project autosave failed: {error}");
+                    self.model.error(format!("Campaign project autosave failed: {error}"));
                     // Backed off like a failed write: left due, every frame
                     // captured again and re-serialized every document it
                     // reached before the one that fails.
@@ -231,7 +231,7 @@ impl Baboon {
             }
             Err(error) => {
                 project.failed_writes = project.failed_writes.saturating_add(1);
-                self.model.status = format!("Campaign project autosave failed: {error}");
+                self.model.error(format!("Campaign project autosave failed: {error}"));
             }
         }
         false

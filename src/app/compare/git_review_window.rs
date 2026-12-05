@@ -958,10 +958,10 @@ impl Baboon {
             GitReviewAction::OpenGitHubDesktop => {
                 let launcher = recheck_cached(ctx, "github_desktop_launcher", github_desktop_launcher);
                 if let (Some(launcher), Some(repo)) = (launcher.as_ref(), repo.as_ref()) {
-                    self.model.status = match launcher.open(repo) {
-                        Ok(()) => format!("Opening {} in GitHub Desktop", repo.display()),
-                        Err(error) => format!("Could not open GitHub Desktop: {error}"),
-                    };
+                    self.model.set_status(match launcher.open(repo) {
+                        Ok(()) => Status::info(format!("Opening {} in GitHub Desktop", repo.display())),
+                        Err(error) => Status::error(format!("Could not open GitHub Desktop: {error}")),
+                    });
                 }
             }
             GitReviewAction::Refresh => {

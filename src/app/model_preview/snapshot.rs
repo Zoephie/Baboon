@@ -178,7 +178,7 @@ pub(in crate::app) enum SnapshotPhase {
     /// Drawn in the viewport's next paint.
     Drawing(Arc<SnapshotRequest>),
     /// Being written to the clipboard; the message when it is.
-    Copying(Arc<Mutex<Option<String>>>),
+    Copying(Arc<Mutex<Option<crate::app::status::Status>>>),
 }
 
 impl SnapshotPhase {
@@ -191,7 +191,7 @@ impl SnapshotPhase {
 /// Copy `image` to the clipboard on a worker, and say when it has, or why
 /// it couldn't. The clipboard stays open for the app's life: on X11 and
 /// Wayland a copy lasts only as long as its owner does.
-pub(in crate::app) fn copy_to_clipboard(image: SnapshotImage, notes: Vec<String>, ctx: &egui::Context) -> Arc<Mutex<Option<String>>> {
+pub(in crate::app) fn copy_to_clipboard(image: SnapshotImage, notes: Vec<String>, ctx: &egui::Context) -> Arc<Mutex<Option<crate::app::status::Status>>> {
     let done = Arc::new(Mutex::new(None));
     let (slot, ctx) = (Arc::clone(&done), ctx.clone());
     crate::app::shell::spawn_background("copying the preview to the clipboard", move || {
@@ -209,10 +209,10 @@ pub(in crate::app) fn copy_to_clipboard(image: SnapshotImage, notes: Vec<String>
 /// What the status bar says once a snapshot is copied, or not: with what the
 /// renderer noted while drawing it, so an image drawn without something
 /// (Game Shaders, say) says so rather than passing as the viewport's.
-fn copied_message(width: usize, height: usize, written: Result<(), String>, notes: &[String]) -> String {
+fn copied_message(width: usize, height: usize, written: Result<(), String>, notes: &[String]) -> crate::app::status::Status {
     let mut message = match written {
-        Ok(()) => format!("Copied the preview to the clipboard ({width} × {height})"),
-        Err(error) => format!("Could not copy the preview to the clipboard: {error}"),
+        Ok(()) => crate::app::status::Status::info(format!("Copied the preview to the clipboard ({width} × {height})")),
+        Err(error) => crate::app::status::Status::error(format!("Could not copy the preview to the clipboard: {error}")),
     };
     for note in notes {
         message.push_str(". ");
@@ -326,8 +326,8 @@ mod tests {
         assert_eq!(copied_message(2, 1, Ok(()), &[]), "Copied the preview to the clipboard (2 × 1)");
         let notes = ["Game Shaders off: no 4×4 scene target".to_owned()];
         let message = copied_message(2, 1, Ok(()), &notes);
-        assert!(message.starts_with("Copied the preview to the clipboard (2 × 1)"), "{message}");
-        assert!(message.contains(&notes[0]), "{message}");
+        assert!(message.text().starts_with("Copied the preview to the clipboard (2 × 1)"), "{message}");
+        assert!(message.text().contains(&notes[0]), "{message}");
     }
 
     /// The zoom left out of a tiled snapshot's composites: at 1 nothing

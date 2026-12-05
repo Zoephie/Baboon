@@ -208,7 +208,7 @@ impl Baboon {
                     self.focus_kit(index);
                     let keys = if all { self.model.kits[index].parsed_tags.iter().filter(|(_, doc)| doc.dirty.is_set()).map(|(key, _)| key.clone()).collect() } else { vec![key] };
                     for key in keys {
-                        if let Err(error) = self.save_tag_by_key(&key) { self.model.status = error; break; }
+                        if let Err(error) = self.save_tag_by_key(&key) { self.model.error(error); break; }
                     }
                 }
             }
@@ -222,7 +222,7 @@ impl Baboon {
                 // from; two workspaces of one game share keys, so it used to
                 // extract the other workspace's tag if that one was active.
                 if !self.focus_navigation_kit(kit) {
-                    self.model.status = "The workspace this extraction was for is closed.".to_owned();
+                    self.model.warning("The workspace this extraction was for is closed.");
                     return;
                 }
                 match kind {

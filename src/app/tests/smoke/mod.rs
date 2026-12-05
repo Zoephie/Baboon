@@ -98,7 +98,7 @@ fn painted_after(steps: &[Step]) -> (Vec<String>, String) {
         h.frame(Vec::new());
     }
     // The harness's TempDirs removes the bases' folders as it goes.
-    (h.painted, h.app.model.status)
+    (h.painted, h.app.model.status.text().to_owned())
 }
 
 fn missing(painted: &[String], expect: &[&'static str]) -> Vec<&'static str> {

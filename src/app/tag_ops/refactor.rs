@@ -19,7 +19,7 @@ impl Baboon {
             return;
         }
         if self.tag_ops.folder_refactor.is_some() {
-            self.model.status = "A folder move/copy is already running".to_owned();
+            self.model.warning("A folder move/copy is already running");
             return;
         }
         if self.model.kits[self.model.active]
@@ -27,14 +27,14 @@ impl Baboon {
             .values()
             .any(|doc| doc.dirty.is_set())
         {
-            self.model.status = "Save or close dirty tags before moving/copying folders".to_owned();
+            self.model.warning("Save or close dirty tags before moving/copying folders");
             self.dialogs.open(super::folder_merge_review::SaveBeforeFolderOperation {
                 kit: self.model.kit_stamp(), rel_path, label, moving: move_folder, error: None,
             });
             return;
         }
         let Some(root) = self.model.loaded_tags_root() else {
-            self.model.status = "Folder move/copy requires a loaded tags folder".to_owned();
+            self.model.warning("Folder move/copy requires a loaded tags folder");
             return;
         };
         let title = if move_folder {
@@ -114,7 +114,7 @@ impl Baboon {
             phase: "Preparing".to_owned(),
             progress: None,
         });
-        self.model.status = format!("{job_label}: Preparing");
+        self.model.info(format!("{job_label}: Preparing"));
         self.spawn_job(
             move || WorkerMessage::FolderRefactorFinished {
                 stamp,
@@ -196,7 +196,7 @@ impl Baboon {
             TagNameOperation::SaveAsOverlay => is_container,
         };
         if !supported {
-            self.model.status = match operation {
+            self.model.warning(match operation {
                 TagNameOperation::Duplicate => {
                     "Only loose-file and Campaign Evolved container tags can be duplicated"
                         .to_owned()
@@ -207,7 +207,7 @@ impl Baboon {
                 TagNameOperation::SaveAsOverlay => {
                     "Save As is only available for writable tag sources".to_owned()
                 }
-            };
+            });
             return;
         }
         let display = entry.display_path.clone();
@@ -296,7 +296,7 @@ impl Baboon {
         };
         if !self.focus_navigation_kit(kit) {
             self.dialogs.close::<RenameTagState>();
-            self.model.status = "The workspace this rename came from is closed".to_owned();
+            self.model.warning("The workspace this rename came from is closed");
             return;
         }
         if self.refuse_read_only_edit(self.model.active) {
@@ -334,16 +334,16 @@ impl Baboon {
         }
         let new_name = new_name_raw.trim().to_owned();
         if new_name.is_empty() {
-            self.model.status = "Enter a new tag name".to_owned();
+            self.model.warning("Enter a new tag name");
             return;
         }
         // Only Move and destination-copy dialogs accept a relative path.
         if !whole_path_editable && tag_path::from_input(&new_name).contains(tag_path::SEPARATOR) {
-            self.model.status = "Enter a name only; use Move to choose a folder".to_owned();
+            self.model.warning("Enter a name only; use Move to choose a folder");
             return;
         }
         if new_name.contains('.') {
-            self.model.status = "Enter a name without an extension".to_owned();
+            self.model.warning("Enter a name without an extension");
             return;
         }
         let new_rel = if whole_path_editable {
@@ -366,8 +366,8 @@ impl Baboon {
                 &new_rel,
                 matches!(operation, TagNameOperation::SaveAsOverlay),
             ) {
-                Ok(message) => self.model.status = message,
-                Err(error) => self.model.status = error,
+                Ok(message) => self.model.info(message),
+                Err(error) => self.model.error(error),
             }
             return;
         }
@@ -391,7 +391,8 @@ impl Baboon {
             self.dialogs.close::<RenameTagState>();
             if matches!(operation, TagNameOperation::SaveAsOverlay) {
                 match self.save_container_tag_as_copy(&key, &new_rel) {
-                    Ok(message) | Err(message) => self.model.status = message,
+                    Ok(message) => self.model.info(message),
+                    Err(message) => self.model.error(message),
                 }
                 return;
             }
@@ -401,21 +402,21 @@ impl Baboon {
                     // The full path, not the stem: the containers land under a
                     // `~mods` folder when the pick was outside one, which is
                     // not where the user looked.
-                    self.model.status = format!(
+                    self.model.info(format!(
                         "Exported renamed tag → {}.utoc/.ucas/.pak — copy all three into \
                          Meteorite/Content/Paks/ (base game unchanged)",
                         path.with_extension("").display()
-                    );
+                    ));
                 }
                 Ok(None) => {}
-                Err(e) => self.model.status = format!("Export failed: {e}"),
+                Err(e) => self.model.error(format!("Export failed: {e}")),
             }
             return;
         }
 
         // Loose folder: move the file on disk + rewrite references.
         if self.tag_ops.folder_refactor.is_some() {
-            self.model.status = "A move/rename is already running".to_owned();
+            self.model.warning("A move/rename is already running");
             return;
         }
         if self.model.kits[self.model.active]
@@ -423,15 +424,15 @@ impl Baboon {
             .values()
             .any(|doc| doc.dirty.is_set())
         {
-            self.model.status = "Save or close dirty tags before renaming".to_owned();
+            self.model.warning("Save or close dirty tags before renaming");
             return;
         }
         let Some(root) = self.model.loaded_tags_root() else {
-            self.model.status = "Rename requires a loaded tags folder".to_owned();
+            self.model.warning("Rename requires a loaded tags folder");
             return;
         };
         let Some(entry) = self.model.entry_for_key(&key).cloned() else {
-            self.model.status = "Tag no longer exists".to_owned();
+            self.model.warning("Tag no longer exists");
             return;
         };
         self.dialogs.close::<RenameTagState>();
@@ -466,7 +467,7 @@ impl Baboon {
             return;
         }
         if self.tag_ops.folder_refactor.is_some() {
-            self.model.status = "A move/rename is already running".to_owned();
+            self.model.warning("A move/rename is already running");
             return;
         }
         if self.model.kits[self.model.active]
@@ -474,19 +475,19 @@ impl Baboon {
             .values()
             .any(|doc| doc.dirty.is_set())
         {
-            self.model.status = "Save or close dirty tags before moving".to_owned();
+            self.model.warning("Save or close dirty tags before moving");
             return;
         }
         let Some(root) = self.model.loaded_tags_root() else {
-            self.model.status = "Move requires a loaded tags folder".to_owned();
+            self.model.warning("Move requires a loaded tags folder");
             return;
         };
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "Tag no longer exists".to_owned();
+            self.model.warning("Tag no longer exists");
             return;
         };
         let TagEntryLocation::LooseFile(path) = &entry.location else {
-            self.model.status = "Only loose-folder tags can be moved".to_owned();
+            self.model.warning("Only loose-folder tags can be moved");
             return;
         };
         let Some(destination_parent) = rfd::FileDialog::new()
@@ -538,7 +539,7 @@ impl Baboon {
             phase: "Preparing".to_owned(),
             progress: None,
         });
-        self.model.status = format!("{job_label}: Preparing");
+        self.model.info(format!("{job_label}: Preparing"));
         self.spawn_job(
             move || WorkerMessage::FolderRefactorFinished {
                 stamp,
@@ -2029,13 +2030,13 @@ mod tests {
         app.model.prefs.custom_editing_kit_profiles = vec![profile];
         let before = tree(&kit);
         app.begin_refactor_loose_folder("objects/props".into(), "props".to_owned(), true);
-        assert!(app.model.status.contains("read-only"), "folder move: {}", app.model.status);
-        app.model.status.clear();
+        assert!(app.model.status.text().contains("read-only"), "folder move: {}", app.model.status);
+        app.model.clear_status();
         app.begin_refactor_loose_folder("objects/props".into(), "props".to_owned(), false);
-        assert!(app.model.status.contains("read-only"), "folder copy: {}", app.model.status);
-        app.model.status.clear();
+        assert!(app.model.status.text().contains("read-only"), "folder copy: {}", app.model.status);
+        app.model.clear_status();
         app.begin_move_tag(&key);
-        assert!(app.model.status.contains("read-only"), "tag move: {}", app.model.status);
+        assert!(app.model.status.text().contains("read-only"), "tag move: {}", app.model.status);
         assert!(app.dialogs.get_mut::<super::super::folder_merge_review::SaveBeforeFolderOperation>().is_none());
         assert!(app.tag_ops.folder_refactor.is_none());
         assert_eq!(tree(&kit), before);
@@ -3120,8 +3121,8 @@ mod tests {
         assert!(app.tag_ops.folder_refactor.is_some());
         settle(&mut app, "the folder rename");
 
-        assert!(app.model.status.starts_with("Renamed"), "{}", app.model.status);
-        assert!(!app.model.status.contains("NOT"), "{}", app.model.status);
+        assert!(app.model.status.text().starts_with("Renamed"), "{}", app.model.status);
+        assert!(!app.model.status.text().contains("NOT"), "{}", app.model.status);
         assert_eq!(
             tree(&kit),
             vec![
@@ -3421,6 +3422,7 @@ mod tests {
         assert!(!kit.path(doomed).exists());
         let destination = app
             .model.status
+            .text()
             .strip_prefix(&format!("Deleted {doomed} — moved to "))
             .map(PathBuf::from)
             .unwrap_or_else(|| panic!("{}", app.model.status));

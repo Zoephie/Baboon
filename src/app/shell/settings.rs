@@ -1421,11 +1421,11 @@ impl Baboon {
                     &self.model.prefs.custom_editing_kit_profiles,
                 )
             {
-                self.model.status = error;
+                self.model.error(error);
                 return true;
             }
         }
-        self.model.status = format!("Saved editing kit {}", profile.name);
+        self.model.info(format!("Saved editing kit {}", profile.name));
         true
     }
 
@@ -1445,7 +1445,7 @@ impl Baboon {
         let prefs = self.current_prefs();
         if let Err(error) = save_gui_prefs(&prefs, &self.kit_tools.terminal_open_games, true) {
             self.model.prefs.custom_editing_kit_profiles = previous_profiles;
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
         self.saved_prefs = prefs;
@@ -1473,10 +1473,10 @@ impl Baboon {
                 &self.model.prefs.custom_editing_kit_profiles,
             )
         {
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
-        self.model.status = format!("Removed editing kit {}", removal.name);
+        self.model.info(format!("Removed editing kit {}", removal.name));
     }
 }
 
@@ -1644,7 +1644,7 @@ impl Baboon {
             SettingsCommand::AutoDetectEditingKits => self.auto_detect_editing_kit_paths(),
             SettingsCommand::RefreshEditingKitStatus => {
                 self.refresh_editing_kit_validation();
-                self.model.status = "Editing-kit status refreshed".to_owned();
+                self.model.info("Editing-kit status refreshed");
             }
             SettingsCommand::LoadEditingKit(profile) => {
                 self.load_custom_editing_kit_profile(profile, ctx.clone());
@@ -1706,12 +1706,12 @@ impl Baboon {
                 self.dialogs.get::<FirstRunWizardState>().is_none(),
             ) {
                 self.model.prefs.custom_editing_kit_profiles = previous;
-                self.model.status = error;
+                self.model.error(error);
             } else {
                 self.saved_prefs = prefs;
                 self.kit_tools.saved_terminal_open_games =
                     self.kit_tools.terminal_open_games.clone();
-                self.model.status = "Editing kit order saved".to_owned();
+                self.model.info("Editing kit order saved");
             }
         }
     }
@@ -1974,7 +1974,7 @@ fn draw_settings_general_tab(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDraw) {
             .any(|kit| kit.chimp.documents.values().any(|document| document.dirty));
         if !s.prefs.enable_chimp && dirty {
             s.prefs.enable_chimp = true;
-            cx.set_status("Build the Chimp mod before disabling a workspace with recovered edits.");
+            cx.set_status(Status::warning("Build the Chimp mod before disabling a workspace with recovered edits."));
         } else {
             s.effects.push(if s.prefs.enable_chimp {
                 SettingsCommand::MountChimpEverywhere
@@ -2630,7 +2630,7 @@ fn draw_theme_settings(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDraw) {
                 match themes::export::write_schema(&folder) {
                     Ok(()) => cx.open_folder(folder.clone(), "themes folder"),
                     Err(error) => {
-                        cx.set_status(format!("Could not make the themes folder: {error}"))
+                        cx.set_status(Status::error(format!("Could not make the themes folder: {error}")))
                     }
                 }
             }
@@ -2643,7 +2643,7 @@ fn draw_theme_settings(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDraw) {
             }
             if ui.button("Reload").clicked() {
                 with_state(|state| state.reload(now));
-                cx.set_status("Themes reloaded");
+                cx.set_status(Status::info("Themes reloaded"));
             }
         });
     });
@@ -2696,7 +2696,7 @@ fn draw_theme_settings(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDraw) {
 
 /// Writes the theme in use into `folder` as a complete theme file, and says
 /// where, or why it could not.
-fn export_current_theme(folder: &std::path::Path) -> String {
+fn export_current_theme(folder: &std::path::Path) -> Status {
     use crate::app::ui_kit::themes::{self, state::with_state};
     let written = with_state(|state| {
         let id = state
@@ -2711,15 +2711,15 @@ fn export_current_theme(folder: &std::path::Path) -> String {
         Ok::<_, String>(path)
     });
     match written {
-        Ok(path) => format!("Exported the theme in use to {}", path.display()),
-        Err(error) => format!("Could not export the theme in use: {error}"),
+        Ok(path) => Status::info(format!("Exported the theme in use to {}", path.display())),
+        Err(error) => Status::error(format!("Could not export the theme in use: {error}")),
     }
 }
 
 fn draw_settings_interface_tab(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDraw) {
     draw_theme_settings(cx, ui, s);
     if draw_settings_ui_scale(ui, &mut s.window.pending_ui_scale, &mut s.prefs.ui_scale) {
-        cx.set_status("UI scale applied");
+        cx.set_status(Status::info("UI scale applied"));
     }
     draw_speed_row(
         ui,

@@ -309,7 +309,7 @@ impl Baboon {
     /// happens to share the key.
     pub(in crate::app) fn apply_query_result_action(&mut self, kit: KitId, action: QueryResultAction, ctx: &egui::Context) {
         if !self.focus_navigation_kit(kit) {
-            self.model.status = "That workspace has been closed".to_owned();
+            self.model.warning("That workspace has been closed");
             return;
         }
         match action {

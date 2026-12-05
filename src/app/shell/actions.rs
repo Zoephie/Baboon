@@ -181,7 +181,7 @@ impl Baboon {
     fn open_port_tags_unless_open(&mut self) {
         if let Some(open) = self.dialogs.get::<crate::app::import::TagImportDialog>() {
             if open.running || open.progress.is_some() {
-                self.model.status = "Port Tags is still working; wait for it to finish".to_owned();
+                self.model.warning("Port Tags is still working; wait for it to finish");
                 return;
             }
             if open.kit == self.model.active_kit_id() {

@@ -191,7 +191,7 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) snapshot_source: Option<super::snapshot::SnapshotSource>,
     pub(in crate::app) snapshot: super::snapshot::SnapshotPhase,
     /// What a snapshot has to say, for the status bar.
-    pub(in crate::app) snapshot_message: Option<String>,
+    pub(in crate::app) snapshot_message: Option<crate::app::status::Status>,
     /// The shading the preferences keep has been taken, once, as the
     /// preview was made.
     pub(in crate::app) shading_from_prefs: bool,

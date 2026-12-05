@@ -55,7 +55,7 @@ impl Baboon {
                         && self.search.find.within == FindWithin::AllTags && request_id == self.search.find.all_request_id
                     {
                         self.search.find.progress = Some((processed, total));
-                        self.model.status = format!("Find: searching all tags… {processed}/{total}");
+                        self.model.info(format!("Find: searching all tags… {processed}/{total}"));
                     }
                     false
                 }
@@ -78,12 +78,13 @@ impl Baboon {
                         let closed_hits = occurrences.iter().filter(|hit|
                             !parsed_tags.contains_key(&hit.tag_key)).count();
                         let matches = open_hits + closed_hits;
-                        self.model.status = format!("Find: {matches} {}", if matches == 1 { "match" } else { "matches" });
+                        self.model.info(format!("Find: {matches} {}", if matches == 1 { "match" } else { "matches" }));
                         if unreadable > 0 {
                             let _ = write!(self.model.status, "; {unreadable} {} could not be read", if unreadable == 1 { "tag" } else { "tags" });
+                            self.model.status.escalate(StatusKind::Warning);
                         }
                         if let Some(error) = error {
-                            self.model.status = format!("Find stopped: {error}");
+                            self.model.error(format!("Find stopped: {error}"));
                         }
                         self.search.find.all_closed_occurrences = occurrences;
                         self.search.find.searching = false;
@@ -427,7 +428,7 @@ mod tests {
 
             assert!(apply_next_worker_message(&mut app), "{loader}: the load answered");
             assert_eq!(app.model.kits[0].requested_path, None, "{loader}: the kit is free again");
-            assert!(app.model.status.contains("crashed"), "{loader}: {}", app.model.status);
+            assert!(app.model.status.text().contains("crashed"), "{loader}: {}", app.model.status);
         }
         let _ = std::fs::remove_dir_all(&folder);
     }
@@ -512,7 +513,7 @@ mod tests {
         assert!(apply_next_worker_message(&mut app), "the build answered");
         let _ = std::fs::remove_dir_all(&root);
         assert!(!app.model.kits[0].field_index.is_building());
-        assert!(app.model.status.contains("crashed"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("crashed"), "{}", app.model.status);
     }
 
     /// While it resolves its source the import dialog spins and repaints every

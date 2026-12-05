@@ -695,7 +695,7 @@ impl Baboon {
         };
         // Read and written on a worker: a Wwise bank can be very large.
         let path = path.to_owned();
-        self.model.status = format!("Extracting {}…", output.display());
+        self.model.info(format!("Extracting {}…", output.display()));
         let kit = self.model.kits[kit_index].id;
         self.spawn_chimp_world_export(kit, ctx, move || {
             world

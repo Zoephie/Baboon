@@ -30,11 +30,11 @@ impl Baboon {
             Ok(result) => {
                 let outdated = is_update_available(&result);
                 if !silent {
-                    self.model.status = if outdated {
-                        String::new()
+                    if outdated {
+                        self.model.clear_status();
                     } else {
-                        update_check_status(&result)
-                    };
+                        self.model.info(update_check_status(&result));
+                    }
                 }
                 self.shell.available_update = outdated.then(|| result.clone());
                 self.shell.last_update_check = Some(result);
@@ -43,7 +43,7 @@ impl Baboon {
                 self.shell.available_update = None;
                 self.shell.last_update_check = None;
                 if !silent {
-                    self.model.status = update_check_error_status(channel, &error);
+                    self.model.error(update_check_error_status(channel, &error));
                 }
             }
         }
@@ -356,7 +356,7 @@ impl Baboon {
     /// line on "up to date" or on a failure the user never asked about.
     pub(in crate::app) fn begin_check_for_updates(&mut self, ctx: &egui::Context, silent: bool) {
         if !silent {
-            self.model.status = "Checking for updates...".to_owned();
+            self.model.info("Checking for updates...");
         }
         let channel = self.model.prefs.update_channel;
         spawn_worker(
@@ -439,7 +439,7 @@ mod tests {
     fn a_check_for_a_channel_no_longer_chosen_is_dropped() {
         let mut app = crate::app::loose_fixture::app();
         app.model.prefs.update_channel = UpdateChannel::Stable;
-        app.model.status = "Checking for updates...".to_owned();
+        app.model.info("Checking for updates...");
         let dropped = app.handle_update_check_finished(
             false,
             UpdateChannel::Development,

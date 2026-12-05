@@ -206,7 +206,7 @@ impl Baboon {
 
     pub(in crate::app) fn refuse_read_only_edit(&mut self, kit_index: usize) -> bool {
         if self.model.editing_kit_is_read_only(kit_index) {
-            self.model.status = READ_ONLY_KIT_MESSAGE.to_owned();
+            self.model.warning(READ_ONLY_KIT_MESSAGE);
             true
         } else {
             false
@@ -232,11 +232,11 @@ impl Baboon {
     /// Re-added tools get the same startup cleanup as the built-in entries.
     pub(in crate::app) fn launch_shortcut_app(&mut self, label: &str, path: &Path) {
         if let Err(error) = crate::core::app_shortcut::validate_app_path(path) {
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
         if let Err(error) = prepare_shortcut_startup(path) {
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
         let root = std::path::absolute(path)
@@ -249,14 +249,14 @@ impl Baboon {
         } else { Vec::new() };
         let mut command = match crate::core::app_shortcut::launch_command(path) {
             Ok(command) => command,
-            Err(error) => { self.model.status = error; return; }
+            Err(error) => { self.model.error(error); return; }
         };
         for (option, folder) in &options { command.arg(option).arg(folder); }
         if let Some(root) = root { command.current_dir(root); }
         match crate::app::shell::worker::spawn_detached(&mut command) {
-            Ok(_) => self.model.status = format!("Launched {label}"),
+            Ok(_) => self.model.info(format!("Launched {label}")),
             Err(error) => {
-                self.model.status = format!("Could not launch {label}: {error}");
+                self.model.error(format!("Could not launch {label}: {error}"));
                 #[cfg(unix)]
                 if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe")) {
                     self.model.status.push_str(". Windows applications require Wine.");
@@ -267,11 +267,11 @@ impl Baboon {
 
     pub(in crate::app) fn launch_kit_tool(&mut self, label: &str, executable_name: &str) {
         let Some(path) = self.model.kit_tool_path(executable_name) else {
-            self.model.status = format!("{label} requires a loaded editing-kit folder");
+            self.model.warning(format!("{label} requires a loaded editing-kit folder"));
             return;
         };
         if !path.is_file() {
-            self.model.status = format!("{label} executable not found: {}", path.display());
+            self.model.warning(format!("{label} executable not found: {}", path.display()));
             return;
         }
         self.launch_shortcut_app(label, &path);
@@ -290,7 +290,7 @@ impl Baboon {
             return;
         }
         if self.model.editing_kit_root().is_none() {
-            self.model.status = "Import requires a loaded editing-kit folder".to_owned();
+            self.model.warning("Import requires a loaded editing-kit folder");
             return;
         }
         let command = format!("tool {} \"{}\"", req.verb, req.source_dir);
@@ -304,15 +304,15 @@ impl Baboon {
             return;
         }
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "The tag is no longer in the browser".to_owned();
+            self.model.warning("The tag is no longer in the browser");
             return;
         };
         if !matches!(entry.location, TagEntryLocation::LooseFile(_)) {
-            self.model.status = "Reimport requires a loose editing-kit tag".to_owned();
+            self.model.warning("Reimport requires a loose editing-kit tag");
             return;
         }
         let Some(verb) = geometry_import_verb(self.model.names(), entry.group_tag) else {
-            self.model.status = "This tag type does not support reimport".to_owned();
+            self.model.warning("This tag type does not support reimport");
             return;
         };
         self.kit_tools.pending_tool_import = Some(ToolImportRequest {
@@ -339,38 +339,38 @@ impl Baboon {
             return;
         }
         if self.kit_tools.terminal.running {
-            self.model.status = "A command is already running".to_owned();
+            self.model.warning("A command is already running");
             return;
         }
         let Some(source) = self.model.source().map(|source| source.source.clone()) else {
-            self.model.status = "Reimport requires a loaded editing-kit folder".to_owned();
+            self.model.warning("Reimport requires a loaded editing-kit folder");
             return;
         };
         let Some(entry) = self.model.entry_for_key(&key).cloned() else {
-            self.model.status = "Bitmap tag is no longer in the source".to_owned();
+            self.model.warning("Bitmap tag is no longer in the source");
             return;
         };
         let Some(tags_root) = source.loose_root() else {
-            self.model.status = "Bitmap reimport requires a loose tags folder".to_owned();
+            self.model.warning("Bitmap reimport requires a loose tags folder");
             return;
         };
         let Some(layout) = self.model.kit_layout_for(self.model.active) else {
-            self.model.status = "Could not resolve editing-kit root".to_owned();
+            self.model.error("Could not resolve editing-kit root");
             return;
         };
         let work_dir = layout.root.clone();
         let Some(data_path) = bitmap_reimport_data_path(&entry, Some(tags_root)) else {
-            self.model.status = "Could not resolve bitmap data path".to_owned();
+            self.model.error("Could not resolve bitmap data path");
             return;
         };
         let Some(game) = self.model.source().and_then(|source| source.game) else {
-            self.model.status = "Bitmap reimport needs the kit's game".to_owned();
+            self.model.warning("Bitmap reimport needs the kit's game");
             return;
         };
         let plan = match bitmap_reimport_plan(game, &layout.data, &data_path) {
             Ok(plan) => plan,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -385,7 +385,7 @@ impl Baboon {
             }
         }
         let command = with_tool_folder_options(&plan.command, &self.model.active_kit_tool_folder_options());
-        self.model.status = format!("Reimporting bitmap {}", entry.display_path);
+        self.model.info(format!("Reimporting bitmap {}", entry.display_path));
         let run = self.begin_terminal_run(&command);
         let run_id = run.run_id;
 

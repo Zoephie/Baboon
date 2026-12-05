@@ -48,15 +48,15 @@ pub(in crate::app::model_preview) fn draw_snapshot_controls(ui: &mut Ui, state: 
         let confirmed = matches!(state.snapshot, SnapshotPhase::Confirming(asked) if asked == size);
         if let Some(refusal) = snapshot_refusal(size) {
             state.snapshot = SnapshotPhase::Idle;
-            state.snapshot_message = Some(refusal);
+            state.snapshot_message = Some(crate::app::status::Status::warning(refusal));
         } else if snapshot_bytes(size) > LARGE_SNAPSHOT_BYTES && !confirmed {
             state.snapshot = SnapshotPhase::Confirming(size);
-            state.snapshot_message = Some(format!(
+            state.snapshot_message = Some(crate::app::status::Status::warning(format!(
                 "A {} × {} snapshot is {}: press the camera again to copy it",
                 size[0],
                 size[1],
                 gigabytes(snapshot_bytes(size))
-            ));
+            )));
         } else {
             state.snapshot = SnapshotPhase::Asked;
         }

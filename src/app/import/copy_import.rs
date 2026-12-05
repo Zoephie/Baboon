@@ -914,7 +914,7 @@ impl Baboon {
             phase: "Getting ready".to_owned(),
             progress: Some(0.0),
         });
-        self.model.status = "Porting tags".to_owned();
+        self.model.info("Porting tags");
         self.spawn_job(
             move || {
                 #[cfg(test)]
@@ -968,7 +968,7 @@ impl Baboon {
         let mut done = match result {
             Ok(done) => done,
             Err(error) => {
-                self.model.status = error.clone();
+                self.model.error(error.clone());
                 dialog.error = Some(error);
                 // Nothing of this port stayed, so the last one can still be
                 // undone; another operation starting meanwhile dropped it.
@@ -1006,7 +1006,7 @@ impl Baboon {
             .collect();
         dialog.copy.missing_after = done.missing;
         dialog.copy.fixed = None;
-        self.model.status = format!("Ported tags: {summary}");
+        self.model.info(format!("Ported tags: {summary}"));
         dialog.copy.summary = Some(summary.clone());
         // The review described the kit before the import; checking again for
         // the same source and destination would only show every tag as there.
@@ -1218,7 +1218,7 @@ impl Baboon {
             dialog.copy.fixing = true;
             dialog.error = None;
         }
-        self.model.status = "Fixing the ported tags' dependencies".to_owned();
+        self.model.info("Fixing the ported tags' dependencies");
         self.spawn_job(
             move || {
                 // Built here, not on the UI thread: it walks every tag of
@@ -1259,11 +1259,11 @@ impl Baboon {
             dialog.copy.can_undo = can_undo;
             match done.result {
                 Ok(summary) => {
-                    self.model.status = summary.clone();
+                    self.model.info(summary.clone());
                     dialog.copy.fixed = Some(summary);
                 }
                 Err(error) => {
-                    self.model.status = error.clone();
+                    self.model.error(error.clone());
                     dialog.error = Some(error);
                 }
             }

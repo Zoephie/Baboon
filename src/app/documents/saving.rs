@@ -18,10 +18,10 @@ impl Baboon {
     /// progress and release the container-write guard while its worker was
     /// still reading. Only the level export's own message ends it.
     pub(in crate::app) fn handle_export_finished(&mut self, result: Result<String, String>) -> bool {
-        self.model.status = match result {
-            Ok(message) => message,
-            Err(error) => error,
-        };
+        self.model.set_status(match result {
+            Ok(message) => Status::info(message),
+            Err(error) => Status::error(error),
+        });
         false
     }
 
@@ -146,11 +146,11 @@ impl Baboon {
                             report.failed - report.failures.len());
                     }
                 }
-                self.model.status = if report.cancelled {
-                    format!("Extraction cancelled after {} tag(s)", report.written)
+                self.model.set_status(if report.cancelled {
+                    Status::warning(format!("Extraction cancelled after {} tag(s)", report.written))
                 } else {
-                    format!("Extracted {} tag(s)", report.written)
-                };
+                    Status::info(format!("Extracted {} tag(s)", report.written))
+                });
                 self.dialogs.open(OperationNotice {
                     title: if report.cancelled {
                         "Extraction cancelled".to_owned()
@@ -165,7 +165,7 @@ impl Baboon {
                 });
             }
             Err(error) => {
-                self.model.status = format!("Extraction failed: {error}");
+                self.model.error(format!("Extraction failed: {error}"));
                 self.dialogs.open(OperationNotice {
                     title: "Extraction failed".to_owned(),
                     message: error,
@@ -190,11 +190,11 @@ impl Baboon {
         match result {
             Ok(()) => {
                 if !self.model.kits[kit_index].index_jobs.references_for_entry_index {
-                    self.model.status = format!("Index saved: {}", path.display());
+                    self.model.info(format!("Index saved: {}", path.display()));
                 }
             }
             Err(error) => {
-                self.model.status = format!("Index save failed: {} ({error})", path.display());
+                self.model.error(format!("Index save failed: {} ({error})", path.display()));
             }
         }
         false
@@ -493,7 +493,7 @@ impl Baboon {
             return;
         }
         let Some(key) = self.model.kits[self.model.active].selected_key.clone() else {
-            self.model.status = "No tag selected".to_owned();
+            self.model.warning("No tag selected");
             return;
         };
         // A brand-new (in-memory) container tag has no baseline to overwrite —
@@ -515,9 +515,8 @@ impl Baboon {
                 self.model.prefs.confirm_container_overwrite,
             ) {
                 ContainerSaveRoute::ExportReview => {
-                    self.model.status = "Your change is kept in this workspace — export it as a mod to \
-                                   put it in the game"
-                        .to_owned();
+                    self.model.info("Your change is kept in this workspace — export it as a mod to \
+                                   put it in the game");
                     self.export_mod();
                 }
                 ContainerSaveRoute::ConfirmOverwriteInPlace => {
@@ -534,14 +533,14 @@ impl Baboon {
             return;
         }
         match self.save_tag_by_key(&key) {
-            Ok(path) => self.model.status = format!("Saved {}", path.display()),
-            Err(error) => self.model.status = format!("Save failed: {error}"),
+            Ok(path) => self.model.info(format!("Saved {}", path.display())),
+            Err(error) => self.model.error(format!("Save failed: {error}")),
         }
     }
 
     pub(in crate::app) fn save_tag_by_key(&mut self, key: &str) -> Result<PathBuf, String> {
         if self.refuse_read_only_edit(self.model.active) {
-            return Err(self.model.status.clone());
+            return Err(self.model.status.text().to_owned());
         }
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
             return Err("Selected tag is no longer in the source".to_owned());
@@ -703,7 +702,7 @@ impl Baboon {
             return;
         }
         let Some(key) = self.model.kits[self.model.active].selected_key.clone() else {
-            self.model.status = "No tag selected".to_owned();
+            self.model.warning("No tag selected");
             return;
         };
         // For a container tag, "Save As" opens the rename dialog in duplicate
@@ -713,15 +712,15 @@ impl Baboon {
             return;
         }
         let Some(entry) = self.model.entry_for_key(&key).cloned() else {
-            self.model.status = "Selected tag is no longer in the source".to_owned();
+            self.model.warning("Selected tag is no longer in the source");
             return;
         };
         let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(&key) else {
-            self.model.status = "Load the selected tag before saving".to_owned();
+            self.model.warning("Load the selected tag before saving");
             return;
         };
         if let Some(reason) = unsaveable_reason(&entry, &doc.tag) {
-            self.model.status = reason.to_owned();
+            self.model.warning(reason.to_owned());
             return;
         }
 
@@ -753,16 +752,15 @@ impl Baboon {
         // of a tag already open there gives way to it. That tag's own unsaved
         // edits would go with its tab, so saving over it is refused first.
         if let Some(open) = self.modified_tag_open_at(output, key) {
-            self.model.status =
-                format!("{open} is open with unsaved changes; save or close it first");
+            self.model.warning(format!("{open} is open with unsaved changes; save or close it first"));
             return;
         }
         let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(key) else {
-            self.model.status = "Load the selected tag before saving".to_owned();
+            self.model.warning("Load the selected tag before saving");
             return;
         };
         if let Err(error) = doc.tag.write_atomic(output) {
-            self.model.status = format!("Save As failed: {error}");
+            self.model.error(format!("Save As failed: {error}"));
             return;
         }
         let dependencies = {
@@ -775,20 +773,21 @@ impl Baboon {
         // file without waiting on the folder watch (or with none).
         let ctx = self.egui_ctx.clone();
         self.reload_previews_reading(self.model.active, &Changed::Files(&[output]), &ctx);
-        self.model.status = match self.register_saved_copy_if_in_loaded_folder(output) {
+        let status = match self.register_saved_copy_if_in_loaded_folder(output) {
             Ok(Some(saved)) => {
                 self.switch_to_saved_copy(key, &saved, dependencies);
-                format!("Saved as {}", output.display())
+                Status::info(format!("Saved as {}", output.display()))
             }
-            Ok(None) => format!(
+            Ok(None) => Status::warning(format!(
                 "Saved copy to {}; it is outside the loaded tags folder, so it was not opened",
                 output.display()
-            ),
-            Err(error) => format!(
+            )),
+            Err(error) => Status::error(format!(
                 "Saved copy to {}, but did not update browser: {error}",
                 output.display()
-            ),
+            )),
         };
+        self.model.set_status(status);
     }
 
     /// Make the open document `old` the tag Save As just wrote, as `saved`.

@@ -272,30 +272,28 @@ impl Baboon {
     pub(in crate::app) fn launch_scenario_in_sapien(&mut self, key: &str) {
         let context = {
             let Some(source) = self.model.source() else {
-                self.model.status = "Scenario launching requires a loaded editing kit".to_owned();
+                self.model.warning("Scenario launching requires a loaded editing kit");
                 return;
             };
             let Some(entry) = self.model.entry_for_key(key) else {
-                self.model.status = "The scenario tag is no longer in the source".to_owned();
+                self.model.warning("The scenario tag is no longer in the source");
                 return;
             };
             match scenario_launch_context(source, entry) {
                 Ok(context) => context,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             }
         };
         if !context.game.sapien_takes_scenario_argument() {
-            self.model.status =
-                "Opening a scenario directly in Sapien is not supported for this editing kit"
-                    .to_owned();
+            self.model.warning("Opening a scenario directly in Sapien is not supported for this editing kit");
             return;
         }
         let executable = context.kit_root.join("sapien.exe");
         if !executable.is_file() {
-            self.model.status = format!("Sapien executable not found: {}", executable.display());
+            self.model.warning(format!("Sapien executable not found: {}", executable.display()));
             return;
         }
 
@@ -305,7 +303,7 @@ impl Baboon {
             .is_some_and(|document| document.dirty.is_set());
         if dirty
             && let Err(error) = self.save_tag_by_key(key) {
-                self.model.status = format!("Could not save scenario before launch: {error}");
+                self.model.error(format!("Could not save scenario before launch: {error}"));
                 return;
             }
 
@@ -318,10 +316,10 @@ impl Baboon {
             .current_dir(&context.kit_root);
         match crate::app::shell::worker::spawn_detached(&mut process) {
             Ok(_) => {
-                self.model.status = format!("Launched Sapien for {}", context.scenario_path);
+                self.model.info(format!("Launched Sapien for {}", context.scenario_path));
             }
             Err(error) => {
-                self.model.status = format!("Could not launch Sapien for this scenario: {error}");
+                self.model.error(format!("Could not launch Sapien for this scenario: {error}"));
             }
         }
     }
@@ -331,17 +329,17 @@ impl Baboon {
     pub(in crate::app) fn launch_scenario_in_tag_test(&mut self, key: &str) {
         let context = {
             let Some(source) = self.model.source() else {
-                self.model.status = "Scenario launching requires a loaded editing kit".to_owned();
+                self.model.warning("Scenario launching requires a loaded editing kit");
                 return;
             };
             let Some(entry) = self.model.entry_for_key(key) else {
-                self.model.status = "The scenario tag is no longer in the source".to_owned();
+                self.model.warning("The scenario tag is no longer in the source");
                 return;
             };
             match scenario_launch_context(source, entry) {
                 Ok(context) => context,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             }
@@ -349,7 +347,7 @@ impl Baboon {
         let executable_name = tag_test_executable_for_game(Some(context.game));
         let executable = context.kit_root.join(executable_name);
         if !executable.is_file() {
-            self.model.status = format!("tag_test executable not found: {}", executable.display());
+            self.model.warning(format!("tag_test executable not found: {}", executable.display()));
             return;
         }
 
@@ -359,14 +357,14 @@ impl Baboon {
             .is_some_and(|document| document.dirty.is_set());
         if dirty
             && let Err(error) = self.save_tag_by_key(key) {
-                self.model.status = format!("Could not save scenario before launch: {error}");
+                self.model.error(format!("Could not save scenario before launch: {error}"));
                 return;
             }
 
         let startup_file = context.kit_root.join("init.txt");
         let command = scenario_startup_command(context.game, &context.scenario_path);
         if let Err(error) = update_scenario_startup_file(&startup_file, &command) {
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
         let mut process = Command::new(&executable);
@@ -376,17 +374,17 @@ impl Baboon {
         process.current_dir(&context.kit_root);
         match crate::app::shell::worker::spawn_detached(&mut process) {
             Ok(_) => {
-                self.model.status = format!(
+                self.model.info(format!(
                     "Launched tag_test for {} using {}",
                     context.scenario_path,
                     startup_file.display()
-                );
+                ));
             }
             Err(error) => {
-                self.model.status = format!(
+                self.model.error(format!(
                     "Wrote {}, but could not launch tag_test: {error}",
                     startup_file.display()
-                );
+                ));
             }
         }
     }

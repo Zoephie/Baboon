@@ -235,7 +235,7 @@ pub(super) fn apply_actions(
 ) {
     if list.storage == Storage::HudMessages && edit.hud_message_usage.locked(expert_mode)
         && (actions.add || actions.insert || actions.insert_below || actions.duplicate || actions.remove || actions.cut) {
-        set_status(edit, super::hud_messages::EXPERT_REQUIRED.to_owned());
+        set_status(edit, Status::warning(super::hud_messages::EXPERT_REQUIRED));
         return;
     }
     if view.grouped == Some(true) {
@@ -252,7 +252,7 @@ pub(super) fn apply_actions(
     let structural = actions.add || actions.insert || actions.insert_below || actions.duplicate
         || actions.remove || actions.group_add.is_some() || actions.group_duplicate.is_some();
     if structural && edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) {
-        set_status(edit, "Finish or cancel the current string edit before adding, inserting, duplicating or deleting strings.".to_owned());
+        set_status(edit, Status::warning("Finish or cancel the current string edit before adding, inserting, duplicating or deleting strings."));
         actions.add = false;
         actions.insert = false;
         actions.insert_below = false;
@@ -265,12 +265,12 @@ pub(super) fn apply_actions(
     if row_clipboard::cut(_ui.ctx()).is_some_and(|active| edit.string_row_document.as_ref() == Some(&active.source))
         && edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) {
         row_clipboard::cancel_cut(_ui.ctx());
-        set_status(edit, "Cut cancelled because the source changed. The clipboard can still be pasted as a copy.".to_owned());
+        set_status(edit, Status::warning("Cut cancelled because the source changed. The clipboard can still be pasted as a copy."));
     }
     if actions.cancel_group_rename { view.group_rename = None; }
     if let Some((prefix,text)) = actions.group_rename {
         if edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) || !edit.string_list_ops.is_empty() {
-            set_status(edit,"Finish or cancel the current string edit before renaming a group.".into());
+            set_status(edit,Status::warning("Finish or cancel the current string edit before renaming a group."));
             if let Some(rename) = &mut view.group_rename { rename.focus = true; }
         } else { match super::string_group_edit::rename(list,&prefix,&text) {
             Err(error) => if let Some(rename) = &mut view.group_rename { rename.error=Some(error); rename.focus=true; },
@@ -299,7 +299,7 @@ pub(super) fn apply_actions(
                 view.scroll_to=None;
                 view.scroll_group=Some(target);
             }
-            Err(error) => set_status(edit,error),
+            Err(error) => set_status(edit,Status::error(error)),
         }
     }
     let last = view.selected.last().copied();
@@ -421,7 +421,7 @@ pub(super) fn remove_selected(edit: &mut FieldEditContext<'_>, view: &mut String
     view.scroll_group = None;
 }
 
-pub(super) fn set_status(edit: &mut FieldEditContext<'_>, message: String) {
+pub(super) fn set_status(edit: &mut FieldEditContext<'_>, message: Status) {
     if let Some(status) = edit.status.as_deref_mut() {
         *status = message;
     }

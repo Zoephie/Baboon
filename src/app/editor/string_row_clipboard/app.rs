@@ -32,7 +32,7 @@ impl Dialog for LanguageWarning {
         // Like other deferred UI, the warning goes when a document it names
         // has closed (or its kit has), rather than waiting for Move Rows.
         if !self.targets_open(cx.model, cx.egui) {
-            cx.set_status("The string-list document is no longer open.".to_owned());
+            cx.set_status(Status::warning("The string-list document is no longer open."));
             return false;
         }
         let mut open = true;
@@ -100,12 +100,12 @@ impl Baboon {
     /// once per tag pane on screen.
     pub(in crate::app) fn refresh_string_row_cut(&mut self, ctx: &egui::Context) {
         if refresh_cut(&self.model, ctx) {
-            self.model.status = String::from("Cut cancelled because the source changed. The clipboard can still be pasted as a copy.");
+            self.model.warning("Cut cancelled because the source changed. The clipboard can still be pasted as a copy.");
         }
     }
 
     pub(in crate::app) fn apply_string_row_command(&mut self, command: RowCommand, ctx: &egui::Context) {
-        if let Err(error) = self.try_string_row_command(command, ctx) { self.model.status = error; }
+        if let Err(error) = self.try_string_row_command(command, ctx) { self.model.error(error); }
         ctx.request_repaint();
     }
 
@@ -143,7 +143,7 @@ impl Baboon {
                 write(ctx, &data, &syntax)?;
                 let active = ActiveRows { cutting, source: command.document, revision: document.dirty.revision(), indices, token: data.token.clone(), data };
                 set_active(ctx, active);
-                self.model.status = if cutting { "Cut rows ready to move. Escape cancels the move." } else { "Copied string rows, including all languages. Escape clears copy mode." }.to_owned();
+                self.model.info(if cutting { "Cut rows ready to move. Escape cancels the move." } else { "Copied string rows, including all languages. Escape clears copy mode." }.to_owned());
             }
             RowAction::Paste { mode, data } => {
                 if self.model.editing_kit_is_read_only(index) { return Err("This tag is read-only.".to_owned()); }
@@ -221,12 +221,15 @@ impl Baboon {
                 super::super::string_list::select_pasted_rows(ctx, &command.request.scope, &command.document.key, plan.selected);
                 if !self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows)
                     && self.search.find.string_context.as_ref().is_some_and(|context| context.kit == command.document.kit && context.tag_key == command.document.key) { self.search.find.filter_results = false; }
-                self.model.status = pasted_rows_status(&unsupported, &missing);
+                let kind = if unsupported.is_empty() && missing.is_empty() { StatusKind::Info } else { StatusKind::Warning };
+                self.model.set_status(Status::new(kind, pasted_rows_status(&unsupported, &missing)));
                 if active.is_none() && cut_before.as_deref() == Some(data.token.as_str()) {
                     self.model.status.push_str(" The cut source changed, so the rows were copied instead of moved.");
+                    self.model.status.escalate(StatusKind::Warning);
                 }
                 if let Some(error) = clipboard_error {
             let _ = write!(self.model.status, " {error}");
+            self.model.status.escalate(StatusKind::Error);
         }
             }
         }
@@ -281,33 +284,33 @@ impl Baboon {
             let doc = &self.model.kits[indices[i]].parsed_tags[&link.documents[i].key];
             let stack = if redo { doc.journal.stacks().1 } else { doc.journal.stacks().0 };
             if !stack.iter().any(|snapshot| snapshot.id == link.steps[i]) {
-                self.model.status = "The other tag's history changed. This linked move cannot be stepped while both tags are open.".to_owned();
+                self.model.error("The other tag's history changed. This linked move cannot be stepped while both tags are open.");
                 return true;
             }
             if stack.last().is_none_or(|snapshot| snapshot.id != link.steps[i]) {
-                self.model.status = if redo { "Redo the earlier steps in the other tag before redoing this linked move." } else { "Undo the newer edits in the other tag before undoing this linked move." }.to_owned();
+                self.model.warning(if redo { "Redo the earlier steps in the other tag before redoing this linked move." } else { "Undo the newer edits in the other tag before undoing this linked move." }.to_owned());
                 return true;
             }
-            if self.model.editing_kit_is_read_only(indices[i]) { self.model.status = "Both tags must be writable to undo this linked move.".to_owned(); return true; }
+            if self.model.editing_kit_is_read_only(indices[i]) { self.model.warning("Both tags must be writable to undo this linked move."); return true; }
             // The step replaces both documents and forgets their drafts:
             // refuse while either holds an unfinished edit, which would be
             // lost, or is being read again, whose fresh read would be dropped.
             let key = &link.documents[i].key;
             if self.views[link.documents[i].kit].edit_buffers.has_changed_prefix(&format!("{key}|")) {
-                self.model.status = "Finish or cancel the current edit in both tags before stepping this linked move.".to_owned();
+                self.model.warning("Finish or cancel the current edit in both tags before stepping this linked move.");
                 return true;
             }
             if self.model.kits[indices[i]].loading_tags.contains(key) {
-                self.model.status = "One of the tags is reloading; try again in a moment.".to_owned();
+                self.model.warning("One of the tags is reloading; try again in a moment.");
                 return true;
             }
             if doc.tag.write_to_bytes().is_err() {
-                self.model.status = "Finish correcting the tag before undoing this linked move.".to_owned();
+                self.model.warning("Finish correcting the tag before undoing this linked move.");
                 return true;
             }
             match self.row_parse(indices[i], &link.documents[i].key, &stack.last().unwrap().bytes) {
                 Ok(tag) => tags.push(tag),
-                Err(error) => { self.model.status = format!("Could not restore the linked move: {error}"); return true; }
+                Err(error) => { self.model.error(format!("Could not restore the linked move: {error}")); return true; }
             }
         }
         let mut steps = [0; 2];
@@ -327,7 +330,7 @@ impl Baboon {
         }
         self.editor.string_row_links[link_index].steps = steps;
         self.editor.string_row_links[link_index].redo = !redo;
-        self.model.status = if redo { "Redid linked string-row move." } else { "Undid linked string-row move." }.to_owned();
+        self.model.info(if redo { "Redid linked string-row move." } else { "Undid linked string-row move." }.to_owned());
         true
     }
 }
@@ -528,7 +531,7 @@ mod tests {
         }], ..Default::default() }, UndoStep::Own);
         app.model.kits[0].selected_key = Some(a.clone());
         app.undo_current_tag();
-        assert!(app.model.status.contains("newer edits"));
+        assert!(app.model.status.text().contains("newer edits"));
         assert_eq!(list(&app, &a).entries.len(), 2);
         assert_eq!(list(&app, &b).entries[0].texts[0].as_deref(), Some("Later"));
         app.model.kits[0].selected_key = Some(b.clone());
@@ -599,7 +602,7 @@ mod tests {
             game: Some(GameId::Halo3), edit: StringListEdit::SetText { index: 0, language: 0, text: "Changed branch".to_owned() }
         }], ..Default::default() }, UndoStep::Own);
         app.redo_current_tag();
-        assert!(app.model.status.contains("history changed"));
+        assert!(app.model.status.text().contains("history changed"));
         assert_eq!(list(&app, &b), target_before);
         assert_eq!(list(&app, &a).entries[0].texts[0].as_deref(), Some("Changed branch"));
     }
@@ -613,11 +616,11 @@ mod tests {
         }], ..Default::default() }, UndoStep::Own);
         paste(&mut app, &ctx, &b, &[0], PasteMode::Above);
         assert!(cut(&ctx).is_none());
-        assert!(app.model.status.contains("copied instead of moved"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("copied instead of moved"), "{}", app.model.status);
         assert_eq!(list(&app, &a).entries.len(), 3);
         assert_eq!(list(&app, &b).entries[0].id.as_deref(), Some("A"));
         paste(&mut app, &ctx, &b, &[1], PasteMode::Above);
-        assert!(!app.model.status.contains("copied instead of moved"), "a plain copy paste has nothing to explain");
+        assert!(!app.model.status.text().contains("copied instead of moved"), "a plain copy paste has nothing to explain");
         assert_eq!(list(&app, &b).entries[1].id.as_deref(), Some("A (1)"));
     }
 

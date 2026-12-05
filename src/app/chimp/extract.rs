@@ -480,13 +480,13 @@ impl Baboon {
         };
         let bytes = if chimp_read_bytes_stale(document) {
             let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
-                self.model.status = "Chimp must be mounted to extract an edited package".to_owned();
+                self.model.warning("Chimp must be mounted to extract an edited package");
                 return;
             };
             match rebuild_chimp_document(world, document) {
                 Ok((bytes, _)) => bytes,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             }
@@ -501,7 +501,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Extracting {}…", path.display());
+        self.model.info(format!("Extracting {}…", path.display()));
         spawn_chimp_file_write(&self.tx, ctx, path, bytes, "Extracted");
     }
 
@@ -529,11 +529,11 @@ impl Baboon {
         }) {
             Ok(Some(payload)) => payload,
             Ok(None) => {
-                self.model.status = format!("{package} has no exports to extract");
+                self.model.warning(format!("{package} has no exports to extract"));
                 return;
             }
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -549,7 +549,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = format!("Extracting {}…", path.display());
+        self.model.info(format!("Extracting {}…", path.display()));
         spawn_chimp_file_write(&self.tx, ctx, path, payload, "Extracted");
     }
 
@@ -569,7 +569,7 @@ impl Baboon {
             return;
         };
         // Formatted and written on a worker: a level package's dump is large.
-        self.model.status = format!("Exporting {}…", path.display());
+        self.model.info(format!("Exporting {}…", path.display()));
         spawn_export(&self.tx, ctx, move || {
             serde_json::to_vec_pretty(&value)
                 .and_then(|bytes| fs::write(&path, bytes).map_err(serde_json::Error::io))
@@ -695,7 +695,7 @@ impl Baboon {
         } = prompt;
         let format = export.format;
         if let Err(error) = self.chimp_export_world(kit) {
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
         let leaf = package.rsplit('/').next().unwrap_or("texture").to_owned();
@@ -712,12 +712,12 @@ impl Baboon {
         let world = match self.chimp_export_world(kit) {
             Ok(world) => world,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
         let note = self.chimp_unsaved_note(kit, &package);
-        self.model.status = format!("Extracting {package}…{note}");
+        self.model.info(format!("Extracting {package}…{note}"));
         self.spawn_chimp_world_export(kit, ctx, move || {
             write_chimp_texture(&world, &package, &path, export, export_index).map(|message| message + &note)
         });
@@ -739,7 +739,7 @@ impl Baboon {
         };
         let cells = chimp_level_cells(world, package);
         if cells.is_empty() {
-            self.model.status = format!("{package} is not a World Partition level");
+            self.model.warning(format!("{package} is not a World Partition level"));
             return;
         }
         let default = SegmentBudget::default();
@@ -767,11 +767,11 @@ impl Baboon {
         // One level export at a time: the progress bar and the container
         // write guard follow a single job.
         if let Some(running) = &self.chimp.chimp_level_job {
-            self.model.status = format!("{} is still exporting; wait for it to finish first", running.name);
+            self.model.warning(format!("{} is still exporting; wait for it to finish first", running.name));
             return;
         }
         if let Err(error) = self.chimp_export_world(prompt.kit) {
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
         let Some(directory) = rfd::FileDialog::new()
@@ -788,7 +788,7 @@ impl Baboon {
         let world = match self.chimp_export_world(prompt.kit) {
             Ok(world) => world,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -813,7 +813,7 @@ impl Baboon {
             phase_started: Instant::now(),
         });
         let note = self.chimp_unsaved_level_note(kit);
-        self.model.status = format!("Exporting {name}…{note}");
+        self.model.info(format!("Exporting {name}…{note}"));
         let panic_name = name.clone();
         spawn_worker(
             &self.tx.clone(),
@@ -907,7 +907,7 @@ impl Baboon {
         // Checked before the save dialog, as the texture and level exports
         // do: a path picked for a kit that cannot export would be lost.
         if !matches!(self.model.kits[kit_index].chimp.mount, ChimpMount::Ready(_)) {
-            self.model.status = "Chimp must be mounted to extract a mesh".to_owned();
+            self.model.warning("Chimp must be mounted to extract a mesh");
             return;
         }
         let suggested = format!(
@@ -944,7 +944,7 @@ impl Baboon {
         let world = match self.chimp_export_world(prompt.kit) {
             Ok(world) => world,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -956,7 +956,7 @@ impl Baboon {
             path,
             ..
         } = prompt;
-        self.model.status = format!("Extracting {package} as {}…{note}", format.label());
+        self.model.info(format!("Extracting {package} as {}…{note}", format.label()));
         self.spawn_chimp_world_export(prompt.kit, ctx, move || {
             write_chimp_mesh(&world, &package, &path, format, textures, texture_export).map(|message| message + &note)
         });

@@ -32,15 +32,15 @@ impl Baboon {
     ) -> bool {
         let exporting = self.model.active;
         if self.mods.mod_export_in_flight.is_some() {
-            self.model.status = "An Export Mod is already being written".to_owned();
+            self.model.warning("An Export Mod is already being written");
             return false;
         }
         if let Err(error) = ensure_export_directory(output) {
-            self.model.status = error;
+            self.model.error(error);
             return false;
         }
         let Some(source) = self.model.source() else {
-            self.model.status = "No source loaded".to_owned();
+            self.model.warning("No source loaded");
             return false;
         };
         let TagSource::IoStoreContainerSet {
@@ -50,7 +50,7 @@ impl Baboon {
             ..
         } = &source.source
         else {
-            self.model.status = "Export Mod is only for Campaign Evolved containers".to_owned();
+            self.model.warning("Export Mod is only for Campaign Evolved containers");
             return false;
         };
         // Tag bytes ride along as the `Arc` the overlay already holds rather
@@ -174,7 +174,7 @@ impl Baboon {
         }
         let count = overrides.len() + new_pkgs.len();
         if count == 0 {
-            self.model.status = nothing_exported_status(selected, skipped);
+            self.model.warning(nothing_exported_status(selected, skipped));
             return false;
         }
         // Built at a staging path with every container still mapped, then
@@ -191,7 +191,7 @@ impl Baboon {
                 // Whatever the acquire idled is restarted now rather than on
                 // the next frame's sweep.
                 self.drain_pending_chimp_remounts(ctx);
-                self.model.status = format!("Export Mod failed: {error}");
+                self.model.error(format!("Export Mod failed: {error}"));
                 return false;
             }
         };
@@ -210,7 +210,7 @@ impl Baboon {
             count,
             skipped,
         });
-        self.model.status = format!("Exporting {count} tag(s)…");
+        self.model.info(format!("Exporting {count} tag(s)…"));
         // The bytes and archives are moved into the build, so every borrow of
         // a mounted archive is gone when the worker returns, before the
         // unmap: one surviving clone is the difference between replacing the
@@ -277,7 +277,7 @@ impl Baboon {
                 self.dialogs.close::<ModExportDialog>();
             } else {
                 dialog.writing = false;
-                dialog.export_error = Some(self.model.status.clone());
+                dialog.export_error = Some(self.model.status.text().to_owned());
             }
         }
         false
@@ -311,9 +311,7 @@ impl Baboon {
         // and nothing was swapped then.
         let Some(lease) = self.take_container_write_lease(lease) else {
             discard_staging(&staging);
-            self.model.status =
-                "Export Mod stopped: its workspace closed before the mod was written. Nothing was replaced"
-                    .to_owned();
+            self.model.warning("Export Mod stopped: its workspace closed before the mod was written. Nothing was replaced");
             return false;
         };
         let replaced = self.finish_replacing_container(lease, output, &staging, result);
@@ -323,7 +321,7 @@ impl Baboon {
         let replaced = match replaced {
             Ok(replaced) => replaced,
             Err(error) => {
-                self.model.status = format!("Export Mod failed: {error}");
+                self.model.error(format!("Export Mod failed: {error}"));
                 return false;
             }
         };
@@ -375,27 +373,27 @@ impl Baboon {
                     .and_then(|exporting| self.model.kits[exporting].source.as_ref())
                     .map(|source| crate::core::tag_key::path_within(&directory, source.source.root_path()))
                     .unwrap_or(false);
-                self.model.status = if !reopen_failures.is_empty() {
+                self.model.set_status(if !reopen_failures.is_empty() {
                     // The mod was written; what failed is picking it back up.
-                    format!(
+                    Status::error(format!(
                         "Exported {count} tag(s) as {stem}, but {} — reload the source",
                         ContainerWriteFailure::at(
                             LeasePhase::Remount,
                             output,
                             reopen_failures.join("; ")
                         )
-                    )
+                    ))
                 } else if !replaced_a_mount {
-                    format!("Exported {count} tag(s) as {stem}")
+                    Status::info(format!("Exported {count} tag(s) as {stem}"))
                 } else {
                     // The container it replaced is mounted, so the browser is now
                     // showing the mod it just wrote. Anything that mod used to
                     // carry and no longer does still has an entry pointing at it.
-                    format!(
+                    Status::warning(format!(
                         "Exported {count} tag(s) as {stem}, replacing the mounted copy — reload \
                          the source if its tag list changed"
-                    )
-                };
+                    ))
+                });
                 // A mod replacing one that was already mounted came back
                 // through the lease's reopen. One written under a name nothing
                 // was mounted under is not in the set at all, and until now the
@@ -431,6 +429,7 @@ impl Baboon {
                                     " — but {}{workspace}; reload the source to see it",
                                     ContainerWriteFailure::at(LeasePhase::Remount, output, error)
                                 );
+                                self.model.status.escalate(StatusKind::Error);
                             }
                             _ => {}
                         }
@@ -440,6 +439,9 @@ impl Baboon {
                 // outside the game folder, and the default destination is
                 // inside it, so the status line is what always says it.
                 self.model.status.push_str(&skipped_tags_note(skipped));
+                if skipped > 0 {
+                    self.model.status.escalate(StatusKind::Warning);
+                }
                 self.model.status.push_str(&afterwards);
                 // Written straight into the game's own folder: there is nothing
                 // to copy, so the instructions would only be noise.

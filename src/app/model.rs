@@ -30,7 +30,9 @@ pub(in crate::app) struct Model {
     /// starts from — each kit keeps its own — and [`Baboon::current_prefs`]
     /// takes the focused kit's when it writes them out.
     pub(in crate::app) prefs: GuiPrefs,
-    pub(in crate::app) status: String,
+    /// The status line. Write it through [`Model::info`], [`Model::warning`]
+    /// and [`Model::error`], which say what kind of message it is.
+    pub(in crate::app) status: Status,
     /// Every keyword in the user's order, with its spelling and colour: one
     /// list for every game. Which tags carry which is each kit's
     /// [`Kit::keywords`].
@@ -41,6 +43,31 @@ pub(in crate::app) struct Model {
 }
 
 impl Model {
+    /// Put a progress or result message on the status line.
+    pub(in crate::app) fn info(&mut self, text: impl Into<std::borrow::Cow<'static, str>>) {
+        self.status = Status::info(text);
+    }
+
+    /// Put a caution or refusal on the status line.
+    pub(in crate::app) fn warning(&mut self, text: impl Into<std::borrow::Cow<'static, str>>) {
+        self.status = Status::warning(text);
+    }
+
+    /// Put a failure on the status line.
+    pub(in crate::app) fn error(&mut self, text: impl Into<std::borrow::Cow<'static, str>>) {
+        self.status = Status::error(text);
+    }
+
+    /// Put a message of a kind chosen elsewhere on the status line.
+    pub(in crate::app) fn set_status(&mut self, status: Status) {
+        self.status = status;
+    }
+
+    /// Blank the status line.
+    pub(in crate::app) fn clear_status(&mut self) {
+        self.status.clear();
+    }
+
     /// The catalog, uniquely owned for an edit. Readers go through the `Arc` they were
     /// given, so a frame never copies the catalog; `Arc::make_mut` copies it only when a
     /// frame is still holding one, which is once per keyword the user changes -- a

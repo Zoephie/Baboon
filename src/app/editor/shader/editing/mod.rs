@@ -28,7 +28,7 @@ fn push_shader_commit(edit: &mut FieldEditContext<'_>, commit: Result<DeferredOp
         Ok(ops) => edit.push_ops(ops),
         Err(error) => {
             if let Some(status) = edit.status.as_deref_mut() {
-                *status = error;
+                *status = Status::error(error);
             }
         }
     }

@@ -19,8 +19,7 @@ impl Baboon {
             .get::<QueryResultsWindow>()
             .is_some_and(|window| window.shows_newer_than(request))
         {
-            self.model.status =
-                format!("Field search for \"{query}\" finished after a newer query; its results were dropped.");
+            self.model.warning(format!("Field search for \"{query}\" finished after a newer query; its results were dropped."));
             return true;
         }
         // The results name tags in the kit the search ran in, which may not be
@@ -28,9 +27,9 @@ impl Baboon {
         if self.model.resolve_stamp(stamp).is_none() {
             // The status still says the search is running; it is not, and
             // its results are gone.
-            self.model.status = format!(
+            self.model.warning(format!(
                 "Field search for \"{query}\" was dropped: the tags changed while it ran. Search again."
-            );
+            ));
             return true;
         }
         match result {
@@ -38,7 +37,7 @@ impl Baboon {
                 let (entries, annotations): (Vec<TagEntry>, Vec<String>) =
                     matches.into_iter().map(|m| (m.entry, m.label)).unzip();
                 let note = with_unreadable_count(field_search_note(query, entries.len()), unreadable);
-                self.model.status = format!("Field search for \"{query}\": {} match(es)", entries.len());
+                self.model.info(format!("Field search for \"{query}\": {} match(es)", entries.len()));
                 self.dialogs.open(QueryResultsWindow::for_request(
                     TagQueryResults {
                         kit: stamp.kit,
@@ -51,7 +50,7 @@ impl Baboon {
                     request,
                 ));
             }
-            Err(error) => self.model.status = format!("Field search failed: {error}"),
+            Err(error) => self.model.error(format!("Field search failed: {error}")),
         }
         false
     }
@@ -80,7 +79,7 @@ impl Baboon {
                     // again rather than waiting on a build that ended.
                     self.model.kits[kit_index].field_index.build_ended(stamp.generation);
                     self.model.kits[kit_index].field_index.invalidate();
-                    self.model.status = error;
+                    self.model.error(error);
                 }
             }
         }
@@ -346,10 +345,10 @@ impl Baboon {
                 }
             }
             let note = field_search_note(&display, entries.len());
-            self.model.status = format!(
+            self.model.info(format!(
                 "Field search for \"{display}\": {} match(es) (indexed)",
                 entries.len()
-            );
+            ));
             self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
                 kit: self.model.active_kit_id(),
                 title: format!("Field value '{display}' ({})", entries.len()),
@@ -390,7 +389,7 @@ impl Baboon {
         };
         let tag_source = self.model.source().expect("checked").source.clone();
         self.search.field_value_searching = true;
-        self.model.status = format!("Searching field values for \"{display}\"…");
+        self.model.info(format!("Searching field values for \"{display}\"…"));
         let panic_query = display.clone();
         let request = next_query_request();
         spawn_worker(

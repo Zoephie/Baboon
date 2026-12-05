@@ -208,7 +208,7 @@ impl Baboon {
                         pane.cached_generation = kit.generation;
                         pane.group_tree_for = None;
                     }
-                    self.model.status = format!("Created folder {}", tag_path::relative_tag_path(&relative));
+                    self.model.info(format!("Created folder {}", tag_path::relative_tag_path(&relative)));
                     return true;
                 }
                 Err(error) => {
@@ -243,7 +243,7 @@ impl Baboon {
                 self.model.kits[kit_index]
                     .pending_container_folders
                     .insert(rel.clone());
-                self.model.status = format!("Created folder {rel}");
+                self.model.info(format!("Created folder {rel}"));
             }
         }
         self.refresh_container_folder_tree(kit_index);
@@ -258,7 +258,7 @@ impl Baboon {
     fn rename_pending_container_folder(&mut self, kit_index: usize, old: &str, new: &str) {
         let folders = &mut self.model.kits[kit_index].pending_container_folders;
         move_pending_folders(folders, old, new);
-        self.model.status = format!("Renamed folder {old} to {new}");
+        self.model.info(format!("Renamed folder {old} to {new}"));
     }
 
     /// Retire a pending folder. Only ever called for one the browser drew as
@@ -276,7 +276,7 @@ impl Baboon {
         for folder in removed {
             folders.remove(&folder);
         }
-        self.model.status = format!("Removed folder {rel}");
+        self.model.info(format!("Removed folder {rel}"));
         self.refresh_container_folder_tree(kit_index);
     }
 

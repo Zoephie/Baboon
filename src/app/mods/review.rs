@@ -71,11 +71,11 @@ impl Baboon {
         let snapshot = match self.capture_campaign_project(exporting, 0.0) {
             Ok(Some(snapshot)) => snapshot,
             Ok(None) => {
-                self.model.status = "Export Mod is only for Campaign Evolved containers".to_owned();
+                self.model.warning("Export Mod is only for Campaign Evolved containers");
                 return None;
             }
             Err(error) => {
-                self.model.status = format!("Could not checkpoint project for export: {error}");
+                self.model.error(format!("Could not checkpoint project for export: {error}"));
                 return None;
             }
         };

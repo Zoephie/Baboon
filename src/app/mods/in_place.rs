@@ -136,7 +136,7 @@ impl Baboon {
         };
         let lease = self.park_container_write_lease(lease);
         self.mods.in_place_saves_running.push(job.stamp.kit);
-        self.model.status = format!("Saving into {}…", job.utoc_path.display());
+        self.model.info(format!("Saving into {}…", job.utoc_path.display()));
         let panic_job = job.clone();
         spawn_worker(
             &self.tx,
@@ -193,7 +193,7 @@ impl Baboon {
             return None;
         }
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "Tag is no longer in the source".to_owned();
+            self.model.warning("Tag is no longer in the source");
             return None;
         };
         let TagEntryLocation::Container {
@@ -201,39 +201,39 @@ impl Baboon {
             rel_path,
         } = &entry.location
         else {
-            self.model.status = "Not a Campaign Evolved container tag".to_owned();
+            self.model.warning("Not a Campaign Evolved container tag");
             return None;
         };
         let container_idx = *container;
         let rel_path = rel_path.clone();
         let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(key) else {
-            self.model.status = "Load the tag before saving".to_owned();
+            self.model.warning("Load the tag before saving");
             return None;
         };
         let dirty_revision = doc.dirty.revision();
         let bytes = match doc.tag.write_to_bytes() {
             Ok(b) => b,
             Err(e) => {
-                self.model.status = format!("Failed to serialize tag: {e}");
+                self.model.error(format!("Failed to serialize tag: {e}"));
                 return None;
             }
         };
         let (root, containers) = {
             let Some(source) = self.model.source() else {
-                self.model.status = "No source loaded".to_owned();
+                self.model.warning("No source loaded");
                 return None;
             };
             let TagSource::IoStoreContainerSet {
                 root, containers, ..
             } = &source.source
             else {
-                self.model.status = "Source is not a container".to_owned();
+                self.model.warning("Source is not a container");
                 return None;
             };
             (root.clone(), containers.clone())
         };
         let Some(utoc_path) = containers.get(container_idx).map(|m| m.utoc_path.clone()) else {
-            self.model.status = "Container provenance is stale".to_owned();
+            self.model.warning("Container provenance is stale");
             return None;
         };
         // The same lease Duplicate, Rename and Delete take: it refuses a second
@@ -244,7 +244,7 @@ impl Baboon {
         {
             Ok(lease) => lease,
             Err(failure) => {
-                self.model.status = failure.to_string();
+                self.model.error(failure.to_string());
                 return None;
             }
         };
@@ -277,7 +277,7 @@ impl Baboon {
             } else {
                 ""
             };
-            self.model.status = format!("Overwrite failed: {e}{hint}");
+            self.model.error(format!("Overwrite failed: {e}{hint}"));
             return;
         }
         // By kit, not by generation: the write has happened whatever bumped
@@ -287,10 +287,10 @@ impl Baboon {
         // the archive goes only onto the container with this file, and the
         // document is marked saved only if its revision has not moved.
         let Some(kit) = self.model.resolve_kit(job.stamp.kit) else {
-            self.model.status = format!(
+            self.model.warning(format!(
                 "Saved into {}, but the workspace closed meanwhile",
                 job.utoc_path.display()
-            );
+            ));
             return;
         };
         let mut reload_error = None;
@@ -313,16 +313,16 @@ impl Baboon {
         {
             doc.mark_saved();
         }
-        self.model.status = match reload_error {
-            Some(e) => format!(
+        self.model.set_status(match reload_error {
+            Some(e) => Status::error(format!(
                 "Saved into {}, but reloading the pak failed: {e}",
                 job.utoc_path.display()
-            ),
-            None => format!(
+            )),
+            None => Status::info(format!(
                 "Saved into {} (game files modified)",
                 job.utoc_path.display()
-            ),
-        };
+            )),
+        });
     }
 
     /// Save a brand-new (in-memory) container tag as a new `_P` override
@@ -333,7 +333,7 @@ impl Baboon {
     /// user copies the emitted `.utoc`/`.ucas`/`.pak` into `Paks/`.
     pub(in crate::app) fn save_new_container_tag(&mut self, key: &str) {
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "Tag is no longer in the source".to_owned();
+            self.model.warning("Tag is no longer in the source");
             return;
         };
         let TagEntryLocation::NewContainer {
@@ -342,27 +342,27 @@ impl Baboon {
             group_tag,
         } = &entry.location
         else {
-            self.model.status = "Not a new container tag".to_owned();
+            self.model.warning("Not a new container tag");
             return;
         };
         let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(key) else {
-            self.model.status = "Load the tag before saving".to_owned();
+            self.model.warning("Load the tag before saving");
             return;
         };
         let bytes = match doc.tag.write_to_bytes() {
             Ok(b) => b,
             Err(e) => {
-                self.model.status = format!("Failed to serialize tag: {e}");
+                self.model.error(format!("Failed to serialize tag: {e}"));
                 return;
             }
         };
         let template = {
             let Some(source) = self.model.source() else {
-                self.model.status = "No source loaded".to_owned();
+                self.model.warning("No source loaded");
                 return;
             };
             let TagSource::IoStoreContainerSet { containers, .. } = &source.source else {
-                self.model.status = "Source is not a container".to_owned();
+                self.model.warning("Source is not a container");
                 return;
             };
             match new_container_template_bytes(
@@ -374,7 +374,7 @@ impl Baboon {
             ) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    self.model.status = error;
+                    self.model.error(error);
                     return;
                 }
             }
@@ -382,7 +382,7 @@ impl Baboon {
         // An authored tag's wrapper came from an unrelated donor, so the
         // writer has to strip the donor's bindings rather than carry them.
         let Some(wrapper_origin) = wrapper_origin_for(&entry.location) else {
-            self.model.status = "Not a new container tag".to_owned();
+            self.model.warning("Not a new container tag");
             return;
         };
         let leaf = package.rsplit('/').next().unwrap_or("tag");
@@ -390,7 +390,7 @@ impl Baboon {
             return;
         };
         if let Err(error) = crate::app::export::extract::ensure_export_directory(&output) {
-            self.model.status = error;
+            self.model.error(error);
             return;
         }
         // Through the replacing write: the picked path may be an installed mod
@@ -420,7 +420,7 @@ impl Baboon {
                     .model
                     .source()
                     .is_some_and(|source| crate::core::tag_key::path_within(&output, source.source.root_path()));
-                self.model.status = if in_place {
+                self.model.info(if in_place {
                     format!("Saved new tag → {}.utoc/.ucas/.pak", output.with_extension("").display())
                 } else {
                     format!(
@@ -428,9 +428,9 @@ impl Baboon {
                          Meteorite/Content/Paks/ (base game unchanged)",
                         output.parent().map(|folder| folder.display().to_string()).unwrap_or_default()
                     )
-                };
+                });
             }
-            Err(e) => self.model.status = format!("Save failed: {e}"),
+            Err(e) => self.model.error(format!("Save failed: {e}")),
         }
     }
 }
@@ -647,7 +647,7 @@ mod tests {
         let utoc = job.utoc_path.clone();
         app.handle_in_place_overwrite_finished(&job, lease, failed);
         assert!(
-            app.model.status.contains("export this mod again"),
+            app.model.status.text().contains("export this mod again"),
             "{}",
             app.model.status
         );

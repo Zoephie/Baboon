@@ -84,7 +84,7 @@ impl Baboon {
                 Ok(()) => {
                     self.shell.first_run_pending = false;
                     self.dialogs.close::<FirstRunWizardState>();
-                    self.model.status = "Setup complete".to_owned();
+                    self.model.info("Setup complete");
                 }
                 Err(error) => self.first_run_failed(error),
             },
@@ -111,7 +111,7 @@ impl Baboon {
         if let Err(error) =
             crate::core::recovery::migrate_legacy(&crate::core::storage::data_path("deleted-tags"))
         {
-            self.model.status = format!("Deleted-tags migration: {error}");
+            self.model.error(format!("Deleted-tags migration: {error}"));
         }
         // The theme library read its folder at startup, before this choice;
         // left there, a theme saved or dropped into the chosen folder was

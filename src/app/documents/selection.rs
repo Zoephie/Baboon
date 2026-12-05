@@ -56,12 +56,12 @@ impl Baboon {
                         .model.entry_for_key_in(index, key)
                         .map(tag_file_name)
                         .unwrap_or_else(|| key.to_owned());
-                    self.model.status = match why {
+                    self.model.info(match why {
                         DiskReload::Unedited => format!("Reloaded {name}: changed on disk"),
                         DiskReload::DiscardEdits => format!("Reloaded {name} from disk; unsaved edits discarded"),
-                    };
+                    });
                 } else if !reloaded {
-                    self.model.status = "Tag loaded".to_owned();
+                    self.model.info("Tag loaded");
                 }
                 // The read survived something (a monolithic build's mesh whose
                 // buffers would not decode, say): the tag opens, but the user is
@@ -71,7 +71,7 @@ impl Baboon {
                         .model.entry_for_key_in(index, key)
                         .map(|entry| entry.display_path.clone())
                         .unwrap_or_else(|| key.to_owned());
-                    self.model.status = tag_read_warning_status(&name, tag.read_warnings());
+                    self.model.warning(tag_read_warning_status(&name, tag.read_warnings()));
                 }
                 // A fresh document: its undo history starts here, so undo
                 // cannot bring back the version the file no longer holds.
@@ -121,7 +121,7 @@ impl Baboon {
                 if self.references.pending_ref_jump.as_ref().is_some_and(|jump| jump.kit == kit_id && jump.tag_key == key) {
                     self.references.pending_ref_jump = None;
                 }
-                self.model.status = message;
+                self.model.error(message);
             }
         }
         false
@@ -147,16 +147,16 @@ impl Baboon {
         };
         match result {
             Ok(tag) => {
-                self.model.status = match self.adopt_rewritten_tag(index, key, tag) {
-                    RewrittenTag::LeftAlone => {
-                        "Bitmap reimported; the open copy has unsaved changes, so it was left alone"
-                    }
-                    RewrittenTag::Reloaded => "Bitmap reimported and reloaded",
-                    RewrittenTag::NotOpen => "Bitmap reimported",
-                }
-                .to_owned();
+                let status = match self.adopt_rewritten_tag(index, key, tag) {
+                    RewrittenTag::LeftAlone => Status::warning(
+                        "Bitmap reimported; the open copy has unsaved changes, so it was left alone",
+                    ),
+                    RewrittenTag::Reloaded => Status::info("Bitmap reimported and reloaded"),
+                    RewrittenTag::NotOpen => Status::info("Bitmap reimported"),
+                };
+                self.model.set_status(status);
             }
-            Err(error) => self.model.status = format!("Bitmap reimport failed: {error}"),
+            Err(error) => self.model.error(format!("Bitmap reimport failed: {error}")),
         }
         false
     }
@@ -216,14 +216,14 @@ impl Baboon {
         if matches!(entry.location, TagEntryLocation::NewContainer { .. }) {
             let kit = kit_index;
             self.forget_new_container_entry(kit, &key);
-            self.model.status = format!("The unsaved new tag {} was discarded", entry.display_path);
+            self.model.info(format!("The unsaved new tag {} was discarded", entry.display_path));
             return;
         }
         let source_kind = source.source.clone();
         let kit = self.model.kits[kit_index].id;
         let epoch = self.model.kits[kit_index].tag_load_epoch;
         self.model.kits[kit_index].loading_tags.insert(key.clone());
-        self.model.status = format!("Loading {}", entry.display_path);
+        self.model.info(format!("Loading {}", entry.display_path));
         let panic_key = key.clone();
         spawn_worker(
             &self.tx,

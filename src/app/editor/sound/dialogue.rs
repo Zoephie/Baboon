@@ -262,7 +262,7 @@ impl ReferencedSoundClick {
         if let Some(status) = self.status
             && let Some(line) = edit.status.as_deref_mut()
         {
-            *line = status;
+            *line = Status::error(status);
         }
     }
 }

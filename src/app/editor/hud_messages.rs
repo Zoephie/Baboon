@@ -479,7 +479,7 @@ mod tests {
             app.model.kits[0].parsed_tags[&global].content_stamp(),
             stamp
         );
-        assert!(app.model.status.contains("Expert Mode"));
+        assert!(app.model.status.text().contains("Expert Mode"));
         let ops = DeferredOps {
             string_list_ops: vec![StringListOp {
                 game: Some(GameId::HaloCe),
@@ -540,7 +540,7 @@ mod tests {
         );
         assert_eq!(rows(&app, &global), before);
         assert!(
-            app.model.status.contains("Expert Mode"),
+            app.model.status.text().contains("Expert Mode"),
             "{}",
             app.model.status
         );
@@ -589,7 +589,7 @@ mod tests {
         };
         app.apply_string_row_command(command(&app, &global, RowAction::Copy { cut: true }), &ctx);
         assert!(clipboard::cut(&ctx).is_none());
-        assert!(app.model.status.contains("Expert Mode"));
+        assert!(app.model.status.text().contains("Expert Mode"));
         app.model.prefs.expert_mode = true;
         app.apply_string_row_command(command(&app, &global, RowAction::Copy { cut: true }), &ctx);
         let data = clipboard::active(&ctx).unwrap().data.clone();
@@ -609,6 +609,6 @@ mod tests {
         );
         assert_eq!(rows(&app, &global), a);
         assert_eq!(rows(&app, &mission), b);
-        assert!(app.model.status.contains("Expert Mode"));
+        assert!(app.model.status.text().contains("Expert Mode"));
     }
 }

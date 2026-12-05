@@ -392,7 +392,7 @@ impl Baboon {
 
     pub(in crate::app) fn replace_find_matches(&mut self, all: bool, ctx: &egui::Context) {
         if let Err(error) = self.try_replace_find_matches(all, ctx, None) {
-            self.model.status = error.clone();
+            self.model.error(error.clone());
             self.search.find.replace_status = Some(error.clone());
             self.dialogs.open(LockedReplaceNotice { title: "Replacement Could Not Be Completed", message: error });
         }
@@ -402,7 +402,7 @@ impl Baboon {
     pub(in crate::app) fn confirm_locked_replace(&mut self, ctx: &egui::Context) {
         let Some(prompt) = self.dialogs.close::<LockedReplaceConfirm>() else { return; };
         if let Err(error) = self.try_replace_find_matches(prompt.approval.all, ctx, Some(&prompt.approval)) {
-            self.model.status = error.clone();
+            self.model.error(error.clone());
             self.search.find.replace_status = Some(error.clone());
             self.dialogs.open(LockedReplaceNotice { title: "Replacement Could Not Be Completed", message: error });
         }
@@ -477,7 +477,7 @@ impl Baboon {
         if hits.is_empty() {
             let message = notice.unwrap();
             self.search.find.replace_status = Some(message.clone());
-            self.model.status = message.clone();
+            self.model.warning(message.clone());
             self.dialogs.open(LockedReplaceNotice { title: "Some Matches Could Not Be Replaced", message });
             if !all { self.step_find(ctx, 1); }
             return Ok(());
@@ -807,7 +807,8 @@ impl Baboon {
         if !drafts.is_empty() {
             let _ = write!(status, " {} cell(s) contain invalid text marked in red; correct them before committing.", drafts.len());
         }
-        self.model.status = status;
+        let kind = if drafts.is_empty() { StatusKind::Info } else { StatusKind::Warning };
+        self.model.set_status(Status::new(kind, status));
         self.search.find.replace_status = None;
         if let Some(message) = notice { self.dialogs.open(LockedReplaceNotice { title: "Some Matches Could Not Be Replaced", message }); }
         Ok(())
@@ -905,13 +906,13 @@ impl Baboon {
                     .has_changed_prefix_except(&format!("{key}|"), |key, text|
                         !redo && link.drafts.iter().any(|draft| draft.key == key && draft.input == text))
             {
-                self.model.status = "Finish current edits and step newer history in the affected tags before undoing or redoing Replace All.".to_owned();
+                self.model.warning("Finish current edits and step newer history in the affected tags before undoing or redoing Replace All.");
                 return true;
             }
             match self.parse_replace_tag(index, key, &stack.last().unwrap().bytes) {
                 Ok(tag) => restored.push((index, tag)),
                 Err(error) => {
-                    self.model.status = format!("Could not restore Replace All: {error}");
+                    self.model.error(format!("Could not restore Replace All: {error}"));
                     return true;
                 }
             }
@@ -962,7 +963,7 @@ impl Baboon {
             if let Some(run) = &mut find.selection_run { run.changed = false; }
             find.replace_status = None;
         }
-        self.model.status = format!("{}: {}", if redo { "Redo" } else { "Undo" }, link.label);
+        self.model.info(format!("{}: {}", if redo { "Redo" } else { "Undo" }, link.label));
         true
     }
 }
@@ -1237,7 +1238,7 @@ mod tests {
         let draft = app.views[app.model.active_kit_id()].edit_buffers.draft_mut_exact(&buffer_key, "Hold this: &plasma_sword");
         draft.text = "Hold this: &other_invalid_name".into();
         app.undo_current_tag();
-        assert!(app.model.status.contains("Finish current edits"));
+        assert!(app.model.status.text().contains("Finish current edits"));
         assert_eq!(app.views[app.model.active_kit_id()].edit_buffers.draft_mut_exact(&buffer_key, "Hold this: &plasma_sword").text, "Hold this: &other_invalid_name");
     }
 
@@ -1337,7 +1338,7 @@ mod tests {
         app.replace_find_matches(true, &ctx);
         app.search.find.replacement = "19".into();
         app.confirm_locked_replace(&ctx);
-        assert!(app.model.status.contains("changed"));
+        assert!(app.model.status.text().contains("changed"));
         assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
         assert!(!app.model.kits[0].parsed_tags[&key].journal.can_undo());
     }
@@ -1629,7 +1630,7 @@ mod tests {
         app.run_replace_find(&ctx);
         app.replace_find_matches(true, &ctx);
         assert!(
-            app.model.status.contains("ID cannot be empty"),
+            app.model.status.text().contains("ID cannot be empty"),
             "{}",
             app.model.status
         );
@@ -1720,7 +1721,7 @@ mod tests {
         app.search.find.strings.as_mut().unwrap().selected_rows = true;
         app.search.find.replacement = "aa".into();
         app.replace_find_matches(true, &ctx);
-        assert!(app.model.status.contains("Press Find"));
+        assert!(app.model.status.text().contains("Press Find"));
         app.run_replace_find(&ctx);
         app.replace_find_matches(true, &ctx);
         let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
@@ -2050,7 +2051,7 @@ mod tests {
         app.refresh_find(&ctx);
         assert!(app.search.find.occurrences.is_empty(), "Current Tag Replace waits for Find");
         app.replace_find_matches(true, &ctx);
-        assert!(app.model.status.contains("Press Find"));
+        assert!(app.model.status.text().contains("Press Find"));
         app.run_replace_find(&ctx);
         assert_eq!(app.search.find.occurrences.len(), 3);
         app.search.find.filter_results = true;
@@ -2186,7 +2187,7 @@ mod tests {
         assert!(snapshot.filter_results && snapshot.matching_cells.contains(&key, "", cell));
         assert!(app.search.find.replace_needs_refresh());
         app.replace_find_matches(true, &ctx);
-        assert!(app.model.status.contains("Press Find"));
+        assert!(app.model.status.text().contains("Press Find"));
         app.run_replace_find(&ctx);
         assert!(!app.search.find.replace_run.as_ref().unwrap().matching_cells.contains(&key, "", cell));
         assert_eq!(app.search.find.occurrences.len(), 1);

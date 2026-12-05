@@ -20,7 +20,7 @@ pub(super) fn draw_strings_frame(
     let mut actions = ToolbarActions::default();
     if view.group_rename.as_ref().is_some_and(|rename|rename.content_stamp != crate::core::document::ContentStamp{document:cache.revision.document,revision:cache.revision.edit}) {
         view.group_rename = None;
-        set_status(edit,"The string list changed. Open Rename Group again to use its current strings.".into());
+        set_status(edit,Status::warning("The string list changed. Open Rename Group again to use its current strings."));
     }
 
     let header_background = ui.painter().add(egui::Shape::Noop);
@@ -1066,7 +1066,7 @@ pub(super) fn apply_drop(
 ) {
     let StringDrop { indices: from, before, whole_group, copy, target_group } = drop;
     if edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) {
-        set_status(edit, "Finish or cancel the current string edit before reordering.".to_owned());
+        set_status(edit, Status::warning("Finish or cancel the current string edit before reordering."));
         return;
     }
     if !whole_group && let Some(target)=target_group
@@ -1085,7 +1085,7 @@ pub(super) fn apply_drop(
                 view.expanded.insert(prefix.clone());
                 view.completion.close();
             }
-            Err(error) => set_status(edit,error),
+            Err(error) => set_status(edit,Status::error(error)),
         }
         return;
     }
@@ -1107,7 +1107,7 @@ pub(super) fn apply_drop(
                     view.scroll_to=None;
                     view.scroll_group=scroll;
                 }
-                Err(error)=>set_status(edit,error),
+                Err(error)=>set_status(edit,Status::error(error)),
             }
         } else {
             let mut taken = list.entries.iter().filter_map(|entry|entry.id.clone()).collect();

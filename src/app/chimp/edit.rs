@@ -286,11 +286,11 @@ impl Baboon {
             .clone()
             .and_then(|package| self.chimp_document_and_pane(kit_index, &package))
             .map(|(world, document, pane)| step_chimp_journal(&world, document, pane, redo, now));
-        self.model.status = match stepped {
-            Some(Ok(Some(label))) => format!("{verb}: {label}"),
-            Some(Err(error)) => format!("{verb} failed: {error}"),
-            Some(Ok(None)) | None => format!("Nothing to {}", verb.to_ascii_lowercase()),
-        };
+        self.model.set_status(match stepped {
+            Some(Ok(Some(label))) => Status::info(format!("{verb}: {label}")),
+            Some(Err(error)) => Status::error(format!("{verb} failed: {error}")),
+            Some(Ok(None)) | None => Status::warning(format!("Nothing to {}", verb.to_ascii_lowercase())),
+        });
     }
 }
 

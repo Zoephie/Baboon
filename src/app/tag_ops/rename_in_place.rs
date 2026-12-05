@@ -670,11 +670,11 @@ impl Baboon {
         // of them on one `.utoc` would race, and each validates against a handle
         // the other is invalidating.
         if self.tag_ops.container_write_running(kit) {
-            self.model.status = "Another container write is already running in this workspace".to_owned();
+            self.model.warning("Another container write is already running in this workspace");
             return;
         }
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "Tag is no longer in the source".to_owned();
+            self.model.warning("Tag is no longer in the source");
             return;
         };
         let TagEntryLocation::Container {
@@ -682,7 +682,7 @@ impl Baboon {
             rel_path,
         } = entry.location.clone()
         else {
-            self.model.status = "Only Campaign Evolved container tags are renamed in place".to_owned();
+            self.model.warning("Only Campaign Evolved container tags are renamed in place");
             return;
         };
 
@@ -690,26 +690,26 @@ impl Baboon {
         let grounds = match container_rename_eligibility(&entry, &containers, &self.tag_ops.created_tags) {
             Ok(grounds) => grounds,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
         let destination = match container_rename_destination(&entry, &rel_path, new_rel) {
             Ok(destination) => destination,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
         let Some(old_package) = container_rel_to_package_path(&rel_path) else {
-            self.model.status = "This tag's container path has no package name".to_owned();
+            self.model.warning("This tag's container path has no package name");
             return;
         };
         if destination.package.eq_ignore_ascii_case(&old_package) {
             // `FPackageId` lowercases, so a case-only change hashes to the id it
             // already has and the writer would refuse it anyway. Saying so here
             // costs nothing and does not open a container to find out.
-            self.model.status = format!("{} is already at that path", entry.display_path);
+            self.model.warning(format!("{} is already at that path", entry.display_path));
             return;
         }
         if self.model.source().is_some_and(|source| {
@@ -719,12 +719,12 @@ impl Baboon {
                 .chain(source.all_entries.iter())
                 .any(|existing| existing.display_path.eq_ignore_ascii_case(&destination.display))
         }) {
-            self.model.status = format!("A tag already exists at {}", destination.display);
+            self.model.warning(format!("A tag already exists at {}", destination.display));
             return;
         }
 
         let Some(target) = containers.get(container) else {
-            self.model.status = "This tag's container is no longer mounted".to_owned();
+            self.model.warning("This tag's container is no longer mounted");
             return;
         };
         let (target_label, is_mod, target_utoc) = (
@@ -735,7 +735,7 @@ impl Baboon {
         let root = match self.model.source().map(|source| &source.source) {
             Some(TagSource::IoStoreContainerSet { root, .. }) => root.clone(),
             _ => {
-                self.model.status = "Source is not a Campaign Evolved container source".to_owned();
+                self.model.warning("Source is not a Campaign Evolved container source");
                 return;
             }
         };
@@ -751,7 +751,7 @@ impl Baboon {
             Some(document) => match document.tag.write_to_bytes() {
                 Ok(bytes) => (Some(bytes), Some(document.content_stamp())),
                 Err(error) => {
-                    self.model.status = format!("Could not serialize unsaved edits: {error}");
+                    self.model.error(format!("Could not serialize unsaved edits: {error}"));
                     return;
                 }
             },
@@ -763,7 +763,7 @@ impl Baboon {
         {
             Ok(lease) => lease,
             Err(failure) => {
-                self.model.status = failure.to_string();
+                self.model.error(failure.to_string());
                 return;
             }
         };
@@ -773,7 +773,7 @@ impl Baboon {
             generation: self.model.kits[self.model.active].generation,
         };
         self.tag_ops.container_rename_running.insert(kit);
-        self.model.status = format!("Renaming {} → {}…", entry.display_path, destination.display);
+        self.model.info(format!("Renaming {} → {}…", entry.display_path, destination.display));
         let input = ContainerRenameWorkerInput {
             root,
             containers,
@@ -837,10 +837,10 @@ impl Baboon {
         match bytes {
             Ok(bytes) => self.stash_authored_tag(kit_index, &result.entry, package, bytes, now),
             Err(error) => {
-                self.model.status = format!(
+                self.model.error(format!(
                     "{} — but it could not be stashed for Export Mod: {error}",
                     self.model.status
-                );
+                ));
             }
         }
     }
@@ -873,10 +873,10 @@ impl Baboon {
     /// completion that stopped short still says the record was not saved.
     pub(in crate::app) fn note_ledger_error(&mut self, ledger_error: Option<&str>) {
         if let Some(error) = ledger_error {
-            self.model.status = format!(
+            self.model.error(format!(
                 "{} The tag's record could not be saved either: {error}",
                 self.model.status
-            );
+            ));
         }
     }
 
@@ -936,7 +936,7 @@ impl Baboon {
                     Some(error) => format!("{message} The tag's record could not be saved: {error}"),
                     None => message,
                 };
-                self.model.status = message.clone();
+                self.model.error(message.clone());
                 self.dialogs.open(OperationNotice {
                     title: title.to_owned(),
                     message,
@@ -966,12 +966,12 @@ impl Baboon {
             result.target_container,
             &result.target_utoc,
         ) else {
-            self.model.status = format!(
+            self.model.warning(format!(
                 "Renamed in {}, but this workspace no longer has that container mounted — \
                  reload the source to see it. Backup: {}",
                 result.target_label,
                 backup_paths_text(&result.backup)
-            );
+            ));
             self.note_ledger_error(ledger_error.as_deref());
             return false;
         };
@@ -991,17 +991,17 @@ impl Baboon {
         self.forget_campaign_overlay(kit_index, &result.old_key);
         {
             let Some(source) = self.model.kits[kit_index].source.as_mut() else {
-                self.model.status = "Rename completed after its source was unloaded".to_owned();
+                self.model.warning("Rename completed after its source was unloaded");
                 self.note_ledger_error(ledger_error.as_deref());
                 return false;
             };
             let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source else {
-                self.model.status = "Rename completed against a non-container source".to_owned();
+                self.model.warning("Rename completed against a non-container source");
                 self.note_ledger_error(ledger_error.as_deref());
                 return false;
             };
             let Some(target) = containers.get_mut(target_container) else {
-                self.model.status = "Rename completed with stale container provenance".to_owned();
+                self.model.warning("Rename completed with stale container provenance");
                 self.note_ledger_error(ledger_error.as_deref());
                 return false;
             };
@@ -1026,7 +1026,7 @@ impl Baboon {
                 &request,
                 &folder_seeds,
             ) {
-                self.model.status = error;
+                self.model.error(error);
                 self.note_ledger_error(ledger_error.as_deref());
                 return false;
             }
@@ -1068,16 +1068,16 @@ impl Baboon {
             browser.reveal_target = None;
         }
 
-        self.model.status = match ledger_error {
-            Some(error) => format!(
+        self.model.set_status(match ledger_error {
+            Some(error) => Status::error(format!(
                 "Renamed {} → {} in {}, but the record could not be saved: {error}",
                 result.old_display, result.entry.display_path, result.target_label
-            ),
-            None => format!(
+            )),
+            None => Status::info(format!(
                 "Renamed {} → {} in {}",
                 result.old_display, result.entry.display_path, result.target_label
-            ),
-        };
+            )),
+        });
         // A tag Baboon wrote is stashed under its new identity straight away,
         // as a duplicate is: a clean one is otherwise in no overlay, and Export
         // Mod, which lists only overlays, would leave it out.

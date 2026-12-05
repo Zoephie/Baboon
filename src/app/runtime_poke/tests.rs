@@ -1191,7 +1191,7 @@ fn an_undo_that_panics_keeps_the_record_and_settles() {
     );
     assert!(!app.poke.poke_undo_running, "no longer running");
     assert!(app.poke.last_poke.is_some(), "the record came back");
-    assert!(app.model.status.contains("tried again"), "{}", app.model.status);
+    assert!(app.model.status.text().contains("tried again"), "{}", app.model.status);
 }
 
 /// Poking a second tag used to replace the only undo record, leaving the
@@ -1255,7 +1255,7 @@ fn a_stale_or_late_preflight_leaves_the_dialog_alone() {
         app.dialogs.get::<PokeDialog>().map(|dialog| &dialog.state),
         Some(PokeDialogState::Writing)
     ));
-    assert!(app.model.status.contains("already in progress"), "{}", app.model.status);
+    assert!(app.model.status.text().contains("already in progress"), "{}", app.model.status);
 }
 
 /// A poke whose dialog closed before the answer arrived.
@@ -1293,7 +1293,7 @@ fn a_poke_that_lands_after_its_dialog_closed_is_still_undoable() {
     app.handle_poke_write(kit, &key, Ok((record, report)));
 
     assert!(app.poke.last_poke.is_some(), "the poke was undone by closing a window");
-    assert!(app.model.status.contains("poked"), "{}", app.model.status);
+    assert!(app.model.status.text().contains("poked"), "{}", app.model.status);
 }
 
 /// The same for a direct poke whose tag tab has gone: the record and the
@@ -1322,7 +1322,7 @@ fn a_direct_poke_that_lands_after_its_tab_closed_is_still_undoable() {
     assert!(!app.poke.poke_direct_running, "the run flag settled");
     assert!(app.poke.last_poke.is_some(), "the record was dropped with the tab");
     assert!(
-        app.model.status.contains("poked directly"),
+        app.model.status.text().contains("poked directly"),
         "{}",
         app.model.status,
     );

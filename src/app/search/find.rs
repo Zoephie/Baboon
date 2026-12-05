@@ -1208,7 +1208,7 @@ impl Baboon {
         if needs_full_scan && !kit.scanning_entries
             && let Some(error) = kit.index_jobs.scan_failure_at(kit.generation)
         {
-            self.model.status = format!("Find: could not index the tags: {error}");
+            self.model.error(format!("Find: could not index the tags: {error}"));
             self.search.find.searching = false;
             self.search.find.progress = None;
             self.search.find.occurrences.clear();
@@ -1224,8 +1224,8 @@ impl Baboon {
                 .entry_progress
                 .as_ref()
                 .map(|progress| (progress.processed, progress.total));
-            self.model.status = self.search.find.progress.map_or_else(|| "Find: preparing all-tag search…".to_owned(),
-                |(done, total)| format!("Find: indexing tags… {done}/{total}"));
+            self.model.info(self.search.find.progress.map_or_else(|| "Find: preparing all-tag search…".to_owned(),
+                |(done, total)| format!("Find: indexing tags… {done}/{total}")));
             self.search.find.occurrences.clear();
             return true;
         }
@@ -1341,7 +1341,7 @@ impl Baboon {
         self.search.find.all_closed_occurrences.clear();
         self.search.find.searching = true;
         self.search.find.progress = Some((0, total));
-        self.model.status = format!("Find: searching all tags… 0/{total}");
+        self.model.info(format!("Find: searching all tags… 0/{total}"));
         let worker_ctx = ctx.clone();
         let progress_tx = tx.clone();
         spawn_worker(
@@ -1717,7 +1717,7 @@ mod tests {
         assert!(!app.model.kits[0].scanning_entries, "no new scan");
         assert_eq!(app.model.kits[0].generation, generation);
         assert!(!app.search.find.searching);
-        assert!(app.model.status.contains("access denied"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("access denied"), "{}", app.model.status);
     }
 
     /// Toggling expert mode changes which fields Find searches, so the

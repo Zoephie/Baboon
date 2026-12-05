@@ -169,7 +169,7 @@ impl Baboon {
             pane.cached_source_len = source_len;
         }
         if let Some(status) = kit_status {
-            self.model.status = status;
+            self.model.info(status);
         }
     }
 }

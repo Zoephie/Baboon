@@ -288,7 +288,7 @@ impl Baboon {
     pub(in crate::app) fn open_bitmap_library(&mut self) {
         let kit = self.model.active;
         if self.model.kits[kit].source.is_none() {
-            self.model.status = "Load an editing kit before browsing its bitmaps".to_owned();
+            self.model.warning("Load an editing kit before browsing its bitmaps");
             return;
         }
         self.kit_and_view(kit).open_tag_pane(BITMAP_LIBRARY_KEY);

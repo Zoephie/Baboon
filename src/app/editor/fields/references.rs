@@ -553,7 +553,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                         Ok(None) => {}
                         Err(error) => {
                             if let Some(status) = edit.status.as_deref_mut() {
-                                *status = error;
+                                *status = Status::error(error);
                             }
                         }
                     }
@@ -663,7 +663,7 @@ fn accepted_groups_label(accepted: &[u32], names: Option<&TagNameIndex>) -> Stri
 
 pub(super) fn commit_tag_reference_input(
     pending: &mut Vec<PendingFieldEdit>,
-    status: Option<&mut String>,
+    status: Option<&mut Status>,
     path: &str,
     input: &str,
     accepted: Option<&[u32]>,
@@ -674,7 +674,7 @@ pub(super) fn commit_tag_reference_input(
         Ok(ops) => pending.extend(ops.pending),
         Err(error) => {
             if let Some(status) = status {
-                *status = error;
+                *status = Status::error(error);
             }
         }
     }
@@ -1140,7 +1140,7 @@ mod tests {
 
         /// What a refused commit wrote to the status line.
         fn status(&self) -> &str {
-            self.edit.status.as_deref().map_or("", String::as_str)
+            self.edit.status.as_deref().map_or("", Status::text)
         }
     }
 
@@ -1300,7 +1300,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_global_style(foundation_style());
         egui_extras::install_image_loaders(&ctx);
-        let mut status = String::new();
+        let mut status = Status::default();
         let mut sinks = EditSinks::default();
         let mut edit = FieldEditContext::read_only(&mut sinks, "test", "tag");
         edit.status = Some(&mut status);
@@ -1489,7 +1489,7 @@ mod tests {
         }));
         app.commit_drafts(DraftFlush::All);
         assert!(!app.model.kits[0].parsed_tags[&key].dirty.is_set());
-        assert!(app.model.status.contains("render_model"));
+        assert!(app.model.status.text().contains("render_model"));
         edit_field(&mut app, &key, "disappear distance", "12.5");
         app.save_tag_by_key(&key).expect("other valid changes still save");
         let saved = blam_tags::TagFile::read(fixture.path("objects\\example.model")).unwrap();

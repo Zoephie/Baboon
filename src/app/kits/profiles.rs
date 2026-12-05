@@ -60,10 +60,10 @@ impl Baboon {
             .copied()
             .find(|shortcut| shortcut.game == launch.game)
         else {
-            self.model.status = format!(
+            self.model.warning(format!(
                 "Command line: {} is not a supported MCC editing kit",
                 launch.kit_label
-            );
+            ));
             return;
         };
         // Several kits of one game can share a root, each with its own tags
@@ -91,7 +91,7 @@ impl Baboon {
             self.model.kits[self.model.active].restore.pending_launch_tags = Some(launch.tag_paths);
             if !self.load_custom_editing_kit_profile(profile, ctx) {
                 self.model.kits[self.model.active].restore.pending_launch_tags = None;
-                self.model.status = format!("Command line: {}", self.model.status);
+                self.model.info(format!("Command line: {}", self.model.status));
             }
             return;
         }
@@ -100,10 +100,10 @@ impl Baboon {
             .map(|profile| profile.root)
             .or_else(|| self.model.prefs.editing_kit_paths.get(shortcut.game.as_str()).cloned())
         else {
-            self.model.status = format!(
+            self.model.warning(format!(
                 "Command line: set the {} path in Settings before launching tags",
                 launch.kit_label
-            );
+            ));
             return;
         };
         // A profile's root is the profile's, not the built-in kit's: cached as
@@ -117,7 +117,7 @@ impl Baboon {
                 .refresh_builtin(shortcut, Some(&path))
         };
         let Some(layout) = status.layout().cloned() else {
-            self.model.status = format!("Command line: {}", status.message());
+            self.model.info(format!("Command line: {}", status.message()));
             return;
         };
         self.model.kits[self.model.active].restore.pending_launch_tags = Some(launch.tag_paths);
@@ -139,18 +139,18 @@ impl Baboon {
         // runs in the background and remains visible in the status bar.
         self.dialogs.close::<IndexingNotice>();
         let Some(source) = self.model.source() else {
-            self.model.status = "Command line: the editing-kit source did not load".to_owned();
+            self.model.warning("Command line: the editing-kit source did not load");
             return;
         };
         let Some(root) = source.source.loose_root().map(Path::to_path_buf) else {
-            self.model.status = "Command line: the selected source is not a loose editing kit".to_owned();
+            self.model.warning("Command line: the selected source is not a loose editing kit");
             return;
         };
         let names = source.names.clone();
         let resolved = match resolve_launch_tag_entries(&root, &requested, &names) {
             Ok(resolved) => resolved,
             Err(error) => {
-                self.model.status = format!("Command line: {error}");
+                self.model.error(format!("Command line: {error}"));
                 return;
             }
         };
@@ -169,13 +169,13 @@ impl Baboon {
         for entry in &entries {
             self.select_entry(entry.key.clone(), &ctx.clone());
         }
-        self.model.status = match (entries.len(), errors.len()) {
-            (opened, 0) => format!("Opened {opened} command-line tag(s)"),
-            (opened, skipped) => format!(
+        self.model.set_status(match (entries.len(), errors.len()) {
+            (opened, 0) => Status::info(format!("Opened {opened} command-line tag(s)")),
+            (opened, skipped) => Status::warning(format!(
                 "Opened {opened} command-line tag(s); skipped {skipped}: {}",
                 errors.join("; ")
-            ),
-        };
+            )),
+        });
     }
 
     pub(in crate::app) fn load_custom_editing_kit_profile(
@@ -186,7 +186,7 @@ impl Baboon {
         let layout = match self.kit_tools.editing_kit_validation.refresh_custom(&profile) {
             Ok(layout) => layout,
             Err(error) => {
-                self.model.status = format!("{} is unavailable: {error}", profile.name);
+                self.model.error(format!("{} is unavailable: {error}", profile.name));
                 return false;
             }
         };
@@ -236,7 +236,7 @@ impl Baboon {
         // Profiles keep the game id they were saved with; one this build does
         // not know has no definitions to load against.
         let Some(game) = GameId::from_id(game) else {
-            self.model.status = format!("{label} is for a game this version of Baboon does not know ({game})");
+            self.model.warning(format!("{label} is for a game this version of Baboon does not know ({game})"));
             return;
         };
         let chosen_layout = chosen_folders.then(|| KitLayout {
@@ -260,7 +260,7 @@ impl Baboon {
                     == Some(profile_identity.id.as_str())
             }) {
                 self.focus_kit(index);
-                self.model.status = format!("Switched to {}", label);
+                self.model.info(format!("Switched to {}", label));
                 return;
             }
             // A kit already open on this profile's tags folder (opened as a
@@ -283,7 +283,7 @@ impl Baboon {
             {
                 self.focus_kit(index);
                 self.model.kits[index].profile = Some(profile_identity.clone());
-                self.model.status = format!("Switched to {}", label);
+                self.model.info(format!("Switched to {}", label));
                 return;
             }
             if !self.model.kits[self.model.active].can_accept_source_load() {
@@ -291,7 +291,7 @@ impl Baboon {
             }
             self.model.kits[self.model.active].requested_path = Some(identity_path.clone());
         } else if self.open_kit_for(&layout.root) {
-            self.model.status = format!("Switched to {}", label);
+            self.model.info(format!("Switched to {}", label));
             return;
         }
         self.model.kits[self.model.active].profile = profile;
@@ -302,7 +302,7 @@ impl Baboon {
         let definitions_root = locate_definitions_root();
         let tags_root = layout.tags;
         let recent_path = identity_path;
-        self.model.status = format!("Indexing {} as {game}", tags_root.display());
+        self.model.info(format!("Indexing {} as {game}", tags_root.display()));
         // Through `spawn_worker`: a loader that panicked used to send nothing,
         // leaving the kit reserved for this load ("starting up") for good.
         spawn_worker(
@@ -349,7 +349,7 @@ impl Baboon {
                 .insert(shortcut.game.as_str().to_owned(), path.clone());
             self.kit_tools.editing_kit_path_inputs
                 .insert(shortcut.game.as_str().to_owned(), path.display().to_string());
-            self.model.status = format!("{} path set to {}", shortcut.label, path.display());
+            self.model.info(format!("{} path set to {}", shortcut.label, path.display()));
             self.refresh_builtin_editing_kit_validation(shortcut);
         }
     }
@@ -369,7 +369,7 @@ impl Baboon {
                 self.dialogs.get::<FirstRunWizardState>().is_none(),
             ) {
                 self.model.prefs.custom_editing_kit_profiles = previous;
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
             self.saved_prefs = prefs;
@@ -381,11 +381,11 @@ impl Baboon {
             &mut self.kit_tools.editing_kit_path_inputs,
             &self.model.prefs,
         );
-        self.model.status = if added == 0 {
+        self.model.info(if added == 0 {
             "No new editing kit paths detected".to_owned()
         } else {
             format!("Detected {added} editing kit path(s)")
-        };
+        });
     }
 
     pub(in crate::app) fn prompt_for_editing_kit_path(&mut self, shortcut: EditingKitShortcut, status: String) {
@@ -393,6 +393,6 @@ impl Baboon {
         self.kit_tools.editing_kit_path_inputs
             .entry(shortcut.game.as_str().to_owned())
             .or_default();
-        self.model.status = status;
+        self.model.info(status);
     }
 }

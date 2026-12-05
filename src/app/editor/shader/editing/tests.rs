@@ -43,7 +43,7 @@ fn a_range_that_would_create_a_function_is_read_only_on_a_locked_tag() {
 #[test]
 fn an_override_from_an_unreadable_color_is_refused_rather_than_written_black() {
     let mut sinks = crate::app::editor::state::EditSinks::default();
-    let mut status = String::new();
+    let mut status = Status::default();
     let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
     edit.status = Some(&mut status);
     let row_edit = ShaderRowEdit {
@@ -59,7 +59,7 @@ fn an_override_from_an_unreadable_color_is_refused_rather_than_written_black() {
     assert!(!push_shader_override_create(&mut edit, &row_edit));
     assert!(edit.h2_shader_param_ops.is_empty());
     drop(edit);
-    assert!(status.contains("not a color"), "{status}");
+    assert!(status.text().contains("not a color"), "{status}");
 }
 
 /// A row's bitmap thumbnail is not decoded in the draw: the first frame

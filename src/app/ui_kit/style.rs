@@ -605,6 +605,16 @@ pub(in crate::app) fn status_bar_text() -> Color32 {
     themes::color(themes::Token::StatusBarText)
 }
 
+/// A caution on the status line.
+pub(in crate::app) fn status_bar_warning_text() -> Color32 {
+    themes::color(themes::Token::StatusWarning)
+}
+
+/// A failure on the status line.
+pub(in crate::app) fn status_bar_error_text() -> Color32 {
+    themes::color(themes::Token::StatusError)
+}
+
 pub(in crate::app) fn tag_tab_active() -> Color32 {
     themes::color(themes::Token::TagTabActiveBackground)
 }

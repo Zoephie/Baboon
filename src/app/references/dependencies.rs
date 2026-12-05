@@ -17,33 +17,33 @@ impl Baboon {
             return;
         }
         let Some(key) = self.model.kits[self.model.active].selected_key.clone() else {
-            self.model.status = "No tag selected".to_owned();
+            self.model.warning("No tag selected");
             return;
         };
         if self.refuse_while_reloading(&key) {
             return;
         }
         let Some(entry) = self.model.entry_for_key(&key).cloned() else {
-            self.model.status = "Selected tag is no longer in the source".to_owned();
+            self.model.warning("Selected tag is no longer in the source");
             return;
         };
         let TagEntryLocation::LooseFile(_) = entry.location else {
-            self.model.status = "Fix Tag Dependencies requires a loose-folder tag".to_owned();
+            self.model.warning("Fix Tag Dependencies requires a loose-folder tag");
             return;
         };
         let Some(root) = self.model.loaded_tags_root() else {
-            self.model.status = "Fix Tag Dependencies requires a loaded tags folder".to_owned();
+            self.model.warning("Fix Tag Dependencies requires a loaded tags folder");
             return;
         };
         // Checked before the entries are gathered and indexed: that is the
         // costly part, and a tag that cannot be fixed needs none of it.
         match self.model.kits[self.model.active].parsed_tags.get(&key) {
             None => {
-                self.model.status = "Load the selected tag before fixing dependencies".to_owned();
+                self.model.warning("Load the selected tag before fixing dependencies");
                 return;
             }
             Some(doc) if doc.tag.endian != Endian::Le => {
-                self.model.status = "Only little-endian loose tags can be edited".to_owned();
+                self.model.warning("Only little-endian loose tags can be edited");
                 return;
             }
             Some(_) => {}
@@ -52,18 +52,18 @@ impl Baboon {
         let entries = match self.model.dependency_database_entries() {
             Ok(entries) => entries,
             Err(error) => {
-                self.model.status = format!("Could not build dependency database: {error}");
+                self.model.error(format!("Could not build dependency database: {error}"));
                 return;
             }
         };
         let names = self.model.names().clone();
         let index = build_dependency_candidate_index(&entries, &names);
         let Some(doc) = self.model.kits[self.model.active].parsed_tags.get_mut(&key) else {
-            self.model.status = "Load the selected tag before fixing dependencies".to_owned();
+            self.model.warning("Load the selected tag before fixing dependencies");
             return;
         };
         if doc.tag.endian != Endian::Le {
-            self.model.status = "Only little-endian loose tags can be edited".to_owned();
+            self.model.warning("Only little-endian loose tags can be edited");
             return;
         }
 
@@ -92,7 +92,7 @@ impl Baboon {
             .extend(report.lines.into_iter().map(TerminalLineEntry::new));
         trim_terminal_lines(&mut self.kit_tools.terminal.lines);
         self.kit_tools.terminal.scroll_to_bottom = true;
-        self.model.status = status;
+        self.model.info(status);
     }
 
     pub(in crate::app) fn show_unreferenced_tags(&mut self) {
@@ -198,7 +198,7 @@ impl Baboon {
             // empty mount simply has nothing to index.
             if is_loose {
                 if !self.model.kits[kit_index].scanning_entries {
-                    self.model.status = "Indexing tags, then building reference index…".to_owned();
+                    self.model.info("Indexing tags, then building reference index…");
                 }
                 self.begin_scan_all_entries_in(
                     kit_index,
@@ -230,7 +230,7 @@ impl Baboon {
         if paired_entry_index_build {
             self.dialogs.open(IndexingNotice);
         }
-        self.model.status = "Building reference index…".to_owned();
+        self.model.info("Building reference index…");
         // A build that panicked used to send nothing and leave the index
         // "building" for the session; it reports every tag missing instead.
         let entry_total = entries.len();
@@ -1370,7 +1370,7 @@ mod tests {
         let doc = &app.model.kits[0].parsed_tags[&key];
         assert_eq!(reference_of(&doc.tag, "render model").as_deref(), Some("objects\\props\\crate"));
         assert!(!doc.dirty.is_set());
-        assert!(app.model.status.contains("reloading"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("reloading"), "{}", app.model.status);
     }
 
     static CE_PAKS: std::sync::LazyLock<&'static str> =

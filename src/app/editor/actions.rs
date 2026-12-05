@@ -144,7 +144,7 @@ impl Baboon {
                     clip,
                     reason,
                 ),
-                _ => app.model.status = reason,
+                _ => app.model.warning(reason),
             }
         };
         let Some(binding) =
@@ -424,7 +424,7 @@ impl Baboon {
 
         let summary =
             tsv_paste_summary(&applied.outcomes, applied_rows, skipped_rows, element_count);
-        self.model.status = summary.clone();
+        self.model.info(summary.clone());
         self.set_tsv_paste_status(&summary);
     }
 
@@ -497,14 +497,12 @@ impl Baboon {
         });
         if routed && moved {
             self.dialogs.close::<BlockConfirm>();
-            self.model.status =
-                "The block changed after the delete was asked for, so nothing was deleted. Ask again."
-                    .to_owned();
+            self.model.warning("The block changed after the delete was asked for, so nothing was deleted. Ask again.");
             return;
         }
         if !routed && self.dialogs.close::<BlockConfirm>().is_some() {
             // Its workspace has closed: the tag it would delete from is gone.
-            self.model.status = super::block_table_window::WORKSPACE_CLOSED.to_owned();
+            self.model.warning(super::block_table_window::WORKSPACE_CLOSED);
             return;
         }
         if let Some(confirm) = self.dialogs.close::<BlockConfirm>()

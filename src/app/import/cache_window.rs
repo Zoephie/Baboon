@@ -678,7 +678,7 @@ impl Dialog for CacheImportDialog {
             Some(CacheImportAction::ScanConflicts) => cx.send(ImportCommand::ScanCacheConflicts),
             Some(CacheImportAction::Cancel) => {
                 self.cancel.store(true, Ordering::Relaxed);
-                cx.set_status("Stopping the cache import");
+                cx.set_status(Status::info("Stopping the cache import"));
             }
             Some(CacheImportAction::Close) => return false,
             None => {}

@@ -795,7 +795,7 @@ impl Dialog for BulkRenameDialog {
 
 impl Baboon {
     pub(in crate::app) fn open_bulk_rename(&mut self, request: bulk::BulkRequest) {
-        let result = (|| {
+        let result: Result<_, String> = (|| {
             let index = self
                 .model
                 .resolve_stamp(request.stamp)
@@ -880,7 +880,7 @@ impl Baboon {
         })();
         match result {
             Ok(dialog) => self.dialogs.open(dialog),
-            Err(error) => self.model.status = error,
+            Err(error) => self.model.warning(error),
         }
     }
     pub(in crate::app) fn apply_bulk_rename(&mut self, save: bool, _ctx: &egui::Context) {
@@ -988,7 +988,7 @@ impl Baboon {
                 }
                 dialog.error = Some(error);
             } else {
-                self.model.status = error;
+                self.model.error(error);
             }
         }
     }

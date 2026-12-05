@@ -84,7 +84,7 @@ fn an_open_tag_left_alone_lets_the_window_sleep() {
 
     // The same measurement sees a frame that did change something.
     let changed = repaint_delay_after(&mut app, Baboon::run_frame, |app| {
-        app.commands.send(crate::app::context::Command::Status("Changed".to_owned()));
+        app.commands.send(crate::app::context::Command::Status(crate::app::status::Status::info("Changed")));
     });
     assert_eq!(changed, Duration::ZERO, "a change applied after drawing is drawn");
 }

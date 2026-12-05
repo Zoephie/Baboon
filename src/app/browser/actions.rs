@@ -448,7 +448,7 @@ impl Baboon {
 
     pub(in crate::app) fn toggle_favorite(&mut self, key: &str) {
         let Some(root) = self.model.loaded_tags_root() else {
-            self.model.status = "Favorites are only available for editing-kit tag folders".to_owned();
+            self.model.warning("Favorites are only available for editing-kit tag folders");
             return;
         };
         // A favourite whose tag went from the source outside Baboon is still
@@ -460,11 +460,11 @@ impl Baboon {
                 .find(|favorite| favorite.key == key)
                 .cloned()
         }) else {
-            self.model.status = "Tag is no longer available".to_owned();
+            self.model.warning("Tag is no longer available");
             return;
         };
         let TagEntryLocation::LooseFile(path) = &entry.location else {
-            self.model.status = "Only loose tags can be favorited".to_owned();
+            self.model.warning("Only loose tags can be favorited");
             return;
         };
         let Some(relative_path) = path
@@ -473,7 +473,7 @@ impl Baboon {
             .map(Path::to_path_buf)
             .and_then(clean_favorite_relative_path)
         else {
-            self.model.status = "Could not resolve tag relative to the loaded tags folder".to_owned();
+            self.model.error("Could not resolve tag relative to the loaded tags folder");
             return;
         };
         let index = self.model.favorite_kit_index(&root).unwrap_or_else(|| {
@@ -496,12 +496,12 @@ impl Baboon {
             if kit.tags.is_empty() && kit.folders.is_empty() {
                 self.model.prefs.editing_kit_favorites.remove(index);
             }
-            self.model.status = format!("Removed {} from Favorites", entry.display_path);
+            self.model.info(format!("Removed {} from Favorites", entry.display_path));
         } else {
             kit.tags.push(relative_path);
             self.model.kits[self.model.active].active_favorite_entries
                 .push(entry.clone());
-            self.model.status = format!("Added {} to Favorites", entry.display_path);
+            self.model.info(format!("Added {} to Favorites", entry.display_path));
         }
     }
 
@@ -549,11 +549,11 @@ impl Baboon {
 
     pub(in crate::app) fn toggle_folder_favorite(&mut self, rel_path: &Path) {
         let Some(root) = self.model.loaded_tags_root() else {
-            self.model.status = "Only loose editing-kit folders can be favorited".to_owned();
+            self.model.warning("Only loose editing-kit folders can be favorited");
             return;
         };
         let Some(relative_path) = clean_favorite_relative_path(rel_path.to_path_buf()) else {
-            self.model.status = "Could not resolve the folder inside the loaded tags folder".to_owned();
+            self.model.error("Could not resolve the folder inside the loaded tags folder");
             return;
         };
         // Only adding needs the folder: one deleted outside Baboon stays
@@ -565,8 +565,7 @@ impl Baboon {
                 .any(|current| same_recent_path(current, &relative_path))
         });
         if !listed && !root.join(&relative_path).is_dir() {
-            self.model.status =
-                format!("Folder no longer exists: {}", tag_path::relative_tag_path(&relative_path));
+            self.model.warning(format!("Folder no longer exists: {}", tag_path::relative_tag_path(&relative_path)));
             return;
         }
         let index = self.model.favorite_kit_index(&root).unwrap_or_else(|| {
@@ -589,14 +588,12 @@ impl Baboon {
             if favorites.tags.is_empty() && favorites.folders.is_empty() {
                 self.model.prefs.editing_kit_favorites.remove(index);
             }
-            self.model.status =
-                format!("Removed {} from Favorites", tag_path::relative_tag_path(&relative_path));
+            self.model.info(format!("Removed {} from Favorites", tag_path::relative_tag_path(&relative_path)));
         } else {
             favorites.folders.push(relative_path.clone());
             std::sync::Arc::make_mut(&mut self.model.kits[self.model.active].active_favorite_folders)
                 .push(relative_path.clone());
-            self.model.status =
-                format!("Added {} to Favorites", tag_path::relative_tag_path(&relative_path));
+            self.model.info(format!("Added {} to Favorites", tag_path::relative_tag_path(&relative_path)));
         }
     }
 
@@ -682,7 +679,7 @@ impl Baboon {
 
     pub(in crate::app) fn refresh_tag_browser(&mut self, ctx: &egui::Context) {
         if !self.model.source().is_some_and(|source| source.source.is_loose_folder()) {
-            self.model.status = "No loose tag folder is loaded".to_owned();
+            self.model.warning("No loose tag folder is loaded");
             return;
         }
         // A folder move or rename refuses the refresh; claiming one in the
@@ -691,7 +688,7 @@ impl Baboon {
         // Keep the current tree until its replacement is ready. A manual
         // refresh also relists empty directories, which the tag index cannot detect.
         self.model.kits[self.model.active].index_jobs.refresh_browser = true;
-        self.model.status = "Refreshing tag browser...".to_owned();
+        self.model.info("Refreshing tag browser...");
         self.begin_refresh_entry_index(ctx);
     }
 
@@ -856,27 +853,27 @@ impl Baboon {
 
     pub(in crate::app) fn copy_tag_name(&mut self, key: &str, ctx: &egui::Context) {
         let Some(entry) = self.model.entry_for_key(key) else {
-            self.model.status = "Tag is no longer in the browser".to_owned();
+            self.model.warning("Tag is no longer in the browser");
             return;
         };
         let copied_path = entry.display_path.clone();
         ctx.copy_text(copied_path.clone());
-        self.model.status = format!("Copied {copied_path}");
+        self.model.info(format!("Copied {copied_path}"));
     }
 
     pub(in crate::app) fn copy_folder_path(&mut self, path: &Path, ctx: &egui::Context) {
         let copied_path = tag_path::relative_tag_path(path);
         ctx.copy_text(copied_path.clone());
-        self.model.status = format!("Copied {copied_path}");
+        self.model.info(format!("Copied {copied_path}"));
     }
 
     pub(in crate::app) fn open_entry_in_explorer(&mut self, key: &str) {
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "Tag is no longer in the browser".to_owned();
+            self.model.warning("Tag is no longer in the browser");
             return;
         };
         let Some(source) = self.model.source().map(|source| &source.source) else {
-            self.model.status = "No source loaded".to_owned();
+            self.model.warning("No source loaded");
             return;
         };
         let path = match (&entry.location, source) {
@@ -886,15 +883,15 @@ impl Baboon {
                 root.join("blob_index.dat")
             }
             (TagEntryLocation::Monolithic { .. }, _) => {
-                self.model.status = "Monolithic tag has no loose file to show".to_owned();
+                self.model.warning("Monolithic tag has no loose file to show");
                 return;
             }
             (TagEntryLocation::Container { .. }, _) => {
-                self.model.status = "Container tag has no loose file to show".to_owned();
+                self.model.warning("Container tag has no loose file to show");
                 return;
             }
             (TagEntryLocation::NewContainer { .. }, _) => {
-                self.model.status = "New tag has not been saved yet".to_owned();
+                self.model.warning("New tag has not been saved yet");
                 return;
             }
         };
@@ -908,22 +905,22 @@ impl Baboon {
         spawn: impl FnOnce(Command) -> std::io::Result<()>,
     ) {
         if !path.is_file() {
-            self.model.status = format!(
+            self.model.error(format!(
                 "Could not open {}: file no longer exists at {}",
                 file_manager_name(),
                 path.display()
-            );
+            ));
             return;
         }
-        self.model.status = match spawn(file_revealer(path)) {
-            Ok(()) => format!("Opened {}", path.display()),
-            Err(error) => format!("Could not open {}: {error}", file_manager_name()),
-        };
+        self.model.set_status(match spawn(file_revealer(path)) {
+            Ok(()) => Status::info(format!("Opened {}", path.display())),
+            Err(error) => Status::error(format!("Could not open {}: {error}", file_manager_name())),
+        });
     }
 
     pub(in crate::app) fn open_loaded_tags_folder(&mut self) {
         let Some(path) = self.model.loaded_tags_root() else {
-            self.model.status = "Open Tags Folder requires a loaded editing-kit tags folder".to_owned();
+            self.model.warning("Open Tags Folder requires a loaded editing-kit tags folder");
             return;
         };
         self.open_folder_in_explorer(&path, "tags");
@@ -931,7 +928,7 @@ impl Baboon {
 
     pub(in crate::app) fn open_loaded_data_folder(&mut self) {
         let Some(path) = self.model.loaded_data_root() else {
-            self.model.status = "Open Data Folder requires a loaded editing-kit tags folder".to_owned();
+            self.model.warning("Open Data Folder requires a loaded editing-kit tags folder");
             return;
         };
         self.open_folder_in_explorer(&path, "data");
@@ -945,7 +942,7 @@ impl Baboon {
     /// says so rather than opening the wrong thing.
     pub(in crate::app) fn open_loose_folder_in_explorer(&mut self, rel_path: &Path) {
         let Some(root) = self.model.loaded_tags_root() else {
-            self.model.status = "This workspace has no tags folder on disk".to_owned();
+            self.model.warning("This workspace has no tags folder on disk");
             return;
         };
         let path = loose_folder_explorer_path(&root, rel_path);
@@ -971,13 +968,13 @@ impl Baboon {
         spawn: impl FnOnce(Command) -> std::io::Result<()>,
     ) {
         if !path.is_dir() {
-            self.model.status = format!("{label} folder not found: {}", path.display());
+            self.model.warning(format!("{label} folder not found: {}", path.display()));
             return;
         }
-        self.model.status = match spawn(folder_opener(path)) {
-            Ok(()) => format!("Opened {} folder: {}", label, path.display()),
-            Err(error) => format!("Could not open the {label} folder: {error}"),
-        };
+        self.model.set_status(match spawn(folder_opener(path)) {
+            Ok(()) => Status::info(format!("Opened {} folder: {}", label, path.display())),
+            Err(error) => Status::error(format!("Could not open the {label} folder: {error}")),
+        });
     }
 
     /// Locate a tag in the browser tree: switch to Folders mode, clear the
@@ -2327,7 +2324,7 @@ mod tests {
         // Whatever the setup left in flight is settled before the dispatch, so
         // a worker answering afterwards is the arm's own.
         drain_messages(&mut app, Duration::from_millis(50));
-        app.model.status = "Ready".to_owned();
+        app.model.info("Ready");
         let mut action = Some((case.action)(kit));
         let ctx = egui::Context::default();
         // Counted on this thread, which is the one the arm runs on: whether
@@ -2463,7 +2460,7 @@ mod tests {
             launched,
             Some((expected.into(), vec![folder.clone().into_os_string()]))
         );
-        assert!(app.model.status.starts_with("Opened Tag folder"), "{}", app.model.status);
+        assert!(app.model.status.text().starts_with("Opened Tag folder"), "{}", app.model.status);
 
         // A folder that is not there launches nothing.
         let mut launched = false;
@@ -2472,7 +2469,7 @@ mod tests {
             Ok(())
         });
         assert!(!launched);
-        assert!(app.model.status.contains("not found"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("not found"), "{}", app.model.status);
     }
 
     #[test]
@@ -2513,21 +2510,21 @@ mod tests {
             )
         };
         assert_eq!(launched, Some((expected.0.into(), expected.1)));
-        assert!(app.model.status.starts_with("Opened "));
+        assert!(app.model.status.text().starts_with("Opened "));
         let mut launched = false;
         app.open_file_with(&path.join("missing"), |_| {
             launched = true;
             Ok(())
         });
         assert!(!launched);
-        assert!(app.model.status.contains("file no longer exists"));
+        assert!(app.model.status.text().contains("file no longer exists"));
         app.open_file_with(&path, |_| {
             Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "launch denied",
             ))
         });
-        assert!(app.model.status.contains("launch denied"));
+        assert!(app.model.status.text().contains("launch denied"));
     }
 
     #[test]

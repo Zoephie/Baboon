@@ -51,21 +51,21 @@ impl Baboon {
         let (entry, data_root) = match self.script_tag(key) {
             Ok(found) => found,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
         let file = data_root.map(|root| data_file(&root, &entry.display_path));
         let exists = file.as_deref().is_some_and(Path::is_file);
         if let Some(reason) = unavailable_reason(vscode_program().is_some(), file.as_deref(), exists) {
-            self.model.status = reason;
+            self.model.warning(reason);
             return;
         }
         let Some(file) = file else { return };
-        self.model.status = match launch_vscode(&file) {
-            Ok(()) => format!("Opened {} in VS Code", file.display()),
-            Err(error) => format!("Couldn't start VS Code ({error}). The script is {}", file.display()),
-        };
+        self.model.set_status(match launch_vscode(&file) {
+            Ok(()) => Status::info(format!("Opened {} in VS Code", file.display())),
+            Err(error) => Status::error(format!("Couldn't start VS Code ({error}). The script is {}", file.display())),
+        });
     }
 
     /// Recompile: compile the scenario that lists the active kit's script
@@ -77,14 +77,14 @@ impl Baboon {
         let (entry, _) = match self.script_tag(key) {
             Ok(found) => found,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
         let scenario = match self.scenario_listing(&entry) {
             Ok(scenario) => scenario,
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 return;
             }
         };
@@ -98,7 +98,7 @@ impl Baboon {
             }
             let open = self.model.kits[active].parsed_tags.get(&scenario.key);
             if open.is_some_and(|document| document.dirty.is_set()) {
-                self.model.status = "Save the scenario before recompiling its scripts".to_owned();
+                self.model.warning("Save the scenario before recompiling its scripts");
                 return;
             }
             let documents = open
@@ -303,7 +303,7 @@ mod tests {
 
         // Recompiling a shared script says why it can't, and runs nothing.
         app.recompile_script(&kit.key(r"levels\a\scripts\a_shared.scenario_hs_source_file"), &ctx());
-        assert!(app.model.status.contains("Several scenarios"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("Several scenarios"), "{}", app.model.status);
     }
 
     #[test]
@@ -328,7 +328,7 @@ mod tests {
         assert!(!file.exists());
         // Says why: the missing data file, or first that VS Code is missing
         // on a machine without it.
-        let status = &app.model.status;
+        let status = app.model.status.text();
         if super::vscode_program().is_some() {
             assert!(status.starts_with("This script has no data file to open"), "{status}");
             assert!(status.contains("a_mission.hsc"), "{status}");
@@ -343,6 +343,6 @@ mod tests {
         let mut app = app();
         kit.install(&mut app);
         app.open_script_in_vscode("missing");
-        assert!(app.model.status.contains("Halo 2, Halo 3, ODST and Reach"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("Halo 2, Halo 3, ODST and Reach"), "{}", app.model.status);
     }
 }

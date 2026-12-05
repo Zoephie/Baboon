@@ -281,7 +281,7 @@ impl Baboon {
     /// choosing a folder is a worse way to learn it.
     pub(in crate::app) fn open_cache_import_dialog(&mut self, prefix: String) {
         if self.dialogs.get::<CacheImportDialog>().is_some() {
-            self.model.status = "A cache import is already open".to_owned();
+            self.model.warning("A cache import is already open");
             return;
         }
         let kit = self.model.active_kit_id();
@@ -289,7 +289,7 @@ impl Baboon {
             return;
         };
         if !matches!(source_data.source, TagSource::MonolithicCache { .. }) {
-            self.model.status = "This is not a monolithic cache workspace".to_owned();
+            self.model.warning("This is not a monolithic cache workspace");
             return;
         }
         let selected = source_data
@@ -298,15 +298,14 @@ impl Baboon {
             .filter(|entry| cache_entry_is_under(entry, &prefix))
             .count();
         if selected == 0 {
-            self.model.status = format!("{prefix} holds no tags to import");
+            self.model.warning(format!("{prefix} holds no tags to import"));
             return;
         }
         let source_games = detect_cache_games(&source_data.entries);
         let targets = self.model.cache_import_targets();
         if targets.is_empty() {
-            self.model.status = "Open the editing kit these tags should land in first — File › Load \
-                 Folder"
-                .to_owned();
+            self.model.warning("Open the editing kit these tags should land in first — File › Load \
+                 Folder");
             return;
         }
         let source_game = match source_games.as_slice() {
@@ -350,7 +349,7 @@ impl Baboon {
     /// question whether one tag asked it or a thousand.
     pub(in crate::app) fn open_cache_import_dialog_for_tag(&mut self, key: String) {
         if self.dialogs.get::<CacheImportDialog>().is_some() {
-            self.model.status = "A cache import is already open".to_owned();
+            self.model.warning("A cache import is already open");
             return;
         }
         let kit = self.model.active_kit_id();
@@ -358,19 +357,18 @@ impl Baboon {
             return;
         };
         if !matches!(source_data.source, TagSource::MonolithicCache { .. }) {
-            self.model.status = "This is not a monolithic cache workspace".to_owned();
+            self.model.warning("This is not a monolithic cache workspace");
             return;
         }
         let Some(entry) = source_data.entries.iter().find(|entry| entry.key == key) else {
-            self.model.status = "That tag is no longer in this cache".to_owned();
+            self.model.warning("That tag is no longer in this cache");
             return;
         };
         let display_path = entry.display_path.clone();
         let source_games = detect_cache_games(&source_data.entries);
         let targets = self.model.cache_import_targets();
         if targets.is_empty() {
-            self.model.status = "Open the editing kit this tag should land in first — File › Load Folder"
-                .to_owned();
+            self.model.warning("Open the editing kit this tag should land in first — File › Load Folder");
             return;
         }
         let source_game = match source_games.as_slice() {
@@ -433,7 +431,7 @@ impl Baboon {
             .map(|target| self.model.kit_index(target.kit));
         match destination {
             Some(None) => {
-                self.model.status = "The kit this import was going into has closed".to_owned();
+                self.model.warning("The kit this import was going into has closed");
                 return;
             }
             Some(Some(index)) if self.refuse_read_only_edit(index) => return,
@@ -446,7 +444,7 @@ impl Baboon {
             return;
         }
         if let Some(blocker) = dialog.import_blocker(only.is_none()) {
-            self.model.status = blocker.to_owned();
+            self.model.warning(blocker.to_owned());
             return;
         }
         let Some(target) = dialog.target() else {
@@ -498,7 +496,7 @@ impl Baboon {
         cancel.store(false, Ordering::Relaxed);
 
         let Some(index) = self.model.kit_index(kit) else {
-            self.model.status = "The cache this import reads from has closed".to_owned();
+            self.model.warning("The cache this import reads from has closed");
             return;
         };
         let Some(source_data) = self.model.kits[index].source.as_ref() else {
@@ -562,7 +560,7 @@ impl Baboon {
                 failed: 0,
             });
         }
-        self.model.status = "Importing cache tags".to_owned();
+        self.model.info("Importing cache tags");
         let tx = self.tx.clone();
         spawn_worker(
             &self.tx,
@@ -748,8 +746,7 @@ impl Baboon {
             self.refresh_after_import(kit, ctx);
         }
         if self.model.resolve_stamp(stamp).is_none() {
-            self.model.status =
-                "The import finished after its workspace changed, so its report isn't shown.".to_owned();
+            self.model.warning("The import finished after its workspace changed, so its report isn't shown.");
             return false;
         }
         let Some(dialog) = self.dialogs.get_mut::<CacheImportDialog>() else {
@@ -765,17 +762,17 @@ impl Baboon {
                     .iter()
                     .map(|reference| (reference.key.clone(), true))
                     .collect();
-                self.model.status = format!(
+                self.model.error(format!(
                     "Imported {} tag(s), {} failed, {} held back{}",
                     report.converted_count(),
                     report.failed_count(),
                     report.held_back.len(),
                     if report.cancelled { " (cancelled)" } else { "" },
-                );
+                ));
                 dialog.report = Some(report);
             }
             Err(error) => {
-                self.model.status = format!("Cache import failed: {error}");
+                self.model.error(format!("Cache import failed: {error}"));
                 dialog.error = Some(error);
             }
         }
@@ -973,7 +970,7 @@ mod tests {
 
         app.start_cache_import(&egui::Context::default(), None);
 
-        assert!(app.model.status.contains("read-only"), "{}", app.model.status);
+        assert!(app.model.status.text().contains("read-only"), "{}", app.model.status);
         assert!(!app.dialogs.get::<CacheImportDialog>().unwrap().running);
     }
 

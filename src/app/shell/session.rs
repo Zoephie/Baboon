@@ -781,13 +781,13 @@ impl Baboon {
             }
         }
         if opened > 0 {
-            self.model.status = if missing > 0 {
-                format!("Restored {opened} window(s); skipped {missing} missing item(s)")
+            self.model.set_status(if missing > 0 {
+                Status::warning(format!("Restored {opened} window(s); skipped {missing} missing item(s)"))
             } else {
-                format!("Restored {opened} window(s)")
-            };
+                Status::info(format!("Restored {opened} window(s)"))
+            });
         } else if missing > 0 {
-            self.model.status = "No saved windows could be restored".to_owned();
+            self.model.warning("No saved windows could be restored");
         }
     }
 

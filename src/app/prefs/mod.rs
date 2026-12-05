@@ -1251,7 +1251,7 @@ impl Baboon {
                 false
             }
             Err(error) => {
-                self.model.status = error;
+                self.model.error(error);
                 true
             }
         }

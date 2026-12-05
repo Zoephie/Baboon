@@ -26,7 +26,7 @@ impl Baboon {
 
     /// Applies `WorkerMessage::TerminalLogError` without changing receive-loop ordering.
     pub(in crate::app) fn handle_terminal_log_error(&mut self, error: String) -> bool {
-        self.model.status = error;
+        self.model.error(error);
         false
     }
 
@@ -576,7 +576,7 @@ impl Baboon {
         // A command that cannot start leaves the typed line and the history
         // as they were, so the user can fix what stopped it and press Enter.
         if let Err(reason) = self.terminal_command_blocker() {
-            self.model.status = reason;
+            self.model.warning(reason);
             return;
         }
         if self.kit_tools.terminal.history.last().map(String::as_str) != Some(command) {
@@ -613,7 +613,7 @@ impl Baboon {
         let work_dir = match self.terminal_command_blocker() {
             Ok(work_dir) => work_dir,
             Err(reason) => {
-                self.model.status = reason;
+                self.model.warning(reason);
                 return;
             }
         };
@@ -655,7 +655,7 @@ impl Baboon {
             }
             Err(error) => {
                 terminal.last_log_path = None;
-                self.model.status = format!("Terminal full log unavailable: {error}");
+                self.model.error(format!("Terminal full log unavailable: {error}"));
                 None
             }
         };
@@ -670,11 +670,11 @@ impl Baboon {
 
     pub(in crate::app) fn stop_terminal_command(&mut self) {
         if !self.kit_tools.terminal.running {
-            self.model.status = "No terminal command is running".to_owned();
+            self.model.warning("No terminal command is running");
             return;
         }
         let Some(process) = self.kit_tools.terminal.process.as_ref() else {
-            self.model.status = "No tracked terminal process to stop".to_owned();
+            self.model.warning("No tracked terminal process to stop");
             return;
         };
 
@@ -696,11 +696,11 @@ impl Baboon {
                 self.kit_tools.terminal.lines.push(TerminalLineEntry::new(line));
                 trim_terminal_lines(&mut self.kit_tools.terminal.lines);
                 self.finish_stopped_terminal_command();
-                self.model.status = log_status.unwrap_or_else(|| "Terminal command stopped".to_owned());
+                self.model.set_status(log_status.map_or(Status::info("Terminal command stopped"), Status::error));
             }
             Ok(TerminalStopResult::AlreadyExited) => {
                 self.finish_stopped_terminal_command();
-                self.model.status = "Terminal command had already exited".to_owned();
+                self.model.warning("Terminal command had already exited");
             }
             Err(error) => {
                 let line = format!("[error] could not stop terminal command: {error}");
@@ -713,8 +713,8 @@ impl Baboon {
                 self.kit_tools.terminal.lines.push(TerminalLineEntry::new(line));
                 trim_terminal_lines(&mut self.kit_tools.terminal.lines);
                 self.kit_tools.terminal.scroll_to_bottom = true;
-                self.model.status = log_status
-                    .unwrap_or_else(|| format!("Could not stop terminal command: {error}"));
+                self.model.error(log_status
+                    .unwrap_or_else(|| format!("Could not stop terminal command: {error}")));
             }
         }
     }

@@ -327,7 +327,7 @@ pub(super) fn draw_shader_reference_cell(
                 }
                 Err(error) => {
                     if let Some(status) = edit.status.as_deref_mut() {
-                        *status = error;
+                        *status = Status::error(error);
                     }
                 }
             }

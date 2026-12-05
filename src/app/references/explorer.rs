@@ -169,7 +169,7 @@ impl Baboon {
     pub(in crate::app) fn apply_explorer_act(&mut self, kit: KitId, act: ExplorerAct, ctx: &egui::Context) {
         if !self.focus_navigation_kit(kit) {
             self.dialogs.close::<ContentExplorer>();
-            self.model.status = "That workspace has been closed".to_owned();
+            self.model.warning("That workspace has been closed");
             return;
         }
         match act {
