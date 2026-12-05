@@ -356,6 +356,13 @@ fn a_dialogue_overview_counts_its_vocalizations() {
             .any(|text| text.starts_with("Vocalizations (2")),
         "{painted:?}"
     );
+    // One vocalization references a sound and one doesn't.
+    assert!(
+        painted
+            .iter()
+            .any(|text| text == "Dialogue Overview (2 vocalizations, 1 sounds)"),
+        "{painted:?}"
+    );
 
     let classic = new_tag_for("haloce_mcc", "dialogue");
     let (painted, _) = run_drawing("haloce_mcc", &[], &|ui, edit| {
