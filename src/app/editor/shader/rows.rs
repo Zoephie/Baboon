@@ -804,6 +804,7 @@ pub(in crate::app) fn shader_bitmap_row(
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        field_reset: None,
     }
 }
 
@@ -1062,6 +1063,7 @@ pub(in crate::app) fn shader_scalar_row(
             create_anim_op: None,
             constant_function_view: None,
             template: None,
+            field_reset: None,
         };
     }
 
@@ -1094,6 +1096,7 @@ pub(in crate::app) fn shader_scalar_row(
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        field_reset: None,
     }
 }
 
@@ -1290,6 +1293,7 @@ pub(in crate::app) fn shader_color_row(
                     create_anim_op: None,
                     constant_function_view: None,
                     template: None,
+                    field_reset: None,
                 };
                 row.constant_function_view = Some(view);
                 return row;
@@ -1335,6 +1339,7 @@ pub(in crate::app) fn shader_color_row(
         create_anim_op: Some(create_action),
         constant_function_view: None,
         template: None,
+        field_reset: None,
     }
 }
 
@@ -1420,6 +1425,7 @@ pub(in crate::app) fn shader_alpha_row(
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        field_reset: None,
     }
 }
 
@@ -1629,6 +1635,7 @@ pub(in crate::app) fn shader_plain_value_row(
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        field_reset: None,
     }
 }
 
@@ -1656,6 +1663,7 @@ pub(in crate::app) fn shader_function_grid_row(
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        field_reset: None,
     }
 }
 
@@ -1708,6 +1716,7 @@ fn constant_function_scalar_row(
         create_anim_op: None,
         constant_function_view: Some(view),
         template: None,
+        field_reset: None,
     }
 }
 

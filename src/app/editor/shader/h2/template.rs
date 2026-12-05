@@ -367,6 +367,7 @@ pub(super) fn h2_template_base_parameter_row(
             }),
             ..RowTemplate::default()
         }),
+        field_reset: None,
     })
 }
 
@@ -577,6 +578,7 @@ pub(super) fn h2_function_template_row(
                 create_anim_op: None,
                 constant_function_view: None,
                 template: None,
+                field_reset: None,
             };
             row.constant_function_view = Some(function);
             return row;
@@ -630,6 +632,7 @@ pub(super) fn h2_function_template_row(
             create_anim_op: None,
             constant_function_view: None,
             template: None,
+            field_reset: None,
         };
         row.constant_function_view = Some(function);
         return row;
@@ -653,6 +656,7 @@ pub(super) fn h2_function_template_row(
             create_anim_op: None,
             constant_function_view: Some(function),
             template: None,
+            field_reset: None,
         }
     } else {
         shader_function_grid_row(label, function)
@@ -700,6 +704,7 @@ pub(super) fn h2_missing_function_row(
             create_anim_op: Some(ShaderContextAction::H2ParameterOp(op)),
             constant_function_view: None,
             template: None,
+            field_reset: None,
         };
     }
     ShaderGridRow {
@@ -724,6 +729,7 @@ pub(super) fn h2_missing_function_row(
         create_anim_op: Some(ShaderContextAction::H2ParameterOp(op)),
         constant_function_view: None,
         template: None,
+        field_reset: None,
     }
 }
 

@@ -265,6 +265,7 @@ fn material_shader_row(shader_path: &str) -> ShaderGridRow {
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        field_reset: None,
     }
 }
 
@@ -489,6 +490,13 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
         current: format_shader_float(own.parsed.real),
         kind: ShaderRowEditKind::Scalar,
     });
+    // Clear writes the shader's transform back into the override's field; it
+    // never deletes the override with its bitmap and functions (Foundation
+    // has no per-field clear that removes an element).
+    scale_u.field_reset = editable.then(|| PendingFieldEdit {
+        path: field_path(own.index, "real"),
+        input: exact_shader_float(parameter.parsed.real),
+    });
     let mut rest = shader_plain_value_row(
         format!("{label} scale v, offset u, offset v{suffix}"),
         transform_vector_text(parameter.parsed.vector),
@@ -501,6 +509,10 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
         path: field_path(own.index, "vector"),
         current: transform_vector_text(own.parsed.vector),
         kind: ShaderRowEditKind::Text,
+    });
+    rest.field_reset = editable.then(|| PendingFieldEdit {
+        path: field_path(own.index, "vector"),
+        input: parameter.parsed.vector.map(exact_shader_float).join(", "),
     });
     [scale_u, rest]
 }
@@ -695,6 +707,7 @@ fn value_row(
                 create_anim_op: Some(create_action),
                 constant_function_view: None,
                 template: None,
+                field_reset: None,
             }
         }
     }
@@ -744,6 +757,7 @@ fn function_value_row(
             create_anim_op: None,
             constant_function_view: None,
             template: None,
+            field_reset: None,
         };
         row.constant_function_view = Some(view);
         return row;
@@ -938,6 +952,28 @@ mod tests {
         let [scale, _] = transform_rows("base", &shader, &own);
         assert!(scale.edit.is_some(), "the scale is still editable");
         assert!(super::super::editing::shader_range_control(&scale).is_none());
+    }
+
+    /// Clear on a transform row writes the shader's transform into that one
+    /// field; it does not delete the override with its bitmap and functions
+    /// (WP06a-S2-02).
+    #[test]
+    fn clearing_a_bitmap_transform_row_resets_its_field_in_place() {
+        use super::super::editing::{reset_op_for_row, shader_function_default_edit, ShaderFunctionReset};
+        let shader = bitmap_parameter(0, 1.0, [1.0, 0.25, 0.5]);
+        let own = bitmap_parameter(3, 2.0, [3.0, 0.0, 0.0]);
+        let [scale, rest] = transform_rows("base", &shader, &own);
+        for (row, path, input) in [
+            (&scale, field_path(3, "real"), "1.0".to_owned()),
+            (&rest, field_path(3, "vector"), "1.0, 0.25, 0.5".to_owned()),
+        ] {
+            assert!(row.is_overridden);
+            assert!(reset_op_for_row(row).is_none(), "no delete of the override");
+            let Some(ShaderFunctionReset::Field(edit)) = shader_function_default_edit(row) else {
+                panic!("a transform row resets its own field");
+            };
+            assert_eq!((edit.path, edit.input), (path, input));
+        }
     }
 
     /// An override with a zero scale draws with the shader's transform, so

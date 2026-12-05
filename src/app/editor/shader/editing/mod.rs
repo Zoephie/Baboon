@@ -82,7 +82,7 @@ pub(super) fn reset_op_for_row(row: &ShaderGridRow) -> Option<BlockOp> {
         return None;
     }
     let row_edit = row.edit.as_ref()?;
-    if row_edit.kind.creates_element() {
+    if row_edit.kind.creates_element() || row.field_reset.is_some() {
         return None;
     }
     // A sampler field is one setting of the bitmap parameter: deleting the
@@ -190,6 +190,9 @@ fn apply_shader_clear(
 pub(in crate::app) fn shader_function_default_edit(
     row: &ShaderGridRow,
 ) -> Option<ShaderFunctionReset> {
+    if let Some(reset) = row.field_reset.as_ref().filter(|_| row.is_overridden) {
+        return Some(ShaderFunctionReset::Field(reset.clone()));
+    }
     if let Some(reset) = sampler_field_reset(row) {
         return Some(ShaderFunctionReset::Field(reset));
     }

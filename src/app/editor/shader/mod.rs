@@ -70,6 +70,10 @@ pub(in crate::app) struct ShaderGridRow {
     /// The row's place in Reach's shader templates; `None` where none is
     /// involved.
     template: Option<RowTemplate>,
+    /// For a row that edits one field of an element that holds more (a
+    /// material bitmap override's transform), the edit its Clear writes in
+    /// place: the shader's declared value, never a delete of the element.
+    field_reset: Option<PendingFieldEdit>,
 }
 
 /// What a shader's template does to one row, or a template's own lock on it.
@@ -670,6 +674,7 @@ pub(in crate::app) fn build_shader_editor_model(
             create_anim_op: None,
             constant_function_view: None,
             template: None,
+            field_reset: None,
         });
         let reference_path = append_field_path(&edit_prefix, "reference");
         if let Some(extension) = blam_tags::paths::group_tag_to_extension(group_tag)
@@ -699,6 +704,7 @@ pub(in crate::app) fn build_shader_editor_model(
                 create_anim_op: None,
                 constant_function_view: None,
                 template: None,
+                field_reset: None,
             });
         }
     }
