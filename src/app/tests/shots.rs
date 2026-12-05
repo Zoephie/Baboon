@@ -752,21 +752,21 @@ fn app_shots_of_port_tags() {
             let dialog =
                 h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
             // Another source game, keeping the staged conversion.
-            let regame = |dialog: &mut crate::app::import::TagImportDialog, game: &str| {
-                dialog.source_game = game.to_owned();
+            let regame = |dialog: &mut crate::app::import::TagImportDialog, game: GameId| {
+                dialog.source_game = game;
                 let key = dialog.stage_key();
                 dialog.copy.staged.as_mut().unwrap().key = key;
             };
             if shot == "port_tags_major" {
-                regame(dialog, "halo2_mcc");
+                regame(dialog, GameId::Halo2);
             }
             if shot == "port_tags_close" {
-                regame(dialog, "halo3odst_mcc");
+                regame(dialog, GameId::Halo3Odst);
             }
             if shot == "port_tags_routed" {
                 let staged = dialog.copy.staged.as_mut().unwrap();
                 for _ in 0..2 {
-                    let via = vec!["halo2_mcc".to_owned()];
+                    let via = vec![GameId::Halo2];
                     staged.routed.push(crate::app::import::Routed { output: None, via });
                 }
             }

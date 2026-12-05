@@ -68,10 +68,10 @@ pub(in crate::app) fn other_kits(model: &Model, from: usize) -> Vec<OtherKit> {
 /// its own game, then those of each game that converts into it.
 pub(in crate::app) fn port_source_kits(model: &Model, target: GameId) -> Vec<OtherKit> {
     let mut kits = kits_of_game(model, target);
-    for game in import_sources_for(target.as_str()) {
-        let Some(game) = GameId::from_id(game).filter(|game| *game != target) else {
+    for game in import_sources_for(target) {
+        if game == target {
             continue;
-        };
+        }
         for kit in kits_of_game(model, game) {
             if !kits.iter().any(|seen| path_identity(&seen.tags) == path_identity(&kit.tags)) {
                 kits.push(kit);
@@ -128,7 +128,7 @@ pub(in crate::app) fn kits_of_game(model: &Model, game: GameId) -> Vec<OtherKit>
             tags,
         });
     }
-    if let Some(root) = model.prefs.editing_kit_paths.get(game.as_str()) {
+    if let Some(root) = model.prefs.editing_kit_paths.get(&game) {
         let tags = import_tags_root(root);
         let read_only = model
             .prefs
@@ -502,8 +502,7 @@ impl Baboon {
             .model
             .kit_index(pending.kit)
             .and_then(|index| self.model.kits[index].source.as_ref())
-            .and_then(|source| source.game)
-            .map(|game| game.as_str().to_owned());
+            .and_then(|source| source.game);
         self.open_port_tags_dialog(pending.destination_base);
         let kit = self.model.active_kit_id();
         let Some(dialog) = self
@@ -518,15 +517,13 @@ impl Baboon {
         // The source is that kit's game, whatever its layout says: copied as
         // they are into a kit of the same game, converted into another's.
         // The Source pane shows the kit it is in.
-        dialog.source_game = from_game.unwrap_or_else(|| dialog.target_game.clone());
+        dialog.source_game = from_game.unwrap_or(dialog.target_game);
         let input = source.display().to_string();
         dialog.copied_from = Some((input, format!("From {}", pending.from_name)));
-        if let Some(game) = GameId::from_id(&dialog.target_game) {
-            let kits = port_source_kits(&self.model, game);
-            if let Some((kit, _)) = kit_holding(&kits, &source) {
-                dialog.port_from = PortFrom::Kit;
-                dialog.source_kit = Some(kit.tags.clone());
-            }
+        let kits = port_source_kits(&self.model, dialog.target_game);
+        if let Some((kit, _)) = kit_holding(&kits, &source) {
+            dialog.port_from = PortFrom::Kit;
+            dialog.source_kit = Some(kit.tags.clone());
         }
         self.set_import_source(&source, ctx);
     }
@@ -586,7 +583,7 @@ mod tests {
         app.model
             .prefs
             .editing_kit_paths
-            .insert("halo3_mcc".to_owned(), destination.root.clone());
+            .insert(GameId::Halo3, destination.root.clone());
         let all = other_kits(&app.model, 0);
         // The Reach kit comes after this game's: Halo 3 tags convert into it.
         assert_eq!(all.last().map(|kit| kit.game), Some(GameId::HaloReach), "{all:?}");
@@ -602,10 +599,10 @@ mod tests {
         app.model
             .prefs
             .editing_kit_paths
-            .insert("halo3_mcc".to_owned(), closed.root.clone());
+            .insert(GameId::Halo3, closed.root.clone());
         let kits = halo3(other_kits(&app.model, 0));
         assert_eq!(kits.len(), 2);
-        assert_eq!(kits[1].target, KitTarget::Builtin(GameId::from_id("halo3_mcc").unwrap()));
+        assert_eq!(kits[1].target, KitTarget::Builtin(GameId::Halo3));
         assert!(path_identity(&kits[1].tags) == path_identity(&import_tags_root(&closed.root)));
         let (kit, rel) =
             kit_holding(&kits, &import_tags_root(&closed.root).join("objects").join("props")).unwrap();
@@ -625,7 +622,7 @@ mod tests {
         app.model.prefs.editing_kit_paths.clear();
         app.model.prefs.custom_editing_kit_profiles.clear();
         let from = app.model.kits[0].id;
-        let game = GameId::from_id("halo3_mcc").unwrap();
+        let game = GameId::Halo3;
         app.copy_into_kit(from, KitTarget::Builtin(game), source.path("objects\\props"), None, &ctx());
         assert!(
             app.dialogs.get::<TagImportDialog>().is_none(),
@@ -639,13 +636,13 @@ mod tests {
         let (source, destination) =
             (source_kit(), LooseKit::new("into-kit-destination", "halo3_mcc"));
         let mut app = two_kits(&source, &destination);
-        let game = GameId::from_id("halo3_mcc").unwrap();
+        let game = GameId::Halo3;
         // Both open kits, the one Port Tags is in included. The game's own
         // kit is the open destination, so it is listed once, through its tab.
         app.model
             .prefs
             .editing_kit_paths
-            .insert("halo3_mcc".to_owned(), destination.root.clone());
+            .insert(GameId::Halo3, destination.root.clone());
         let kits = kits_of_game(&app.model, game);
         assert_eq!(kits.len(), 2, "{kits:?}");
         assert_eq!(kits[1].target, KitTarget::Open(app.model.kits[1].id));
@@ -654,7 +651,7 @@ mod tests {
         app.model
             .prefs
             .editing_kit_paths
-            .insert("halo3_mcc".to_owned(), closed.root.clone());
+            .insert(GameId::Halo3, closed.root.clone());
         let kits = kits_of_game(&app.model, game);
         assert_eq!(kits.len(), 3, "{kits:?}");
         assert_eq!(kits[2].target, KitTarget::Builtin(game));
@@ -699,8 +696,8 @@ mod tests {
         app.copy_into_kit(halo3, reach, source.path("objects\\props"), None, &ctx());
         pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
         let dialog = dialog(&app);
-        assert_eq!(dialog.target_game, "haloreach_mcc");
-        assert_eq!(dialog.source_game, "halo3_mcc", "{}", dialog.source_game_note);
+        assert_eq!(dialog.target_game, GameId::HaloReach);
+        assert_eq!(dialog.source_game, GameId::Halo3, "{}", dialog.source_game_note);
         assert!(dialog.is_conversion());
         assert_eq!(dialog.port_from, PortFrom::Kit);
     }

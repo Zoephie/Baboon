@@ -94,8 +94,8 @@ pub(in crate::app) struct FolderConversionReport {
     /// asking "where did these come from?" cannot get it from anywhere else —
     /// each row's `source` is relative to the source's own root, not to this.
     pub(in crate::app) source_root: PathBuf,
-    pub(in crate::app) source_game: String,
-    pub(in crate::app) target_game: String,
+    pub(in crate::app) source_game: GameId,
+    pub(in crate::app) target_game: GameId,
     pub(in crate::app) destination_root: PathBuf,
     pub(in crate::app) files: Vec<FolderConversionFileResult>,
     pub(in crate::app) ignored_files: Vec<String>,
@@ -272,8 +272,8 @@ pub(in crate::app) struct FolderConversionJob {
     pub(in crate::app) source: TagSource,
     pub(in crate::app) names: TagNameIndex,
     pub(in crate::app) scope: FolderConversionScope,
-    pub(in crate::app) source_game: String,
-    pub(in crate::app) target_game: String,
+    pub(in crate::app) source_game: GameId,
+    pub(in crate::app) target_game: GameId,
     pub(in crate::app) target_tags_root: PathBuf,
     /// The kit whose tags converted ones start from, when the run writes
     /// somewhere else: Port Tags converts into a staging folder first, but
@@ -560,7 +560,7 @@ pub(in crate::app) fn run_folder_conversion_job(
     let ConversionScan { entries, ignored_files, failures: scan_failures } = scan_folder_conversion_source(job, tx)?;
 
     let definitions_root = locate_definitions_root();
-    let source_groups = GameTagIndex::load(&definitions_root, &job.source_game)?;
+    let source_groups = GameTagIndex::load(&definitions_root, job.source_game.as_str())?;
     // What each source class becomes in the target, asked once per class rather
     // than once per tag: the answer depends only on the group, and getting it can
     // mean walking a route. The engine answers, because a folder run naming its
@@ -587,9 +587,9 @@ pub(in crate::app) fn run_folder_conversion_job(
         .map(normalize_conversion_path)
         .unwrap_or_else(|| target_tags_root.clone());
     let mut templates = NativeTemplateCache::default();
-    templates.ensure(&job.target_game, &templates_root, &definitions_root);
+    templates.ensure(job.target_game.as_str(), &templates_root, &definitions_root);
     let mut kit_roots = job.kit_roots.clone();
-    kit_roots.insert(job.target_game.clone(), templates_root);
+    kit_roots.insert(job.target_game.as_str().to_owned(), templates_root);
 
     // A loose run can collide (two tags in one folder whose classes land on
     // the same extension), and so can a cache run into a picked folder: a tag
@@ -658,8 +658,8 @@ pub(in crate::app) fn run_folder_conversion_job(
 
     let mut report = FolderConversionReport {
         source_root,
-        source_game: job.source_game.clone(),
-        target_game: job.target_game.clone(),
+        source_game: job.source_game,
+        target_game: job.target_game,
         destination_root: destination_root.clone(),
         files: scan_failures,
         ignored_files,
@@ -896,8 +896,8 @@ fn convert_one(
     }
     let mut draft = match convert_tag_outcome(
         &source_tag,
-        &run.job.source_game,
-        &run.job.target_game,
+        run.job.source_game,
+        run.job.target_game,
         run.definitions_root,
         run.kit_roots,
         templates,
@@ -920,7 +920,7 @@ fn convert_one(
     // the destination's tools will not open.
     output.set_extension(&draft.target_extension);
     let dependency_schema =
-        crate::core::bundled::dependency_schema_path(run.definitions_root, &run.job.target_game);
+        crate::core::bundled::dependency_schema_path(run.definitions_root, run.job.target_game.as_str());
     // Every tag of the pair is encoded here, once, and checked to read back;
     // the writes below put down exactly these bytes. Nothing changes the
     // draft's tags between here and those writes.
@@ -1189,7 +1189,7 @@ fn landing_group_for<'a>(
     memo.entry(entry.group_tag).or_insert_with(|| {
         match source_groups.by_tag.get(&entry.group_tag) {
             Some(name) => {
-                converted_group(name, &job.source_game, &job.target_game, definitions_root)
+                converted_group(name, job.source_game.as_str(), job.target_game.as_str(), definitions_root)
                     .and_then(|found| {
                         found.ok_or_else(|| format!("Target profile has no {name} group"))
                     })
@@ -1458,8 +1458,8 @@ mod tests {
                 destination_label: "objects".to_owned(),
                 destination_parent: PathBuf::from("destination"),
             },
-            source_game: "halo3_mcc".to_owned(),
-            target_game: "haloreach_mcc".to_owned(),
+            source_game: GameId::Halo3,
+            target_game: GameId::HaloReach,
             target_tags_root: PathBuf::from("target"),
             templates_root: None,
             kit_roots: HashMap::new(),
@@ -1765,8 +1765,8 @@ mod tests {
                         destination_label: "jackal".to_owned(),
                         destination_parent: destination_parent.clone(),
                     },
-                    source_game: "halo3_mcc".to_owned(),
-                    target_game: "haloreach_mcc".to_owned(),
+                    source_game: GameId::Halo3,
+                    target_game: GameId::HaloReach,
                     target_tags_root: target_tags.clone(),
                     templates_root: None,
                     kit_roots: HashMap::new(),
@@ -1858,8 +1858,8 @@ mod tests {
                     destination_label: "jackal".to_owned(),
                     destination_parent: destination_parent.clone(),
                 },
-                source_game: "halo3_mcc".to_owned(),
-                target_game: "haloreach_mcc".to_owned(),
+                source_game: GameId::Halo3,
+                target_game: GameId::HaloReach,
                 target_tags_root: target_tags,
                 templates_root: None,
                 kit_roots: HashMap::new(),
@@ -1943,8 +1943,8 @@ mod tests {
                     destination_label: "fx".to_owned(),
                     destination_parent: destination_parent.clone(),
                 },
-                source_game: "halo3_mcc".to_owned(),
-                target_game: "halo4_mcc".to_owned(),
+                source_game: GameId::Halo3,
+                target_game: GameId::Halo4,
                 target_tags_root: target_tags,
                 templates_root: None,
                 kit_roots: HashMap::new(),
@@ -2191,8 +2191,8 @@ mod tests {
                     },
                     // The pair the byte order makes real. See
                     // `blam_tags::convert::analyze_conversion_inner`.
-                    source_game: "haloreach_mcc".to_owned(),
-                    target_game: "haloreach_mcc".to_owned(),
+                    source_game: GameId::HaloReach,
+                    target_game: GameId::HaloReach,
                     target_tags_root: target_tags.clone(),
                     templates_root: templates_root.clone(),
                     kit_roots: HashMap::new(),

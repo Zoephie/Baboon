@@ -169,10 +169,9 @@ pub(in crate::app::tests) fn seed_port_conversion(h: &mut Harness) {
     use crate::app::import::{CantPort, FieldLoss, LostField, Staged, TagImportDialog, import_sources_for};
     seed_port_review(h);
     let dialog = h.app.dialogs.get_mut::<TagImportDialog>().unwrap();
-    dialog.source_game = import_sources_for(&dialog.target_game)
+    dialog.source_game = *import_sources_for(dialog.target_game)
         .first()
-        .expect("something converts into the smoke kit's game")
-        .to_string();
+        .expect("something converts into the smoke kit's game");
     let picked = dialog.facts.as_ref().unwrap().path.clone();
     dialog.copy.staged = Some(Staged::for_test(
         dialog.stage_key(),

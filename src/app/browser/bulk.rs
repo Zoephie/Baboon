@@ -1052,7 +1052,7 @@ mod tests {
                 recovery::RecoveryOrigin {
                     source: recovery::RecoverySource::TagsFolder,
                     tags_root: kit.root.clone(),
-                    game: Some(kit.game.into()),
+                    game: Some(kit.game_id()),
                     kit_id: None,
                     kit_name: None,
                 },
@@ -1117,7 +1117,7 @@ mod tests {
             action,
         };
         let result = run_files(
-            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: GameId::from_id(kit.game), context: &context(kit), tx: &tx },
+            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: Some(kit.game_id()), context: &context(kit), tx: &tx },
             paths,
             (action != BulkAction::Delete).then_some(destination),
             req,
@@ -1251,7 +1251,7 @@ mod tests {
             action: BulkAction::Copy,
         };
         let outcome = run_files(
-            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: GameId::from_id(kit.game), context: &context(&kit), tx: &tx },
+            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: Some(kit.game_id()), context: &context(&kit), tx: &tx },
             &paths,
             Some(&kit.path("dest")),
             request,
@@ -1428,7 +1428,7 @@ mod tests {
             action: BulkAction::Delete,
         };
         let result = run_files(
-            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: GameId::from_id(kit.game), context: &context(&kit), tx: &tx },
+            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: Some(kit.game_id()), context: &context(&kit), tx: &tx },
             &paths,
             None,
             req,
@@ -1516,7 +1516,7 @@ mod tests {
             action: BulkAction::Move,
         };
         let result = run_files(
-            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: GameId::from_id(kit.game), context: &context(&kit), tx: &tx },
+            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: Some(kit.game_id()), context: &context(&kit), tx: &tx },
             &paths,
             Some(&kit.path("dest")),
             req,
@@ -1771,7 +1771,7 @@ mod tests {
             },
         };
         let result = run_files(
-            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: GameId::from_id(kit.game), context: &context(kit), tx: &tx },
+            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: Some(kit.game_id()), context: &context(kit), tx: &tx },
             &paths,
             destination.map(|folder| kit.path(folder)).as_deref(),
             req,

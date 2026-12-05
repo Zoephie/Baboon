@@ -1276,7 +1276,7 @@ mod tests {
             kit: KitId(0),
             review_only: false,
             snapshot: CampaignProjectSnapshot {
-                game: "haloce_evolved".to_owned(),
+                game: GameId::CampaignEvolved,
                 source_path: PathBuf::new(),
                 selected_identity: None,
                 tabs: Vec::new(),

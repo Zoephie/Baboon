@@ -508,7 +508,7 @@ fn sidecar_snapshot(
     included: &HashSet<String>,
 ) -> CampaignProjectSnapshot {
     CampaignProjectSnapshot {
-        game: snapshot.game.clone(),
+        game: snapshot.game,
         source_path: snapshot.source_path.clone(),
         selected_identity: snapshot.selected_identity.clone(),
         tabs: snapshot.tabs.clone(),
@@ -801,7 +801,7 @@ mod tests {
             copied_from: None,
         };
         let snapshot = CampaignProjectSnapshot {
-            game: "haloce_evolved".to_owned(),
+            game: GameId::CampaignEvolved,
             source_path: PathBuf::from("Paks"),
             selected_identity: None,
             tabs: Vec::new(),

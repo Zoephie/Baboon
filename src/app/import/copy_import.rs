@@ -690,8 +690,8 @@ impl Baboon {
         let unconverted = dialog.unconverted_source().map(|root| {
             super::port_convert::SourceCandidates::new(
                 root,
-                dialog.source_game.clone(),
-                dialog.target_game.clone(),
+                dialog.source_game,
+                dialog.target_game,
             )
         });
         // The window's own kit, which needn't be the one focused.
@@ -700,7 +700,7 @@ impl Baboon {
             .names_of(dialog.kit)
             .cloned()
             .unwrap_or_else(|| TagNameIndex::load_from_definitions(&locate_definitions_root()));
-        let game = GameId::from_id(&dialog.target_game);
+        let game = Some(dialog.target_game);
         let source_scan = Arc::clone(&dialog.copy.source_scan);
         let stop = Arc::new(AtomicBool::new(false));
         let job_stop = Arc::clone(&stop);
@@ -2087,7 +2087,7 @@ mod tests {
         app.model
             .prefs
             .editing_kit_paths
-            .insert(source.game.to_owned(), source.root.clone());
+            .insert(source.game_id(), source.root.clone());
         app.open_port_tags_dialog(None);
         dialog_mut(app).source_input = picked.display().to_string();
         app.resolve_import_source(&ctx());
@@ -2473,7 +2473,7 @@ mod tests {
         dialog_mut(&mut app).source_input = destination.path("levels").display().to_string();
         app.resolve_import_source(&ctx());
         pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
-        dialog_mut(&mut app).source_game = destination.game.to_owned();
+        dialog_mut(&mut app).source_game = destination.game_id();
         app.check_copy_import();
         pump_until(&mut app, "the review", |app| !dialog(app).copy.checking);
         assert!(dialog(&app).error.as_deref().unwrap().contains("already in this kit"));

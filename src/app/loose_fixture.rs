@@ -193,6 +193,11 @@ impl LooseKit {
         Self { base, root, game, names }
     }
 
+    /// The kit's game.
+    pub(in crate::app) fn game_id(&self) -> GameId {
+        GameId::from_id(self.game).expect("a fixture kit's game is known")
+    }
+
     /// The file a tag path names in this kit: `objects\props\crate.model`.
     pub(in crate::app) fn path(&self, tag_path: &str) -> PathBuf {
         self.root.join(tag_path::to_relative(tag_path))
@@ -230,7 +235,7 @@ impl LooseKit {
     pub(in crate::app) fn tag_source(&self) -> TagSource {
         TagSource::LooseFolder {
             root: self.root.clone(),
-            game: GameId::from_id(self.game),
+            game: Some(self.game_id()),
             definitions_root: locate_definitions_root(),
         }
     }
@@ -264,7 +269,7 @@ impl LooseKit {
             ..LoadedSourceData::for_entries(
                 "fixture",
                 self.tag_source(),
-                GameId::from_id(self.game),
+                Some(self.game_id()),
                 self.names(),
                 self.entries(),
             )

@@ -6,7 +6,7 @@ use anyhow::Result;
 use walkdir::WalkDir;
 
 use super::{EkFolderAlias, FolderRootInfo};
-use crate::core::game::{GameId, game_for_kit_folder, game_for_saved_id};
+use crate::core::game::{GameId, game_for_kit_folder};
 use std::fmt::Write as _;
 
 pub(crate) fn resolve_folder_root(
@@ -134,7 +134,7 @@ fn alias_folder_game(name: &str, aliases: &[EkFolderAlias]) -> Option<GameId> {
         if folder_name.is_empty() || !folder_name.eq_ignore_ascii_case(name) {
             return None;
         }
-        game_for_saved_id(&alias.game)
+        Some(alias.game)
     })
 }
 
@@ -273,7 +273,7 @@ mod tests {
         fs::create_dir_all(ek_root.join("tags/objects")).unwrap();
         let aliases = vec![EkFolderAlias {
             folder_name: "h2rek".to_owned(),
-            game: "halo2_mcc".to_owned(),
+            game: GameId::Halo2,
         }];
 
         let info = resolve_folder_root(&ek_root, &aliases).unwrap();
@@ -291,7 +291,7 @@ mod tests {
         fs::create_dir_all(tags_root.join("objects")).unwrap();
         let aliases = vec![EkFolderAlias {
             folder_name: "h2rek".to_owned(),
-            game: "halo2_mcc".to_owned(),
+            game: GameId::Halo2,
         }];
 
         let info = resolve_folder_root(&tags_root, &aliases).unwrap();
@@ -307,7 +307,7 @@ mod tests {
         let path = PathBuf::from("H2EK").join("tags");
         let aliases = vec![EkFolderAlias {
             folder_name: "H2EK".to_owned(),
-            game: "halo3_mcc".to_owned(),
+            game: GameId::Halo3,
         }];
 
         let detected = detect_ek_root_with_aliases(&path, &aliases).map(|(_, game)| game);

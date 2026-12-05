@@ -12,7 +12,7 @@ fn block_labels_come_from_the_games_editor() {
     let h3 = crate::core::test_kits::h3ek_tags();
     let chud = h3.join("ui/chud/globals.chud_globals_definition");
     if chud.exists() {
-        let game = GameId::from_id("halo3_mcc");
+        let game = Some(GameId::Halo3);
         let tag = crate::core::source::read_tag_at_path(&chud, game, Some(&defs), u32::from_be_bytes(*b"chgd")).unwrap();
         let labeler = BlockLabeler::for_tag(Some(&defs), game, tag.group().tag, Some(tag.root()), &names);
         let skins = tag.root().field_path("skins").unwrap().as_block().unwrap();
@@ -28,7 +28,7 @@ fn block_labels_come_from_the_games_editor() {
     let h2 = crate::core::test_kits::h2ek_tags();
     let delta = h2.join("scenarios/solo/08b_deltacontrol/08b_deltacontrol.scenario");
     if delta.exists() {
-        let game = GameId::from_id("halo2_mcc");
+        let game = Some(GameId::Halo2);
         let tag = crate::core::source::read_tag_at_path(&delta, game, Some(&defs), u32::from_be_bytes(*b"scnr")).unwrap();
         let labeler = BlockLabeler::for_tag(Some(&defs), game, tag.group().tag, Some(tag.root()), &names);
         let controls = tag.root().field_path("controls").unwrap().as_block().unwrap();
