@@ -218,7 +218,7 @@ fn draw_block_table(
             Frame::NONE.inner_margin(egui::Margin { left: pad, right: pad, top: 0, bottom: 0 }).show(ui, |ui| {
                 ui.spacing_mut().window_margin = egui::Margin { left: pad, right: pad, top: 0, bottom: 0 };
                 let path = crate::app::browser::native_display_path(display_path);
-                crate::app::browser::bulk_rename::draw_tag_band(ui, table.tag.group().tag, table.game, &path);
+                crate::app::ui_kit::review_rows::draw_tag_band(ui, table.tag.group().tag, table.game, &path);
             });
             // A rule between the tag and the table's own header.
             painter.hline(band_left..=band_right, ui.cursor().top(), Stroke::new(1.0_f32, grid_line()));

@@ -13,7 +13,7 @@
 
 use super::*;
 use super::tags_window::{ImportDialogAction, describe_file, dispatch_import_action};
-use crate::app::browser::bulk_rename::{RenameIcon, draw_item_row};
+use crate::app::ui_kit::review_rows::{RenameIcon, draw_item_row};
 use crate::app::editor::{TagPathCompletion, add_completing};
 use crate::app::import::copy_import::{ConflictPolicy, IncludePlace, PortTab};
 use crate::app::import::into_kit::{KitTarget, OtherKit, kit_holding, kits_of_game, port_source_kits};

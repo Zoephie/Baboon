@@ -95,7 +95,7 @@ impl Dialog for StringTransferWindow {
                 ui.spacing_mut().window_margin = egui::Margin { left: 20, right: 20, top: 0, bottom: 0 };
                 crate::app::search::draw_icon_window_header_without_close(ui, title, action_icon);
                 // The string list, on the band other windows show their tag on.
-                crate::app::browser::bulk_rename::draw_tag_band(
+                crate::app::ui_kit::review_rows::draw_tag_band(
                     ui, document.tag.group().tag, game, &self.display_path,
                 );
                 ui.add_space(12.0);

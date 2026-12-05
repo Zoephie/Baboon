@@ -353,7 +353,7 @@ impl Baboon {
         let reviewed = match (&request.action, &destination) {
             (BulkAction::Delete, _) => Some(review::ItemsAction::Delete),
             (BulkAction::Move, Some(folder)) => Some(review::ItemsAction::Move {
-                destination: crate::app::browser::bulk_rename::folder_display(folder, &root),
+                destination: crate::app::ui_kit::review_rows::folder_display(folder, &root),
             }),
             _ => None,
         };
@@ -757,8 +757,8 @@ pub(in crate::app) fn selection_rows(
     root: &Path,
     roots: &[PathBuf],
     entries: &[TagEntry],
-) -> Vec<(String, crate::app::browser::bulk_rename::RenameIcon)> {
-    use crate::app::browser::bulk_rename::RenameIcon;
+) -> Vec<(String, crate::app::ui_kit::review_rows::RenameIcon)> {
+    use crate::app::ui_kit::review_rows::RenameIcon;
     let relative =
         |path: &Path| tag_path::relative_tag_path(path.strip_prefix(root).unwrap_or(path));
     let by_path = entries_by_path(entries);
@@ -1401,7 +1401,7 @@ mod tests {
                                     path.replace('\\', "/"),
                                     matches!(
                                         icon,
-                                        crate::app::browser::bulk_rename::RenameIcon::Folder
+                                        crate::app::ui_kit::review_rows::RenameIcon::Folder
                                     ),
                                 )
                             })
@@ -1489,7 +1489,7 @@ mod tests {
                                     path.replace('\\', "/"),
                                     matches!(
                                         icon,
-                                        crate::app::browser::bulk_rename::RenameIcon::Folder
+                                        crate::app::ui_kit::review_rows::RenameIcon::Folder
                                     ),
                                 )
                             })
@@ -1729,7 +1729,7 @@ mod tests {
         go: bool,
     ) -> (
         Result<FolderRefactorFinished, String>,
-        Option<super::bulk_rename::ScriptRows>,
+        Option<crate::app::ui_kit::review_rows::ScriptRows>,
     ) {
         let mut paths: Vec<(String, PathBuf)> = folders
             .iter()

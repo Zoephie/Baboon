@@ -3,7 +3,7 @@
 
 use super::*;
 
-use crate::app::browser::bulk_rename::{draw_links_box, draw_tag_band, padded_body};
+use crate::app::ui_kit::review_rows::{draw_links_box, draw_tag_band, padded_body};
 
 /// The lists' shortest height: the window can't be dragged smaller than this.
 const EXPLORER_MIN_BOX_HEIGHT: f32 = 160.0;

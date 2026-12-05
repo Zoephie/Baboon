@@ -300,7 +300,7 @@ fn move_review(
         referrers: rows,
         scripts,
         game,
-        destination: crate::app::browser::bulk_rename::folder_display(folder, root),
+        destination: crate::app::ui_kit::review_rows::folder_display(folder, root),
         conflicts,
     }
 }

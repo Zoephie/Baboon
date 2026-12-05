@@ -770,7 +770,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             &[],
             loose_kit,
             |h| {
-                use crate::app::browser::bulk_rename::RenameIcon;
+                use crate::app::ui_kit::review_rows::RenameIcon;
                 use crate::app::tag_ops::folder_merge_review::{MergeControl, MergeUi, MergeReview, ReviewKind};
                 let (answer, _rx) = mpsc::channel();
                 h.app.tag_ops.folder_merge = Some(MergeUi {
@@ -780,8 +780,8 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                     review: Some(MergeReview { notice: None, kind: ReviewKind::Delete {
                         selected: vec![("objects/props".into(), RenameIcon::Folder), ("smoke.scenario".into(), RenameIcon::Tag(None))],
                         referrers: vec![("levels/test.scenario".into(), 0)],
-                        scripts: crate::app::browser::bulk_rename::ScriptRows {
-                            rows: vec![crate::app::browser::bulk_rename::ScriptRow {
+                        scripts: crate::app::ui_kit::review_rows::ScriptRows {
+                            rows: vec![crate::app::ui_kit::review_rows::ScriptRow {
                                 path: "levels/scripts/test_mission.hsc".into(),
                                 count: "2 paths".into(),
                                 problem: Some("· 1 may break".into()),
@@ -802,7 +802,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             &[],
             loose_kit,
             |h| {
-                use crate::app::browser::bulk_rename::RenameIcon;
+                use crate::app::ui_kit::review_rows::RenameIcon;
                 use crate::app::tag_ops::folder_merge_review::{ItemsPreview, MergeControl, MergeUi};
                 h.app.tag_ops.folder_merge = Some(MergeUi {
                     control: std::sync::Arc::new(MergeControl::default()),
@@ -824,7 +824,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             &[],
             loose_kit,
             |h| {
-                use crate::app::browser::bulk_rename::RenameIcon;
+                use crate::app::ui_kit::review_rows::RenameIcon;
                 use crate::app::tag_ops::folder_merge_review::{MergeControl, MergeUi, MergeReview, ReviewKind};
                 let (answer, _rx) = mpsc::channel();
                 h.app.tag_ops.folder_merge = Some(MergeUi {
@@ -847,7 +847,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             &[],
             loose_kit,
             |h| {
-                use crate::app::browser::bulk_rename::RenameIcon;
+                use crate::app::ui_kit::review_rows::RenameIcon;
                 use crate::app::tag_ops::folder_merge_review::{MergeControl, MergeUi, MergeReview, ReviewKind};
                 let (answer, _rx) = mpsc::channel();
                 h.app.tag_ops.folder_merge = Some(MergeUi {

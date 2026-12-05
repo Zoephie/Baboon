@@ -3,9 +3,10 @@
 //! The windows that use it own their state and what applying does.
 
 use super::*;
-use crate::app::browser::bulk_rename::{
+use crate::app::browser::bulk_rename::template;
+use crate::app::ui_kit::review_rows::{
     RenameIcon, ScriptRows, draw_references_box, padded_body, references_box_height,
-    references_to_fix_title, rename_table_header, rename_table_row, template,
+    references_to_fix_title, rename_table_header, rename_table_row,
 };
 
 /// Referring tags: display path and tag group.

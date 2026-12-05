@@ -75,7 +75,7 @@ impl Dialog for DeleteFolderConfirm {
         let source = kit.source.as_ref();
         let game = source.and_then(|source| source.source.game());
         let rows = match (outside, source) {
-            (Some(paths), Some(source)) => crate::app::browser::bulk_rename::referrer_rows(paths, &source.names),
+            (Some(paths), Some(source)) => crate::app::ui_kit::review_rows::referrer_rows(paths, &source.names),
             _ => Vec::new(),
         };
         let mut notes = vec!["Tags inside this folder aren't listed, since they're deleted too.".to_owned()];
@@ -92,11 +92,11 @@ impl Dialog for DeleteFolderConfirm {
         let response = egui::Modal::new(egui::Id::unique("delete_folder_confirm"))
             .frame(egui::Frame::window(&cx.egui.global_style()))
             .show(cx.egui, |ui| {
-                use crate::app::browser::bulk_rename::{ITEM_ROW_HEIGHT, RenameIcon, draw_item_row, draw_references_box, missing_references_title, references_box_height};
+                use crate::app::ui_kit::review_rows::{ITEM_ROW_HEIGHT, RenameIcon, draw_item_row, draw_references_box, missing_references_title, references_box_height};
                 ui.set_width(window_width(cx.egui, 480.0));
                 crate::app::search::draw_icon_window_header_without_close(ui, "Delete Folder?", ButtonIcon::Garbage);
                 ui.add_space(12.0);
-                crate::app::browser::bulk_rename::padded_body(ui, |ui| {
+                crate::app::ui_kit::review_rows::padded_body(ui, |ui| {
                     draw_item_row(ui, RenameIcon::Folder, game, &tag_path::relative_tag_path(&self.relative), ITEM_ROW_HEIGHT);
                     ui.add_space(10.0);
                     ui.label(format!("This folder contains {tags} {}. The entire folder, including subfolders and other files, will be moved to Baboon's deleted-tags folder so it can be recovered by hand.", if tags == 1 { "tag" } else { "tags" }));
@@ -115,7 +115,7 @@ impl Dialog for DeleteFolderConfirm {
                         cancel = icon_text_button(ui, ButtonIcon::Clear, "Cancel", true).clicked();
                         delete = accent_icon_text_button(ui, ButtonAccent::Destructive, ButtonIcon::Garbage, "Delete Folder", outside.is_some() && !scripts.checking)
                             .on_disabled_hover_text(if scripts.checking {
-                                crate::app::browser::bulk_rename::ScriptRows::WAITING
+                                crate::app::ui_kit::review_rows::ScriptRows::WAITING
                             } else {
                                 "Available once references are checked."
                             })

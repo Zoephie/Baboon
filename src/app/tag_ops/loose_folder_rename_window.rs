@@ -4,7 +4,7 @@
 
 use super::*;
 use super::single_rename::{SingleRename, draw_single_rename};
-use crate::app::browser::bulk_rename::{RenameIcon, referrer_rows};
+use crate::app::ui_kit::review_rows::{RenameIcon, referrer_rows};
 
 /// Rename Folder for a loose folder: the new name, and what it will change
 /// counted before anything is touched.
@@ -18,7 +18,7 @@ impl Dialog for LooseFolderRenameState {
         // The folder's own tags get new paths: say so under the references.
         let mut notes = Vec::new();
         if self.tag_count > 0 {
-            notes.push(crate::app::browser::bulk_rename::folder_tags_note(self.tag_count, "the renamed folder"));
+            notes.push(crate::app::ui_kit::review_rows::folder_tags_note(self.tag_count, "the renamed folder"));
         }
         let rows = match &self.outside_referrers {
             Some(paths) => source.map(|source| referrer_rows(paths, &source.names)).unwrap_or_default(),

@@ -731,9 +731,9 @@ impl Dialog for TagDiffState {
                     None => key_label(&state.a_key).to_owned(),
                 };
                 if let Some(group) = group {
-                    crate::app::browser::bulk_rename::draw_tag_band(ui, group, game, &current);
+                    crate::app::ui_kit::review_rows::draw_tag_band(ui, group, game, &current);
                 } else {
-                    crate::app::browser::bulk_rename::draw_folder_band(ui, &current);
+                    crate::app::ui_kit::review_rows::draw_folder_band(ui, &current);
                 }
                 ui.add_space(10.0);
                 let label_width = ui

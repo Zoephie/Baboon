@@ -2,7 +2,7 @@
 //! windows show, and the fix their jobs apply. The logic is
 //! [`crate::core::script_paths`]; this is how the windows and jobs use it.
 use super::*;
-use crate::app::browser::bulk_rename::ScriptRows;
+use crate::app::ui_kit::review_rows::ScriptRows;
 use crate::core::folder_merge::Transaction;
 use crate::core::script_paths::{
     ChangeKind, ScriptChanges, ScriptFixSummary, ScriptKit, ScriptReport, check_scripts,
@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn script_rows_say_what_breaks_and_what_cannot_be_fixed() {
-        use crate::app::browser::bulk_rename::ScriptRows;
+        use crate::app::ui_kit::review_rows::ScriptRows;
         let kit = kit("script-fixes-rows");
         let entries = kit.entries();
         let biped = r"objects\characters\grunt\grunt.biped";

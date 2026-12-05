@@ -5,7 +5,7 @@
 //! the choice is still waiting there.
 
 use super::*;
-use crate::app::browser::bulk_rename::{ITEM_ROW_HEIGHT, RenameIcon, draw_item_row, padded_body};
+use crate::app::ui_kit::review_rows::{ITEM_ROW_HEIGHT, RenameIcon, draw_item_row, padded_body};
 use crate::app::search::draw_icon_window_header_without_close;
 
 /// Save stopped because `key`'s file changed since it was opened. Usually

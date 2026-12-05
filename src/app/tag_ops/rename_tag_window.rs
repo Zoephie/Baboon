@@ -106,7 +106,7 @@ fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
     let references = reference_list(state).map(|note| {
         let rows = source
             .map(|source| {
-                crate::app::browser::bulk_rename::referrer_rows(&state.referrers, &source.names)
+                crate::app::ui_kit::review_rows::referrer_rows(&state.referrers, &source.names)
             })
             .unwrap_or_default();
         (rows, note.map(str::to_owned).into_iter().collect())
@@ -140,7 +140,7 @@ fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
                     current: &current,
                     location: state.old_display.clone(),
                     extension: Some(&state.extension),
-                    icon: crate::app::browser::bulk_rename::RenameIcon::Tag(group),
+                    icon: crate::app::ui_kit::review_rows::RenameIcon::Tag(group),
                     game,
                     noun: "Tag names",
                     error: None,

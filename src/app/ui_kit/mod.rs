@@ -21,6 +21,7 @@ pub(in crate::app) use table_header::*;
 mod dropdown;
 pub(in crate::app) mod wheel;
 pub(in crate::app) mod window_header;
+pub(in crate::app) mod review_rows;
 pub(in crate::app) use dropdown::{ValueComboBox, ValueComboUi, value_dropdown_contents};
 pub(in crate::app) mod button_icons;
 pub(in crate::app) use button_icons::*;
