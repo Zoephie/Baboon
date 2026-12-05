@@ -848,7 +848,7 @@ fn validate_nested_chimp_blocks(
                 _ => None,
             };
             if let Some(removed) = removed {
-                for value in removals.iter().flatten() {
+                for value in removals.keys() {
                     validate_nested_chimp_blocks(removed, value, usmap, resolver)?;
                 }
             }

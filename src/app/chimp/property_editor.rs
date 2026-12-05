@@ -394,15 +394,19 @@ fn draw_chimp_value(
             egui::CollapsingHeader::new("Delta-serialized container")
                 .id_salt(id)
                 .show(ui, |ui| {
-                    let mut replace_whole = removals.is_none();
+                    let mut replace_whole = matches!(removals, blam_tags::iostore::object::value::Removals::All);
                     if ui
                         .baboon_checkbox(&mut replace_whole, "Replace whole container")
                         .changed()
                     {
-                        *removals = (!replace_whole).then(Vec::new);
+                        *removals = if replace_whole {
+                            blam_tags::iostore::object::value::Removals::All
+                        } else {
+                            blam_tags::iostore::object::value::Removals::Keys(Vec::new())
+                        };
                         changed = true;
                     }
-                    if let Some(removals) = removals {
+                    if let blam_tags::iostore::object::value::Removals::Keys(removals) = removals {
                         changed |= draw_chimp_sequence(
                             ui,
                             id.with("removals"),
@@ -1239,9 +1243,6 @@ fn shader_dimension_counts(dimension: u8) -> usize {
     }
 }
 
-/// The `EMovieSceneTimeWarpType` that carries an object reference.
-const TIME_WARP_CUSTOM_KIND: u8 = 1;
-
 /// Set a font's face asset, keeping the inline face the reader expects:
 /// one exactly when the asset is 0.
 fn set_chimp_font_face_asset(font: &mut chimp_hw::FontData, asset: i32) {
@@ -1744,9 +1745,9 @@ fn draw_chimp_hand_written(
                             // payload struct chosen by kind from 2 up. So it is
                             // shown, and the object is offered only where it is
                             // read, and only to be set, never taken away.
-                            draw_chimp_discriminant(ui, "Kind", *kind);
+                            draw_chimp_discriminant(ui, "Kind", kind.to_u8());
                             let mut inner = false;
-                            if *kind == TIME_WARP_CUSTOM_KIND {
+                            if *kind == chimp_hw::TimeWarpType::Custom {
                                 match object {
                                     Some(object) => {
                                         inner |= ui.add(egui::DragValue::new(object).prefix("Object ")).changed();
@@ -2855,7 +2856,7 @@ mod tests {
         );
 
         let mut lone = open(H::TimeWarpVariant(chimp_hw::TimeWarpVariant::Typed {
-            kind: 1,
+            kind: chimp_hw::TimeWarpType::Custom,
             object: None,
             payload: None,
         }));
@@ -2871,7 +2872,7 @@ mod tests {
 
         // Any other kind reads no object, so none is offered.
         let lone = open(H::TimeWarpVariant(chimp_hw::TimeWarpVariant::Typed {
-            kind: 2,
+            kind: chimp_hw::TimeWarpType::FixedTime,
             object: None,
             payload: None,
         }));
