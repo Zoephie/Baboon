@@ -383,27 +383,6 @@ fn attached_handles(editor: &TagFunctionEditor, graph: usize, point: usize) -> V
     handles
 }
 
-#[cfg(test)]
-fn move_function_point(
-    editor: &mut TagFunctionEditor,
-    graph: usize,
-    point: usize,
-    value: (f32, f32),
-    snap: bool,
-) -> bool {
-    move_function_point_with_modifiers(
-        editor,
-        graph,
-        point,
-        value,
-        if snap {
-            egui::Modifiers::CTRL
-        } else {
-            egui::Modifiers::NONE
-        },
-    )
-}
-
 pub(super) fn set_function_segment_type(
     editor: &mut TagFunctionEditor,
     graph: usize,
@@ -578,17 +557,6 @@ pub(super) fn set_function_join_mode(
     let changed = draft.to_bytes() != editor.to_bytes();
     *editor = draft;
     changed
-}
-
-#[cfg(test)]
-pub(super) fn move_function_point_with_modifiers(
-    editor: &mut TagFunctionEditor,
-    graph: usize,
-    point: usize,
-    value: (f32, f32),
-    modifiers: egui::Modifiers,
-) -> bool {
-    move_function_point_with_grid(editor, graph, point, value, modifiers, FunctionGrid::Ten)
 }
 
 pub(super) fn move_function_point_with_grid(
@@ -998,6 +966,36 @@ pub(super) fn insert_function_point(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn move_function_point(
+        editor: &mut TagFunctionEditor,
+        graph: usize,
+        point: usize,
+        value: (f32, f32),
+        snap: bool,
+    ) -> bool {
+        move_function_point_with_modifiers(
+            editor,
+            graph,
+            point,
+            value,
+            if snap {
+                egui::Modifiers::CTRL
+            } else {
+                egui::Modifiers::NONE
+            },
+        )
+    }
+
+    fn move_function_point_with_modifiers(
+        editor: &mut TagFunctionEditor,
+        graph: usize,
+        point: usize,
+        value: (f32, f32),
+        modifiers: egui::Modifiers,
+    ) -> bool {
+        move_function_point_with_grid(editor, graph, point, value, modifiers, FunctionGrid::Ten)
+    }
 
     fn curve(kind: CurveSegmentType) -> TagFunctionEditor {
         let function =
