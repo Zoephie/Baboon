@@ -55,7 +55,10 @@ impl H4Shield {
 pub(crate) fn read_h4_shield(reader: &TagReader, model: &TagFile) -> Option<Arc<H4Shield>> {
     let path = shield_impact_path(model)?;
     let settings = ShieldSettings::read(reader, &path)?;
-    let pass = Arc::new(h4_shield_pass(reader, 0).ok()?);
+    let pass = h4_shield_pass(reader, 0)
+        .map_err(|error| reader.note(format!("Halo 4 shield pass not translated: {error}")))
+        .ok()?;
+    let pass = Arc::new(pass);
     let rename = |name: &str| {
         match name {
             name if name == PLASMA[0] => "shield_impact_noise_texture1_texture",

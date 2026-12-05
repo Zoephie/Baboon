@@ -73,7 +73,7 @@ pub(super) fn read_tracer(
     let material =
         blam_tags::material::Material::from_struct(&element.descend("actual material?")?);
     let resolved = resolve_h4_effect_material(reader, &material, "tracer")
-        .map_err(|error| eprintln!("h4 tracer material: {error}"))
+        .map_err(|error| reader.note(format!("Halo 4 tracer material not drawn: {error}")))
         .ok()?;
     let mut properties = Vec::with_capacity(PROPERTY_NAMES.len());
     for name in PROPERTY_NAMES {

@@ -103,6 +103,9 @@ pub(in crate::app::model_preview) struct H4EffectGl {
     /// map did not upload, made the first time a draw binds textures (the
     /// 2D one is the renderer's placeholder).
     fallbacks: Option<SamplerFallbacks>,
+    /// Why a pass did not link, once each, for the panel's notes
+    /// ([`Self::failures`]): its effect draws nothing.
+    failures: Vec<String>,
 }
 
 impl H4EffectGl {
@@ -118,12 +121,20 @@ impl H4EffectGl {
             for texture in textures.flatten() {
                 gl.delete_texture(texture);
             }
+            self.failures.clear();
             if let Some(made) = self.fallbacks.take() {
                 for texture in [made.cube, made.volume, made.array].into_iter().flatten() {
                     gl.delete_texture(texture);
                 }
             }
         }
+    }
+
+    /// Why each pass that did not link failed, since the slot's geometry
+    /// came: the renderer notes them every frame, as the effects stay
+    /// missing.
+    pub(in crate::app::model_preview) fn failures(&self) -> &[String] {
+        &self.failures
     }
 
     /// The fallbacks for every sampler kind: `placeholder` for a 2D map, a
@@ -168,9 +179,16 @@ impl H4EffectGl {
             (glow::VERTEX_SHADER, pass.vertex.as_str()),
             (glow::FRAGMENT_SHADER, pass.pixel.as_str()),
         ];
-        let linked = unsafe { super::super::super::gl::link::link(gl, &stages, &[]) }
-            .map_err(|error| eprintln!("h4 effect program: {error}"))
-            .ok();
+        let linked = match unsafe { super::super::super::gl::link::link(gl, &stages, &[]) } {
+            Ok(linked) => Some(linked),
+            Err(error) => {
+                let note = format!("a Halo 4 effect pass did not link: {error}");
+                if !self.failures.contains(&note) {
+                    self.failures.push(note);
+                }
+                None
+            }
+        };
         self.programs.insert(key, (Arc::clone(pass), linked.map(Linked::new)));
         linked
     }

@@ -46,8 +46,12 @@ pub(in crate::app::model_preview) fn read_h4_tracers(
         if part.group != tracer_group {
             return;
         }
-        let Ok(tag) = reader.load(&part.path, "tracer_system", *b"trac") else {
-            return;
+        let tag = match reader.load(&part.path, "tracer_system", *b"trac") {
+            Ok(tag) => tag,
+            Err(error) => {
+                reader.note(format!("Halo 4 tracer system {} not read: {error}", part.path));
+                return;
+            }
         };
         let root = tag.root();
         let point_to_point = has_flag(root, "tracer system flags", "point-to-point");

@@ -186,31 +186,39 @@ pub(crate) fn read_h4_light_passes(reader: &TagReader, preview: &mut RenderModel
     }
     let mut programs = HashMap::new();
     for key in wanted {
-        let program = programs
-            .entry(key.0)
-            .or_insert_with(|| h4_light_program(reader, key.0));
+        let program = programs.entry(key.0).or_insert_with(|| {
+            h4_light_program(reader, key.0)
+                .map_err(|error| reader.note(format!("Halo 4 light shader not read: {error}")))
+                .ok()
+        });
         let Some(program) = program.as_ref() else {
             continue;
         };
-        if let Ok(pass) = h4_light_pass(program, key.1) {
-            preview.h4.light_passes.insert(key, Arc::new(pass));
+        match h4_light_pass(program, key.1) {
+            Ok(pass) => {
+                preview.h4.light_passes.insert(key, Arc::new(pass));
+            }
+            Err(error) => reader.note(format!(
+                "Halo 4 light pass {} not translated: {error}",
+                key.1
+            )),
         }
     }
 }
 
-/// Explicit 204's effect when `physical`, else 187's, parsed.
+/// Explicit 204's effect when `physical`, else 187's, parsed, or why not.
 pub(crate) fn h4_light_program(
     reader: &TagReader,
     physical: bool,
-) -> Option<crate::core::hlsl::parse::Program> {
+) -> Result<crate::core::hlsl::parse::Program, String> {
     use super::materials::shaders::{ExplicitStage, h4_explicit_path, h4_program};
     let index = if physical {
         POINT_PHYSICALLY_CORRECT
     } else {
         GOBO_SPECULAR
     };
-    let path = h4_explicit_path(reader, index, ExplicitStage::Pixel).ok()?;
-    h4_program(reader, &path).ok()
+    let path = h4_explicit_path(reader, index, ExplicitStage::Pixel)?;
+    h4_program(reader, &path).map_err(|error| format!("{path}: {error}"))
 }
 
 /// A technique's `tiny_position` pixel shader over a full-screen triangle.

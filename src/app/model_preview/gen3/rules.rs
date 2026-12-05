@@ -29,7 +29,7 @@ pub(crate) struct Gen3Rules {
     /// The active camo pass as the preview draws it, where the game's writes
     /// back what it samples (Reach's), which the preview's copy holds
     /// encoded. `None` keeps the pass as compiled.
-    pub(crate) camo_pass: Option<fn(&Gen3Pass) -> Option<Gen3Pass>>,
+    pub(crate) camo_pass: Option<fn(&Gen3Pass) -> Result<Gen3Pass, String>>,
     /// Whether each pass binds the material's environment maps as Reach's do.
     pub(crate) environment_maps: bool,
     /// How a bitmap's format and curve upload, where the game has its own

@@ -73,10 +73,11 @@ fn draw_of(distortion: f32, transparency: f32) -> ReachCamoDraw {
 /// The camo pass, made to write what it samples back as the light it was.
 /// The game copies its HDR target and writes it straight back; the preview's
 /// copy is of the finished picture, which the composite took the root of.
-pub(crate) fn camo_pass(pass: &Gen3Pass) -> Option<Gen3Pass> {
+/// An error when the translation no longer ends as the rewrite expects.
+pub(crate) fn camo_pass(pass: &Gen3Pass) -> Result<Gen3Pass, String> {
     const RETURN: &str = "return vec4(l_color.rgb, g_k_ps_active_camo_factor.x);";
     if !pass.pixel.contains(RETURN) {
-        return None;
+        return Err(format!("the camo pass does not end `{RETURN}`, which the preview rewrites"));
     }
     let pixel = pass.pixel.replace(
         RETURN,
@@ -85,7 +86,7 @@ pub(crate) fn camo_pass(pass: &Gen3Pass) -> Option<Gen3Pass> {
 return vec4(l_camo_encoded * l_camo_encoded / {REACH_DARK_MULTIPLIER:?}, g_k_ps_active_camo_factor.x);"
         ),
     );
-    Some(Gen3Pass {
+    Ok(Gen3Pass {
         fullscreen: pass.fullscreen,
         vertex: pass.vertex.clone(),
         pixel,
@@ -109,6 +110,25 @@ mod tests {
             (half - (1.25 * (153.0 / 255.0) - 0.25)).abs() < 1e-6,
             "{half}"
         );
+    }
+
+    /// A camo pass whose translation no longer ends as the rewrite expects
+    /// says so, for the panel (owner answer 10), rather than vanishing;
+    /// one that does is rewritten.
+    #[test]
+    fn a_camo_pass_the_rewrite_does_not_match_is_an_error() {
+        let pass = |pixel: &str| Gen3Pass {
+            fullscreen: false,
+            vertex: String::new(),
+            pixel: pixel.to_owned(),
+            uniforms: Vec::new(),
+            textures: Vec::new(),
+        };
+        let error = camo_pass(&pass("return vec4(0.0);")).unwrap_err();
+        assert!(error.contains("rewrites"), "{error}");
+        let rewritten =
+            camo_pass(&pass("return vec4(l_color.rgb, g_k_ps_active_camo_factor.x);")).unwrap();
+        assert!(rewritten.pixel.contains("l_camo_encoded"));
     }
 
     #[test]

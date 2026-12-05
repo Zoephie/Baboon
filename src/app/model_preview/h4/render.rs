@@ -218,6 +218,13 @@ impl Gen3Game for H4Game {
     }
 
     unsafe fn late_sprites(&mut self, cx: &mut Gen3Cx<'_>) {
+        // The effects that did not link, said each frame they stay missing.
+        let uploads = cx.core.slot_uploads(cx.slot);
+        if let Some(h4) = self.slots.current(cx.slot, uploads) {
+            for failure in h4.effects.failures() {
+                cx.core.note(failure.clone());
+            }
+        }
         unsafe { self.draw_flares(cx.core, cx.state, cx.gl, cx.frame, cx.slot) }
     }
 

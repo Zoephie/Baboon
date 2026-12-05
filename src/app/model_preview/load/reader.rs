@@ -39,6 +39,8 @@ pub(in crate::app) struct TagReader {
     game_shaders: bool,
     /// See [`TagReader::kit_root`].
     kit_root: Option<std::path::PathBuf>,
+    /// See [`TagReader::note`].
+    notes: RefCell<Vec<String>>,
 }
 
 impl TagReader {
@@ -61,6 +63,7 @@ impl TagReader {
             gen3_bitmaps: RefCell::new(HashMap::new()),
             game_shaders,
             kit_root: None,
+            notes: RefCell::new(Vec::new()),
         }
     }
 
@@ -87,6 +90,24 @@ impl TagReader {
     /// read, as the plain draw shows them.
     pub(in crate::app::model_preview) fn game_shaders(&self) -> bool {
         self.game_shaders
+    }
+
+    /// Record what a reader deep in the load left out and why (a pass that
+    /// did not translate, a material that did not resolve), for the panel:
+    /// a reader that has no notes of its own to push to says it here, once
+    /// for each distinct note, and the load hands them on
+    /// ([`Self::take_notes`]).
+    pub(in crate::app::model_preview) fn note(&self, note: impl Into<String>) {
+        let note = note.into();
+        let mut notes = self.notes.borrow_mut();
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+
+    /// The notes recorded so far ([`Self::note`]), taken.
+    pub(in crate::app::model_preview) fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut self.notes.borrow_mut())
     }
 
     /// The kit's game's load rules.
@@ -256,6 +277,25 @@ mod tests {
             ),
             first
         );
+    }
+
+    /// A note a deep reader records reaches the load once, however often
+    /// it is said, and is gone once taken (owner answer 10: dropped H4 and
+    /// Reach failures become panel notes).
+    #[test]
+    fn a_note_is_kept_once_and_taken_once() {
+        let reader = reader();
+        reader.note("the lens flare pass did not translate");
+        reader.note("the lens flare pass did not translate");
+        reader.note("the shield pass did not translate");
+        assert_eq!(
+            reader.take_notes(),
+            [
+                "the lens flare pass did not translate",
+                "the shield pass did not translate"
+            ]
+        );
+        assert!(reader.take_notes().is_empty(), "a taken note came back");
     }
 
     /// A one-shot read keeps nothing, but still reads a seeded copy.
