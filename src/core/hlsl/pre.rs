@@ -332,7 +332,14 @@ impl<'a> Preprocessor<'a> {
     }
 
     /// Prosser's algorithm: each token remembers which macros made it.
-    fn expand(&self, mut input: VecDeque<Painted>) -> Result<Vec<Token>, String> {
+    fn expand(&self, input: VecDeque<Painted>) -> Result<Vec<Token>, String> {
+        Ok(self.expand_painted(input)?.into_iter().map(|painted| painted.token).collect())
+    }
+
+    /// [`Self::expand`], each token keeping the macros that made it, so an
+    /// argument expanded on its own keeps them inside the macro it is passed
+    /// to: a self-referential macro passed as an argument expands once.
+    fn expand_painted(&self, mut input: VecDeque<Painted>) -> Result<Vec<Painted>, String> {
         let mut output = Vec::with_capacity(input.len());
         while let Some(next) = input.pop_front() {
             let name = &next.token.text;
@@ -341,26 +348,33 @@ impl<'a> Preprocessor<'a> {
             .then(|| self.macros.get(name))
             .flatten();
             let Some(definition) = definition else {
-                output.push(next.token);
+                output.push(next);
                 continue;
             };
             let mut hidden = (*next.hidden).clone();
             hidden.push(name.clone());
             let hidden = Arc::new(hidden);
             let body = match &definition.parameters {
-                None => paste(definition.body.clone()),
+                None => paste(
+                    definition
+                        .body
+                        .iter()
+                        .map(|token| Painted { token: token.clone(), hidden: Arc::clone(&hidden) })
+                        .collect(),
+                ),
                 Some(parameters) => {
                     if !input.front().is_some_and(|front| front.token.is("(")) {
-                        output.push(next.token);
+                        output.push(next);
                         continue;
                     }
                     input.pop_front();
-                    let arguments = collect_arguments(&mut input, name)?;
-                    self.substitute(definition, parameters, &arguments, name)?
+                    let name = name.clone();
+                    let arguments = collect_arguments(&mut input, &name)?;
+                    self.substitute(definition, parameters, &arguments, &name, &hidden)?
                 }
             };
             for token in body.into_iter().rev() {
-                input.push_front(Painted { token, hidden: Arc::clone(&hidden) });
+                input.push_front(token);
             }
         }
         Ok(output)
@@ -372,7 +386,8 @@ impl<'a> Preprocessor<'a> {
         parameters: &[Arc<str>],
         arguments: &[Vec<Painted>],
         name: &str,
-    ) -> Result<Vec<Token>, String> {
+        hidden: &Arc<Vec<Arc<str>>>,
+    ) -> Result<Vec<Painted>, String> {
         if arguments.len() < parameters.len() && !(parameters.len() == 1 && arguments.is_empty()) {
             return Err(format!("{name} takes {} arguments", parameters.len()));
         }
@@ -385,7 +400,7 @@ impl<'a> Preprocessor<'a> {
                 .then(|| parameters.iter().position(|parameter| *parameter == token.text))
                 .flatten();
             let Some(position) = position else {
-                body.push(token.clone());
+                body.push(Painted { token: token.clone(), hidden: Arc::clone(hidden) });
                 continue;
             };
             let argument = arguments.get(position).map_or(&[][..], Vec::as_slice);
@@ -393,11 +408,21 @@ impl<'a> Preprocessor<'a> {
             // kit relies on it: `CALC_MATERIAL(material_type)`.
             // An argument that expands to nothing still keeps its
             // neighbours apart: they must not paste together.
-            let expanded = self.expand(argument.iter().cloned().collect())?;
+            let expanded = self.expand_painted(argument.iter().cloned().collect())?;
             if expanded.is_empty() {
-                body.push(Token::new(TokenKind::Text, ""));
+                body.push(Painted { token: Token::new(TokenKind::Text, ""), hidden: Arc::clone(hidden) });
             } else {
-                body.extend(expanded);
+                // The argument's own macros stay hidden in it beside this one.
+                body.extend(expanded.into_iter().map(|painted| {
+                    let hidden = if painted.hidden.is_empty() {
+                        Arc::clone(hidden)
+                    } else {
+                        let mut union = (**hidden).clone();
+                        union.extend(painted.hidden.iter().filter(|name| !hidden.contains(name)).cloned());
+                        Arc::new(union)
+                    };
+                    Painted { token: painted.token, hidden }
+                }));
             }
         }
         Ok(paste(body))
@@ -456,26 +481,28 @@ fn collect_arguments(input: &mut VecDeque<Painted>, name: &str) -> Result<Vec<Ve
 }
 
 /// Apply `##`. An empty argument leaves an empty text token to join.
-fn paste(tokens: Vec<Token>) -> Vec<Token> {
-    let mut output: Vec<Token> = Vec::with_capacity(tokens.len());
+fn paste(tokens: Vec<Painted>) -> Vec<Painted> {
+    let mut output: Vec<Painted> = Vec::with_capacity(tokens.len());
     let mut joining = false;
-    for token in tokens {
-        if token.is("##") {
+    for painted in tokens {
+        if painted.token.is("##") {
             joining = true;
         } else if joining {
             joining = false;
             match output.pop() {
                 Some(last) => {
-                    let text = format!("{}{}", last.text, token.text);
-                    output.extend(tokenize(&text));
+                    let text = format!("{}{}", last.token.text, painted.token.text);
+                    output.extend(
+                        tokenize(&text).into_iter().map(|token| Painted { token, hidden: Arc::clone(&last.hidden) }),
+                    );
                 }
-                None => output.push(token),
+                None => output.push(painted),
             }
         } else {
-            output.push(token);
+            output.push(painted);
         }
     }
-    output.retain(|token| !(token.kind == TokenKind::Text && token.text.is_empty()));
+    output.retain(|painted| !(painted.token.kind == TokenKind::Text && painted.token.text.is_empty()));
     output
 }
 
@@ -626,6 +653,11 @@ mod tests {
     #[test]
     fn a_macro_does_not_expand_inside_itself() {
         assert_eq!(text("#define f(x) f(x + 1)\nf(2)\n", &[]), "f ( 2 + 1 )");
+    }
+
+    #[test]
+    fn a_self_referential_macro_passed_as_an_argument_expands_once() {
+        assert_eq!(text("#define f(x) f(x + 1)\n#define g(y) y\ng(f(2))\n", &[]), "f ( 2 + 1 )");
     }
 
     #[test]

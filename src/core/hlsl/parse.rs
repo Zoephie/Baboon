@@ -51,6 +51,20 @@ pub(crate) struct Variable {
     /// A `static` global: private to the shader and zero until written,
     /// rather than a uniform the engine sets.
     pub(crate) is_static: bool,
+    /// How a stage interface value written with an interpolation modifier
+    /// varies across a triangle; `None` is the default, perspective-correct.
+    pub(crate) interpolation: Option<Interpolation>,
+}
+
+/// An interpolation modifier on a stage interface value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Interpolation {
+    /// `nointerpolation`: the provoking vertex's value, unvaried.
+    Flat,
+    /// `noperspective`: interpolated in screen space.
+    NoPerspective,
+    /// `centroid`: sampled inside the covered part of the pixel.
+    Centroid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -514,9 +528,14 @@ impl Parser<'_> {
     }
 
     fn declaration(&mut self) -> Result<Vec<Variable>, String> {
+        let interpolation = self.modifier_interpolation();
         self.modifiers();
         let ty = self.type_name()?;
-        self.declarators(&ty)
+        let mut declared = self.declarators(&ty)?;
+        for variable in &mut declared {
+            variable.interpolation = interpolation;
+        }
+        Ok(declared)
     }
 
     fn declarators(&mut self, ty: &Type) -> Result<Vec<Variable>, String> {
@@ -541,10 +560,29 @@ impl Parser<'_> {
         if self.at_mark("=") && self.peek_at(1).is_some_and(|token| token.is("sampler_state")) {
             self.at += 2;
             self.skip_braces()?;
-            return Ok(Variable { ty, name, semantic, init: None, dimensions, is_static: false });
+            return Ok(Variable { ty, name, semantic, init: None, dimensions, is_static: false, interpolation: None });
         }
         let init = if self.eat("=") { Some(self.initializer()?) } else { None };
-        Ok(Variable { ty, name, semantic, init, dimensions, is_static: false })
+        Ok(Variable { ty, name, semantic, init, dimensions, is_static: false, interpolation: None })
+    }
+
+    /// The interpolation modifier among the storage words starting here, if
+    /// any, without moving. `nointerpolation` wins over the others, as it
+    /// leaves nothing to interpolate.
+    fn modifier_interpolation(&self) -> Option<Interpolation> {
+        let words = || {
+            self.tokens[self.at.min(self.tokens.len())..]
+                .iter()
+                .take_while(|token| MODIFIERS.iter().any(|modifier| token.is(modifier)))
+        };
+        [
+            ("nointerpolation", Interpolation::Flat),
+            ("noperspective", Interpolation::NoPerspective),
+            ("centroid", Interpolation::Centroid),
+        ]
+        .into_iter()
+        .find(|(word, _)| words().any(|token| token.is(word)))
+        .map(|(_, interpolation)| interpolation)
     }
 
     /// Whether the storage words starting here include `word`, without moving.
@@ -732,6 +770,7 @@ impl Parser<'_> {
     fn parameter(&mut self) -> Result<Parameter, String> {
         let mut direction = Direction::In;
         let mut uniform = false;
+        let mut interpolation = None;
         loop {
             if self.eat("uniform") {
                 uniform = true;
@@ -740,12 +779,17 @@ impl Parser<'_> {
                 direction = Direction::Out;
             } else if self.eat("inout") {
                 direction = Direction::InOut;
-            } else if !self.modifiers() {
-                break;
+            } else {
+                interpolation = interpolation.or(self.modifier_interpolation());
+                if !self.modifiers() {
+                    break;
+                }
             }
         }
         let ty = self.type_name()?;
-        Ok(Parameter { direction, uniform, variable: self.declarator(ty)? })
+        let mut variable = self.declarator(ty)?;
+        variable.interpolation = interpolation;
+        Ok(Parameter { direction, uniform, variable })
     }
 
     fn block(&mut self) -> Result<Vec<Statement>, String> {
@@ -1142,6 +1186,17 @@ mod tests {
         assert_eq!(function.semantic.as_deref(), Some("SV_Target"));
         assert_eq!(function.parameters[2].variable.dimensions.len(), 1);
         assert_eq!(program.structs[0].1[0].semantic.as_deref(), Some("SV_Position"));
+    }
+
+    #[test]
+    fn interpolation_modifiers_are_kept_on_fields_and_parameters() {
+        let program = parsed(
+            "struct v { nointerpolation float4 a : TEXCOORD0; noperspective float2 b : TEXCOORD1; float c : TEXCOORD2; };\nfloat4 f(centroid in float2 d : TEXCOORD3, float e : TEXCOORD4) : SV_Target { return d.xyxy; }\n",
+        );
+        let fields: Vec<_> = program.structs[0].1.iter().map(|field| field.interpolation).collect();
+        assert_eq!(fields, [Some(Interpolation::Flat), Some(Interpolation::NoPerspective), None]);
+        let parameters: Vec<_> = program.functions[0].parameters.iter().map(|at| at.variable.interpolation).collect();
+        assert_eq!(parameters, [Some(Interpolation::Centroid), None]);
     }
 
     #[test]

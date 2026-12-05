@@ -390,6 +390,16 @@ fn skippable_io_error(error: &std::io::Error) -> bool {
 /// A walk entry, or `None` for one below the root that vanished or cannot be
 /// read. An error on the root itself still fails: an unreadable tags folder is
 /// not an empty one.
+/// A folder below the walk's start whose name starts with `.`: a repository
+/// kept inside the tags folder (`.git`, whose objects the folder watch
+/// already ignores) or a tool's cache, never tags. Walking it opened every
+/// object file in it on every scan and refresh.
+pub(crate) fn is_hidden_folder(item: &walkdir::DirEntry) -> bool {
+    item.depth() > 0
+        && item.file_type().is_dir()
+        && item.file_name().to_str().is_some_and(|name| name.starts_with('.'))
+}
+
 pub(crate) fn walk_item(
     item: std::result::Result<walkdir::DirEntry, walkdir::Error>,
 ) -> Result<Option<walkdir::DirEntry>> {
@@ -413,12 +423,17 @@ pub fn scan_folder_subtree_entries(
     rel_path: &Path,
     names: &TagNameIndex,
 ) -> Result<Vec<TagEntry>> {
-    scan_folder_subtree_entries_with_progress(root, rel_path, names, |_| {})
+    scan_folder_subtree_entries_with_progress(root, rel_path, names, |_| Ok(()))
 }
 
 /// Recursively scans one source-relative subtree and reports monotonic counts.
 /// Symlinks are not followed, preventing scans from escaping or cycling beneath
 /// the selected tags root.
+///
+/// An error from `progress` abandons the scan and is returned, as the
+/// refresh's does: a kit closed or reloaded mid-scan need not keep every core
+/// busy probing headers for a result that will be thrown away. It is asked
+/// every few hundred files, while walking and while probing.
 pub fn scan_folder_subtree_entries_with_progress<F>(
     root: &Path,
     rel_path: &Path,
@@ -426,7 +441,7 @@ pub fn scan_folder_subtree_entries_with_progress<F>(
     progress: F,
 ) -> Result<Vec<TagEntry>>
 where
-    F: Fn(EntryIndexScanProgress) + Sync,
+    F: Fn(EntryIndexScanProgress) -> Result<()> + Sync,
 {
     // Respelled as the sibling scanners do: a folder restored from the
     // session can come back spelled with '/', which joined to a Windows root
@@ -434,7 +449,7 @@ where
     let rel_path: PathBuf = rel_path.components().collect();
     let folder = root.join(&rel_path);
     let mut paths = Vec::new();
-    for item in WalkDir::new(&folder).follow_links(false) {
+    for item in WalkDir::new(&folder).follow_links(false).into_iter().filter_entry(|item| !is_hidden_folder(item)) {
         let Some(item) = walk_item(item)? else {
             continue;
         };
@@ -442,6 +457,9 @@ where
             continue;
         }
         paths.push(item.into_path());
+        if paths.len().is_multiple_of(1024) {
+            progress(EntryIndexScanProgress::default())?;
+        }
     }
 
     let total = paths.len();
@@ -449,7 +467,7 @@ where
         processed: 0,
         total,
         matched: 0,
-    });
+    })?;
 
     let worker_count = std::thread::available_parallelism()
         .map(|count| count.get())
@@ -492,7 +510,7 @@ where
                                 processed: processed_now,
                                 total,
                                 matched: matched.load(Ordering::Relaxed),
-                            });
+                            })?;
                         }
                     }
                 }
@@ -512,23 +530,37 @@ where
         processed: total,
         total,
         matched: matched.load(Ordering::Relaxed),
-    });
+    })?;
 
-    let mut entries = Vec::with_capacity(probed.len());
-    for (path, group_tag) in probed {
-        let rel = path.strip_prefix(root).unwrap_or(path.as_path());
-        let group_name = names.name_for(group_tag).map(str::to_owned);
-        let display_path = display_path_with_friendly_extension(rel, group_tag, names);
-        entries.push(TagEntry {
-            key: file_entry_key(&path),
-            display_path,
-            group_tag,
-            group_name,
-            location: TagEntryLocation::LooseFile(path),
-        });
-    }
+    let mut entries: Vec<TagEntry> = probed
+        .into_iter()
+        .map(|(path, group_tag)| walked_entry(root, path, group_tag, names))
+        .collect();
     entries.sort_by_cached_key(|a| natural_key(&a.display_path));
     Ok(entries)
+}
+
+/// The entry of a tag file at `path`, spelled as a walk of `root` spells it,
+/// whose group is `group_tag`.
+fn walked_entry(root: &Path, path: PathBuf, group_tag: u32, names: &TagNameIndex) -> TagEntry {
+    let rel = path.strip_prefix(root).unwrap_or(path.as_path());
+    let group_name = names.name_for(group_tag).map(str::to_owned);
+    let display_path = display_path_with_friendly_extension(rel, group_tag, names);
+    TagEntry {
+        key: file_entry_key(&path),
+        display_path,
+        group_tag,
+        group_name,
+        location: TagEntryLocation::LooseFile(path),
+    }
+}
+
+/// [`loose_file_entry`] for a path a walk of `root` produced, which is
+/// already spelled as the disk has it: no directory is listed to respell it,
+/// where a refresh after a checkout would otherwise list every directory on
+/// the path of every changed file.
+pub(super) fn loose_entry_from_walk(root: &Path, path: &Path, names: &TagNameIndex) -> Result<Option<TagEntry>> {
+    Ok(probe_tag_group(path)?.map(|group_tag| walked_entry(root, path.to_path_buf(), group_tag, names)))
 }
 
 // Entry keys are built in `crate::core::tag_key`.
@@ -543,8 +575,6 @@ pub(crate) fn container_chunk_label(utoc: &Path) -> String {
         .to_string()
 }
 
-/// Probes one loose file and returns its stable source entry when it is a tag.
-/// Group detection is source-aware and must not be replaced by extension alone.
 /// `path` spelled on `root` as the source holds it, or `None` when it is not
 /// under `root`.
 ///
@@ -607,6 +637,8 @@ fn listed_name(folder: &Path, name: &std::ffi::OsStr) -> Option<std::ffi::OsStri
     folded
 }
 
+/// Probes one loose file and returns its stable source entry when it is a tag.
+/// Group detection is source-aware and must not be replaced by extension alone.
 pub fn loose_file_entry(
     root: &Path,
     path: &Path,
@@ -621,19 +653,8 @@ pub fn loose_file_entry(
     // in it, or from a reference in another letter case: either way a key
     // the scan never produces. Spell it as the scan would.
     let path = path_spelled_on_disk(root, path);
-    let rel = path.strip_prefix(root).unwrap_or(&path);
-    let group_name = names.name_for(group_tag).map(str::to_owned);
-    let display_path = display_path_with_friendly_extension(rel, group_tag, names);
-    Ok(Some(TagEntry {
-        key: file_entry_key(&path),
-        display_path,
-        group_tag,
-        group_name,
-        location: TagEntryLocation::LooseFile(path),
-    }))
+    Ok(Some(walked_entry(root, path, group_tag, names)))
 }
-
-// ── Index persistence ─────────────────────────────────────────────────────────
 
 pub(crate) fn build_folder_directory_tree(root: &Path) -> Result<TagTree> {
     Ok(TagTree { children: list_direct_child_nodes(root, Path::new(""))?, ..Default::default() })
@@ -1314,6 +1335,7 @@ mod tests {
         let _ = fs::remove_file(reverse_dependency_index_path(game));
         if let Ok(conn) = open_index_db() {
             let _ = conn.execute("DELETE FROM sources WHERE game = ?1", params![game]);
+            let _ = conn.execute("DELETE FROM legacy_imports WHERE game = ?1", params![game]);
         }
     }
 
@@ -1451,6 +1473,41 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_whose_progress_says_stop_is_abandoned() {
+        let root = temp_dir("scan_cancel");
+        fs::create_dir_all(root.join("objects")).unwrap();
+        write_fake_tag(&root.join("objects/a.biped"), *b"bipd");
+        let calls = AtomicUsize::new(0);
+        let result = scan_folder_subtree_entries_with_progress(&root, Path::new(""), &TagNameIndex::default(), |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Err(anyhow!("the kit closed"))
+        });
+        fs::remove_dir_all(&root).unwrap();
+        let Err(error) = result else { panic!("an abandoned scan returned entries") };
+        assert!(error.to_string().contains("the kit closed"), "{error}");
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "stopped at the first question");
+    }
+
+    #[test]
+    fn a_repository_inside_the_tags_folder_is_not_scanned_or_refreshed() {
+        let root = temp_dir("hidden_folders");
+        fs::create_dir_all(root.join("objects")).unwrap();
+        fs::create_dir_all(root.join(".git/objects/ab")).unwrap();
+        write_fake_tag(&root.join("objects/a.biped"), *b"bipd");
+        // Shaped like a tag, so only the folder decides.
+        write_fake_tag(&root.join(".git/objects/ab/cdef"), *b"bipd");
+        let names = TagNameIndex::default();
+        let scanned = scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
+        let game = unique_game("hidden_folders");
+        let refreshed = refresh_entry_index(&game, &root, &names).unwrap();
+        remove_test_index(&game);
+        fs::remove_dir_all(&root).unwrap();
+        let paths: Vec<_> = scanned.iter().map(|entry| entry.display_path.as_str()).collect();
+        assert_eq!(paths, ["objects\\a.biped"]);
+        assert_eq!(refreshed.entries.len(), 1);
+    }
+
+    #[test]
     fn load_entry_index_accepts_legacy_cache_without_metadata() {
         let root = temp_dir("legacy_index");
         let game = unique_game("legacy_index");
@@ -1479,9 +1536,89 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
 
         assert_eq!(entries.len(), 1);
-        assert!(!refresh.changed);
-        assert_eq!(refresh.updated, 0);
+        // The JSON held no fingerprint, so the migrated row has none either
+        // and the refresh reads the file once rather than trusting the JSON.
+        assert!(refresh.changed);
+        assert_eq!(refresh.updated, 1);
         assert_eq!(refresh.entries.len(), 1);
+    }
+
+    /// A legacy JSON index is imported once. When the root's rows later go
+    /// (a schema version raise drops them from view), the JSON, of whatever
+    /// age, is not read back in as the current index.
+    #[test]
+    fn a_legacy_index_is_imported_once() {
+        let root = temp_dir("legacy_index_once");
+        let game = unique_game("legacy_index_once");
+        fs::create_dir_all(root.join("objects")).unwrap();
+        let path = root.join("objects/a.model");
+        write_fake_tag(&path, *b"hlmt");
+        let text = serde_json::to_string(&serde_json::json!({
+            "root": root.display().to_string(),
+            "entries": [{
+                "key": file_entry_key(&path),
+                "display_path": "objects/a.model",
+                "group_tag": u32::from_be_bytes(*b"hlmt"),
+                "group_name": null
+            }]
+        }))
+        .unwrap();
+        if let Some(parent) = index_path(&game).parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(index_path(&game), text).unwrap();
+
+        let first = load_entry_index(&game, &root);
+        let conn = open_index_db().unwrap();
+        conn.execute("DELETE FROM sources WHERE game = ?1", params![game]).unwrap();
+        let again = load_entry_index(&game, &root);
+
+        remove_test_index(&game);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(first.map(|entries| entries.len()), Some(1));
+        assert!(again.is_none(), "the JSON was read a second time");
+    }
+
+    /// A file changed after the legacy JSON was written is changed to the
+    /// refresh that follows the migration. Migrated with the file's current
+    /// fingerprint, it looked up to date for good, its old group and path
+    /// kept.
+    #[test]
+    fn a_legacy_index_migrates_with_its_own_fingerprints_not_the_files_current_ones() {
+        let root = temp_dir("legacy_index_stale");
+        let game = unique_game("legacy_index_stale");
+        fs::create_dir_all(root.join("objects")).unwrap();
+        let path = root.join("objects/a.model");
+        write_fake_tag(&path, *b"hlmt");
+        let text = serde_json::to_string(&serde_json::json!({
+            "root": root.display().to_string(),
+            "entries": [{
+                "key": file_entry_key(&path),
+                "display_path": "objects/a.model",
+                "group_tag": u32::from_be_bytes(*b"hlmt"),
+                "group_name": null,
+                // What the file was when the JSON was written: not what it is.
+                "size": 1,
+                "modified_secs": 1,
+                "modified_nanos": 0
+            }]
+        }))
+        .unwrap();
+        if let Some(parent) = index_path(&game).parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(index_path(&game), text).unwrap();
+
+        let entries = load_entry_index(&game, &root).unwrap();
+        let refresh = refresh_entry_index(&game, &root, &TagNameIndex::default()).unwrap();
+
+        remove_test_index(&game);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(entries.len(), 1);
+        assert!(refresh.changed, "the file changed since the JSON was written");
+        assert_eq!(refresh.updated, 1);
     }
 
     /// A one-row upsert leaves the index's entries as a full rewrite of the

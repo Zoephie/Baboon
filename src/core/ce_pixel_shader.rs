@@ -57,27 +57,16 @@ impl TranslatedFxShader {
     }
 }
 
-/// Inline `#include`s, each once.
-fn expand(
-    file: &str,
-    read: &impl Fn(&str) -> Result<String, String>,
-    seen: &mut HashSet<String>,
-    out: &mut String,
-) -> Result<(), String> {
-    if !seen.insert(file.to_owned()) {
-        return Ok(());
-    }
-    let text = strip_block_comments(&read(file)?.replace("\r\n", "\n")).replace("\\\n", " ");
+/// A file's text as the preprocessor reads it: comments gone and continued
+/// lines joined.
+fn prepare(text: &str) -> String {
+    let text = strip_block_comments(&text.replace("\r\n", "\n")).replace("\\\n", " ");
+    let mut out = String::with_capacity(text.len());
     for line in text.lines() {
-        match line.trim().strip_prefix("#include") {
-            Some(rest) => expand(rest.trim().trim_matches('"'), read, seen, out)?,
-            None => {
-                out.push_str(line.split("//").next().unwrap_or(""));
-                out.push('\n');
-            }
-        }
+        out.push_str(line.split("//").next().unwrap_or(""));
+        out.push('\n');
     }
-    Ok(())
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -231,80 +220,123 @@ fn expand_macros_within(
 }
 
 /// Follow the conditionals and macros, leaving plain code.
-fn preprocess(source: &str, defines: &[(&str, &str)]) -> Result<String, String> {
-    let mut macros: HashMap<String, Macro> = defines
-        .iter()
-        .map(|(name, value)| {
-            ((*name).to_owned(), Macro { parameters: None, body: (*value).to_owned() })
-        })
-        .collect();
-    // (branch is live, some branch of this #if has already been taken)
-    let mut stack: Vec<(bool, bool)> = Vec::new();
-    let mut out = String::with_capacity(source.len());
-    for line in source.lines() {
-        let trimmed = line.trim();
-        let live = stack.iter().all(|(live, _)| *live);
-        // Whether the region around the innermost `#if` is live, whichever
-        // of its branches is.
-        let enclosing = stack.iter().rev().skip(1).all(|(live, _)| *live);
-        let mut words = trimmed.split_whitespace();
-        let directive = words.next().unwrap_or("");
-        if let Some(rest) = directive.strip_prefix('#') {
-            let name = words.next().unwrap_or("");
-            match rest {
-                "ifdef" => {
-                    let on = macros.contains_key(name);
-                    stack.push((on, on));
+/// A preprocessor run: the macros so far, the open conditionals, and the
+/// files already included where they were live.
+struct FxPreprocessor<'a, R: Fn(&str) -> Result<String, String>> {
+    macros: HashMap<String, Macro>,
+    /// (branch is live, some branch of this #if has already been taken)
+    stack: Vec<(bool, bool)>,
+    out: String,
+    seen: HashSet<String>,
+    read: &'a R,
+}
+
+impl<R: Fn(&str) -> Result<String, String>> FxPreprocessor<'_, R> {
+    fn lines(&mut self, text: &str) -> Result<(), String> {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            let live = self.stack.iter().all(|(live, _)| *live);
+            // Whether the region around the innermost `#if` is live, whichever
+            // of its branches is.
+            let enclosing = self.stack.iter().rev().skip(1).all(|(live, _)| *live);
+            // Read where it stands and only when live: a file included in a
+            // branch the defines rule out is never read (it may not exist),
+            // and does not count as included for a live include further down.
+            if let Some(target) = trimmed.strip_prefix("#include") {
+                let file = target.trim().trim_matches('"').to_owned();
+                if live && self.seen.insert(file.clone()) {
+                    let text = prepare(&(self.read)(&file)?);
+                    self.lines(&text)?;
                 }
-                "ifndef" => {
-                    let on = !macros.contains_key(name);
-                    stack.push((on, on));
-                }
-                "if" => {
-                    let on = simple_condition(&macros, name, words.next(), words.next(), trimmed)?;
-                    stack.push((on, on));
-                }
-                "elif" => {
-                    let on = simple_condition(&macros, name, words.next(), words.next(), trimmed)?;
-                    let (live, taken) = stack.last_mut().ok_or("#elif with no #if")?;
-                    *live = !*taken && on;
-                    *taken |= *live;
-                }
-                "else" => {
-                    let (live, taken) = stack.last_mut().ok_or("#else with no #if")?;
-                    *live = !*taken;
-                    *taken = true;
-                }
-                "endif" => {
-                    stack.pop().ok_or("#endif with no #if")?;
-                }
-                "define" if live => {
-                    let rest = trimmed["#define".len()..].trim_start();
-                    let bytes = rest.as_bytes();
-                    let end = word_at(bytes, 0);
-                    let (parameters, body) = if bytes.get(end) == Some(&b'(') {
-                        let close = closing(bytes, end).ok_or("Unclosed #define")?;
-                        (Some(split_arguments(&rest[end + 1..close])), &rest[close + 1..])
-                    } else {
-                        (None, &rest[end..])
-                    };
-                    let body = body.trim().to_owned();
-                    macros.insert(rest[..end].to_owned(), Macro { parameters, body });
-                }
-                "define" => {}
-                // Refused in any branch of a live `#if`, so a directive this
-                // code can't read never decides which branch survives.
-                _ if enclosing => {
-                    return Err(format!("Unsupported directive: {trimmed}"));
-                }
-                _ => {}
+                continue;
             }
-        } else if live {
-            out.push_str(&expand_macros(line, &macros)?);
-            out.push('\n');
+            let mut words = trimmed.split_whitespace();
+            let directive = words.next().unwrap_or("");
+            if let Some(rest) = directive.strip_prefix('#') {
+                let name = words.next().unwrap_or("");
+                match rest {
+                    "ifdef" => {
+                        let on = self.macros.contains_key(name);
+                        self.stack.push((on, on));
+                    }
+                    "ifndef" => {
+                        let on = !self.macros.contains_key(name);
+                        self.stack.push((on, on));
+                    }
+                    "if" => {
+                        let on = simple_condition(&self.macros, name, words.next(), words.next(), trimmed)?;
+                        self.stack.push((on, on));
+                    }
+                    "elif" => {
+                        let on = simple_condition(&self.macros, name, words.next(), words.next(), trimmed)?;
+                        let (live, taken) = self.stack.last_mut().ok_or("#elif with no #if")?;
+                        *live = !*taken && on;
+                        *taken |= *live;
+                    }
+                    "else" => {
+                        let (live, taken) = self.stack.last_mut().ok_or("#else with no #if")?;
+                        *live = !*taken;
+                        *taken = true;
+                    }
+                    "endif" => {
+                        self.stack.pop().ok_or("#endif with no #if")?;
+                    }
+                    "define" if live => {
+                        let rest = trimmed["#define".len()..].trim_start();
+                        let bytes = rest.as_bytes();
+                        let end = word_at(bytes, 0);
+                        let (parameters, body) = if bytes.get(end) == Some(&b'(') {
+                            let close = closing(bytes, end).ok_or("Unclosed #define")?;
+                            (Some(split_arguments(&rest[end + 1..close])), &rest[close + 1..])
+                        } else {
+                            (None, &rest[end..])
+                        };
+                        let body = body.trim().to_owned();
+                        self.macros.insert(rest[..end].to_owned(), Macro { parameters, body });
+                    }
+                    "define" => {}
+                    // Refused in any branch of a live `#if`, so a directive this
+                    // code can't read never decides which branch survives.
+                    _ if enclosing => {
+                        return Err(format!("Unsupported directive: {trimmed}"));
+                    }
+                    _ => {}
+                }
+            } else if live {
+                self.out.push_str(&expand_macros(line, &self.macros)?);
+                self.out.push('\n');
+            }
         }
+        Ok(())
     }
-    if stack.is_empty() { Ok(out) } else { Err("Unfinished #if.".to_owned()) }
+}
+
+/// `source` under `defines`, with no file to include from.
+#[cfg(test)]
+fn preprocess(source: &str, defines: &[(&str, &str)]) -> Result<String, String> {
+    preprocess_with(source, "", defines, &|file: &str| Err(format!("no {file}")))
+}
+
+/// `source`, the text of the file named `file`, under `defines`, its
+/// `#include`s fetched by `read` where they are live, each once.
+fn preprocess_with(
+    source: &str,
+    file: &str,
+    defines: &[(&str, &str)],
+    read: &impl Fn(&str) -> Result<String, String>,
+) -> Result<String, String> {
+    let mut pre = FxPreprocessor {
+        macros: defines
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), Macro { parameters: None, body: (*value).to_owned() }))
+            .collect(),
+        stack: Vec::new(),
+        out: String::with_capacity(source.len()),
+        seen: HashSet::from([file.to_owned()]),
+        read,
+    };
+    pre.lines(source)?;
+    if pre.stack.is_empty() { Ok(pre.out) } else { Err("Unfinished #if.".to_owned()) }
 }
 
 /// `#if NAME == value` or `!=`, the only conditions the kit's files use.
@@ -569,21 +601,90 @@ fn translate_body(
     widths: &mut HashMap<String, usize>,
     out: &mut String,
 ) {
-    for statement in split_statements(body) {
+    translate_parts(split_statements(body), constants, widths, out);
+}
+
+/// Where the clause body starting at `parts[at]` ends (exclusive): a brace
+/// group through its matching `}`, otherwise the one statement.
+fn clause_end(parts: &[String], at: usize) -> usize {
+    if parts.get(at).map(String::as_str) != Some("{") {
+        return (at + 1).min(parts.len());
+    }
+    let mut depth = 0usize;
+    for (index, part) in parts.iter().enumerate().skip(at) {
+        match part.as_str() {
+            "{" => depth += 1,
+            "}" => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return index + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    parts.len()
+}
+
+/// The literal value of an `if (...)` head, when its condition is one.
+fn literal_if(head: &str) -> Option<bool> {
+    let condition = head.strip_prefix("if")?.trim().strip_prefix('(')?.strip_suffix(')')?;
+    literal_condition(condition)
+}
+
+/// [`translate_body`] over statements already split. A clause whose literal
+/// condition is false loses its body, braced or not, and a following `else`
+/// takes over; one whose condition is true keeps its body and drops every
+/// `else` after it, so no dangling `else` reaches the GLSL.
+fn translate_parts(
+    mut parts: Vec<String>,
+    constants: &[RegisterConstant],
+    widths: &mut HashMap<String, usize>,
+    out: &mut String,
+) {
+    let mut at = 0;
+    while at < parts.len() {
+        let statement = parts[at].clone();
         let Some((head, rest)) = statement_head(&statement) else {
             out.push_str(&translate_body_line(&statement, constants, widths));
             out.push('\n');
+            at += 1;
             continue;
         };
         let rest = rest.trim();
-        if let Some(condition) = head.strip_prefix("if").map(str::trim).and_then(|condition| {
-            condition.strip_prefix('(')?.strip_suffix(')')
-        }) && let Some(value) = literal_condition(condition)
-        {
-            if value && !rest.is_empty() {
-                out.push_str(&translate_body_line(rest, constants, widths));
-                out.push('\n');
+        if let Some(value) = literal_if(head) {
+            let mut next = if rest.is_empty() { clause_end(&parts, at + 1) } else { at + 1 };
+            if value {
+                emit_clause(&parts[at + 1..next], rest, constants, widths, out);
             }
+            let mut rerun = None;
+            while let Some(following) = parts.get(next) {
+                let Some((else_head, else_rest)) = statement_head(following) else {
+                    break;
+                };
+                if !else_head.starts_with("else") {
+                    break;
+                }
+                let else_rest = else_rest.trim();
+                let end = if else_rest.is_empty() { clause_end(&parts, next + 1) } else { next + 1 };
+                if value {
+                    // Already taken: every later clause is dead.
+                    next = end;
+                    continue;
+                }
+                if else_head == "else" {
+                    emit_clause(&parts[next + 1..end], else_rest, constants, widths, out);
+                    next = end;
+                } else {
+                    // `else if (...)` after a false clause is a plain `if`.
+                    rerun = Some(following.trim_start_matches("else").trim_start().to_owned());
+                }
+                break;
+            }
+            if let Some(as_if) = rerun {
+                parts[next] = as_if;
+            }
+            at = next;
             continue;
         }
         let condition = rewrite_registers(&renamed(head), constants);
@@ -592,6 +693,24 @@ fn translate_body(
         if !rest.is_empty() {
             out.push_str(&translate_body_line(rest, constants, widths));
         }
+        out.push('\n');
+        at += 1;
+    }
+}
+
+/// A kept clause's body: the statement on its own line (`inline`), or the
+/// parts after its head, a brace group or one statement.
+fn emit_clause(
+    parts: &[String],
+    inline: &str,
+    constants: &[RegisterConstant],
+    widths: &mut HashMap<String, usize>,
+    out: &mut String,
+) {
+    if inline.is_empty() {
+        translate_parts(parts.to_vec(), constants, widths, out);
+    } else {
+        out.push_str(&translate_body_line(inline, constants, widths));
         out.push('\n');
     }
 }
@@ -604,9 +723,8 @@ pub(crate) fn translate_fx(
     defines: &[(&str, &str)],
     read: impl Fn(&str) -> Result<String, String>,
 ) -> Result<TranslatedFxShader, String> {
-    let mut source = String::new();
-    expand(file, &read, &mut HashSet::new(), &mut source)?;
-    let source = preprocess(&source, defines)?;
+    let source = prepare(&read(file)?);
+    let source = preprocess_with(&source, file, defines, &read)?;
 
     let mut samplers = Vec::new();
     let mut constants = Vec::new();
@@ -782,6 +900,23 @@ mod tests {
     }
 
     #[test]
+    fn an_include_is_read_only_where_it_is_live() {
+        let read = |name: &str| match name {
+            "helper.h" => Ok("float helped;\n".to_owned()),
+            other => Err(format!("no {other}")),
+        };
+        // Ruled out first, then included for real: the live one is not
+        // skipped as already seen, and the dead one is never read.
+        let source = "#ifdef NOPE\n#include \"helper.h\"\n#include \"gone.h\"\n#endif\n#include \"helper.h\"\nrest\n";
+        let out = preprocess_with(source, "main.h", &[], &read).unwrap();
+        assert_eq!(out.matches("float helped;").count(), 1, "{out}");
+        assert!(out.contains("rest"), "{out}");
+        // Included twice where both are live, it is still read once.
+        let twice = preprocess_with("#include \"helper.h\"\n#include \"helper.h\"\n", "main.h", &[], &read).unwrap();
+        assert_eq!(twice.matches("float helped;").count(), 1, "{twice}");
+    }
+
+    #[test]
     fn a_directive_it_does_not_follow_is_an_error_not_a_guess() {
         let read = |_: &str| Ok("#pragma once\n".to_owned());
         assert!(translate_fx("main.h", "", &[], read).is_err());
@@ -804,6 +939,25 @@ mod tests {
         translate_body("float3 x; if(1 == 1) x = 2; if(1 == 2) x = 3;", &[], &mut HashMap::new(), &mut glsl);
         assert!(glsl.contains("x= to3(2.0);"), "{glsl}");
         assert!(!glsl.contains("3.0"), "{glsl}");
+    }
+
+    #[test]
+    fn a_false_literal_condition_drops_its_braced_block_and_hands_over_to_else() {
+        let mut glsl = String::new();
+        translate_body("float3 x; if(1 == 2) { x = 3; } x = 4;", &[], &mut HashMap::new(), &mut glsl);
+        assert!(!glsl.contains("3.0") && glsl.contains("4.0"), "{glsl}");
+
+        let mut glsl = String::new();
+        translate_body("float3 x; if(1 == 1) x = 2; else x = 3;", &[], &mut HashMap::new(), &mut glsl);
+        assert!(glsl.contains("2.0") && !glsl.contains("3.0") && !glsl.contains("else"), "{glsl}");
+
+        let mut glsl = String::new();
+        translate_body("float3 x; if(1 == 2) { x = 2; } else { x = 3; }", &[], &mut HashMap::new(), &mut glsl);
+        assert!(!glsl.contains("2.0") && glsl.contains("3.0") && !glsl.contains("else"), "{glsl}");
+
+        let mut glsl = String::new();
+        translate_body("float3 x; if(1 == 2) x = 2; else if(1 == 1) x = 3; else x = 5;", &[], &mut HashMap::new(), &mut glsl);
+        assert!(glsl.contains("3.0") && !glsl.contains("2.0") && !glsl.contains("5.0"), "{glsl}");
     }
 
     #[test]

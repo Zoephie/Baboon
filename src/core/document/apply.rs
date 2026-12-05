@@ -2198,7 +2198,7 @@ mod tests {
             return;
         }
         let group = u32::from_be_bytes(*b"soso");
-        let out = std::env::temp_dir().join("baboon_ce_clear_ref.shader_model");
+        let out = crate::core::test_kits::unique_temp_path("ce-clear-ref").with_extension("shader_model");
         let load = || {
             crate::core::source::read_tag_at_path(tag_path, Some(GameId::HaloCe), Some(defs), group)
                 .expect("read CE shader_model tag")
@@ -2432,17 +2432,7 @@ mod tests {
     }
 
     fn assert_h2_render_model_write_atomic_verifies(tag: &TagFile) {
-        let mut path = std::env::temp_dir();
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        path.push(format!(
-            "baboon_h2_render_model_marker_{}_{}.render_model",
-            std::process::id(),
-            stamp
-        ));
-        let _ = std::fs::remove_file(&path);
+        let path = crate::core::test_kits::unique_temp_path("h2-render-model-marker").with_extension("render_model");
         tag.write_atomic(&path).unwrap_or_else(|error| {
             panic!(
                 "write_atomic verification failed for {}: {error}",
@@ -2703,18 +2693,7 @@ mod tests {
     /// what Guerilla writes. The root used to be left at the zero-fill.
     #[test]
     fn a_fresh_root_has_block_indices_at_none_like_a_new_element() {
-        let block_index = |tag: &TagFile, path: &str| match tag.root().field_path(path)?.value()? {
-            TagFieldData::CharBlockIndex(v) | TagFieldData::CustomCharBlockIndex(v) => {
-                Some(v as i64)
-            }
-            TagFieldData::ShortBlockIndex(v) | TagFieldData::CustomShortBlockIndex(v) => {
-                Some(v as i64)
-            }
-            TagFieldData::LongBlockIndex(v) | TagFieldData::CustomLongBlockIndex(v) => {
-                Some(v as i64)
-            }
-            _ => None,
-        };
+        let block_index = |tag: &TagFile, path: &str| block_index_value(&tag.root().field_path(path)?.value()?);
         let effect = TagFile::new(test_definition_path("haloreach_mcc/effect.json")).unwrap();
         assert_eq!(block_index(&effect, "loop start event"), Some(-1));
 

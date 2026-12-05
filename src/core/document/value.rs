@@ -1153,7 +1153,7 @@ mod tests {
     /// read-only until it was exported as a mod and remounted.
     #[test]
     fn a_new_container_tag_is_editable() {
-        let tag = TagFile::new("definitions/haloce_evolved/camera_track.json").unwrap();
+        let tag = TagFile::new(crate::core::test_kits::test_definition_path("haloce_evolved/camera_track.json")).unwrap();
         let entry = TagEntry {
             key: "newtag:/Game/Tags/test/example-camera_track".into(),
             display_path: "test/example.camera_track".into(),

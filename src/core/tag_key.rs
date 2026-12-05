@@ -67,12 +67,6 @@ pub(crate) fn path_within(path: &Path, root: &Path) -> bool {
     path_relative_to(path, root).is_some()
 }
 
-/// Whether two keys are spelled the same, separators aside: a saved key is
-/// reused only when it still matches the file's letter case.
-pub(crate) fn same_spelling(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.replace('/', "\\") == b.replace('/', "\\")
-}
-
 /// A monolithic cache tag's key: its group with trailing spaces trimmed (`rm`
 /// for `rm  `) and its name as the cache stores it, backslashes included.
 pub(crate) fn cache_entry_key(group_tag: u32, name: &str) -> String {

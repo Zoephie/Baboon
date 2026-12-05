@@ -151,6 +151,33 @@ fn list_entries_folder(entries: &[TagEntry], folder: &str) -> FolderListing {
 }
 
 /// What follows `folder` and its separator in `path`, ignoring case.
+/// Add to `listing` the folders directly inside `folder` that `seeds` name:
+/// folders made in a container kit that hold no tag yet, which no entry
+/// lists. Kept in the order and first spelling the listing uses.
+pub(crate) fn add_seed_folders<'s>(
+    listing: &mut FolderListing,
+    folder: &str,
+    seeds: impl IntoIterator<Item = &'s str>,
+) {
+    let mut folders: BTreeMap<String, String> = listing
+        .folders
+        .drain(..)
+        .map(|name| (name.to_ascii_lowercase(), name))
+        .collect();
+    for seed in seeds {
+        let Some(rest) = strip_folder(seed, folder) else {
+            continue;
+        };
+        let child = rest.split(tag_path::SEPARATOR).next().unwrap_or_default();
+        if !child.is_empty() {
+            folders
+                .entry(child.to_ascii_lowercase())
+                .or_insert_with(|| child.to_owned());
+        }
+    }
+    listing.folders = folders.into_values().collect();
+}
+
 fn strip_folder<'p>(path: &'p str, folder: &str) -> Option<&'p str> {
     if folder.is_empty() {
         return Some(path);
@@ -338,6 +365,21 @@ mod tests {
         let top = list_folder(Catalog::Entries(&entries), "");
         assert_eq!(top.folders, ["altis"]);
         assert!(top.tags.is_empty());
+    }
+
+    /// A container kit's pending folders hold no tag, so no entry lists
+    /// them; seeded in, the folder directly inside the one typed is offered
+    /// beside the entries' own, once, and nothing deeper or elsewhere.
+    #[test]
+    fn seeded_empty_folders_are_listed_beside_the_entries_own() {
+        let entries = snow_folder();
+        let mut listing = list_folder(Catalog::Entries(&entries), r"altis\sky\snow");
+        add_seed_folders(
+            &mut listing,
+            r"altis\sky\snow",
+            [r"altis\sky\snow\avalanche", r"altis\sky\snow\avalanche\deep", r"altis\sky\snow\FX", r"other\place"],
+        );
+        assert_eq!(listing.folders, ["avalanche", "fx", "Snowdrift"]);
     }
 
     #[test]

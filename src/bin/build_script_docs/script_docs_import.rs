@@ -319,50 +319,43 @@ fn declaration_context(text: &str, name_start: usize) -> bool {
 }
 
 fn strip_comments(text: &str) -> String {
+    // One pass over the characters, without collecting the file into a
+    // `Vec<char>` first. A comment's characters become spaces, one each, so
+    // what follows keeps its column.
     let mut out = String::with_capacity(text.len());
-    let chars: Vec<char> = text.chars().collect();
-    let mut index = 0;
+    let mut chars = text.chars().peekable();
     let mut quoted = false;
     let mut block = false;
-    while index < chars.len() {
+    while let Some(character) = chars.next() {
+        let next = chars.peek().copied();
         if block {
-            if index + 1 < chars.len() && chars[index] == '*' && chars[index + 1] == ';' {
+            if character == '*' && next == Some(';') {
+                chars.next();
                 block = false;
-                out.push(' ');
-                out.push(' ');
-                index += 2;
+                out.push_str("  ");
             } else {
-                out.push(if chars[index] == '\n' { '\n' } else { ' ' });
-                index += 1;
+                out.push(if character == '\n' { '\n' } else { ' ' });
             }
             continue;
         }
-        if !quoted && index + 1 < chars.len() && chars[index] == ';' && chars[index + 1] == '*' {
+        if !quoted && character == ';' && next == Some('*') {
+            chars.next();
             block = true;
-            out.push(' ');
-            out.push(' ');
-            index += 2;
+            out.push_str("  ");
             continue;
         }
-        if !quoted && chars[index] == ';' {
-            while index < chars.len() && chars[index] != '\n' {
+        if !quoted && (character == ';' || (character == '/' && next == Some('/'))) {
+            out.push(' ');
+            while chars.peek().is_some_and(|&following| following != '\n') {
+                chars.next();
                 out.push(' ');
-                index += 1;
             }
             continue;
         }
-        if !quoted && index + 1 < chars.len() && chars[index] == '/' && chars[index + 1] == '/' {
-            while index < chars.len() && chars[index] != '\n' {
-                out.push(' ');
-                index += 1;
-            }
-            continue;
-        }
-        if chars[index] == '"' {
+        if character == '"' {
             quoted = !quoted;
         }
-        out.push(chars[index]);
-        index += 1;
+        out.push(character);
     }
     out
 }
@@ -409,14 +402,14 @@ pub fn build_database(source_root: &Path, output: &Path) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
 
-    for (sort_order, (folder, game_id, title)) in GAMES.iter().enumerate() {
+    for (folder, game_id, title) in GAMES {
         let directory = source_root.join(folder);
         let mut files = sorted_files(&directory)?;
         let doc_path = game_document(&files, &directory)?;
         transaction
             .execute(
-                "INSERT INTO games(id,title,sort_order) VALUES(?1,?2,?3)",
-                params![game_id, title, sort_order as i64],
+                "INSERT INTO games(id,title) VALUES(?1,?2)",
+                params![game_id, title],
             )
             .map_err(|e| e.to_string())?;
         for path in &files {
@@ -536,7 +529,7 @@ fn insert_type_usage(
 
 /// The script documentation schema.
 ///
-/// Not every column is read by the app. `games.title`, `games.sort_order`,
+/// Not every column is read by the app. `games.title`,
 /// `source_files.kind` and `source_files.sha256` are provenance: they record
 /// what the database was built from, for a person inspecting it with SQL (and
 /// for this crate's tests). Keep them in step with the import, but nothing in
@@ -545,7 +538,7 @@ fn create_schema(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(
         "PRAGMA journal_mode=DELETE;
          CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-         CREATE TABLE games(id TEXT PRIMARY KEY,title TEXT NOT NULL,sort_order INTEGER NOT NULL);
+         CREATE TABLE games(id TEXT PRIMARY KEY,title TEXT NOT NULL);
          CREATE TABLE functions(id INTEGER PRIMARY KEY,game_id TEXT NOT NULL,name TEXT NOT NULL,return_type TEXT NOT NULL,signature TEXT NOT NULL,description TEXT NOT NULL,network_safe TEXT,source_order INTEGER NOT NULL);
          CREATE INDEX functions_game_name ON functions(game_id,name COLLATE NOCASE);
          CREATE TABLE globals(id INTEGER PRIMARY KEY,game_id TEXT NOT NULL,name TEXT NOT NULL,value_type TEXT NOT NULL,signature TEXT NOT NULL,description TEXT NOT NULL,source_order INTEGER NOT NULL);
@@ -703,11 +696,40 @@ mod tests {
     }
 
     #[test]
+    fn comments_become_spaces_and_quoted_semicolons_stay() {
+        let text = "(print \"a;b\") ; note\n;* block\nstill *;(x) // c\n";
+        let clean = strip_comments(text);
+        assert_eq!(clean.len(), text.len());
+        assert_eq!(clean, "(print \"a;b\")       \n        \n        (x)     \n");
+    }
+
+    #[test]
     fn sha256_is_stable() {
         assert_eq!(
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn the_committed_database_has_the_schema_the_import_writes() {
+        // A column dropped from (or added to) the schema must reach the
+        // committed file too, by regenerating it.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/script_docs.sqlite3");
+        let committed = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let fresh = Connection::open_in_memory().unwrap();
+        create_schema(&fresh).unwrap();
+        let tables = |connection: &Connection| -> Vec<(String, String)> {
+            let mut statement = connection
+                .prepare("SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+                .unwrap();
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(tables(&committed), tables(&fresh));
     }
 
     #[test]

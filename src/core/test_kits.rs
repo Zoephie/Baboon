@@ -7,30 +7,57 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::core::game::GameId;
+
 fn root(var: &str) -> PathBuf {
     std::env::var_os(var)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(format!("<set {var}>")))
 }
 
+/// The environment variable naming `game`'s editing-kit `tags` folder, or
+/// `None` for a game without a standalone editing kit (Campaign Evolved's
+/// tags come from its install, [`ce_install`]).
+pub(crate) fn kit_var(game: GameId) -> Option<&'static str> {
+    match game {
+        GameId::HaloCe => Some("BLAM_TEST_HCEEK"),
+        GameId::Halo2 => Some("BLAM_TEST_H2EK"),
+        GameId::Halo2Amp => Some("BLAM_TEST_H2AEK"),
+        GameId::Halo3 => Some("BLAM_TEST_H3EK"),
+        GameId::Halo3Odst => Some("BLAM_TEST_ODSTEK"),
+        GameId::HaloReach => Some("BLAM_TEST_HREK"),
+        GameId::Halo4 => Some("BLAM_TEST_H4EK"),
+        GameId::CampaignEvolved => None,
+    }
+}
+
+/// `game`'s editing-kit `tags` folder, or a placeholder that does not exist
+/// when its variable is unset or the game has no editing kit.
+pub(crate) fn kit_tags(game: GameId) -> PathBuf {
+    match kit_var(game) {
+        Some(var) => root(var),
+        None => PathBuf::from(format!("<no editing kit for {}>", game.as_str())),
+    }
+}
+
 /// A Halo: Combat Evolved (MCC) editing kit's `tags` folder.
 pub(crate) fn hceek_tags() -> PathBuf {
-    root("BLAM_TEST_HCEEK")
+    kit_tags(GameId::HaloCe)
 }
 
 /// A Halo 2 (MCC) editing kit's `tags` folder.
 pub(crate) fn h2ek_tags() -> PathBuf {
-    root("BLAM_TEST_H2EK")
+    kit_tags(GameId::Halo2)
 }
 
 /// A Halo 3 (MCC) editing kit's `tags` folder.
 pub(crate) fn h3ek_tags() -> PathBuf {
-    root("BLAM_TEST_H3EK")
+    kit_tags(GameId::Halo3)
 }
 
 /// A Halo Reach (MCC) editing kit's `tags` folder.
 pub(crate) fn hrek_tags() -> PathBuf {
-    root("BLAM_TEST_HREK")
+    kit_tags(GameId::HaloReach)
 }
 
 /// A Halo: Campaign Evolved install (the folder holding `Meteorite`).
@@ -43,6 +70,12 @@ pub(crate) fn ce_paks() -> PathBuf {
     ce_install().join("Meteorite/Content/Paks")
 }
 
+/// A folder of Halo CE `.scenario` tags for the script round-trip tests,
+/// from `BLAM_TEST_CE_SCENARIOS`.
+pub(crate) fn ce_scenarios() -> PathBuf {
+    root("BLAM_TEST_CE_SCENARIOS")
+}
+
 /// Whether tests may write into the Campaign Evolved install, which takes
 /// `BLAM_TEST_CE_WRITABLE` as well as the install. A test that writes an
 /// override container into `Paks` cleans up after itself, but a killed run
@@ -51,24 +84,16 @@ pub(crate) fn ce_install_writable() -> bool {
     std::env::var_os("BLAM_TEST_CE_WRITABLE").is_some()
 }
 
-/// The environment variable naming a game's editing-kit `tags` folder.
-fn kit_var(game: &str) -> String {
-    match game {
-        "halo2_mcc" => "BLAM_TEST_H2EK".to_owned(),
-        "halo3_mcc" => "BLAM_TEST_H3EK".to_owned(),
-        "halo3odst_mcc" => "BLAM_TEST_ODSTEK".to_owned(),
-        "haloreach_mcc" => "BLAM_TEST_HREK".to_owned(),
-        "halo4_mcc" => "BLAM_TEST_H4EK".to_owned(),
-        "halo2amp_mcc" => "BLAM_TEST_H2AEK".to_owned(),
-        "haloce_mcc" => "BLAM_TEST_HCEEK".to_owned(),
-        other => format!("BLAM_TEST_{}", other.to_ascii_uppercase()),
-    }
-}
-
 /// A path into a game's editing-kit `tags` folder, as a `&str` so a test that
-/// used to hold a literal keeps its shape. Leaked; this is test code.
+/// used to hold a literal keeps its shape. `game` is a game id
+/// (`halo3_mcc`), as the callers also use it to find the game's definitions;
+/// an id no game has gives a placeholder that does not exist, so the test
+/// skips. Leaked; this is test code.
 pub(crate) fn tag_path(game: &str, rel: &str) -> &'static str {
-    let root = root(&kit_var(game));
+    let root = match GameId::from_id(game) {
+        Some(game) => kit_tags(game),
+        None => PathBuf::from(format!("<no game {game}>")),
+    };
     let path = if rel.is_empty() { root } else { root.join(rel) };
     leak(&path)
 }
@@ -120,4 +145,25 @@ pub(crate) fn compat_json(rel: &str) -> serde_json::Value {
     let text = std::fs::read_to_string(compat_samples().join(rel))
         .unwrap_or_else(|error| panic!("{rel}: {error}"));
     serde_json::from_str(&text).unwrap_or_else(|error| panic!("{rel}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kit_game_has_its_own_variable_and_tag_path_follows_it() {
+        let mut seen = std::collections::BTreeSet::new();
+        for game in GameId::ALL {
+            let Some(var) = kit_var(game) else {
+                assert_eq!(game, GameId::CampaignEvolved);
+                continue;
+            };
+            assert!(var.starts_with("BLAM_TEST_"), "{var}");
+            assert!(seen.insert(var), "{var} named for two games");
+            // A game id string reaches the same folder as the game itself.
+            assert_eq!(tag_path(game.as_str(), ""), leak(&kit_tags(game)));
+        }
+        assert!(!Path::new(tag_path("not_a_game", "")).exists());
+    }
 }

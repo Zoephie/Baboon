@@ -96,6 +96,10 @@ pub(crate) struct EditJournal {
     /// saved before the evicted step looked unmodified while it still held
     /// that edit, and closing it lost the edit without a prompt.
     base_id: Option<u64>,
+    /// Whether the last [`EditJournal::undo`] or [`EditJournal::redo`] could
+    /// not snapshot the state it left, so the step that would go back to it
+    /// is missing. The step itself still happened; the caller tells the user.
+    opposite_lost: bool,
 }
 
 impl Default for EditJournal {
@@ -108,6 +112,7 @@ impl Default for EditJournal {
             coalescing: false,
             revision: 0,
             base_id: None,
+            opposite_lost: false,
         }
     }
 }
@@ -240,7 +245,9 @@ impl EditJournal {
     /// Returns the bytes to restore and the action label.
     pub(crate) fn undo(&mut self, current: &impl JournalDocument) -> Option<(Arc<Vec<u8>>, String)> {
         let snapshot = self.undo.pop()?;
-        if let Some(bytes) = current.snapshot_bytes() {
+        let current = current.snapshot_bytes();
+        self.opposite_lost = current.is_none();
+        if let Some(bytes) = current {
             let mut redo = Snapshot::new(Arc::new(bytes), snapshot.label.clone());
             redo.restores_as = Some(snapshot.id);
             let _ = push_capped_into(&mut self.redo, self.limit, self.byte_limit, redo);
@@ -253,7 +260,9 @@ impl EditJournal {
     /// Pop the most recent redo snapshot, recording `current` on the undo stack.
     pub(crate) fn redo(&mut self, current: &impl JournalDocument) -> Option<(Arc<Vec<u8>>, String)> {
         let snapshot = self.redo.pop()?;
-        if let Some(bytes) = current.snapshot_bytes()
+        let current = current.snapshot_bytes();
+        self.opposite_lost = current.is_none();
+        if let Some(bytes) = current
             && let Some(evicted) = push_capped_into(
                 &mut self.undo,
                 self.limit,
@@ -274,6 +283,13 @@ impl EditJournal {
         self.coalescing = false;
         self.revision = self.revision.wrapping_add(1);
         Some((snapshot.bytes, snapshot.label))
+    }
+
+    /// Whether the last [`Self::undo`] or [`Self::redo`] could not snapshot
+    /// the state it left, so there is no step back to it (no Redo after an
+    /// undo, no Undo after a redo).
+    pub(crate) fn last_step_lost_its_opposite(&self) -> bool {
+        self.opposite_lost
     }
 
     fn push_capped(&mut self, snapshot: Snapshot) {
@@ -329,6 +345,22 @@ mod tests {
     }
 
     #[test]
+    fn an_undo_that_cannot_snapshot_the_state_it_leaves_says_its_redo_is_lost() {
+        let mut journal = EditJournal::default();
+        assert!(journal.begin_edit(&Bytes(vec![1]), "edit"));
+        journal.end_edit_window();
+        assert!(journal.undo(&Unserializable).is_some());
+        assert!(journal.last_step_lost_its_opposite());
+        assert!(!journal.can_redo());
+        assert!(journal.begin_edit(&Bytes(vec![1]), "edit"));
+        journal.end_edit_window();
+        assert!(journal.undo(&Bytes(vec![2])).is_some());
+        assert!(!journal.last_step_lost_its_opposite());
+        assert!(journal.redo(&Unserializable).is_some());
+        assert!(journal.last_step_lost_its_opposite());
+    }
+
+    #[test]
     fn an_edit_whose_snapshot_fails_still_discards_the_redo_branch() {
         let mut journal = EditJournal::default();
         journal.begin_edit(&Bytes(vec![1]), "first");
@@ -340,7 +372,7 @@ mod tests {
     }
 
     fn fresh_model() -> TagFile {
-        TagFile::new("definitions/halo2_mcc/model.json").unwrap()
+        TagFile::new(crate::core::test_kits::test_definition_path("halo2_mcc/model.json")).unwrap()
     }
 
     /// One edit that changes the tag's bytes: a new variant element.

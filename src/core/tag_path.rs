@@ -82,12 +82,20 @@ fn segment_is_portable(segment: &str) -> bool {
     {
         return false;
     }
-    let stem = segment.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    !is_windows_device_name(segment)
+}
+
+/// Whether Windows reserves `name` for a device, so no file or folder can
+/// have it: `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9` and `LPT1`-`LPT9`, in
+/// any case. The reservation covers the part before the first dot, so
+/// `nul.wav` is the device too, and ignores trailing spaces there.
+pub(crate) fn is_windows_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     let numbered = |prefix: &str| {
         stem.strip_prefix(prefix)
             .is_some_and(|digit| digit.len() == 1 && digit.bytes().all(|byte| (b'1'..=b'9').contains(&byte)))
     };
-    !(matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT"))
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
 }
 
 /// A tag path's last segment: `objects\props\crate` is `crate`.
@@ -176,6 +184,18 @@ mod tests {
             "objects/../evil",
         ] {
             assert!(!stays_inside(escaping), "{escaping}");
+        }
+    }
+
+    /// The device names in any case, before the first dot and ignoring
+    /// trailing spaces there; names that only start like one are not.
+    #[test]
+    fn windows_device_names_are_told_apart_from_names_that_start_like_one() {
+        for device in ["CON", "con.json", "Nul .txt", "lpt9", "COM1.weapon", "aux"] {
+            assert!(is_windows_device_name(device), "{device}");
+        }
+        for name in ["console", "com0", "com10", "lpt", "nul_box", "x.con"] {
+            assert!(!is_windows_device_name(name), "{name}");
         }
     }
 

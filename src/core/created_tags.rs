@@ -769,16 +769,7 @@ mod tests {
     }
 
     fn scratch_paks(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&root).unwrap();
-        root
+        crate::core::test_kits::unique_temp_dir(name)
     }
 
     /// A game update replaced the container but left the old backup beside
@@ -813,15 +804,7 @@ mod tests {
 
     #[test]
     fn backups_recover_the_chunk_count_a_container_started_with() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-backup-provenance-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&root).unwrap();
+        let root = crate::core::test_kits::unique_temp_dir("backup-provenance");
         let utoc = root.join("pakchunk0-Windows.utoc");
         write_test_toc(&utoc, 122_810);
 
@@ -907,13 +890,7 @@ mod tests {
     }
 
     fn scratch_ledger(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "baboon-ledger-{name}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir.join(LEDGER_FILE)
+        crate::core::test_kits::unique_temp_dir(&format!("ledger-{name}")).join(LEDGER_FILE)
     }
 
     /// A newer build may write an `origin` this one does not know. That used

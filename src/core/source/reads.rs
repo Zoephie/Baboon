@@ -41,7 +41,9 @@ pub(crate) struct Edited {
     /// `None` when the document could not be written out: the file is read,
     /// but noted at the document's stamp all the same, so the work is not
     /// redone (and fails the same way) until the document changes again.
-    pub(crate) bytes: Option<Vec<u8>>,
+    /// Shared, as several jobs of one preview read the same file and a
+    /// render model's bytes run to megabytes.
+    pub(crate) bytes: Option<Arc<[u8]>>,
 }
 
 /// An open tag document as [`ReadFiles::edits_out_of_date`] compares it.
@@ -81,7 +83,7 @@ pub(crate) fn record_reads(files: &ReadFiles) -> Recording {
 
 /// Called by the loose tag reader for each file it opens. Returns the
 /// unsaved edits to read instead, when the recording carries them.
-pub(crate) fn note_read(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn note_read(path: &Path) -> Option<Arc<[u8]>> {
     RECORDING.with(|recording| {
         let files = recording.borrow().as_ref().map(ReadFiles::clone)?;
         let key = file_key(path);
@@ -304,10 +306,12 @@ mod tests {
         let (shader, bitmap) = (dir.join("rock.shader"), dir.join("rock.bitmap"));
         std::fs::write(&shader, b"saved").unwrap();
         std::fs::write(&bitmap, b"bitmap").unwrap();
-        let edits = HashMap::from([(file_key(&shader), Edited { stamp: (7, 3), bytes: Some(b"edited".to_vec()) })]);
+        let edits = HashMap::from([(file_key(&shader), Edited { stamp: (7, 3), bytes: Some(b"edited".to_vec().into()) })]);
         let files = ReadFiles::with_edits(edits);
         let _recording = record_reads(&files);
-        assert_eq!(note_read(&shader).as_deref(), Some(&b"edited"[..]));
+        let first = note_read(&shader).unwrap();
+        assert_eq!(&*first, &b"edited"[..]);
+        assert!(Arc::ptr_eq(&first, &note_read(&shader).unwrap()), "every read shares the edits, uncopied");
         assert_eq!(note_read(&bitmap), None, "no edits: the file is read");
         assert_eq!(files.read_as(&shader), Some(ReadAs::Edits((7, 3))));
         assert!(matches!(files.read_as(&bitmap), Some(ReadAs::Disk(Some(_)))));
@@ -323,7 +327,7 @@ mod tests {
         for path in [&shader, &bitmap, &own] {
             std::fs::write(path, b"tag").unwrap();
         }
-        let edits = HashMap::from([(file_key(&shader), Edited { stamp: (7, 3), bytes: Some(b"edited".to_vec()) })]);
+        let edits = HashMap::from([(file_key(&shader), Edited { stamp: (7, 3), bytes: Some(b"edited".to_vec().into()) })]);
         let files = ReadFiles::with_edits(edits);
         {
             let _recording = record_reads(&files);

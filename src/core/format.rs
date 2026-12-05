@@ -446,7 +446,6 @@ pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn hex_bytes_are_spaced_uppercase_pairs() {
@@ -483,11 +482,7 @@ mod tests {
 
     #[test]
     fn loads_group_names_from_meta_json() {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("blam_tag_gui_meta_{stamp}"));
+        let root = crate::core::test_kits::unique_temp_dir("tag-name-meta");
         let game = root.join("halo_test");
         fs::create_dir_all(&game).unwrap();
         fs::write(

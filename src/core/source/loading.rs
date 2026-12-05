@@ -377,6 +377,15 @@ pub fn mount_additional_container(
             containers.len(),
         )
     };
+    // Whether the container already mounted at an index sorts after this one
+    // in the mount order, and so keeps what both carry: the game, and the
+    // next launch's full mount, read the tag from it, so a Save must too.
+    let mount_paths = mounted_paths.clone();
+    let outranks = |existing: usize| {
+        mount_paths
+            .get(existing)
+            .is_some_and(|path| blam_tags::iostore::world::compare_mount_paths(path, utoc) == std::cmp::Ordering::Greater)
+    };
     let mut archive = IoStoreArchive::open(utoc)?;
     // Decided before recovery fills in the missing names, exactly as the mount
     // does: shipping no directory index at all is the strongest signal there
@@ -440,10 +449,13 @@ pub fn mount_additional_container(
             anyhow::bail!("not a Campaign Evolved container source");
         };
         for (key, rel_path) in pending_index {
-            Arc::make_mut(index).insert(key, container_index, rel_path);
+            let index = Arc::make_mut(index);
+            if !index.container_for(&key).is_some_and(outranks) {
+                index.insert(key, container_index, rel_path);
+            }
         }
         for (package, rel_path) in pending_packages {
-            Arc::make_mut(packages).insert(package, container_index, rel_path);
+            Arc::make_mut(packages).insert_below(package, container_index, rel_path, outranks);
         }
         // Not added to the shipped index: a mod's copy of a tag is never what
         // the game ships, and that distinction is what "what does this mod
@@ -468,11 +480,11 @@ pub fn mount_additional_container(
         // that no longer existed, showing its raw key and "This tag is no longer
         // in the source", with the user's edits stranded behind it. What changed
         // is where the tag is read from, which is `location`, not what it is.
-        layer_entry(&mut source.entries, &entry);
+        layer_entry(&mut source.entries, &entry, outranks);
         // The CE mount leaves `all_entries` empty and works off `entries`; an
         // empty one stays empty rather than becoming a second, partial list.
         if !source.all_entries.is_empty() {
-            layer_entry(&mut source.all_entries, &entry);
+            layer_entry(&mut source.all_entries, &entry, outranks);
         }
     }
     crate::core::source::rebuild_folder_tree(source, pending_folders);
@@ -491,19 +503,30 @@ fn supersede_entry(existing: &mut TagEntry, entry: &TagEntry) {
     existing.group_name.clone_from(&entry.group_name);
 }
 
-/// Lay one newly mounted entry over an existing list, last-wins.
+/// Lay one newly mounted entry over an existing list, in mount order: it
+/// replaces the entry for the same tag unless that one is read from a
+/// container `outranks` says sorts after the new one, as a full mount layers
+/// them.
 ///
 /// A superseded entry keeps its own `key`. The key is this application's
 /// identity for a tag — open tabs, parsed documents, the undo journal and every
 /// per-tag cache are filed under it — and it differs between a pak's copy and a
 /// mod's only in the container label baked into it. What a new layer changes is
 /// where the tag is *read from*, which is `location`, not what it is.
-fn layer_entry(entries: &mut Vec<TagEntry>, entry: &TagEntry) {
+fn layer_entry(entries: &mut Vec<TagEntry>, entry: &TagEntry, outranks: impl Fn(usize) -> bool) {
     let superseded = entries.iter().position(|existing| {
         existing.group_tag == entry.group_tag && existing.display_path == entry.display_path
     });
     match superseded {
-        Some(position) => supersede_entry(&mut entries[position], entry),
+        Some(position) => {
+            let kept = matches!(
+                &entries[position].location,
+                TagEntryLocation::Container { container, .. } if outranks(*container)
+            );
+            if !kept {
+                supersede_entry(&mut entries[position], entry);
+            }
+        }
         None => {
             insert_entry_sorted(entries, entry.clone());
         }
@@ -587,7 +610,8 @@ fn build_container_set(
         let mut contributed = false;
         // Packages are only committed once we know the container is kept —
         // `container_index` is provisional until then, because packs that
-        // contribute no tags are dropped and the next pack reuses the slot.
+        // contribute neither tags nor packages are dropped and the next pack
+        // reuses the slot.
         let mut pending_packages: Vec<(String, String)> = Vec::new();
         for e in archive.entries() {
             if let Some(pkg) = container_package_name(&e.path) {
@@ -648,8 +672,11 @@ fn build_container_set(
             }
         }
 
-        // Only keep packs that actually contributed tags (drops empty stubs).
-        if contributed {
+        // Keep packs that contributed tags or cooked packages (drops empty
+        // stubs). A package-only container (audio or other assets, or a mod
+        // overriding only those) is how tags reach their `AkAudioEvent`s and
+        // other imports: dropped with its packages, those resolved to nothing.
+        if contributed || !pending_packages.is_empty() {
             for (pkg, rel) in pending_packages {
                 packages.insert(pkg, container_index, rel);
             }
@@ -665,9 +692,9 @@ fn build_container_set(
     if !opened_any {
         anyhow::bail!("no readable IoStore containers found in {}", root.display());
     }
-    // Containers that opened but carried no tag (audio-only or Blueprint-only
-    // mods, or a non-Halo container) are not kept, which can leave nothing.
-    if containers.is_empty() {
+    // Containers that carry no tag (audio-only or Blueprint-only mods, or a
+    // non-Halo container) can leave nothing to browse.
+    if entries.is_empty() {
         anyhow::bail!("no Halo tags found in {}", root.display());
     }
 
@@ -710,9 +737,6 @@ fn build_container_set(
     })
 }
 
-/// Locate a UE5 `Paks` directory at or beneath `root` (any folder containing a
-/// `.utoc`), so "Load Folder" can auto-detect a Campaign Evolved install. Checks
-/// the folder itself, the common UE layout, then a shallow walk.
 /// Locate the container directory for a Campaign Evolved install, given the
 /// folder the user picked.
 ///
@@ -762,8 +786,6 @@ fn dir_has_utoc(dir: &Path) -> bool {
         })
 }
 
-/// Strip the leading `Tags/` root (optionally under `Meteorite/Content/`),
-/// case-insensitively. The remainder is relative to the Halo tags root.
 /// The tag path of a container's `.ubulk` payload, lowercased like the tag
 /// references that name it: `Meteorite/Content/Tags/Objects/Crate-scenery.ubulk`
 /// holds the tag `objects\crate`. The payload path is Unreal's, separated by
@@ -774,6 +796,8 @@ fn container_tag_path(payload: &str, tag_name: &str) -> String {
     tag_path::join(&tag_path::from_unreal(folder), tag_name).to_ascii_lowercase()
 }
 
+/// Strip the leading `Tags/` root (optionally under `Meteorite/Content/`),
+/// case-insensitively. The remainder is relative to the Halo tags root.
 fn strip_tags_root(path: &str) -> &str {
     // `get` rather than slicing: a mod's own directory index can hold any name,
     // and a multi-byte character straddling the prefix length must not panic.
@@ -785,8 +809,6 @@ fn strip_tags_root(path: &str) -> &str {
     path
 }
 
-/// Parse the chunk id from a `pakchunk<N>-...utoc` filename (u32::MAX if none),
-/// so `pakchunk0` sorts first as the base.
 /// Whether `utoc` looks like one of the game's own containers rather than a mod
 /// installed into the same tree.
 ///
@@ -841,13 +863,6 @@ pub fn paths_are_same_file(left: &Path, right: &Path) -> bool {
     }
 }
 
-/// Read a container tag as the **game's own packs** have it, ignoring any mod
-/// mounted over it.
-///
-/// `Ok(None)` for a tag no shipped pack carries: a mod added it, so there is
-/// nothing to compare against rather than nothing changed. Every "what does this
-/// change about the game?" answer has to come from here, because [`read_entry`]
-/// deliberately reads what the *game* would load, mods included.
 /// The shipped payload bytes for `entry`, without parsing them.
 ///
 /// Parsing a 7 MB scenario to answer "is this byte-identical to what ships?" is
@@ -879,6 +894,13 @@ pub fn read_shipped_entry_bytes(source: &TagSource, entry: &TagEntry) -> Result<
     })
 }
 
+/// Read a container tag as the **game's own packs** have it, ignoring any mod
+/// mounted over it.
+///
+/// `Ok(None)` for a tag no shipped pack carries: a mod added it, so there is
+/// nothing to compare against rather than nothing changed. Every "what does this
+/// change about the game?" answer has to come from here, because [`read_entry`]
+/// deliberately reads what the *game* would load, mods included.
 pub fn read_shipped_entry(source: &TagSource, entry: &TagEntry) -> Result<Option<TagFile>> {
     let (
         TagEntryLocation::Container { rel_path, .. },
@@ -926,6 +948,8 @@ pub fn mounted_containers_at(source: &TagSource, out_utoc: &Path) -> Vec<usize> 
         .collect()
 }
 
+/// Parse the chunk id from a `pakchunk<N>-...utoc` filename (u32::MAX if none),
+/// so `pakchunk0` sorts first as the base.
 fn chunk_number(utoc: &Path) -> u32 {
     // The engine's mount order reads the stem in lowercase; so does this,
     // so `PakChunk7` ranks where the game mounts it.
@@ -1097,11 +1121,10 @@ fn read_loose_tag(
     definitions_root: &Path,
 ) -> Result<TagFile> {
     // Work drawing from open tags' unsaved edits reads those instead.
-    let bytes = match super::reads::note_read(path) {
-        Some(edits) => edits,
-        None => std::fs::read(path)?,
-    };
-    parse_loose_tag(&bytes, entry, game, definitions_root)
+    match super::reads::note_read(path) {
+        Some(edits) => parse_loose_tag(&edits, entry, game, definitions_root),
+        None => parse_loose_tag(&std::fs::read(path)?, entry, game, definitions_root),
+    }
 }
 
 fn parse_loose_tag(
@@ -1497,6 +1520,7 @@ mod tests {
                 4,
                 "Meteorite/Content/Tags/objects/brute-biped.ubulk",
             ),
+            |_| false,
         );
 
         assert_eq!(entries.len(), 1, "the mod replaces rather than duplicates");
@@ -1510,6 +1534,32 @@ mod tests {
             &entries[0].location,
             TagEntryLocation::Container { container: 4, .. }
         ));
+    }
+
+    /// A container mounted later that sorts before one already mounted (an
+    /// exported `my_P` under an installed `zz_P`) does not take over the tag
+    /// both carry: the game reads it from `zz_P`, and so must a Save.
+    #[test]
+    fn a_later_mount_that_sorts_first_leaves_the_tag_where_the_game_reads_it() {
+        let mut entries = vec![container_entry("ublock:zz_P:x.ubulk", "objects/x.biped", 3, "x.ubulk")];
+        layer_entry(
+            &mut entries,
+            &container_entry("ublock:my_P:x.ubulk", "objects/x.biped", 4, "x.ubulk"),
+            |existing| existing == 3,
+        );
+        assert!(matches!(&entries[0].location, TagEntryLocation::Container { container: 3, .. }));
+
+        let mut packages = ContainerPackageIndex::default();
+        packages.insert("/game/x".to_owned(), 0, "pak.uasset".to_owned());
+        packages.insert("/game/x".to_owned(), 3, "zz.uasset".to_owned());
+        packages.insert_below("/game/x".to_owned(), 4, "my.uasset".to_owned(), |existing| existing == 3);
+        assert_eq!(packages.lookup("/game/x"), Some((3, "zz.uasset")));
+        packages.remove("/game/x", 3);
+        assert_eq!(packages.lookup("/game/x"), Some((4, "my.uasset")), "next in mount order");
+
+        let mut index = ContainerTagIndex::default();
+        index.insert("k".to_owned(), 3, "zz".to_owned());
+        assert_eq!(index.container_for("k"), Some(3));
     }
 
     /// A container that opens but carries no tag leaves nothing mounted, which
@@ -1545,6 +1595,7 @@ mod tests {
         layer_entry(
             &mut entries,
             &container_entry("ublock:mymod_P:m.ubulk", "objects/m.biped", 4, "m.ubulk"),
+            |_| false,
         );
 
         let order: Vec<&str> = entries

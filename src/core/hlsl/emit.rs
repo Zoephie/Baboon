@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::parse::{
-    Direction, Expression, Function, Program, Scalar, Statement, TextureKind, Type, Variable,
+    Direction, Expression, Function, Interpolation, Program, Scalar, Statement, TextureKind, Type, Variable,
 };
 use super::pre::number_value;
 use std::fmt::Write as _;
@@ -31,8 +31,11 @@ pub(crate) struct Interface {
 #[derive(Debug, Clone)]
 pub(crate) struct Translated {
     pub(crate) source: String,
-    /// Uniforms the entry point reads: name, then type.
+    /// Uniforms the entry point reads: name, then type. Names are as the
+    /// GLSL declares them, which is the HLSL name but for one GLSL reserves
+    /// (`texture`), which gains a trailing `_`.
     pub(crate) uniforms: Vec<(String, Type)>,
+    /// Textures the entry point reads, named as [`Translated::uniforms`] are.
     pub(crate) textures: Vec<(String, TextureKind)>,
     /// The vertex inputs the entry reads. The preview binds its attributes
     /// by the GLSL names the source declares, so only tests and the shader
@@ -66,7 +69,9 @@ void hlsl_clip(vec3 x) { if (any(lessThan(x, vec3(0.0)))) discard; }
 void hlsl_clip(vec4 x) { if (any(lessThan(x, vec4(0.0)))) discard; }
 ";
 
-const RESERVED_FIELDS: [&str; 22] = [
+/// HLSL names that GLSL reserves or defines as a built-in, which a struct
+/// field, uniform or texture of that name would break or shadow.
+const RESERVED_NAMES: [&str; 22] = [
     "input", "output", "sample", "texture", "filter", "common", "partition", "active", "smooth", "flat",
     "noise", "half", "fixed", "precision", "attribute", "varying", "buffer", "shared", "patch",
     "subroutine", "image", "resource",
@@ -375,12 +380,26 @@ fn identifier_count(text: &str, identifier: &str) -> usize {
         .count()
 }
 
-/// A system value semantic with its index 0 written out (`SV_Position0`, as
-/// Halo 4's particle interpolators spell it), as it is without.
-fn system_semantic(upper: &str) -> String {
-    match upper.strip_suffix('0') {
-        Some(base) if base.starts_with("SV_") && !base.ends_with(|c: char| c.is_ascii_digit()) && base != "SV_TARGET" => base.to_owned(),
-        _ => upper.to_owned(),
+/// An upper-cased semantic in the one spelling the stages share. D3D reads
+/// `TEXCOORD` and `TEXCOORD0` (and `COLOR`/`COLOR0`, ...) as one semantic,
+/// so a vertex stage writing one spelling and a pixel stage reading the other
+/// must still meet: an ordinary semantic always carries its index
+/// (`TEXCOORD0`), the spelling the kits' shaders and the preview's own
+/// stages use most. A system value goes the other way, its index 0 dropped
+/// (`SV_Position0`, as Halo 4's particle interpolators spell it, is
+/// `SV_POSITION`), since those name GL built-ins rather than attributes; a
+/// target keeps its spelling, which [`target_index`] reads either way.
+fn canonical_semantic(upper: &str) -> String {
+    let indexed = upper.ends_with(|c: char| c.is_ascii_digit());
+    if upper.starts_with("SV_") {
+        match upper.strip_suffix('0') {
+            Some(base) if !base.ends_with(|c: char| c.is_ascii_digit()) && base != "SV_TARGET" => base.to_owned(),
+            _ => upper.to_owned(),
+        }
+    } else if indexed {
+        upper.to_owned()
+    } else {
+        format!("{upper}0")
     }
 }
 
@@ -409,6 +428,36 @@ fn refuse_array_interface(ty: &Type, semantic: &str) -> Result<(), String> {
         return Err(format!("array interface values are not supported ({semantic})"));
     }
     Ok(())
+}
+
+/// How many sizes `GetDimensions` writes for a texture of `kind`: a layered
+/// texture's layer count is its last.
+fn size_axes(kind: TextureKind) -> usize {
+    match kind {
+        TextureKind::Line | TextureKind::Bytes => 1,
+        TextureKind::Flat | TextureKind::Cube => 2,
+        TextureKind::FlatArray | TextureKind::Volume => 3,
+    }
+}
+
+/// The integer texel offset a sample of `kind` takes, or `None` where GLSL
+/// allows none (a cube).
+fn texel_offset_type(kind: TextureKind) -> Option<Type> {
+    match kind {
+        TextureKind::Line => Some(Type::Scalar(Scalar::Int)),
+        TextureKind::Flat | TextureKind::FlatArray => Some(Type::Vector(Scalar::Int, 2)),
+        TextureKind::Volume => Some(Type::Vector(Scalar::Int, 3)),
+        TextureKind::Cube | TextureKind::Bytes => None,
+    }
+}
+
+/// The gradient `SampleGrad` takes for `kind`: one per texel dimension.
+fn gradient_type(kind: TextureKind) -> Type {
+    match kind {
+        TextureKind::Line | TextureKind::Bytes => Type::Scalar(Scalar::Float),
+        TextureKind::Flat | TextureKind::FlatArray => Type::Vector(Scalar::Float, 2),
+        TextureKind::Volume | TextureKind::Cube => Type::Vector(Scalar::Float, 3),
+    }
 }
 
 fn target_index(semantic: &str) -> Option<usize> {
@@ -559,6 +608,9 @@ impl Emitter<'_> {
         let ty = self.resolved(variable)?;
         self.use_type(&ty)?;
         let name = variable.name.to_string();
+        // What a uniform or texture is declared as; a GLSL keyword or
+        // built-in (`texture`, `sample`) would fail to compile or shadow it.
+        let uniform = glsl_safe_name(&name);
         if let Type::Named(pair) = &ty
             && pair_kind(pair).is_some()
         {
@@ -579,9 +631,9 @@ impl Emitter<'_> {
                 return Ok(code);
             }
             Type::Texture(kind) => {
-                self.global_lines.push((index, format!("uniform {} {name};\n", sampler_type(*kind))));
-                self.textures.push((name.clone(), *kind));
-                let code = Code::new(name, ty);
+                self.global_lines.push((index, format!("uniform {} {uniform};\n", sampler_type(*kind))));
+                self.textures.push((uniform.clone(), *kind));
+                let code = Code::new(uniform, ty);
                 self.globals.insert(index, code.clone());
                 return Ok(code);
             }
@@ -589,9 +641,9 @@ impl Emitter<'_> {
             // `ByteAddressBuffer` is.
             Type::Structured(element) => {
                 self.use_type(element)?;
-                self.global_lines.push((index, format!("uniform usamplerBuffer {name};\n")));
-                self.textures.push((name.clone(), TextureKind::Bytes));
-                let code = Code::new(name, ty.clone());
+                self.global_lines.push((index, format!("uniform usamplerBuffer {uniform};\n")));
+                self.textures.push((uniform.clone(), TextureKind::Bytes));
+                let code = Code::new(uniform, ty.clone());
                 self.globals.insert(index, code.clone());
                 return Ok(code);
             }
@@ -609,9 +661,9 @@ impl Emitter<'_> {
             return Ok(code);
         }
         let Some(init) = &variable.init else {
-            self.global_lines.push((index, format!("uniform {};\n", declaration(&ty, &name))));
-            self.uniforms.push((name.clone(), ty.clone()));
-            let code = Code::new(name, ty);
+            self.global_lines.push((index, format!("uniform {};\n", declaration(&ty, &uniform))));
+            self.uniforms.push((uniform.clone(), ty.clone()));
+            let code = Code::new(uniform, ty);
             self.globals.insert(index, code.clone());
             return Ok(code);
         };
@@ -746,6 +798,23 @@ impl Emitter<'_> {
                 self.use_struct(name)?;
                 let program = self.program;
                 let (_, fields) = program.structs.iter().find(|(known, _)| known == name).ok_or("no struct")?;
+                if items.len() != fields.len() {
+                    // HLSL reads the list as one run of scalars across the
+                    // members: `{0.5, 0.25, 1}` for `{ float2 uv; float w; }`
+                    // is `uv = (0.5, 0.25)`, `w = 1`.
+                    let mut flat = Vec::new();
+                    self.flatten(items, &mut flat)?;
+                    let mut scalars = Vec::with_capacity(flat.len());
+                    for code in flat {
+                        self.split_into_scalars(code, &mut scalars)?;
+                    }
+                    let mut scalars = scalars.into_iter();
+                    let text = self.init_from_scalars(ty, &mut scalars)?;
+                    if scalars.next().is_some() {
+                        return Err(format!("too many values to initialize {name}"));
+                    }
+                    return Ok(Code::new(text, ty.clone()));
+                }
                 let mut parts = Vec::new();
                 for (field, item) in fields.iter().zip(items) {
                     let ty = self.resolved(field)?;
@@ -765,6 +834,59 @@ impl Emitter<'_> {
                 self.convert(value, ty)
             }
             other => Err(format!("cannot initialize {other:?} from a list")),
+        }
+    }
+
+    /// `code`'s scalars, in order: itself, or a vector's components.
+    fn split_into_scalars(&mut self, code: Code, output: &mut Vec<Code>) -> Result<(), String> {
+        match &code.ty {
+            Type::Scalar(_) => output.push(code),
+            Type::Vector(scalar, size) => {
+                for axis in 0..*size {
+                    output.push(Code::new(format!("({}).{}", code.text, swizzle(axis..axis + 1)?), Type::Scalar(*scalar)));
+                }
+            }
+            other => return Err(format!("a {other:?} in a flattened initializer")),
+        }
+        Ok(())
+    }
+
+    /// The next of `scalars`, as a `scalar`.
+    fn next_scalar(&mut self, scalar: Scalar, scalars: &mut impl Iterator<Item = Code>) -> Result<String, String> {
+        let value = scalars.next().ok_or("too few values in an initializer")?;
+        Ok(self.convert(value, &Type::Scalar(scalar))?.text)
+    }
+
+    /// The GLSL value of `ty` built from the next scalars of `scalars`, as
+    /// HLSL fills a flattened initializer list member by member.
+    fn init_from_scalars(&mut self, ty: &Type, scalars: &mut impl Iterator<Item = Code>) -> Result<String, String> {
+        match ty {
+            Type::Scalar(scalar) => self.next_scalar(*scalar, scalars),
+            Type::Vector(scalar, _) | Type::Matrix(scalar, ..) => {
+                let mut parts = Vec::with_capacity(component_count(ty));
+                for _ in 0..component_count(ty) {
+                    parts.push(self.next_scalar(*scalar, scalars)?);
+                }
+                Ok(format!("{}({})", glsl_base(ty), parts.join(", ")))
+            }
+            Type::Named(name) => {
+                self.use_struct(name)?;
+                let fields = self.struct_fields(name)?.to_vec();
+                let mut parts = Vec::with_capacity(fields.len());
+                for field in &fields {
+                    let field_type = self.resolved(field)?;
+                    parts.push(self.init_from_scalars(&field_type, scalars)?);
+                }
+                Ok(format!("T_{name}({})", parts.join(", ")))
+            }
+            Type::Array(element, Some(length)) if !matches!(**element, Type::Array(..)) => {
+                let mut parts = Vec::with_capacity(*length);
+                for _ in 0..*length {
+                    parts.push(self.init_from_scalars(element, scalars)?);
+                }
+                Ok(format!("{}[{length}]({})", glsl_base(element), parts.join(", ")))
+            }
+            other => Err(format!("cannot fill {other:?} from a flattened initializer")),
         }
     }
 
@@ -1805,11 +1927,28 @@ impl Emitter<'_> {
                     Type::Void,
                 ))
             }
-            "modf" | "frexp" => {
+            "modf" => {
                 let [value, out]: [Code; 2] = values.try_into().map_err(|_| "takes two")?;
                 let ty = value.ty.clone();
                 let text = format!("{name}({}, {})", value.text, out.text);
                 Ok(Code::new(text, ty))
+            }
+            "frexp" => {
+                // GLSL's exponent is an `out` integer of the value's shape,
+                // where HLSL's is a float: it lands in a temporary and is
+                // written back converted, as `call` does for shape-changing
+                // outs.
+                // The argument is written once, after the call, so it is
+                // still evaluated once.
+                let [value, out]: [Code; 2] = values.try_into().map_err(|_| "frexp takes two")?;
+                let ty = with_scalar(&value.ty, Scalar::Float);
+                let value = self.convert(value, &ty)?;
+                let exponent_type = with_scalar(&ty, Scalar::Int);
+                let temporary = self.temporary();
+                self.before.push(format!("{};\n", declaration(&exponent_type, &temporary)));
+                let back = self.convert(Code::new(temporary.clone(), exponent_type), &out.ty)?;
+                self.after.push(format!("{} = {};\n", out.text, back.text));
+                Ok(Code::new(format!("frexp({}, {temporary})", value.text), ty))
             }
             "asfloat" => {
                 let value = values.pop().ok_or("asfloat takes one")?;
@@ -1986,10 +2125,17 @@ impl Emitter<'_> {
                     _ => 1,
                 };
                 let offset = (rest.len() > count).then(|| rest.remove(count));
-                let offset = offset.map(|offset| self.convert(offset, &Type::Vector(Scalar::Int, 2))).transpose()?;
+                let offset = offset
+                    .map(|offset| {
+                        let wanted = texel_offset_type(kind).ok_or_else(|| format!("{name} with an offset on a {kind:?} texture"))?;
+                        self.convert(offset, &wanted)
+                    })
+                    .transpose()?;
                 let mut inputs = vec![texture, coordinate.text];
                 for extra in rest {
-                    let wanted = if name == "SampleGrad" { coordinate.ty.clone() } else { Type::Scalar(Scalar::Float) };
+                    // A gradient spans the texel space, not the coordinate: a
+                    // layered texture's layer takes none.
+                    let wanted = if name == "SampleGrad" { gradient_type(kind) } else { Type::Scalar(Scalar::Float) };
                     inputs.push(self.convert(extra, &wanted)?.text);
                 }
                 let base = match name {
@@ -2063,21 +2209,46 @@ impl Emitter<'_> {
             }
             "GetDimensions" => {
                 let rest: Vec<Code> = parts.collect();
-                // (mip, width, height, levels) or (width, height).
+                // `(width[, height[, depth or elements]])`, or the same sizes
+                // between a mip and a level count, as many as the kind has.
+                let axes = size_axes(kind);
                 // HLSL's mip is a uint; `textureSize` takes an int and GLSL
                 // converts neither way on its own.
-                let (level, sizes) = match rest.len() {
-                    4 | 5 => (self.convert(rest[0].clone(), &Type::Scalar(Scalar::Int))?.text, &rest[1..3]),
-                    _ => ("0".to_owned(), &rest[..2.min(rest.len())]),
+                let (level, sizes, levels) = if rest.len() == axes + 2 {
+                    let level = self.convert(rest[0].clone(), &Type::Scalar(Scalar::Int))?.text;
+                    (level, &rest[1..=axes], rest.get(axes + 1))
+                } else if rest.len() == axes {
+                    ("0".to_owned(), &rest[..], None)
+                } else {
+                    return Err(format!(
+                        "GetDimensions of a {kind:?} texture takes {axes} sizes, or a mip, {axes} sizes and a level count"
+                    ));
                 };
+                let component = |axis: usize| if axes == 1 { String::new() } else { format!(".{}", &"xyz"[axis..=axis]) };
                 let mut writes = Vec::new();
                 for (axis, size) in sizes.iter().enumerate() {
                     let read = Code::new(
-                        format!("textureSize({texture}, {level}).{}", &"xy"[axis..=axis]),
+                        format!("textureSize({texture}, {level}){}", component(axis)),
                         Type::Scalar(Scalar::Int),
                     );
                     let read = self.convert(read, &size.ty)?;
                     writes.push(format!("({} = {})", size.text, read.text));
+                }
+                if let Some(levels) = levels {
+                    // GLSL 4.10 has no `textureQueryLevels`. The count is the
+                    // full chain below the base size (a layered texture's
+                    // layers aside), which is what a texture whose mips were
+                    // generated holds; leaving it unwritten left garbage.
+                    let extent = match kind {
+                        TextureKind::Line => format!("textureSize({texture}, 0)"),
+                        TextureKind::Volume => {
+                            format!("max(max(textureSize({texture}, 0).x, textureSize({texture}, 0).y), textureSize({texture}, 0).z)")
+                        }
+                        _ => format!("max(textureSize({texture}, 0).x, textureSize({texture}, 0).y)"),
+                    };
+                    let count = Code::new(format!("(1 + int(floor(log2(float({extent})))))"), Type::Scalar(Scalar::Int));
+                    let count = self.convert(count, &levels.ty)?;
+                    writes.push(format!("({} = {})", levels.text, count.text));
                 }
                 Ok(Code::new(format!("({})", writes.join(", ")), Type::Void))
             }
@@ -2117,7 +2288,7 @@ impl Emitter<'_> {
                 continue;
             }
             if parameter.direction != Direction::In {
-                self.wire_output(&ty, parameter.variable.semantic.as_deref(), &local, &mut header, &mut after)?;
+                self.wire_output(&ty, Slot::of(&parameter.variable), &local, &mut header, &mut after)?;
             }
             // A vertex input the entry never reads is no attribute: Halo 2's
             // asm-converted shaders declare every input of the vertex they
@@ -2128,7 +2299,7 @@ impl Emitter<'_> {
             if parameter.direction != Direction::Out && !unread {
                 self.wire_input(
                     &ty,
-                    parameter.variable.semantic.as_deref(),
+                    Slot::of(&parameter.variable),
                     &local,
                     &mut header,
                     &mut body,
@@ -2144,7 +2315,8 @@ impl Emitter<'_> {
             let _ = writeln!(body, "    {call};");
         } else {
             let _ = writeln!(body, "    {} = {call};", declaration(&function.returns, "hlsl_result"));
-            self.wire_output(&function.returns, function.semantic.as_deref(), "hlsl_result", &mut header, &mut after)?;
+            let slot = Slot { semantic: function.semantic.as_deref(), interpolation: None };
+            self.wire_output(&function.returns, slot, "hlsl_result", &mut header, &mut after)?;
         }
         body.push_str(&after);
         Ok((attributes, format!("{header}void main() {{\n{body}}}\n")))
@@ -2153,7 +2325,7 @@ impl Emitter<'_> {
     fn wire_input(
         &mut self,
         ty: &Type,
-        semantic: Option<&str>,
+        slot: Slot<'_>,
         target: &str,
         header: &mut String,
         body: &mut String,
@@ -2164,23 +2336,23 @@ impl Emitter<'_> {
             for field in fields {
                 let ty = self.resolved(&field)?;
                 let place = format!("{target}.{}", field_name(&field.name));
-                self.wire_input(&ty, field.semantic.as_deref(), &place, header, body, attributes)?;
+                self.wire_input(&ty, Slot::of(&field), &place, header, body, attributes)?;
             }
             return Ok(());
         }
-        let Some(semantic) = semantic else {
+        let Some(semantic) = slot.semantic else {
             return Ok(());
         };
         refuse_array_interface(ty, semantic)?;
-        let upper = system_semantic(&semantic.to_ascii_uppercase());
+        let upper = canonical_semantic(&semantic.to_ascii_uppercase());
         let source = match (self.stage, upper.as_str()) {
             // D3D's position carries clip-space w, where GL's carries 1/w;
             // D3D9's VPOS is the pixel's corner, GL's the pixel's center.
             (Stage::Pixel, "SV_POSITION") => "vec4(gl_FragCoord.xyz, 1.0 / gl_FragCoord.w)".to_owned(),
-            (Stage::Pixel, "VPOS") => "floor(gl_FragCoord.xy)".to_owned(),
+            (Stage::Pixel, "VPOS0") => "floor(gl_FragCoord.xy)".to_owned(),
             (Stage::Pixel, "SV_ISFRONTFACE") => "gl_FrontFacing".to_owned(),
             // D3D9's VFACE is a sign: negative for a back face.
-            (Stage::Pixel, "VFACE") => "(gl_FrontFacing ? 1.0 : -1.0)".to_owned(),
+            (Stage::Pixel, "VFACE0") => "(gl_FrontFacing ? 1.0 : -1.0)".to_owned(),
             (Stage::Pixel, "SV_CLIPDISTANCE") => return Ok(()),
             (Stage::Vertex, "SV_VERTEXID") => "gl_VertexID".to_owned(),
             (Stage::Vertex, "SV_INSTANCEID") => "gl_InstanceID".to_owned(),
@@ -2189,7 +2361,10 @@ impl Emitter<'_> {
                 // them, but for the integers a caller says it feeds.
                 let glsl = format!("a_{upper}");
                 let integer = matches!(scalar_of(ty), Some(Scalar::Int | Scalar::Uint))
-                    && self.integer_inputs.contains(&upper.as_str());
+                    && self
+                        .integer_inputs
+                        .iter()
+                        .any(|name| canonical_semantic(&name.to_ascii_uppercase()) == upper);
                 let attribute = if integer { ty.clone() } else { with_scalar(ty, Scalar::Float) };
                 let _ = writeln!(header, "in {} {glsl};", glsl_base(&attribute));
                 attributes.push(Interface { semantic: upper.clone(), glsl: glsl.clone(), ty: attribute });
@@ -2197,8 +2372,8 @@ impl Emitter<'_> {
             }
             (Stage::Pixel, _) => {
                 let glsl = varying_name(&upper);
-                let flat = if matches!(scalar_of(ty), Some(Scalar::Float)) { "" } else { "flat " };
-                let line = format!("{flat}in {} {glsl};\n", glsl_base(ty));
+                let qualifier = interpolation_qualifier(ty, slot.interpolation);
+                let line = format!("{qualifier}in {} {glsl};\n", glsl_base(ty));
                 if !header.contains(&line) {
                     header.push_str(&line);
                 }
@@ -2207,9 +2382,9 @@ impl Emitter<'_> {
         };
         let source_type = match upper.as_str() {
             "SV_POSITION" => Type::Vector(Scalar::Float, 4),
-            "VPOS" => Type::Vector(Scalar::Float, 2),
+            "VPOS0" => Type::Vector(Scalar::Float, 2),
             "SV_ISFRONTFACE" => Type::Scalar(Scalar::Bool),
-            "VFACE" => Type::Scalar(Scalar::Float),
+            "VFACE0" => Type::Scalar(Scalar::Float),
             "SV_VERTEXID" | "SV_INSTANCEID" => Type::Scalar(Scalar::Int),
             _ => ty.clone(),
         };
@@ -2221,7 +2396,7 @@ impl Emitter<'_> {
     fn wire_output(
         &mut self,
         ty: &Type,
-        semantic: Option<&str>,
+        slot: Slot<'_>,
         source: &str,
         header: &mut String,
         after: &mut String,
@@ -2231,27 +2406,27 @@ impl Emitter<'_> {
             for field in fields {
                 let ty = self.resolved(&field)?;
                 let place = format!("{source}.{}", field_name(&field.name));
-                self.wire_output(&ty, field.semantic.as_deref(), &place, header, after)?;
+                self.wire_output(&ty, Slot::of(&field), &place, header, after)?;
             }
             return Ok(());
         }
-        let Some(semantic) = semantic else {
+        let Some(semantic) = slot.semantic else {
             return Ok(());
         };
         refuse_array_interface(ty, semantic)?;
-        let upper = system_semantic(&semantic.to_ascii_uppercase());
+        let upper = canonical_semantic(&semantic.to_ascii_uppercase());
         match (self.stage, upper.as_str()) {
-            (Stage::Vertex, "SV_POSITION" | "POSITION" | "POSITION0") => {
+            (Stage::Vertex, "SV_POSITION" | "POSITION0") => {
                 let _ = writeln!(after, "    gl_Position = {source};");
             }
             (_, "SV_CLIPDISTANCE") => {}
-            (Stage::Pixel, "SV_DEPTH" | "DEPTH") => {
+            (Stage::Pixel, "SV_DEPTH" | "DEPTH0") => {
                 let _ = writeln!(after, "    gl_FragDepth = {source};");
             }
             (Stage::Vertex, _) => {
                 let glsl = varying_name(&upper);
-                let flat = if matches!(scalar_of(ty), Some(Scalar::Float)) { "" } else { "flat " };
-                let _ = writeln!(header, "{flat}out {} {glsl};", glsl_base(ty));
+                let qualifier = interpolation_qualifier(ty, slot.interpolation);
+                let _ = writeln!(header, "{qualifier}out {} {glsl};", glsl_base(ty));
                 let _ = writeln!(after, "    {glsl} = {source};");
             }
             (Stage::Pixel, _) => {
@@ -2272,6 +2447,35 @@ impl Emitter<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// A stage interface value's semantic and interpolation, as its declaration
+/// wrote them.
+#[derive(Clone, Copy)]
+struct Slot<'a> {
+    semantic: Option<&'a str>,
+    interpolation: Option<Interpolation>,
+}
+
+impl<'a> Slot<'a> {
+    fn of(variable: &'a Variable) -> Self {
+        Self { semantic: variable.semantic.as_deref(), interpolation: variable.interpolation }
+    }
+}
+
+/// The GLSL qualifier a varying of `ty` takes. An integer one must be `flat`
+/// whatever HLSL said; a float one follows its interpolation modifier, so a
+/// `nointerpolation` value keeps its provoking vertex's value on both stages.
+fn interpolation_qualifier(ty: &Type, interpolation: Option<Interpolation>) -> &'static str {
+    if !matches!(scalar_of(ty), Some(Scalar::Float)) {
+        return "flat ";
+    }
+    match interpolation {
+        Some(Interpolation::Flat) => "flat ",
+        Some(Interpolation::NoPerspective) => "noperspective ",
+        Some(Interpolation::Centroid) => "centroid ",
+        None => "",
     }
 }
 
@@ -2299,8 +2503,13 @@ fn texture_kind(ty: &Type) -> Result<TextureKind, String> {
     }
 }
 
+/// `name` as GLSL can declare it: a reserved word gets a trailing `_`.
+fn glsl_safe_name(name: &str) -> String {
+    if RESERVED_NAMES.contains(&name) { format!("{name}_") } else { name.to_owned() }
+}
+
 fn field_name(name: &str) -> String {
-    if RESERVED_FIELDS.contains(&name) { format!("{name}_") } else { name.to_owned() }
+    glsl_safe_name(name)
 }
 
 /// The components `range` names, as a swizzle: `0..3` is `xyz`. A range past
@@ -2387,6 +2596,21 @@ mod tests {
             float4 main_ps(I i) : SV_Target { return i.t[0] + i.t[1]; }\n";
         let error = attempt(pixel, "main_ps", Stage::Pixel).map(|done| done.source).unwrap_err();
         assert!(error.contains("array interface"), "{error}");
+    }
+
+    #[test]
+    fn a_uniform_or_texture_named_like_a_glsl_keyword_is_renamed_everywhere() {
+        let translated = glsl(
+            "Texture2D texture; SamplerState s; float4 sample; float4 main(float2 u : TEXCOORD0) : SV_Target { return texture.Sample(s, u) * sample; }\n",
+            "main",
+            Stage::Pixel,
+        );
+        let source = &translated.source;
+        assert!(source.contains("uniform sampler2D texture_;"), "{source}");
+        assert!(source.contains("uniform vec4 sample_;"), "{source}");
+        assert!(!source.contains(" texture;") && !source.contains("(texture,"), "{source}");
+        assert_eq!(translated.textures[0].0, "texture_");
+        assert_eq!(translated.uniforms[0].0, "sample_");
     }
 
     #[test]
@@ -2515,13 +2739,40 @@ mod tests {
     /// a varying.
     #[test]
     fn an_indexed_position_semantic_is_the_position() {
-        assert_eq!(system_semantic("SV_POSITION0"), "SV_POSITION");
-        assert_eq!(system_semantic("SV_TARGET0"), "SV_TARGET0");
-        assert_eq!(system_semantic("TEXCOORD0"), "TEXCOORD0");
+        assert_eq!(canonical_semantic("SV_POSITION0"), "SV_POSITION");
+        assert_eq!(canonical_semantic("SV_TARGET0"), "SV_TARGET0");
+        assert_eq!(canonical_semantic("TEXCOORD0"), "TEXCOORD0");
         let source = "struct o { float4 p : SV_Position0; float4 t : TEXCOORD0; };\nvoid main_vs(uint id : SV_VertexID, out o r) { r.p = float4(id, 0, 0, 1); r.t = 0; }\n";
         let text = glsl(source, "main_vs", Stage::Vertex).source;
         assert!(text.contains("gl_Position = hlsl_p1.p;"), "{text}");
         assert!(text.contains("v_TEXCOORD0 = hlsl_p1.t;"), "{text}");
+    }
+
+    /// D3D reads `TEXCOORD` and `TEXCOORD0` as one semantic, so a vertex
+    /// stage writing one spelling feeds a pixel stage reading the other, and
+    /// a bare vertex input is the attribute its indexed spelling names.
+    #[test]
+    fn a_bare_semantic_and_its_index_zero_spelling_are_one_varying() {
+        assert_eq!(canonical_semantic("TEXCOORD"), "TEXCOORD0");
+        assert_eq!(canonical_semantic("TEXCOORD1"), "TEXCOORD1");
+        assert_eq!(canonical_semantic("TEXCOORD10"), "TEXCOORD10");
+        let vertex = glsl(
+            "struct o { float4 p : SV_Position; float2 t : TEXCOORD; };\nvoid main_vs(float3 p : POSITION, float3 n : NORMAL0, out o r) { r.p = float4(p + n, 1); r.t = 0; }\n",
+            "main_vs",
+            Stage::Vertex,
+        );
+        let pixel = glsl("float4 main_ps(float2 t : TEXCOORD0) : SV_Target { return t.xyxy; }\n", "main_ps", Stage::Pixel);
+        assert!(vertex.source.contains("out vec2 v_TEXCOORD0;"), "{}", vertex.source);
+        assert!(pixel.source.contains("in vec2 v_TEXCOORD0;"), "{}", pixel.source);
+        let inputs: Vec<&str> = vertex.attributes.iter().map(|attribute| attribute.glsl.as_str()).collect();
+        assert_eq!(inputs, ["a_POSITION0", "a_NORMAL0"]);
+        // A caller naming an input in either spelling feeds the same one.
+        let mut include = |_: &str, _: &str| None;
+        let tokens = Preprocessor::new(&[], &mut include)
+            .run("float4 main_vs(uint p : POSITION) : SV_Position { return float4(p, 0, 0, 1); }\n")
+            .unwrap();
+        let fed = translate_with_integer_inputs(&parse(&tokens).unwrap(), "main_vs", Stage::Vertex, &["POSITION0"]).unwrap();
+        assert!(fed.source.contains("in uint a_POSITION0;"), "{}", fed.source);
     }
 
     #[test]
@@ -2677,10 +2928,28 @@ mod tests {
     }
 
     #[test]
+    fn a_nointerpolation_varying_is_flat_on_both_stages() {
+        let vertex = glsl(
+            "struct o { float4 p : SV_Position; nointerpolation float4 a : TEXCOORD0; noperspective float2 b : TEXCOORD1; };\no main_vs(float4 p : POSITION) { o r; r.p = p; r.a = p; r.b = p.xy; return r; }\n",
+            "main_vs",
+            Stage::Vertex,
+        );
+        assert!(vertex.source.contains("flat out vec4 v_TEXCOORD0;"), "{}", vertex.source);
+        assert!(vertex.source.contains("noperspective out vec2 v_TEXCOORD1;"), "{}", vertex.source);
+        let pixel = glsl(
+            "float4 main_ps(nointerpolation float4 a : TEXCOORD0, float4 c : TEXCOORD2) : SV_Target { return a + c; }\n",
+            "main_ps",
+            Stage::Pixel,
+        );
+        assert!(pixel.source.contains("flat in vec4 v_TEXCOORD0;"), "{}", pixel.source);
+        assert!(pixel.source.contains("\nin vec4 v_TEXCOORD2;"), "{}", pixel.source);
+    }
+
+    #[test]
     fn an_entry_wires_its_semantics() {
         let source = "struct v { float4 p : SV_Position; float2 uv : TEXCOORD0; };\nstruct a { float3 p : POSITION; };\nv main_vs(in a i) { v o; o.p = float4(i.p, 1); o.uv = 0; return o; }\n";
         let translated = glsl(source, "main_vs", Stage::Vertex);
-        assert_eq!(translated.attributes[0].semantic, "POSITION");
+        assert_eq!(translated.attributes[0].semantic, "POSITION0");
         assert!(translated.source.contains("gl_Position = hlsl_result.p;"), "{}", translated.source);
         assert!(translated.source.contains("out vec2 v_TEXCOORD0;"), "{}", translated.source);
     }
@@ -2798,11 +3067,60 @@ mod tests {
     }
 
     #[test]
+    fn a_struct_initializer_list_is_read_as_one_run_of_scalars() {
+        let source = pixel(
+            "struct S { float2 uv; float w; };\nfloat4 main_ps() : SV_Target { S s = {0.5, 0.25, 1}; return s.uv.xyxy * s.w; }",
+        );
+        assert!(source.contains("T_S(vec2(0.5, 0.25), 1.0)"), "{source}");
+        let mut include = |_: &str, _: &str| None;
+        for short_or_long in [
+            "struct S { float2 uv; float w; };\nfloat4 main_ps() : SV_Target { S s = {0.5, 0.25, 1, 2}; return s.w; }\n",
+            "struct S { float2 uv; float w; float z; };\nfloat4 main_ps() : SV_Target { S s = {0.5, 0.25}; return s.w; }\n",
+        ] {
+            let tokens = Preprocessor::new(&[], &mut include).run(short_or_long).unwrap();
+            assert!(translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel).is_err(), "{short_or_long}");
+        }
+    }
+
+    #[test]
+    fn frexp_writes_its_exponent_through_an_integer_temporary() {
+        let source = pixel("float4 main_ps(float2 v : TEXCOORD0) : SV_Target { float2 e; float2 m = frexp(v, e); return m.xyxy + e.xyxy; }");
+        assert!(source.contains("ivec2 hlsl_t"), "{source}");
+        assert!(source.contains("frexp(l_v, hlsl_t"), "{source}");
+        assert!(source.contains("l_e = vec2(hlsl_t"), "{source}");
+    }
+
+    #[test]
     fn get_dimensions_hands_texture_size_an_integer_mip() {
         let source = pixel(
             "Texture2D t; float4 main_ps() : SV_Target { uint w; uint h; uint l; t.GetDimensions(1u, w, h, l); return w; }",
         );
         assert!(source.contains("textureSize(t, int(1u))"), "{source}");
+    }
+
+    #[test]
+    fn texture_methods_take_the_argument_shapes_their_kind_has() {
+        let levels = pixel(
+            "Texture2D q; float4 main_ps() : SV_Target { uint w; uint h; uint l; q.GetDimensions(0u, w, h, l); return l; }",
+        );
+        assert!(levels.contains("l_l = "), "the level count is written: {levels}");
+        assert!(levels.contains("floor(log2(float(max(textureSize(q, 0).x, textureSize(q, 0).y))))"), "{levels}");
+        let line = pixel("Texture1D q; float4 main_ps() : SV_Target { uint w; uint l; q.GetDimensions(0u, w, l); return w; }");
+        assert!(line.contains("textureSize(q, int(0u))") && !line.contains("textureSize(q, int(0u)).x"), "{line}");
+        assert!(line.contains("l_l = "), "the 1D form writes its level count, not its mip: {line}");
+        let volume = pixel(
+            "Texture3D q; SamplerState s; float4 main_ps(float3 u : TEXCOORD0) : SV_Target { return q.Sample(s, u, int3(1, 0, 0)); }",
+        );
+        assert!(volume.contains("textureOffset(") && !volume.contains("ivec2"), "{volume}");
+        let layered = pixel(
+            "Texture2DArray q; SamplerState s; float4 main_ps(float3 u : TEXCOORD0) : SV_Target { return q.SampleGrad(s, u, u.xy, u.xy); }",
+        );
+        assert!(!layered.contains("vec3(l_u.xy"), "a layered texture's gradient is two-wide: {layered}");
+        let mut include = |_: &str, _: &str| None;
+        let tokens = Preprocessor::new(&[], &mut include)
+            .run("TextureCube q; SamplerState s; float4 main_ps(float3 u : TEXCOORD0) : SV_Target { return q.Sample(s, u, int2(1, 0)); }\n")
+            .unwrap();
+        assert!(translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel).is_err(), "a cube takes no offset");
     }
 
     #[test]

@@ -83,7 +83,28 @@ fn app_cache_path(filename: &str, windows_folder: &str, unix_folder: &str) -> Pa
 /// `root` is recorded so a stale index from a different folder for the same
 /// game is rejected on load.
 pub fn save_entry_index(game: &str, root: &Path, entries: &[TagEntry]) -> Result<()> {
-    save_entry_index_to_db(game, root, entries)
+    save_entry_index_to_db(game, root, entries, |_| RowFingerprint::Current)
+}
+
+/// Write a legacy JSON index into the database with the fingerprints it was
+/// saved with, never the files' current ones: a current one would tell the
+/// next refresh that a file changed since the JSON was written is up to
+/// date, and its stale group, path and references would stay for good. An
+/// entry the JSON held no fingerprint for is written without one, so the
+/// refresh reads it.
+fn migrate_legacy_entry_index(
+    game: &str,
+    root: &Path,
+    entries: &[TagEntry],
+    fingerprints: &HashMap<String, EntryFingerprint>,
+) -> Result<()> {
+    save_entry_index_to_db(game, root, entries, |entry| {
+        let saved = entry_relative_path(root, entry).and_then(|rel| fingerprints.get(&normalize_rel_path(&rel)).copied());
+        match saved {
+            Some(fingerprint) => RowFingerprint::Stamped(ReadStamp(Some(fingerprint))),
+            None => RowFingerprint::Unknown,
+        }
+    })
 }
 
 /// Record one tag in an index that already exists, replacing any row with the
@@ -469,9 +490,11 @@ pub fn load_entry_index(game: &str, root: &Path) -> Option<Vec<TagEntry>> {
     if let Some((entries, _)) = load_entry_index_from_db(game, root) {
         return (!entries.is_empty()).then_some(entries);
     }
-    let value = load_legacy_entry_index_value(game)?;
-    let (entries, _) = parse_entry_index(root, &value)?;
-    let _ = save_entry_index_to_db(game, root, &entries);
+    let value = load_legacy_entry_index_value(game, root)?;
+    let (entries, fingerprints) = parse_entry_index(root, &value)?;
+    if migrate_legacy_entry_index(game, root, &entries, &fingerprints).is_ok() {
+        mark_legacy_imported(game, root, LegacyIndex::Entries);
+    }
     (!entries.is_empty()).then_some(entries)
 }
 
@@ -496,16 +519,65 @@ pub fn refresh_entry_index_with_progress(
     progress(EntryIndexScanProgress::default())?;
     let (cached_entries, cached_fingerprints) = load_entry_index_from_db(game, root)
         .or_else(|| {
-            let value = load_legacy_entry_index_value(game)?;
+            let value = load_legacy_entry_index_value(game, root)?;
             let parsed = parse_entry_index(root, &value)?;
-            let _ = save_entry_index_to_db(game, root, &parsed.0);
+            if migrate_legacy_entry_index(game, root, &parsed.0, &parsed.1).is_ok() {
+                mark_legacy_imported(game, root, LegacyIndex::Entries);
+            }
             Some(parsed)
         })
         .unwrap_or_default();
     refresh_entry_index_from_cache_with_progress(root, names, &cached_entries, &cached_fingerprints, progress)
 }
 
-fn load_legacy_entry_index_value(game: &str) -> Option<serde_json::Value> {
+/// A legacy JSON index the database can take over from.
+#[derive(Clone, Copy)]
+enum LegacyIndex {
+    Entries,
+    ReverseDependencies,
+}
+
+impl LegacyIndex {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Entries => "entries",
+            Self::ReverseDependencies => "reverse_dependencies",
+        }
+    }
+}
+
+/// Whether `root`'s legacy JSON `index` was imported already. The JSON files
+/// are never deleted (Genesis may still be writing its own), so without this
+/// a root whose rows went (a schema version raise, a reverse index never
+/// saved because tags were missing) read a JSON of any age back in as its
+/// current, complete index.
+fn legacy_imported(game: &str, root: &Path, index: LegacyIndex) -> bool {
+    let Ok(conn) = open_index_db() else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM legacy_imports WHERE game = ?1 AND root_key = ?2 AND kind = ?3)",
+        params![game, cache_root_key(root), index.kind()],
+        |row| row.get(0),
+    )
+    .unwrap_or(false)
+}
+
+/// Record that `root`'s legacy JSON `index` is in the database, so it is
+/// never read again; see [`legacy_imported`].
+fn mark_legacy_imported(game: &str, root: &Path, index: LegacyIndex) {
+    if let Ok(conn) = open_index_db() {
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO legacy_imports (game, root_key, kind) VALUES (?1, ?2, ?3)",
+            params![game, cache_root_key(root), index.kind()],
+        );
+    }
+}
+
+fn load_legacy_entry_index_value(game: &str, root: &Path) -> Option<serde_json::Value> {
+    if legacy_imported(game, root, LegacyIndex::Entries) {
+        return None;
+    }
     let text = std::fs::read_to_string(index_path(game))
         .or_else(|_| std::fs::read_to_string(legacy_index_path(game)))
         .ok()?;
@@ -598,6 +670,33 @@ fn index_item_relative_path(
 /// there" is what decides which cached entries were removed.
 type ResolvedFiles = Vec<(String, Option<TagEntry>, bool)>;
 
+/// A refresh's cached entries, keyed by relative path as spelled and
+/// without case, beside the relative paths the walk found.
+#[derive(Clone, Copy)]
+struct CachedEntries<'a> {
+    by_rel: &'a HashMap<String, TagEntry>,
+    by_folded: &'a HashMap<String, Vec<&'a String>>,
+    walked: &'a HashSet<String>,
+}
+
+impl<'a> CachedEntries<'a> {
+    /// The cached entry the walked file at `rel` stands for: the one spelled
+    /// as it is, else one spelled in another case whose own spelling was not
+    /// walked, which is a case-insensitive file system showing a saved
+    /// entry's file re-spelled (the merge re-keys it). A cached spelling that
+    /// is on disk too is a sibling, never this file.
+    fn entry_for(self, rel: &str) -> Option<(&'a String, &'a TagEntry)> {
+        if let Some(found) = self.by_rel.get_key_value(rel) {
+            return Some(found);
+        }
+        self.by_folded
+            .get(&rel.to_ascii_lowercase())?
+            .iter()
+            .find(|spelling| !self.walked.contains(spelling.as_str()))
+            .and_then(|spelling| self.by_rel.get_key_value(spelling.as_str()))
+    }
+}
+
 fn refresh_entry_index_from_cache_with_progress(
     root: &Path,
     names: &TagNameIndex,
@@ -605,15 +704,26 @@ fn refresh_entry_index_from_cache_with_progress(
     cached_fingerprints: &HashMap<String, EntryFingerprint>,
     progress: &(impl Fn(EntryIndexScanProgress) -> Result<()> + Sync),
 ) -> Result<EntryIndexRefresh> {
+    // Keyed by the relative path as spelled: on a case-sensitive file system
+    // two files differing only in letter case are two tags, and keyed
+    // without case one of them displaced the other, whose row was then
+    // deleted and re-added on every refresh.
     let cached_by_rel = cached_entries
         .iter()
         .filter_map(|entry| {
             Some((
-                normalize_rel_path(&entry_relative_path(root, entry)?),
+                path_to_display(&entry_relative_path(root, entry)?),
                 entry.clone(),
             ))
         })
         .collect::<HashMap<_, _>>();
+    let mut cached_by_folded: HashMap<String, Vec<&String>> = HashMap::new();
+    for rel in cached_by_rel.keys() {
+        cached_by_folded.entry(rel.to_ascii_lowercase()).or_default().push(rel);
+    }
+    for spellings in cached_by_folded.values_mut() {
+        spellings.sort_unstable();
+    }
 
     // Walking is one directory tree and stays sequential; deciding what each
     // file is does not have to be.
@@ -625,7 +735,7 @@ fn refresh_entry_index_from_cache_with_progress(
     // with_progress`); the incremental refresh, which is the one that runs far
     // more often, did them one at a time.
     let mut paths = Vec::new();
-    for item in WalkDir::new(root).follow_links(false) {
+    for item in WalkDir::new(root).follow_links(false).into_iter().filter_entry(|item| !crate::core::source::is_hidden_folder(item)) {
         progress(EntryIndexScanProgress { processed: paths.len(), total: 0, matched: 0 })?;
         let Some(item) = crate::core::source::walk_item(item)? else {
             continue;
@@ -635,6 +745,11 @@ fn refresh_entry_index_from_cache_with_progress(
         }
         paths.push(item.into_path());
     }
+
+    let walked: HashSet<String> = paths
+        .iter()
+        .map(|path| path_to_display(path.strip_prefix(root).unwrap_or(path.as_path())))
+        .collect();
 
     let worker_count = std::thread::available_parallelism()
         .map(|count| count.get())
@@ -656,7 +771,7 @@ fn refresh_entry_index_from_cache_with_progress(
     let chunks: Vec<ResolvedFiles> = std::thread::scope(|scope| -> Result<Vec<ResolvedFiles>> {
         let mut handles = Vec::new();
         for chunk in paths.chunks(chunk_size) {
-            let cached_by_rel = &cached_by_rel;
+            let cache = CachedEntries { by_rel: &cached_by_rel, by_folded: &cached_by_folded, walked: &walked };
             let added = &added;
             let updated = &updated;
             let checked = &checked;
@@ -668,7 +783,13 @@ fn refresh_entry_index_from_cache_with_progress(
                     let processed = checked.fetch_add(1, Ordering::Relaxed);
                     progress(EntryIndexScanProgress { processed, total, matched: 0 })?;
                     let rel = path.strip_prefix(root).unwrap_or(path.as_path());
-                    let rel_key = normalize_rel_path(rel);
+                    let rel_exact = path_to_display(rel);
+                    // Fingerprints are filed without case.
+                    let rel_key = rel_exact.to_ascii_lowercase();
+                    let cached = cache.entry_for(&rel_exact);
+                    // Where the result is filed: the cached entry it stands
+                    // for, so the merge below knows which one it replaced.
+                    let slot = cached.map_or_else(|| rel_exact.clone(), |(spelling, _)| spelling.clone());
                     // A file that vanished since the walk, or is locked, is
                     // left out rather than failing the refresh; seen-but-absent
                     // counts it as removed, which is what it now is.
@@ -685,26 +806,37 @@ fn refresh_entry_index_from_cache_with_progress(
                     // otherwise keep that spelling for good: Windows still finds
                     // the file, so nothing ever corrected it, and every move's
                     // check against the disk disagreed.
-                    if let (Some(cached), Some(current)) =
-                        (cached_by_rel.get(&rel_key), fingerprint.as_ref())
+                    if let (Some((_, cached)), Some(current)) = (cached, fingerprint.as_ref())
                         && cached_fingerprints
                             .get(&rel_key)
                             .is_some_and(|cached_fp| cached_fp == current)
-                        && crate::core::tag_key::same_spelling(&cached.key, &crate::core::tag_key::file_entry_key(path))
+                        // Exactly, separators too: a root typed with `/` and
+                        // one with `\` share a saved index on Windows, and a
+                        // key reused in the other spelling gave the file a
+                        // second key beside the one the browser builds.
+                        && cached.key == crate::core::tag_key::file_entry_key(path)
                     {
-                        resolved.push((rel_key, Some(cached.clone()), false));
+                        // The file is unchanged, but the names it was saved
+                        // under may not be: a session that fell back to
+                        // cross-game names, or a definitions update. A classic
+                        // kit picks a tag's layout by its group name, so a
+                        // stale one broke every read of it. Worked out again
+                        // from the group tag, which needs no read.
+                        let mut entry = cached.clone();
+                        entry.group_name = names.name_for(entry.group_tag).map(str::to_owned);
+                        entry.display_path = display_path_with_friendly_extension(rel, entry.group_tag, names);
+                        resolved.push((slot, Some(entry), false));
                         continue;
                     }
-                    let known = cached_by_rel.contains_key(&rel_key);
-                    let probed = match loose_file_entry(root, path, names) {
+                    let known = cached.is_some();
+                    let probed = match super::tree::loose_entry_from_walk(root, path, names) {
                         Ok(probed) => probed,
                         // A known tag that is there but can't be opened is
                         // usually being saved by a tool right now: it keeps
                         // its entry and old fingerprint, so the next refresh
                         // reads it again, rather than counting as deleted.
                         Err(error) if known && crate::core::source::skippable_file_error(&error) && !is_not_found(&error) => {
-                            let cached = cached_by_rel.get(&rel_key).cloned();
-                            resolved.push((rel_key, cached, false));
+                            resolved.push((slot, cached.map(|(_, entry)| entry.clone()), false));
                             continue;
                         }
                         Err(error) if crate::core::source::skippable_file_error(&error) => continue,
@@ -717,13 +849,13 @@ fn refresh_entry_index_from_cache_with_progress(
                             } else {
                                 added.fetch_add(1, Ordering::Relaxed);
                             }
-                            resolved.push((rel_key, Some(entry), true));
+                            resolved.push((slot, Some(entry), true));
                         }
                         None => {
                             if known {
                                 updated.fetch_add(1, Ordering::Relaxed);
                             }
-                            resolved.push((rel_key, None, known));
+                            resolved.push((slot, None, known));
                         }
                     }
                 }
@@ -808,13 +940,16 @@ fn refresh_entry_index_from_cache_with_progress(
         || removed > 0
         || entries.len() != cached_entries.len()
         || {
-            let cached: HashMap<&str, u32> = cached_entries
+            // Names count too: an unchanged file's are worked out again
+            // above, and a corrected one has to reach the saved index.
+            let cached: HashMap<&str, (u32, Option<&str>, &str)> = cached_entries
                 .iter()
-                .map(|entry| (entry.key.as_str(), entry.group_tag))
+                .map(|entry| (entry.key.as_str(), (entry.group_tag, entry.group_name.as_deref(), entry.display_path.as_str())))
                 .collect();
-            entries
-                .iter()
-                .any(|entry| cached.get(entry.key.as_str()) != Some(&entry.group_tag))
+            entries.iter().any(|entry| {
+                cached.get(entry.key.as_str())
+                    != Some(&(entry.group_tag, entry.group_name.as_deref(), entry.display_path.as_str()))
+            })
         };
 
     Ok(EntryIndexRefresh {
@@ -881,8 +1016,13 @@ pub fn load_reverse_dependency_index(game: &str, root: &Path) -> Option<ReverseD
     if let Some(index) = load_reverse_dependency_index_from_db(game, root) {
         return Some(index);
     }
+    if legacy_imported(game, root, LegacyIndex::ReverseDependencies) {
+        return None;
+    }
     let index = load_reverse_dependency_index_from_json(game, root)?;
-    let _ = save_reverse_dependency_index_to_db(game, root, &index);
+    if save_reverse_dependency_index_to_db(game, root, &index).is_ok() {
+        mark_legacy_imported(game, root, LegacyIndex::ReverseDependencies);
+    }
     Some(index)
 }
 
@@ -925,6 +1065,20 @@ pub(super) fn open_index_db() -> Result<Connection> {
     }
     let conn =
         Connection::open(&path).with_context(|| format!("open index db {}", path.display()))?;
+    // Per connection, so set on every open.
+    conn.pragma_update(None, "synchronous", "NORMAL")
+        .context("set index db synchronous mode")?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .context("enable index db foreign keys")?;
+    // The mode and the tables live in the file: once a file has them, as its
+    // `user_version` records, the single-row writes the UI thread makes skip
+    // the lock and the schema batch rather than repeating them every call.
+    let layout: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .context("read index db layout")?;
+    if layout == INDEX_DB_LAYOUT {
+        return Ok(conn);
+    }
     // Switching to WAL needs the file to itself, and that request can fail at
     // once with "database is locked", busy timeout or not, when another
     // connection is using it; workers opening a fresh database together raced
@@ -943,10 +1097,6 @@ pub(super) fn open_index_db() -> Result<Connection> {
             .context("enable index db WAL mode")?;
     }
     drop(switching);
-    conn.pragma_update(None, "synchronous", "NORMAL")
-        .context("set index db synchronous mode")?;
-    conn.pragma_update(None, "foreign_keys", "ON")
-        .context("enable index db foreign keys")?;
     conn.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS sources (
@@ -984,14 +1134,27 @@ pub(super) fn open_index_db() -> Result<Connection> {
             PRIMARY KEY(source_id, tag_key),
             FOREIGN KEY(source_id) REFERENCES sources(id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS legacy_imports (
+            game TEXT NOT NULL,
+            root_key TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            PRIMARY KEY(game, root_key, kind)
+        );
         CREATE INDEX IF NOT EXISTS entries_by_source_rel ON entries(source_id, rel_path);
         CREATE INDEX IF NOT EXISTS deps_by_target ON dependencies(source_id, dep_group_tag, dep_rel_path);
         CREATE INDEX IF NOT EXISTS deps_by_tag ON dependencies(source_id, tag_key);
         "#,
     )
     .context("initialize index db schema")?;
+    conn.pragma_update(None, "user_version", INDEX_DB_LAYOUT)
+        .context("record index db layout")?;
     Ok(conn)
 }
+
+/// What [`open_index_db`] has set up in a file, kept in its `user_version`.
+/// Raise it whenever the schema batch changes, so files made before the
+/// change run the batch once more.
+const INDEX_DB_LAYOUT: i64 = 1;
 
 /// The version of what a source's rows hold. Version 2 stores display and
 /// relative paths as tag paths, separated by `\`; version 1 used `/`.
@@ -1029,7 +1192,12 @@ fn ensure_source_id(conn: &Connection, game: &str, root: &Path) -> Result<i64> {
     source_id(conn, game, root)?.context("index source missing after upsert")
 }
 
-fn save_entry_index_to_db(game: &str, root: &Path, entries: &[TagEntry]) -> Result<()> {
+fn save_entry_index_to_db(
+    game: &str,
+    root: &Path,
+    entries: &[TagEntry],
+    fingerprint: impl Fn(&TagEntry) -> RowFingerprint,
+) -> Result<()> {
     let mut conn = open_index_db()?;
     let tx = conn
         .transaction()
@@ -1050,7 +1218,7 @@ fn save_entry_index_to_db(game: &str, root: &Path, entries: &[TagEntry]) -> Resu
             )
             .context("prepare entry index insert")?;
         for entry in entries {
-            execute_entry_row(&mut insert, source_id, root, entry, RowFingerprint::Current)
+            execute_entry_row(&mut insert, source_id, root, entry, fingerprint(entry))
                 .context("insert entry index row")?;
         }
     }
@@ -1272,6 +1440,26 @@ mod tests {
     //! tags. Each golden is a literal, so a change to how a key is built fails here.
 
     use super::*;
+
+    /// A file is set up once: its layout is recorded, and an open of a file
+    /// that has it still finds every table.
+    #[test]
+    fn the_index_database_is_set_up_once_and_says_so() {
+        let first = open_index_db().unwrap();
+        let layout: i64 = first.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(layout, INDEX_DB_LAYOUT);
+        let again = open_index_db().unwrap();
+        let tables: i64 = again
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('sources', 'entries', 'dependencies', 'indexed_tags', 'legacy_imports')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 5);
+        let foreign_keys: i64 = again.pragma_query_value(None, "foreign_keys", |row| row.get(0)).unwrap();
+        assert_eq!(foreign_keys, 1, "per-connection settings still apply");
+    }
 
     /// Tests keep their index rows out of the developer's real cache.
     #[test]
@@ -1689,6 +1877,128 @@ mod tests {
             [wrong],
             "the old spelling's row and references are dropped"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An unchanged file's entry takes its group name and display path from
+    /// the names the refresh runs with, not the ones it was saved under, so a
+    /// name saved wrong (a cross-game fallback) does not stay for good.
+    #[test]
+    fn an_unchanged_tag_takes_its_names_from_the_current_definitions() {
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let names = crate::core::format::TagNameIndex::load_game(
+            &definitions,
+            crate::core::game::GameId::Halo3,
+        )
+        .unwrap();
+        let root = scratch("stale-names");
+        let path = root.join("objects").join("crate.render_model");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        blam_tags::TagFile::new(definitions.join("halo3_mcc").join("render_model.json"))
+            .unwrap()
+            .write(&path)
+            .unwrap();
+        let fresh = loose_file_entry(&root, &path, &names).unwrap().expect("a tag");
+        let mut saved = fresh.clone();
+        saved.group_name = Some("not_a_group".to_owned());
+        saved.display_path = r"objects\crate.mode".to_owned();
+        let fingerprints = HashMap::from([(
+            normalize_rel_path(Path::new("objects/crate.render_model")),
+            file_fingerprint(&path).unwrap().unwrap(),
+        )]);
+        let refreshed =
+            refresh_entry_index_from_cache_with_progress(&root, &names, &[saved], &fingerprints, &|_| Ok(()))
+                .unwrap();
+        assert_eq!(refreshed.updated, 0, "reused, not read again");
+        assert!(refreshed.changed, "the corrected names are saved");
+        assert_eq!(refreshed.entries[0].group_name, fresh.group_name);
+        assert_eq!(refreshed.entries[0].display_path, fresh.display_path);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A saved key spelled with other separators than the file's key now (a
+    /// root typed `C:/Kits/tags` against `C:\Kits\tags`, which share a
+    /// saved index on Windows) is re-keyed like a letter-case difference,
+    /// not reused beside the key the browser builds.
+    #[test]
+    fn a_saved_key_with_other_separators_is_re_keyed_not_reused() {
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let names = crate::core::format::TagNameIndex::load_game(
+            &definitions,
+            crate::core::game::GameId::Halo3,
+        )
+        .unwrap();
+        let root = scratch("separator-heal");
+        let path = root.join("objects").join("crate.render_model");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        blam_tags::TagFile::new(definitions.join("halo3_mcc").join("render_model.json"))
+            .unwrap()
+            .write(&path)
+            .unwrap();
+        let mut saved = loose_file_entry(&root, &path, &names).unwrap().expect("a tag");
+        let right = saved.key.clone();
+        let other = if right.contains('/') { right.replace('/', "\\") } else { right.replace('\\', "/") };
+        saved.key = other.clone();
+        let fingerprints = HashMap::from([(
+            normalize_rel_path(Path::new("objects/crate.render_model")),
+            file_fingerprint(&path).unwrap().unwrap(),
+        )]);
+        let refreshed =
+            refresh_entry_index_from_cache_with_progress(&root, &names, &[saved], &fingerprints, &|_| Ok(()))
+                .unwrap();
+        let keys: Vec<_> = refreshed.entries.iter().map(|entry| entry.key.clone()).collect();
+        assert_eq!(keys, [right]);
+        assert_eq!(refreshed.removed_keys, [other]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// On a case-sensitive file system two tags whose paths differ only in
+    /// letter case are two tags: a refresh keeps both rows, rather than one
+    /// displacing the other and its row being deleted every refresh.
+    #[test]
+    fn tags_differing_only_in_case_on_a_case_sensitive_disk_both_stay() {
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let names = crate::core::format::TagNameIndex::load_game(
+            &definitions,
+            crate::core::game::GameId::Halo3,
+        )
+        .unwrap();
+        let root = scratch("case-siblings");
+        let lower = root.join("objects").join("crate.render_model");
+        let upper = root.join("objects").join("CRATE.render_model");
+        std::fs::create_dir_all(lower.parent().unwrap()).unwrap();
+        let write = |path: &Path| {
+            blam_tags::TagFile::new(definitions.join("halo3_mcc").join("render_model.json"))
+                .unwrap()
+                .write(path)
+                .unwrap();
+        };
+        write(&lower);
+        if upper.exists() {
+            eprintln!("skipped: this file system ignores letter case");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        write(&upper);
+        let cached: Vec<TagEntry> = [&lower, &upper]
+            .into_iter()
+            .map(|path| loose_file_entry(&root, path, &names).unwrap().expect("a tag"))
+            .collect();
+        let refreshed = refresh_entry_index_from_cache_with_progress(
+            &root,
+            &names,
+            &cached,
+            &HashMap::new(),
+            &|_| Ok(()),
+        )
+        .unwrap();
+        let mut keys: Vec<_> = refreshed.entries.iter().map(|entry| entry.key.clone()).collect();
+        keys.sort_unstable();
+        let mut expected: Vec<_> = cached.iter().map(|entry| entry.key.clone()).collect();
+        expected.sort_unstable();
+        assert_eq!(keys, expected);
+        assert!(refreshed.removed_keys.is_empty(), "{:?}", refreshed.removed_keys);
+        assert_eq!(refreshed.added, 0, "both were known");
         let _ = std::fs::remove_dir_all(&root);
     }
 

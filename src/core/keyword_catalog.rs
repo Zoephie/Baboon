@@ -143,6 +143,10 @@ pub(crate) struct KeywordCatalog {
     /// The last failed write's message, so a retry that fails the same way
     /// isn't reported again.
     last_failure: Option<String>,
+    /// The file could not be read when the catalog loaded (a sharing
+    /// violation, say), so its keywords are not in `entries` yet: the next
+    /// save reads them first and keeps their order ahead of what was added.
+    unmerged: bool,
 }
 
 // How many whole catalogs were copied, per thread, under `cfg(test)` only: the counter
@@ -173,6 +177,7 @@ impl Clone for KeywordCatalog {
             removed: self.removed.clone(),
             notice: self.notice.clone(),
             last_failure: self.last_failure.clone(),
+            unmerged: self.unmerged,
         }
     }
 }
@@ -184,16 +189,23 @@ impl KeywordCatalog {
     }
 
     /// Load the catalog at `path`; a missing file is an empty catalog. One
-    /// that can't be read or parsed is left alone, and the catalog starts
-    /// empty in memory without writing over it.
+    /// that can't be parsed is left alone, and the catalog stays in memory
+    /// without writing over it. One that can't be read may only be passing,
+    /// so the catalog starts empty but keeps the file, and its first save
+    /// reads it again and merges before writing.
     pub(crate) fn load_at(&mut self, path: Option<PathBuf>) {
         self.entries.clear();
         self.removed.clear();
         self.dirty = false;
+        self.unmerged = false;
         let mut writable = true;
         if let Some(path) = path.as_deref() {
             match read_catalog(path) {
                 Ok(entries) => self.entries = entries,
+                Err(CatalogError::Unreadable(error)) => {
+                    self.notice = Some(error);
+                    self.unmerged = true;
+                }
                 Err(error) => {
                     self.notice = Some(error.message());
                     writable = false;
@@ -346,9 +358,12 @@ impl KeywordCatalog {
 
     /// `keywords` in catalog order; any the catalog lacks follow, A–Z.
     pub(crate) fn ordered(&self, keywords: &[String]) -> Vec<String> {
-        let mut keywords = keywords.to_vec();
-        keywords.sort_by(|a, b| self.rank(a).cmp(&self.rank(b)).then_with(|| a.cmp(b)));
-        keywords
+        // Each keyword's rank (a walk of the catalog) is looked up once, not
+        // once per comparison: the tag pane's keyword bar orders them every
+        // frame.
+        let mut ranked: Vec<(usize, &String)> = keywords.iter().map(|keyword| (self.rank(keyword), keyword)).collect();
+        ranked.sort();
+        ranked.into_iter().map(|(_, keyword)| keyword.clone()).collect()
     }
 
     /// Write the catalog if it changed. Keywords another Baboon wrote to the
@@ -362,6 +377,19 @@ impl KeywordCatalog {
             return;
         };
         match read_catalog(&path) {
+            Ok(on_disk) if self.unmerged => {
+                // Never read before: the file's keywords come first, in its
+                // order, and what was added since follows.
+                let added = std::mem::take(&mut self.entries);
+                self.entries = on_disk.into_iter().filter(|entry| !self.forgotten(entry)).collect();
+                for entry in added {
+                    match self.position(&entry.name) {
+                        Some(index) => self.entries[index] = entry,
+                        None => self.entries.push(entry),
+                    }
+                }
+                self.unmerged = false;
+            }
             Ok(on_disk) => {
                 for entry in on_disk {
                     if self.position(&entry.name).is_none() && !self.forgotten(&entry) {
@@ -600,6 +628,34 @@ mod tests {
         catalog.ensure("wip");
         catalog.save_if_dirty();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file that can't be read when the catalog loads (a passing sharing
+    /// violation) is still the catalog's: the first save reads it again and
+    /// keeps its keywords, rather than every change being dropped.
+    #[test]
+    fn an_unreadable_file_is_merged_on_the_next_save_not_abandoned() {
+        let dir = unique_temp_dir("keyword_catalog_unreadable");
+        let path = dir.join("keywords.json");
+        // A folder where the file should be reads as an error, not as missing.
+        std::fs::create_dir_all(&path).unwrap();
+        let mut catalog = KeywordCatalog::default();
+        catalog.load_at(Some(path.clone()));
+        assert!(catalog.take_notice().is_some());
+        std::fs::remove_dir_all(&path).unwrap();
+        let mut earlier = KeywordCatalog::default();
+        earlier.load_at(Some(path.clone()));
+        earlier.ensure("first");
+        earlier.ensure("second");
+        earlier.save_if_dirty();
+        catalog.ensure("wip");
+        catalog.save_if_dirty();
+        assert!(!catalog.is_dirty());
+        assert_eq!(names(&catalog), ["first", "second", "wip"]);
+        let mut reread = KeywordCatalog::default();
+        reread.load_at(Some(path));
+        assert_eq!(names(&reread), ["first", "second", "wip"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

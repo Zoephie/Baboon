@@ -30,6 +30,66 @@ pub(crate) struct GroupHierarchy {
     groups_by_name: HashMap<String, u32>,
 }
 
+/// The keys of a definition file's header that [`GroupHierarchy::load`]
+/// reads: its group tag, its name and its parent.
+#[derive(Debug, Default, PartialEq)]
+struct DefinitionHeader {
+    tag: Option<String>,
+    name: Option<String>,
+    parent_tag: Option<String>,
+}
+
+impl DefinitionHeader {
+    /// Read from the start of a definition file, which is cut off. The
+    /// top-level keys before the cut are kept, each read as a JSON value: a
+    /// key whose value is not a string (a `null`, a number) reads as absent,
+    /// where scanning for the next quoted text took the following key's name.
+    fn from_head(head: &[u8]) -> Self {
+        let mut header = Self::default();
+        let mut deserializer = serde_json::Deserializer::from_slice(head);
+        // The cut always ends the parse in an error; what was read before it
+        // is already in `header`.
+        let _ = serde::de::DeserializeSeed::deserialize(HeaderReader(&mut header), &mut deserializer);
+        header
+    }
+}
+
+/// Fills a [`DefinitionHeader`] as the keys arrive, so the keys read before
+/// the parse stops survive it.
+struct HeaderReader<'a>(&'a mut DefinitionHeader);
+
+impl<'de> serde::de::DeserializeSeed<'de> for HeaderReader<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for HeaderReader<'_> {
+    type Value = ();
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a tag definition")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+            let slot = match &*key {
+                "tag" => &mut self.0.tag,
+                "name" => &mut self.0.name,
+                "parent_tag" => &mut self.0.parent_tag,
+                _ => {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                    continue;
+                }
+            };
+            *slot = match map.next_value::<serde_json::Value>()? {
+                serde_json::Value::String(text) => Some(text),
+                _ => None,
+            };
+        }
+        Ok(())
+    }
+}
+
 impl GroupHierarchy {
     /// Read group names from the index, then names and parents from schemas.
     /// Schema names and parents sit at the top, so only each header is read.
@@ -71,22 +131,15 @@ impl GroupHierarchy {
             {
                 continue;
             }
-            let head = String::from_utf8_lossy(&head);
-            let value = |key: &str| {
-                let at = head.find(&format!("\"{key}\""))?;
-                let rest = &head[at + key.len() + 2..];
-                let open = rest.find('"')? + 1;
-                let close = rest[open..].find('"')? + open;
-                Some(rest[open..close].to_owned())
-            };
-            let Some(tag) = value("tag").as_deref().and_then(blam_tags::parse_group_tag) else {
+            let header = DefinitionHeader::from_head(&head);
+            let Some(tag) = header.tag.as_deref().and_then(blam_tags::parse_group_tag) else {
                 continue;
             };
-            if let Some(name) = value("name") {
+            if let Some(name) = header.name {
                 names.insert(tag, name.clone());
                 by_name.insert(name, tag);
             }
-            if let Some(parent) = value("parent_tag").filter(|parent| !parent.is_empty()) {
+            if let Some(parent) = header.parent_tag.filter(|parent| !parent.is_empty()) {
                 named_parents.push((tag, parent));
             }
         }
@@ -238,6 +291,19 @@ pub(crate) fn bundled_group_hierarchy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cut-off header keeps the keys before the cut, and a key whose
+    /// value is not text reads as absent rather than as the next key's name.
+    #[test]
+    fn a_definition_header_reads_its_keys_as_json_values() {
+        let head = br#"{"name": null, "tag": "bipd", "parent_tag": "unit", "blocks": {"biped": {"struct": "bip"#;
+        assert_eq!(
+            DefinitionHeader::from_head(head),
+            DefinitionHeader { tag: Some("bipd".to_owned()), name: None, parent_tag: Some("unit".to_owned()) }
+        );
+        let numeric = br#"{"tag": 7, "name": "biped"}"#;
+        assert_eq!(DefinitionHeader::from_head(numeric).tag, None);
+    }
 
     /// Walking down the children gives what checking every group's ancestry
     /// gave: the groups asked for, then each descendant once, sorted.

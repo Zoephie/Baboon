@@ -196,10 +196,7 @@ mod tests {
     use super::*;
 
     pub(super) fn scratch() -> PathBuf {
-        let path =
-            std::env::temp_dir().join(format!("baboon-native-shortcut-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&path).unwrap();
-        path
+        crate::core::test_kits::unique_temp_dir("native-shortcut")
     }
 
     #[test]

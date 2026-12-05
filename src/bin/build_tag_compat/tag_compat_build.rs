@@ -118,6 +118,18 @@ fn verdict_of(field: &FieldVerdict) -> CompatVerdict {
                 CompatVerdict::OptionLoss
             }
         }
+        // A block that can hold more carries every element; one that holds
+        // fewer drops the excess, which the converter reports as truncated.
+        FieldVerdict::BlockMaximum {
+            source_max,
+            target_max,
+        } => {
+            if target_max >= source_max {
+                CompatVerdict::TypeChangedSafe
+            } else {
+                CompatVerdict::OptionLoss
+            }
+        }
         FieldVerdict::OptionsLost { .. } => CompatVerdict::OptionLoss,
         FieldVerdict::SourceOnly => CompatVerdict::SourceOnly,
         FieldVerdict::TargetOnly => CompatVerdict::TargetOnly,
@@ -473,10 +485,9 @@ fn rows_for(
             .collect();
         for (ordinal, row) in structure.fields.iter().enumerate() {
             let mut verdict = verdict_of(&row.verdict);
-            let mut rule = match &row.verdict {
-                FieldVerdict::Renamed { .. } => "schema_alias",
-                _ => "schema",
-            };
+            // A rename the schema vouches for is recorded whatever else changed
+            // about the field: its options or width decide the verdict.
+            let mut rule = if row.renamed_from.is_some() { "schema_alias" } else { "schema" };
 
             let renamed = match verdict {
                 CompatVerdict::SourceOnly => row.source.as_ref().is_some_and(|f| {
@@ -507,8 +518,24 @@ fn rows_for(
                 FieldVerdict::OptionsRemapped { remap } => {
                     format!("{} option(s) move ordinal", remap.len())
                 }
+                FieldVerdict::BlockMaximum {
+                    source_max,
+                    target_max,
+                } => {
+                    format!("holds up to {target_max} elements, was {source_max}")
+                }
                 FieldVerdict::Blocked(reason) => block_reason(reason),
                 _ => String::new(),
+            };
+            let detail = match &row.renamed_from {
+                Some(alias) if !matches!(row.verdict, FieldVerdict::Renamed { .. }) => {
+                    if detail.is_empty() {
+                        format!("was `{alias}`")
+                    } else {
+                        format!("was `{alias}`; {detail}")
+                    }
+                }
+                _ => detail,
             };
 
             worst = worst.min(verdict);
@@ -1628,7 +1655,7 @@ mod tests {
     #[test]
     fn the_csv_leads_with_losses_and_quotes_correctly() {
         let reports = reach_to_ce();
-        let directory = std::env::temp_dir().join("baboon-tag-compat-csv-test");
+        let directory = unique_scratch("baboon-tag-compat-csv-test");
         let path = directory.join("sheet.csv");
         write_csv(&reports, &path).expect("write the sheet");
         let text = std::fs::read_to_string(&path).expect("read it back");

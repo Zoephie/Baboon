@@ -1,6 +1,11 @@
 //! Editing-kit folder resolution, aliases, and game detection.
 
-use super::*;
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use walkdir::WalkDir;
+
+use super::{EkFolderAlias, FolderRootInfo};
 use crate::core::game::{GameId, game_for_kit_folder, game_for_saved_id};
 use std::fmt::Write as _;
 

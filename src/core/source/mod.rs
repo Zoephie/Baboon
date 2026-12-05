@@ -234,6 +234,11 @@ impl ContainerTagIndex {
         self.by_key.insert(key, (container, rel_path));
     }
 
+    /// The container the payload under the dedup `key` is read from now.
+    pub(crate) fn container_for(&self, key: &str) -> Option<usize> {
+        self.by_key.get(key).map(|(container, _)| *container)
+    }
+
     pub fn lookup(&self, group_tag: u32, reference: &str) -> Option<(usize, &str)> {
         let key = container_ref_key(group_tag, reference);
         if let Some((c, p)) = self.by_key.get(&key) {
@@ -303,6 +308,24 @@ impl ContainerPackageIndex {
         let layers = self.by_package.entry(package).or_default();
         layers.retain(|(existing, _)| *existing != container);
         let at = layers.partition_point(|(existing, _)| *existing < container);
+        layers.insert(at, (container, rel_path));
+    }
+
+    /// Record a package of a container mounted after the rest, placed below
+    /// the layers from containers `outranks` says sort after it in the mount
+    /// order, so the mount order, not the order of mounting, picks the copy
+    /// that is read.
+    pub(crate) fn insert_below(
+        &mut self,
+        package: String,
+        container: usize,
+        rel_path: String,
+        outranks: impl Fn(usize) -> bool,
+    ) {
+        let layers = self.by_package.entry(package).or_default();
+        layers.retain(|(existing, _)| *existing != container);
+        let above = layers.iter().rev().take_while(|(existing, _)| outranks(*existing)).count();
+        let at = layers.len() - above;
         layers.insert(at, (container, rel_path));
     }
 
@@ -945,9 +968,6 @@ pub use tree::*;
 use tree::{
     display_path_with_friendly_extension, display_str_with_friendly_extension, path_to_display,
 };
-
-
-
 
 #[cfg(test)]
 mod tests {
