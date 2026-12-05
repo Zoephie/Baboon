@@ -159,11 +159,13 @@ impl Baboon {
         let entries = resolved.entries;
         let folder_seeds = self.model.kits[self.model.active].folder_seeds();
         if let Some(source) = self.source_mut() {
-            for entry in &entries {
-                if source.entry_for_key(&entry.key).is_none() {
-                    source.upsert_entry(entry.clone(), &folder_seeds);
-                }
-            }
+            let mut seen = HashSet::new();
+            let missing: Vec<TagEntry> = entries
+                .iter()
+                .filter(|entry| source.entry_for_key(&entry.key).is_none() && seen.insert(entry.key.as_str()))
+                .cloned()
+                .collect();
+            source.upsert_entries(missing, &folder_seeds);
         }
         for entry in &entries {
             self.select_entry(entry.key.clone(), &ctx.clone());
