@@ -32,8 +32,7 @@ use blam_tags::iostore::container::writer::{
 };
 use blam_tags::iostore::object::archive::ExportContext;
 use blam_tags::iostore::object::edit::{
-    default_value_for_type_in_with, property_type_for_slot_with,
-    set_property_slot_with, validate_value_for_type,
+    default_value_for_type_in_with, set_property_slot_with, validate_value_for_type,
 };
 use blam_tags::iostore::object::export::{Export, ExportBlock, read_export_in, write_export_in};
 use blam_tags::iostore::object::hand_written as chimp_hw;
