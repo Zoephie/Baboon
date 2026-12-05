@@ -2,6 +2,7 @@
 //! drawn after it, and shield.
 
 use super::super::gen3::render::Gen3Cx;
+use super::super::gen3::shield::ShieldDraw;
 use super::super::gen3::state::Gen3State;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 
@@ -49,7 +50,12 @@ impl H4Game {
         let (low, high) = (frame.preview.bounds_min, frame.preview.bounds_max);
         let center = std::array::from_fn(|axis| (low[axis] + high[axis]) * 0.5);
         let values = shield.values(damage, frame.time, frame.function_values.as_ref(), center);
-        unsafe { state.draw_shield_parts(core, gl, frame, slot, &parts, &shield.pass, values) }
+        let draw = ShieldDraw {
+            parts: &parts,
+            pass: &shield.pass,
+            values,
+        };
+        unsafe { state.draw_shield_parts(core, gl, frame, slot, draw) }
     }
 
     /// Halo 4's colour grading lookup, uploaded once per preview, and how a

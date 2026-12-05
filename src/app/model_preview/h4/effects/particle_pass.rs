@@ -7,7 +7,7 @@
 
 use super::super::super::gen3::shaders::{Gen3Pass, Gen3Value};
 use super::super::super::particles::LiveEmitter;
-use super::super::effects::gl::{H4EffectCx, H4EffectGl, material_functions};
+use super::super::effects::gl::{EffectStates, H4EffectCx, MaterialValues, H4EffectGl, material_functions};
 use super::super::effects::particles::{
     H4ParticleRender, custom_vert_registers, pack_particle_state,
 };
@@ -89,7 +89,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h4_particles(
         for draw in draws {
             let buffer = "vs_particle_state_buffer";
             if state
-                .bind_textures(gl, material, buffer, &draw.states, mesh, depth, placeholder)
+                .bind_textures(gl, material, EffectStates { buffer, states: &draw.states }, mesh, depth, placeholder)
                 .is_none()
             {
                 continue;
@@ -179,7 +179,8 @@ pub(in crate::app::model_preview) unsafe fn draw_h4_particles(
                         &value,
                     ),
                     None => {
-                        state.set_shared_uniform(gl, frame, material, &functions, name, ty, size);
+                        let values = MaterialValues { material, functions: &functions };
+                        state.set_shared_uniform(gl, frame, values, name, ty, size);
                     }
                 }
             }

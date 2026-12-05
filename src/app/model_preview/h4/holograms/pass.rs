@@ -8,7 +8,7 @@ use super::screen::{
     set_alpha_blend_max,
 };
 use super::{
-    DrawnObject, Gen3Material, Gen3Pass, Gen3State, Gen3Value, H4BloomSettings, H4Draw, H4Game,
+    BloomPicture, DrawnObject, Gen3Material, Gen3Pass, Gen3State, Gen3Value, H4BloomSettings, H4Draw, H4Game,
     H4HologramPost, H4ScreenMaterial, camera_view_frame, gen3_set_cull, set_value,
     upload_image_linear,
 };
@@ -235,7 +235,17 @@ impl H4Game {
                     return None;
                 };
                 let bloom =
-                    hologram_bloom.build(gl, vertices, framebuffer, color, size, None, &settings);
+                    hologram_bloom.build(
+                        gl,
+                        vertices,
+                        BloomPicture {
+                            scene: framebuffer,
+                            accumulation: color,
+                            size,
+                        },
+                        None,
+                        &settings,
+                    );
                 self.pane.held_hologram_bloom = bloom;
                 bloom
             };

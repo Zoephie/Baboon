@@ -20,7 +20,7 @@ use super::super::gen3::pipeline::{gen3_set_cull, set_value};
 use super::super::common::view::camera_view_frame;
 use super::super::gen3::shaders::{Gen3Material, Gen3Pass, Gen3Value};
 use super::super::gl::target::{Made, Sampling, Texels};
-use super::bloom::H4BloomSettings;
+use super::bloom::{BloomPicture, H4BloomSettings};
 use super::materials::submit::{DrawnObject, H4Draw, H4HologramPost, H4ScreenMaterial};
 use crate::app::model_preview::gl::texture::upload_image_linear;
 

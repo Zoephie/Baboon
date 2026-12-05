@@ -30,6 +30,21 @@ pub(in crate::app::model_preview) struct H4EffectCx<'a> {
     pub(in crate::app::model_preview) object: u8,
 }
 
+/// An effect draw's packed states and the buffer sampler they go through.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct EffectStates<'a, const WORDS: usize> {
+    pub(in crate::app::model_preview) buffer: &'a str,
+    pub(in crate::app::model_preview) states: &'a [[u32; WORDS]],
+}
+
+/// An effect's material with its per-draw function values
+/// ([`material_functions`]).
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct MaterialValues<'a> {
+    pub(in crate::app::model_preview) material: &'a H4EffectMaterial,
+    pub(in crate::app::model_preview) functions: &'a Gen3Values,
+}
+
 /// The GL a slot keeps for its Halo 4 effects: programs by pass, textures
 /// by material and sampler, and the buffer the states go through.
 #[derive(Default)]
@@ -200,20 +215,19 @@ impl H4EffectGl {
         Some(())
     }
 
-    /// Upload `states` and bind every sampler the pass reads: the states
-    /// as `buffer`, a particle model's strip as `mesh_vertices`, the scene's
-    /// `depth` copy, and the material's maps.
-    #[allow(clippy::too_many_arguments)]
+    /// Upload `states.states` and bind every sampler the pass reads: the
+    /// states as `states.buffer`, a particle model's strip as
+    /// `mesh_vertices`, the scene's `depth` copy, and the material's maps.
     pub(in crate::app::model_preview) unsafe fn bind_textures<const WORDS: usize>(
         &mut self,
         gl: &glow::Context,
         material: &H4EffectMaterial,
-        buffer: &str,
-        states: &[[u32; WORDS]],
+        states: EffectStates<'_, WORDS>,
         mesh: Option<&[[u32; 5]]>,
         depth: Option<glow::NativeTexture>,
         placeholder: Option<glow::NativeTexture>,
     ) -> Option<()> {
+        let EffectStates { buffer, states } = states;
         unsafe {
             let uploaded = Self::upload_words(gl, &mut self.buffer, slice_bytes(states))?;
             let mesh = match mesh {
@@ -252,17 +266,19 @@ impl H4EffectGl {
     /// matrices and constants, the blend, the depth fade's terms, then the
     /// material's `functions` and baked values. False when none of them
     /// knows it.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::app::model_preview) unsafe fn set_shared_uniform(
         &mut self,
         gl: &glow::Context,
         frame: &ModelGpuFrame,
-        material: &H4EffectMaterial,
-        functions: &Gen3Values,
+        material: MaterialValues<'_>,
         name: &str,
         ty: &Type,
         size: [i32; 2],
     ) -> bool {
+        let MaterialValues {
+            material,
+            functions,
+        } = material;
         let pass = &*material.pass;
         unsafe {
             let location = self.location(gl, pass, name);

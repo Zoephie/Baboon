@@ -834,8 +834,9 @@ impl Particle {
     }
 }
 
-/// The frame a particle field advances to: its object's bones, the eye
-/// (which picks a system's level of detail) and the time.
+/// The frame a particle field advances to, or a Halo 4 tracer's trail is
+/// drawn at: its object's bones, the eye (which picks a system's level of
+/// detail) and the time.
 #[derive(Clone, Copy)]
 pub(crate) struct SimFrame<'a> {
     pub(crate) bones: Option<&'a [[f32; 4]]>,

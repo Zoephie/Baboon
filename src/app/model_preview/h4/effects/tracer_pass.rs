@@ -5,7 +5,7 @@
 //! 0x829E14B0) and a strip of rows in order.
 
 use super::super::super::h4::materials::H4EffectMaterial;
-use super::super::effects::gl::{H4EffectCx, material_functions};
+use super::super::effects::gl::{EffectStates, H4EffectCx, MaterialValues, material_functions};
 use super::super::tracers::H4TracerDraw;
 use crate::core::hlsl::parse::Type;
 use eframe::glow::{self, HasContext};
@@ -98,7 +98,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h4_tracer(
         }
         let buffer = "vs_tracer_profile_state_buffer";
         if state
-            .bind_textures(gl, material, buffer, &draw.states, None, depth, placeholder)
+            .bind_textures(gl, material, EffectStates { buffer, states: &draw.states }, None, depth, placeholder)
             .is_none()
         {
             // `begin` has set the effect's blend, mask and culling: put them
@@ -122,7 +122,8 @@ pub(in crate::app::model_preview) unsafe fn draw_h4_tracer(
                     if state.location(gl, pass, name).is_none() && !matches!(ty, Type::Named(_)) {
                         continue;
                     }
-                    state.set_shared_uniform(gl, frame, material, &functions, name, ty, size);
+                    let values = MaterialValues { material, functions: &functions };
+                    state.set_shared_uniform(gl, frame, values, name, ty, size);
                 }
             }
         }

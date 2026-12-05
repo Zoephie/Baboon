@@ -180,6 +180,15 @@ pub(in crate::app::model_preview) struct H4BloomGrading {
     pub(in crate::app::model_preview) offset: [f32; 3],
 }
 
+/// The picture a bloom is built from: the `scene` framebuffer it leaves
+/// bound, the `accumulation` it blooms, and their `size`.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct BloomPicture {
+    pub(in crate::app::model_preview) scene: glow::NativeFramebuffer,
+    pub(in crate::app::model_preview) accumulation: glow::NativeTexture,
+    pub(in crate::app::model_preview) size: [i32; 2],
+}
+
 impl H4Bloom {
     pub(in crate::app::model_preview) unsafe fn new(
         gl: &glow::Context,
@@ -195,20 +204,22 @@ impl H4Bloom {
         }
     }
 
-    /// What the final composite adds: the bloom of `accumulation` by
-    /// `settings`. Leaves `scene` bound, and the viewport and scissor as they
-    /// were. A hologram's chain reads no grading.
-    #[allow(clippy::too_many_arguments)]
+    /// What the final composite adds: the bloom of `picture.accumulation` by
+    /// `settings`. Leaves `picture.scene` bound, and the viewport and scissor
+    /// as they were. A hologram's chain reads no grading.
     pub(in crate::app::model_preview) unsafe fn build(
         &mut self,
         gl: &glow::Context,
         vertex_array: glow::NativeVertexArray,
-        scene: glow::NativeFramebuffer,
-        accumulation: glow::NativeTexture,
-        frame: [i32; 2],
+        picture: BloomPicture,
         grading: Option<&H4BloomGrading>,
         settings: &H4BloomSettings,
     ) -> Option<glow::NativeTexture> {
+        let BloomPicture {
+            scene,
+            accumulation,
+            size: frame,
+        } = picture;
         let grading = grading.filter(|_| !settings.hologram);
         unsafe {
             Surfaces::ensure(&mut self.surfaces, gl, frame, surface_sizes);

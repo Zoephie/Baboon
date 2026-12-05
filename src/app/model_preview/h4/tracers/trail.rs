@@ -6,6 +6,7 @@ use super::profile::{H4TracerDraw, ProfileState, pack_profile, percentile_step};
 use super::properties::{MOST_PROFILES, TracerState};
 use super::read::H4TracerAt;
 use crate::app::model_preview::common::clock::SimClock;
+use crate::app::model_preview::particles::SimFrame;
 use super::{EffectOnsets, FunctionValues, attached, high16_over_65535, lcg_step, length};
 
 /// `TracerGpu::k_profilesPerRow`.
@@ -318,17 +319,15 @@ impl H4TracerField {
 
     /// The trailing tracer at `index`'s frame, or none while it has one
     /// profile or fewer (`TracerGpu::Render`).
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &self,
         index: usize,
         tracer: &H4TracerAt,
         values: Option<&FunctionValues>,
-        bones: Option<&[[f32; 4]]>,
-        eye: [f32; 3],
-        time: f32,
+        at: SimFrame<'_>,
         onset: f32,
     ) -> Option<H4TracerDraw> {
+        let SimFrame { bones, eye, time } = at;
         let running = self.running.get(index)?;
         if running.count() <= 1 {
             return None;

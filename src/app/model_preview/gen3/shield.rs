@@ -403,21 +403,31 @@ pub(in crate::app::model_preview) fn shield_parts(
         .collect()
 }
 
+/// A shield's draw: the `parts` it covers, the shield's `pass`, and the
+/// game's `values` for it.
+pub(in crate::app::model_preview) struct ShieldDraw<'a> {
+    pub(in crate::app::model_preview) parts: &'a [Gen3Batch],
+    pub(in crate::app::model_preview) pass: &'a Arc<Gen3Pass>,
+    pub(in crate::app::model_preview) values: HashMap<&'static str, [f32; 4]>,
+}
+
 impl Gen3State {
     /// `c_render_shield::render_object_internal` for Reach and Halo 4: each
-    /// of `parts` through the shield's `pass`, with the game's `values`,
+    /// of `shield.parts` through the shield's pass, with the game's values,
     /// added over what lies behind with no depth written and no face culled.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::app::model_preview) unsafe fn draw_shield_parts(
         &mut self,
         core: &mut RenderCore,
         gl: &glow::Context,
         frame: &ModelGpuFrame,
         slot: usize,
-        parts: &[Gen3Batch],
-        pass: &Arc<Gen3Pass>,
-        mut values: HashMap<&'static str, [f32; 4]>,
+        shield: ShieldDraw<'_>,
     ) {
+        let ShieldDraw {
+            parts,
+            pass,
+            mut values,
+        } = shield;
         let camera = &frame.camera;
         let eye = if camera.perspective > 0.0 {
             1.0 / camera.perspective
