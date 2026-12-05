@@ -387,10 +387,8 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                 let (response, picked) = foundation_tag_reference_text_edit_cell(
                     ui,
                     &mut draft.text,
-                    value_width,
+                    TagReferenceBox { width: value_width, icon, missing },
                     id,
-                    icon,
-                    missing,
                     rejected.as_ref().map(|(label, reason)| (*label, reason.as_str())),
                     completion.as_ref().map(|completion| (completion, &offer)),
                 );
@@ -443,33 +441,27 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                 foundation_tag_reference_input_cell_colored(
                     ui,
                     "(no reference)",
-                    value_width,
+                    TagReferenceBox { width: value_width, icon, missing: false },
                     subtle_dark(),
                     Some("This reference is empty"),
-                    icon,
-                    false,
                     true,
                 )
             } else if missing {
                 foundation_tag_reference_input_cell_colored(
                     ui,
                     value,
-                    value_width,
+                    TagReferenceBox { width: value_width, icon, missing: true },
                     invalid_value_text(),
                     Some("Referenced tag not found on disk"),
-                    icon,
-                    true,
                     true,
                 )
             } else {
                 foundation_tag_reference_input_cell_colored(
                     ui,
                     value,
-                    value_width,
+                    TagReferenceBox { width: value_width, icon, missing: false },
                     text_dark(),
                     None,
-                    icon,
-                    false,
                     !is_bitmap_reference,
                 )
             };
