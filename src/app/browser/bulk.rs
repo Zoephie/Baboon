@@ -1052,7 +1052,7 @@ mod tests {
                 recovery::RecoveryOrigin {
                     source: recovery::RecoverySource::TagsFolder,
                     tags_root: kit.root.clone(),
-                    game: Some(kit.game.into()),
+                    game: GameId::from_id(kit.game),
                     kit_id: None,
                     kit_name: None,
                 },

@@ -270,7 +270,7 @@ pub(in crate::app) fn save_campaign_project(
              VALUES (1, ?1, ?2, ?3, ?4)",
             params![
                 CAMPAIGN_PROJECT_VERSION,
-                snapshot.game,
+                snapshot.game.as_str(),
                 source_path,
                 selected_identity,
             ],
@@ -486,6 +486,7 @@ pub(in crate::app) fn load_campaign_project_upgrading(
     if game != GameId::CampaignEvolved.as_str() {
         return Err(format!("Project is for unsupported game '{game}'"));
     }
+    let game = GameId::CampaignEvolved;
 
     let mut tabs_statement = connection
         .prepare(

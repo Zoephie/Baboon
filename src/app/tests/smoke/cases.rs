@@ -1406,7 +1406,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                     kit: active_id(h),
                     review_only: false,
                     snapshot: CampaignProjectSnapshot {
-                        game: "haloce_evolved".to_owned(),
+                        game: GameId::CampaignEvolved,
                         source_path: PathBuf::new(),
                         selected_identity: None,
                         tabs: Vec::new(),

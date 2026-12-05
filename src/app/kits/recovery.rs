@@ -40,7 +40,7 @@ pub(in crate::app) fn profile_recovery_folder(profile: &CustomEditingKitProfile)
         Some(folder) => profile.root.join(folder),
         None => recovery::default_folder(
             &crate::core::storage::data_path(""),
-            Some(profile.game.as_str()),
+            Some(profile.game),
             Some(&name),
         ),
     }
@@ -76,7 +76,7 @@ pub(in crate::app) fn draft_default_recovery_folder(draft: &CustomEditingKitDraf
     };
     recovery::default_folder(
         &crate::core::storage::data_path(""),
-        Some(draft.game.as_str()),
+        Some(draft.game),
         Some(&name),
     )
 }
@@ -261,7 +261,7 @@ impl Baboon {
         } else {
             recovery::migrate_legacy_game(
                 &crate::core::storage::data_path("deleted-tags"),
-                target.1.game.as_deref().unwrap_or("unknown-game"),
+                target.1.game.map_or("unknown-game", GameId::as_str),
             )?;
         }
         Ok(target)
@@ -289,8 +289,7 @@ impl Baboon {
         let game = kit
             .source
             .as_ref()
-            .and_then(|source| source.game)
-            .map(|game| game.as_str().to_owned());
+            .and_then(|source| source.game);
         let profile = kit.profile.as_ref().and_then(|identity| {
             self.model
                 .prefs
@@ -299,7 +298,7 @@ impl Baboon {
                 .find(|profile| profile.id == identity.id)
         });
         let base = profile.map(profile_recovery_folder).unwrap_or_else(|| {
-            recovery::default_folder(&crate::core::storage::data_path(""), game.as_deref(), None)
+            recovery::default_folder(&crate::core::storage::data_path(""), game, None)
         });
         let mut roots = match kind {
             RecoverySource::TagsFolder => vec![root.clone()],
