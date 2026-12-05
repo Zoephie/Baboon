@@ -4,6 +4,125 @@
 use super::*;
 use super::loading::spawn_source_load;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) enum CustomEditingKitIconDraft {
+    Default,
+    Existing(PathBuf),
+    Selected(PathBuf),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum CustomEditingKitInput {
+    Name,
+    Root,
+    Tags,
+    Data,
+    Recovery,
+    Icon,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::app) enum EditingKitFormTab {
+    General,
+    Advanced,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct CustomEditingKitDraft {
+    pub(in crate::app) tab: EditingKitFormTab,
+    pub(in crate::app) recovery: crate::core::recovery::RecoveryLocation,
+    pub(in crate::app) recovery_input: String,
+    pub(in crate::app) original_recovery_folder: Option<PathBuf>,
+    pub(in crate::app) read_only: bool,
+    pub(in crate::app) git_tracked: bool,
+    pub(in crate::app) editing_id: Option<String>,
+    pub(in crate::app) name: String,
+    pub(in crate::app) game: String,
+    pub(in crate::app) root_input: String,
+    /// The tags and data folder inputs, shown only for engines that can use
+    /// them. Empty is the root's own folder.
+    pub(in crate::app) tags_folder_input: String,
+    pub(in crate::app) data_folder_input: String,
+    /// Whether each folder input still holds what choosing the root filled in.
+    /// Changing the root refills only these, never a folder the user picked.
+    pub(in crate::app) tags_folder_auto: bool,
+    pub(in crate::app) data_folder_auto: bool,
+    pub(in crate::app) icon: CustomEditingKitIconDraft,
+    pub(in crate::app) error: Option<String>,
+    pub(in crate::app) error_input: Option<CustomEditingKitInput>,
+    pub(in crate::app) icon_warning: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct CustomEditingKitRemoval {
+    pub(in crate::app) id: String,
+    pub(in crate::app) name: String,
+}
+
+impl CustomEditingKitDraft {
+    /// Whether the draft's chosen game is Campaign Evolved.
+    pub(in crate::app) fn is_campaign_evolved(&self) -> bool {
+        GameId::from_id(&self.game).is_some_and(GameId::is_campaign_evolved)
+    }
+
+    pub(in crate::app) fn new() -> Self {
+        Self {
+            tab: EditingKitFormTab::General,
+            recovery: Default::default(),
+            recovery_input: String::new(),
+            original_recovery_folder: None,
+            read_only: false,
+            git_tracked: false,
+            editing_id: None,
+            name: String::new(),
+            game: GameId::Halo2.as_str().to_owned(),
+            root_input: String::new(),
+            tags_folder_input: String::new(),
+            data_folder_input: String::new(),
+            tags_folder_auto: true,
+            data_folder_auto: true,
+            icon: CustomEditingKitIconDraft::Default,
+            error: None,
+            error_input: None,
+            icon_warning: None,
+        }
+    }
+
+    pub(in crate::app) fn from_profile(profile: &CustomEditingKitProfile) -> Self {
+        Self {
+            tab: EditingKitFormTab::General,
+            recovery: profile.recovery.clone(),
+            recovery_input: profile.recovery.folder.as_ref().map(|folder| folder.display().to_string())
+                .unwrap_or_default(),
+            original_recovery_folder: Some(crate::app::kits::recovery::profile_recovery_folder(profile)),
+            read_only: profile.read_only,
+            git_tracked: profile.git_tracked,
+            editing_id: Some(profile.id.clone()),
+            name: profile.name.clone(),
+            game: profile.game.clone(),
+            root_input: profile.root.display().to_string(),
+            tags_folder_input: folder_input(profile.tags_folder.as_deref()),
+            data_folder_input: folder_input(profile.data_folder.as_deref()),
+            tags_folder_auto: profile.tags_folder.is_none(),
+            data_folder_auto: profile.data_folder.is_none(),
+            icon: profile
+                .icon
+                .clone()
+                .map(CustomEditingKitIconDraft::Existing)
+                .unwrap_or(CustomEditingKitIconDraft::Default),
+            error: None,
+            error_input: None,
+            icon_warning: None,
+        }
+    }
+}
+
+fn folder_input(folder: Option<&Path>) -> String {
+    folder
+        .map(|folder| folder.display().to_string())
+        .unwrap_or_default()
+}
+
 impl Baboon {
     /// Open the built-in kit for `shortcut`'s game. Returns false when nothing
     /// was asked to load: the kit is not set up, or its folder failed

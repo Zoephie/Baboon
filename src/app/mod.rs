@@ -81,6 +81,11 @@ use crate::core::document::Dirty;
 use crate::core::keywords::*;
 mod prefs;
 use prefs::*;
+use shell::first_run::FirstRunWizardState;
+use shell::settings::SettingsTab;
+use kits::profiles::{
+    CustomEditingKitDraft, CustomEditingKitIconDraft, CustomEditingKitInput, CustomEditingKitRemoval, EditingKitFormTab,
+};
 pub(in crate::app) mod browser;
 use browser::KitBrowser;
 use kits::KitToolDragState;
@@ -107,7 +112,7 @@ mod tests;
 use crate::core::created_tags::{CreatedTagLedger, CreatedTagRecord};
 use mods::container_write::ContainerLeaseId;
 mod help;
-use help::{HelpDocsState, HelpFeature, TutorialsState};
+use help::{HelpDocsState, HelpFeature, HelpPanelTab, TutorialsState};
 mod compare;
 mod search;
 use search::{FindDialogState, SearchFeature};

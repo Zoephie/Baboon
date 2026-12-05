@@ -465,7 +465,7 @@ mod tests {
                     }]);
                 }
                 let help = app.dialogs.get::<crate::app::help::HelpWindow>().expect("About opens Help");
-                assert!(help.tab == crate::app::prefs::HelpPanelTab::Doc);
+                assert!(help.tab == crate::app::help::HelpPanelTab::Doc);
                 assert_eq!(help.doc_section.as_deref(), Some(crate::app::help::FIND_REPLACE_HELP_SECTION));
                 assert!(app.search.find.open);
                 assert_eq!(app.search.find.replace_mode, replace);
