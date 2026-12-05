@@ -626,7 +626,7 @@ pub(in crate::app) struct FilterCache {
     /// The generation and folder (`root` joined with the one searched) that
     /// `folder_paths` was walked from.
     folder_paths_for: Option<(u64, PathBuf)>,
-    folder_paths: Arc<Vec<String>>,
+    folder_paths: Arc<[String]>,
     pending_since: Option<std::time::Instant>,
     job_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     receiver: Option<std::sync::mpsc::Receiver<SearchResults>>,
@@ -650,7 +650,7 @@ struct SearchResults {
     tree: TagTree,
     counts: std::collections::HashMap<String, usize>,
     found_folders: Vec<PathBuf>,
-    folders: Option<Arc<Vec<String>>>,
+    folders: Option<Arc<[String]>>,
 }
 struct SearchRequest {
     signature: u64,
@@ -875,7 +875,7 @@ fn run_browser_search(
     request: &SearchRequest,
     source: &[TagEntry],
     keywords: &std::collections::BTreeMap<String, Vec<String>>,
-    known_folders: Option<Arc<Vec<String>>>,
+    known_folders: Option<Arc<[String]>>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Option<SearchResults> {
     let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
@@ -929,7 +929,7 @@ fn run_browser_search(
                                 paths.push(tag_path::relative_tag_path(path));
                             }
                     }
-                    Arc::new(paths)
+                    Arc::from(paths)
                 }
             };
             // Folders' own keywords, by the folder's path as tags compare.
