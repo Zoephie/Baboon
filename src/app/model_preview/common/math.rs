@@ -70,6 +70,18 @@ pub(in crate::app::model_preview) fn unit_by_reciprocal(a: [f32; 3]) -> [f32; 3]
     }
 }
 
+/// Times the reciprocal of its length, or as it is when it has none: what
+/// [`unit_or_unchanged`] does, with the game's multiply in place of its
+/// divide, which can round differently.
+pub(in crate::app::model_preview) fn unit_by_reciprocal_or_unchanged(a: [f32; 3]) -> [f32; 3] {
+    let length = length(a);
+    if length > 0.0 {
+        scaled(a, 1.0 / length)
+    } else {
+        a
+    }
+}
+
 /// Divided by its length from 1e-4 on, or none below.
 pub(in crate::app::model_preview) fn checked_unit(a: [f32; 3]) -> Option<[f32; 3]> {
     let length = length(a);
