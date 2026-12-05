@@ -178,7 +178,7 @@ fn block_reason(reason: &BlockReason) -> String {
 /// refuse to load is refused here too: `--mappings` exists to review a draft
 /// before it reaches the engine, and this is the only thing that checks one.
 #[derive(Deserialize)]
-struct ReviewedCatalog {
+pub struct ReviewedCatalog {
     version: u32,
     coverage: String,
     #[serde(default)]
@@ -275,17 +275,27 @@ impl ReviewedCatalog {
         Ok(catalog)
     }
 
-    fn load(path: &Path) -> Result<Self, String> {
+    /// A catalog from a file, for reviewing edits before they reach the engine.
+    pub fn load(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
         Self::parse(&text, &path.display().to_string())
     }
 
-    fn embedded() -> Result<Self, String> {
+    /// The catalog the converter itself applies, embedded in blam-tags.
+    pub fn embedded() -> Result<Self, String> {
         Self::parse(
             blam_tags::convert::conversion_mapping_catalog(),
             "the converter's embedded mapping catalog",
         )
+    }
+
+    /// `path` when given, otherwise the embedded catalog.
+    pub fn from_override(path: Option<&Path>) -> Result<Self, String> {
+        match path {
+            Some(path) => Self::load(path),
+            None => Self::embedded(),
+        }
     }
 
     fn refusal(&self, group: &str, source: &str, target: &str) -> Option<String> {
@@ -604,7 +614,7 @@ fn pairing_of(structure: &StructComparison) -> &'static str {
 }
 
 /// Everything one profile pair contributes.
-struct PairReport {
+pub struct PairReport {
     source_game: String,
     target_game: String,
     groups: Vec<GroupRow>,
@@ -629,10 +639,10 @@ struct GroupRow {
 /// Derive the whole report for one ordered profile pair.
 pub fn analyze_pair(
     definitions: &Path,
-    catalog: &ReviewedCatalogHandle,
+    catalog: &ReviewedCatalog,
     source_game: &str,
     target_game: &str,
-) -> Result<PairReportHandle, String> {
+) -> Result<PairReport, String> {
     let source_groups = groups_of(definitions, source_game)?;
     let target_groups = groups_of(definitions, target_game)?;
     let (source_fourccs, target_fourccs) = (fourccs_of(definitions, source_game), fourccs_of(definitions, target_game));
@@ -670,7 +680,7 @@ pub fn analyze_pair(
             continue;
         }
 
-        if let Some(reason) = catalog.0.refusal(&group, source_game, target_game) {
+        if let Some(reason) = catalog.refusal(&group, source_game, target_game) {
             groups.push(GroupRow {
                 group,
                 source_fourcc,
@@ -721,7 +731,7 @@ pub fn analyze_pair(
             }
         };
 
-        let renames = catalog.0.renames(&group, source_game, target_game);
+        let renames = catalog.renames(&group, source_game, target_game);
         let (structs, fields) = rows_for(&comparison, &renames);
 
         let size_diff_structs = structs
@@ -751,11 +761,11 @@ pub fn analyze_pair(
         });
     }
 
-    Ok(PairReportHandle(PairReport {
+    Ok(PairReport {
         source_game: source_game.to_owned(),
         target_game: target_game.to_owned(),
         groups,
-    }))
+    })
 }
 
 fn blocked_group(
@@ -781,30 +791,6 @@ fn blocked_group(
     }
 }
 
-/// Opaque wrappers so the row types can stay private to this module.
-pub struct ReviewedCatalogHandle(ReviewedCatalog);
-pub struct PairReportHandle(PairReport);
-
-impl ReviewedCatalogHandle {
-    /// The catalog the converter itself applies, embedded in blam-tags.
-    pub fn embedded() -> Result<Self, String> {
-        ReviewedCatalog::embedded().map(Self)
-    }
-
-    /// A catalog from a file, for reviewing edits before they reach the engine.
-    pub fn load(path: &Path) -> Result<Self, String> {
-        ReviewedCatalog::load(path).map(Self)
-    }
-
-    /// `path` when given, otherwise the embedded catalog.
-    pub fn from_override(path: Option<&Path>) -> Result<Self, String> {
-        match path {
-            Some(path) => Self::load(path),
-            None => Self::embedded(),
-        }
-    }
-}
-
 /// A digest over the canonical row stream.
 ///
 /// The staleness test compares on this rather than on the file, because SQLite
@@ -815,7 +801,7 @@ impl ReviewedCatalogHandle {
 /// adjacent values cannot run together: a definitions bump that only renames a
 /// type, or a catalog change that only moves a row's `rule`, has to make the
 /// checked-in database stale as surely as a verdict change does.
-pub fn content_digest(reports: &[PairReportHandle]) -> String {
+pub fn content_digest(reports: &[PairReport]) -> String {
     fn put(hasher: &mut Sha256, value: &str) {
         hasher.update((value.len() as u64).to_le_bytes());
         hasher.update(value.as_bytes());
@@ -833,7 +819,7 @@ pub fn content_digest(reports: &[PairReportHandle]) -> String {
         hasher.update((value as u64).to_le_bytes());
     }
     let mut hasher = Sha256::new();
-    for PairReportHandle(report) in reports {
+    for report in reports {
         put(&mut hasher, &report.source_game);
         put(&mut hasher, &report.target_game);
         put_count(&mut hasher, report.groups.len());
@@ -935,8 +921,8 @@ pub fn analyze(
     definitions: &Path,
     mappings: Option<&Path>,
     pairs: &[(String, String)],
-) -> Result<Vec<PairReportHandle>, String> {
-    let catalog = ReviewedCatalogHandle::from_override(mappings)?;
+) -> Result<Vec<PairReport>, String> {
+    let catalog = ReviewedCatalog::from_override(mappings)?;
     let mut reports = Vec::new();
     for (source, target) in pairs {
         reports.push(analyze_pair(definitions, &catalog, source, target)?);
@@ -949,13 +935,13 @@ pub fn build_database(
     mappings: Option<&Path>,
     pairs: &[(String, String)],
     output: &Path,
-) -> Result<Vec<PairReportHandle>, String> {
+) -> Result<Vec<PairReport>, String> {
     let reports = analyze(definitions, mappings, pairs)?;
     write_sqlite_artifact(output, create_schema, |transaction| fill_database(definitions, &reports, transaction), "")?;
     Ok(reports)
 }
 
-fn fill_database(definitions: &Path, reports: &[PairReportHandle], transaction: &Transaction) -> Result<(), String> {
+fn fill_database(definitions: &Path, reports: &[PairReport], transaction: &Transaction) -> Result<(), String> {
     for (key, value) in [
         ("schema_version", SCHEMA_VERSION.to_string()),
         ("content_digest", content_digest(reports)),
@@ -969,7 +955,7 @@ fn fill_database(definitions: &Path, reports: &[PairReportHandle], transaction: 
             .map_err(|e| e.to_string())?;
     }
 
-    for (pair_id, PairReportHandle(report)) in reports.iter().enumerate() {
+    for (pair_id, report) in reports.iter().enumerate() {
         let pair_id = pair_id as i64;
         transaction
             .execute(
@@ -1030,12 +1016,12 @@ fn definitions_commit(definitions: &Path) -> String {
 
 /// Write the field-level sheet: one row per field, both directions, losses
 /// first so the interesting part is at the top of the file.
-pub fn write_csv(reports: &[PairReportHandle], output: &Path) -> Result<(), String> {
+pub fn write_csv(reports: &[PairReport], output: &Path) -> Result<(), String> {
     let mut out = String::from(
         "source_game,target_game,group,struct,source_field,source_type,target_field,target_type,verdict,rule,detail\n",
     );
     let mut rows: Vec<(CompatVerdict, String)> = Vec::new();
-    for PairReportHandle(report) in reports {
+    for report in reports {
         for group in &report.groups {
             if let Some(reason) = &group.blocked_reason {
                 rows.push((
@@ -1095,11 +1081,11 @@ pub fn write_csv(reports: &[PairReportHandle], output: &Path) -> Result<(), Stri
 ///
 /// A group named that matches nothing, or only groups that are blocked, is
 /// an error: an empty list would read as "nothing to review".
-pub fn suggest_drops(reports: &[PairReportHandle], group_filter: Option<&str>) -> Result<String, String> {
+pub fn suggest_drops(reports: &[PairReport], group_filter: Option<&str>) -> Result<String, String> {
     let mut entries = Vec::new();
     let mut matched = false;
     let mut blocked = Vec::new();
-    for PairReportHandle(report) in reports {
+    for report in reports {
         for group in &report.groups {
             if group_filter.is_some_and(|want| !group.group.eq_ignore_ascii_case(want)) {
                 continue;
@@ -1197,12 +1183,12 @@ mod tests {
         default_paths().0
     }
 
-    fn catalog() -> ReviewedCatalogHandle {
-        ReviewedCatalogHandle::embedded().expect("the engine's mapping catalog parses")
+    fn catalog() -> ReviewedCatalog {
+        ReviewedCatalog::embedded().expect("the engine's mapping catalog parses")
     }
 
     /// Reach to Campaign Evolved, analysed afresh for a test that changes it.
-    fn analyze_reach_to_ce() -> Vec<PairReportHandle> {
+    fn analyze_reach_to_ce() -> Vec<PairReport> {
         let catalog = catalog();
         vec![
             analyze_pair(&definitions(), &catalog, "haloreach_mcc", "haloce_evolved")
@@ -1212,8 +1198,8 @@ mod tests {
 
     /// [`analyze_reach_to_ce`], once for every test that only reads it: each
     /// analysis rebuilds both games' layouts for every shared group.
-    fn reach_to_ce() -> &'static [PairReportHandle] {
-        static REPORTS: std::sync::OnceLock<Vec<PairReportHandle>> = std::sync::OnceLock::new();
+    fn reach_to_ce() -> &'static [PairReport] {
+        static REPORTS: std::sync::OnceLock<Vec<PairReport>> = std::sync::OnceLock::new();
         REPORTS.get_or_init(analyze_reach_to_ce)
     }
 
@@ -1291,7 +1277,7 @@ mod tests {
     #[test]
     fn the_animation_graph_reports_its_four_size_changed_structs() {
         let reports = reach_to_ce();
-        let PairReportHandle(report) = &reports[0];
+        let report = &reports[0];
         let jmad = report
             .groups
             .iter()
@@ -1319,7 +1305,7 @@ mod tests {
     #[test]
     fn the_blend_screen_rename_reaches_the_database_as_a_rename() {
         let reports = reach_to_ce();
-        let PairReportHandle(report) = &reports[0];
+        let report = &reports[0];
         let jmad = report
             .groups
             .iter()
@@ -1344,7 +1330,7 @@ mod tests {
     #[test]
     fn an_identical_group_reports_nothing_to_review() {
         let reports = reach_to_ce();
-        let PairReportHandle(report) = &reports[0];
+        let report = &reports[0];
         let looping = report
             .groups
             .iter()
@@ -1361,7 +1347,7 @@ mod tests {
     #[test]
     fn a_group_only_one_game_defines_is_listed_with_a_reason() {
         let reports = reach_to_ce();
-        let PairReportHandle(report) = &reports[0];
+        let report = &reports[0];
 
         // Campaign Evolved ships these; Reach does not.
         let ce_only = report
@@ -1385,7 +1371,7 @@ mod tests {
     #[test]
     fn the_two_games_share_the_expected_number_of_groups() {
         let reports = reach_to_ce();
-        let PairReportHandle(report) = &reports[0];
+        let report = &reports[0];
         let shared = report
             .groups
             .iter()
@@ -1430,14 +1416,14 @@ mod tests {
         let mut checked = 0usize;
         let mut stale = Vec::new();
         for (source_game, target_game) in pairs {
-            let PairReportHandle(report) = analyze_pair(&definitions(), &catalog, source_game, target_game)
+            let report = analyze_pair(&definitions(), &catalog, source_game, target_game)
                 .unwrap_or_else(|error| panic!("analyze {source_game} to {target_game}: {error}"));
             // A refused group has no field rows for a rename to show up in.
             for group in report.groups.iter().filter(|group| group.blocked_reason.is_none()) {
                 if remapped(&group.group, source_game, target_game) {
                     continue;
                 }
-                for rename in catalog.0.renames(&group.group, source_game, target_game) {
+                for rename in catalog.renames(&group.group, source_game, target_game) {
                     checked += 1;
                     let scoped = |rule: &Option<String>, guid: &str| {
                         rule.as_deref().is_none_or(|rule| rule.eq_ignore_ascii_case(guid))
@@ -1533,7 +1519,7 @@ mod tests {
     #[test]
     fn the_reviewed_sound_refusal_reaches_reach_to_campaign_evolved() {
         let reports = reach_to_ce();
-        let PairReportHandle(report) = &reports[0];
+        let report = &reports[0];
         let sound = report
             .groups
             .iter()
@@ -1557,13 +1543,13 @@ mod tests {
             "baboon-no-such-catalog-{}.json",
             std::process::id()
         ));
-        assert!(ReviewedCatalogHandle::load(&missing).is_err());
+        assert!(ReviewedCatalog::load(&missing).is_err());
         let malformed = std::env::temp_dir().join(format!(
             "baboon-malformed-catalog-{}.json",
             std::process::id()
         ));
         std::fs::write(&malformed, b"{ not json").expect("write the malformed catalog");
-        let result = ReviewedCatalogHandle::load(&malformed);
+        let result = ReviewedCatalog::load(&malformed);
         let _ = std::fs::remove_file(&malformed);
         assert!(result.is_err());
     }
@@ -1720,7 +1706,7 @@ mod tests {
     #[test]
     fn every_groups_verdict_is_the_worst_of_its_fields() {
         let reports = reach_to_ce();
-        let PairReportHandle(report) = &reports[0];
+        let report = &reports[0];
         for group in report.groups.iter().filter(|group| group.blocked_reason.is_none()) {
             let worst = group.fields.iter().map(|f| f.verdict).min().unwrap_or(CompatVerdict::Identical);
             assert!(
@@ -1742,9 +1728,9 @@ mod tests {
     fn a_reviewed_rename_applies_only_inside_the_struct_it_names() {
         let reports = reach_to_ce();
         let catalog = catalog();
-        let PairReportHandle(report) = &reports[0];
+        let report = &reports[0];
         for group in &report.groups {
-            let renames = catalog.0.renames(&group.group, &report.source_game, &report.target_game);
+            let renames = catalog.renames(&group.group, &report.source_game, &report.target_game);
             for row in group.fields.iter().filter(|row| row.rule == "catalog:field_aliases") {
                 let structure = group
                     .structs
@@ -1775,7 +1761,7 @@ mod tests {
     fn the_digest_changes_when_any_stored_column_does() {
         let mut reports = analyze_reach_to_ce();
         let before = content_digest(&reports);
-        let PairReportHandle(report) = &mut reports[0];
+        let report = &mut reports[0];
         let group = report
             .groups
             .iter_mut()
@@ -1784,7 +1770,7 @@ mod tests {
         group.fields[0].rule = "changed";
         let after_rule = content_digest(&reports);
         assert_ne!(before, after_rule, "the rule column is not in the digest");
-        let PairReportHandle(report) = &mut reports[0];
+        let report = &mut reports[0];
         let group = report
             .groups
             .iter_mut()
