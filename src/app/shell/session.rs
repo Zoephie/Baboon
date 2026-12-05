@@ -1187,36 +1187,21 @@ fn parse_last_session(value: &Value) -> Option<LastSessionState> {
     Some(LastSessionState { kits })
 }
 
+/// The string at `key` in `value`, trimmed, unless it is missing or blank.
+fn trimmed_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
+}
+
 /// Parse one kit's `{source, tags}` object: the whole document in versions 1
 /// and 2, and each entry of its `kits` array in versions 3 to 6, which keep
 /// this shape.
 fn parse_session_kit(value: &Value) -> Option<LastSessionKit> {
     let source = value.get("source")?;
     let source_kind = LastSessionSourceKind::from_str(source.get("kind")?.as_str()?.trim())?;
-    let source_path = source
-        .get("path")?
-        .as_str()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)?;
-    let game = source
-        .get("game")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|game| !game.is_empty())
-        .map(str::to_owned);
-    let profile_id = source
-        .get("profile_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned);
-    let project_path = source
-        .get("project_path")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
+    let source_path = trimmed_str(source, "path").map(PathBuf::from)?;
+    let game = trimmed_str(source, "game").map(str::to_owned);
+    let profile_id = trimmed_str(source, "profile_id").map(str::to_owned);
+    let project_path = trimmed_str(source, "project_path").map(PathBuf::from);
     // Absent in sessions written while `project_path` still meant "the file this
     // workspace autosaves to", which was set for every workspace that had a
     // project at all — so its presence is exactly what this flag now records.
@@ -1248,28 +1233,15 @@ fn parse_session_kit(value: &Value) -> Option<LastSessionKit> {
         .into_iter()
         .flatten()
     {
-        let Some(key) = item
-            .get("key")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|key| !key.is_empty())
+        let Some(key) = trimmed_str(item, "key")
         else {
             continue;
         };
-        let label = item
-            .get("label")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|label| !label.is_empty())
+        let label = trimmed_str(item, "label")
             .unwrap_or(key)
             .to_owned();
         let group_tag = item.get("group_tag").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let path = item
-            .get("path")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from);
+        let path = trimmed_str(item, "path").map(PathBuf::from);
         tags.push(LastSessionTag {
             key: key.to_owned(),
             label,
@@ -1283,16 +1255,8 @@ fn parse_session_kit(value: &Value) -> Option<LastSessionKit> {
         .into_iter()
         .flatten()
         .filter_map(|item| {
-            let rel_path = item
-                .get("path")?
-                .as_str()
-                .map(str::trim)
-                .filter(|path| !path.is_empty())?;
-            let label = item
-                .get("label")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|label| !label.is_empty())
+            let rel_path = trimmed_str(item, "path")?;
+            let label = trimmed_str(item, "label")
                 .or_else(|| Path::new(rel_path).file_name().and_then(|name| name.to_str()))?;
             Some(LastSessionFolder {
                 mode: browser_mode_from_str(item.get("mode").and_then(Value::as_str)).unwrap_or(BrowserMode::Flat),
