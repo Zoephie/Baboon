@@ -319,84 +319,8 @@ pub(in crate::app) fn icon_ink(color: Color32) -> (Color32, Color32) {
 /// `egui::Image::paint_at` would: the rect rounded to pixels and the SVG
 /// rasterized at exactly that pixel size.
 fn paint_icon_tinted(ui: &Ui, icon: ButtonIcon, rect: egui::Rect, color: Color32, tint: Color32) {
-    use egui::emath::GuiRounding as _;
-    let pixels_per_point = ui.pixels_per_point();
-    let rect = rect.round_to_pixels(pixels_per_point);
-    let pixels = (pixels_per_point * rect.size()).round();
-    if let Some(texture) = icon_texture(ui.ctx(), icon, color, rect.width(), pixels) {
-        let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-        ui.painter().image(texture, rect, uv, tint);
-        return;
-    }
-    let uri = button_icon_uri(ui.ctx(), icon, color, rect.width());
-    super::recoloured_icons::note_recoloured_uri(&uri);
-    egui::Image::from_bytes(uri, colorized_icon_bytes(icon, color))
-        .fit_to_exact_size(rect.size())
-        .tint(tint)
-        .paint_at(ui, rect);
-}
-
-/// The textures of recolored icons, by icon, color and pixel size, with the
-/// pass each was last painted in. Kept in the egui context whose textures
-/// they are.
-///
-/// The cache owns the handles, so a texture lives as long as its entry.
-/// Keeping only the id of a texture egui's loader made let it be freed under
-/// us: the loader drops an SVG's sizes that were not asked for in the last
-/// pass once a URI has two, and a cached id never asks again. The icon then
-/// painted nothing for the rest of the session.
-#[derive(Clone, Default)]
-struct IconTextures(HashMap<IconTextureKey, (egui::TextureHandle, u64)>);
-
-/// An icon, its ink, its size in pixels and the backdrop it was darkened
-/// for, if any.
-type IconTextureKey = (ButtonIcon, Color32, u32, u32, Option<Color32>);
-
-/// Passes an icon texture may go unpainted before a miss sweeps it out,
-/// so sizes left behind by a zoom or a monitor change do not pile up.
-const ICON_TEXTURE_UNUSED_PASSES: u64 = 600;
-
-/// The texture of `icon` recolored to `color` at `pixels`, once egui has
-/// rasterized it. Icons are painted on every frame, a dozen to a block
-/// header, and each used to format its URI and have egui's loaders hash it
-/// to find the texture; this is a lookup of a small key instead.
-fn icon_texture(
-    ctx: &egui::Context,
-    icon: ButtonIcon,
-    color: Color32,
-    size: f32,
-    pixels: Vec2,
-) -> Option<egui::TextureId> {
-    let key = (icon, color, pixels.x as u32, pixels.y as u32, icon_backdrop());
-    let id = egui::Id::unique("baboon_icon_textures");
-    let pass = ctx.cumulative_pass_nr();
-    let cached = ctx.data_mut(|data| {
-        let (texture, last_used) = data.get_temp_mut_or_default::<IconTextures>(id).0.get_mut(&key)?;
-        *last_used = pass;
-        Some(texture.id())
-    });
-    if cached.is_some() {
-        return cached;
-    }
-    let uri = button_icon_uri(ctx, icon, color, size);
-    super::recoloured_icons::note_recoloured_uri(&uri);
-    ctx.include_bytes(uri.clone(), colorized_icon_bytes(icon, color));
-    let size_hint = egui::load::SizeHint::Size {
-        width: key.2,
-        height: key.3,
-        maintain_aspect_ratio: false,
-    };
-    let Ok(egui::load::ImagePoll::Ready { image }) = ctx.try_load_image(&uri, size_hint) else {
-        return None;
-    };
-    let texture = ctx.load_texture(uri, image, egui::TextureOptions::default());
-    let texture_id = texture.id();
-    ctx.data_mut(|data| {
-        let textures = &mut data.get_temp_mut_or_default::<IconTextures>(id).0;
-        textures.retain(|_, (_, last_used)| pass <= *last_used + ICON_TEXTURE_UNUSED_PASSES);
-        textures.insert(key, (texture, pass));
-    });
-    Some(texture_id)
+    let id = super::icon_cache::IconId::Button { icon, backdrop: icon_backdrop() };
+    super::icon_cache::paint_icon(ui, id, color, rect, tint, || colorized_icon_svg(icon, color));
 }
 
 pub(in crate::app) fn button_icon_image(
@@ -406,10 +330,8 @@ pub(in crate::app) fn button_icon_image(
     size: f32,
 ) -> egui::Image<'static> {
     let (ink, alpha) = icon_ink(icon_color(icon, color));
-    let svg = colorized_icon_bytes(icon, ink);
-    let uri = button_icon_uri(ui.ctx(), icon, ink, size);
-    super::recoloured_icons::note_recoloured_uri(&uri);
-    egui::Image::from_bytes(uri, svg)
+    let id = super::icon_cache::IconId::Button { icon, backdrop: icon_backdrop() };
+    super::icon_cache::icon_image(ui.ctx(), id, ink, size, || colorized_icon_svg(icon, ink))
         .fit_to_exact_size(Vec2::splat(size))
         .tint(alpha)
 }
@@ -461,11 +383,10 @@ pub(in crate::app) fn accent_icon_text_button(
     ui.scope(|ui| {
         accent_visuals(ui, accent);
         let (color, alpha) = icon_ink(text_dark());
-        let uri = mono_icon_uri(ui.ctx(), icon, color);
-        super::recoloured_icons::note_recoloured_uri(&uri);
-        let image = egui::Image::from_bytes(uri, mono_icon_bytes(icon, color))
-        .fit_to_exact_size(Vec2::splat(BUTTON_ICON_SIZE))
-        .tint(alpha);
+        let id = super::icon_cache::IconId::ButtonMono(icon);
+        let image = super::icon_cache::icon_image(ui.ctx(), id, color, BUTTON_ICON_SIZE, || mono_icon_svg(icon, color))
+            .fit_to_exact_size(Vec2::splat(BUTTON_ICON_SIZE))
+            .tint(alpha);
         ui.add_enabled(
             enabled,
             egui::Button::image_and_text(image, label).min_size(Vec2::new(0.0, BUTTON_HEIGHT)),
@@ -489,38 +410,18 @@ fn accent_visuals(ui: &mut Ui, accent: ButtonAccent) {
 const ACCENT_IDLE_ALPHA: u8 = 64;
 const ACCENT_HOVER_ALPHA: u8 = 128;
 
-/// Where [`mono_icon_bytes`] is registered. egui picks its SVG loader by the
-/// `.svg` ending, so the marker goes before it.
-fn mono_icon_uri(ctx: &egui::Context, icon: ButtonIcon, color: Color32) -> String {
-    button_icon_uri(ctx, icon, color, BUTTON_ICON_SIZE).replace(".svg", "-mono.svg")
-}
-
-/// Colorized icon SVGs, made once per icon and color.
-type IconSvgCache = super::icon_cache::IconCache<(ButtonIcon, Color32)>;
-/// [`IconSvgCache`] keyed by the backdrop too: light mode darkens icons'
-/// colours to read on it, and each light theme has its own.
-type ThemedIconSvgCache = super::icon_cache::IconCache<(ButtonIcon, Color32, Option<Color32>)>;
-
-/// `icon` entirely in `color`, its own accent colors included.
-fn mono_icon_bytes(icon: ButtonIcon, color: Color32) -> egui::load::Bytes {
-    let bytes = MONO.with(|mono| {
-        mono.get_or_make((icon, color), || {
-                // Every colour the asset carries goes, whatever it is, so a
-                // new accent colour in an asset cannot survive on the fill.
-                let svg = recolored_icon_svg(icon, color);
-                let ink = svg_color(color);
-                let own: Vec<String> = hex_colors(&svg)
-                    .into_iter()
-                    .filter(|hex| !hex.eq_ignore_ascii_case(&ink))
-                    .map(str::to_owned)
-                    .collect();
-                own.into_iter()
-                    .fold(svg, |svg, hex| svg.replace(&hex, &ink))
-                    .into_bytes()
-                    .into()
-            })
-    });
-    egui::load::Bytes::Shared(bytes)
+/// `icon` entirely in `color`, its own accent colors included. Every colour
+/// the asset carries goes, whatever it is, so a new accent colour in an asset
+/// cannot survive on the fill.
+fn mono_icon_svg(icon: ButtonIcon, color: Color32) -> String {
+    let svg = recolored_icon_svg(icon, color);
+    let ink = svg_color(color);
+    let own: Vec<String> = hex_colors(&svg)
+        .into_iter()
+        .filter(|hex| !hex.eq_ignore_ascii_case(&ink))
+        .map(str::to_owned)
+        .collect();
+    own.into_iter().fold(svg, |svg, hex| svg.replace(&hex, &ink))
 }
 
 /// Menu shortcuts share a right edge and the same subdued styling throughout the app.
@@ -613,17 +514,6 @@ fn icon_color(icon: ButtonIcon, fallback: Color32) -> Color32 {
     }
 }
 
-/// [`colorized_icon_svg`], made once per icon and color. Icons are painted
-/// every frame and egui drops the bytes it is handed once it has the texture,
-/// so rebuilding the SVG each time (five passes over its text) was all waste:
-/// a sixth of a frame with one weapon tag open.
-fn colorized_icon_bytes(icon: ButtonIcon, color: Color32) -> egui::load::Bytes {
-    let bytes = COLORIZED.with(|colorized| {
-        colorized.get_or_make((icon, color, icon_backdrop()), || colorized_icon_svg(icon, color).into_bytes().into())
-    });
-    egui::load::Bytes::Shared(bytes)
-}
-
 /// [`recolored_icon_svg`], with the icon's own colours darkened in light
 /// mode, as tag icons are, so a green Add or a yellow star still reads on a
 /// white button. `color`, the icon's ink, is left as it is.
@@ -684,10 +574,6 @@ fn recolored_icon_svg(icon: ButtonIcon, color: Color32) -> String {
         .replace("#5CCC33", &color)
         .replace("white", &color)
         .replace("black", &color)
-}
-
-fn button_icon_uri(ctx: &egui::Context, icon: ButtonIcon, color: Color32, size: f32) -> String {
-    button_icon_uri_for_pixels_per_point_and_size(icon, color, ctx.pixels_per_point(), size)
 }
 
 /// The same selectable style as egui's text-only sort options, with an
@@ -1316,63 +1202,10 @@ fn nested_menu_button<R>(
     menu
 }
 
-#[cfg(test)]
-fn button_icon_uri_for_pixels_per_point(
-    icon: ButtonIcon,
-    color: Color32,
-    pixels_per_point: f32,
-) -> String {
-    button_icon_uri_for_pixels_per_point_and_size(icon, color, pixels_per_point, BUTTON_ICON_SIZE)
-}
-
-fn button_icon_uri_for_pixels_per_point_and_size(
-    icon: ButtonIcon,
-    color: Color32,
-    pixels_per_point: f32,
-    size: f32,
-) -> String {
-    let dpi = icon_dpi_bucket(pixels_per_point);
-    let pixels = (size * pixels_per_point).round().max(1.0) as u32;
-    format!(
-        "bytes://baboon_button_icons/{:?}-{:02x}{:02x}{:02x}{:02x}-dpi{dpi}-{pixels}px{}.svg",
-        icon,
-        color.r(),
-        color.g(),
-        color.b(),
-        color.a(),
-        icon_backdrop().map_or(String::new(), |on| format!("-on{:02x}{:02x}{:02x}", on.r(), on.g(), on.b()))
-    )
-}
-
 /// `color` as an SVG's `#rrggbb`. Its alpha is dropped, so a colour that may
 /// be see-through goes through [`icon_ink`] first.
 fn svg_color(color: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
-}
-
-fn icon_dpi_bucket(pixels_per_point: f32) -> u32 {
-    (pixels_per_point * 100.0).round().max(1.0) as u32
-}
-
-std::thread_local! {
-    static MONO: IconSvgCache = IconSvgCache::default();
-    static COLORIZED: ThemedIconSvgCache = ThemedIconSvgCache::default();
-}
-
-/// Drops every cached icon texture, for a theme that changed colours. Each is
-/// keyed by its colour, so after a change none would be asked for again, yet
-/// each stayed until 600 passes without use swept it out; dragging a colour
-/// in the Theme Editor piled up a set per step.
-pub(super) fn forget_icon_textures(ctx: &egui::Context) {
-    let id = egui::Id::unique("baboon_icon_textures");
-    ctx.data_mut(|data| data.remove::<IconTextures>(id));
-}
-
-/// Empties the recoloured button-icon SVGs, for a theme that changed colours.
-/// The textures made from them go with [`forget_icon_textures`].
-pub(super) fn forget_button_icon_svgs() {
-    MONO.with(|cache| cache.clear());
-    COLORIZED.with(|cache| cache.clear());
 }
 
 #[cfg(test)]
@@ -1397,23 +1230,8 @@ mod tests {
             (64, 128),
             "25% idle, 50% hovered"
         );
-        let uri = mono_icon_uri(
-            &egui::Context::default(),
-            ButtonIcon::Garbage,
-            Color32::WHITE,
-        );
-        assert!(uri.ends_with(".svg"), "egui loads it as an SVG: {uri}");
-        assert_ne!(
-            uri,
-            button_icon_uri(
-                &egui::Context::default(),
-                ButtonIcon::Garbage,
-                Color32::WHITE,
-                BUTTON_ICON_SIZE
-            )
-        );
         let white = Color32::WHITE;
-        let svg = String::from_utf8(mono_icon_bytes(ButtonIcon::Garbage, white).to_vec()).unwrap();
+        let svg = mono_icon_svg(ButtonIcon::Garbage, white);
         assert!(!svg.contains("#EB4747"));
         assert!(svg.contains("#ffffff"));
     }
@@ -1424,7 +1242,7 @@ mod tests {
     fn an_accent_icon_keeps_no_colour_but_its_ink() {
         let ink = Color32::from_rgb(1, 2, 3);
         for icon in [ButtonIcon::Garbage, ButtonIcon::Replace] {
-            let svg = String::from_utf8(mono_icon_bytes(icon, ink).to_vec()).unwrap();
+            let svg = mono_icon_svg(icon, ink);
             assert_eq!(hex_colors(&svg), vec!["#010203"], "{icon:?} keeps a colour of its own");
         }
         assert!(button_icon_svg(ButtonIcon::Replace).contains("#FFD138"));
@@ -1583,23 +1401,24 @@ mod tests {
         assert!(!svg.contains("#60DF20"));
     }
 
-    /// Painting an icon again hands egui the bytes made the first time, not
-    /// a fresh recoloring: icons are painted on every frame.
+    /// Painting an icon again paints the texture made the first time, not
+    /// a fresh recoloring: icons are painted on every frame. Another colour
+    /// is a texture of its own, and the one-colour accent image of the same
+    /// icon is never mistaken for it.
     #[test]
     fn a_colorized_icon_is_made_once_per_color() {
-        let shared = |color| match colorized_icon_bytes(ButtonIcon::Open, color) {
-            egui::load::Bytes::Shared(bytes) => bytes,
-            egui::load::Bytes::Static(_) => panic!("a recolored icon is not static"),
-        };
-        let first = shared(Color32::from_rgb(1, 2, 3));
-        assert_eq!(
-            &*first,
-            colorized_icon_svg(ButtonIcon::Open, Color32::from_rgb(1, 2, 3)).as_bytes()
-        );
-        assert!(Arc::ptr_eq(&first, &shared(Color32::from_rgb(1, 2, 3))));
-        let other = shared(Color32::from_rgb(4, 5, 6));
-        assert!(!Arc::ptr_eq(&first, &other));
-        assert!(std::str::from_utf8(&other).unwrap().contains("#040506"));
+        let ctx = egui::Context::default();
+        let mut textures = Vec::new();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = egui::Rect::from_min_size(egui::pos2(4.0, 4.0), Vec2::splat(BUTTON_ICON_SIZE));
+            for color in [Color32::from_rgb(1, 2, 3), Color32::from_rgb(1, 2, 3), Color32::from_rgb(4, 5, 6)] {
+                paint_button_icon_at(ui, ButtonIcon::Open, rect, color);
+            }
+            accent_icon_text_button(ui, ButtonAccent::Destructive, ButtonIcon::Open, "Open", true);
+            textures = super::super::icon_cache::cached(ui.ctx());
+        });
+        assert_eq!(textures.len(), 3, "{textures:?}");
+        assert!(textures.iter().any(|(key, _)| key.id == super::super::icon_cache::IconId::ButtonMono(ButtonIcon::Open)));
     }
 
     #[test]
@@ -1610,31 +1429,25 @@ mod tests {
         );
     }
 
+    /// An icon image is rasterised for its size at the display's scale.
     #[test]
-    fn button_icon_uri_changes_with_pixels_per_point() {
-        let low = button_icon_uri_for_pixels_per_point(ButtonIcon::Open, Color32::WHITE, 1.0);
-        let high = button_icon_uri_for_pixels_per_point(ButtonIcon::Open, Color32::WHITE, 2.0);
-        assert_ne!(low, high);
-        assert!(low.contains("dpi100"));
-        assert!(high.contains("dpi200"));
-    }
-
-    #[test]
-    fn button_icon_uri_changes_with_rendered_size() {
-        let small = button_icon_uri_for_pixels_per_point_and_size(
-            ButtonIcon::FolderOpen,
-            Color32::WHITE,
-            1.0,
-            16.0,
-        );
-        let large = button_icon_uri_for_pixels_per_point_and_size(
-            ButtonIcon::FolderOpen,
-            Color32::WHITE,
-            1.0,
-            32.0,
-        );
-        assert_ne!(small, large);
-        assert!(large.contains("32px"));
+    fn a_button_icon_image_is_rasterised_for_its_size_and_scale() {
+        let pixels = |scale, size| {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            let mut pixels = [0, 0];
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let image = button_icon_image(ui, ButtonIcon::FolderOpen, Color32::WHITE, size);
+                let egui::ImageSource::Texture(texture) = image.source(ui.ctx()) else {
+                    panic!("drawn from the icon cache");
+                };
+                pixels = ui.ctx().tex_manager().read().meta(texture.id).unwrap().size;
+            });
+            pixels
+        };
+        assert_eq!(pixels(1.0, 16.0), [16, 16]);
+        assert_eq!(pixels(2.0, 16.0), [32, 32]);
+        assert_eq!(pixels(1.0, 32.0), [32, 32]);
     }
 
     #[test]
@@ -1795,11 +1608,14 @@ mod tests {
     /// id cached, the icon painted nothing from then on.
     #[test]
     fn a_cached_icon_survives_a_text_button_with_the_same_icon_closing() {
+        use egui::load::BytesLoader as _;
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
         let mut painted = Vec::new();
+        let mut drawn = Vec::new();
         let mut freed = Vec::new();
-        for pass in 0..6 {
+        // The button comes and goes twice.
+        for pass in 0..9 {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 300.0))),
@@ -1810,7 +1626,7 @@ mod tests {
                     egui::CentralPanel::default().show(ui, |ui| {
                         let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::splat(BUTTON_ICON_SIZE));
                         paint_button_icon_at(ui, ButtonIcon::Clear, rect, destructive_icon());
-                        if (1..3).contains(&pass) {
+                        if (1..3).contains(&pass) || (5..7).contains(&pass) {
                             ui.add_space(40.0);
                             icon_text_button(ui, ButtonIcon::Clear, "Cancel", true);
                         }
@@ -1819,14 +1635,22 @@ mod tests {
             );
             freed.extend(output.textures_delta.free.iter().copied());
             output.textures_delta.clear();
-            let icon_textures = ctx.data(|data| {
-                data.get_temp::<IconTextures>(egui::Id::unique("baboon_icon_textures")).unwrap_or_default()
-            });
-            painted.extend(icon_textures.0.values().map(|(texture, _)| texture.id()));
+            drawn.extend(output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill_texture_id() != egui::TextureId::default() => {
+                    Some(rect.fill_texture_id())
+                }
+                _ => None,
+            }));
+            painted.extend(super::super::icon_cache::cached(&ctx).into_iter().map(|(_, texture)| texture));
         }
         painted.dedup();
         assert_eq!(painted.len(), 1, "one texture for the one cached icon: {painted:?}");
         assert!(!freed.contains(&painted[0]), "the cached icon's texture was freed: {freed:?}");
         assert!(ctx.tex_manager().read().meta(painted[0]).is_some());
+        // The button's image is the same icon at the same size and colour, so
+        // it draws the cached texture rather than one of its own.
+        assert!(drawn.len() > 9, "the button's image was drawn too: {drawn:?}");
+        assert!(drawn.iter().all(|texture| *texture == painted[0]), "{drawn:?}");
+        assert_eq!(ctx.loaders().include.byte_size(), 0, "no icon went through egui's loaders");
     }
 }

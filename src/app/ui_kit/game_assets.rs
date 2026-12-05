@@ -59,42 +59,24 @@ pub(in crate::app) fn tiny_game_icon(
     let dark = super::style::is_dark_mode();
     let (ink, alpha) = super::button_icons::icon_ink(super::style::text_dark());
     let [r, g, b, _] = ink.to_array();
-    let bytes = tiny_icon_svg(svg, [r, g, b], dark);
-    let pixels = (size * ctx.pixels_per_point()).round() as u32;
-    let uri = format!(
-        "bytes://tiny-game-icon-{name}-{r:02x}{g:02x}{b:02x}-{}-{pixels}px.svg",
-        if dark { "dark" } else { "light" }
-    );
-    super::recoloured_icons::note_recoloured_uri(&uri);
-    Some(egui::Image::from_bytes(uri, bytes).fit_to_exact_size(egui::vec2(size, size)).tint(alpha))
-}
-
-/// By icon, tint and state, the tiny icon's SVG bytes.
-type TinyIconSvgs = super::icon_cache::IconCache<(usize, [u8; 3], bool)>;
-
-std::thread_local! {
-    static TINY_ICON_SVGS: TinyIconSvgs = Default::default();
-}
-
-/// Empties the recoloured tiny game icons, for a theme that changed colours:
-/// each colouring was otherwise kept for good.
-pub(super) fn forget_tiny_icon_svgs() {
-    TINY_ICON_SVGS.with(|made| made.clear());
+    let id = super::icon_cache::IconId::TinyGame { name, dark };
+    Some(
+        super::icon_cache::icon_image(ctx, id, ink, size, || tiny_icon_svg(svg, [r, g, b], dark))
+            .fit_to_exact_size(egui::vec2(size, size))
+            .tint(alpha),
+    )
 }
 
 /// A tiny icon's artwork with `currentColor` in `color`, and its disc white
-/// in light themes. Each colouring is made once.
-fn tiny_icon_svg(svg: &'static str, color: [u8; 3], dark: bool) -> std::sync::Arc<[u8]> {
-    TINY_ICON_SVGS.with(|made| {
-        made.get_or_make((svg.as_ptr() as usize, color, dark), || {
-                let [r, g, b] = color;
-                let mut svg = svg.replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}"));
-                if !dark {
-                    svg = svg.replace(r#"fill="black" fill-opacity="0.5""#, r#"fill="white""#);
-                }
-                svg.into_bytes().into()
-            })
-    })
+/// in light themes.
+fn tiny_icon_svg(svg: &str, color: [u8; 3], dark: bool) -> String {
+    let [r, g, b] = color;
+    let svg = svg.replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}"));
+    if dark {
+        svg
+    } else {
+        svg.replace(r#"fill="black" fill-opacity="0.5""#, r#"fill="white""#)
+    }
 }
 
 /// The display name for a saved game id, which may be one this build does not
@@ -137,12 +119,12 @@ mod tests {
     #[test]
     fn tiny_engine_icons_follow_the_theme_but_odst_keeps_its_green() {
         let ce = include_root_str!("assets/Game Icons/tiny/Halo CE.svg");
-        let dark = String::from_utf8(tiny_icon_svg(ce, [1, 2, 3], true).to_vec()).unwrap();
+        let dark = tiny_icon_svg(ce, [1, 2, 3], true);
         assert!(dark.contains("#010203") && dark.contains(r#"fill="black""#));
-        let light = String::from_utf8(tiny_icon_svg(ce, [1, 2, 3], false).to_vec()).unwrap();
+        let light = tiny_icon_svg(ce, [1, 2, 3], false);
         assert!(light.contains("#010203") && !light.contains("black"));
         let odst = include_root_str!("assets/Game Icons/tiny/ODST.svg");
-        let light = String::from_utf8(tiny_icon_svg(odst, [1, 2, 3], false).to_vec()).unwrap();
+        let light = tiny_icon_svg(odst, [1, 2, 3], false);
         assert!(light.contains("#337326") && light.contains(r#"fill="white""#));
         assert_eq!(light.matches("#010203").count(), 1, "only ODST's ring follows the theme");
     }
