@@ -17,7 +17,7 @@ use crate::core::game::GameId;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-mod field_lines;
+pub(in crate::app::model_preview) mod field_lines;
 mod load;
 mod options;
 #[cfg(target_os = "macos")]

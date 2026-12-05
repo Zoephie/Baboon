@@ -45,6 +45,10 @@
 //! | `H2_SHOT_VISION` | VISR on, its ping counted from a frame before |
 //! | `H2_SHOT_NO_GAME` | The preview keeps no game, as one from a source that names none |
 //! | `H4_TEXTURES` | Reports each pass's samplers, and whether one is bound |
+//!
+//! The `shot` and `imposter_shots` tools are `#[ignore]`d, so a plain run
+//! reports them as ignored: run one with `cargo test --release <name> --
+//! --ignored` and its variable set.
 
 use crate::core::format::TagNameIndexExt as _;
 use super::super::*;
@@ -52,7 +56,7 @@ use super::gl::{headless_gl, headless_gl_recording, take_feedback_loops, take_gl
 use super::gl_state::gl_state;
 use crate::core::format::TagNameIndex;
 use crate::core::game::GameId;
-use crate::core::source::{TagEntry, TagEntryLocation, TagSource};
+use crate::core::source::TagSource;
 use eframe::egui;
 use eframe::glow::{self, HasContext as _};
 use std::sync::Arc;
@@ -261,24 +265,33 @@ pub(in crate::app::model_preview) struct Shot {
     pub(in crate::app::model_preview) kind: Option<String>,
 }
 
-/// `H2_SHOT_OBJECT`'s kinds: the object tag's extension and group.
+/// `H2_SHOT_OBJECT`'s kinds: each kind's name, its object tag's extension
+/// and group, and whether `h4_kit_sweep`'s `H4_KIT_OBJECTS` takes it.
+pub(super) const OBJECT_KINDS: [(&str, &str, &[u8; 4], bool); 14] = [
+    ("biped", "biped", b"bipd", true),
+    ("scenery", "scenery", b"scen", true),
+    ("machine", "device_machine", b"mach", true),
+    ("control", "device_control", b"ctrl", true),
+    ("crate", "crate", b"bloc", true),
+    ("giant", "giant", b"gint", true),
+    ("equipment", "equipment", b"eqip", true),
+    ("weapon", "weapon", b"weap", true),
+    ("vehicle", "vehicle", b"vehi", true),
+    ("effect_scenery", "effect_scenery", b"efsc", true),
+    ("projectile", "projectile", b"proj", true),
+    ("imposter", "imposter_model", b"impo", false),
+    ("decorator_set", "decorator_set", b"dctr", false),
+    ("detail_object_collection", "detail_object_collection", b"dobc", false),
+];
+
+/// [`OBJECT_KINDS`]' extension and group for `kind`; a biped for a name it
+/// lacks.
 fn object_kind(kind: &str) -> (&'static str, &'static [u8; 4]) {
-    match kind {
-        "scenery" => ("scenery", b"scen"),
-        "machine" => ("device_machine", b"mach"),
-        "control" => ("device_control", b"ctrl"),
-        "crate" => ("crate", b"bloc"),
-        "giant" => ("giant", b"gint"),
-        "equipment" => ("equipment", b"eqip"),
-        "weapon" => ("weapon", b"weap"),
-        "vehicle" => ("vehicle", b"vehi"),
-        "effect_scenery" => ("effect_scenery", b"efsc"),
-        "projectile" => ("projectile", b"proj"),
-        "imposter" => ("imposter_model", b"impo"),
-        "decorator_set" => ("decorator_set", b"dctr"),
-        "detail_object_collection" => ("detail_object_collection", b"dobc"),
-        _ => ("biped", b"bipd"),
-    }
+    let (_, extension, group, _) = OBJECT_KINDS
+        .iter()
+        .find(|(name, ..)| *name == kind)
+        .unwrap_or(&OBJECT_KINDS[0]);
+    (extension, group)
 }
 
 /// What [`render`] gives back of a shot.
@@ -355,13 +368,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
         ("render_model", b"mode")
     };
     let tag = load_referenced_tag_from_source(source, &shot.model, extension, *group).unwrap();
-    let entry = TagEntry {
-        key: format!("{}.{extension}", shot.model),
-        display_path: format!("{}.{extension}", shot.model),
-        group_tag: u32::from_be_bytes(*group),
-        group_name: Some(extension.to_owned()),
-        location: TagEntryLocation::LooseFile(file.with_extension(extension)),
-    };
+    let entry = super::kit::kit_entry(root, &shot.model, extension, *group);
     let settings = PreviewLoadSettings {
         weapon: options.weapon.clone(),
         secondary_weapon: options.secondary_weapon.clone(),
@@ -895,7 +902,24 @@ unsafe fn reset_bindings(gl: &glow::Context) {
 /// The size [`render`] shoots at.
 pub(in crate::app::model_preview) const SHOT_SIZE: [u32; 2] = [1000, 760];
 
+/// Saves a [`SHOT_SIZE`] shot (bottom row first) as a PNG, upright, making
+/// its folder; panics naming the path when either fails.
+pub(in crate::app::model_preview) fn save_shot_png(path: &std::path::Path, pixels: &[u8]) {
+    let row = SHOT_SIZE[0] as usize * 4;
+    let upright: Vec<u8> = pixels.chunks_exact(row).rev().flatten().copied().collect();
+    let image =
+        image::RgbaImage::from_raw(SHOT_SIZE[0], SHOT_SIZE[1], upright).expect("a whole shot");
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)
+            .unwrap_or_else(|error| panic!("{}: {error}", folder.display()));
+    }
+    image
+        .save(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
 #[test]
+#[ignore = "manual: set H2_SHOT (see the module doc)"]
 fn shot() {
     let Ok(shots) = std::env::var("H2_SHOT") else {
         return;
@@ -1139,10 +1163,7 @@ fn reach_decorators_cross_fade_between_levels() {
     if let Some(dir) = std::env::var_os("DECORATOR_SHOT_DIR") {
         let named = [("near_off", &near[0]), ("near_on", &near[1]), ("far_off", &far[0]), ("far_on", &far[1]), ("level_3", &level_3)];
         for (name, image) in named {
-            let row = SHOT_SIZE[0] as usize * 4;
-            let upright: Vec<u8> = image.chunks_exact(row).rev().flatten().copied().collect();
-            let image = image::RgbaImage::from_raw(SHOT_SIZE[0], SHOT_SIZE[1], upright).unwrap();
-            image.save(std::path::Path::new(&dir).join(format!("grass_arid_{name}.png"))).unwrap();
+            save_shot_png(&std::path::Path::new(&dir).join(format!("grass_arid_{name}.png")), image);
         }
     }
     assert!(differ(&near[0], &level_3) > 1_000, "the shown level swaps the model");
@@ -1409,6 +1430,7 @@ fn without_game_shaders_no_game_pass_draws() {
 /// Shoots Reach's banshee imposter on its own and beside its model, as PNGs
 /// in `BABOON_IMPOSTER_SHOTS`, with `BLAM_TEST_HREK` naming the kit's tags.
 #[test]
+#[ignore = "manual: set BABOON_IMPOSTER_SHOTS and BLAM_TEST_HREK"]
 fn imposter_shots() {
     let (Some(dir), Some(source)) = (
         std::env::var_os("BABOON_IMPOSTER_SHOTS"),
@@ -1441,9 +1463,6 @@ fn imposter_shots() {
         let pixels = render(&gl, &mut renderer, &source, &shot, &options).pixels;
         // Something drew: not every pixel is the background's.
         assert!(drawn_pixels(&pixels, shot_background(&options)) > 0, "banshee_{name}: nothing drawn");
-        let row = SHOT_SIZE[0] as usize * 4;
-        let upright: Vec<u8> = pixels.chunks_exact(row).rev().flatten().copied().collect();
-        let image = image::RgbaImage::from_raw(SHOT_SIZE[0], SHOT_SIZE[1], upright).unwrap();
-        image.save(dir.join(format!("banshee_{name}.png"))).unwrap();
+        save_shot_png(&dir.join(format!("banshee_{name}.png")), &pixels);
     }
 }

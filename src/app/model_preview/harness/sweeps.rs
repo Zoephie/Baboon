@@ -1,5 +1,7 @@
 //! Manual shader tools, each run by its own variable: one pass's inputs, and
 //! sweeps of a family's or a kit's passes through translation and the driver.
+//! Each is `#[ignore]`d, so a plain run reports it as ignored: run one with
+//! `cargo test --release <name> -- --ignored` and its variable set.
 
 use super::super::*;
 use super::gl::headless_gl;
@@ -10,9 +12,12 @@ use eframe::glow::{self, HasContext as _};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// What one pass reads: `H3_PASS=<family>|<template>|<entry>` and
-/// `BLAM_TEST_H3EK` to the tags folder.
+/// What one pass reads: `H3_PASS=<family>|<template>|<entry>`, or
+/// `H3_PASS=explicit|<file>` for one of the explicit shaders, and
+/// `BLAM_TEST_H3EK` to the tags folder (Reach's when the path holds `reach`,
+/// else Halo 3's). `H3_PASS_SOURCE` prints the GLSL too.
 #[test]
+#[ignore = "manual: set H3_PASS and BLAM_TEST_H3EK"]
 fn h3_pass_inputs() {
     use super::super::gen3::shaders::{Gen3Sources, VERTEX_SKINNED, read_h3_definition};
     let Ok(spec) = std::env::var("H3_PASS") else {
@@ -61,9 +66,12 @@ fn h3_pass_inputs() {
     }
 }
 
-/// Every template of a family through translation and the driver. Set
-/// `H3_SWEEP=<limit>` and `BLAM_TEST_H3EK` to the tags folder.
+/// Every template of one family through translation and the driver. Set
+/// `H3_SWEEP=<limit>` and `BLAM_TEST_H3EK` to the tags folder (ODST's or
+/// Reach's when the path holds `odst` or `reach`, else Halo 3's);
+/// `H3_FAMILY` names the family (default `shader`).
 #[test]
+#[ignore = "manual: set H3_SWEEP and BLAM_TEST_H3EK"]
 fn h3_sweep() {
     use super::super::gen3::shaders::{
         Gen3Sources, VERTEX_RIGID, VERTEX_SKINNED, read_h3_definition,
@@ -214,10 +222,16 @@ fn h3_sweep() {
     eprintln!("NOTE SWEEP good {good} translation {translation} compile {compile}");
 }
 
-/// Every Halo 4 material shader's object passes through translation and the
-/// driver. Set `H4_SWEEP=<limit>` and `BLAM_TEST_H4EK` to the tags folder;
-/// `H4_FOLDER` narrows to a folder under `shaders\material_shaders`.
+/// The object passes of the Halo 4 material shaders in one folder through
+/// translation and the driver. Set `H4_SWEEP=<limit>` and `BLAM_TEST_H4EK`
+/// to the tags folder. `H4_FOLDER` names the folder under
+/// `shaders\material_shaders` (default `materials`, so `decals`, `fx`,
+/// `screen` and `explicit_shaders` are not swept unless named);
+/// `H4_TECHNIQUES` the comma-separated techniques (default
+/// `albedo,static_probe,single_pass_single_probe`). `H4_DUMP=<needle>`
+/// replaces the sweep with the tokens around `<needle>` in the first tag.
 #[test]
+#[ignore = "manual: set H4_SWEEP and BLAM_TEST_H4EK"]
 fn h4_sweep() {
     use super::super::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
     use crate::core::hlsl::emit::Stage;
@@ -391,6 +405,7 @@ fn h4_sweep() {
 /// What one Halo 4 pass reads: `H4_PASS=<material_shader>|<technique>|<vertex pass>`
 /// and `BLAM_TEST_H4EK`. `H4_PASS_SOURCE` prints the GLSL too.
 #[test]
+#[ignore = "manual: set H4_PASS and BLAM_TEST_H4EK"]
 fn h4_pass_inputs() {
     use super::super::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
     use crate::core::hlsl::emit::Stage;
@@ -455,6 +470,7 @@ fn h4_pass_inputs() {
 /// link failures print as `h3 program:` and do not stop the draw, so the
 /// closing tally's "drew" counts every model that did not panic.
 #[test]
+#[ignore = "manual: set H4_KIT and BLAM_TEST_H4EK"]
 fn h4_kit_sweep() {
     let Ok(limit) = std::env::var("H4_KIT") else {
         return;
@@ -471,19 +487,6 @@ fn h4_kit_sweep() {
     // `H4_KIT_OBJECTS=1` takes the object tags instead, each by its kind:
     // their attachments, held weapons and effects load as well.
     let objects = std::env::var_os("H4_KIT_OBJECTS").is_some();
-    const KINDS: [(&str, &str); 11] = [
-        ("biped", "biped"),
-        ("vehicle", "vehicle"),
-        ("weapon", "weapon"),
-        ("equipment", "equipment"),
-        ("scenery", "scenery"),
-        ("crate", "crate"),
-        ("device_machine", "machine"),
-        ("device_control", "control"),
-        ("effect_scenery", "effect_scenery"),
-        ("giant", "giant"),
-        ("projectile", "projectile"),
-    ];
     let mut models: Vec<(String, Option<String>)> = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
@@ -497,8 +500,11 @@ fn h4_kit_sweep() {
                 continue;
             };
             let kind = if objects {
-                match KINDS.iter().find(|(known, _)| *known == extension) {
-                    Some((_, kind)) => Some((*kind).to_owned()),
+                match OBJECT_KINDS
+                    .iter()
+                    .find(|(_, known, _, swept)| *swept && *known == extension)
+                {
+                    Some((kind, ..)) => Some((*kind).to_owned()),
                     None => continue,
                 }
             } else if extension == "model" {

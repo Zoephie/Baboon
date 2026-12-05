@@ -40,17 +40,25 @@ pub(super) fn debug_text(value: &dyn std::fmt::Debug) -> String {
     text.0
 }
 
+/// FNV-1a's 64-bit offset basis: the hash of nothing.
+pub(in crate::app::model_preview) const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+/// FNV-1a's 64-bit prime.
+pub(in crate::app::model_preview) const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+/// One byte into an FNV-1a hash.
+pub(in crate::app::model_preview) fn fnv_step(hash: u64, byte: u8) -> u64 {
+    (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
+}
+
 /// FNV-1a, so a baseline means the same under any toolchain.
-fn fnv1a(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
+pub(in crate::app::model_preview) fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(FNV_OFFSET, |hash, byte| fnv_step(hash, *byte))
 }
 
 /// One line for a value: its name, the length of its `Debug` text and that
 /// text's hash.
 pub(super) fn line(out: &mut String, name: &str, text: &str) {
-    let _ = writeln!(out, "{name} {} {:016x}", text.len(), fnv1a(text));
+    let _ = writeln!(out, "{name} {} {:016x}", text.len(), fnv1a(text.as_bytes()));
 }
 
 /// Hashes a struct's compact `Debug` as it is written, a line per top-level
@@ -102,13 +110,13 @@ impl FieldLines<'_> {
     fn step(&mut self, byte: u8) {
         let (length, hash) = &mut self.whole;
         *length += 1;
-        *hash = (*hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        *hash = fnv_step(*hash, byte);
         if let Some(name) = &mut self.naming {
             if byte == b' ' && name.ends_with(':') {
                 name.pop();
                 let name = self.naming.take().unwrap_or_default().trim().to_owned();
                 self.finish_field();
-                self.field = Some((name, 0, 0xcbf2_9ce4_8422_2325));
+                self.field = Some((name, 0, FNV_OFFSET));
             } else {
                 name.push(char::from(byte));
             }
@@ -116,7 +124,7 @@ impl FieldLines<'_> {
         }
         if let Some((_, length, hash)) = &mut self.field {
             *length += 1;
-            *hash = (*hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            *hash = fnv_step(*hash, byte);
         }
         if self.quoted {
             match byte {
@@ -171,7 +179,7 @@ impl<'a> FieldLines<'a> {
             naming: None,
             braced: false,
             named: String::new(),
-            whole: (0, 0xcbf2_9ce4_8422_2325),
+            whole: (0, FNV_OFFSET),
             split: false,
         }
     }

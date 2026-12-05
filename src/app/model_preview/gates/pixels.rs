@@ -2,6 +2,8 @@
 //! keeps and leaves, in every look.
 
 use super::*;
+use super::field_lines::fnv1a;
+use super::super::harness::shot::save_shot_png;
 
 /// A game, whose kit [`kit_source`](super::super::harness::kit::kit_source)
 /// finds, and its objects by path and look.
@@ -140,22 +142,6 @@ const LOOKS: &[(&str, Look)] = &[
     }),
 ];
 
-/// Saves a shot as a PNG, upright.
-fn save_png(path: &std::path::Path, pixels: &[u8]) {
-    use super::super::harness::shot::SHOT_SIZE;
-    let row = SHOT_SIZE[0] as usize * 4;
-    let upright: Vec<u8> = pixels.chunks_exact(row).rev().flatten().copied().collect();
-    let image =
-        image::RgbaImage::from_raw(SHOT_SIZE[0], SHOT_SIZE[1], upright).expect("a whole shot");
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)
-            .unwrap_or_else(|error| panic!("{}: {error}", folder.display()));
-    }
-    image
-        .save(path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-}
-
 /// G-px, G-sim, G-gl and G-calls: each object of [`PIXEL_SET`], in each of
 /// [`LOOKS`], draws the same pixels as before, its slot keeps the same
 /// simulations (a line per field, under `sim/`), the paint leaves GL as it did
@@ -252,9 +238,7 @@ fn gate_pixels() {
         let mut calls = String::new();
         for (name, shown) in names.iter().zip(&images) {
             let log = shown.gl_calls.join("\n");
-            let hash = log.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-            });
+            let hash = fnv1a(log.as_bytes());
             let _ = writeln!(calls, "{name} {} {hash:016x}", shown.gl_calls.len());
             for row in shown.simulation.lines() {
                 let _ = writeln!(simulations, "{name} {row}");
@@ -263,12 +247,10 @@ fn gate_pixels() {
                 let _ = writeln!(gl_states, "{name} {row}");
             }
             let pixels = &shown.pixels;
-            let hash = pixels.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-                (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-            });
+            let hash = fnv1a(pixels);
             let _ = writeln!(snapshot, "{name} {hash:016x}");
             if bless {
-                save_png(
+                save_shot_png(
                     &px_dir.join(format!("{game:?}")).join(format!("{name}.png")),
                     pixels,
                 );
@@ -324,7 +306,7 @@ fn gate_pixels() {
             for (name, shown) in names.iter().zip(&images) {
                 let pixels = &shown.pixels;
                 if changed.contains(name) {
-                    save_png(
+                    save_shot_png(
                         &px_dir.join("changed")
                             .join(format!("{game:?}"))
                             .join(format!("{name}.png")),
