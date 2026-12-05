@@ -168,12 +168,17 @@ fn tag_read_warning_status(name: &str, warnings: &[String]) -> String {
 
 impl Baboon {
     pub(in crate::app) fn select_entry(&mut self, key: String, ctx: &egui::Context) {
-        self.kit_and_view(self.model.active).open_tag_pane(&key);
-        self.model.kits[self.model.active].selected_key = Some(key.clone());
+        self.select_entry_in(self.model.active, key, ctx);
+    }
+
+    /// [`Self::select_entry`] in kit `kit_index`, which need not have focus.
+    pub(in crate::app) fn select_entry_in(&mut self, kit_index: usize, key: String, ctx: &egui::Context) {
+        self.kit_and_view(kit_index).open_tag_pane(&key);
+        self.model.kits[kit_index].selected_key = Some(key.clone());
         // A tag the project has an overlay for opens from the project, not from
         // disk — otherwise reopening it would silently discard its edits.
-        if !self.load_campaign_overlay_for_key(self.model.active, &key) {
-            self.ensure_tag_loading(key, ctx);
+        if !self.load_campaign_overlay_for_key(kit_index, &key) {
+            let _ = self.load_tag_in(kit_index, key, ctx, false);
         }
     }
 

@@ -79,12 +79,14 @@ impl Baboon {
             self.settle_restored_kit(kit);
             return true;
         };
-        // The loader's active-kit helpers need its destination temporarily,
-        // but completion must not select a workspace tab or dismiss Home.
+        // `install_loaded_source` and the session restore still act on the
+        // active kit, so it points at the destination for the install; the
+        // rest of the install is addressed to `index`. Completion must not
+        // select a workspace tab or dismiss Home.
         let focused = self.model.active_kit_id();
         self.model.active = index;
         let loaded = result.is_ok();
-        let repaint = self.install_source_load_result(kit, result, recent_path, ctx);
+        let repaint = self.install_source_load_result(index, kit, result, recent_path, ctx);
         if let Some(index) = self.model.kit_index(focused) {
             self.model.active = index;
         }
@@ -96,8 +98,12 @@ impl Baboon {
         repaint
     }
 
+    /// Install a finished load into kit `index`. What this does itself is
+    /// addressed to `index`; `install_loaded_source` and the session restore
+    /// still act on the active kit, which the caller points at `index`.
     fn install_source_load_result(
         &mut self,
+        index: usize,
         kit: KitId,
         result: Result<LoadedSourceData, String>,
         recent_path: Option<PathBuf>,
@@ -113,10 +119,9 @@ impl Baboon {
         };
         // Check the outgoing project to disk before its source is replaced, and
         // refuse the switch if that fails rather than losing its edits.
-        let outgoing = self.model.active;
-        if self.model.current_source_is_campaign_project_capable(outgoing)
+        if self.model.current_source_is_campaign_project_capable(index)
             && let Err(error) =
-                self.checkpoint_campaign_project(outgoing, ctx.input(|input| input.time))
+                self.checkpoint_campaign_project(index, ctx.input(|input| input.time))
         {
             self.model.error(format!(
                 "Could not switch sources because the Campaign Evolved project checkpoint failed: {error}"
@@ -129,7 +134,7 @@ impl Baboon {
         // it, not before, or it would be wiped on the way in.
         let runtime_source_changed =
             loaded.source.is_container_set()
-                || self.model.kits[self.model.active]
+                || self.model.kits[index]
                     .source
                     .as_ref()
                     .is_some_and(|source| {
@@ -147,18 +152,17 @@ impl Baboon {
         self.install_loaded_source(loaded);
         // Every tag of the kit's old source is gone; another kit's popups
         // are not.
-        let kit = self.model.kits[self.model.active].id;
         self.close_tag_popups(kit, |_| true);
-        self.apply_loaded_source_identity(self.model.active, game);
+        self.apply_loaded_source_identity(index, game);
         if let Some((key, tag)) = initial_tag {
-            let mut kit = self.kit_and_view(self.model.active);
+            let mut kit = self.kit_and_view(index);
             kit.kit.parsed_tags.insert(key.clone(), TagDocument::clean(tag));
             kit.open_tag_pane(&key);
         }
-        let installed = self.model.active;
+        let installed = index;
         self.apply_pending_campaign_project(installed, ctx.input(|input| input.time), ctx);
         self.refresh_favorite_entries_for(installed);
-        self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
+        self.model.kits[installed].generation = self.model.kits[installed].generation.wrapping_add(1);
         let campaign_evolved = self.model.kits[installed]
             .source
             .as_ref()
@@ -182,23 +186,22 @@ impl Baboon {
         // A fresh source for this kit: none of its old index work applies.
         // Other kits' jobs are theirs, and are left running.
         self.model.kits[installed].index_jobs = IndexJobs::default();
-        let loose_folder_source = self.model.source().is_some_and(|source| {
+        let installed_source = self.model.kits[installed].source.as_ref();
+        let loose_folder_source = installed_source.is_some_and(|source| {
             source.game.is_some() && source.source.is_loose_folder()
         });
-        let has_cached_entries = self
-            .model.source()
-            .is_some_and(|source| !source.all_entries.is_empty());
+        let has_cached_entries = installed_source.is_some_and(|source| !source.all_entries.is_empty());
         if loose_folder_source {
             if has_cached_entries {
-                self.begin_refresh_entry_index(&ctx.clone());
+                self.begin_refresh_entry_index_in(installed, &ctx.clone());
             } else {
-                self.begin_scan_all_entries(&ctx.clone());
+                self.begin_scan_all_entries_in(installed, &ctx.clone(), "Indexing tags...");
             }
         } else {
             self.schedule_next_entry_index_refresh(installed, ctx);
         }
         self.finish_pending_session_restore(&ctx.clone());
-        self.finish_pending_command_line_launch(&ctx.clone());
+        self.finish_pending_command_line_launch(installed, &ctx.clone());
         false
     }
 
@@ -834,13 +837,6 @@ impl Baboon {
         Ok(true)
     }
 
-    /// Trigger a background full recursive scan of a LooseFolder source so
-    /// that Groups mode and search work without needing to expand every tree
-    /// node first. No-op if already scanning or source is not a LooseFolder.
-    pub(in crate::app) fn begin_scan_all_entries(&mut self, ctx: &egui::Context) {
-        self.begin_scan_all_entries_with_label(ctx, "Indexing tags...");
-    }
-
     /// Scans the active kit's folder; see [`Self::begin_scan_all_entries_in`].
     pub(in crate::app) fn begin_scan_all_entries_with_label(
         &mut self,
@@ -850,7 +846,11 @@ impl Baboon {
         self.begin_scan_all_entries_in(self.model.active, ctx, label);
     }
 
-    /// Scan `kit_index`'s folder, which need not be the focused kit: the Model
+    /// Trigger a background full recursive scan of `kit_index`'s loose folder,
+    /// so that Groups mode and search work without expanding every tree node
+    /// first. No-op if already scanning or the source is not a loose folder.
+    ///
+    /// The kit need not be the focused one: the Model
     /// and Bitmap Libraries ask for their own kit's scan. They used to call the
     /// active-kit version, which scanned whichever kit had focus and left
     /// theirs waiting for a scan it had recorded as requested.
