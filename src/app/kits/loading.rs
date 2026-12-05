@@ -544,6 +544,23 @@ pub(in crate::app) fn loaded_source_status(source: &LoadedSourceData) -> String 
 }
 
 impl Baboon {
+    /// Switch to the kit already showing `path`, saying so: `true` when one
+    /// was, and the load is not needed.
+    fn switch_to_kit_for(&mut self, path: &Path) -> bool {
+        if !self.open_kit_for(path) {
+            return false;
+        }
+        self.model.info(format!("Switched to {}", path.display()));
+        true
+    }
+
+    /// What a loader hands its worker: the channel, the kit the load lands in
+    /// (the active one, reserved by [`Self::open_kit_for`]), and the default
+    /// tag names.
+    pub(in crate::app) fn source_load_parts(&self) -> (Sender<WorkerMessage>, KitId, Arc<TagNameIndex>) {
+        (self.tx.clone(), self.model.active_kit_id(), self.model.default_names.clone())
+    }
+
     pub(in crate::app) fn begin_load_single(&mut self, ctx: &egui::Context) {
         let Some(path) = rfd::FileDialog::new().set_title("Load Tag").pick_file() else {
             return;
@@ -554,13 +571,10 @@ impl Baboon {
     /// Loads the tag file at `path` into a reserved kit on a worker; the
     /// result lands through `handle_source_loaded`.
     pub(in crate::app) fn begin_load_single_path(&mut self, path: PathBuf, ctx: &egui::Context) {
-        if self.open_kit_for(&path) {
-            self.model.info(format!("Switched to {}", path.display()));
+        if self.switch_to_kit_for(&path) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         self.model.info(format!("Loading {}", path.display()));
         spawn_source_load(&tx, ctx, kit, None, move || {
             load_single_file(path, &names).map_err(|e| e.to_string())
@@ -596,13 +610,10 @@ impl Baboon {
             self.load_custom_editing_kit_profile(profile, ctx);
             return;
         }
-        if self.open_kit_for(&path) {
-            self.model.info(format!("Switched to {}", path.display()));
+        if self.switch_to_kit_for(&path) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         let definitions_root = locate_definitions_root();
         let ek_folder_aliases = self.model.prefs.ek_folder_aliases.clone();
         let folder_info = match resolve_folder_root(&path, &ek_folder_aliases) {
@@ -654,13 +665,10 @@ impl Baboon {
     /// Loads the cache file at `path` into a reserved kit on a worker; the
     /// result lands through `handle_source_loaded`.
     pub(in crate::app) fn begin_load_monolithic_path(&mut self, path: PathBuf, ctx: &egui::Context) {
-        if self.open_kit_for(&path) {
-            self.model.info(format!("Switched to {}", path.display()));
+        if self.switch_to_kit_for(&path) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         self.model.info(format!("Opening {}", path.display()));
         let recent_path = clean_recent_path(&path);
         spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
@@ -682,13 +690,10 @@ impl Baboon {
     /// Mounts a single IoStore container (`.utoc`) off the UI thread; completion
     /// is reported through `WorkerMessage::SourceLoaded` like the other loaders.
     pub(in crate::app) fn begin_load_iostore_container_path(&mut self, path: PathBuf, ctx: &egui::Context) {
-        if self.open_kit_for(&path) {
-            self.model.info(format!("Switched to {}", path.display()));
+        if self.switch_to_kit_for(&path) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         let definitions_root = locate_definitions_root();
         // Mount the container against the install's `Paks` directory. A mod
         // installed in `Paks/~mods` carries no directory index of its own, and
@@ -712,13 +717,10 @@ impl Baboon {
         requested: &Path,
         ctx: &egui::Context,
     ) {
-        if self.open_kit_for(requested) {
-            self.model.info(format!("Switched to {}", requested.display()));
+        if self.switch_to_kit_for(requested) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         let definitions_root = locate_definitions_root();
         self.model.info(format!("Mounting containers in {}", paks_dir.display()));
         let recent_path = clean_recent_path(requested);
