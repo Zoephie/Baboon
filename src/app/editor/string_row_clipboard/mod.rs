@@ -556,7 +556,9 @@ fn read_paste_payload(
         // as well, which meant a menu opening could quietly end the app's copy mode from
         // inside a draw (WP07d-01).
         if cut(ctx).is_some_and(|active| active.data.token == data.token) && (data.classic != (list.storage == Storage::Classic) || data.hud != (list.storage == Storage::HudMessages)) { return None; }
-        if !data.classic && !data.hud && list.storage == Storage::Multilingual && data.languages.iter().all(|name| !list.languages.iter().any(|language| language_key(name) == language_key(&language.name))) { return None; }
+        let shares_a_language = data.languages.iter()
+            .any(|name| list.languages.iter().any(|language| language_key(name) == language_key(&language.name)));
+        if !data.classic && !data.hud && list.storage == Storage::Multilingual && !shares_a_language { return None; }
         return Some(std::sync::Arc::new(data));
     }
     // Same: a clipboard holding foreign text ends a stale cut, but that is the check
@@ -587,7 +589,9 @@ pub(in crate::app) fn external(text: &str, list: &StringList, language: usize, s
         let shown = super::string_list::shown_input(cells.last().unwrap(), syntax);
         let text = strings::parse_shown(&shown, syntax).map_err(|_| "The clipboard contains an unsupported keyword or invalid string escape.".to_owned())?;
         let id = (expected == 2).then(|| cells[0].clone());
-        if id.as_deref().is_some_and(|id| !id.is_empty() && (id.trim() != id || id.contains(['\r', '\n']))) { return Err("A String ID cannot contain line breaks or surrounding whitespace.".to_owned()); }
+        if id.as_deref().is_some_and(|id| !id.is_empty() && (id.trim() != id || id.contains(['\r', '\n']))) {
+            return Err("A String ID cannot contain line breaks or surrounding whitespace.".to_owned());
+        }
         Ok(Row { id, texts: vec![Some(text)] })
     }).collect::<Result<Vec<_>, String>>()?;
     Ok(RowData { hud: list.storage == Storage::HudMessages, token: uuid::Uuid::new_v4().to_string(), classic: expected == 1,

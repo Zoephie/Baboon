@@ -129,7 +129,11 @@ impl Baboon {
         let syntax = list.storage.text_syntax(self.row_syntax(index));
         match command.request.action.clone() {
             RowAction::Copy { cut: cutting } => {
-                if cutting && list.storage == Storage::HudMessages && self.hud_message_usage(index, &command.document.key).locked(self.model.prefs.expert_mode) { return Err(super::super::hud_messages::EXPERT_REQUIRED.to_owned()); }
+                let locked_hud = list.storage == Storage::HudMessages
+                    && self.hud_message_usage(index, &command.document.key).locked(self.model.prefs.expert_mode);
+                if cutting && locked_hud {
+                    return Err(super::super::hud_messages::EXPERT_REQUIRED.to_owned());
+                }
                 if cutting && self.model.editing_kit_is_read_only(index) { return Err("This tag is read-only.".to_owned()); }
                 let indices: BTreeSet<_> = command.request.selected.iter().copied().filter(|&index| index < list.entries.len()).collect();
                 if indices.is_empty() { return Ok(()); }
@@ -215,12 +219,19 @@ impl Baboon {
                     // so drop the dead ones here before adding another.
                     let model = &self.model;
                     self.editor.string_row_links.retain(|link| link_is_live(link, model));
-                    self.editor.string_row_links.push(LinkedMove { documents: [linked[0].0.clone(), linked[1].0.clone()], steps: [linked[0].1, linked[1].1], redo: false });
+                    self.editor.string_row_links.push(LinkedMove {
+                        documents: [linked[0].0.clone(), linked[1].0.clone()],
+                        steps: [linked[0].1, linked[1].1],
+                        redo: false,
+                    });
                 }
                 let clipboard_error = if active.is_some() { consume_cut(ctx, &data).err() } else { None };
                 super::super::string_list::select_pasted_rows(ctx, &command.request.scope, &command.document.key, plan.selected);
-                if !self.search.find.query.strings.as_ref().is_some_and(|options| options.selected_rows)
-                    && self.search.find.string_context.as_ref().is_some_and(|context| context.kit == command.document.kit && context.tag_key == command.document.key) { self.search.find.filter_results = false; }
+                let finding_here = self.search.find.string_context.as_ref()
+                    .is_some_and(|context| context.kit == command.document.kit && context.tag_key == command.document.key);
+                if !self.search.find.query.strings.as_ref().is_some_and(|options| options.selected_rows) && finding_here {
+                    self.search.find.filter_results = false;
+                }
                 let kind = if unsupported.is_empty() && missing.is_empty() { StatusKind::Info } else { StatusKind::Warning };
                 self.model.set_status(Status::new(kind, pasted_rows_status(&unsupported, &missing)));
                 if active.is_none() && cut_before.as_deref() == Some(data.token.as_str()) {
@@ -228,9 +239,9 @@ impl Baboon {
                     self.model.status.escalate(StatusKind::Warning);
                 }
                 if let Some(error) = clipboard_error {
-            let _ = write!(self.model.status, " {error}");
-            self.model.status.escalate(StatusKind::Error);
-        }
+                    let _ = write!(self.model.status, " {error}");
+                    self.model.status.escalate(StatusKind::Error);
+                }
             }
         }
         Ok(())
@@ -288,7 +299,11 @@ impl Baboon {
                 return true;
             }
             if stack.last().is_none_or(|snapshot| snapshot.id != link.steps[i]) {
-                self.model.warning(if redo { "Redo the earlier steps in the other tag before redoing this linked move." } else { "Undo the newer edits in the other tag before undoing this linked move." }.to_owned());
+                self.model.warning(if redo {
+                    "Redo the earlier steps in the other tag before redoing this linked move."
+                } else {
+                    "Undo the newer edits in the other tag before undoing this linked move."
+                }.to_owned());
                 return true;
             }
             if self.model.editing_kit_is_read_only(indices[i]) { self.model.warning("Both tags must be writable to undo this linked move."); return true; }
