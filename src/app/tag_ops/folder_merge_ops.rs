@@ -250,18 +250,26 @@ fn validate_rename_roots(
     Ok(())
 }
 
+/// What a Move Selected Items? review is about: each `(source, destination)`
+/// moved, the kit's entries before the move, and every tag whose references
+/// the move fixes, as keys.
+struct MoveScope<'a> {
+    roots: &'a [(PathBuf, PathBuf)],
+    entries: &'a [TagEntry],
+    referrers: &'a HashSet<String>,
+}
+
 /// The Move Selected Items? review: the moved items, the folder they move
-/// to, and every tag whose references the move fixes (`referrers`, as keys).
+/// to, and every tag whose references the move fixes.
 fn move_review(
     root: &Path,
     data: Option<&Path>,
-    roots: &[(PathBuf, PathBuf)],
-    entries: &[TagEntry],
-    referrers: &HashSet<String>,
     game: Option<GameId>,
+    scope: MoveScope<'_>,
     conflicts: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> ReviewKind {
+    let MoveScope { roots, entries, referrers } = scope;
     // Where each selected tag would go. A clash settled by Keep Both changes
     // that afterwards; applying checks the scripts again.
     let planned: Vec<(String, String)> = entries
@@ -468,10 +476,8 @@ fn run_batch(
                 move_review(
                     root,
                     context.data.as_deref(),
-                    roots,
-                    &all_before,
-                    &referrers,
                     game,
+                    MoveScope { roots, entries: &all_before, referrers: &referrers },
                     conflicts,
                     &cancelled,
                 ),
