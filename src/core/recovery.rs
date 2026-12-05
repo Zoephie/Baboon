@@ -195,7 +195,7 @@ pub(crate) fn prepare_batch(
             contents: "files (check this folder for recovered contents)",
         };
         let text = serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?;
-        fs::write(batch.join("recovery-info.json"), text)
+        crate::core::fs_atomic::write_atomic(&batch.join("recovery-info.json"), &text)
             .map_err(|e| format!("Could not record recovery information: {e}"))?;
         let destination = batch.join("files").join(relative);
         fs::create_dir_all(destination.parent().ok_or("Invalid recovery path")?)
@@ -241,9 +241,9 @@ pub(crate) fn prepare_batch_paths(
         serde_json::from_slice(&fs::read(&manifest).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
     info["original_relative_paths"] = serde_json::to_value(paths).map_err(|e| e.to_string())?;
-    fs::write(
-        manifest,
-        serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?,
+    crate::core::fs_atomic::write_atomic(
+        &manifest,
+        &serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     Ok(files)

@@ -1,3 +1,4 @@
+use crate::core::format::TagNameIndexExt as _;
 use super::super::{
     KitStamp, ModelPreviewData, RenderModel, RenderModelPreviewRegion, read_entry, tag_path,
 };

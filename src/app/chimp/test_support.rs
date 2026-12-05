@@ -295,14 +295,8 @@ fn synthetic_package(
         CE_HEADER_VERSION,
     )
     .expect("the bare synthetic header writes");
-    let mut header = FZenPackageHeader::deserialize(
-        &mut Cursor::new(&bytes),
-        None,
-        CE_TOC_VERSION,
-        CE_HEADER_VERSION,
-        None,
-    )
-    .expect("the bare synthetic header reopens");
+    let mut header = FZenPackageHeader::from_ce_bytes(&bytes)
+        .expect("the bare synthetic header reopens");
     let mut slots = imports.to_vec();
     slots.push(ImportSlot::Package(ImportTarget {
         package: SYNTHETIC_CLASS_PACKAGE.to_owned(),

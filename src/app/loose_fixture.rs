@@ -5,6 +5,7 @@
 //! folder load installs one. The save, close, browser and refactor flows then
 //! run against files a test can read back, without any editing kit installed.
 
+use crate::core::format::TagNameIndexExt as _;
 use super::*;
 use crate::app::references::build_reverse_dependency_index;
 use crate::core::document::apply::{DeferredOps, UndoStep};

@@ -256,7 +256,7 @@ impl ThemeDraft {
             .as_deref()
             .and_then(|text| patch_colors(&self.id, text, &self.file))
             .unwrap_or_else(|| file_text(&self.file));
-        std::fs::write(&path, &text).map_err(|error| {
+        crate::core::fs_atomic::write_atomic(&path, text.as_bytes()).map_err(|error| {
             SaveError::Failed(format!("could not write {}: {error}", path.display()))
         })?;
         self.fingerprint = Fingerprint::of(&path);
@@ -347,7 +347,7 @@ impl ThemeDraft {
         }
         std::fs::create_dir_all(folder)
             .map_err(|error| format!("could not make {}: {error}", folder.display()))?;
-        std::fs::write(&path, self.save_as_text(name))
+        crate::core::fs_atomic::write_atomic(&path, self.save_as_text(name).as_bytes())
             .map_err(|error| format!("could not write {}: {error}", path.display()))?;
         Ok((id, path))
     }

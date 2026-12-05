@@ -647,7 +647,6 @@ mod tests {
         use blam_tags::iostore::object::export::read_export_in;
         use blam_tags::iostore::package::builder::read_payloads;
         use blam_tags::iostore::package::zen::FZenPackageHeader;
-        use std::io::Cursor;
         use std::time::Instant;
 
         let root = std::env::var("BABOON_PROBE_PAKS").expect("BABOON_PROBE_PAKS");
@@ -676,13 +675,7 @@ mod tests {
             read += started.elapsed().as_secs_f64();
 
             let started = Instant::now();
-            let Ok(header) = FZenPackageHeader::deserialize(
-                &mut Cursor::new(&bytes),
-                None,
-                blam_tags::iostore::world::CE_TOC_VERSION,
-                blam_tags::iostore::world::CE_HEADER_VERSION,
-                None,
-            ) else {
+            let Ok(header) = FZenPackageHeader::from_ce_bytes(&bytes) else {
                 continue;
             };
             let Ok(payloads) = read_payloads(&header, &bytes) else {

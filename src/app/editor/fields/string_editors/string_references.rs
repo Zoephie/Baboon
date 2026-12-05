@@ -483,6 +483,7 @@ pub(super) fn draw_row(
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
     use crate::app::loose_fixture::LooseKit;
     use blam_tags::classic::ClassicEngine;

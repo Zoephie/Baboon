@@ -1268,6 +1268,7 @@ pub(in crate::app) fn extract_scenario_geometry(
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
     use blam_tags::JmsFile;
     use blam_tags::game::Game;

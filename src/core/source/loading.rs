@@ -1,5 +1,6 @@
 //! Tag source loading and source-aware tag reads.
 
+use crate::core::format::TagNameIndexExt as _;
 use super::*;
 use crate::core::document::disk::DiskStamp;
 
@@ -911,29 +912,9 @@ pub fn read_shipped_entry_bytes(source: &TagSource, entry: &TagEntry) -> Result<
 /// change about the game?" answer has to come from here, because [`read_entry`]
 /// deliberately reads what the *game* would load, mods included.
 pub fn read_shipped_entry(source: &TagSource, entry: &TagEntry) -> Result<Option<TagFile>> {
-    let (
-        TagEntryLocation::Container { rel_path, .. },
-        TagSource::IoStoreContainerSet {
-            containers,
-            shipped,
-            ..
-        },
-    ) = (&entry.location, source)
-    else {
+    let Some(bytes) = read_shipped_entry_bytes(source, entry)? else {
         return Ok(None);
     };
-    let Some(index) = shipped.container_for(rel_path) else {
-        return Ok(None);
-    };
-    let mounted = containers
-        .get(index)
-        .context("shipped container index out of range")?;
-    let bytes = mounted.archive.read(rel_path).map_err(|e| {
-        anyhow!(
-            "failed to read {rel_path} from {}: {e}",
-            mounted.chunk_label
-        )
-    })?;
     TagFile::read_from_bytes(&bytes)
         .map(Some)
         .map_err(|e| anyhow!("failed to parse {}: {e}", entry.display_path))
@@ -1077,21 +1058,7 @@ pub fn read_tag_at_path(
     definitions_root: Option<&Path>,
     group_tag: u32,
 ) -> Result<TagFile> {
-    let bytes = std::fs::read(path)?;
-    if blam_tags::halo5::looks_like_halo5(&bytes) {
-        return read_halo5_with_layout(&bytes, group_tag);
-    }
-    if ClassicHeader::parse(&bytes).is_some() {
-        let game = game.context("classic tag requires a detected game profile")?;
-        let definitions_root =
-            definitions_root.context("classic tag requires a definitions root")?;
-        let def_path = classic_layout_path(definitions_root, game, group_tag)?;
-        let layout = TagLayout::from_json(&def_path)
-            .with_context(|| format!("failed to load classic layout {}", def_path.display()))?;
-        return read_classic_tag_file(&bytes, layout)
-            .map_err(|error| anyhow::anyhow!("failed to decode classic tag: {error}"));
-    }
-    TagFile::read(path).map_err(Into::into)
+    read_tag_from_bytes(&std::fs::read(path)?, game, definitions_root, group_tag)
 }
 
 /// Re-parse in-memory tag bytes, honoring classic (Halo CE / Halo 2) format.

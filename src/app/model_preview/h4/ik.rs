@@ -214,6 +214,7 @@ impl PoseSolver for H4IkSet {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::H4IkSet;
     use crate::app::model_preview::harness::kit::kit_root;
     use crate::app::model_preview::reach::ik::ReachIkChains;

@@ -752,6 +752,7 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
     use crate::app::kits::loading::loaded_source_status;
     use crate::app::tag_ops::new_tag::new_container_package;

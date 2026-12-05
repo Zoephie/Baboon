@@ -157,14 +157,8 @@ pub(super) fn decode_chimp_exports(
     provider: &PackageProvider,
     bytes: &[u8],
 ) -> Result<DecodedPackage, String> {
-    let header = FZenPackageHeader::deserialize(
-        &mut Cursor::new(&bytes),
-        None,
-        CE_TOC_VERSION,
-        CE_HEADER_VERSION,
-        None,
-    )
-    .map_err(|error| format!("Could not parse {}: {error:#}", provider.entry_path))?;
+    let header = FZenPackageHeader::from_ce_bytes(bytes)
+        .map_err(|error| format!("Could not parse {}: {error:#}", provider.entry_path))?;
     let payloads = read_payloads(&header, bytes)
         .map_err(|error| format!("Could not split {}: {error:#}", provider.entry_path))?;
     let names = header.name_map.names();
@@ -772,56 +766,12 @@ fn chimp_package_type(world: &World, header: &FZenPackageHeader) -> Option<Strin
 }
 
 pub(super) fn index_chimp_package_types(world: &World) -> ChimpTypeIndex {
-    // Most Zen package headers fit in one 64 KiB IoStore compression block.
-    // Only retry with the former 1 MiB window (and finally the whole package)
-    // for the uncommon large header. This avoids decompressing sixteen blocks
-    // for every package while preserving the existing fallback behavior.
-    const HEADER_PREFIXES: [usize; 2] = [64 * 1024, 1024 * 1024];
-    index_chimp_package_types_with_prefixes(world, &HEADER_PREFIXES)
-}
-
-fn index_chimp_package_types_with_prefixes(
-    world: &World,
-    header_prefixes: &[usize],
-) -> ChimpTypeIndex {
     let mut package_types = Vec::with_capacity(world.packages().len());
     let mut type_counts = BTreeMap::new();
     let mut failures = 0usize;
     for package in world.packages() {
-        let result = (|| {
-            let provider = package.active_provider()?;
-            let archive = world.archives().get(provider.container)?;
-            let mut header = None;
-            for &max_bytes in header_prefixes {
-                let prefix = archive.read_prefix(&provider.entry_path, max_bytes).ok()?;
-                if let Ok(decoded) = FZenPackageHeader::deserialize(
-                    &mut Cursor::new(&prefix),
-                    None,
-                    CE_TOC_VERSION,
-                    CE_HEADER_VERSION,
-                    None,
-                ) {
-                    header = Some(decoded);
-                    break;
-                }
-                if prefix.len() < max_bytes {
-                    break;
-                }
-            }
-            let header = header.or_else(|| {
-                world.read_provider(provider).ok().and_then(|bytes| {
-                    FZenPackageHeader::deserialize(
-                        &mut Cursor::new(bytes),
-                        None,
-                        CE_TOC_VERSION,
-                        CE_HEADER_VERSION,
-                        None,
-                    )
-                    .ok()
-                })
-            })?;
-            chimp_package_type(world, &header)
-        })();
+        let result = chimp_package_header(world, package)
+            .and_then(|header| chimp_package_type(world, &header));
         if let Some(class) = &result {
             *type_counts.entry(class.clone()).or_insert(0) += 1;
         } else {
@@ -834,6 +784,16 @@ fn index_chimp_package_types_with_prefixes(
         type_counts,
         failures,
     }
+}
+
+/// A mounted package's Zen header, read through the engine's prefix ladder:
+/// most headers fit in one 64 KiB IoStore compression block, so the larger
+/// reads (1 MiB, then the whole package) are the exception. `None` when the
+/// package has no active provider or its header does not parse.
+fn chimp_package_header(world: &World, package: &PackageRecord) -> Option<FZenPackageHeader> {
+    let provider = package.active_provider()?;
+    let archive = world.archives().get(provider.container)?;
+    archive.read_zen_header(&provider.entry_path).ok()
 }
 
 /// What a sweep for "who imports this package" found.
@@ -859,42 +819,13 @@ pub(in crate::app) struct ChimpReferrerScan {
 /// mount, and it uses the same prefix ladder: most Zen headers fit in one
 /// 64 KiB compression block, so the larger reads are the exception.
 pub(super) fn scan_chimp_referrers(world: &World, target: &str) -> ChimpReferrerScan {
-    const HEADER_PREFIXES: [usize; 2] = [64 * 1024, 1024 * 1024];
     let mut scan = ChimpReferrerScan::default();
     for package in world.packages() {
         if package.name.eq_ignore_ascii_case(target) {
             continue;
         }
         scan.scanned += 1;
-        let header = (|| {
-            let provider = package.active_provider()?;
-            let archive = world.archives().get(provider.container)?;
-            for &max_bytes in &HEADER_PREFIXES {
-                let prefix = archive.read_prefix(&provider.entry_path, max_bytes).ok()?;
-                if let Ok(decoded) = FZenPackageHeader::deserialize(
-                    &mut Cursor::new(&prefix),
-                    None,
-                    CE_TOC_VERSION,
-                    CE_HEADER_VERSION,
-                    None,
-                ) {
-                    return Some(decoded);
-                }
-                if prefix.len() < max_bytes {
-                    break;
-                }
-            }
-            world.read_provider(provider).ok().and_then(|bytes| {
-                FZenPackageHeader::deserialize(
-                    &mut Cursor::new(bytes),
-                    None,
-                    CE_TOC_VERSION,
-                    CE_HEADER_VERSION,
-                    None,
-                )
-                .ok()
-            })
-        })();
+        let header = chimp_package_header(world, package);
         let Some(header) = header else {
             scan.unreadable += 1;
             continue;
@@ -1581,13 +1512,18 @@ mod tests {
 
     #[test]
     #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
-    fn real_fast_type_index_matches_legacy_window() {
+    fn real_header_ladder_matches_the_whole_package() {
         let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
-        let fast = index_chimp_package_types_with_prefixes(&world, &[64 * 1024, 1024 * 1024]);
-        let legacy = index_chimp_package_types_with_prefixes(&world, &[1024 * 1024]);
-        assert_eq!(fast.package_types, legacy.package_types);
-        assert_eq!(fast.type_counts, legacy.type_counts);
-        assert_eq!(fast.failures, legacy.failures);
+        for package in world.packages() {
+            let fast = chimp_package_header(&world, package)
+                .and_then(|header| chimp_package_type(&world, &header));
+            let whole = package
+                .active_provider()
+                .and_then(|provider| world.read_provider(provider).ok())
+                .and_then(|bytes| FZenPackageHeader::from_ce_bytes(&bytes).ok())
+                .and_then(|header| chimp_package_type(&world, &header));
+            assert_eq!(fast, whole, "{}", package.name);
+        }
     }
 }

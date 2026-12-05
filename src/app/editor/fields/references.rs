@@ -1085,6 +1085,7 @@ pub(in crate::app) fn draw_foundation_flags_row(
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
 
     /// A block-flags label is an element's name, so `#` or `!` in it is

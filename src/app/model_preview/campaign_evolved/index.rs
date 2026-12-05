@@ -2,12 +2,10 @@
 
 use super::super::spawn_background;
 use super::MountedContainer;
-use super::export::{CEV_CV, CEV_HV};
 use blam_tags::iostore::IoStoreArchive;
 use blam_tags::iostore::ue_types::FPackageObjectIndex;
 use blam_tags::iostore::zen::FZenPackageHeader;
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// Heuristic: is this a first-person hand/body model (`spartans_fp`,
@@ -37,16 +35,7 @@ pub(super) fn cev_find_character_root(
         let Some(e) = c.archive.entries().get(*entry) else {
             continue;
         };
-        let Ok(bytes) = c.archive.read(&e.path) else {
-            continue;
-        };
-        let Ok(hdr) = FZenPackageHeader::deserialize(
-            &mut Cursor::new(&bytes[..]),
-            None,
-            CEV_CV,
-            CEV_HV,
-            None,
-        ) else {
+        let Some(hdr) = cev_read_header(&c.archive, &e.path) else {
             continue;
         };
         let hit = hdr.imported_package_names.iter().any(|p| {
@@ -299,18 +288,12 @@ pub(super) fn cev_path_index(containers: &[MountedContainer]) -> Arc<CevPathInde
     built.unwrap_or_else(|never| match never {})
 }
 
-/// Parse a package's Zen header cheaply — decode only the header prefix (name
-/// map + import/export tables live at the front, before the bulky export data),
-/// falling back to a full read for the rare header that exceeds the window.
+/// Parse a package's Zen header cheaply: the engine's prefix ladder decodes
+/// only the front of the package (name map + import/export tables live there,
+/// before the bulky export data) and reads the whole package only for the rare
+/// header that exceeds every prefix.
 pub(super) fn cev_read_header(archive: &IoStoreArchive, path: &str) -> Option<FZenPackageHeader> {
-    if let Ok(bytes) = archive.read_prefix(path, 192 * 1024)
-        && let Ok(hdr) =
-            FZenPackageHeader::deserialize(&mut Cursor::new(&bytes[..]), None, CEV_CV, CEV_HV, None)
-    {
-        return Some(hdr);
-    }
-    let bytes = archive.read(path).ok()?;
-    FZenPackageHeader::deserialize(&mut Cursor::new(&bytes[..]), None, CEV_CV, CEV_HV, None).ok()
+    archive.read_zen_header(path).ok()
 }
 
 /// The lowercased basename stem (no dir, no extension) of a UE path.

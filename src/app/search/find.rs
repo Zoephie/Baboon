@@ -1503,6 +1503,7 @@ fn order_find_occurrences(
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
 
     #[test]

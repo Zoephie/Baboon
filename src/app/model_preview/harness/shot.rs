@@ -46,6 +46,7 @@
 //! | `H2_SHOT_NO_GAME` | The preview keeps no game, as one from a source that names none |
 //! | `H4_TEXTURES` | Reports each pass's samplers, and whether one is bound |
 
+use crate::core::format::TagNameIndexExt as _;
 use super::super::*;
 use super::gl::{headless_gl, headless_gl_recording, take_feedback_loops, take_gl_log, unlogged};
 use super::gl_state::gl_state;

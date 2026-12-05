@@ -27,17 +27,9 @@ pub(in crate::app) enum TagCompareSource {
     GitHistory,
 }
 
-pub(in crate::app) struct GitHistoryCommit {
-    pub(in crate::app) hash: String,
-    pub(in crate::app) short_hash: String,
-    pub(in crate::app) date: String,
-    pub(in crate::app) author: String,
-    pub(in crate::app) subject: String,
-}
-
 #[derive(Default)]
 pub(in crate::app) struct GitHistoryState {
-    pub(in crate::app) commits: Vec<GitHistoryCommit>,
+    pub(in crate::app) commits: Vec<GitCommit>,
     pub(in crate::app) selected: Option<String>,
     pub(in crate::app) has_more: bool,
     pub(in crate::app) loaded: bool,

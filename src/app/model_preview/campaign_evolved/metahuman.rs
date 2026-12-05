@@ -1,7 +1,6 @@
 //! MetaHuman heads and helmets: their tables and the head added to a preview.
 
 use super::MountedContainer;
-use super::export::{CEV_CV, CEV_HV};
 use super::index::{
     CevSetCache, cev_cached_for_set, cev_mesh_sync_index, cev_path_index,
     cev_read_header,
@@ -16,7 +15,6 @@ use blam_tags::iostore::unversioned::{PropValue, PropertyBlock};
 use blam_tags::iostore::usmap::Usmap;
 use blam_tags::iostore::zen::FZenPackageHeader;
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::sync::{Arc, LazyLock, Mutex};
 
 // ---------------------------------------------------------------------------
@@ -130,7 +128,7 @@ fn cev_decode_metahuman_table(
     let mut usmap = Usmap::meteorite().map_err(|error| format!("the Unreal mappings: {error}"))?;
     let sbytes = cev_find_uasset_by_basename(containers, struct_basename)?;
     let shdr =
-        FZenPackageHeader::deserialize(&mut Cursor::new(&sbytes[..]), None, CEV_CV, CEV_HV, None)
+        FZenPackageHeader::from_ce_bytes(&sbytes[..])
             .map_err(|error| format!("{struct_basename}: {error}"))?;
     let sctx = blam_tags::iostore::unversioned::ExportContext::new(&[]);
     let props = blam_tags::iostore::unversioned::read_userdefined_struct_layout(
@@ -147,7 +145,7 @@ fn cev_decode_metahuman_table(
     usmap.register_struct(struct_name, None, props);
     let dbytes = cev_find_uasset_by_basename(containers, table_basename)?;
     let dhdr =
-        FZenPackageHeader::deserialize(&mut Cursor::new(&dbytes[..]), None, CEV_CV, CEV_HV, None)
+        FZenPackageHeader::from_ce_bytes(&dbytes[..])
             .map_err(|error| format!("{table_basename}: {error}"))?;
     blam_tags::iostore::unversioned::read_datatable(
         cev_export0_bytes(&dbytes, &dhdr).ok_or_else(|| no_export(table_basename))?,

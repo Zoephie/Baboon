@@ -143,7 +143,7 @@ pub(in crate::app) fn schema() -> String {
 /// Writes [`schema`] into `folder`, making the folder if needed.
 pub(in crate::app) fn write_schema(folder: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
-    std::fs::write(folder.join("baboon-theme.schema.json"), schema())
+    crate::core::fs_atomic::write_atomic(&folder.join("baboon-theme.schema.json"), schema().as_bytes())
 }
 
 /// Where Export Current Theme writes the theme `id` in `folder`: its id with

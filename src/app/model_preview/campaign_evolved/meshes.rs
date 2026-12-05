@@ -3,7 +3,6 @@
 use super::super::super::{TagEntry, TagEntryLocation};
 use super::super::{ModelVariantPreview, TagReader, read_model_variants};
 use super::MountedContainer;
-use super::export::{CEV_CV, CEV_HV};
 use super::index::{
     CEV_CLASSES, cev_find_character_root, cev_mesh_sync_index, is_first_person_model,
 };
@@ -18,7 +17,6 @@ use blam_tags::iostore::unversioned::{MeshRef, MeshSyncRegions, Permutation, Reg
 use blam_tags::iostore::usmap::Usmap;
 use blam_tags::iostore::zen::FZenPackageHeader;
 use blam_tags::jms::{UeMeshPart, UeStaticPart, UeWorldPart};
-use std::io::Cursor;
 use std::sync::Arc;
 use std::fmt::Write as _;
 
@@ -228,7 +226,7 @@ pub(super) fn cev_read_skeletal_mesh(
 ) -> Result<Arc<SkeletalMesh>, String> {
     let bytes = cev_read_uasset_by_package(mount, pkg)?;
     let hdr =
-        FZenPackageHeader::deserialize(&mut Cursor::new(&bytes[..]), None, CEV_CV, CEV_HV, None)
+        FZenPackageHeader::from_ce_bytes(&bytes[..])
             .map_err(|error| format!("{pkg}: {error}"))?;
     let names = hdr.name_map.names();
     SkeletalMesh::from_package(&bytes, names, hdr.summary.header_size as usize)
@@ -247,7 +245,7 @@ pub(super) fn cev_read_static_mesh(
 ) -> Result<Arc<StaticMesh>, String> {
     let bytes = cev_read_uasset_by_package(mount, pkg)?;
     let hdr =
-        FZenPackageHeader::deserialize(&mut Cursor::new(&bytes[..]), None, CEV_CV, CEV_HV, None)
+        FZenPackageHeader::from_ce_bytes(&bytes[..])
             .map_err(|error| format!("{pkg}: {error}"))?;
     let bulk = if high_detail {
         cev_read_bulk_by_package(mount, pkg)
@@ -272,7 +270,7 @@ pub(super) fn cev_read_default_materials(mount: CevMount<'_>, pkg: &str) -> Vec<
         return Vec::new();
     };
     let Ok(hdr) =
-        FZenPackageHeader::deserialize(&mut Cursor::new(&bytes[..]), None, CEV_CV, CEV_HV, None)
+        FZenPackageHeader::from_ce_bytes(&bytes[..])
     else {
         return Vec::new();
     };
@@ -343,13 +341,7 @@ fn cev_load_meshsync_regions(
                 continue;
             }
         };
-        let hdr = match FZenPackageHeader::deserialize(
-            &mut Cursor::new(&bytes[..]),
-            None,
-            CEV_CV,
-            CEV_HV,
-            None,
-        ) {
+        let hdr = match FZenPackageHeader::from_ce_bytes(&bytes[..]) {
             Ok(hdr) => hdr,
             Err(error) => {
                 skipped.push(format!("{}: {error}", r.path));
@@ -587,14 +579,8 @@ fn cev_collect_parts_from_regions(
             let entry = sk_cache.entry(mref.package.clone()).or_insert_with(|| {
                 let read = || -> Result<_, String> {
                     let bytes = cev_read_uasset_by_package(mount, &mref.package)?;
-                    let hdr = FZenPackageHeader::deserialize(
-                        &mut Cursor::new(&bytes[..]),
-                        None,
-                        CEV_CV,
-                        CEV_HV,
-                        None,
-                    )
-                    .map_err(|error| format!("{}: {error}", mref.package))?;
+                    let hdr = FZenPackageHeader::from_ce_bytes(&bytes[..])
+                        .map_err(|error| format!("{}: {error}", mref.package))?;
                     let names = hdr.name_map.names();
                     let mesh = SkeletalMesh::from_package(
                         &bytes,
@@ -621,14 +607,8 @@ fn cev_collect_parts_from_regions(
                 let skipped = &mut out.skipped;
                 let mut read = || -> Result<_, String> {
                     let bytes = cev_read_uasset_by_package(mount, &mref.package)?;
-                    let hdr = FZenPackageHeader::deserialize(
-                        &mut Cursor::new(&bytes[..]),
-                        None,
-                        CEV_CV,
-                        CEV_HV,
-                        None,
-                    )
-                    .map_err(|error| format!("{}: {error}", mref.package))?;
+                    let hdr = FZenPackageHeader::from_ce_bytes(&bytes[..])
+                        .map_err(|error| format!("{}: {error}", mref.package))?;
                     // For extraction (and the preview's high-detail mode) prefer
                     // the full-resolution Nanite geometry from the package's
                     // `.ubulk`; the light preview uses the coarse LOD fallback.

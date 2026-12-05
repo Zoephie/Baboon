@@ -1,5 +1,6 @@
 //! Resolving a model's materials into their textures.
 
+use crate::core::format::TagNameIndexExt as _;
 use super::super::super::{TagNameIndex, TagSource};
 use super::super::common::fields::elements;
 use super::super::{

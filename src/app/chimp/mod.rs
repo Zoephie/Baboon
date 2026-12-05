@@ -23,7 +23,7 @@ mod mesh_weld;
 use level_export::{ExportStage, MeshDetail};
 pub(in crate::app) use level_export::{write_blend_export, write_segmented_usd};
 use level_segment::SegmentBudget;
-use std::io::{Cursor, Write};
+use std::io::Write;
 
 use blam_tags::iostore::asset::texture2d::{Texture2dSurfaces, decode_texture2d_surfaces};
 use blam_tags::iostore::container::writer::{
@@ -52,7 +52,7 @@ use blam_tags::iostore::package::zen::{EExportFilterFlags, EZenPackageVersion, F
 use blam_tags::iostore::skeletal_mesh::SkeletalMesh;
 use blam_tags::iostore::static_mesh::StaticMesh;
 use blam_tags::iostore::usmap::Usmap;
-use blam_tags::iostore::world::{CE_HEADER_VERSION, CE_TOC_VERSION, PackageProvider, World};
+use blam_tags::iostore::world::{CE_HEADER_VERSION, PackageProvider, PackageRecord, World};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
