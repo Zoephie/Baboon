@@ -126,13 +126,13 @@ fn github_desktop_launcher() -> Option<GitHubDesktopLauncher> {
     }
 }
 
-fn change_icon(status: &str) -> ButtonIcon {
-    match status.chars().next() {
-        Some('A' | '?') => ButtonIcon::ChangeAdded,
-        Some('D') => ButtonIcon::ChangeRemoved,
-        Some('R') => ButtonIcon::ChangeMoved,
-        Some('M' | 'C' | 'T' | 'U') => ButtonIcon::ChangeModified,
-        _ => ButtonIcon::ChangeSame,
+fn change_icon(kind: Option<GitChangeKind>) -> ButtonIcon {
+    match kind {
+        Some(GitChangeKind::Added) => ButtonIcon::ChangeAdded,
+        Some(GitChangeKind::Removed) => ButtonIcon::ChangeRemoved,
+        Some(GitChangeKind::Moved) => ButtonIcon::ChangeMoved,
+        Some(GitChangeKind::Modified) => ButtonIcon::ChangeModified,
+        None => ButtonIcon::ChangeSame,
     }
 }
 
@@ -147,12 +147,12 @@ struct ChangeCounts {
 fn change_counts<'a>(files: impl IntoIterator<Item = &'a GitReviewFile>) -> ChangeCounts {
     let mut counts = ChangeCounts::default();
     for file in files {
-        match file.status.chars().next() {
-            Some('A' | '?') => counts.added += 1,
-            Some('D') => counts.removed += 1,
-            Some('R') => counts.moved += 1,
-            Some('M' | 'C' | 'T' | 'U') => counts.modified += 1,
-            _ => {}
+        match file.change_kind() {
+            Some(GitChangeKind::Added) => counts.added += 1,
+            Some(GitChangeKind::Removed) => counts.removed += 1,
+            Some(GitChangeKind::Moved) => counts.moved += 1,
+            Some(GitChangeKind::Modified) => counts.modified += 1,
+            None => {}
         }
     }
     counts
@@ -601,7 +601,7 @@ fn tag_change_row(
         egui::pos2(change_rect.left() - 6.0, rect.bottom()),
     );
     let truncated = super::tag_compare::paint_path_label(ui, &display_path, text_rect);
-    paint_button_icon_at(ui, change_icon(&file.status), change_rect, text_dark());
+    paint_button_icon_at(ui, change_icon(file.change_kind()), change_rect, text_dark());
     if truncated {
         response.on_hover_text(display_path)
     } else {
@@ -1075,6 +1075,12 @@ mod tests {
         assert_eq!(counts.modified, 1);
         assert_eq!(counts.moved, 1, "a rename counts as a move, with its own icon");
         assert_eq!(counts.removed, 1);
-        assert!(matches!(change_icon("R100"), ButtonIcon::ChangeMoved));
+        let renamed = GitReviewFile {
+            status: "R100".to_owned(),
+            path: "R100.tag".to_owned(),
+            group_tag: 0,
+            from: None,
+        };
+        assert!(matches!(change_icon(renamed.change_kind()), ButtonIcon::ChangeMoved));
     }
 }
