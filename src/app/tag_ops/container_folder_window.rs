@@ -77,6 +77,11 @@ fn parent_folder_picker(ui: &mut Ui, state: &mut ContainerFolderDialog, model: &
 /// for containers. Rename applies only to pending container folders.
 impl Dialog for ContainerFolderDialog {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
+        // The dialog belongs to its kit: once that kit closes there is nothing
+        // to create the folder in, so it closes too.
+        let Some(kit_index) = cx.model.kit_index(self.kit) else {
+            return false;
+        };
         let ctx = cx.egui;
         let mut open = true;
         let mut do_apply = false;
@@ -148,7 +153,7 @@ impl Dialog for ContainerFolderDialog {
 
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new(if cx.model.loaded_tags_root_for(cx.model.kit_index(state.kit).unwrap_or(cx.model.active)).is_some() {
+                        RichText::new(if cx.model.loaded_tags_root_for(kit_index).is_some() {
                             "Creates a folder inside this editing kit's tags directory."
                         } else if renaming {
                             "This folder holds no tags, so renaming it changes nothing in the \

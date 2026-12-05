@@ -57,7 +57,10 @@ fn container_rename_destination(
         .ok_or("This tag's container path has no group suffix")?;
     Ok(RenameDestination {
         package: format!("/Game/Tags/{}-{group_suffix}", tag_path::to_unreal(&normalized)),
-        display: format!("{normalized}.{group_name}"),
+        // Lowercased as a mount lowercases every container display path, so
+        // the renamed tag reads the same now as after the next reload and
+        // exact display comparisons find it. The package keeps the case typed.
+        display: format!("{}.{group_name}", normalized.to_ascii_lowercase()),
     })
 }
 
@@ -395,7 +398,7 @@ pub(in crate::app) fn rekey_tag_in_kit(kit: &mut Kit, view: &mut KitView, old: &
 
     // Forces `modified_tags` to be rebuilt: it maps keys to entries, and the
     // signature is what decides whether that is worth doing again.
-    view.browser.modified_signature.clear();
+    view.browser.modified_signature = None;
 
     // Last, and what makes the rest visible: the browser's memoised filter, the
     // deletable-key set and the field-value index are all keyed on the
@@ -616,10 +619,7 @@ impl Baboon {
         // All three in-place writers are mutually exclusive per workspace: two
         // of them on one `.utoc` would race, and each validates against a handle
         // the other is invalidating.
-        if self.tag_ops.container_duplicate_running.contains(&kit)
-            || self.tag_ops.container_delete_running.contains(&kit)
-            || self.tag_ops.container_rename_running.contains(&kit)
-        {
+        if self.tag_ops.container_write_running(kit) {
             self.model.status = "Another container write is already running in this workspace".to_owned();
             return;
         }
@@ -667,7 +667,7 @@ impl Baboon {
                 .entries
                 .iter()
                 .chain(source.all_entries.iter())
-                .any(|existing| existing.display_path == destination.display)
+                .any(|existing| existing.display_path.eq_ignore_ascii_case(&destination.display))
         }) {
             self.model.status = format!("A tag already exists at {}", destination.display);
             return;
@@ -745,6 +745,9 @@ impl Baboon {
             tag_bytes,
             carried_stamp,
         };
+        // Every refusal above has passed: the dialog that asked for this can
+        // close now, keeping what was typed for as long as it might be needed.
+        self.dialogs.close::<RenameTagState>();
         // Through spawn_worker so the lease always comes back, as for Duplicate.
         spawn_worker(
             &self.tx,
@@ -866,7 +869,8 @@ impl Baboon {
                     .moved
                     .clone()
                     .and_then(|(old_ubulk, record)| self.file_container_rename(&old_ubulk, record));
-                let (title, message) = if failure.landed {
+                let landed = failure.landed;
+                let (title, message) = if landed {
                     (
                         "Renamed — reload the source",
                         format!(
@@ -886,7 +890,8 @@ impl Baboon {
                 self.dialogs.open(OperationNotice {
                     title: title.to_owned(),
                     message,
-                    failed: true,
+                    // A rename that landed did change the container.
+                    failure_note: (!landed).then_some(OperationNotice::CONTAINER_UNCHANGED),
                 });
                 return false;
             }
@@ -1004,6 +1009,16 @@ impl Baboon {
         let KitMut { kit, view } = self.kit_and_view(kit_index);
         rekey_tag_in_kit(kit, view, &result.old_key, &new_key);
         settle_carried_edits(kit, &new_key, result.carried_stamp);
+        // A read of the old key still in flight lands under that key, finds
+        // it unwanted and is dropped, so a carried "loading" mark would stay
+        // on the new key for good, leaving it unreadable and read-only. Read
+        // it again under its new key instead.
+        if kit.loading_tags.remove(&new_key) {
+            let reload = kit.disk.reloads.remove(&new_key).is_some() || kit.parsed_tags.contains_key(&new_key);
+            if kit.document_is_wanted(&new_key) {
+                self.load_tag_in(kit_index, new_key.clone(), ctx, reload);
+            }
+        }
         self.refresh_favorite_entries_for(kit_index);
         if self
             .browser.reveal_target
@@ -1036,6 +1051,27 @@ impl Baboon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A renamed container tag's display path is lowercase, as a mount gives
+    /// it, while its package keeps the case typed.
+    #[test]
+    fn a_renamed_container_tags_display_path_is_lowercase() {
+        let entry = TagEntry {
+            key: "k".to_owned(),
+            display_path: "objects\\old.biped".to_owned(),
+            group_tag: u32::from_be_bytes(*b"bipd"),
+            group_name: Some("biped".to_owned()),
+            location: TagEntryLocation::Container { container: 0, rel_path: "x".to_owned() },
+        };
+        let destination = container_rename_destination(
+            &entry,
+            "Meteorite/Content/Tags/objects/old-biped.ubulk",
+            "objects\\Marine_Copy",
+        )
+        .unwrap();
+        assert_eq!(destination.display, "objects\\marine_copy.biped");
+        assert!(destination.package.contains("Marine_Copy"), "{}", destination.package);
+    }
     use crate::app::browser::KitBrowser;
     use crate::app::editor::{AppliedFindFilter, EditorCaches};
     use crate::app::kits::{KitView, tag_tree_id};
@@ -1162,7 +1198,7 @@ mod tests {
         );
         view.caches.rmdf_cache.insert("shaders\\foo".to_owned(), None);
         view.caches.rmop_cache.insert("shaders\\bar".to_owned(), None);
-        view.browser.modified_signature = vec![OLD.to_owned()];
+        view.browser.modified_signature = Some(1);
         (kit, view)
     }
 
@@ -1541,6 +1577,8 @@ mod tests {
         let notice = app.dialogs.get::<OperationNotice>().expect("a notice");
         assert_eq!(notice.title, "Renamed — reload the source");
         assert!(notice.message.contains("Reload the source"));
+        // The rename landed, so the notice must not say the container is unchanged.
+        assert_eq!(notice.failure_note, None);
     }
 
     fn entry_at(rel_path: &str) -> TagEntry {

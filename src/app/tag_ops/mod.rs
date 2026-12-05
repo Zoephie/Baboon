@@ -67,6 +67,18 @@ pub(in crate::app) struct TagOpsFeature {
     pub(in crate::app) folder_merge: Option<folder_merge_review::MergeUi>,
 }
 
+impl TagOpsFeature {
+    /// Whether any in-place container writer (duplicate, rename or delete) is
+    /// running for `kit`. The three are mutually exclusive per workspace, and
+    /// every one of them checks this one question, both when its window opens
+    /// and when it is confirmed, so none can start beside another.
+    pub(in crate::app) fn container_write_running(&self, kit: KitId) -> bool {
+        self.container_duplicate_running.contains(&kit)
+            || self.container_rename_running.contains(&kit)
+            || self.container_delete_running.contains(&kit)
+    }
+}
+
 /// What the tag operation windows commit to. Each acts on the state its
 /// window holds, which stays put until the handler has used it.
 pub(in crate::app) enum TagOpsCommand {
@@ -118,7 +130,7 @@ impl Baboon {
                 kit,
                 key,
                 destination_leaf,
-            } => self.start_container_duplicate(kit, key, &destination_leaf, &ctx.clone()),
+            } => self.start_container_duplicate(kit, &key, &destination_leaf, &ctx.clone()),
         }
     }
 }

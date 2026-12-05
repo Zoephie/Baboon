@@ -148,6 +148,10 @@ pub(super) fn draw(
         sort,
         Arc::as_ptr(keywords) as usize,
         searching.then_some(pane.filter_cache.serial),
+        // The tab's own tree, which a loose folder's subfolders come from:
+        // navigating empties it for a rebuild that lands next frame, and a
+        // listing cached in between would keep missing the empty subfolders.
+        pane.cached_generation,
     )
         .hash(&mut hasher);
     let signature = hasher.finish();
@@ -219,12 +223,7 @@ pub(super) fn draw(
             }),
             BrowserSort::Name => indices
                 .sort_by_cached_key(|&i| tag_path::name(&entries[i].display_path).to_lowercase()),
-            BrowserSort::Type => indices.sort_by_cached_key(|&i| {
-                (
-                    entries[i].group_name.clone(),
-                    tag_path::name(&entries[i].display_path).to_lowercase(),
-                )
-            }),
+            BrowserSort::Type => indices.sort_by_cached_key(|&i| type_sort_key(&entries[i])),
         }
         if let Some(order) = table_order_entries(ui, &indices, entries) {
             indices = order;
@@ -303,11 +302,21 @@ pub(super) fn draw(
                 selection_rows,
             },
         ));
-        ui.data_mut(|data| data.insert_temp(cache_id, value.clone()));
+        ui.data_mut(|data| {
+            data.insert_temp(cache_id, value.clone());
+            // The signature hashes the keyword map's address. Held here for
+            // as long as the listing is cached, so that address cannot be
+            // freed and handed to a later map with other contents.
+            data.insert_temp(cache_id.with("keywords"), Arc::clone(keywords));
+        });
         value
     };
     let rows = &listing.1.rows;
     let nodes = &listing.1.nodes;
+    // Pruning the selection builds a set of every row, so it runs when the
+    // rows change, not every frame: a selection made among unchanged rows
+    // holds nothing to prune.
+    let rows_changed = !Arc::ptr_eq(&pane.selection.rows, &listing.1.selection_rows);
     pane.selection.rows = listing.1.selection_rows.clone();
     // An import's tags, selected once the refreshed index lists them. The
     // index is replaced whole, so the first listing holding any holds all.
@@ -319,15 +328,25 @@ pub(super) fn draw(
             .filter(|row| wanted.contains(&crate::core::tag_key::key_identity(&row.0)))
             .map(|row| row.0.clone())
             .collect();
-        if !listed.is_empty() {
+        if let Some(first) = listed.first().cloned() {
             pane.selection.clear();
-            pane.selection.anchor = listed.first().cloned();
-            pane.selection.focus = listed.first().cloned();
+            pane.selection.anchor = Some(first.clone());
+            pane.selection.focus = Some(first.clone());
             pane.selection.keys = listed.into_iter().collect();
             pane.select_when_listed = None;
+            // Named and scrolled to, as Alt+Up does: a landing folder longer
+            // than the view otherwise selects rows the user cannot see, and
+            // the single-selection paths would still read the row clicked
+            // before.
+            pane.selected_tag = Some(first.clone());
+            // The panel reads the selected tag back from here after drawing.
+            set_browser_selected_tag(ui, Some(first.clone()));
+            request_browser_selection(ui.ctx(), egui::Id::unique(("folder_navigation", kit, pane_key)), first);
         }
     }
-    pane.selection.retain_rows();
+    if rows_changed {
+        pane.selection.retain_rows();
+    }
     begin_multi(ui, pane_key, kit, &pane.selection, false);
     // Whether drops may change this kit's files.
     let writable =
@@ -830,6 +849,10 @@ mod tests {
             h.app.views[kit_id].browser.folder_browsers[&pane].select_when_listed.is_none(),
             "selected once, so later clicks are the user's own"
         );
+        assert!(
+            h.app.views[kit_id].browser.folder_browsers[&pane].selected_tag.is_some(),
+            "the first selected row is the pane's selected tag, so it is scrolled to and named"
+        );
     }
 
     #[test]
@@ -1091,6 +1114,86 @@ mod tests {
             "kit A went up"
         );
     }
+    fn press_alt_up(app: &mut Baboon, ctx: &egui::Context) {
+        let alt_up = egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::ALT,
+        };
+        let input = egui::RawInput {
+            events: vec![alt_up],
+            ..Default::default()
+        };
+        let _ = crate::app::run_ui_test(ctx, input, |_| app.handle_browser_selection_input(ctx));
+    }
+
+    fn open_folder_tab(app: &mut Baboon, ctx: &egui::Context, rel: &str) -> String {
+        app.handle_browser_action(
+            BrowserAction::OpenFolderBrowser {
+                rel_path: PathBuf::from(rel),
+                label: rel.into(),
+                open_in_new_tab: true,
+            },
+            ctx.clone(),
+        );
+        app.model.kits[app.model.active].current_pane.clone().unwrap()
+    }
+
+    /// A pane last clicked in a kit that has since closed must not stop Alt+Up
+    /// from working in the kit still open, and going up to the top of the tags
+    /// folder names the tab "tags" rather than leaving it blank.
+    #[test]
+    fn alt_up_still_works_after_the_last_clicked_kit_closes_and_names_the_root_tags() {
+        let kit_a = LooseKit::new("flat-up-closed-a", "halo3_mcc");
+        std::fs::create_dir_all(kit_a.path("a/inner")).unwrap();
+        let kit_b = LooseKit::new("flat-up-closed-b", "halo3_mcc");
+        std::fs::create_dir_all(kit_b.path("b/inner")).unwrap();
+        let mut app = app();
+        let ctx = ctx();
+        kit_a.install(&mut app);
+        let pane_a = open_folder_tab(&mut app, &ctx, "a");
+        let a = app.model.active_kit_id();
+        app.add_kit();
+        kit_b.install(&mut app);
+        let pane_b = open_folder_tab(&mut app, &ctx, "b/inner");
+        let b = app.model.active_kit_id();
+        ctx.data_mut(|data| {
+            data.insert_temp(browser_selection_owner_id().with("pane"), (b, pane_b.clone()));
+        });
+        app.remove_kit(b);
+        let index_a = app.model.kit_index(a).unwrap();
+        app.focus_kit(index_a);
+        press_alt_up(&mut app, &ctx);
+        let pane = &app.views[a].browser.folder_browsers[&pane_a];
+        assert_eq!(pane.rel_path, PathBuf::new(), "kit A went up");
+        assert_eq!(pane.label, "tags");
+    }
+
+    /// The last-clicked pane only takes Alt+Up while it is on screen: once
+    /// another tab of the same group is brought to the front, that tab moves.
+    #[test]
+    fn alt_up_moves_the_tab_in_front_not_a_hidden_last_clicked_one() {
+        let kit = LooseKit::new("flat-up-hidden-owner", "halo3_mcc");
+        std::fs::create_dir_all(kit.path("a/first")).unwrap();
+        std::fs::create_dir_all(kit.path("a/second")).unwrap();
+        let mut app = app();
+        let ctx = ctx();
+        kit.install(&mut app);
+        let id = app.model.active_kit_id();
+        let first = open_folder_tab(&mut app, &ctx, "a/first");
+        let second = open_folder_tab(&mut app, &ctx, "a/second");
+        assert!(!app.views[id].shows_pane(&first), "the second tab covers the first");
+        ctx.data_mut(|data| {
+            data.insert_temp(browser_selection_owner_id().with("pane"), (id, first.clone()));
+        });
+        press_alt_up(&mut app, &ctx);
+        let panes = &app.views[id].browser.folder_browsers;
+        assert_eq!(panes[&first].rel_path, PathBuf::from("a/first"), "hidden tab untouched");
+        assert_eq!(panes[&second].rel_path, PathBuf::from("a"), "front tab went up");
+    }
+
     #[test]
     fn alt_up_reselects_and_reveals_the_departed_folder_with_keyboard_focus() {
         let kit = LooseKit::new("flat-up-selection", "halo3_mcc");
@@ -1249,6 +1352,7 @@ mod tests {
             .find(|pane| tag_path::relative_tag_path(&pane.rel_path).eq_ignore_ascii_case("objects\\deep"))
             .expect("a tab for the tag's folder");
         assert!(opened.selection.keys.contains(&wanted));
+        assert_eq!(opened.selected_tag.as_ref(), Some(&wanted), "the keyboard actions act on it");
     }
     /// A Flat pane over a loose kit that is still being indexed asks for the
     /// scan only when none is running; asking every frame refocused the kit.

@@ -108,17 +108,11 @@ pub(in crate::app) fn paint_bitmap_hover_preview(
     let gap = 5.0;
     let content_width = image_size.x.max(galley.size().x);
     let content_height = image_size.y + gap + galley.size().y;
-    let mut rect = egui::Rect::from_min_size(
-        pointer + Vec2::new(14.0, 18.0),
+    let rect = hover_preview_rect(
+        pointer,
         Vec2::new(content_width, content_height) + padding * 2.0,
+        ui.ctx().content_rect(),
     );
-    let screen = ui.ctx().content_rect();
-    if rect.right() > screen.right() {
-        rect = rect.translate(Vec2::new(screen.right() - rect.right(), 0.0));
-    }
-    if rect.bottom() > screen.bottom() {
-        rect = rect.translate(Vec2::new(0.0, -rect.height() - 24.0));
-    }
     let visuals = ui.visuals();
     painter.rect(rect, 4.0, visuals.window_fill, visuals.window_stroke, egui::StrokeKind::Middle);
     let image_min = egui::pos2(rect.center().x - image_size.x * 0.5, rect.top() + padding.y);
@@ -133,6 +127,24 @@ pub(in crate::app) fn paint_bitmap_hover_preview(
         galley,
         text_dark(),
     );
+}
+
+/// Where a hover preview of `size` goes for a pointer at `pointer`: below
+/// and to the right, moved in from the right edge, flipped above the pointer
+/// when it would cross the bottom, and then kept below the top edge, since a
+/// flip in a short window would otherwise cut off the top of the image.
+fn hover_preview_rect(pointer: egui::Pos2, size: Vec2, screen: egui::Rect) -> egui::Rect {
+    let mut rect = egui::Rect::from_min_size(pointer + Vec2::new(14.0, 18.0), size);
+    if rect.right() > screen.right() {
+        rect = rect.translate(Vec2::new(screen.right() - rect.right(), 0.0));
+    }
+    if rect.bottom() > screen.bottom() {
+        rect = rect.translate(Vec2::new(0.0, -rect.height() - 24.0));
+    }
+    rect.translate(Vec2::new(
+        (screen.left() - rect.left()).max(0.0),
+        (screen.top() - rect.top()).max(0.0),
+    ))
 }
 
 /// Decode one bitmap down to something a `max_edge`-point cell can draw.
@@ -178,8 +190,8 @@ pub(in crate::app) fn decode_thumbnail(
     } else {
         crate::app::editor::shader::downscale_rgba(
             &data.rgba,
-            data.width as u32,
-            data.height as u32,
+            data.width,
+            data.height,
             max_edge,
         )
     };
@@ -190,6 +202,7 @@ pub(in crate::app) fn decode_thumbnail(
         rgba,
         width,
         height,
+        modified: None,
     })
 }
 
@@ -334,6 +347,18 @@ pub(in crate::app) fn queue_bitmap_hover_thumbnails(
 mod tests {
     use super::*;
     use crate::app::kits::{KitMut, tag_tree_id};
+
+    /// A preview flipped above the pointer in a short window stays below the
+    /// top edge instead of losing the top of the image.
+    #[test]
+    fn a_flipped_hover_preview_stays_on_screen() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 450.0));
+        let rect = hover_preview_rect(egui::pos2(100.0, 200.0), Vec2::new(270.0, 290.0), screen);
+        assert!(rect.top() >= screen.top(), "{rect:?}");
+        assert!(rect.bottom() <= screen.bottom() + 0.5 || rect.top() == screen.top(), "{rect:?}");
+        let low = hover_preview_rect(egui::pos2(100.0, 20.0), Vec2::new(270.0, 290.0), screen);
+        assert_eq!(low.top(), 38.0, "room below: not moved");
+    }
 
     // The Bitmap Library's non-drawing halves: which tags it lists, which mip it
     // decodes, and what its cache throws away.

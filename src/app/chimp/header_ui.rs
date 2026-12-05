@@ -84,8 +84,12 @@ pub(super) fn draw_chimp_header_view(
     {
         return Some(ChimpHeaderCommit::Export(edit.clone()));
     }
+    // Each draft closes the others, as identity and export do: they share one
+    // error, which would otherwise show under the wrong editor.
     if let Some((index, text)) = edits.start_name {
         pane.header_import_edit = None;
+        pane.header_export_edit = None;
+        pane.header_identity_edit = None;
         pane.header_name_edit = Some(ChimpNameEdit {
             index,
             text,
@@ -95,6 +99,8 @@ pub(super) fn draw_chimp_header_view(
     }
     if let Some((slot, current)) = edits.start_import {
         pane.header_name_edit = None;
+        pane.header_export_edit = None;
+        pane.header_identity_edit = None;
         pane.header_import_edit = Some(chimp_import_edit_for(slot, &current, world));
         pane.header_error = None;
     }
@@ -232,8 +238,8 @@ fn draw_chimp_header_sections(
                                     .strong(),
                             );
                             let response = ui.add(
-                                singleline_text_edit_with_error(ui, &mut edit.text, pane.header_error.is_some())
-                                    .id(egui::Id::unique(("chimp_name_edit", edit.index)))
+                                singleline_text_edit_with_error(&mut edit.text, pane.header_error.is_some())
+                                    .id(ui.make_persistent_id(("chimp_name_edit", edit.index)))
                                     .desired_width(320.0)
                                     .font(egui::TextStyle::Monospace),
                             );
@@ -665,7 +671,7 @@ fn draw_chimp_identity_panel(
         ui.label(RichText::new("Package flags").color(subtle_dark()).small());
         ui.horizontal(|ui| {
             ui.add(
-                singleline_text_edit_with_error(ui, &mut edit.package_flags, invalid_flags)
+                singleline_text_edit_with_error(&mut edit.package_flags, invalid_flags)
                     .desired_width(120.0)
                     .font(egui::TextStyle::Monospace),
             );
@@ -694,7 +700,11 @@ fn draw_chimp_identity_panel(
                     .color(subtle_dark())
                     .small(),
             );
-            ui.add(egui::DragValue::new(&mut edit.licensee_version));
+            // An unversioned package stores no versioning block, so a value
+            // typed here would be accepted and then lost; greyed, with why.
+            let unversioned = edit.is_unversioned;
+            ui.add_enabled(!unversioned, egui::DragValue::new(&mut edit.licensee_version))
+                .on_disabled_hover_text("Not stored: this package is unversioned");
         });
 
         ui.add_space(4.0);
@@ -806,7 +816,7 @@ fn draw_chimp_export_edit_panel(
         ui.label(RichText::new("Object name").color(subtle_dark()).small());
         let invalid_name = error.is_some() && edit.object_name.trim().is_empty();
         ui.add(
-            singleline_text_edit_with_error(ui, &mut edit.object_name, invalid_name)
+            singleline_text_edit_with_error(&mut edit.object_name, invalid_name)
                 .desired_width(320.0)
                 .font(egui::TextStyle::Monospace),
         );
@@ -843,7 +853,9 @@ fn draw_chimp_export_edit_panel(
             .map(|entry| entry.public_export_hash)
             .unwrap_or_default();
         let new_hash = public_export_hash(edit.object_name.trim());
-        if stored_hash != new_hash {
+        // Zero marks a private export: it has no public hash to fall out of
+        // step, and giving it one would make it public.
+        if stored_hash != 0 && stored_hash != new_hash {
             ui.label(
                 RichText::new(format!(
                     "Public export hash 0x{stored_hash:016X} was computed from the old name. \
@@ -954,7 +966,7 @@ fn draw_chimp_import_editor(
                         .small(),
                 );
                 ui.add(
-                    singleline_text_edit_with_error(ui, &mut edit.script_path, error.is_some())
+                    singleline_text_edit_with_error(&mut edit.script_path, error.is_some())
                         .desired_width(420.0)
                         .font(egui::TextStyle::Monospace),
                 );
@@ -973,16 +985,22 @@ fn draw_chimp_import_editor(
                         .color(subtle_dark())
                         .small(),
                 );
-                ui.add(
-                    singleline_text_edit_with_error(ui, &mut edit.package_path,
+                let path_box = ui.add(
+                    singleline_text_edit_with_error(&mut edit.package_path,
                         error.is_some() || matches!(&edit.resolved, Some(Err(_))))
                         .desired_width(420.0)
                         .font(egui::TextStyle::Monospace),
                 );
+                // A listing belongs to the path it was read for: kept after
+                // the path changes, picking from it would name an export of
+                // another package, and its error would outlive the fix.
+                if path_box.changed() {
+                    edit.resolved = None;
+                }
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Object name").color(subtle_dark()).small());
                     ui.add(
-                        singleline_text_edit_with_error(ui, &mut edit.object_name, error.is_some())
+                        singleline_text_edit_with_error(&mut edit.object_name, error.is_some())
                             .desired_width(260.0)
                             .font(egui::TextStyle::Monospace),
                     );
@@ -994,13 +1012,12 @@ fn draw_chimp_import_editor(
                         edit.resolved = Some(chimp_public_exports_of(world, &edit.package_path));
                     }
                 });
+                // Hashed once a frame, not once per row of the export list.
+                let object_hash = public_export_hash(edit.object_name.trim());
                 ui.label(
-                    RichText::new(format!(
-                        "Stored as hash 0x{:016X}",
-                        public_export_hash(edit.object_name.trim())
-                    ))
-                    .color(subtle_dark())
-                    .small(),
+                    RichText::new(format!("Stored as hash 0x{object_hash:016X}"))
+                        .color(subtle_dark())
+                        .small(),
                 );
                 match &edit.resolved {
                     Some(Ok(exports)) if exports.is_empty() => {
@@ -1019,7 +1036,7 @@ fn draw_chimp_import_editor(
                                 for (name, hash) in exports {
                                     if ui
                                         .selectable_label(
-                                            public_export_hash(edit.object_name.trim()) == *hash,
+                                            object_hash == *hash,
                                             RichText::new(name).monospace(),
                                         )
                                         .clicked()

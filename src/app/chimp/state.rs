@@ -238,6 +238,10 @@ pub(in crate::app) struct ChimpDocumentUi {
     pub(super) mesh_preview: Option<Result<ModelPreviewData, String>>,
     pub(super) mesh_preview_state: ModelPreviewState,
     pub(super) selected_export: usize,
+    /// The export the Texture view shows, once one is picked there. Kept apart
+    /// from `selected_export` so opening the Texture view never moves the
+    /// Properties selection behind the user's back.
+    pub(super) selected_texture_export: Option<usize>,
     pub(super) view: ChimpDocumentView,
     pub(super) document_text: String,
     pub(super) document_lines: ChimpJsonLines,

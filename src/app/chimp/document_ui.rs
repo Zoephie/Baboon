@@ -424,7 +424,10 @@ fn draw_chimp_document_pane(
             None
         }
         ChimpDocumentView::Properties => {
-            egui::Panel::left(egui::Id::unique((
+            // Scoped by the pane's own ui: tile ids restart in each kit's
+            // tree, so two kits showing one package in the same slot would
+            // otherwise share this panel.
+            egui::Panel::left(ui.make_persistent_id((
                 "chimp_exports",
                 scope.to_owned(),
                 package.clone(),
@@ -532,43 +535,28 @@ fn draw_chimp_texture_preview(
     pane: &mut ChimpDocumentUi,
     view_settings: &mut BitmapPreviewViewSettings,
 ) {
-    let options: Vec<(usize, String)> = pane
-        .texture_previews
-        .iter()
-        .map(|preview| {
-            (
-                preview.export_index,
-                document
-                    .exports
-                    .get(preview.export_index)
-                    .map(|export| export.object.clone())
-                    .unwrap_or_else(|| format!("Export {}", preview.export_index)),
-            )
-        })
-        .collect();
-    let mut selected_export = if options
-        .iter()
-        .any(|(index, _)| *index == pane.selected_export)
-    {
-        pane.selected_export
-    } else {
-        options.first().map(|(index, _)| *index).unwrap_or(0)
+    let label = |index: usize| {
+        document
+            .exports
+            .get(index)
+            .map_or_else(|| format!("Export {index}"), |export| export.object.clone())
     };
-    if options.len() > 1 {
-        let selected_label = options
-            .iter()
-            .find(|(index, _)| *index == selected_export)
-            .map(|(_, label)| label.as_str())
-            .unwrap_or("Texture export");
-        crate::app::ui_kit::ValueComboBox::from_id_salt(("chimp_texture_export", document.package.clone()))
-            .selected_text(selected_label)
+    let mut selected_export = pane.shown_texture_export().unwrap_or(0);
+    if pane.texture_previews.len() > 1 {
+        // Labels for the list are built only while it is open, not every frame.
+        crate::app::ui_kit::ValueComboBox::from_id_salt(("chimp_texture_export", &document.package))
+            .selected_text(label(selected_export))
             .show_ui(ui, |ui| {
-                for (index, label) in &options {
-                    ui.selectable_value(&mut selected_export, *index, label);
+                for preview in &pane.texture_previews {
+                    ui.selectable_value(&mut selected_export, preview.export_index, label(preview.export_index));
                 }
             });
     }
-    pane.selected_export = selected_export;
+    // Only a pick made here is remembered; the Properties selection is left
+    // where the user put it.
+    if pane.shown_texture_export() != Some(selected_export) {
+        pane.selected_texture_export = Some(selected_export);
+    }
     let Some(preview) = pane
         .texture_previews
         .iter_mut()
@@ -738,14 +726,19 @@ fn chimp_json_layout_job(text: &str, font_id: &egui::FontId) -> egui::text::Layo
 pub(super) struct ChimpJsonLines {
     /// The theme generation and font the lines were laid out for.
     key: Option<(u64, egui::FontId)>,
-    lines: Vec<egui::text::LayoutJob>,
+    /// Shared, so a visible row hands egui its line without copying the
+    /// text and sections every frame.
+    lines: Vec<std::sync::Arc<egui::text::LayoutJob>>,
 }
 
 impl ChimpJsonLines {
-    pub(super) fn lines(&mut self, text: &str, font_id: &egui::FontId) -> &[egui::text::LayoutJob] {
+    pub(super) fn lines(&mut self, text: &str, font_id: &egui::FontId) -> &[std::sync::Arc<egui::text::LayoutJob>] {
         let key = (crate::app::ui_kit::themes::generation(), font_id.clone());
         if self.key.as_ref() != Some(&key) {
-            self.lines = split_layout_job_lines(&chimp_json_layout_job(text, &font_id.clone()));
+            self.lines = split_layout_job_lines(&chimp_json_layout_job(text, &font_id.clone()))
+                .into_iter()
+                .map(std::sync::Arc::new)
+                .collect();
             self.key = Some(key);
         }
         &self.lines
@@ -836,7 +829,7 @@ fn draw_chimp_json_document(
                         );
                         ui.add_space(8.0);
                         ui.add(
-                            egui::Label::new(lines[index].clone())
+                            egui::Label::new(std::sync::Arc::clone(&lines[index]))
                                 .selectable(true)
                                 .wrap_mode(egui::TextWrapMode::Extend),
                         );

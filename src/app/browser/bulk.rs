@@ -18,6 +18,9 @@ pub(in crate::app) struct BulkRequest {
 pub(in crate::app) struct BulkPrompt {
     pub request: BulkRequest,
     pub message: String,
+    /// What Continue also does, which its label names: saving every unsaved
+    /// tag first, or nothing more.
+    pub saves_first: bool,
 }
 impl Dialog for BulkPrompt {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
@@ -42,7 +45,7 @@ impl Dialog for BulkPrompt {
                         if icon_text_button(
                             ui,
                             ButtonIcon::Confirm,
-                            if self.message.starts_with("Save all") {
+                            if self.saves_first {
                                 "Save All and Continue"
                             } else {
                                 "Continue"
@@ -123,14 +126,24 @@ impl Baboon {
     }
     pub(in crate::app) fn run_browser_bulk(
         &mut self,
-        request: BulkRequest,
+        mut request: BulkRequest,
         confirmed: bool,
         ctx: &egui::Context,
     ) {
-        let Some(kit_index) = self.model.resolve_stamp(request.stamp) else {
+        // A confirmed request has sat in a prompt, where an index refresh
+        // can move the generation of the same workspace; it is matched by
+        // kit and re-stamped, and every path is checked again below before
+        // anything is touched. A fresh one must match exactly.
+        let resolved = if confirmed {
+            self.model.resolve_kit(request.stamp.kit)
+        } else {
+            self.model.resolve_stamp(request.stamp)
+        };
+        let Some(kit_index) = resolved else {
             self.model.status = "The workspace changed; select the items again".into();
             return;
         };
+        request.stamp.generation = self.model.kits[kit_index].generation;
         if self.tag_ops.folder_refactor.is_some() {
             self.model.status = "A file operation is already running".into();
             return;
@@ -199,17 +212,14 @@ impl Baboon {
                 self.dialogs.open(BulkPrompt {
                     message: format!("Open {new_tags} tag tabs and {new_folders} folder tabs?"),
                     request,
+                    saves_first: false,
                 });
                 return;
             }
             for key in &request.keys {
                 if let Some(path) = key.strip_prefix(FOLDER_PANE_PREFIX) {
                     let path = tag_path::to_relative(path);
-                    let label = path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
+                    let label = super::actions::folder_pane_label(&path);
                     if request.keys.len() == 1 {
                         let kit = self.model.active_kit_id();
                         if let Some(pane) = self.views[kit]
@@ -280,6 +290,7 @@ impl Baboon {
             self.dialogs.open(BulkPrompt {
                 message: "Save all unsaved tags in this workspace and continue?".into(),
                 request,
+                saves_first: true,
             });
             return;
         }
@@ -460,7 +471,8 @@ impl Baboon {
             }
             map
         });
-        let completed = outcome.completed;
+        // A set: the selection is filtered against it key by key.
+        let completed: HashSet<String> = outcome.completed.into_iter().collect();
         let pane = outcome.pane;
         self.handle_folder_refactor_finished(stamp, Ok(outcome.done), ctx);
         if let Some(note) = outcome.note {
@@ -532,9 +544,11 @@ fn run_files(
     let mut roots = Vec::new();
     let mut names_seen = HashSet::new();
     let mut reserved = HashSet::new();
+    // Resolved once: it is a file-system call, and the same for every item.
+    let resolved_root = recovery::resolved_path(root)?;
     for (_, path) in paths {
         let resolved = resolved_item(path)?;
-        if !resolved.starts_with(recovery::resolved_path(root)?) {
+        if !resolved.starts_with(&resolved_root) {
             return Err("Selected links cannot escape the tags folder".into());
         }
         if request.action != BulkAction::Delete
@@ -800,11 +814,11 @@ fn delete_review(
             .filter(|entry| deleting.contains(&entry.key))
             .map(|entry| entry.display_path.as_str()),
     );
-    let report = crate::app::tag_ops::script_fixes::check(root, data, game, entries, &changes, cancelled);
+    let scripts = crate::app::tag_ops::script_fixes::check_rows(root, data, game, entries, &changes, cancelled);
     review::ReviewKind::Delete {
         selected,
         referrers,
-        scripts: super::bulk_rename::ScriptRows::new(game, changes.kind(), Some(&report)),
+        scripts,
         game,
         tags,
         files,
@@ -864,7 +878,13 @@ fn delete_files(
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let deleting:HashSet<_>=entries.iter().filter(|entry|matches!(&entry.location,TagEntryLocation::LooseFile(path) if snapshot.contains_key(path))).map(|entry|entry.key.clone()).collect();
+        let deleting: HashSet<_> = entries
+            .iter()
+            .filter(|entry| {
+                matches!(&entry.location, TagEntryLocation::LooseFile(path) if snapshot.contains_key(path))
+            })
+            .map(|entry| entry.key.clone())
+            .collect();
         let review = delete_review(
             root, context.data.as_deref(), &roots, &snapshot, &entries, &deleting, &index, names, game, &cancelled,
         );
@@ -1563,6 +1583,31 @@ mod tests {
             std::fs::read(path).unwrap()
         );
     }
+    /// A folder copied into a folder that already holds one of its name
+    /// merges into it, which takes the reviewed copy rather than the quick
+    /// one. With no file clashing it still asks nothing: every review is
+    /// refused here, so any question would stop the copy.
+    #[test]
+    fn a_copy_merging_into_an_existing_folder_without_clashes_runs_without_a_review() {
+        let kit = mixed_kit();
+        let destination = kit.path("elsewhere");
+        let existing = destination.join("group");
+        std::fs::create_dir_all(&existing).unwrap();
+        std::fs::write(existing.join("other.txt"), b"other").unwrap();
+        run_to(
+            &kit,
+            &[(folder_pane_key(Path::new("from/group")), kit.path("from/group"))],
+            BulkAction::Copy,
+            false,
+            &destination,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(existing.join("b.render_model")).unwrap(),
+            std::fs::read(kit.path("from/group/b.render_model")).unwrap()
+        );
+        assert_eq!(std::fs::read(existing.join("other.txt")).unwrap(), b"other", "the folder's own file stays");
+    }
     /// Before the kit's first full scan, the browser knows only the tags of the
     /// folders that are open. The quick copy installs what it is given, plus the
     /// copies, as the kit's whole catalogue, so it must not run on that: the
@@ -1616,6 +1661,9 @@ mod tests {
         assert!(app.model.kits[0].open_tabs.is_empty());
         let request = prompt.request.clone();
         app.dialogs.close::<BulkPrompt>();
+        // An index refresh while the prompt was up moves the generation of
+        // the same workspace; Continue still opens them.
+        app.model.kits[0].generation += 1;
         app.run_browser_bulk(request, true, &ctx);
         assert_eq!(app.model.kits[0].open_tabs.len(), 10);
         app.begin_browser_bulk("test".into(), keys, BulkAction::Open, &ctx);

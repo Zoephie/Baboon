@@ -107,9 +107,12 @@ impl ThumbnailCache {
         self.entries.get(key).is_some_and(|thumbnail| thumbnail.texture.is_none() || thumbnail.edge >= edge)
     }
 
+    /// Cache `texture` for `key` as if it were decoded just now, from the
+    /// file as it is.
     #[cfg(test)]
     pub(in crate::app) fn insert(&mut self, key: String, texture: Option<egui::TextureHandle>) {
-        self.insert_at(key, texture, u32::MAX);
+        let modified = loose_tag_modified(&key);
+        self.insert_at(key, texture, u32::MAX, modified);
     }
 
     /// Note that drawing is in egui pass `frame`, so what it uses from here
@@ -122,11 +125,19 @@ impl ThumbnailCache {
     }
 
 
-    /// Cache `texture` for `key`, decoded for `edge`.
-    pub(in crate::app) fn insert_at(&mut self, key: String, texture: Option<egui::TextureHandle>, edge: u32) {
+    /// Cache `texture` for `key`, decoded for `edge` from the file as it was
+    /// at `modified`. That time is read before the decode, not here: a save
+    /// landing while the worker decoded would otherwise store the stale
+    /// thumbnail under the new time, and `revalidate` would never drop it.
+    pub(in crate::app) fn insert_at(
+        &mut self,
+        key: String,
+        texture: Option<egui::TextureHandle>,
+        edge: u32,
+        modified: Option<std::time::SystemTime>,
+    ) {
         self.clock += 1;
         let used = self.clock;
-        let modified = loose_tag_modified(&key);
         self.entries.insert(
             key,
             Thumbnail {
@@ -174,6 +185,9 @@ pub(in crate::app) struct ThumbnailImage {
     pub(in crate::app) rgba: Vec<u8>,
     pub(in crate::app) width: usize,
     pub(in crate::app) height: usize,
+    /// The loose file's modified time, read before it was decoded; set by
+    /// [`queue_thumbnails`], `None` for tags that are not loose files.
+    pub(in crate::app) modified: Option<std::time::SystemTime>,
 }
 
 /// How many `cell`-wide thumbnails fit across `usable` points.
@@ -434,13 +448,13 @@ fn draw_thumbnail_grid<S: ThumbnailSource>(
     crate::app::ScrollArea::vertical()
         .id_salt((S::ID_SALT, kit_index))
         .auto_shrink([false, false])
-        .show_rows(ui, row_height, rows, |ui, row_range| {
+        .show_rows(ui, row_stride_sans_spacing(ui, row_height), rows, |ui, row_range| {
             // The gap becomes the only spacing in play, horizontally and
             // vertically. egui's default `item_spacing` would otherwise be
-            // added between every cell on top of it — the column arithmetic
-            // above would be short by one gap per cell, and each row would
-            // stand taller than the `row_height` `show_rows` is scrolling
-            // by, so the grid would drift out of step with its scrollbar.
+            // added between every cell on top of it, and the column
+            // arithmetic above would be short by one gap per cell. Each row
+            // is then exactly `row_height` tall, the stride `show_rows` was
+            // given once the outer spacing it adds is taken off.
             ui.spacing_mut().item_spacing = Vec2::new(CELL_GAP, 0.0);
             for row in row_range {
                 ui.horizontal(|ui| {
@@ -538,12 +552,7 @@ pub(super) fn asset_grid_order(
         BrowserSort::Name => order.sort_by_cached_key(|&index| {
             tag_leaf_name(&entries[index].display_path).to_ascii_lowercase()
         }),
-        BrowserSort::Type => order.sort_by_cached_key(|&index| {
-            (
-                format_group_tag(entries[index].group_tag),
-                tag_leaf_name(&entries[index].display_path).to_ascii_lowercase(),
-            )
-        }),
+        BrowserSort::Type => order.sort_by_cached_key(|&index| type_sort_key(&entries[index])),
     }
     let order = std::sync::Arc::new(order);
     if let Some(key) = key {
@@ -596,9 +605,11 @@ pub(in crate::app) fn draw_folder_asset_grid(
         (ui.available_width() - ui.spacing().scroll.allocated_width()).max(cell),
         cell,
     );
+    // A row's full stride: the blank strip after the cells is this tall, so
+    // each row is exactly this high with no space added between rows.
     let height = cell + CELL_CAPTION + CELL_GAP;
     if browser_navigation_building(ui) {
-        browser_navigation_columns(ui, columns, height + ui.spacing().item_spacing.y);
+        browser_navigation_columns(ui, columns, height);
         for entry in &visible {
             register_browser_navigation(ui, &entry.key, browser_asset_navigation_id(ui, &entry.key));
             register_browser_name(ui,&entry.key,tag_path::name(&entry.display_path));
@@ -608,10 +619,10 @@ pub(in crate::app) fn draw_folder_asset_grid(
     if let Some((key, _)) = browser_navigation_target(ui)
         && let Some(index) = visible.iter().position(|entry| entry.key == key)
     {
-        scroll = scroll.vertical_scroll_offset(asset_grid_scroll_offset(ui, index, columns, height));
+        scroll = scroll.vertical_scroll_offset(asset_grid_scroll_offset(index, columns, height));
     }
     scroll
-        .show_rows(ui, height, visible.len().div_ceil(columns), |ui, rows| {
+        .show_rows(ui, row_stride_sans_spacing(ui, height), visible.len().div_ceil(columns), |ui, rows| {
             let at_end = rows.end == visible.len().div_ceil(columns);
             ui.spacing_mut().item_spacing = Vec2::new(CELL_GAP, 0.0);
             for row in rows {
@@ -633,7 +644,6 @@ pub(in crate::app) fn draw_folder_asset_grid(
                     let blank = ui.allocate_response(egui::vec2(ui.available_width().max(0.0), height), egui::Sense::click());
                     clear_multi_on_blank(ui, &blank);
                 });
-                ui.add_space(CELL_GAP);
             }
             if at_end && ui.cursor().top() < ui.clip_rect().bottom() {
                 let rect = egui::Rect::from_min_max(ui.cursor().min, ui.clip_rect().max);
@@ -688,9 +698,20 @@ fn asset_grid_rows(
     rows
 }
 
-/// Match the row stride used by `ScrollArea::show_rows`, including outer spacing.
-fn asset_grid_scroll_offset(ui: &Ui, index: usize, columns: usize, height: f32) -> f32 {
-    (index / columns) as f32 * (height + ui.spacing().item_spacing.y)
+/// Where the row holding asset `index` starts: rows are `height` apart.
+fn asset_grid_scroll_offset(index: usize, columns: usize, height: f32) -> f32 {
+    (index / columns) as f32 * height
+}
+
+/// The row height to give `show_rows` for rows laid out `stride` apart.
+///
+/// `show_rows` adds the outer `ui`'s `item_spacing.y` to the height it is
+/// given, but the grids lay their rows out with that spacing set to zero.
+/// Given the stride as it is, egui scrolled the visible band by a few points
+/// more than the rows advanced, and every row jumped each time the first
+/// visible row changed.
+fn row_stride_sans_spacing(ui: &Ui, stride: f32) -> f32 {
+    (stride - ui.spacing().item_spacing.y).max(0.0)
 }
 
 /// One grid cell, and whatever the user asked it for. A cell that wants its
@@ -755,12 +776,17 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
     // shader bitmap rows and Foundation reference cells already accept it,
     // and a shader slot already checks for the `bitm` group — so dragging a
     // thumbnail onto a reference needs nothing on the drop side.
-    let (rect, response) = if type_badge.is_some() {
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        (rect, ui.interact(rect, browser_asset_navigation_id(ui, &key), Sense::click_and_drag()))
+    // The id comes from the key, never from `allocate_exact_size`'s auto
+    // id: `show_rows` shifts auto ids whenever the first visible row
+    // changes, which would drop a drag, a double-click or an open menu the
+    // moment the grid scrolls under it.
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let id = if type_badge.is_some() {
+        browser_asset_navigation_id(ui, &key)
     } else {
-        ui.allocate_exact_size(size, Sense::click_and_drag())
+        ui.make_persistent_id((S::ID_SALT, &key))
     };
+    let response = ui.interact(rect, id, Sense::click_and_drag());
     let browser_selected = type_badge.is_some() && select_browser_tag(ui, &response, &key);
     response.dnd_set_drag_payload(DraggedTagRef {
         group_tag: entry.group_tag,
@@ -993,7 +1019,7 @@ impl Baboon {
         // A failure is cached as `None` rather than dropped: an empty or
         // unsupported tag would otherwise be retried every frame it stays on
         // screen, which is the one way this grid could still stall.
-        let (texture, edge) = match result {
+        let (texture, edge, modified) = match result {
             Ok(image) => (
                 Some(ctx.load_texture(
                     format!("{}:{key}", S::TEXTURE_PREFIX),
@@ -1001,12 +1027,14 @@ impl Baboon {
                     egui::TextureOptions::LINEAR,
                 )),
                 edge,
+                image.modified,
             ),
-            Err(_) => (None, u32::MAX),
+            // A failure carries no image to hold the time; read it now.
+            Err(_) => (None, u32::MAX, loose_tag_modified(&key)),
         };
         let library = S::library_mut(&mut self.views[self.model.kits[kit_index].id]);
         if let Ok(mut thumbnails) = library.thumbnails.lock() {
-            thumbnails.insert_at(key, texture, edge);
+            thumbnails.insert_at(key, texture, edge, modified);
         }
         false
     }
@@ -1063,7 +1091,13 @@ pub(in crate::app) fn queue_thumbnails<S: ThumbnailSource>(
         let source = source.clone();
         let panic_key = key.clone();
         cx.spawn(
-            move || S::message(stamp, key, S::render(&source, &entry, max_edge)),
+            move || {
+                // Before the read, so a save during the decode leaves the
+                // cached thumbnail older than the file and `revalidate` drops it.
+                let modified = loose_tag_modified(&key);
+                let result = S::render(&source, &entry, max_edge).map(|image| ThumbnailImage { modified, ..image });
+                S::message(stamp, key, result)
+            },
             move |_| S::message(stamp, panic_key, Err(S::CRASHED.to_owned())),
         );
     }
@@ -1080,13 +1114,62 @@ mod tests {
         let ctx = egui::Context::default();
         let texture = ctx.load_texture("t", egui::ColorImage::from_rgba_unmultiplied([1, 1], &[255, 255, 255, 255]), egui::TextureOptions::LINEAR);
         let mut cache = ThumbnailCache::default();
-        cache.insert_at("small".to_owned(), Some(texture), cell_thumbnail_edge(MIN_CELL));
+        cache.insert_at("small".to_owned(), Some(texture), cell_thumbnail_edge(MIN_CELL), None);
         assert!(cache.covers("small", cell_thumbnail_edge(MIN_CELL)));
         assert!(!cache.covers("small", cell_thumbnail_edge(MAX_CELL)));
         assert!(!cache.covers("small", HOVER_THUMBNAIL_EDGE));
-        cache.insert_at("failed".to_owned(), None, 96);
+        cache.insert_at("failed".to_owned(), None, 96, None);
         assert!(cache.covers("failed", HOVER_THUMBNAIL_EDGE));
         assert!(!cache.covers("missing", 1));
+    }
+
+    /// A library cell keeps its id when the widgets before it change, as they
+    /// do when `show_rows` scrolls to a new first row, so a drag or an open
+    /// menu on it is not dropped mid-scroll.
+    #[test]
+    fn a_library_cell_keeps_its_id_when_the_rows_above_it_change() {
+        let library = ThumbnailLibrary::<Bitmaps>::default();
+        let tag = entry("levels\\a10\\sky.bitmap", *b"bitm");
+        let ctx = egui::Context::default();
+        let mut expected = None;
+        for leading in [0, 3] {
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                for _ in 0..leading {
+                    ui.label("row");
+                }
+                let mut wanted = Vec::new();
+                let _ = draw_thumbnail_entry(ui, &library, &tag, MIN_CELL, &mut wanted, None);
+                expected = Some(ui.make_persistent_id((
+                    <Bitmaps as ThumbnailSource>::ID_SALT,
+                    &tag.key,
+                )));
+            });
+            let id = expected.expect("the cell was drawn");
+            assert!(ctx.read_response(id).is_some(), "the cell is not under its key's id after {leading} rows");
+        }
+    }
+
+    /// A thumbnail stored with the time read before its decode is dropped by
+    /// `revalidate` once the file is newer, so a save that lands during the
+    /// decode is not hidden behind the stale image.
+    #[test]
+    fn a_thumbnail_decoded_before_a_save_is_dropped_on_revalidate() {
+        let path = crate::core::test_kits::unique_temp_path("thumbnail-mtime.bitmap");
+        std::fs::write(&path, b"before").unwrap();
+        let key = format!("file:{}", path.display());
+        let before = loose_tag_modified(&key);
+        assert!(before.is_some());
+        let mut cache = ThumbnailCache::default();
+        cache.insert_at(key.clone(), None, 96, before);
+        cache.revalidate(|_| true);
+        assert!(cache.contains(&key), "unchanged since the read: kept");
+
+        // The save lands after the read; the decode's time is the older one.
+        let older = before.and_then(|time| time.checked_sub(std::time::Duration::from_secs(5)));
+        cache.insert_at(key.clone(), None, 96, older);
+        cache.revalidate(|_| true);
+        assert!(!cache.contains(&key), "the file is newer than the decode: dropped");
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Thumbnails drawn in the latest pass are never evicted, however many
@@ -1336,6 +1419,21 @@ mod tests {
         assert_eq!(pane.group_tree_for, None);
     }
 
+    /// Tags a port is waiting to select belong to the folder it landed in;
+    /// moving the pane elsewhere must disarm them, or coming back later would
+    /// throw the user's selection away for the port's.
+    #[test]
+    fn navigating_a_pane_away_forgets_the_tags_waiting_to_be_selected() {
+        let mut pane = folder_pane();
+        pane.select_when_listed = Some(HashSet::from(["file:objects/brute/brute.biped".to_owned()]));
+        crate::app::shell::frame::navigate_folder_browser(
+            &mut pane,
+            tag_path::to_relative(r"objects\elite"),
+            "elite".into(),
+        );
+        assert_eq!(pane.select_when_listed, None);
+    }
+
     fn folder_pane() -> FolderBrowserState {
         FolderBrowserState {
                         selection: BrowserSelection::default(),
@@ -1387,8 +1485,8 @@ mod tests {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
                     ..Default::default()
                 }, |ui| {
-                    let offset = asset_grid_scroll_offset(ui, target * 4, 4, 66.0);
-                    ScrollArea::vertical().vertical_scroll_offset(offset).show_rows(ui, 66.0, 1200, |_, rows| {
+                    let offset = asset_grid_scroll_offset(target * 4, 4, 66.0);
+                    ScrollArea::vertical().vertical_scroll_offset(offset).show_rows(ui, row_stride_sans_spacing(ui, 66.0), 1200, |_, rows| {
                         drawn = rows.contains(&target);
                     });
                 });

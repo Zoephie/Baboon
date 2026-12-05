@@ -8,6 +8,8 @@ use crate::core::script_paths::{
     ChangeKind, ScriptChanges, ScriptFixSummary, ScriptKit, ScriptReport, check_scripts,
     fix_scripts,
 };
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::fmt::Write as _;
 
@@ -29,9 +31,9 @@ pub(in crate::app) fn renames(old: &[TagEntry], new: &[TagEntry]) -> ScriptChang
 }
 
 /// Which scripts `changes` affects, for a review. A game without checked
-/// scripts, or a check that fails, reports none. `data` is the kit's data
-/// folder from its layout (`LoadedSourceData::kit_layout`); `None` means the
-/// standard one beside `root`.
+/// scripts reports none. `data` is the kit's data folder from its layout
+/// (`LoadedSourceData::kit_layout`); `None` means the standard one beside
+/// `root`.
 pub(in crate::app) fn check(
     root: &Path,
     data: Option<&Path>,
@@ -39,12 +41,13 @@ pub(in crate::app) fn check(
     entries: &[TagEntry],
     changes: &ScriptChanges,
     cancelled: &dyn Fn() -> bool,
-) -> ScriptReport {
-    let empty = ScriptReport {
-        kind: changes.kind(),
-        scripts: Vec::new(),
+) -> Result<ScriptReport, String> {
+    let Some(game) = game else {
+        return Ok(ScriptReport {
+            kind: changes.kind(),
+            scripts: Vec::new(),
+        });
     };
-    let Some(game) = game else { return empty };
     let source = loose_source(root, Some(game));
     let kit = ScriptKit {
         tags_root: root,
@@ -53,7 +56,45 @@ pub(in crate::app) fn check(
         source: &source,
         entries,
     };
-    check_scripts(&kit, changes, cancelled).unwrap_or(empty)
+    check_scripts(&kit, changes, cancelled)
+}
+
+/// A review's script rows from [`check`]. A check that failed says so rather
+/// than reporting that no script is affected, since the apply may then find
+/// scripts it cannot fix.
+pub(in crate::app) fn check_rows(
+    root: &Path,
+    data: Option<&Path>,
+    game: Option<GameId>,
+    entries: &[TagEntry],
+    changes: &ScriptChanges,
+    cancelled: &dyn Fn() -> bool,
+) -> ScriptRows {
+    let report = check(root, data, game, entries, changes, cancelled);
+    rows_from(game, changes.kind(), Some(&report))
+}
+
+/// Script rows for a finished check (`Some`) or one still running (`None`).
+fn rows_from(
+    game: Option<GameId>,
+    kind: ChangeKind,
+    report: Option<&Result<ScriptReport, String>>,
+) -> ScriptRows {
+    match report {
+        None => ScriptRows::new(game, kind, None),
+        Some(Ok(report)) => ScriptRows::new(game, kind, Some(report)),
+        Some(Err(error)) => {
+            let empty = ScriptReport {
+                kind,
+                scripts: Vec::new(),
+            };
+            let mut rows = ScriptRows::new(game, kind, Some(&empty));
+            if !rows.notes.iter().any(|note| note == crate::core::script_paths::NOT_CHECKED_NOTE) {
+                rows.notes.push(format!("Could not check scripts: {error}"));
+            }
+            rows
+        }
+    }
 }
 
 /// Rewrite the script paths a rename or move changes, recording every file
@@ -103,8 +144,17 @@ pub(in crate::app) fn report(
 pub(in crate::app) struct ScriptCheck {
     game: Option<GameId>,
     kind: ChangeKind,
-    pending: Option<Receiver<ScriptReport>>,
-    report: Option<ScriptReport>,
+    pending: Option<Receiver<Result<ScriptReport, String>>>,
+    report: Option<Result<ScriptReport, String>>,
+    /// Set when the window lets go of the check, so a scan nobody will read
+    /// stops instead of running on beside the next one.
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for ScriptCheck {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 impl ScriptCheck {
@@ -121,34 +171,38 @@ impl ScriptCheck {
         let kind = changes.kind();
         let checked = crate::core::script_paths::script_support(game)
             == Some(crate::core::script_paths::ScriptSupport::Checked);
+        let cancel = Arc::new(AtomicBool::new(false));
         if !checked || changes.is_empty() {
             return Self {
                 game,
                 kind,
                 pending: None,
-                report: Some(ScriptReport {
+                report: Some(Ok(ScriptReport {
                     kind,
                     scripts: Vec::new(),
-                }),
+                })),
+                cancel,
             };
         }
         let (sender, receiver) = mpsc::channel();
-        // A check that panics reports no scripts rather than leaving the
-        // window checking.
+        // A check that panics says so rather than leaving the window checking.
+        let worker_cancel = Arc::clone(&cancel);
         crate::app::shell::spawn_worker(
             &sender,
             ctx,
-            move || check(&root, data.as_deref(), game, &entries, &changes, &|| false),
-            move |_| ScriptReport {
-                kind,
-                scripts: Vec::new(),
+            move || {
+                check(&root, data.as_deref(), game, &entries, &changes, &|| {
+                    worker_cancel.load(Ordering::Relaxed)
+                })
             },
+            move |_| Err("the check stopped unexpectedly".to_owned()),
         );
         Self {
             game,
             kind,
             pending: Some(receiver),
             report: None,
+            cancel,
         }
     }
 
@@ -194,16 +248,13 @@ impl ScriptCheck {
                     self.pending = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.report = Some(ScriptReport {
-                        kind: self.kind,
-                        scripts: Vec::new(),
-                    });
+                    self.report = Some(Err("the check stopped unexpectedly".to_owned()));
                     self.pending = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        ScriptRows::new(self.game, self.kind, self.report.as_ref())
+        rows_from(self.game, self.kind, self.report.as_ref())
     }
 }
 
@@ -495,7 +546,8 @@ mod tests {
         )]);
         let report = check(&kit.root, None, Some(GameId::Halo2), &entries, &changes, &|| {
             false
-        });
+        })
+        .unwrap();
         let rows = ScriptRows::new(Some(GameId::Halo2), changes.kind(), Some(&report));
         assert_eq!(rows.rows.len(), 1);
         let row = &rows.rows[0];
@@ -516,7 +568,8 @@ mod tests {
         let deleting = ScriptChanges::deleting([biped]);
         let report = check(&kit.root, None, Some(GameId::Halo2), &entries, &deleting, &|| {
             false
-        });
+        })
+        .unwrap();
         let rows = ScriptRows::new(Some(GameId::Halo2), deleting.kind(), Some(&report));
         assert_eq!(
             (rows.rows[0].count.as_str(), rows.rows[0].problem.as_deref()),
@@ -534,6 +587,25 @@ mod tests {
         assert_eq!(
             ScriptRows::new(Some(GameId::Halo4), ChangeKind::Rename, Some(&report)).notes,
             [crate::core::script_paths::NOT_CHECKED_NOTE]
+        );
+    }
+
+    /// A script check that fails tells the review so instead of reporting
+    /// that no script is affected.
+    #[test]
+    fn a_script_check_that_fails_says_so_rather_than_reporting_no_scripts() {
+        let kit = kit("script-fixes-failed-check");
+        let entries = kit.entries();
+        let changes = ScriptChanges::renaming([(
+            r"objects\characters\grunt\grunt.biped",
+            Some(r"objects\characters\covenant\grunt\grunt.biped"),
+        )]);
+        let rows = check_rows(&kit.root, None, Some(GameId::Halo2), &entries, &changes, &|| true);
+        assert!(rows.rows.is_empty());
+        assert!(
+            rows.notes.iter().any(|note| note.starts_with("Could not check scripts")),
+            "{:?}",
+            rows.notes
         );
     }
 }

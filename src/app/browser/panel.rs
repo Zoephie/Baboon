@@ -14,7 +14,6 @@ use crate::app::shell::AppAction;
 use crate::app::shell::frame::{PANE_HEADER_ACTION_GAP, PANE_HEADER_BOTTOM_SPACE};
 use crate::app::shell::frame::browser_favorites_divider;
 use crate::app::shell::frame::draw_game_banner_header;
-use crate::app::shell::frame::sidebar_source_path_label;
 use crate::app::shell::frame::navigate_folder_browser;
 use crate::app::shell::frame::browser_search_field_with_keywords;
 use crate::app::shell::frame::is_file_cached;
@@ -164,7 +163,11 @@ impl Baboon {
             // it, and panes that never show Groups never pay for it.
             pane.group_tree = TagTree::default();
             pane.group_tree_for = None;
-            pane.filter_cache = FilterCache::default();
+            // The search results are kept: `refresh_scoped_async` sees the new
+            // generation in its signature and searches again, keeping the old
+            // results on screen until the new ones land, as the sidebar does.
+            // Emptied here, every save or rename elsewhere flashed
+            // "Searching…" over the pane and threw its scroll back to the top.
             pane.cached_generation = generation;
             pane.cached_source_len = source_len;
         }
@@ -323,6 +326,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
             if folder_browser_search_stacks(ui.available_width()) {
                 let search_response = browser_search_field_with_keywords(
                     ui,
+                    ("folder_pane_search", kit_id, pane_key),
                     &mut pane.filter,
                     &mut pane.keyword_terms,
                     &search_hint,
@@ -354,6 +358,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
                     ui.add_space(6.0);
                     browser_search_field_with_keywords(
                         ui,
+                        ("folder_pane_search", kit_id, pane_key),
                         &mut pane.filter,
                         &mut pane.keyword_terms,
                         &search_hint,
@@ -729,11 +734,13 @@ fn draw_folder_pane_tree(
         );
         return;
     }
+    let tree_generation = pane.cached_generation;
     if reads.is_loose && !groups_mode && filter.is_empty() {
         ScrollArea::vertical()
             .id_salt(("folder_pane", pane_key))
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                note_tree_generation(ui, tree_generation);
                 let tree_action = draw_tree_lazy(
                     ui,
                     &pane.tree,
@@ -816,6 +823,7 @@ fn draw_folder_pane_tree(
             }
             // Already filtered by `filter_cache`: drawn with the search's own
             // opening rather than matched a second time.
+            note_tree_generation(ui, tree_generation);
             let tree_action = draw_tree(
                 ui,
                 tree,
@@ -911,7 +919,7 @@ fn draw_kit_browser_inner(
         (
             source.game,
             source.source.origin_label(),
-            sidebar_source_path_label(&source.source),
+            source.source.root_path().display().to_string(),
             cx.model.kits[kit_index]
                 .profile
                 .as_ref()
@@ -919,7 +927,15 @@ fn draw_kit_browser_inner(
         )
     });
     if let Some((Some(game), _origin, path_label, profile_id)) = sidebar_header.as_ref() {
-        draw_game_banner_header(ui, cx.model, banner, *game, path_label, profile_id.as_deref());
+        draw_game_banner_header(
+            ui,
+            cx.model,
+            banner,
+            *game,
+            path_label,
+            profile_id.as_deref(),
+            cx.model.editing_kit_is_read_only(kit_index),
+        );
     } else {
         ui.heading(RichText::new("Tags").color(text_dark()));
         if let Some((_, origin, _, _)) = sidebar_header.as_ref() {
@@ -984,12 +1000,17 @@ fn draw_kit_browser_inner(
             .as_ref()
             .is_some_and(|source| matches!(source.source, TagSource::LooseFolder { .. })),
     );
+    // With the cached probe, as the folder pane does: this runs every frame.
     set_browser_scenario_launch(
         ui,
         cx.model.kits[kit_index]
             .source
             .as_ref()
-            .map(crate::app::kits::scenario_launch::scenario_launch_availability)
+            .map(|source| {
+                crate::app::kits::scenario_launch::scenario_launch_availability_with(source, |path| {
+                    is_file_cached(ui.ctx(), path)
+                })
+            })
             .unwrap_or_default(),
     );
     set_browser_is_folder_pane(ui, false);
@@ -1017,9 +1038,9 @@ fn draw_kit_browser_inner(
         let mut need_scan = false;
         let mut show_prefixes = cx.model.prefs.show_browser_prefixes;
         let mut folders_before_tags = cx.model.prefs.folders_before_tags;
-        let prev_filter_empty = view.browser.filter.is_empty();
         browser_search_field_with_keywords(
             ui,
+            ("sidebar_search", kit_id),
             &mut view.browser.filter,
             &mut view.browser.keyword_terms,
             &view.browser.search_scope.hint(),
@@ -1040,7 +1061,7 @@ fn draw_kit_browser_inner(
         ScrollArea::horizontal().id_salt("browser_toolbar_scroll")
             .auto_shrink([false, true]).show(ui, |ui| { ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let groups_clicked = browser_toolbar_controls(
+            browser_toolbar_controls(
                 ui,
                 &mut view.browser.mode,
                 &mut view.browser.sort,
@@ -1051,26 +1072,11 @@ fn draw_kit_browser_inner(
                 true,
                 &mut view.browser.open_all,
             );
-            if groups_clicked
-                && matches!(source.source, TagSource::LooseFolder { .. })
-                && source.all_entries.is_empty()
-                && !scanning
-            {
-                need_scan = true;
-            }
         }); });
         if view.browser.search_scope != previous_search_scope {
             // The last choice seeds new browsers, in this session and the next.
             let scope = view.browser.search_scope;
             cx.edit_prefs(move |prefs| prefs.browser_search_scope = scope);
-        }
-        if prev_filter_empty
-            && !view.browser.filter.is_empty()
-            && matches!(source.source, TagSource::LooseFolder { .. })
-            && source.all_entries.is_empty()
-            && !scanning
-        {
-            need_scan = true;
         }
         ui.add_space(4.0);
         let selected = current_browser_item(kit, view);
@@ -1083,6 +1089,18 @@ fn draw_kit_browser_inner(
         // scan) so every tag is visible, not just visited folders.
         let has_all = !source.all_entries.is_empty();
         let groups_mode = matches!(mode, BrowserMode::Groups);
+        // The folder pane's rule: a loose source that is grouped or searched
+        // (by text or by keyword pills alone) needs its complete index. Asked
+        // for whenever that holds, not only on the frame the search text or
+        // the mode changed, so a search or mode restored with the session, or
+        // a kit that got no scan at load, still gets one.
+        if matches!(source.source, TagSource::LooseFolder { .. })
+            && (groups_mode || !filter.is_empty())
+            && !source.complete_scan
+            && !scanning
+        {
+            need_scan = true;
+        }
         // Hoisted so the filtered and unfiltered trees cannot disagree about
         // it: passing `false` here once cost the CE folder menu the moment a
         // search filter was typed. `draw_tree_node` gates on `!groups_mode`
@@ -1128,6 +1146,11 @@ fn draw_kit_browser_inner(
         let output = ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| with_browser_section_state(ui, &mut sections, |ui| {
+                begin_folder_chevron_collection(ui);
+                // Folder blocks skipped off screen key their cached heights on
+                // this, so a folder added in place (New Folder) is measured
+                // again rather than reserved at its old height.
+                note_tree_generation(ui, kit.generation);
                 let (favorite_action, _) = draw_favorites(
                     ui,
                     &active_favorite_entries,
@@ -1158,7 +1181,7 @@ fn draw_kit_browser_inner(
                     |ui| {
                         let shortcut_area = ui.scope_id();
                         let shortcut_kit = crate::app::shell::shortcuts::shortcut_kit_key(cx.model, kit_index);
-                        use crate::app::shell::shortcuts::{shortcut_keys, shortcut_interactions};
+                        use crate::app::shell::shortcuts::{shortcut_keys, shortcut_interactions, ShortcutKit};
                         for key in shortcut_keys(&cx.model.prefs, &shortcut_kit) {
                             ui.push_id(&key, |ui| {
                                 let response = match key.as_str() {
@@ -1215,7 +1238,7 @@ fn draw_kit_browser_inner(
                                         response
                                     }
                                     _ => {
-                                        let Some((index, app)) = cx.model.prefs.app_shortcuts.iter().enumerate().find(|(_, app)| app.key() == key) else { return; };
+                                        let Some((index, app)) = cx.model.prefs.app_shortcuts.iter().enumerate().find(|(_, app)| app.has_key(&key)) else { return; };
                                         let texture = crate::app::shell::shortcuts::app_icon(ui.ctx(), &app.path);
                                         let response = sidebar_app_button(ui, texture.as_ref(), &app.name, "↗", true)
                                             .on_hover_text(app.path.display().to_string());
@@ -1223,7 +1246,8 @@ fn draw_kit_browser_inner(
                                         response
                                     }
                                 };
-                                shortcut_interactions(cx, ui, &response, &key, shortcut_area, tool_root.as_deref(), kit_index);
+                                shortcut_interactions(cx, ui, &response, &key, shortcut_area, tool_root.as_deref(),
+                                    ShortcutKit { index: kit_index, key: &shortcut_kit });
                             });
                         }
                     },
@@ -1450,8 +1474,12 @@ fn style_browser_toolbar(ui: &mut Ui) {
 
 }
 
+/// The Sort menu. `table_layout` and `folders_before_tags` are left out by a
+/// view they do not apply to: the Asset Browser sorts by `sort` alone and
+/// has no folders, so offering either there would show settings that do
+/// nothing (and a table column sort would untick every option).
 fn browser_sort_control(
-    ui: &mut Ui, sort: &mut BrowserSort, folders_before_tags: &mut bool,
+    ui: &mut Ui, sort: &mut BrowserSort, mut folders_before_tags: Option<&mut bool>,
     mut table_layout: Option<&mut FolderTableLayout>,
 ) {
     icon_text_dropdown_button(ui, ButtonIcon::Sort, "Sort", |ui| {
@@ -1475,8 +1503,10 @@ fn browser_sort_control(
                 close_menu(ui);
             }
         }
-        ui.separator();
-        ui.baboon_checkbox(folders_before_tags, "Folders before tags");
+        if let Some(folders_before_tags) = folders_before_tags.as_mut() {
+            ui.separator();
+            ui.baboon_checkbox(folders_before_tags, "Folders before tags");
+        }
     });
 }
 
@@ -1502,7 +1532,7 @@ fn browser_toolbar_controls(
 
     let mut groups_clicked = false;
     let dedicated = table_layout.is_some();
-    browser_sort_control(ui, sort, folders_before_tags, table_layout);
+    browser_sort_control(ui, sort, Some(folders_before_tags), table_layout);
     if show_modes {
         icon_text_dropdown_button(ui, ButtonIcon::View, "View", |ui| {
             style_list_menu(ui);
@@ -1562,7 +1592,7 @@ fn draw_folder_browser_controls(
     }
     if pane.assets_view {
         style_browser_toolbar(ui);
-        browser_sort_control(ui, &mut pane.sort, folders_before_tags, Some(&mut pane.table_layout));
+        browser_sort_control(ui, &mut pane.sort, None, None);
         icon_text_dropdown_button(ui, ButtonIcon::View, "View", |ui| {
             ui.label("Thumbnail size");
             plain_railed_slider(ui, egui::Slider::new(&mut pane.asset_cell_size, MIN_CELL..=MAX_CELL), true, editor_bg());
@@ -1601,6 +1631,9 @@ fn draw_folder_pane_header(
     is_container: bool,
     action: &mut Option<BrowserAction>,
 ) {
+    // Taken before the layout branches on width, so the keyword bar keeps its
+    // draft and focus whichever spot it lands in.
+    let keyword_pane = ui.scope_id();
     let folder = tag_path::relative_tag_path(&pane.rel_path);
     let (breadcrumbs, title) = pane_header_path_parts(&folder);
     let is_favorite = browser_favorite_folders(ui).is_some_and(|folders| {
@@ -1651,11 +1684,11 @@ fn draw_folder_pane_header(
                         });
                     });
                     if keywords_inline && let Some(key) = keyword_key {
-                        crate::app::shell::draw_keyword_bar(cx, ui, kit_index, key);
+                        crate::app::shell::draw_keyword_bar(cx, ui, kit_index, key, keyword_pane);
                     }
                 });
                 if !keywords_inline && let Some(key) = keyword_key {
-                    crate::app::shell::draw_keyword_bar(cx, ui, kit_index, key);
+                    crate::app::shell::draw_keyword_bar(cx, ui, kit_index, key, keyword_pane);
                 }
             },
         );
@@ -1805,9 +1838,16 @@ fn draw_folder_header_common_actions(
                     context_menu_separator(ui);
                 }
                 if context_menu_button(ui, "Dump folder to JSON...").clicked() {
-                    action.replace(BrowserAction::DumpLooseFolderJson {
-                        rel_path: pane.rel_path.clone(),
-                        label: pane.label.clone(),
+                    // Only a loose folder can be dumped by path; a container or
+                    // cache folder is dumped by the tags it holds, as the tree's
+                    // own folder menu does.
+                    action.replace(if is_loose {
+                        BrowserAction::DumpLooseFolderJson {
+                            rel_path: pane.rel_path.clone(),
+                            label: pane.label.clone(),
+                        }
+                    } else {
+                        BrowserAction::DumpLoadedFolderJson(collect_tree_tag_keys(&pane.tree, entries))
                     });
                     close_menu(ui);
                 }

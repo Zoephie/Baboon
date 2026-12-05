@@ -276,6 +276,7 @@ impl ChimpDocumentUi {
             mesh_preview,
             mesh_preview_state,
             selected_export: 0,
+            selected_texture_export: None,
             view,
             document_text: String::new(),
             document_lines: ChimpJsonLines::default(),
@@ -297,6 +298,17 @@ impl ChimpDocumentUi {
         refresh_chimp_document_text(document, &mut ui);
         refresh_chimp_metadata_text(document, &mut ui, world);
         ui
+    }
+
+    /// The texture export the Texture view shows: the one picked there, else
+    /// the Properties selection when that is a texture, else the first
+    /// texture. `None` when the package has none.
+    pub(super) fn shown_texture_export(&self) -> Option<usize> {
+        let is_texture = |index: usize| self.texture_previews.iter().any(|preview| preview.export_index == index);
+        self.selected_texture_export
+            .filter(|index| is_texture(*index))
+            .or_else(|| is_texture(self.selected_export).then_some(self.selected_export))
+            .or_else(|| self.texture_previews.first().map(|preview| preview.export_index))
     }
 }
 
@@ -439,7 +451,7 @@ fn chimp_skeletal_mesh_preview(mesh: SkeletalMesh) -> RenderModelPreview {
     for section in mesh.sections {
         let index_start = section.base_index.min(preview.indices.len() as u32);
         let index_count =
-            (section.num_triangles * 3).min(preview.indices.len() as u32 - index_start);
+            section.num_triangles.saturating_mul(3).min(preview.indices.len() as u32 - index_start);
         if index_count > 0 {
             preview.batches.push(RenderModelPreviewBatch {
                 region_name: "mesh".to_owned(),
@@ -987,19 +999,10 @@ fn chimp_object_index_json(
             .class_path(index.raw_index())
             .map(str::to_owned)
             .unwrap_or_else(|| format!("script import #{:016X}", index.raw_index())),
-        FPackageObjectIndexType::PackageImport => index
-            .package_import()
-            .and_then(|reference| {
-                let package = document
-                    .header
-                    .imported_package_names
-                    .get(reference.imported_package_index as usize)?;
-                let hash = document
-                    .header
-                    .imported_public_export_hashes
-                    .get(reference.imported_public_export_hash_index as usize)?;
-                Some(format!("{package}#{hash:016X}"))
-            })
+        // The engine's own spelling of a package import, so the same hash
+        // reads the same here as in every class key beside it.
+        FPackageObjectIndexType::PackageImport => world
+            .class_key(&document.header, index)
             .unwrap_or_else(|| format!("package import #{:016X}", index.raw_index())),
         FPackageObjectIndexType::Export => document
             .header
@@ -1212,6 +1215,13 @@ fn chimp_value_json(value: &PropValue) -> Value {
     match value {
         PropValue::Bool(value) => json!(value),
         PropValue::Int(value) => json!(value),
+        // JSON has no NaN or infinity, and serde_json writes them as null,
+        // which reads as "no value". Spelled out instead, so the dump says
+        // what the package holds.
+        PropValue::Float(value) if value.is_nan() => json!("NaN"),
+        PropValue::Float(value) if value.is_infinite() => {
+            json!(if value.is_sign_negative() { "-inf" } else { "inf" })
+        }
         PropValue::Float(value) => json!(value),
         PropValue::Name(value) => json!(value.to_string()),
         PropValue::Str(value) => json!(value.to_string()),
@@ -1244,6 +1254,15 @@ fn chimp_value_json(value: &PropValue) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A non-finite float is spelled out rather than written as null.
+    #[test]
+    fn a_non_finite_float_is_spelled_out_in_the_property_dump() {
+        assert_eq!(chimp_value_json(&PropValue::Float(f64::NAN)), json!("NaN"));
+        assert_eq!(chimp_value_json(&PropValue::Float(f64::INFINITY)), json!("inf"));
+        assert_eq!(chimp_value_json(&PropValue::Float(f64::NEG_INFINITY)), json!("-inf"));
+        assert_eq!(chimp_value_json(&PropValue::Float(1.5)), json!(1.5));
+    }
 
     /// A section's material index counts in the mesh's own slots, so the
     /// table is in slot order: two slots on one material both name it, and a
@@ -1362,8 +1381,7 @@ mod tests {
     #[test]
     fn bundled_chimp_usmap_loads_and_invalid_custom_file_is_rejected() {
         assert!(load_chimp_usmap(None).is_ok());
-        let path =
-            std::env::temp_dir().join(format!("baboon-invalid-{}.usmap", uuid::Uuid::new_v4()));
+        let path = crate::core::test_kits::unique_temp_dir("invalid-usmap").join("invalid.usmap");
         std::fs::write(&path, b"not a usmap").unwrap();
         let error = load_chimp_usmap(Some(&path)).expect_err("invalid USMAP");
         assert!(error.contains("Could not parse USMAP"));

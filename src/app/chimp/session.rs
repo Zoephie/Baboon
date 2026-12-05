@@ -40,10 +40,14 @@ impl Baboon {
         path: Option<PathBuf>,
         ctx: &egui::Context,
     ) {
-        if let Err(error) = load_chimp_usmap(path.as_deref()) {
-            self.model.status = error;
+        // The mapping in use already: remounting would drop every open package
+        // and re-index every package's type for nothing.
+        if path == self.model.prefs.chimp_usmap_path {
+            self.model.status = "Chimp is already using that USMAP.".to_owned();
             return;
         }
+        // The cheap refusal first, so a change that will be refused does not
+        // read and parse the mapping first.
         if self
             .model.kits
             .iter()
@@ -51,6 +55,10 @@ impl Baboon {
         {
             self.model.status =
                 "Build or discard modified Chimp packages before changing the USMAP.".to_owned();
+            return;
+        }
+        if let Err(error) = load_chimp_usmap(path.as_deref()) {
+            self.model.status = error;
             return;
         }
 
@@ -137,8 +145,13 @@ impl Baboon {
         if !kit.chimp.loading_packages.is_empty() {
             return "loading a package".to_owned();
         }
-        if self.chimp.chimp_level_job.is_some() {
+        // The level job records its kit; another kit's export holds that
+        // kit's world, not this one.
+        if self.chimp.chimp_level_job.as_ref().is_some_and(|job| job.kit == kit.id) {
             return "exporting a level".to_owned();
+        }
+        if self.chimp.chimp_writes.contains_key(&kit.id) {
+            return "saving packages".to_owned();
         }
         "mounted".to_owned()
     }
@@ -502,6 +515,15 @@ impl Baboon {
 
     /// Checkpoint `package` now if it has a checkpoint waiting.
     pub(super) fn flush_chimp_checkpoint(&mut self, kit_index: usize, package: &str) {
+        // A recovery copy that has somewhere to go but no mount to rebuild
+        // from (remounting after a save, or idled by the lease) stays due, so
+        // the first frame after the mount is ready writes it. Taking it now
+        // would leave the edit unprotected until the next one.
+        if self.model.chimp_recovery_dir(kit_index).is_some()
+            && !matches!(self.model.kits[kit_index].chimp.mount, ChimpMount::Ready(_))
+        {
+            return;
+        }
         let waiting = self.model.kits[kit_index]
             .chimp
             .documents
@@ -544,6 +566,11 @@ impl Baboon {
         let Some(document) = self.model.kits[kit_index].chimp.documents.get(package) else {
             return Ok(());
         };
+        // A clean document has nothing to recover; writing it would bring it
+        // back on the next launch as an edit that was already saved.
+        if !document.dirty {
+            return Ok(());
+        }
         let (bytes, _) = rebuild_chimp_document(world, document)?;
         fs::create_dir_all(&directory)
             .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
@@ -706,6 +733,13 @@ impl Baboon {
             return;
         }
         self.model.kits[kit_index].chimp.selected_package = Some(package.clone());
+        // Checked before the package is marked loading: an entry for a load
+        // that never starts is never removed, and it reads as an activity that
+        // refuses container writes until the next reset.
+        let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
+            return;
+        };
+        let world = world.clone();
         if !self.model.kits[kit_index]
             .chimp
             .loading_packages
@@ -713,10 +747,6 @@ impl Baboon {
         {
             return;
         }
-        let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
-            return;
-        };
-        let world = world.clone();
         let stamp = KitStamp {
             kit: self.model.kits[kit_index].id,
             generation: self.model.kits[kit_index].generation,
@@ -1135,6 +1165,22 @@ mod tests {
         document.checkpoint_due = Some(0.0);
     }
 
+    /// What holds a kit's world is named for that kit: another kit's level
+    /// export is not this kit's, and a running save is.
+    #[test]
+    fn a_kits_activity_names_only_the_jobs_holding_its_own_world() {
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[]);
+        let kit = app.model.kits[0].id;
+        app.chimp.chimp_level_job = Some(ChimpLevelJob::for_test(1, KitId(kit.0 + 1)));
+        assert_eq!(app.chimp_activity(0), "mounted");
+        app.chimp.chimp_level_job = Some(ChimpLevelJob::for_test(1, kit));
+        assert_eq!(app.chimp_activity(0), "exporting a level");
+        app.chimp.chimp_level_job = None;
+        app.chimp.chimp_writes.insert(kit, None);
+        assert_eq!(app.chimp_activity(0), "saving packages");
+    }
+
     /// Opening a package reads it on a worker and lands it as a decoded,
     /// clean document in a focused pane. A second open of the same package
     /// focuses the pane without reading it again.
@@ -1173,6 +1219,31 @@ mod tests {
         app.begin_chimp_open_package(0, THING.to_owned(), &ctx);
         assert!(app.model.kits[0].chimp.loading_packages.is_empty());
         assert!(app.rx.try_recv().is_err(), "nothing was read again");
+    }
+
+    /// Opening a package while the mount is not ready starts nothing, so it
+    /// must not leave the package marked loading: that would refuse container
+    /// writes until the next reset.
+    #[test]
+    fn opening_a_package_before_the_mount_is_ready_leaves_nothing_loading() {
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[]);
+        app.model.kits[0].chimp.mount = ChimpMount::Loading;
+        app.begin_chimp_open_package(0, THING.to_owned(), &egui::Context::default());
+        assert!(app.model.kits[0].chimp.loading_packages.is_empty());
+        assert!(app.rx.try_recv().is_err(), "nothing was started");
+    }
+
+    /// Applying the USMAP already in use changes nothing: no workspace is
+    /// remounted, so no open package is dropped.
+    #[test]
+    fn reapplying_the_current_usmap_remounts_nothing() {
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[THING]);
+        let current = app.model.prefs.chimp_usmap_path.clone();
+        app.apply_chimp_usmap_path(current, &egui::Context::default());
+        assert_eq!(app.model.status, "Chimp is already using that USMAP.");
+        assert!(app.model.kits[0].chimp.documents.contains_key(THING), "the open package is kept");
     }
 
     /// A package the mount does not provide fails to open with a status, and
@@ -1240,18 +1311,39 @@ mod tests {
         assert!(!directory.exists(), "the last package out removes the folder");
     }
 
-    /// A checkpoint with nowhere to go (no Campaign Evolved source) or nothing
-    /// mounted is not an error, and leaves nothing behind.
+    /// A clean document with a checkpoint still due (a save that settled
+    /// before the timer) writes no recovery copy, so it does not come back as
+    /// an unsaved edit on the next launch.
     #[test]
-    fn a_checkpoint_without_a_mount_is_quietly_skipped() {
+    fn a_clean_document_writes_no_recovery_copy() {
         let install = SyntheticInstall::new();
         let mut app = install.app_with_open(&[THING]);
-        edit_count(&mut app, THING, 42);
-        app.model.kits[0].chimp.mount = ChimpMount::Idle;
+        let document = app.model.kits[0].chimp.documents.get_mut(THING).unwrap();
+        document.dirty = false;
+        document.checkpoint_due = Some(0.0);
         app.flush_all_chimp_checkpoints();
         assert_eq!(app.model.kits[0].chimp.documents[THING].checkpoint_due, None);
         assert!(!app.model.chimp_recovery_dir(0).unwrap().exists());
+    }
+
+    /// A checkpoint with nothing mounted is not an error and writes nothing,
+    /// but stays due, so it is written once the mount is ready again rather
+    /// than lost until the next edit.
+    #[test]
+    fn a_checkpoint_without_a_mount_waits_for_the_mount() {
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[THING]);
+        edit_count(&mut app, THING, 42);
+        let mount = std::mem::replace(&mut app.model.kits[0].chimp.mount, ChimpMount::Idle);
+        app.flush_all_chimp_checkpoints();
+        assert_eq!(app.model.kits[0].chimp.documents[THING].checkpoint_due, Some(0.0));
+        assert!(!app.model.chimp_recovery_dir(0).unwrap().exists());
         assert_eq!(app.model.status, "Ready");
+
+        app.model.kits[0].chimp.mount = mount;
+        app.flush_all_chimp_checkpoints();
+        assert_eq!(app.model.kits[0].chimp.documents[THING].checkpoint_due, None);
+        assert!(app.model.chimp_recovery_dir(0).unwrap().exists(), "written once mounted");
     }
 
     /// Mounting restores a checkpointed edit that nothing has open, against
@@ -1444,6 +1536,8 @@ mod tests {
         let install = SyntheticInstall::new();
         let mut app = install.app_with_open(&[THING]);
         app.model.prefs.enable_chimp = true;
+        // A custom mapping in use, so going back to the bundled one is a change.
+        app.model.prefs.chimp_usmap_path = Some(PathBuf::from("custom.usmap"));
         let ctx = egui::Context::default();
         edit_count(&mut app, THING, 42);
         app.apply_chimp_usmap_path(None, &ctx.clone());

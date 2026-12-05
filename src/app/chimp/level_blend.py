@@ -3,9 +3,10 @@
 Run this inside Blender: Scripting tab, open this file, press Run. Or from a
 terminal:
 
-    blender --background --python build_blend.py
+    blender --background --python build_<level>.py
 
-It reads the .baboonlevel file sitting next to it and writes:
+It reads the .baboonlevel file named in SIDECAR below, sitting next to it, and
+writes:
 
     meshes/<name>.blend        one file per mesh, holding only that geometry
     <name>_master_NN.blend     one per region, linking those meshes and placing
@@ -51,6 +52,10 @@ VIEW_DISTANCE = 10000.0
 # with the mesh placed at the origin instead: slower, and no longer the shape
 # the masters link against, but each file can then be opened and looked at.
 INSPECTABLE_MESH_FILES = False
+# The sidecar this script was written beside. Baboon fills it in, so two
+# levels exported into one folder each build their own; left as None, the
+# script takes the only .baboonlevel in its folder.
+SIDECAR = None
 
 
 def script_directory():
@@ -65,12 +70,26 @@ def script_directory():
 
 
 def find_export(directory):
-    for entry in sorted(os.listdir(directory)):
-        if entry.endswith(".baboonlevel"):
-            return os.path.join(directory, entry)
-    raise RuntimeError(
-        "no .baboonlevel file next to this script - keep them in the same folder"
+    if SIDECAR is not None:
+        path = os.path.join(directory, SIDECAR)
+        if not os.path.isfile(path):
+            raise RuntimeError(
+                f"{SIDECAR} is not next to this script - keep them in the same folder"
+            )
+        return path
+    found = sorted(
+        entry for entry in os.listdir(directory) if entry.endswith(".baboonlevel")
     )
+    if not found:
+        raise RuntimeError(
+            "no .baboonlevel file next to this script - keep them in the same folder"
+        )
+    if len(found) > 1:
+        raise RuntimeError(
+            "more than one .baboonlevel file next to this script and none named: "
+            + ", ".join(found)
+        )
+    return os.path.join(directory, found[0])
 
 
 class Export:
@@ -381,5 +400,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:  # noqa: BLE001 - the message is the whole point
-        print(f"build_blend.py failed: {error}", file=sys.stderr)
+        print(f"build script failed: {error}", file=sys.stderr)
         raise

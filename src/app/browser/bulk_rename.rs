@@ -1009,7 +1009,7 @@ pub(in crate::app) fn draw_tag_band(ui: &mut Ui, group: u32, game: Option<GameId
 }
 
 fn draw_band(ui: &mut Ui, path: &str, paint_icon: impl FnOnce(&Ui, egui::Rect)) {
-    let (band, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+    let (band, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
     let margin = ui.spacing().window_margin;
     let fill = egui::Rect::from_min_max(
         egui::pos2(
@@ -1025,7 +1025,10 @@ fn draw_band(ui: &mut Ui, path: &str, paint_icon: impl FnOnce(&Ui, egui::Rect)) 
     );
     paint_icon(ui, icon);
     let text = egui::Rect::from_min_max(egui::pos2(icon.right() + 10.0, band.top()), band.max);
-    crate::app::compare::tag_compare::paint_path_label(ui, path, text);
+    // A path cut short to fit is read whole on hover.
+    if crate::app::compare::tag_compare::paint_path_label(ui, path, text) {
+        response.on_hover_text(path);
+    }
 }
 
 /// `folder` as a display path under the tags root, or the root's own name.
@@ -1508,6 +1511,17 @@ impl Baboon {
             }
             if items.is_empty() {
                 return Err("Select items to rename".into());
+            }
+            // Refused here, as the worker would refuse it after the dialog
+            // closed and took the typed pattern with it. Folders are the
+            // items with no group.
+            let nested = items.iter().any(|item| {
+                items.iter().any(|folder| {
+                    folder.group_tag.is_none() && folder.path != item.path && item.path.starts_with(&folder.path)
+                })
+            });
+            if nested {
+                return Err("Select either a folder or its contents, not both".into());
             }
             let occupied = occupied_names(&items)?;
             Ok(BulkRenameDialog {
@@ -2059,6 +2073,23 @@ mod tests {
         assert_eq!(std::fs::read(kit.path("original/a.model")).unwrap(), before);
         assert!(!kit.path("existing/a.model").exists());
     }
+    /// A folder selected with something inside it is refused before the
+    /// dialog opens, not after the typed pattern is gone.
+    #[test]
+    fn renaming_a_folder_with_its_contents_is_refused_up_front() {
+        let kit = LooseKit::new("bulk-rename-nested", "halo3_mcc");
+        kit.write_mcc("props/crate", "model", |_| {});
+        let mut app = app();
+        kit.install(&mut app);
+        let keys = vec![
+            folder_pane_key(Path::new("props")),
+            kit.key("props\\crate.model"),
+        ];
+        app.begin_browser_bulk("pane".into(), keys, BulkAction::Rename, &ctx());
+        assert!(app.dialogs.get::<BulkRenameDialog>().is_none());
+        assert_eq!(app.model.status, "Select either a folder or its contents, not both");
+    }
+
     #[test]
     fn dialog_preview_is_live_and_cancel_changes_nothing() {
         let kit = LooseKit::new("bulk-rename-dialog", "halo3_mcc");

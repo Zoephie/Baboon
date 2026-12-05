@@ -172,20 +172,19 @@ impl Baboon {
             TagNameOperation::Duplicate => {
                 // Two writers on one container's UTOC would race, and each
                 // validates against a handle the other is invalidating.
-                !self
-                    .tag_ops.container_duplicate_running
-                    .contains(&self.model.active_kit_id())
-                    && !self
-                        .tag_ops.container_delete_running
-                        .contains(&self.model.active_kit_id())
+                !self.tag_ops.container_write_running(self.model.active_kit_id())
                     && matches!(
                         entry.location,
                         TagEntryLocation::LooseFile(_) | TagEntryLocation::Container { .. }
                     )
             }
-            TagNameOperation::Rename | TagNameOperation::SaveAsOverlay => {
+            TagNameOperation::Rename => {
                 is_container || matches!(entry.location, TagEntryLocation::LooseFile(_))
             }
+            // Container tags only: a loose entry would fall through to the
+            // loose rename route, so a "Save As" would move the file and
+            // rewrite every referrer instead of copying it.
+            TagNameOperation::SaveAsOverlay => is_container,
         };
         if !supported {
             self.model.status = match operation {
@@ -203,10 +202,8 @@ impl Baboon {
             return;
         }
         let display = entry.display_path.clone();
-        let (stem, extension) = match display.rsplit_once('.') {
-            Some((stem, ext)) => (stem.to_owned(), ext.to_owned()),
-            None => (display.clone(), String::new()),
-        };
+        let (stem, extension) = tag_path::split_extension(&display)
+            .map_or_else(|| (display.clone(), String::new()), |(stem, ext)| (stem.to_owned(), ext.to_owned()));
         let leaf = tag_path::name(&stem).to_owned();
         let fixed_parent = tag_path::parent(&stem).unwrap_or_default().to_owned();
         let duplicate_parts = duplicate::duplicate_dialog_parts(&display);
@@ -342,6 +339,11 @@ impl Baboon {
         }
         let new_rel = if whole_path_editable {
             normalize_container_tag_rel(&new_name)
+        } else if is_new_container {
+            // Lowercased as New Tag, Move and Save As give it, and as a mount
+            // shows container paths; a change of case alone then lands on
+            // the same tag rather than re-registering it under a new key.
+            normalize_container_tag_rel(&tag_path::join(tag_path::parent(&old_display).unwrap_or(""), &new_name))
         } else {
             tag_path::join(tag_path::parent(&old_display).unwrap_or(""), &new_name)
         };
@@ -367,8 +369,9 @@ impl Baboon {
         // it, and the pak format cannot forward those references — see
         // `container_rename_eligibility`. Everything else keeps the overlay
         // route, which copies rather than moves and so breaks nothing.
+        // The dialog stays open through the checks; the in-place route closes
+        // it once every refusal has passed, so a refused path is not lost.
         if in_place_pak.is_some() {
-            self.dialogs.close::<RenameTagState>();
             self.begin_container_rename_in_place(&key, &new_rel, &ctx.clone());
             return;
         }
@@ -384,7 +387,7 @@ impl Baboon {
                 return;
             }
             // A rename: the new tag plus a redirect from the old package.
-            match self.export_container_override(&key, Some((new_rel, true))) {
+            match self.export_container_override(&key, &new_rel, true) {
                 Ok(Some(path)) => {
                     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("mod");
                     self.model.status = format!(
@@ -1118,11 +1121,8 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
     }
     let mut lines = vec![format!(
         "Copied folder: {} -> {}",
-        source.strip_prefix(&root).unwrap_or(&source).display(),
-        destination
-            .strip_prefix(&root)
-            .unwrap_or(&destination)
-            .display()
+        tag_path::relative_tag_path(source.strip_prefix(&root).unwrap_or(&source)),
+        tag_path::relative_tag_path(destination.strip_prefix(&root).unwrap_or(&destination)),
     )];
     lines.push(format!(
         "Updated {references_changed} reference(s) in {tags_changed} tag(s)"
@@ -1165,15 +1165,30 @@ pub(in crate::app) fn copy_items_to_free_targets(
     if existing_all_entries.is_empty() {
         return Ok(None);
     }
+    // One listing per destination folder, however many items go into it.
+    let mut listings = crate::core::folder_merge::FolderListings::default();
     for (_, target) in roots {
-        if crate::core::folder_merge::matching_path(target)?.is_some() {
+        if listings.matching_path(target)?.is_some() {
             return Ok(None);
         }
     }
     send_folder_refactor_progress(tx, label, "Reading the selected items", None);
-    let known: HashMap<_, _> = existing_all_entries
+    // Only the selected files are looked up. An identity keeps its key's
+    // length, so entries of any other length are passed over without
+    // spelling out an identity for every tag in the kit.
+    let wanted: HashSet<String> = roots
         .iter()
-        .map(|entry| (crate::core::tag_key::key_identity(&entry.key), entry))
+        .filter(|(source, _)| !source.is_dir())
+        .map(|(source, _)| crate::core::tag_key::key_identity(&file_entry_key(source)))
+        .collect();
+    let wanted_lengths: HashSet<usize> = wanted.iter().map(String::len).collect();
+    let known: HashMap<String, &TagEntry> = existing_all_entries
+        .iter()
+        .filter(|entry| wanted_lengths.contains(&entry.key.len()))
+        .filter_map(|entry| {
+            let identity = crate::core::tag_key::key_identity(&entry.key);
+            wanted.contains(&identity).then_some((identity, entry))
+        })
         .collect();
     // Each copied tag and where its copy goes.
     let mut copied: Vec<(TagEntry, PathBuf)> = Vec::new();
@@ -1208,7 +1223,6 @@ pub(in crate::app) fn copy_items_to_free_targets(
     drop(known);
     let existing_all_entries = std::mem::take(existing_all_entries);
     let existing_reverse_dependencies = existing_reverse_dependencies.take();
-    let old_entries: Vec<_> = copied.iter().map(|(entry, _)| entry.clone()).collect();
     let new_entries: Vec<_> = copied
         .iter()
         .map(|(entry, new_path)| TagEntry {
@@ -1219,6 +1233,8 @@ pub(in crate::app) fn copy_items_to_free_targets(
             location: TagEntryLocation::LooseFile(new_path.clone()),
         })
         .collect();
+    // The copied entries themselves, moved out rather than copied again.
+    let old_entries: Vec<TagEntry> = copied.into_iter().map(|(entry, _)| entry).collect();
 
     if context.control.cancelled() {
         return Err("Folder operation cancelled; no files changed".into());
@@ -1251,10 +1267,12 @@ pub(in crate::app) fn copy_items_to_free_targets(
         Ok(())
     })();
     let undo = |error: String| {
-        for path in made.iter().rev() {
-            let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+        let left = remove_made_paths(&made);
+        if left.is_empty() {
+            format!("{error}; no files changed")
+        } else {
+            format!("{error}; could not remove: {}", left.join(", "))
         }
-        format!("{error}; no files changed")
     };
     if let Err(error) = copy_all {
         return Err(undo(error));
@@ -1478,6 +1496,18 @@ pub(in crate::app) fn build_folder_reference_rewrites(
     rewrites
 }
 
+/// The display path of a loose tag moved or copied to `physical` (its new
+/// file path under the tags folder, as a tag path), given the display path it
+/// was listed with. The scan names a loose tag by its group, not by the
+/// file's own extension (`Crate.MODEL` reads `crate.model`), so the new path
+/// keeps the extension its original was listed with.
+pub(in crate::app) fn moved_display_path(old_display: &str, physical: &str) -> String {
+    match tag_path::split_extension(old_display) {
+        Some((_, friendly)) => format!("{}.{friendly}", tag_path::without_extension(physical)),
+        None => physical.to_owned(),
+    }
+}
+
 pub(in crate::app) fn transform_folder_entries(
     tags_root: &Path,
     source: &Path,
@@ -1492,8 +1522,10 @@ pub(in crate::app) fn transform_folder_entries(
             };
             let inner_rel = old_path.strip_prefix(source).ok()?;
             let new_path = destination.join(inner_rel);
-            let display_path =
-                tag_path::relative_tag_path(new_path.strip_prefix(tags_root).unwrap_or(&new_path));
+            let display_path = moved_display_path(
+                &entry.display_path,
+                &tag_path::relative_tag_path(new_path.strip_prefix(tags_root).unwrap_or(&new_path)),
+            );
             Some(TagEntry {
                 key: file_entry_key(&new_path),
                 display_path,
@@ -1511,24 +1543,24 @@ pub(in crate::app) fn merge_refactored_entries(
     new_entries: &[TagEntry],
     moved: bool,
 ) -> Vec<TagEntry> {
-    let old_keys = old_entries
-        .iter()
-        .map(|entry| entry.key.clone())
-        .collect::<HashSet<_>>();
+    // Borrowed keys: the sets only answer membership, and cloning every key
+    // in the kit into them cost two copies per entry.
     if moved {
-        all_entries.retain(|entry| !old_keys.contains(&entry.key));
+        let old_keys = old_entries.iter().map(|entry| entry.key.as_str()).collect::<HashSet<_>>();
+        all_entries.retain(|entry| !old_keys.contains(entry.key.as_str()));
     }
-    let existing = all_entries
-        .iter()
-        .map(|entry| entry.key.clone())
-        .collect::<HashSet<_>>();
-    all_entries.extend(
+    let added: Vec<TagEntry> = {
+        let existing = all_entries.iter().map(|entry| entry.key.as_str()).collect::<HashSet<_>>();
         new_entries
             .iter()
-            .filter(|entry| !existing.contains(&entry.key))
-            .cloned(),
-    );
-    all_entries.sort_by(|a, b| a.display_path.cmp(&b.display_path));
+            .filter(|entry| !existing.contains(entry.key.as_str()))
+            .cloned()
+            .collect()
+    };
+    all_entries.extend(added);
+    // Every source keeps its entries in `natural_key` order, which later
+    // sorted inserts and the browser's natural sort rely on.
+    all_entries.sort_by_cached_key(|entry| crate::core::source::natural_key(&entry.display_path));
     all_entries
 }
 
@@ -1650,7 +1682,13 @@ pub(in crate::app) fn rewrite_references_in_entries(
                 continue;
             }
         };
-        let changed = rewrite_references_in_tag(&mut tag, rewrites);
+        let changed = match rewrite_references_in_tag(&mut tag, rewrites) {
+            Ok(changed) => changed,
+            Err(error) => {
+                result.failed.push((entry.display_path.clone(), error));
+                continue;
+            }
+        };
         if changed == 0 {
             continue;
         }
@@ -1767,13 +1805,18 @@ pub(in crate::app) fn bytes_contain_any_ascii_case_insensitive(bytes: &[u8], nee
     ReferenceNeedles::new(needles).found_in(bytes)
 }
 
+/// Point every reference in `tag` named by `rewrites` at its new path, and
+/// count those changed. A reference that cannot be reached or set is an
+/// error rather than a skip: writing the tag with the others rewritten would
+/// report a rewrite as done while one reference still names the old path.
 pub(in crate::app) fn rewrite_references_in_tag(
     tag: &mut TagFile,
     rewrites: &HashMap<(u32, String), String>,
-) -> usize {
+) -> Result<usize, String> {
     let mut refs = Vec::new();
     collect_tag_references(tag.root(), "", &mut refs);
     let mut changed = 0usize;
+    let mut refused = Vec::new();
     for reference in refs {
         let key = (reference.group_tag, reference.rel_path.to_ascii_lowercase());
         let Some(new_path) = rewrites.get(&key) else {
@@ -1784,22 +1827,47 @@ pub(in crate::app) fn rewrite_references_in_tag(
         }
         let mut root = tag.root_mut();
         let Some(mut field) = root.field_path_mut(&reference.field_path) else {
+            refused.push(format!("{} (field not found)", reference.field_path));
             continue;
         };
-        if field
-            .set(TagFieldData::TagReference(TagReferenceData {
-                group_tag_and_name: Some((reference.group_tag, new_path.clone())),
-            }))
-            .is_ok()
-        {
-            changed += 1;
+        match field.set(TagFieldData::TagReference(TagReferenceData {
+            group_tag_and_name: Some((reference.group_tag, new_path.clone())),
+        })) {
+            Ok(_) => changed += 1,
+            Err(error) => refused.push(format!("{} ({error})", reference.field_path)),
         }
     }
-    changed
+    if refused.is_empty() {
+        Ok(changed)
+    } else {
+        Err(format!("could not rewrite the reference at {}", refused.join(", ")))
+    }
+}
+
+/// Remove what a failed copy made, newest first, and name what could not be
+/// removed (a file locked by a virus scan, say): "no files changed" would
+/// otherwise be said over files left behind. A path already gone with the
+/// folder it was in is not a failure.
+fn remove_made_paths(made: &[PathBuf]) -> Vec<String> {
+    let mut left = Vec::new();
+    for path in made.iter().rev() {
+        let removed = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+        // A path that is not there is not left behind, whatever the error
+        // says: a folder whose making failed under a file in the way answers
+        // "not a directory", not "not found".
+        if let Err(error) = removed
+            && error.kind() != std::io::ErrorKind::NotFound
+            && path.symlink_metadata().is_ok()
+        {
+            left.push(path.display().to_string());
+        }
+    }
+    left
 }
 
 #[cfg(test)]
 mod tests {
+
     //! Characterization of the loose-kit refactors -- tag rename and move,
     //! folder rename, move and copy, duplicate, delete -- run to completion on a
     //! temporary tree whose tags reference each other.
@@ -1813,6 +1881,91 @@ mod tests {
     use crate::app::loose_fixture::*;
     use super::*;
     use crate::app::browser::BrowserAction;
+
+    /// A quick copy that fails part way takes back what it made: the first
+    /// item's copy and the folder made for it go, and the error says nothing
+    /// changed.
+    #[test]
+    fn a_quick_copy_that_fails_part_way_removes_what_it_made() {
+        let kit = LooseKit::new("quick-copy-rollback", "halo3_mcc");
+        let first = kit.write_mcc("objects\\a", "model", |_| {});
+        let second = kit.write_mcc("objects\\b", "model", |_| {});
+        // A file where the second copy needs a folder.
+        let blocker = kit.root.join("blocker");
+        fs::write(&blocker, b"not a folder").unwrap();
+        let made = kit.root.join("copies");
+        let roots = vec![
+            (first.clone(), made.join("a.model")),
+            (second.clone(), blocker.join("inner").join("b.model")),
+        ];
+        let mut entries = kit.entries();
+        let mut reverse_dependencies = None;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let result = copy_items_to_free_targets(
+            &kit.root,
+            &roots,
+            &kit.names(),
+            Some(GameId::Halo3),
+            &mut entries,
+            &mut reverse_dependencies,
+            &super::super::folder_merge_ops::MergeContext::unreviewed(),
+            "Copying",
+            &tx,
+        );
+        let Err(error) = result else {
+            panic!("the second copy cannot make its folder");
+        };
+        assert!(error.ends_with("no files changed"), "{error}");
+        assert!(!made.exists(), "the first copy and the folder made for it are gone");
+        assert!(blocker.is_file() && first.is_file() && second.is_file(), "nothing else is touched");
+    }
+
+    /// A copy's rollback names what it could not remove, and treats a path
+    /// that went with its folder as removed.
+    #[cfg(unix)]
+    #[test]
+    fn a_rollback_names_what_it_could_not_remove() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::core::test_kits::unique_temp_dir("copy-rollback");
+        let locked = dir.join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        let stuck = locked.join("a.model");
+        fs::write(&stuck, b"tag").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let left = remove_made_paths(&[stuck.clone(), dir.join("never-made")]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        if left.is_empty() {
+            eprintln!("skipping: this user can remove files from a read-only folder");
+            return;
+        }
+        assert_eq!(left, vec![stuck.display().to_string()]);
+    }
+
+    /// Merged entries come back in the order every source keeps them in:
+    /// without case, and with a folder's tags ahead of a sibling sharing its
+    /// name's start.
+    #[test]
+    fn merged_refactor_entries_keep_the_natural_tag_order() {
+        let entry = |path: &str| TagEntry {
+            key: path.to_owned(),
+            display_path: path.to_owned(),
+            group_tag: 0,
+            group_name: None,
+            location: crate::core::source::TagEntryLocation::LooseFile(PathBuf::from(path)),
+        };
+        let merged = merge_refactored_entries(
+            vec![entry("objects\\Zeta"), entry("objects\\alpha")],
+            &[],
+            &[entry("objects\\a\\crate"), entry("objects\\a_b")],
+            false,
+        );
+        let paths: Vec<&str> = merged.iter().map(|entry| entry.display_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["objects\\a\\crate", "objects\\a_b", "objects\\alpha", "objects\\Zeta"]
+        );
+    }
 
     const RENDER: &str = "objects\\props\\crate.render_model";
     const MODEL: &str = "objects\\props\\crate.model";
@@ -2000,6 +2153,37 @@ mod tests {
             checked <= workers * 2,
             "cancellation still scanned {checked}/{total} files"
         );
+    }
+
+    /// Save As is refused for a loose tag, whose only route is the loose
+    /// rename that moves the file.
+    #[test]
+    fn save_as_is_refused_for_a_loose_tag() {
+        let kit = LooseKit::new("save-as-loose", "halo2_mcc");
+        kit.write_mcc("hud/example", "new_hud_definition", |_| {});
+        let mut app = app();
+        kit.install(&mut app);
+        let key = kit.key("hud\\example.new_hud_definition");
+        app.open_name_operation(&key, TagNameOperation::SaveAsOverlay);
+        assert!(app.dialogs.get::<RenameTagState>().is_none());
+        assert_eq!(app.model.status, "Save As is only available for writable tag sources");
+    }
+
+    /// A copied folder's tags keep the display extension their originals were
+    /// listed with (the group's name), not the file's own spelling of it.
+    #[test]
+    fn a_copied_tag_keeps_its_friendly_display_extension() {
+        let root = PathBuf::from("tags");
+        let source = root.join("props");
+        let old = TagEntry {
+            key: "file:tags/props/Crate.MODEL".to_owned(),
+            display_path: "props\\Crate.model".to_owned(),
+            group_tag: u32::from_be_bytes(*b"hlmt"),
+            group_name: Some("model".to_owned()),
+            location: TagEntryLocation::LooseFile(source.join("Crate.MODEL")),
+        };
+        let copied = transform_folder_entries(&root, &source, &[old], &root.join("copy"));
+        assert_eq!(copied[0].display_path, "copy\\Crate.model");
     }
 
     #[test]
@@ -2522,8 +2706,8 @@ mod tests {
         app.begin_rename_tag(&ctx());
         assert_eq!(app.model.status, "A move/rename is already running");
 
-        // The name itself is checked before either.
-        app.tag_ops.folder_refactor = None;
+        // The name itself is checked before either: with the move still
+        // running, each name is refused for itself, not for the move.
         for (input, refusal) in [
             ("", "Enter a new tag name"),
             ("sub/keg", "Enter a name only; use Move to choose a folder"),
@@ -2994,7 +3178,7 @@ mod tests {
         .expect("the copy runs");
 
         assert!(!done.moved);
-        assert!(done.old_to_new_keys.is_empty() || !done.moved);
+        assert!(done.old_to_new_keys.is_empty());
         assert_eq!(
             tree(&kit),
             vec![
@@ -3021,6 +3205,23 @@ mod tests {
             Some("levels\\props\\crate")
         );
         assert_eq!(done.all_entries.len(), 7);
+    }
+
+    /// A duplicate does not start while an in-place rename is running in the
+    /// same workspace: the three container writers exclude one another in
+    /// every direction, not only from the rename's side.
+    #[test]
+    fn a_duplicate_waits_for_a_running_in_place_rename() {
+        let kit = kit("refactor-duplicate-during-rename");
+        let mut app = app();
+        kit.install(&mut app);
+        let id = app.model.active_kit_id();
+        app.tag_ops.container_rename_running.insert(id);
+        app.handle_browser_action(BrowserAction::DuplicateTag(kit.key(MODEL)), ctx());
+        assert!(app.dialogs.get::<RenameTagState>().is_none());
+        app.tag_ops.container_rename_running.remove(&id);
+        app.handle_browser_action(BrowserAction::DuplicateTag(kit.key(MODEL)), ctx());
+        assert!(app.dialogs.get::<RenameTagState>().is_some(), "and opens once it is done");
     }
 
     #[test]
@@ -3100,6 +3301,14 @@ mod tests {
         kit.install(&mut app);
         let key = kit.open(&mut app, doomed);
         let generation = app.model.kits[0].generation;
+        app.toggle_favorite(&key);
+        let favourite = |app: &Baboon| {
+            app.model.kits[0]
+                .active_favorite_entries
+                .iter()
+                .any(|entry| entry.display_path.eq_ignore_ascii_case(doomed))
+        };
+        assert!(favourite(&app), "listed as a favourite before the delete");
 
         app.handle_browser_action(BrowserAction::DeleteTag(key.clone()), ctx());
         assert!(app.dialogs.get::<DeleteConfirm>().is_some());
@@ -3125,6 +3334,7 @@ mod tests {
         assert_eq!(app.model.kits[0].selected_key, None);
         assert_ne!(app.model.kits[0].generation, generation);
         assert!(app.dialogs.get::<DeleteConfirm>().is_none());
+        assert!(!favourite(&app), "a deleted favourite is no longer listed");
         let _ = fs::remove_file(destination);
     }
 }

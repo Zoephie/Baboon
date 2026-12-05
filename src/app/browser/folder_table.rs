@@ -71,6 +71,13 @@ impl FolderTableLayout {
     /// scale with it, keeping their proportions and any widths the user set
     /// relative to one another. No column goes below its minimum.
     pub(in crate::app) fn fit_to(&mut self, available: f32) {
+        // A pane with no width yet (its first layout frame, or a tile dragged
+        // shut) has nothing to fit. Recording it would leave every later width
+        // with no previous one to scale from, and the columns stuck at their
+        // minimums.
+        if available <= 0.0 {
+            return;
+        }
         let scale = match self.fitted_to {
             None => available / self.width(),
             Some(previous) if (available - previous).abs() >= 0.5 && previous > 0.0 => available / previous,
@@ -402,7 +409,9 @@ pub(in crate::app) fn format_file_size(bytes: u64) -> String {
     let mut value = bytes as f64;
     let mut unit = "B";
     for next in ["KB", "MB", "GB", "TB"] {
-        if value < 1024.0 {
+        // Promote by the value as it will print: 1023.96 KB rounds to
+        // "1024.0 KB", which reads better as the next unit up.
+        if value < 1023.95 {
             break;
         }
         value /= 1024.0;
@@ -444,7 +453,9 @@ impl FolderTable {
             FolderColumn::Keywords => key
                 .map(|key| crate::core::keywords::keywords_in(&self.keywords, key))
                 .filter(|list| !list.is_empty())
-                .map(|list| SortValue::Keywords(list.to_vec())),
+                // In the order the cell shows them, the user's catalog order,
+                // so a sorted column reads as sorted.
+                .map(|list| SortValue::Keywords(self.catalog.ordered(list))),
         }
     }
 }
@@ -547,12 +558,17 @@ pub(in crate::app) fn local_date(time: SystemTime) -> Option<String> {
     let mut calendar = std::mem::MaybeUninit::<libc::tm>::uninit();
     // Both APIs write into caller-owned storage, avoiding localtime's shared static buffer.
     #[cfg(windows)]
+    // SAFETY: both pointers refer to live locals for the whole call, and
+    // `localtime_s` only writes through the first.
     let success = unsafe { libc::localtime_s(calendar.as_mut_ptr(), &seconds) == 0 };
     #[cfg(not(windows))]
+    // SAFETY: both pointers refer to live locals for the whole call, and
+    // `localtime_r` only writes through the second.
     let success = unsafe { !libc::localtime_r(&seconds, calendar.as_mut_ptr()).is_null() };
     if !success {
         return None;
     }
+    // SAFETY: the call above succeeded, so it filled in every field of `calendar`.
     let calendar = unsafe { calendar.assume_init() };
     Some(format!(
         "{:04}-{:02}-{:02}  {:02}:{:02}",
@@ -584,6 +600,44 @@ mod tests {
         for (column, width) in &layout.columns {
             assert!(*width >= column.minimum(), "{column:?} at {width}");
         }
+    }
+
+    /// The Keywords column sorts by the keywords as its cells show them, in
+    /// the catalog's order rather than the stored alphabetical one.
+    #[test]
+    fn keywords_sort_in_the_order_their_cells_show() {
+        let mut catalog = crate::core::keyword_catalog::KeywordCatalog::default();
+        catalog.ensure("wip");
+        catalog.ensure("alpha");
+        let table = FolderTable {
+            columns: Vec::new(),
+            sort: None,
+            root: None,
+            keywords: Arc::new(BTreeMap::from([(
+                "objects\\crate.biped".to_owned(),
+                vec!["alpha".to_owned(), "wip".to_owned()],
+            )])),
+            catalog: Arc::new(catalog),
+            dates: FolderDateCache::default(),
+        };
+        let value = table.value(FolderColumn::Keywords, "crate", None, Some("objects\\crate.biped"));
+        assert!(
+            value == Some(SortValue::Keywords(vec!["wip".to_owned(), "alpha".to_owned()])),
+            "sorted by the catalog's order"
+        );
+    }
+
+    /// A pane seen at no width is skipped, so the columns still fill it once
+    /// it has one.
+    #[test]
+    fn a_pane_seen_at_no_width_still_fits_once_it_has_one() {
+        let mut layout = FolderTableLayout::default();
+        layout.fit_to(0.0);
+        layout.fit_to(1200.0);
+        assert!((layout.width() - 1200.0).abs() < 0.5, "fills the pane: {}", layout.width());
+        layout.fit_to(0.0);
+        layout.fit_to(600.0);
+        assert!((layout.width() - 600.0).abs() < 0.5, "follows it: {}", layout.width());
     }
 
     #[test]
@@ -740,6 +794,15 @@ mod tests {
         assert_eq!(format_file_size(1_048_576), "1.0 MB");
         assert_eq!(format_file_size(1_073_741_824), "1.0 GB");
         assert_eq!(format_file_size(1_099_511_627_776), "1.0 TB");
+    }
+
+    /// A size just under a unit boundary rounds into the next unit rather
+    /// than printing as 1024.0 of the smaller one.
+    #[test]
+    fn a_size_just_under_a_boundary_never_prints_as_1024_of_the_smaller_unit() {
+        assert_eq!(format_file_size(1_048_575), "1.0 MB");
+        assert_eq!(format_file_size(1_073_741_823), "1.0 GB");
+        assert_eq!(format_file_size(1_048_524), "1023.9 KB");
     }
 
     #[test]

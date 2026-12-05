@@ -1,6 +1,6 @@
 //! Recently closed loose tags, persisted per tags folder and rendered as ordinary browser rows.
 use super::*;
-use crate::app::prefs::EditingKitRecents;
+use crate::app::prefs::{EditingKitRecents, MAX_RECENT_CLOSED_TAGS};
 
 pub(in crate::app) fn recent_relative_path(root: &Path, path: &Path) -> Option<PathBuf> {
     let root = clean_recent_path(&fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
@@ -24,7 +24,7 @@ impl GuiPrefs {
             tags.retain(|existing| !same_recent_path(existing, &path));
             tags.insert(0, path);
         }
-        tags.truncate(5);
+        tags.truncate(MAX_RECENT_CLOSED_TAGS);
     }
 }
 

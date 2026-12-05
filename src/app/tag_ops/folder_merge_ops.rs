@@ -46,7 +46,10 @@ impl Baboon {
         else {
             return;
         };
-        if self.model.resolve_stamp(request.kit) != Some(self.model.active) {
+        // The kit, not its generation: an index refresh or a reveal while the
+        // dialog is up bumps the generation of the same workspace, and the
+        // operation starts afresh from the folder path below anyway.
+        if self.model.resolve_kit(request.kit.kit) != Some(self.model.active) {
             self.dialogs.close::<review::SaveBeforeFolderOperation>();
             self.model.status = "The workspace changed; start the folder operation again".into();
             return;
@@ -83,6 +86,7 @@ impl Baboon {
             control: control.clone(),
             review: None,
             items_preview: None,
+            covered: None,
         });
         MergeContext {
             recovery: self.loose_recovery_context(self.model.active),
@@ -326,9 +330,7 @@ fn move_review(
             .iter()
             .map(|(old, new)| (old.as_str(), Some(new.as_str()))),
     );
-    let report = super::script_fixes::check(root, data, game, entries, &changes, cancelled);
-    let scripts =
-        crate::app::browser::bulk_rename::ScriptRows::new(game, changes.kind(), Some(&report));
+    let scripts = super::script_fixes::check_rows(root, data, game, entries, &changes, cancelled);
     let sources: Vec<_> = roots.iter().map(|(source, _)| source.clone()).collect();
     let folder = roots
         .first()
@@ -350,6 +352,13 @@ fn move_review(
     }
 }
 
+/// `path` relative to the tags folder. `run_batch` refuses any item or
+/// destination outside it up front, and every path it derives stays beneath
+/// one of those, so the fallback to the whole path is never taken.
+fn inside_root<'a>(root: &Path, path: &'a Path) -> &'a Path {
+    path.strip_prefix(root).unwrap_or(path)
+}
+
 fn run_batch(
     root: &Path,
     roots: &[(PathBuf, PathBuf)],
@@ -366,6 +375,15 @@ fn run_batch(
     let renaming = matches!(mode, BatchMode::Renaming { .. });
     let same_folder = matches!(mode, BatchMode::Renaming { same_folder: true });
     let (source, destination) = roots.first().cloned().ok_or("No items selected")?;
+    // Every result below names its paths relative to the tags folder. A rename
+    // is checked in full further down; a merge or copy must be just as
+    // contained, since its destination comes from the caller.
+    if roots
+        .iter()
+        .any(|(source, target)| !source.starts_with(root) || !target.starts_with(root))
+    {
+        return Err("Every selected item and its destination must be inside the tags folder".into());
+    }
     let single_folder = roots.len() == 1 && source.is_dir();
     let cancelled = || context.control.cancelled();
     let source_kind = TagSource::LooseFolder {
@@ -482,6 +500,13 @@ fn run_batch(
                 _ => None,
             })
             .collect::<Result<Vec<_>, _>>()?;
+        // Counting conflicts plans the whole inventory, so it is done once a
+        // pass, and only when a review below shows or tests the count.
+        let conflicts = if mode == BatchMode::ItemsReview || !renaming {
+            inventory.conflicts(&cancelled)?
+        } else {
+            0
+        };
         if mode == BatchMode::ItemsReview {
             review::ask_again(
                 tx,
@@ -493,13 +518,13 @@ fn run_batch(
                     &all_before,
                     &referrers,
                     game,
-                    inventory.conflicts(&cancelled)?,
+                    conflicts,
                     &cancelled,
                 ),
                 rebuilt.take(),
             )?;
         } else if !renaming
-            && !(mode == BatchMode::ItemsCopy && inventory.conflicts(&cancelled)? == 0)
+            && !(mode == BatchMode::ItemsCopy && conflicts == 0)
         {
             review::ask(
                 tx,
@@ -509,14 +534,14 @@ fn run_batch(
                         sources: roots.iter().map(|(source, _)| source.clone()).collect(),
                         destination: destination.parent().unwrap_or(&destination).to_owned(),
                         files: inventory.files(),
-                        conflicts: inventory.conflicts(&cancelled)?,
+                        conflicts,
                     }
                 } else {
                     ReviewKind::Summary {
                         source: source.clone(),
                         destination: destination.clone(),
                         files: inventory.files(),
-                        conflicts: inventory.conflicts(&cancelled)?,
+                        conflicts,
                     }
                 },
             )?;
@@ -669,7 +694,10 @@ fn run_batch(
                 let target = &targets[path];
                 TagEntry {
                     key: file_entry_key(target),
-                    display_path: tag_path::relative_tag_path(target.strip_prefix(root).unwrap()),
+                    display_path: super::refactor::moved_display_path(
+                        &old.display_path,
+                        &tag_path::relative_tag_path(inside_root(root, target)),
+                    ),
                     location: TagEntryLocation::LooseFile(target.clone()),
                     ..old.clone()
                 }
@@ -924,8 +952,8 @@ fn run_batch(
                     })
                     .map(|(source, target)| {
                         (
-                            source.strip_prefix(root).unwrap().to_owned(),
-                            target.strip_prefix(root).unwrap().to_owned(),
+                            inside_root(root, &source).to_owned(),
+                            inside_root(root, &target).to_owned(),
                         )
                     })
                     .collect()
@@ -934,23 +962,140 @@ fn run_batch(
             },
             moved_folder: (single_folder && moving && !source.exists()).then(|| {
                 (
-                    source.strip_prefix(root).unwrap().to_owned(),
-                    plan.directories
-                        .first()
-                        .unwrap_or(&destination)
-                        .strip_prefix(root)
-                        .unwrap()
-                        .to_owned(),
+                    inside_root(root, &source).to_owned(),
+                    inside_root(root, plan.directories.first().unwrap_or(&destination)).to_owned(),
                 )
             }),
         });
     }
 }
 
+/// The reference paths of every tag under the moved `roots`, lowercased, as
+/// raw-byte needles: what a tag that names one of them would hold.
+fn moving_reference_needles(
+    entries: &[TagEntry],
+    roots: &[(PathBuf, PathBuf)],
+    names: &TagNameIndex,
+) -> Vec<Vec<u8>> {
+    let mut seen = HashSet::new();
+    entries
+        .iter()
+        .filter(|entry| {
+            matches!(&entry.location, TagEntryLocation::LooseFile(path)
+                if roots.iter().any(|(source, _)| path.starts_with(source)))
+        })
+        .filter_map(|entry| dependency_entry_reference_path(entry, names))
+        .map(|path| path.to_ascii_lowercase().into_bytes())
+        .filter(|needle| !needle.is_empty() && seen.insert(needle.clone()))
+        .collect()
+}
+
+fn rewrite_transactional(
+    source: &TagSource,
+    entries: &[TagEntry],
+    rewrites: &HashMap<(u32, String), String>,
+    schema: Option<&Path>,
+    tx: &Sender<WorkerMessage>,
+    label: &str,
+    transaction: &mut Transaction,
+) -> Result<refactor::ReferenceRewriteResult, String> {
+    let mut result = refactor::ReferenceRewriteResult::default();
+    let needles = rewrite_reference_needles(rewrites);
+    if needles.is_empty() {
+        return Ok(result);
+    }
+    let needles = ReferenceNeedles::new(&needles);
+    for entry in entries {
+        let TagEntryLocation::LooseFile(path) = &entry.location else {
+            continue;
+        };
+        let bytes =
+            fs::read(path).map_err(|e| format!("Could not read {}: {e}", entry.display_path))?;
+        if !needles.found_in(&bytes) {
+            continue;
+        }
+        send_folder_refactor_progress(
+            tx,
+            label,
+            &format!("Rewriting {}", entry.display_path),
+            None,
+        );
+        let mut tag = read_entry(source, entry)
+            .map_err(|e| format!("Could not parse {}: {e}", entry.display_path))?;
+        let changed = rewrite_references_in_tag(&mut tag, rewrites)
+            .map_err(|e| format!("Could not rewrite {}: {e}", entry.display_path))?;
+        if changed == 0 {
+            continue;
+        }
+        if tag.classic_engine().is_none()
+            && let Some(schema) = schema
+        {
+            tag.rebuild_dependency_list(schema).map_err(|e| {
+                format!(
+                    "Could not rebuild dependencies for {}: {e}",
+                    entry.display_path
+                )
+            })?;
+        }
+        transaction.will_modify(path)?;
+        tag.write_atomic(path)
+            .map_err(|e| format!("Could not rewrite {}: {e}", entry.display_path))?;
+        result.references_changed += changed;
+        result.tags_changed += 1;
+        result.changed_keys.push(entry.key.clone());
+    }
+    Ok(result)
+}
+
+/// The folders of `target` that came whole from `source`, which a move left
+/// behind in part: those with no folder of their name left in `source`,
+/// with where they were. A folder that came whole brings its own along.
+fn gone_subfolders(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
+    let Ok(children) = std::fs::read_dir(target) else {
+        return Vec::new();
+    };
+    let mut gone = Vec::new();
+    for child in children.flatten() {
+        if !child.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let was = source.join(child.file_name());
+        if was.exists() {
+            gone.extend(gone_subfolders(&was, &child.path()));
+        } else {
+            gone.push((was, child.path()));
+        }
+    }
+    gone.sort();
+    gone
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::loose_fixture::*;
+
+    /// A generation bump while Save-before is open (an index refresh, a
+    /// reveal) is the same workspace, so Save goes ahead rather than being
+    /// refused as a changed workspace.
+    #[test]
+    fn a_generation_bump_does_not_refuse_save_before_a_folder_operation() {
+        let mut app = Baboon::for_test();
+        app.dialogs.open(review::SaveBeforeFolderOperation {
+            kit: app.model.kit_stamp(),
+            rel_path: PathBuf::from("objects"),
+            label: "objects".to_owned(),
+            moving: true,
+            error: None,
+        });
+        app.model.kits[app.model.active].generation += 1;
+        app.save_before_folder_operation();
+        assert_ne!(app.model.status, "The workspace changed; start the folder operation again");
+        assert!(app.dialogs.get::<review::SaveBeforeFolderOperation>().is_none());
+    }
 
     fn kit() -> LooseKit {
         let kit = LooseKit::new("folder-merge", "halo3_mcc");
@@ -967,6 +1112,36 @@ mod tests {
         });
         kit
     }
+    /// A merge or copy whose destination lies outside the tags folder is
+    /// refused before anything is scanned or written.
+    #[test]
+    fn a_merge_into_a_folder_outside_the_tags_folder_is_refused() {
+        let kit = kit();
+        let (tx, _rx) = mpsc::channel();
+        let outside = kit.base.join("outside");
+        let error = run(
+            &kit.root.clone(),
+            kit.path("objects/props"),
+            outside.clone(),
+            false,
+            "Copying props",
+            &kit.names(),
+            Some(GameId::Halo3),
+            kit.entries(),
+            Some(kit.index()),
+            &MergeContext {
+                recovery: Err("no recovery needed".into()),
+                control: Arc::new(MergeControl::default()),
+                data: None,
+            },
+            &tx,
+        )
+        .err()
+        .expect("refused");
+        assert!(error.contains("inside the tags folder"), "{error}");
+        assert!(!outside.exists());
+    }
+
     fn run_review(
         kit: &LooseKit,
         moving: bool,
@@ -1323,108 +1498,6 @@ mod tests {
             Some("levels_\\props\\crate")
         );
     }
-}
-
-/// The reference paths of every tag under the moved `roots`, lowercased, as
-/// raw-byte needles: what a tag that names one of them would hold.
-fn moving_reference_needles(
-    entries: &[TagEntry],
-    roots: &[(PathBuf, PathBuf)],
-    names: &TagNameIndex,
-) -> Vec<Vec<u8>> {
-    let mut seen = HashSet::new();
-    entries
-        .iter()
-        .filter(|entry| {
-            matches!(&entry.location, TagEntryLocation::LooseFile(path)
-                if roots.iter().any(|(source, _)| path.starts_with(source)))
-        })
-        .filter_map(|entry| dependency_entry_reference_path(entry, names))
-        .map(|path| path.to_ascii_lowercase().into_bytes())
-        .filter(|needle| !needle.is_empty() && seen.insert(needle.clone()))
-        .collect()
-}
-
-fn rewrite_transactional(
-    source: &TagSource,
-    entries: &[TagEntry],
-    rewrites: &HashMap<(u32, String), String>,
-    schema: Option<&Path>,
-    tx: &Sender<WorkerMessage>,
-    label: &str,
-    transaction: &mut Transaction,
-) -> Result<refactor::ReferenceRewriteResult, String> {
-    let mut result = refactor::ReferenceRewriteResult::default();
-    let needles = rewrite_reference_needles(rewrites);
-    if needles.is_empty() {
-        return Ok(result);
-    }
-    let needles = ReferenceNeedles::new(&needles);
-    for entry in entries {
-        let TagEntryLocation::LooseFile(path) = &entry.location else {
-            continue;
-        };
-        let bytes =
-            fs::read(path).map_err(|e| format!("Could not read {}: {e}", entry.display_path))?;
-        if !needles.found_in(&bytes) {
-            continue;
-        }
-        send_folder_refactor_progress(
-            tx,
-            label,
-            &format!("Rewriting {}", entry.display_path),
-            None,
-        );
-        let mut tag = read_entry(source, entry)
-            .map_err(|e| format!("Could not parse {}: {e}", entry.display_path))?;
-        let changed = rewrite_references_in_tag(&mut tag, rewrites);
-        if changed == 0 {
-            continue;
-        }
-        if tag.classic_engine().is_none()
-            && let Some(schema) = schema
-        {
-            tag.rebuild_dependency_list(schema).map_err(|e| {
-                format!(
-                    "Could not rebuild dependencies for {}: {e}",
-                    entry.display_path
-                )
-            })?;
-        }
-        transaction.will_modify(path)?;
-        tag.write_atomic(path)
-            .map_err(|e| format!("Could not rewrite {}: {e}", entry.display_path))?;
-        result.references_changed += changed;
-        result.tags_changed += 1;
-        result.changed_keys.push(entry.key.clone());
-    }
-    Ok(result)
-}
-
-/// The folders of `target` that came whole from `source`, which a move left
-/// behind in part: those with no folder of their name left in `source`,
-/// with where they were. A folder that came whole brings its own along.
-fn gone_subfolders(
-    source: &std::path::Path,
-    target: &std::path::Path,
-) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
-    let Ok(children) = std::fs::read_dir(target) else {
-        return Vec::new();
-    };
-    let mut gone = Vec::new();
-    for child in children.flatten() {
-        if !child.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
-        }
-        let was = source.join(child.file_name());
-        if was.exists() {
-            gone.extend(gone_subfolders(&was, &child.path()));
-        } else {
-            gone.push((was, child.path()));
-        }
-    }
-    gone.sort();
-    gone
 }
 
 #[cfg(test)]

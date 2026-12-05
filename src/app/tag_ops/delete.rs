@@ -11,6 +11,7 @@
 //! a container — that say which those are. The container cannot say: a copy in a
 //! pak is indistinguishable from a tag the game shipped.
 
+use std::fmt::Write as _;
 use super::*;
 use crate::core::created_tags::CreatedTagOrigin;
 
@@ -52,12 +53,16 @@ fn move_to_trash(path: &Path, destination: &Path) -> Result<(), String> {
     // Rename first: on the same volume it is atomic and never touches the
     // bytes. A kit on a different drive from the storage root needs the copy,
     // and only once that has succeeded may the original go.
-    if fs::rename(path, destination).is_ok() {
-        return Ok(());
-    }
+    let rename_error = match fs::rename(path, destination) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
     fs::copy(path, destination).map_err(|error| {
+        // A copy that failed partway leaves a partial file, which the next
+        // attempt would refuse as "already exists".
+        let _ = fs::remove_file(destination);
         format!(
-            "Could not move {} to {}: {error}",
+            "Could not move {} to {}: {rename_error}; copying it failed too: {error}",
             path.display(),
             destination.display()
         )
@@ -339,9 +344,7 @@ impl Baboon {
             return;
         };
         let kit = self.model.active_kit_id();
-        if self.tag_ops.container_delete_running.contains(&kit)
-            || self.tag_ops.container_duplicate_running.contains(&kit)
-        {
+        if self.tag_ops.container_write_running(kit) {
             self.model.status =
                 "A Campaign Evolved write is already running for this workspace".to_owned();
             return;
@@ -428,10 +431,12 @@ impl Baboon {
         match &entry.location {
             TagEntryLocation::LooseFile(path) => {
                 let path = path.clone();
-                // A new file operation: the last import can no longer be undone.
-                self.forget_import_undo();
                 match self.delete_loose_tag(&entry, &path) {
                     Ok(destination) => {
+                        // A new file operation: the last import can no longer
+                        // be undone. Only once the tag has moved; every refusal
+                        // comes before any file does, and leaves the undo valid.
+                        self.forget_import_undo();
                         self.model.status = format!(
                             "Deleted {} — moved to {}",
                             entry.display_path,
@@ -440,6 +445,15 @@ impl Baboon {
                     }
                     Err(error) => self.model.status = error,
                 }
+            }
+            TagEntryLocation::Container { .. }
+                if self.tag_ops.container_write_running(self.model.active_kit_id()) =>
+            {
+                // Checked again here, not only when the window opened: the
+                // confirmation is modeless, and another write can have started
+                // in this workspace since.
+                self.model.status =
+                    "A Campaign Evolved write is already running for this workspace".to_owned();
             }
             TagEntryLocation::Container {
                 container,
@@ -456,11 +470,17 @@ impl Baboon {
         let relative = physical_path.strip_prefix(&physical_root)
             .map_err(|_| "This tag is outside its source folder")?.to_path_buf();
         let destination = crate::core::recovery::prepare_batch(&base, &origin, &relative, "delete tag", crate::core::recovery::now_secs())?;
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+        let moved = destination
+            .parent()
+            .map_or(Ok(()), |parent| {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("Could not create {}: {error}", parent.display()))
+            })
+            .and_then(|()| move_to_trash(path, &destination));
+        if let Err(error) = moved {
+            discard_unused_recovery_batch(&destination, &relative);
+            return Err(error);
         }
-        move_to_trash(path, &destination)?;
         self.forget_deleted_tag(self.model.active, &entry.key);
         Ok(destination)
     }
@@ -585,7 +605,7 @@ impl Baboon {
                 self.dialogs.open(OperationNotice {
                     title: "Delete failed".to_owned(),
                     message: error.clone(),
-                    failed: true,
+                    failure_note: Some(OperationNotice::CONTAINER_UNCHANGED),
                 });
                 self.model.status = error;
                 return false;
@@ -651,16 +671,26 @@ impl Baboon {
             }
         }
         self.forget_deleted_tag(kit_index, &result.key);
+        let mut message = format!(
+            "{}\n\nRemoved from {}.\nThe UTOC changed; the retired bytes stay in the UCAS as \
+             dead space and the sibling PAK did not change.\nBackup: {}",
+            result.display_path,
+            result.target_label,
+            backup_paths_text(&result.backup)
+        );
+        // Said in the notice as well as the status line, which the notice
+        // would otherwise cover with plain success.
+        if let Some(error) = &ledger_error {
+            let _ = write!(
+                message,
+                "\n\nBaboon's record of its copies could not be updated ({error}); the file still \
+                 lists this tag until it is saved again."
+            );
+        }
         self.dialogs.open(OperationNotice {
             title: "Tag deleted".to_owned(),
-            message: format!(
-                "{}\n\nRemoved from {}.\nThe UTOC changed; the retired bytes stay in the UCAS as \
-                 dead space and the sibling PAK did not change.\nBackup: {}",
-                result.display_path,
-                result.target_label,
-                backup_paths_text(&result.backup)
-            ),
-            failed: false,
+            message,
+            failure_note: None,
         });
         self.model.status = match ledger_error {
             Some(error) => format!(
@@ -689,10 +719,16 @@ impl Baboon {
     fn forget_deleted_tag(&mut self, kit_index: usize, key: &str) {
         // First, while the entry is still resolvable: a stashed overlay for a
         // tag that no longer exists would resurrect it on the next project load.
-        self.forget_campaign_overlay(kit_index, key);
+        // An open Export Mod review listed that overlay; it is rebuilt so what
+        // is reviewed and what Export writes cannot disagree.
+        if self.forget_campaign_overlay(kit_index, key) {
+            self.refresh_open_mod_review(kit_index);
+        }
         self.kit_and_view(kit_index).close_tag_pane(key);
         forget_tag_in_kit(self.kit_and_view(kit_index), key);
-        self.refresh_recent_entries_for(kit_index);
+        // Favourites as well as recents: a favourited tag that was deleted
+        // would stay listed, and open a file that is gone.
+        self.refresh_favorite_entries_for(kit_index);
         // Navigation state names tags by key, and this key now names nothing.
         if self
             .browser.reveal_target
@@ -701,6 +737,28 @@ impl Baboon {
         {
             self.browser.reveal_target = None;
         }
+    }
+}
+
+/// Remove the recovery batch `prepare_batch` reserved for `relative` (whose
+/// files go to `destination`) when the move into it failed and left nothing
+/// there. Otherwise its `recovery-info.json` would describe a deletion that
+/// never happened. A batch holding any file is left alone: a partial copy
+/// to another drive is the user's recovery copy.
+pub(in crate::app) fn discard_unused_recovery_batch(destination: &Path, relative: &Path) {
+    let mut batch = destination.to_path_buf();
+    // `<batch>/files/<relative>`: back up past the relative path and `files`.
+    for _ in 0..relative.components().count() + 1 {
+        if !batch.pop() {
+            return;
+        }
+    }
+    let holds_files = walkdir::WalkDir::new(batch.join("files"))
+        .into_iter()
+        .filter_map(Result::ok)
+        .any(|item| !item.file_type().is_dir());
+    if !holds_files {
+        let _ = fs::remove_dir_all(&batch);
     }
 }
 
@@ -772,6 +830,27 @@ mod tests {
     use super::*;
     use crate::app::kits::{KitMut, KitView};
 
+    /// A batch whose move failed and left nothing is removed; one holding a
+    /// file (a partial copy to another drive) is kept.
+    #[test]
+    fn an_unused_recovery_batch_is_removed_and_a_used_one_kept() {
+        let base = crate::core::test_kits::unique_temp_dir("unused-recovery-batch");
+        let relative = Path::new("objects").join("crate.model");
+        let empty = base.join("100");
+        fs::create_dir_all(empty.join("files").join("objects")).unwrap();
+        fs::write(empty.join("recovery-info.json"), b"{}").unwrap();
+        discard_unused_recovery_batch(&empty.join("files").join(&relative), &relative);
+        assert!(!empty.exists(), "nothing was moved into it");
+
+        let used = base.join("101");
+        fs::create_dir_all(used.join("files").join("objects")).unwrap();
+        fs::write(used.join("recovery-info.json"), b"{}").unwrap();
+        fs::write(used.join("files").join(&relative), b"copied").unwrap();
+        discard_unused_recovery_batch(&used.join("files").join(&relative), &relative);
+        assert!(used.join("files").join(&relative).exists(), "a recovery copy is never removed");
+        let _ = fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn single_file_recovery_preserves_the_physical_extension_and_original_parent() {
         let kit = crate::app::loose_fixture::LooseKit::new("single-file-recovery", "halo3_mcc");
@@ -842,6 +921,19 @@ mod tests {
         // against, so nothing is deletable.
         assert!(delete_eligibility(&container_entry(0, ubulk), &[], &[], &ledger).is_err());
         assert!(delete_eligibility(&container_entry(0, ubulk), &[], &[], &empty).is_err());
+
+        // Against the ledger itself: a recorded copy is Baboon's to delete,
+        // and an unrecorded tag gets no answer to authorise anything.
+        let utoc = Path::new("C:/Game/Paks/pakchunk240-WinGDK.utoc");
+        let target = ledger_delete_verdict(&ledger, utoc, ubulk)
+            .expect("the copy is recorded")
+            .expect("and Baboon authored it");
+        assert_eq!(target.ubulk_path, ubulk);
+        assert!(ledger_delete_verdict(&empty, utoc, ubulk).is_none());
+        assert!(
+            ledger_delete_verdict(&ledger, utoc, "Meteorite/Content/Tags/objects/other.ubulk").is_none(),
+            "another tag in the same container is not covered by this record"
+        );
     }
 
     /// The hole this closes. A renamed tag's chunks are appended like any
@@ -1061,6 +1153,19 @@ mod tests {
                 .any(|&index| source.entries.get(index).is_none()),
             "the rebuilt tree must not address entries that no longer exist"
         );
+    }
+
+    /// A move that can neither rename nor copy says why both failed and
+    /// leaves nothing behind at the destination.
+    #[test]
+    fn a_failed_move_to_trash_reports_the_rename_error_and_leaves_no_file() {
+        let root = crate::core::test_kits::unique_temp_dir("delete-trash-failure");
+        let source = root.join("missing.biped");
+        let destination = root.join("moved.biped");
+        let error = move_to_trash(&source, &destination).unwrap_err();
+        assert!(error.contains("copying it failed too"), "{error}");
+        assert!(!destination.exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

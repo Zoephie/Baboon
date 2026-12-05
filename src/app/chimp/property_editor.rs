@@ -302,7 +302,7 @@ fn draw_chimp_value(
     }
     match value {
         PropValue::Bool(value) => ui.baboon_checkbox(value, "").changed(),
-        PropValue::Int(value) => draw_chimp_integer(ui, value, declared, types),
+        PropValue::Int(value) => draw_chimp_integer(ui, id, value, declared, types),
         PropValue::Float(value) => drag_chimp_float(ui, value, ""),
         PropValue::Str(value) => {
             let mut text = value.to_string();
@@ -324,8 +324,8 @@ fn draw_chimp_value(
             egui::CollapsingHeader::new("Soft object path")
                 .id_salt(id)
                 .show(ui, |ui| {
-                    changed |= draw_chimp_fname(ui, "Package", &mut value.package, names);
-                    changed |= draw_chimp_fname(ui, "Asset", &mut value.asset, names);
+                    changed |= draw_chimp_fname(ui, id, "Package", &mut value.package, names);
+                    changed |= draw_chimp_fname(ui, id, "Asset", &mut value.asset, names);
                     let mut sub_path = value.sub_path.to_string();
                     ui.horizontal(|ui| {
                         ui.label("Sub-path");
@@ -435,7 +435,7 @@ fn draw_chimp_value(
                     changed |= ui
                         .add(egui::DragValue::new(object).prefix("Object "))
                         .changed();
-                    changed |= draw_chimp_fname(ui, "Function", function, names);
+                    changed |= draw_chimp_fname(ui, id, "Function", function, names);
                 });
             changed
         }
@@ -452,7 +452,7 @@ fn draw_chimp_value(
                     let mut remove = None;
                     for (index, segment) in path.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
-                            changed |= draw_chimp_fname(ui, &format!("[{index}]"), segment, names);
+                            changed |= draw_chimp_fname(ui, id, &format!("[{index}]"), segment, names);
                             if ui.small_button("−").clicked() {
                                 remove = Some(index);
                             }
@@ -499,14 +499,17 @@ fn draw_chimp_value(
 
 fn draw_chimp_fname(
     ui: &mut Ui,
+    id: egui::Id,
     label: &str,
     value: &mut blam_tags::iostore::object::value::FName,
     names: &mut blam_tags::iostore::package::name_map::FNameMap,
 ) -> bool {
     ui.horizontal(|ui| {
         ui.label(label);
-        let id = ui.auto_id_with(("chimp_fname", label));
-        edit_chimp_fname(ui, id, value, names)
+        // Keyed by the row, not by egui's widget counter: a counter id shifts
+        // when an earlier row adds or removes a widget, and the box would
+        // lose the draft held under it.
+        edit_chimp_fname(ui, id.with(("chimp_fname", label)), value, names)
     })
     .inner
 }
@@ -562,6 +565,7 @@ fn draw_chimp_fstr(
 
 fn draw_chimp_integer(
     ui: &mut Ui,
+    id: egui::Id,
     value: &mut i64,
     declared: Option<&PropertyType>,
     types: ChimpTypes<'_>,
@@ -577,7 +581,7 @@ fn draw_chimp_integer(
                     .map(|(_, name)| name.as_str())
                     .unwrap_or("Unknown");
                 let mut changed = false;
-                crate::app::ui_kit::ValueComboBox::from_id_salt(ui.next_auto_id())
+                crate::app::ui_kit::ValueComboBox::from_id_salt(id.with("enum"))
                     .selected_text(format!("{selected} ({})", *value as u64))
                     .show_ui(ui, |ui| {
                         for (candidate, name) in &definition.values {
@@ -599,7 +603,7 @@ fn draw_chimp_integer(
         }) => {
             if let Some(definition) = usmap_enum(usmap, enum_name) {
                 let mut changed = false;
-                crate::app::ui_kit::ValueComboBox::from_id_salt(ui.next_auto_id())
+                crate::app::ui_kit::ValueComboBox::from_id_salt(id.with("enum"))
                     .selected_text(
                         definition
                             .values
@@ -766,6 +770,9 @@ fn draw_chimp_sequence(
     // Kept only for a set, which may have to put an edit back. An array
     // allows duplicates, and copying it every frame was copying for nothing.
     let before = (!allow_duplicates).then(|| values.clone());
+    // A refused edit may already have interned an FName it typed; those names
+    // go with it, or the next accepted edit writes them into the package.
+    let names_before = names.len();
     let mut changed = draw_chimp_list(ui, id, label, values, default, |ui, index, value| {
         draw_chimp_value(
             ui,
@@ -788,6 +795,7 @@ fn draw_chimp_sequence(
         }
         if duplicate {
             *values = before;
+            names.truncate(names_before);
             changed = false;
             ui.colored_label(
                 chimp_error_text(),
@@ -816,6 +824,8 @@ fn draw_chimp_map(
         .and_then(|key| default_value_for_type_in_with(key, usmap, true, types.resolver, names).ok())
         .zip(value_type.and_then(|value| default_value_for_type_in_with(value, usmap, true, types.resolver, names).ok()));
     let before = values.clone();
+    // As for sets: names a refused edit interned are dropped with it.
+    let names_before = names.len();
     let mut changed = draw_chimp_list(ui, id, "Map", values, default, |ui, index, pair| {
         let mut changed = false;
         ui.label(RichText::new("Key").strong());
@@ -851,6 +861,7 @@ fn draw_chimp_map(
     }
     if duplicate {
         *values = before;
+        names.truncate(names_before);
         changed = false;
         ui.colored_label(
             chimp_error_text(),
@@ -872,11 +883,11 @@ fn draw_chimp_multicast_delegate(
         "Multicast delegate",
         values,
         Some((0, blam_tags::iostore::object::edit::none_name(names))),
-        |ui, _, (object, function)| {
+        |ui, index, (object, function)| {
             let mut changed = ui
                 .add(egui::DragValue::new(object).prefix("Object "))
                 .changed();
-            changed |= draw_chimp_fname(ui, "Function", function, names);
+            changed |= draw_chimp_fname(ui, id.with(("delegate", index)), "Function", function, names);
             changed
         },
     )
@@ -1252,7 +1263,7 @@ fn draw_chimp_shader_value(
         .changed();
     match &mut value.body {
         chimp_hw::ShaderValueTypeBody::Struct { name, elements } => {
-            changed |= draw_chimp_fname(ui, "Struct", name, names);
+            changed |= draw_chimp_fname(ui, id, "Struct", name, names);
             changed |= draw_chimp_list(
                 ui,
                 id.with("elements"),
@@ -1260,7 +1271,7 @@ fn draw_chimp_shader_value(
                 elements,
                 None,
                 |ui, index, (name, value)| {
-                    let mut item_changed = draw_chimp_fname(ui, "Name", name, names);
+                    let mut item_changed = draw_chimp_fname(ui, id.with(("element", index)), "Name", name, names);
                     item_changed |=
                         draw_chimp_shader_value(ui, id.with(("element", index)), value, names);
                     item_changed
@@ -1343,7 +1354,7 @@ fn draw_chimp_text(
             changed |= draw_chimp_fstr(ui, "Source", source);
         }
         chimp_hw::TextHistory::StringTableEntry { table_id, key } => {
-            changed |= draw_chimp_fname(ui, "Table", table_id, names);
+            changed |= draw_chimp_fname(ui, id, "Table", table_id, names);
             changed |= draw_chimp_fstr(ui, "Key", key);
         }
         chimp_hw::TextHistory::OrderedFormat {
@@ -1458,7 +1469,7 @@ fn draw_chimp_text(
             generator_type_id,
             contents,
         } => {
-            changed |= draw_chimp_fname(ui, "Generator", generator_type_id, names);
+            changed |= draw_chimp_fname(ui, id, "Generator", generator_type_id, names);
             ui.label(match contents {
                 Some(bytes) => format!("{} generator bytes · preserved read-only", bytes.len()),
                 None => "No generator payload".to_owned(),
@@ -1714,7 +1725,7 @@ fn draw_chimp_hand_written(
                 },
                 chimp_hw::HandWritten::LocatorFragment(value) => {
                     let mut inner =
-                        draw_chimp_fname(ui, "Fragment type", &mut value.fragment_type, names);
+                        draw_chimp_fname(ui, id, "Fragment type", &mut value.fragment_type, names);
                     if let Some(payload) = &mut value.payload {
                         let class = value.fragment_type.to_string();
                         inner |=
@@ -1822,7 +1833,7 @@ fn draw_chimp_hand_written(
                     inner
                 }
                 chimp_hw::HandWritten::NiagaraVariable(value) => {
-                    let mut inner = draw_chimp_fname(ui, "Name", &mut value.name, names);
+                    let mut inner = draw_chimp_fname(ui, id, "Name", &mut value.name, names);
                     inner |= draw_chimp_property_block(
                         ui,
                         &mut value.type_def,
@@ -1859,6 +1870,7 @@ fn draw_chimp_hand_written(
                         |ui, index, function| {
                             let mut item = draw_chimp_fname(
                                 ui,
+                                id.with((index, "definition")),
                                 "Definition",
                                 &mut function.definition_name,
                                 names,
@@ -1873,9 +1885,10 @@ fn draw_chimp_hand_written(
                                     blam_tags::iostore::object::edit::none_name(names),
                                     blam_tags::iostore::object::edit::none_name(names),
                                 )),
-                                |ui, _, (name, value)| {
-                                    draw_chimp_fname(ui, "Name", name, names)
-                                        | draw_chimp_fname(ui, "Value", value, names)
+                                |ui, specifier, (name, value)| {
+                                    let row = id.with((index, "specifiers", specifier));
+                                    draw_chimp_fname(ui, row, "Name", name, names)
+                                        | draw_chimp_fname(ui, row, "Value", value, names)
                                 },
                             );
                             let default_reference = chimp_hw::NiagaraVariableCommonReference {
@@ -1888,8 +1901,8 @@ fn draw_chimp_hand_written(
                                 "Variadic inputs",
                                 &mut function.variadic_inputs,
                                 Some(default_reference.clone()),
-                                |ui, _, value| {
-                                    draw_chimp_fname(ui, "Name", &mut value.name, names)
+                                |ui, input, value| {
+                                    draw_chimp_fname(ui, id.with((index, "inputs", input)), "Name", &mut value.name, names)
                                         | ui.add(
                                             egui::DragValue::new(&mut value.underlying_type)
                                                 .prefix("Type: "),
@@ -1903,8 +1916,8 @@ fn draw_chimp_hand_written(
                                 "Variadic outputs",
                                 &mut function.variadic_outputs,
                                 Some(default_reference),
-                                |ui, _, value| {
-                                    draw_chimp_fname(ui, "Name", &mut value.name, names)
+                                |ui, output, value| {
+                                    draw_chimp_fname(ui, id.with((index, "outputs", output)), "Name", &mut value.name, names)
                                         | ui.add(
                                             egui::DragValue::new(&mut value.underlying_type)
                                                 .prefix("Type: "),
@@ -2120,7 +2133,7 @@ mod tests {
         let mut changed = false;
         let _ = crate::app::run_ui_test(ctx, input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                changed |= draw_chimp_fname(ui, "Name", value, names);
+                changed |= draw_chimp_fname(ui, egui::Id::unique("chimp_fname_test"), "Name", value, names);
             });
         });
         changed

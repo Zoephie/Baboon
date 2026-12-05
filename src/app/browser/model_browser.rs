@@ -39,8 +39,7 @@ fn owning_model_key(entries: &[TagEntry], clicked: &TagEntry) -> Option<String> 
     entries
         .iter()
         .find(|entry| {
-            entry.group_tag == hlmt
-                && entry.display_path.to_ascii_lowercase() == target
+            entry.group_tag == hlmt && entry.display_path.eq_ignore_ascii_case(&target)
         })
         .map(|entry| entry.key.clone())
 }
@@ -218,6 +217,7 @@ pub(in crate::app) fn rasterize_model_thumbnail(
         rgba,
         width: edge,
         height: edge,
+        modified: None,
     })
 }
 
@@ -399,7 +399,7 @@ mod tests {
             *b"mode",
             Some("render_model"),
         );
-        // Different separators and case, as two build steps can leave them.
+        // Different case, as two build steps can leave it.
         let model = entry(
             "Objects\\Vehicles\\Warthog\\Warthog.model",
             *b"hlmt",

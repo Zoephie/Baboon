@@ -55,6 +55,27 @@ pub(in crate::app) fn search_scope_controls(ui: &mut Ui, scope: &mut BrowserSear
 const KEYWORD_TERM: char = '\u{1}';
 const KEYWORD_SPACE: char = '\u{2}';
 const KEYWORD_BAR: char = '\u{3}';
+/// Where any other whitespace in a pill's keyword is carried, offset by the
+/// character's own code point so it comes back exactly. A no-break space
+/// (Option+Space on macOS) or a pasted tab would otherwise split the pill
+/// into two terms, as `split_whitespace` breaks on every Unicode space.
+const KEYWORD_WHITESPACE_BASE: u32 = 0xF_0000;
+
+/// `keyword` with the characters a query gives meaning to carried as ones
+/// it does not, undone by [`keyword_term`].
+fn escape_pill_keyword(keyword: &str) -> String {
+    keyword
+        .chars()
+        .map(|character| match character {
+            ' ' => KEYWORD_SPACE,
+            '|' => KEYWORD_BAR,
+            other if other.is_whitespace() => {
+                char::from_u32(KEYWORD_WHITESPACE_BASE + other as u32).unwrap_or(KEYWORD_SPACE)
+            }
+            other => other,
+        })
+        .collect()
+}
 
 /// The search a box runs: its text, with each keyword pill required too.
 /// The pills join every `|` branch, so `a | b` with a pill finds either with
@@ -68,27 +89,47 @@ pub(in crate::app) fn keyword_query(text: &str, pills: &[String]) -> String {
         .iter()
         .map(|pill| {
             let keyword = pill.trim().to_ascii_lowercase();
-            let keyword = keyword.replace(' ', &KEYWORD_SPACE.to_string());
-            format!("{KEYWORD_TERM}{}", keyword.replace('|', &KEYWORD_BAR.to_string()))
+            format!("{KEYWORD_TERM}{}", escape_pill_keyword(&keyword))
         })
         .collect();
     let terms = terms.join(" ");
+    // No text is the pills alone; without this the split below would drop
+    // them as an empty side of `|`.
     if text.is_empty() {
         return terms;
     }
     // An empty side of `|` matches nothing, as it does without pills, rather
     // than becoming the pills alone and finding everything they tag.
-    text.split('|')
+    let branches: Vec<String> = text
+        .split('|')
         .filter(|branch| !branch.trim().is_empty())
         .map(|branch| format!("{} {terms}", branch.trim()))
-        .collect::<Vec<_>>()
-        .join(" | ")
+        .collect();
+    // Text that is only bars is all empty sides, which match nothing. Kept
+    // as the bars, so the search finds nothing as it does without pills;
+    // an empty query would find every tag.
+    if branches.is_empty() {
+        return text.to_owned();
+    }
+    branches.join(" | ")
 }
 
 /// The keyword a pill's term asks for, or `None` for an ordinary term.
 fn keyword_term(term: &str) -> Option<String> {
-    term.strip_prefix(KEYWORD_TERM)
-        .map(|keyword| keyword.replace(KEYWORD_SPACE, " ").replace(KEYWORD_BAR, "|"))
+    term.strip_prefix(KEYWORD_TERM).map(|keyword| {
+        keyword
+            .chars()
+            .map(|character| match character {
+                KEYWORD_SPACE => ' ',
+                KEYWORD_BAR => '|',
+                other => (other as u32)
+                    .checked_sub(KEYWORD_WHITESPACE_BASE)
+                    .and_then(char::from_u32)
+                    .filter(|original| original.is_whitespace())
+                    .unwrap_or(other),
+            })
+            .collect()
+    })
 }
 
 /// Parsed once per search, then matched without per-entry lowercase strings.
@@ -122,7 +163,10 @@ impl ScopedSearchQuery {
                 return true;
             }
         }
-        !had_term
+        // No term at all matches everything, but only for a query with no
+        // `|`: an empty side of one matches nothing, so a query of bars alone
+        // finds nothing, as its warning says.
+        !had_term && self.branches.len() <= 1
     }
     pub(in crate::app) fn entry(
         &self,
@@ -292,8 +336,14 @@ pub(in crate::app) fn browser_filter_warning(filter: &str) -> Option<String> {
     }
     for operand in &operands {
         for term in operand.split_whitespace() {
+            // A lone `$` is literal text, as the matchers read it; only a
+            // longer term ends in an anchor.
             let inner = term.trim_start_matches('^');
-            let inner = inner.strip_suffix('$').unwrap_or(inner);
+            let inner = if term.len() > 1 {
+                inner.strip_suffix('$').unwrap_or(inner)
+            } else {
+                inner
+            };
             if inner.is_empty() {
                 return Some(format!("'{term}' is only an anchor — matches everything"));
             }
@@ -497,6 +547,19 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A pill whose keyword holds a no-break space or a tab still matches
+    /// that keyword, rather than splitting into two terms.
+    #[test]
+    fn a_pill_with_other_whitespace_still_matches_its_keyword() {
+        let tag = entry("objects\\crate.model", *b"mode");
+        let scope = BrowserSearchScope::default();
+        for keyword in ["needs\u{a0}work", "needs\twork"] {
+            let pill = keyword_query("", &[keyword.to_owned()]);
+            assert!(scoped_entry_matches(&tag, &pill, scope, &[keyword.to_owned()]), "{keyword:?}");
+            assert!(!scoped_entry_matches(&tag, &pill, scope, &["needs".to_owned()]), "{keyword:?}");
+        }
+    }
+
     /// A keyword pill matches its keyword exactly, whatever the scope:
     /// "wip" doesn't find "wip-old", and typed text still has to match too.
     /// A folder carrying it is found by its own keywords.
@@ -524,6 +587,13 @@ mod tests {
         assert!(!scoped_entry_matches(&wip, &open_bar, scope, &wip_keywords));
         assert!(!scoped_folder_matches("wip", &pill), "a pill never matches a folder's name");
         assert_eq!(keyword_query(" plain ", &[]), "plain");
+        // Text that is only bars finds nothing, pills or not, rather than
+        // dropping the pills and finding every tag.
+        for bars in ["|", "| |", " | "] {
+            let only_bars = keyword_query(bars, &["wip".to_owned()]);
+            assert!(!scoped_entry_matches(&wip, &only_bars, scope, &wip_keywords), "{bars:?}");
+            assert!(!scoped_entry_matches(&old, &only_bars, scope, &old_keywords), "{bars:?}");
+        }
 
         let root =
             std::env::temp_dir().join(format!("baboon-keyword-pills-{}", uuid::Uuid::new_v4()));
@@ -598,6 +668,17 @@ mod tests {
         // Anchor-only term.
         assert!(browser_filter_warning("^").is_some());
         assert!(browser_filter_warning("foo ^").is_some());
+        assert!(browser_filter_warning("^$").is_some());
+        // A lone `$` is literal text to the matchers, so it is no anchor.
+        assert!(browser_filter_warning("$").is_none());
+        assert!(browser_filter_warning("foo $").is_none());
+        // Bars alone are warned about, and find nothing, as the warning says.
+        let rifle = entry("weapons\\rifle.weapon", *b"weap");
+        for bars in ["|", "| |", " | "] {
+            assert!(browser_filter_warning(bars).is_some(), "{bars:?}");
+            assert!(compute_filter_matches(std::slice::from_ref(&rifle), bars).is_empty(), "{bars:?}");
+            assert!(!scoped_folder_matches("weapons", bars), "{bars:?}");
+        }
     }
 
     #[test]

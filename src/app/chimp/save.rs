@@ -72,6 +72,17 @@ impl Baboon {
             self.model.status = "Chimp has no modified packages to save".to_owned();
             return false;
         }
+        // Already open for this kit (Ctrl+S or the pane's button again while
+        // it is up): kept, with what the user typed and the close it may be
+        // carrying. A fresh one would replace it and drop both.
+        let kit = self.model.kits[kit_index].id;
+        if let Some(mut open) = self.dialogs.close_where::<ChimpSaveDialog>(|dialog| dialog.kit == kit) {
+            if pending_close_action.is_some() {
+                open.pending_close_action = pending_close_action;
+            }
+            self.dialogs.open(open);
+            return true;
+        }
         let Some(folder) = self.model.chimp_default_output_folder(kit_index) else {
             self.model.status = "Chimp does not have a Paks output folder".to_owned();
             return false;
@@ -154,7 +165,8 @@ impl Baboon {
                 if !self.begin_chimp_write(kit_index, action, pending_close_action.clone(), ctx)
                     && let Some(action) = pending_close_action
                 {
-                    self.finish_chimp_close_after_save(kit_index, action, ctx);
+                    let reason = self.model.status.clone();
+                    self.finish_chimp_close_after_save(kit_index, action, Some(reason), ctx);
                 }
             }
             // Guarded here as well as in the dialog: this is the one action in
@@ -171,29 +183,36 @@ impl Baboon {
                 if !self.begin_chimp_write(kit_index, action, pending_close_action.clone(), ctx)
                     && let Some(action) = pending_close_action
                 {
-                    self.finish_chimp_close_after_save(kit_index, action, ctx);
+                    let reason = self.model.status.clone();
+                    self.finish_chimp_close_after_save(kit_index, action, Some(reason), ctx);
                 }
             }
         }
     }
 
 
+    /// Run the close a save was for, or ask again about what is still
+    /// modified. `failure` is why the save did not happen, `None` when it
+    /// did: the prompt then says the packages left were edited while it ran,
+    /// rather than showing the save's own success line as an error.
     fn finish_chimp_close_after_save(
         &mut self,
         kit_index: usize,
         action: PendingCloseAction,
+        failure: Option<String>,
         ctx: &egui::Context,
     ) {
         let packages = self.model.chimp_dirty_packages(kit_index);
         if packages.is_empty() {
             self.request_close_action(action, ctx);
         } else {
-            self.open_chimp_discard_prompt(
-                kit_index,
-                packages,
-                Some(action),
-                Some(self.model.status.clone()),
-            );
+            let reason = failure.unwrap_or_else(|| {
+                format!(
+                    "{} package(s) changed while saving and are still modified",
+                    packages.len()
+                )
+            });
+            self.open_chimp_discard_prompt(kit_index, packages, Some(action), Some(reason));
         }
     }
 
@@ -361,6 +380,11 @@ impl Baboon {
         for write in written {
             let Some(document) = self.model.kits[kit_index].chimp.documents.get_mut(&write.package)
             else {
+                // Dropped while the write ran (Chimp turned off in Settings):
+                // it was written and nothing can have edited it since, so its
+                // recovery copy goes too, or the next mount would bring the
+                // saved edit back as unsaved.
+                clean.push(write.package.clone());
                 continue;
             };
             if reread_payloads {
@@ -386,6 +410,9 @@ impl Baboon {
         for package in &clean {
             if let Some(document) = self.model.kits[kit_index].chimp.documents.get_mut(package) {
                 document.dirty = false;
+                // Saved: a recovery copy still waiting would write the clean
+                // document back as an unsaved edit for the next launch.
+                document.checkpoint_due = None;
                 // Validated by the rebuild the save wrote.
                 document.edited_exports.clear();
             }
@@ -394,10 +421,13 @@ impl Baboon {
     }
 
     /// Run the close a save was started for, now that the save has settled.
-    fn finish_chimp_write(&mut self, kit: KitId, ctx: &egui::Context) {
+    /// `saved` is whether the write landed; when it did not, the status line
+    /// holds why, and that is what a waiting close is told.
+    fn finish_chimp_write(&mut self, kit: KitId, saved: bool, ctx: &egui::Context) {
         let pending = self.chimp.chimp_writes.remove(&kit).flatten();
         if let (Some(action), Some(kit_index)) = (pending, self.model.kit_index(kit)) {
-            self.finish_chimp_close_after_save(kit_index, action, ctx);
+            let failure = (!saved).then(|| self.model.status.clone());
+            self.finish_chimp_close_after_save(kit_index, action, failure, ctx);
         }
     }
 
@@ -412,8 +442,8 @@ impl Baboon {
         result: Result<(), String>,
         ctx: &egui::Context,
     ) -> bool {
-        self.install_chimp_mod(kit, output, temporary, written, result, ctx);
-        self.finish_chimp_write(kit, ctx);
+        let saved = self.install_chimp_mod(kit, output, temporary, written, result, ctx);
+        self.finish_chimp_write(kit, saved, ctx);
         false
     }
 
@@ -425,15 +455,15 @@ impl Baboon {
         written: &[ChimpWritten],
         result: Result<(), String>,
         ctx: &egui::Context,
-    ) {
+    ) -> bool {
         if let Err(error) = result {
             discard_staging(temporary);
             self.model.status = format!("Could not build {}: {error}", output.display());
-            return;
+            return false;
         }
         let Some(kit_index) = self.model.kit_index(kit) else {
             discard_staging(temporary);
-            return;
+            return false;
         };
         // The active Chimp World (and possibly Baboon's tag mount, and possibly
         // a second workspace on the same install) can have the existing output
@@ -447,14 +477,14 @@ impl Baboon {
                 Err(failure) => {
                     discard_staging(temporary);
                     self.model.status = failure.to_string();
-                    return;
+                    return false;
                 }
             };
         if let Err(failure) = self.unmap_leased_containers(&mut lease) {
             discard_staging(temporary);
             self.model.status = failure.to_string();
             self.release_container_write_lease(lease, ContainerWriteOutcome::Unchanged, ctx);
-            return;
+            return false;
         }
         let replaced = replace_chimp_triplet(temporary, output);
         discard_staging(temporary);
@@ -472,14 +502,15 @@ impl Baboon {
         );
         if let Err(error) = replaced {
             self.model.status = format!("Could not install {}: {error}", output.display());
-            return;
+            return false;
         }
         if let Err(error) = self.settle_chimp_written(kit_index, written, false) {
             self.model.status = format!(
                 "Built {} but could not clear Chimp recovery: {error}",
                 output.display()
             );
-            return;
+            // Installed: what is left modified is not the save's failure.
+            return true;
         }
         self.model.status = format!(
             "Built {} modified Unreal package(s) into {}",
@@ -490,6 +521,7 @@ impl Baboon {
             let _ = write!(self.model.status, "; {} tag mount(s) could not be reopened",
                 report.reopen_failures.len());
         }
+        true
     }
 
     /// Applies `WorkerMessage::ChimpSourcesOverwritten`.
@@ -519,6 +551,7 @@ impl Baboon {
             }
         }
         self.drain_pending_chimp_remounts(ctx);
+        let saved = result.is_ok();
         match (result, self.model.kit_index(kit)) {
             (Err(error), _) => self.model.status = error,
             (Ok(()), None) => {}
@@ -536,7 +569,7 @@ impl Baboon {
                 };
             }
         }
-        self.finish_chimp_write(kit, ctx);
+        self.finish_chimp_write(kit, saved, ctx);
         false
     }
 }
@@ -787,6 +820,13 @@ fn replace_chimp_triplet(temporary: &Path, output: &Path) -> Result<(), String> 
 }
 
 impl Dialog for ChimpDiscardPrompt {
+    /// One per workspace, as the save dialog is: with one for the whole app,
+    /// a second workspace's Discard replaced the first's prompt, and with it
+    /// the close the first was waiting on.
+    fn instance(&self) -> u64 {
+        self.kit.0
+    }
+
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
         let ctx = cx.egui;
         let prompt = &*self;
@@ -856,9 +896,9 @@ impl Dialog for ChimpDiscardPrompt {
         }
         // Left open for the save or discard, which takes it back from the host.
         if save && pending_action.is_some() {
-            cx.send(ChimpCommand::SaveBeforeClose);
+            cx.send(ChimpCommand::SaveBeforeClose { kit: self.kit });
         } else if discard {
-            cx.send(ChimpCommand::Discard);
+            cx.send(ChimpCommand::Discard { kit: self.kit });
         }
         true
     }
@@ -991,7 +1031,11 @@ impl Dialog for ChimpSaveDialog {
                     ChimpSaveMode::ExportMod => {
                         ui.horizontal(|ui| {
                             ui.label("Mod name");
-                            ui.add(crate::app::ui_kit::singleline_text_edit(&mut dialog.name));
+                            // A new name is a new output: the acknowledgement
+                            // was given for the container the old name named.
+                            if ui.add(crate::app::ui_kit::singleline_text_edit(&mut dialog.name)).changed() {
+                                dialog.overwrite_acknowledged = false;
+                            }
                         });
                         ui.horizontal(|ui| {
                             ui.label("Destination");
@@ -1211,7 +1255,7 @@ mod tests {
             Some(Some(PendingCloseAction::Kit(_)))
         ));
 
-        let output = std::env::temp_dir().join("baboon-chimp-close-test/Mod_P.utoc");
+        let output = crate::core::test_kits::unique_temp_path("chimp-close-test").join("Mod_P.utoc");
         app.handle_chimp_mod_built(
             kit,
             &output.clone(),
@@ -1264,7 +1308,7 @@ mod tests {
     fn a_failed_source_overwrite_releases_its_leases() {
         let mut app = Baboon::for_test();
         let kit = app.model.kits[0].id;
-        let utoc = std::env::temp_dir().join("baboon-chimp-lease-test/pakchunk0-Windows.utoc");
+        let utoc = crate::core::test_kits::unique_temp_path("chimp-lease-test").join("pakchunk0-Windows.utoc");
         let lease = app
             .acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace)
             .unwrap();
@@ -1305,8 +1349,7 @@ mod tests {
         document.edits = 1;
         document.checkpoint_due = Some(0.0);
         app.flush_all_chimp_checkpoints();
-        let staging =
-            std::env::temp_dir().join(format!("baboon-chimp-mod-{}", uuid::Uuid::new_v4()));
+        let staging = crate::core::test_kits::unique_temp_path("chimp-mod");
         (install, app, staging)
     }
 
@@ -1362,6 +1405,70 @@ mod tests {
             elsewhere,
             "the last folder saved to"
         );
+    }
+
+    /// Opening the save dialog again for the same workspace keeps the open
+    /// one, with its name and the close it carries, instead of replacing it.
+    #[test]
+    fn reopening_the_save_dialog_keeps_its_name_and_pending_close() {
+        let (_install, mut app, _staging) = edited();
+        app.open_chimp_save_dialog(0);
+        let kit = app.model.kits[0].id;
+        {
+            let dialog = app.dialogs.get_mut::<ChimpSaveDialog>().unwrap();
+            dialog.name = "Typed".to_owned();
+            dialog.pending_close_action = Some(PendingCloseAction::Kit(kit));
+        }
+        app.open_chimp_save_dialog(0);
+        let dialog = app.dialogs.get::<ChimpSaveDialog>().unwrap();
+        assert_eq!(dialog.name, "Typed");
+        assert!(dialog.pending_close_action.is_some(), "the close it carried is kept");
+    }
+
+    /// A close waiting on a save that landed, with a package edited while it
+    /// ran, is told that package is still modified, not shown the save's own
+    /// success line as its error.
+    #[test]
+    fn a_close_after_a_landed_save_names_what_changed_meanwhile() {
+        let (_install, mut app, _staging) = edited();
+        app.model.status = "Built 1 modified Unreal package(s) into ChimpMod_P".to_owned();
+        let kit = app.model.kits[0].id;
+        app.finish_chimp_close_after_save(0, PendingCloseAction::Kit(kit), None, &egui::Context::default());
+        let prompt = app.dialogs.get::<ChimpDiscardPrompt>().expect("asked again");
+        let error = prompt.error.as_deref().unwrap_or_default();
+        assert!(error.contains("changed while saving"), "{error}");
+        assert!(!error.contains("Built"), "{error}");
+    }
+
+    /// A second workspace's discard prompt opens beside the first instead of
+    /// replacing it and the close the first was holding.
+    #[test]
+    fn discard_prompts_for_two_workspaces_are_both_kept() {
+        let mut app = Baboon::for_test();
+        for kit in [KitId(1), KitId(2)] {
+            app.dialogs.open(ChimpDiscardPrompt {
+                kit,
+                packages: vec![THING.to_owned()],
+                pending_action: None,
+                error: None,
+            });
+        }
+        assert!(app.dialogs.any::<ChimpDiscardPrompt>(|prompt| prompt.kit == KitId(1)));
+        assert!(app.dialogs.any::<ChimpDiscardPrompt>(|prompt| prompt.kit == KitId(2)));
+    }
+
+    /// A save that lands after its document was dropped (Chimp turned off
+    /// mid-write) still clears that package's recovery copy, so the saved
+    /// edit does not come back as unsaved on the next mount.
+    #[test]
+    fn a_save_settling_after_its_document_is_gone_clears_the_recovery_copy() {
+        let (install, mut app, _staging) = edited();
+        let recovery = install.recovery_dir();
+        assert!(recovery.join("manifest.json").exists());
+        app.model.kits[0].chimp.documents.remove(THING);
+        let written = [ChimpWritten { package: THING.to_owned(), bytes: Vec::new(), edits: 1 }];
+        app.settle_chimp_written(0, &written, false).unwrap();
+        assert!(!recovery.join("manifest.json").exists());
     }
 
     /// Exporting a mod rebuilds the modified package, builds the container on
@@ -1429,9 +1536,7 @@ mod tests {
 
         // The game's container and the mod, mounted together as the game
         // would: the mod wins.
-        let layered =
-            std::env::temp_dir().join(format!("baboon-chimp-layered-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&layered).unwrap();
+        let layered = crate::core::test_kits::unique_temp_dir("chimp-layered");
         for extension in ["utoc", "ucas"] {
             fs::copy(
                 install.root.join(format!("Paks/pakchunk0-Windows.{extension}")),
@@ -1723,8 +1828,7 @@ mod tests {
 
     #[test]
     fn output_triplet_replacement_replaces_all_files_and_cleans_backups() {
-        let directory = std::env::temp_dir().join(format!("baboon-chimp-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&directory).unwrap();
+        let directory = crate::core::test_kits::unique_temp_dir("chimp-triplet");
         let incoming = directory.join("incoming.utoc");
         let output = directory.join("Chimp_P.utoc");
         for file in triplet(&incoming) {

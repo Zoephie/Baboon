@@ -3,23 +3,54 @@
 //! a tag, and refreshing the tree.
 
 use super::*;
-use crate::core::tag_key::same_entry_key;
+
+/// The title of a folder pane showing `rel`: its folder name, or "tags" for
+/// the top of the tags folder, which has no name of its own.
+pub(in crate::app) fn folder_pane_label(rel: &Path) -> String {
+    rel.file_name()
+        .map_or_else(|| "tags".to_owned(), |name| name.to_string_lossy().into_owned())
+}
 
 impl Baboon {
 
     pub(in crate::app) fn clear_browser_selection(&mut self, ctx: &egui::Context) {
         for kit in &self.model.kits {
-            let browser = &mut self.views[kit.id].browser;
-            browser.selected_tag = None;
-            for pane in browser.folder_browsers.values_mut() { pane.selected_tag = None; pane.selection.clear(); }
+            clear_kit_browser_selection(&mut self.views[kit.id].browser);
         }
+        Self::drop_browser_selection_owner(ctx);
+    }
+
+    /// [`Self::clear_browser_selection`] for one kit only: a background
+    /// refresh of that kit must not throw away a selection the user is
+    /// building in another. The keyboard owner goes too only when it is in
+    /// this kit, or is a sidebar, whose kit is not recorded.
+    pub(in crate::app) fn clear_browser_selection_for(&mut self, kit: KitId, ctx: &egui::Context) {
+        clear_kit_browser_selection(&mut self.views[kit].browser);
+        let pane_owner = ctx.data(|data| data.get_temp::<(KitId, String)>(browser_selection_owner_id().with("pane")));
+        if pane_owner.is_none_or(|(owner, _)| owner == kit) {
+            Self::drop_browser_selection_owner(ctx);
+        }
+    }
+
+    fn drop_browser_selection_owner(ctx: &egui::Context) {
         let owner = ctx.data(|data| data.get_temp::<(egui::Id, egui::Rect)>(browser_selection_owner_id()));
         ctx.data_mut(|data| data.remove::<(egui::Id, egui::Rect)>(browser_selection_owner_id()));
         ctx.data_mut(|data| data.remove::<egui::Id>(browser_selection_owner_id().with("popup")));
         if let Some((id, _)) = owner { ctx.memory_mut(|memory| memory.surrender_focus(id)); }
         clear_browser_navigation(ctx);
     }
+}
 
+/// Forget a kit browser's selection: its sidebar's and every folder pane's.
+fn clear_kit_browser_selection(browser: &mut KitBrowser) {
+    browser.selected_tag = None;
+    for pane in browser.folder_browsers.values_mut() {
+        pane.selected_tag = None;
+        pane.selection.clear();
+    }
+}
+
+impl Baboon {
     /// Route browser shortcuts only while its selection owns keyboard focus.
     /// Pane selections remain intact when an editor or another browser gains focus.
     pub(in crate::app) fn handle_browser_selection_input(&mut self, ctx: &egui::Context) {
@@ -49,20 +80,21 @@ impl Baboon {
             .as_ref()
             .map(|owner| owner.0)
             .unwrap_or_else(|| self.model.active_kit_id());
-        let Some(index) = self.model.kit_index(kit_id) else {
-            return;
-        };
         let pane_key = pane_owner.as_ref().map(|owner| owner.1.clone());
         if allowed && !popup
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp)) {
                 // Alt+Up works without the browser holding focus, so it acts on
                 // the kit being worked in: the last-clicked pane only when it
-                // belongs to that kit, else the kit's current folder pane.
+                // belongs to that kit and is still on screen, else the kit's
+                // current folder pane. A closed or hidden owner must not take
+                // the shortcut from the tab the user is looking at.
                 let active = self.model.active_kit_id();
                 let Some(active_index) = self.model.kit_index(active) else {
                     return;
                 };
-                let owned = pane_key.as_ref().filter(|_| kit_id == active);
+                let owned = pane_key
+                    .as_ref()
+                    .filter(|key| kit_id == active && self.views[active].shows_pane(key));
                 if let Some(key) = owned
                     .or(self.model.kits[active_index].current_pane.as_ref())
                     .cloned()
@@ -72,11 +104,7 @@ impl Baboon {
                     if let Some(pane) = self.views[kit_id].browser.folder_browsers.get_mut(key)
                         && let Some(parent) = pane.rel_path.parent().map(Path::to_path_buf) {
                             let child = folder_pane_key(&pane.rel_path);
-                            let label = parent
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned();
+                            let label = folder_pane_label(&parent);
                             crate::app::shell::frame::navigate_folder_browser(pane, parent, label);
                             // Asset and Groups views have no folder rows to select.
                             pane.assets_view = false;
@@ -101,6 +129,14 @@ impl Baboon {
         if !focused || !allowed {
             return;
         }
+        // The owner can name a kit that has since closed; its selection went
+        // with it, so forget the owner rather than act on another kit.
+        let Some(index) = self.model.kit_index(kit_id) else {
+            ctx.data_mut(|data| {
+                data.remove::<(KitId, String)>(browser_selection_owner_id().with("pane"));
+            });
+            return;
+        };
         let multiple = pane_key
             .as_ref()
             .and_then(|key| self.views[kit_id].browser.folder_browsers.get(key))
@@ -129,12 +165,19 @@ impl Baboon {
                     .events
                     .retain(|event| !matches!(event, egui::Event::Copy))
             });
-            if (!multiple
-                || pane_key
+            // A multi-select view copies the one key its selection holds, not
+            // the last row clicked: a Ctrl-click that took a row out of the
+            // selection still leaves it as `selected_tag`.
+            let copy_key = if multiple {
+                pane_key
                     .as_ref()
                     .and_then(|key| self.views[kit_id].browser.folder_browsers.get(key))
-                    .is_some_and(|pane| pane.selection.keys.len() == 1))
-                && let Some(key) = current {
+                    .filter(|pane| pane.selection.keys.len() == 1)
+                    .and_then(|pane| pane.selection.keys.iter().next().cloned())
+            } else {
+                current
+            };
+            if let Some(key) = copy_key {
                     let action = if let Some(path) = key.strip_prefix(FOLDER_PANE_PREFIX) {
                         BrowserAction::CopyFolderPath(tag_path::to_relative(path))
                     } else {
@@ -313,7 +356,13 @@ impl Baboon {
                     ctx,
                 );
             } else if key == egui::Key::Enter {
-                if let Some(folder) = selected_browser_folder(ctx) {
+                // Only the folder the sidebar still has selected: Escape clears
+                // the selection but leaves keyboard navigation pointing at
+                // the row it was on, which Enter must not open.
+                let selected_folder = selected_browser_folder(ctx).filter(|folder| {
+                    current.as_deref() == Some(folder_pane_key(&folder.path).as_str())
+                });
+                if let Some(folder) = selected_folder {
                     self.apply_browser_command(
                         BrowserCommand::Action {
                             kit: kit_id,
@@ -400,7 +449,15 @@ impl Baboon {
             self.model.status = "Favorites are only available for editing-kit tag folders".to_owned();
             return;
         };
-        let Some(entry) = self.model.entry_for_key(key).cloned() else {
+        // A favourite whose tag went from the source outside Baboon is still
+        // listed until the kit reloads; its row can still be removed.
+        let Some(entry) = self.model.entry_for_key(key).cloned().or_else(|| {
+            self.model.kits[self.model.active]
+                .active_favorite_entries
+                .iter()
+                .find(|favorite| favorite.key == key)
+                .cloned()
+        }) else {
             self.model.status = "Tag is no longer available".to_owned();
             return;
         };
@@ -448,35 +505,43 @@ impl Baboon {
 
     /// Open the folder a tag is in, in a new folder tab, with the tag
     /// selected: a search result's way back to where it lives.
-    pub(in crate::app) fn open_tag_folder(&mut self, key: &str, ctx: egui::Context) {
+    pub(in crate::app) fn open_tag_folder(&mut self, key: &str, ctx: &egui::Context) {
         let Some(display) = self.model.kits[self.model.active]
             .source
             .as_ref()
-            .and_then(|source| source.full_entry_set().iter().find(|entry| entry.key == key))
-            .map(|entry| entry.display_path.replace('/', "\\"))
+            .and_then(|source| source.entry_for_key(key))
+            .map(|entry| tag_path::from_input(&entry.display_path))
         else {
             return;
         };
-        let parent = tag_path::parent(&display).unwrap_or("").to_owned();
-        let label = if parent.is_empty() { "tags".to_owned() } else { tag_path::name(&parent).to_owned() };
+        let rel_path = tag_path::to_relative(tag_path::parent(&display).unwrap_or(""));
+        let label = folder_pane_label(&rel_path);
         let kit = self.model.kits[self.model.active].id;
         let before: HashSet<String> = self.views[kit].browser.folder_browsers.keys().cloned().collect();
         self.handle_browser_action(
             BrowserAction::OpenFolderBrowser {
-                rel_path: PathBuf::from(parent.replace('\\', std::path::MAIN_SEPARATOR_STR)),
+                rel_path,
                 label,
                 open_in_new_tab: true,
             },
-            ctx,
+            ctx.clone(),
         );
-        if let Some(pane) = self.views[kit]
+        if let Some((pane_key, pane)) = self.views[kit]
             .browser
             .folder_browsers
             .iter_mut()
             .find(|(pane_key, _)| !before.contains(*pane_key))
-            .map(|(_, pane)| pane)
         {
+            // Selected the way Alt+Up selects a row: the keyboard actions read
+            // `selected_tag`, and the navigation request scrolls the row into
+            // view, which in a long folder it usually is not.
             pane.selection.click(key, false, false, false);
+            pane.selected_tag = Some(key.to_owned());
+            request_browser_selection(
+                ctx,
+                egui::Id::unique(("folder_navigation", kit, pane_key.as_str())),
+                key.to_owned(),
+            );
         }
     }
 
@@ -489,7 +554,15 @@ impl Baboon {
             self.model.status = "Could not resolve the folder inside the loaded tags folder".to_owned();
             return;
         };
-        if !root.join(&relative_path).is_dir() {
+        // Only adding needs the folder: one deleted outside Baboon stays
+        // listed until the kit reloads, and removing it must still work.
+        let listed = self.model.favorite_kit_index(&root).is_some_and(|index| {
+            self.model.prefs.editing_kit_favorites[index]
+                .folders
+                .iter()
+                .any(|current| same_recent_path(current, &relative_path))
+        });
+        if !listed && !root.join(&relative_path).is_dir() {
             self.model.status =
                 format!("Folder no longer exists: {}", tag_path::relative_tag_path(&relative_path));
             return;
@@ -610,7 +683,9 @@ impl Baboon {
             self.model.status = "No loose tag folder is loaded".to_owned();
             return;
         }
-        if self.model.kits[self.model.active].scanning_entries { return; }
+        // A folder move or rename refuses the refresh; claiming one in the
+        // status line, and leaving the flag for a later refresh, would be wrong.
+        if self.model.kits[self.model.active].scanning_entries || self.tag_ops.folder_refactor.is_some() { return; }
         // Keep the current tree until its replacement is ready. A manual
         // refresh also relists empty directories, which the tag index cannot detect.
         self.model.kits[self.model.active].index_jobs.refresh_browser = true;
@@ -692,7 +767,7 @@ impl Baboon {
                 self.kit_and_view(self.model.active).open_tag_pane(&key);
             }
             BrowserAction::ToggleFolderFavorite(rel_path) => self.toggle_folder_favorite(&rel_path),
-            BrowserAction::OpenTagFolder(key) => self.open_tag_folder(&key, ctx),
+            BrowserAction::OpenTagFolder(key) => self.open_tag_folder(&key, &ctx),
             BrowserAction::Select(key) => self.select_entry(key, &ctx),
             BrowserAction::ToggleFavorite(key) => self.toggle_favorite(&key),
             BrowserAction::CopyTagName(key) => self.copy_tag_name(&key, &ctx),
@@ -1068,12 +1143,14 @@ pub(in crate::app) fn remap_favorite_paths(
     relative_paths: &mut [PathBuf],
     old_to_new_keys: &HashMap<String, String>,
 ) {
+    // Keyed once in the form `same_entry_key` compares in, so each favourite
+    // is a lookup rather than a scan of every tag a large move renamed.
+    let fold = |key: &str| if cfg!(windows) { key.to_ascii_lowercase() } else { key.to_owned() };
+    let renamed: HashMap<String, &String> =
+        old_to_new_keys.iter().map(|(old, new)| (fold(old), new)).collect();
     for relative_path in relative_paths {
         let old_key = file_entry_key(&root.join(&*relative_path));
-        let Some(new_key) = old_to_new_keys
-            .iter()
-            .find_map(|(old, new)| same_entry_key(old, &old_key).then_some(new))
-        else {
+        let Some(new_key) = renamed.get(&fold(&old_key)).copied() else {
             continue;
         };
         let Some(new_path) = file_key_path(new_key).map(Path::to_path_buf) else {
@@ -1115,6 +1192,34 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
     use super::remap_favorite_folders;
+
+    /// A favourite folder deleted outside Baboon can still be removed from
+    /// Favorites; only adding needs the folder to exist.
+    #[test]
+    fn a_deleted_favourite_folder_can_still_be_removed() {
+        let kit = LooseKit::new("favourite-gone", "halo3_mcc");
+        kit.write_mcc("props/crate", "model", |_| {});
+        let mut app = app();
+        kit.install(&mut app);
+        app.toggle_folder_favorite(Path::new("props"));
+        assert_eq!(app.model.kits[0].active_favorite_folders.len(), 1);
+        std::fs::remove_dir_all(kit.root.join("props")).unwrap();
+        app.toggle_folder_favorite(Path::new("props"));
+        assert!(app.model.kits[0].active_favorite_folders.is_empty(), "{}", app.model.status);
+    }
+
+    /// Clearing one kit's selection leaves another kit's selections alone.
+    #[test]
+    fn clearing_one_kits_selection_leaves_the_others() {
+        let mut app = Baboon::for_test();
+        let first = app.model.kits[0].id;
+        let second = app.add_kit();
+        app.views[first].browser.selected_tag = Some("file:a.model".to_owned());
+        app.views[second].browser.selected_tag = Some("file:b.model".to_owned());
+        app.clear_browser_selection_for(second, &egui::Context::default());
+        assert_eq!(app.views[second].browser.selected_tag, None);
+        assert_eq!(app.views[first].browser.selected_tag.as_deref(), Some("file:a.model"));
+    }
 
     // Every `BrowserAction` dispatched through `handle_browser_action` on a
     // synthetic loose Halo 3 kit, one case per variant, each asserting the state
@@ -1581,7 +1686,7 @@ mod tests {
             A::RenameContainerFolder { .. } => 47,
             A::DeleteContainerFolder { .. } => 48,
             A::StringTransfer { .. } => 49,
-            A::DeleteLooseFolder { .. } => 54,
+            A::DeleteLooseFolder { .. } => 57, // `tag_ops::folder_delete`'s tests cover it.
             A::OpenScriptInVsCode(_) => 50,
             A::RecompileScript(_) => 51,
         }

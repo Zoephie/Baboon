@@ -339,9 +339,9 @@ impl Dialog for ChimpLevelExportPrompt {
                          segment that references it. The library has to stay beside the \
                          segments - a segment on its own imports as nothing."
                     } else {
-                        "Writes the geometry and a build_blend.py beside it. Baboon cannot \
+                        "Writes the geometry and a build_<level>.py beside it. Baboon cannot \
                          write .blend files, so Blender builds them: open the script and run \
-                         it, or blender --background --python build_blend.py."
+                         it, or blender --background --python build_<level>.py."
                     })
                     .color(subtle_dark())
                     .small(),

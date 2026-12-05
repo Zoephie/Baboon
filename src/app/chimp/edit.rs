@@ -155,10 +155,6 @@ pub(super) fn apply_chimp_edit(
                 pane.header_error = Some(error);
                 return false;
             }
-            // A step of its own, not folded into a run of property edits.
-            document.journal.end_edit_window();
-            document.journal.begin_edit(&before, label);
-            document.journal.end_edit_window();
             match commit {
                 ChimpHeaderCommit::Identity(_) => pane.header_identity_edit = None,
                 ChimpHeaderCommit::Export(_) => pane.header_export_edit = None,
@@ -166,6 +162,20 @@ pub(super) fn apply_chimp_edit(
                 ChimpHeaderCommit::Import { .. } => pane.header_import_edit = None,
             }
             pane.header_error = None;
+            // An Apply that changes no stored byte (an untouched draft, or a
+            // field an unversioned package does not store) is not an edit: no
+            // step that undoes nothing, and no unsaved mark on the package.
+            let before_bytes = before.0.take();
+            let unchanged = before_bytes.is_some()
+                && before_bytes == rebuild_chimp_document(world, document).ok().map(|(bytes, _)| bytes);
+            before.0.set(before_bytes);
+            if unchanged {
+                return false;
+            }
+            // A step of its own, not folded into a run of property edits.
+            document.journal.end_edit_window();
+            document.journal.begin_edit(&before, label);
+            document.journal.end_edit_window();
         }
     }
     note_chimp_change(document, pane, now);
@@ -191,6 +201,18 @@ pub(super) fn step_chimp_journal(
     redo: bool,
     now: f64,
 ) -> Result<Option<String>, String> {
+    // Decoded before the step is taken: a step that fails to decode must
+    // leave the history where it was, not drop the popped bytes and record a
+    // step the document never took.
+    let next = {
+        let (undo, redo_stack) = document.journal.stacks();
+        let top = if redo { redo_stack.last() } else { undo.last() };
+        top.map(|snapshot| Arc::clone(&snapshot.bytes))
+    };
+    let Some(next) = next else {
+        return Ok(None);
+    };
+    let (header, payloads, exports) = decode_chimp_exports(world, &document.provider, &next)?;
     let restored = with_journal(world, document, |journal, source| {
         if redo {
             journal.redo(source)
@@ -198,10 +220,9 @@ pub(super) fn step_chimp_journal(
             journal.undo(source)
         }
     });
-    let Some((bytes, label)) = restored else {
+    let Some((_, label)) = restored else {
         return Ok(None);
     };
-    let (header, payloads, exports) = decode_chimp_exports(world, &document.provider, &bytes)?;
     document.mesh_kind = chimp_mesh_kind(&exports);
     document.header = header;
     document.payloads = payloads;
@@ -378,6 +399,27 @@ mod tests {
         );
     }
 
+    /// An undo whose bytes do not decode is refused and leaves the history
+    /// where it was, so the step is still there to retry or discard.
+    #[test]
+    fn an_undo_that_fails_to_decode_leaves_the_history_alone() {
+        let install = SyntheticInstall::new();
+        let world = install.world.clone();
+        let (mut document, mut pane) = open(&install);
+        document.journal.restore(
+            vec![crate::core::document::journal::Snapshot::new(
+                Arc::new(b"not a package".to_vec()),
+                "Broken".to_owned(),
+            )],
+            Vec::new(),
+        );
+        assert!(step_chimp_journal(&world, &mut document, &mut pane, false, 0.0).is_err());
+        let (undo, redo) = document.journal.stacks();
+        assert_eq!(undo.len(), 1, "the undo step is kept");
+        assert!(redo.is_empty(), "nothing was pushed to redo");
+        assert!(!document.dirty);
+    }
+
     /// Consecutive edit frames — a drag — are one undo step; a frame without an
     /// edit ends the run, and the next edit starts another.
     #[test]
@@ -431,6 +473,25 @@ mod tests {
         assert_eq!(undone, Ok(Some("Edit package identity".to_owned())));
         assert_eq!(document.header.summary.package_flags, 0);
         assert!(!document.journal.can_undo());
+    }
+
+    /// Applying a header draft that changes no stored byte records no step and
+    /// leaves the package clean, and the draft is closed.
+    #[test]
+    fn an_apply_that_changes_nothing_records_no_step() {
+        let install = SyntheticInstall::new();
+        let world = install.world.clone();
+        let (mut document, mut pane) = open(&install);
+        let flags = format!("{:08X}", document.header.summary.package_flags);
+        let untouched = identity_draft(&document, &flags);
+        pane.header_identity_edit = Some(untouched.clone());
+        let commit = ChimpEdit::Header(ChimpHeaderCommit::Identity(untouched));
+        assert!(!apply_chimp_edit(&world, &mut document, &mut pane, commit, 0.0));
+        assert!(!document.journal.can_undo());
+        assert!(!document.dirty);
+        assert_eq!(document.edits, 0);
+        assert!(pane.header_identity_edit.is_none());
+        assert!(pane.header_error.is_none());
     }
 
     /// A header commit straight after a property edit is not folded into that

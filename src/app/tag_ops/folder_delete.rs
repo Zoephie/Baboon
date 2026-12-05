@@ -259,7 +259,12 @@ fn delete_folder(confirm: DeleteFolderConfirm, game: Option<GameId>, names: &Tag
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let destination = crate::core::recovery::prepare_batch(&recovery_target.0, &recovery_target.1,
         &confirm.relative, "delete folder", now.as_secs())?;
-    move_folder_to_trash(&confirm.root, &confirm.relative, &destination, tx)?;
+    if let Err(error) = move_folder_to_trash(&confirm.root, &confirm.relative, &destination, tx) {
+        // Reserved before the move's own checks ran; a refused or failed
+        // move leaves no batch describing a deletion that never happened.
+        super::delete::discard_unused_recovery_batch(&destination, &confirm.relative);
+        return Err(error);
+    }
     // A failed cache write must not hide the completed deletion from the UI.
     let warning = game.and_then(|game| (|| -> anyhow::Result<()> {
         if let Some(mut writer) = crate::core::source::EntryIndexWriter::open(game.as_str(), &confirm.root)? {

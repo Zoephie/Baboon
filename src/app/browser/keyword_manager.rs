@@ -480,10 +480,12 @@ impl Baboon {
     /// every game, and in the keyword list. An open kit changes its own
     /// keywords, which it saves with its other edits; a game with no kit
     /// open has its file rewritten now. A game's file that can't be read
-    /// stops the change before anything moves, so no game is left behind.
+    /// stops the change before anything moves. One that can be read but then
+    /// fails to write is named, with every other such file, and the keyword
+    /// list keeps the old keyword, since that game's tags still carry it.
     pub(in crate::app) fn change_keyword_everywhere(&mut self, old: &str, new: Option<&str>) {
         let same_key = new.is_some_and(|new| keyword_key(new) == keyword_key(old));
-        let mut problem = None;
+        let mut problems: Vec<String> = Vec::new();
         if !same_key {
             let sidecars = Self::keyword_sidecars();
             for path in &sidecars {
@@ -507,7 +509,8 @@ impl Baboon {
                 if !open
                     && let Err(error) = crate::core::keywords::replace_in_sidecar(&path, old, new)
                 {
-                    problem = Some(error);
+                    let file = path.file_name().unwrap_or_default().to_string_lossy();
+                    problems.push(format!("{file}: {error}"));
                 }
             }
             // A kit with no game keeps its keywords in memory only.
@@ -540,6 +543,18 @@ impl Baboon {
         // where a method borrow of the whole model would not.
         let catalog = std::sync::Arc::make_mut(&mut self.model.keyword_catalog);
         let old_name = catalog.display(old).to_owned();
+        if !problems.is_empty() {
+            // A game whose file was not rewritten still uses `old`, so the
+            // list keeps it; the games that did change now use `new`.
+            if let Some(new) = new {
+                catalog.ensure(new);
+            }
+            self.model.status = format!(
+                "\u{201c}{old_name}\u{201d} is still in the keyword list: could not change {}",
+                problems.join("; ")
+            );
+            return;
+        }
         match new {
             Some(new) => {
                 let merged = catalog.rename(old, new);
@@ -554,9 +569,6 @@ impl Baboon {
                 catalog.remove(old);
                 self.model.status = format!("Deleted keyword \u{201c}{old_name}\u{201d}");
             }
-        }
-        if let Some(problem) = problem {
-            self.model.status = problem;
         }
     }
 

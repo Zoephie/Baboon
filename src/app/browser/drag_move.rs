@@ -295,7 +295,6 @@ pub(in crate::app) fn hint_this_frame(ctx: &egui::Context) -> Option<Result<Stri
 /// and on release returns the Move or Copy to start. The first target the
 /// pointer is over in a frame wins, so a folder row drawn before its pane
 /// takes the drop.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn drop_target(
     ctx: &egui::Context,
     painter: &egui::Painter,

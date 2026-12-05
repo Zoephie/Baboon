@@ -102,10 +102,18 @@ pub(in crate::app) fn group_authorability(
 /// counting every group to read one was the whole entry set into a map each
 /// time.
 pub(in crate::app) fn shipped_count_of_group(source: &LoadedSourceData, group_tag: u32) -> usize {
-    source
-        .full_entry_set()
+    shipped_count_in(source.full_entry_set(), group_tag)
+}
+
+/// How many of `entries` are tags of `group_tag` that exist on disk or in a
+/// pak. A new Campaign Evolved tag still only in memory is left out: it is
+/// never a donor (`pick_container_template` skips it), so counting it would
+/// promise a tag to copy from that Create will not use.
+fn shipped_count_in(entries: &[TagEntry], group_tag: u32) -> usize {
+    entries
         .iter()
         .filter(|entry| entry.group_tag == group_tag)
+        .filter(|entry| !matches!(entry.location, TagEntryLocation::NewContainer { .. }))
         .count()
 }
 
@@ -119,6 +127,30 @@ mod tests {
     //! a fixture, and a group moving between verdicts would mean the game changed.
 
     use super::*;
+
+    /// A new tag still only in memory is not counted as shipped, so it does
+    /// not turn a derived-only group's verdict into a donor one.
+    #[test]
+    fn an_unsaved_new_tag_is_not_counted_as_shipped() {
+        let group_tag = u32::from_be_bytes(*b"cisc");
+        let entry = |location| TagEntry {
+            key: "k".to_owned(),
+            display_path: "cinematics\\a.cinematic_scene".to_owned(),
+            group_tag,
+            group_name: Some("cinematic_scene".to_owned()),
+            location,
+        };
+        let entries = [
+            entry(TagEntryLocation::NewContainer {
+                template: crate::core::source::NewContainerTemplate::Derived { group: "cinematic_scene".to_owned() },
+                package: "/Game/Tags/cinematics/a-cinematic_scene".to_owned(),
+                group_tag,
+            }),
+            entry(TagEntryLocation::Container { container: 0, rel_path: "a.ubulk".to_owned() }),
+        ];
+        assert_eq!(shipped_count_in(&entries, group_tag), 1);
+        assert_eq!(shipped_count_in(&entries[..1], group_tag), 0);
+    }
 
     fn usmap() -> blam_tags::iostore::object::usmap::Usmap {
         blam_tags::iostore::object::usmap::Usmap::meteorite().expect("the bundled Meteorite mappings")

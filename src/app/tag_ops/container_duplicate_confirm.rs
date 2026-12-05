@@ -17,17 +17,10 @@ impl Dialog for ContainerDuplicateConfirm {
             .resolve_kit(kit)
             .and_then(|index| {
                 let entry = cx.model.entry_for_key_in(index, &key)?;
-                let (stem, extension) = entry
-                    .display_path
-                    .rsplit_once('.')
-                    .unwrap_or((&entry.display_path, ""));
-                let parent = tag_path::parent(stem).unwrap_or("");
-                let destination_display = if extension.is_empty() {
-                    destination_leaf.clone()
-                } else {
-                    format!("{destination_leaf}.{extension}")
-                };
-                let destination_display = tag_path::join(parent, &destination_display);
+                let destination_display = super::duplicate::duplicate_display_path(
+                    &entry.display_path,
+                    &destination_leaf,
+                );
                 let (label, is_mod) = cx.model.container_label_for_tag(index, &key)?;
                 let utoc = match &entry.location {
                     TagEntryLocation::Container { container, .. } => cx.model.kits[index]

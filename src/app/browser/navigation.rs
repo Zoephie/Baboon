@@ -49,7 +49,7 @@ pub(super) fn begin_browser_navigation(ui: &Ui, scope: egui::Id) {
         nav.scope = Some(scope);
         nav.parent_stack.clear();
         nav.collecting = nav.owner_scope == Some(scope) && (nav.step.is_some() || nav.typed.is_some() || nav.pending_key.is_some()) && !nav.ready;
-        if nav.collecting { nav.rows.clear(); nav.names.clear(); nav.seen.clear(); nav.parents.clear(); nav.columns = 1; nav.page_rows = 0; }
+        if nav.collecting { nav.rows.clear(); nav.names.clear(); nav.seen.clear(); nav.parents.clear(); nav.folders.clear(); nav.columns = 1; nav.page_rows = 0; }
     });
 }
 
@@ -91,10 +91,18 @@ pub(super) fn register_browser_navigation(ui: &Ui, key: &str, id: egui::Id) {
     });
 }
 
+/// Only while rows are being collected, or for the row that owns the
+/// selection (which Enter and the arrows read): recorded for every folder
+/// drawn, every frame, the map grew with each folder ever shown.
 pub(super) fn register_browser_folder(ui: &Ui, id: egui::Id, collapse_id: Option<egui::Id>, path: &Path, label: &str, open: bool) {
-    state(ui.ctx(), |nav| { nav.folders.insert(id, NavigationFolder {
-        path: path.to_owned(), label: label.to_owned(), collapse_id, open,
-    }); });
+    state(ui.ctx(), |nav| {
+        if !nav.collecting && nav.owner != Some(id) {
+            return;
+        }
+        nav.folders.insert(id, NavigationFolder {
+            path: path.to_owned(), label: label.to_owned(), collapse_id, open,
+        });
+    });
 }
 
 pub(super) fn selected_browser_folder(ctx: &egui::Context) -> Option<NavigationFolder> {
@@ -151,6 +159,14 @@ fn move_selection(nav: &mut Navigation, key: egui::Key) -> Option<NavigationActi
             if key == egui::Key::PageUp { index.saturating_sub(page) }
             else { (index + page).min(nav.rows.len().saturating_sub(1)) }
         }
+        // In a grid of cells (the folder pane's Asset Browser), Left and
+        // Right step along the row; folders and parents only exist in a tree.
+        egui::Key::ArrowRight if folder.is_none() && nav.columns > 1 => {
+            let next = index + 1;
+            if next >= nav.rows.len() { return None; }
+            next
+        }
+        egui::Key::ArrowLeft if folder.is_none() && nav.columns > 1 => index.checked_sub(1)?,
         egui::Key::ArrowRight => {
             let folder = folder?;
             if !folder.open {
@@ -170,6 +186,9 @@ fn move_selection(nav: &mut Navigation, key: egui::Key) -> Option<NavigationActi
             let parent = nav.parents.get(&current_id).copied().flatten()?;
             nav.rows.iter().position(|(_, id)| *id == parent)?
         }
+        // Up from a grid's first row stays put rather than jumping to its
+        // first cell.
+        egui::Key::ArrowUp if index < nav.columns.max(1) && nav.columns > 1 => return None,
         _ => {
             let step = if key == egui::Key::ArrowUp { -1 } else { 1 };
             index.saturating_add_signed(step * nav.columns.max(1) as isize).min(nav.rows.len().saturating_sub(1))
@@ -283,4 +302,37 @@ pub(super) fn type_browser_selection(ctx:&egui::Context,text:&str)->Option<(Stri
         nav.typed_at=now;nav.extending=false;let prefix=nav.prefix.clone();
         if nav.ready {type_selection(nav,&prefix,cycle)}else{nav.typed=Some((prefix,cycle));None}
     }); ctx.request_repaint(); action.map(|action|apply_navigation(ctx,action))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A three-column grid of seven cells, with cell `owner` selected.
+    fn grid(owner: usize) -> Navigation {
+        let rows: Vec<(String, egui::Id)> = (0..7)
+            .map(|index| (format!("cell{index}"), egui::Id::unique(("grid_cell", index))))
+            .collect();
+        Navigation { owner: Some(rows[owner].1), rows, columns: 3, ..Default::default() }
+    }
+
+    fn selected(action: Option<NavigationAction>) -> Option<String> {
+        match action? {
+            NavigationAction::Select(key, _) => Some(key),
+            NavigationAction::Toggle(..) => panic!("a grid cell is not a folder"),
+        }
+    }
+
+    /// Left and Right step along a grid's row, Up from the first row stays
+    /// put, and the ends of the grid go nowhere.
+    #[test]
+    fn left_and_right_step_through_a_grid_and_up_stays_on_the_first_row() {
+        assert_eq!(selected(move_selection(&mut grid(1), egui::Key::ArrowRight)).as_deref(), Some("cell2"));
+        assert_eq!(selected(move_selection(&mut grid(1), egui::Key::ArrowLeft)).as_deref(), Some("cell0"));
+        assert_eq!(selected(move_selection(&mut grid(0), egui::Key::ArrowLeft)), None);
+        assert_eq!(selected(move_selection(&mut grid(6), egui::Key::ArrowRight)), None);
+        assert_eq!(selected(move_selection(&mut grid(2), egui::Key::ArrowUp)), None);
+        assert_eq!(selected(move_selection(&mut grid(4), egui::Key::ArrowUp)).as_deref(), Some("cell1"));
+        assert_eq!(selected(move_selection(&mut grid(4), egui::Key::ArrowDown)).as_deref(), Some("cell6"));
+    }
 }

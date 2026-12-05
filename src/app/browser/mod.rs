@@ -398,7 +398,9 @@ pub(in crate::app) struct KitBrowser {
     /// every dirty tag every frame would cost far more than the handful of
     /// lookups it represents.
     pub(in crate::app) modified_tags: std::sync::Arc<ModifiedTags>,
-    pub(in crate::app) modified_signature: Vec<String>,
+    /// A hash of the dirty keys, stashed identities and generation the set was
+    /// built from; `None` until the first build, or to force the next one.
+    pub(in crate::app) modified_signature: Option<u64>,
     /// Browser keys this workspace may delete, and the generation they were
     /// resolved at. Recomputed only when the generation moves: answering it
     /// walks every entry and stats each container's backups, which is far too
@@ -543,7 +545,12 @@ impl Baboon {
             BrowserCommand::ScanAllEntries { kit } => {
                 // Scanned in place: a pane asking for its kit's index must
                 // not take the focus from the kit the user is working in.
-                if let Some(index) = self.model.kit_index(kit) {
+                // Not again at the generation a scan already failed at: these
+                // requests come every frame from whatever pane needs the index.
+                if let Some(index) = self.model.kit_index(kit)
+                    && self.model.kits[index].index_jobs.scan_failed_generation
+                        != Some(self.model.kits[index].generation)
+                {
                     self.begin_scan_all_entries_in(index, &ctx.clone(), "Indexing tags...");
                 }
             }
@@ -627,6 +634,22 @@ impl Baboon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pane's request for the full index is not honoured again at the
+    /// generation a scan already failed at, so a failing scan does not
+    /// restart every frame and bury its error.
+    #[test]
+    fn a_failed_scan_is_not_restarted_at_the_same_generation() {
+        let kit = crate::app::loose_fixture::LooseKit::new("scan-failed", "halo3_mcc");
+        let mut app = Baboon::for_test();
+        kit.install(&mut app);
+        let id = app.model.kits[0].id;
+        let generation = app.model.kits[0].generation;
+        app.model.kits[0].index_jobs.scan_failed_generation = Some(generation);
+        app.apply_browser_command(BrowserCommand::ScanAllEntries { kit: id }, &egui::Context::default());
+        assert!(!app.model.kits[0].scanning_entries);
+        assert_eq!(app.model.kits[0].generation, generation);
+    }
 
     /// The browser's language count is the players' cached scan rather than a
     /// per-frame directory walk, and a game that keeps its languages in the tag

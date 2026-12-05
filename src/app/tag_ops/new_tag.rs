@@ -262,7 +262,14 @@ impl Baboon {
         extension: &str,
     ) -> Result<TagEntry, String> {
         if logical.is_empty() {
-            return Err("Enter a tag path (e.g. objects/foo/bar)".to_owned());
+            return Err("Enter a tag path (e.g. objects\\foo\\bar)".to_owned());
+        }
+        // Every folder and the leaf, by the rules Duplicate and New Folder
+        // apply: each becomes a directory node in a pak's index and a path
+        // component on disk during extraction, so `..`, Windows-illegal
+        // characters and reserved names are refused rather than written.
+        for segment in logical.split(tag_path::SEPARATOR) {
+            super::duplicate::validate_leaf_characters(segment, "A folder or tag name", "Enter a tag path")?;
         }
         let template =
             new_container_template_for(self.model.find_container_template(group_tag), group_name)?;
@@ -306,7 +313,7 @@ impl Baboon {
             return Err("Not a Campaign Evolved container tag".to_owned());
         };
         if new_rel.is_empty() {
-            return Err("Enter a tag path (e.g. objects/foo/bar)".to_owned());
+            return Err("Enter a tag path (e.g. objects\\foo\\bar)".to_owned());
         }
         let (wrapper_container, uasset) = self
             .model
@@ -319,9 +326,7 @@ impl Baboon {
             .group_name
             .clone()
             .unwrap_or_else(|| format_group_tag(entry.group_tag));
-        let extension = entry
-            .display_path
-            .rsplit_once('.')
+        let extension = tag_path::split_extension(&entry.display_path)
             .map(|(_, ext)| ext.to_owned())
             .unwrap_or_else(|| group_name.clone());
         let package = new_container_package(new_rel, &group_name);
@@ -391,15 +396,13 @@ impl Baboon {
         };
         let (template, group_tag) = (template.clone(), *group_tag);
         if new_rel.is_empty() {
-            return Err("Enter a tag path (e.g. objects/foo/bar)".to_owned());
+            return Err("Enter a tag path (e.g. objects\\foo\\bar)".to_owned());
         }
         let group_name = entry
             .group_name
             .clone()
             .unwrap_or_else(|| format_group_tag(entry.group_tag));
-        let extension = entry
-            .display_path
-            .rsplit_once('.')
+        let extension = tag_path::split_extension(&entry.display_path)
             .map(|(_, ext)| ext.to_owned())
             .unwrap_or_else(|| group_name.clone());
 
@@ -452,8 +455,8 @@ impl Baboon {
             group_tag: entry.group_tag,
             group_name: entry.group_name.clone(),
             location: TagEntryLocation::NewContainer {
-                template: template.clone(),
-                package: package.clone(),
+                template,
+                package,
                 group_tag,
             },
         };
@@ -462,30 +465,34 @@ impl Baboon {
         if self.model.campaign_path_taken(self.model.active, &moved, Some(key)) {
             return Err(format!("A tag already exists at {new_rel}"));
         }
-        let Some(document) = self.model.kits[self.model.active].parsed_tags.remove(key) else {
+        let kit = self.model.active;
+        if !self.model.kits[kit].parsed_tags.contains_key(key) {
             return Err("Load the tag before renaming it".to_owned());
-        };
+        }
         // The project stashes overlays under the package path, so the old
         // identity has to go — otherwise the checkpoint keeps a copy of the tag
         // at its previous path and restores it as a second tag next session.
-        let kit = self.model.active;
         self.forget_campaign_overlay(kit, key);
-        self.forget_new_container_entry(kit, key);
+        // Re-keyed rather than forgotten and registered afresh: a rename is
+        // not a reason to lose the document's undo journal, its keywords, the
+        // documents held with it, or where its tab sits.
         let old_display = entry.display_path.clone();
-        self.register_in_memory_tag(
-            TagEntry {
-                key: new_key,
-                display_path: format!("{new_rel}.{extension}"),
-                group_tag: entry.group_tag,
-                group_name: Some(group_name),
-                location: TagEntryLocation::NewContainer {
-                    template,
-                    package,
-                    group_tag,
-                },
-            },
-            document.tag,
-        );
+        let folder_seeds = self.model.kits[kit].folder_seeds();
+        if let Some(source) = self.model.kits[kit].source.as_mut() {
+            source.remove_entry(key, &folder_seeds);
+            source.upsert_entry(moved, &folder_seeds);
+        }
+        let references = self.model.kits[kit].parsed_tags.get(key).map(|document| {
+            let mut refs = Vec::new();
+            collect_tag_dependency_refs(document.tag.root(), &mut refs);
+            refs
+        });
+        self.model.kits[kit].set_tag_references(key, None);
+        self.model.kits[kit].set_tag_references(&new_key, references);
+        self.model.kits[kit].field_index.invalidate();
+        let KitMut { kit: kit_state, view } = self.kit_and_view(kit);
+        super::rename_in_place::rekey_tag_in_kit(kit_state, view, key, &new_key);
+        self.model.kits[kit].selected_key = Some(new_key);
         Ok(format!(
             "Renamed {old_display} → {new_rel}.{extension} (unsaved)"
         ))
@@ -1815,6 +1822,47 @@ mod tests {
                 .contains(&entry.key),
             "the copy is not listed as a referrer"
         );
+    }
+
+    /// A new container tag's path is refused when any folder or the leaf
+    /// breaks the rules Duplicate and New Folder apply.
+    #[test]
+    fn a_new_container_tag_path_with_a_bad_segment_is_refused() {
+        let original = container_entry(0, "objects/props/crate", "camera_track");
+        let app = campaign_app(vec![original.clone()], &original);
+        let group_tag = original.group_tag;
+        for bad in ["objects\\..\\foo", "objects\\con", "obj:ects\\foo"] {
+            let Err(error) = app.new_container_tag_entry(bad, group_tag, "camera_track", "camera_track") else {
+                panic!("{bad} must be refused");
+            };
+            assert!(!error.is_empty(), "{bad}");
+        }
+        assert!(app
+            .new_container_tag_entry("objects\\props\\barrel", group_tag, "camera_track", "camera_track")
+            .is_ok());
+    }
+
+    /// Renaming a new tag moves its document, keywords and source entry to
+    /// the new key, rather than dropping them and registering a fresh one.
+    #[test]
+    fn renaming_a_new_tag_keeps_its_document_and_keywords() {
+        let original = container_entry(0, "objects/props/crate", "camera_track");
+        let mut app = campaign_app(vec![original.clone()], &original);
+        app.save_container_tag_as_copy(&original.key, "objects/props/crate_copy")
+            .unwrap();
+        let copy = app.model.kits[0].selected_key.clone().unwrap();
+        app.model.kits[0].keywords.add(&copy, "tracked");
+
+        app.apply_new_container_rename(&copy, "objects/props/crate_moved", false)
+            .unwrap();
+
+        let moved = app.model.kits[0].selected_key.clone().unwrap();
+        assert_ne!(moved, copy);
+        assert!(app.model.entry_for_key(&copy).is_none(), "the old entry is gone");
+        assert!(app.model.entry_for_key(&moved).is_some());
+        assert!(app.model.kits[0].parsed_tags[&moved].dirty.is_set(), "still unsaved");
+        assert_eq!(app.model.kits[0].keywords.keywords(&moved), ["tracked".to_owned()]);
+        assert!(app.model.kits[0].keywords.keywords(&copy).is_empty());
     }
 
     /// Moving a new tag onto a path a shipped tag holds is refused: they are

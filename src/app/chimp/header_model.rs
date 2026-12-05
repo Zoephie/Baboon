@@ -103,11 +103,13 @@ pub(super) struct ChimpNameUsage {
 }
 
 impl ChimpNameUsage {
-    fn record(&mut self, site: impl Into<String>) {
+    /// Count one reference at `site`. The site is copied only when it is
+    /// kept: the walk records every name reference in the package, and all
+    /// but the first eight distinct sites are only counted.
+    fn record(&mut self, site: &str) {
         self.count += 1;
-        let site = site.into();
-        if self.sites.len() < 8 && !self.sites.contains(&site) {
-            self.sites.push(site);
+        if self.sites.len() < 8 && !self.sites.iter().any(|existing| existing == site) {
+            self.sites.push(site.to_owned());
         }
     }
 }
@@ -692,6 +694,9 @@ pub(super) fn chimp_export_hash_desyncs(
         .iter()
         .enumerate()
         .filter(|(_, export)| export.object_name.index() as usize == index)
+        // A hash of zero marks an export that is not public: nothing imports
+        // it by hash, so a rename leaves nothing out of step.
+        .filter(|(_, export)| export.public_export_hash != 0)
         .filter(|(_, export)| {
             let resolved = if export.object_name.number != 0 {
                 format!("{text}_{}", export.object_name.number - 1)
@@ -810,11 +815,52 @@ pub(super) fn validate_chimp_property_block(
             .map_err(|error| error.to_string())?;
         validate_value_for_type(&ty, &entry.value)
             .map_err(|error| format!("{}: {error}", entry.name))?;
-        if let (PropertyType::Struct(nested), PropValue::Struct(value)) = (&ty, &entry.value) {
-            validate_chimp_property_block(nested, value, usmap, resolver)?;
-        }
+        validate_nested_chimp_blocks(&ty, &entry.value, usmap, resolver)
+            .map_err(|error| format!("{}: {error}", entry.name))?;
     }
     Ok(())
+}
+
+/// Check every struct block inside `value` against its own layout.
+///
+/// `validate_value_for_type` accepts a struct block without looking inside
+/// it, and walks containers without descending into the structs they hold,
+/// so a struct in an array, set, map or optional would otherwise reach the
+/// writer unchecked.
+fn validate_nested_chimp_blocks(
+    ty: &PropertyType,
+    value: &PropValue,
+    usmap: &Usmap,
+    resolver: Option<&dyn blam_tags::iostore::object::archive::PackageResolver>,
+) -> Result<(), String> {
+    match (ty, value) {
+        (PropertyType::Struct(nested), PropValue::Struct(block)) => {
+            validate_chimp_property_block(nested, block, usmap, resolver)
+        }
+        (PropertyType::Array(inner) | PropertyType::Set(inner), PropValue::Array(items) | PropValue::Set(items)) => {
+            items
+                .iter()
+                .try_for_each(|item| validate_nested_chimp_blocks(inner, item, usmap, resolver))
+        }
+        (PropertyType::Map(key, item), PropValue::Map(pairs)) => pairs.iter().try_for_each(|(k, v)| {
+            validate_nested_chimp_blocks(key, k, usmap, resolver)?;
+            validate_nested_chimp_blocks(item, v, usmap, resolver)
+        }),
+        (PropertyType::Array(_) | PropertyType::Set(_) | PropertyType::Map(_, _), PropValue::WithRemovals { removals, inner }) => {
+            let removed = match ty {
+                PropertyType::Set(element) | PropertyType::Map(element, _) => Some(element),
+                _ => None,
+            };
+            if let Some(removed) = removed {
+                for value in removals.iter().flatten() {
+                    validate_nested_chimp_blocks(removed, value, usmap, resolver)?;
+                }
+            }
+            validate_nested_chimp_blocks(ty, inner, usmap, resolver)
+        }
+        (PropertyType::Optional(inner), value) => validate_nested_chimp_blocks(inner, value, usmap, resolver),
+        _ => Ok(()),
+    }
 }
 
 /// Seed a draft from the slot as it stands, so opening the editor shows what is
@@ -896,6 +942,33 @@ mod tests {
         let error = validate_chimp_property_block("ChimpTestVector2D", &block, &usmap, None)
             .expect_err("without the resolver there is no layout to check against");
         assert!(error.contains("no .usmap schema"), "{error}");
+    }
+
+    /// A struct held in an array is checked against its own layout, not only
+    /// a struct held directly by a property.
+    #[test]
+    fn a_struct_inside_an_array_is_checked_against_its_layout() {
+        use blam_tags::iostore::object::usmap::{PropertyType, Usmap};
+        use blam_tags::iostore::object::value::{BlockLayout, PropValue, PropertyEntry, PropertyBlock, SchemaSlot};
+
+        let usmap = Usmap::meteorite().expect("the bundled mappings");
+        let vector = |x: PropValue| {
+            PropValue::Struct(PropertyBlock {
+                entries: vec![PropertyEntry {
+                    name: "X".into(),
+                    value: x,
+                    slot: Some(SchemaSlot { index: 0, array_index: 0, zero_masked: false }),
+                }],
+                layout: BlockLayout::Unversioned { schema_len: 2, leading_empty: 0 },
+            })
+        };
+        let ty = PropertyType::Array(Box::new(PropertyType::Struct("ChimpTestVector2D".to_owned())));
+
+        validate_nested_chimp_blocks(&ty, &PropValue::Array(vec![vector(PropValue::Float(1.5))]), &usmap, Some(&UdsPackage))
+            .expect("a well-formed element validates");
+        let error = validate_nested_chimp_blocks(&ty, &PropValue::Array(vec![vector(PropValue::Bool(true))]), &usmap, Some(&UdsPackage))
+            .expect_err("a float field holding a bool is refused inside an array too");
+        assert!(error.contains("X"), "{error}");
     }
     use super::*;
     use blam_tags::iostore::package::name_map::EMappedNameType;
@@ -999,6 +1072,15 @@ mod tests {
         // an entry no export is named after never is.
         assert!(chimp_export_hash_desyncs(&document.header, 1, "Material").is_empty());
         assert!(chimp_export_hash_desyncs(&document.header, 0, "Anything").is_empty());
+    }
+
+    /// A private export, whose public hash is zero, is imported by nobody, so
+    /// renaming its name entry is no desync.
+    #[test]
+    fn a_private_export_never_reports_a_hash_desync() {
+        let mut document = rename_fixture();
+        document.header.export_map[0].public_export_hash = 0;
+        assert!(chimp_export_hash_desyncs(&document.header, 1, "Surface").is_empty());
     }
 
     /// Retargeting a slot must leave every other slot where it was: an object

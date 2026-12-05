@@ -120,12 +120,12 @@ pub(in crate::app) enum ChimpCommand {
     ExportTexture,
     /// Export the level the open level prompt is for.
     ExportLevel,
-    /// The open discard prompt's Save: open the save dialog for the close it
-    /// holds.
-    SaveBeforeClose,
-    /// The open discard prompt's Discard: restore its packages, then run its
-    /// close.
-    Discard,
+    /// Kit `kit`'s discard prompt's Save: open the save dialog for the close
+    /// it holds.
+    SaveBeforeClose { kit: KitId },
+    /// Kit `kit`'s discard prompt's Discard: restore its packages, then run
+    /// its close.
+    Discard { kit: KitId },
     /// The save dialog's choice for a kit's modified packages.
     Save {
         kit: KitId,
@@ -250,13 +250,13 @@ impl Baboon {
                     self.start_chimp_level_export(prompt, ctx.clone());
                 }
             }
-            ChimpCommand::SaveBeforeClose => {
-                if let Some(prompt) = self.dialogs.close::<ChimpDiscardPrompt>() {
+            ChimpCommand::SaveBeforeClose { kit } => {
+                if let Some(prompt) = self.dialogs.close_where::<ChimpDiscardPrompt>(|prompt| prompt.kit == kit) {
                     self.save_chimp_before_close(prompt);
                 }
             }
-            ChimpCommand::Discard => {
-                if let Some(prompt) = self.dialogs.close::<ChimpDiscardPrompt>() {
+            ChimpCommand::Discard { kit } => {
+                if let Some(prompt) = self.dialogs.close_where::<ChimpDiscardPrompt>(|prompt| prompt.kit == kit) {
                     self.discard_chimp_for_prompt(prompt, ctx);
                 }
             }

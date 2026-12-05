@@ -7,12 +7,19 @@ pub(in crate::app) fn browser_open_requested(
     response: &egui::Response,
     double_click_to_open: bool,
 ) -> bool {
-    if response.ctx.input(|input|input.modifiers.ctrl||input.modifiers.command||input.modifiers.shift) { return false; }
+    if !plain_click(response) { return false; }
     if double_click_to_open {
         response.double_clicked()
     } else {
-        response.clicked() && !response.ctx.input(|input| input.modifiers.ctrl || input.modifiers.command || input.modifiers.shift)
+        response.clicked()
     }
+}
+
+/// Whether a click on a browser row carries none of the modifiers that make
+/// it a select-only click (Ctrl, Cmd, Shift). Folder and group headers open
+/// and toggle only on a plain click, as tag rows open.
+pub(in crate::app) fn plain_click(response: &egui::Response) -> bool {
+    !response.ctx.input(|input| input.modifiers.ctrl || input.modifiers.command || input.modifiers.shift)
 }
 
 /// Shortcut rows launch tools rather than selecting tags, so Ctrl does not
@@ -37,8 +44,10 @@ pub(in crate::app) struct Reveal<'a> {
 
 impl<'a> Reveal<'a> {
     /// True when this node's label is the next ancestor to descend into.
+    /// Without case, as `is_current_folder` compares: a pane's or a
+    /// favourite's path can be spelled differently from the tree.
     fn matches_node(self, label: &str) -> bool {
-        self.remaining.first().map(String::as_str) == Some(label)
+        self.remaining.first().is_some_and(|next| next.eq_ignore_ascii_case(label))
     }
 
     /// The reveal to forward to a matching node's children (one segment shorter).
@@ -58,7 +67,7 @@ impl<'a> Reveal<'a> {
 
     /// True when this node is the folder being revealed.
     fn is_target_folder(self, label: &str) -> bool {
-        self.folder && self.remaining.is_empty() && self.key == label
+        self.folder && self.remaining.is_empty() && self.key.eq_ignore_ascii_case(label)
     }
 }
 
@@ -476,15 +485,15 @@ fn paint_extract_submenu_row(
     paint_submenu_icon(ui, response, opens_left);
 }
 
+/// By the entry's group name only. The cross-game FOURCC table names `mode`
+/// and `coll` as Halo 3's render and collision models, so falling back to it
+/// offered a Halo CE model or collision geometry a reimport through the
+/// wrong tool verb. Without a name nothing says which group it is.
 fn supports_tag_reimport(entry: &TagEntry) -> bool {
     entry
         .group_name
         .as_deref()
         .and_then(geometry_import_verb_for_group_name)
-        .or_else(|| {
-            blam_tags::paths::group_tag_to_extension(entry.group_tag)
-                .and_then(geometry_import_verb_for_group_name)
-        })
         .is_some()
 }
 
@@ -741,12 +750,7 @@ fn ordered_indices_uncached(
         }
         BrowserSort::Type => {
             let mut sorted = indices.to_vec();
-            sorted.sort_by_cached_key(|&index| {
-                (
-                    format_group_tag(entries[index].group_tag),
-                    entry_filename_lower(&entries[index]),
-                )
-            });
+            sorted.sort_by_cached_key(|&index| type_sort_key(&entries[index]));
             Cow::Owned(sorted)
         }
     };
@@ -773,7 +777,11 @@ fn folder_chevron_cutouts_id() -> egui::Id {
 /// Start a fresh collection for this tree. Descendant chevrons register their
 /// rectangles here so an ancestor guide can be drawn as real line segments
 /// around them instead of covering the guide with a background-colored patch.
-fn begin_folder_chevron_collection(ui: &Ui) {
+///
+/// The sidebar also starts one each frame: its section headers push chevrons
+/// too, and on a frame that draws no tree (indexing, searching, no results)
+/// nothing else would clear them, so the list grew with every repaint.
+pub(super) fn begin_folder_chevron_collection(ui: &Ui) {
     ui.data_mut(|data| {
         data.insert_temp(
             folder_chevron_cutouts_id(),
@@ -852,7 +860,7 @@ impl FolderOpening<'_> {
     /// Moves whenever folders may have opened or closed without being drawn.
     fn revision(self, ui: &Ui) -> u64 {
         match self {
-            FolderOpening::Remembered(_) => current_open_request(ui).map_or(0, |request| request.serial),
+            FolderOpening::Remembered(_) => open_requests(ui).iter().map(|request| request.serial).max().unwrap_or(0),
             FolderOpening::AllOpen => 1 << 63,
             FolderOpening::Search(folders) => (1 << 62) | folders.revision(),
         }
@@ -862,6 +870,10 @@ impl FolderOpening<'_> {
 /// Expand All or Collapse All on a folder (`root`) or a whole tree (`""`),
 /// applied to each folder beneath it the first time it is drawn afterwards,
 /// so lazily loaded folders follow too.
+///
+/// A tree keeps every request not yet covered by a newer one. With one slot,
+/// a second request replaced the first before the folders under a closed
+/// folder had been drawn to take it, and they never collapsed.
 #[derive(Clone)]
 struct OpenRequest {
     root: String,
@@ -886,6 +898,9 @@ fn begin_open_requests(ui: &Ui, open_all: Option<bool>) {
     }
 }
 
+/// How many uncovered requests a tree keeps; the oldest goes past this.
+const MAX_OPEN_REQUESTS: usize = 32;
+
 fn push_open_request(ui: &Ui, root: String, open: bool) {
     ui.data_mut(|data| {
         let Some(scope) = data.get_temp::<egui::Id>(open_request_scope_id()) else {
@@ -894,15 +909,32 @@ fn push_open_request(ui: &Ui, root: String, open: bool) {
         let serial = data.get_temp_mut_or_default::<u64>(open_request_serial_id());
         *serial += 1;
         let serial = *serial;
-        data.insert_temp(scope, OpenRequest { root, open, serial });
+        let requests = data.get_temp_mut_or_default::<Vec<OpenRequest>>(scope);
+        // One beneath the new root is decided by the new one wherever it
+        // would have applied.
+        requests.retain(|request| !key_is_beneath(&request.root, &root));
+        requests.push(OpenRequest { root, open, serial });
+        if requests.len() > MAX_OPEN_REQUESTS {
+            requests.remove(0);
+        }
     });
 }
 
-fn current_open_request(ui: &Ui) -> Option<OpenRequest> {
+fn open_requests(ui: &Ui) -> Vec<OpenRequest> {
     ui.data(|data| {
-        let scope = data.get_temp::<egui::Id>(open_request_scope_id())?;
-        data.get_temp::<OpenRequest>(scope)
+        data.get_temp::<egui::Id>(open_request_scope_id())
+            .and_then(|scope| data.get_temp::<Vec<OpenRequest>>(scope))
+            .unwrap_or_default()
     })
+}
+
+/// The newest request whose root holds `path`: the one that decides it.
+fn open_request_for(ui: &Ui, path: &Path) -> Option<OpenRequest> {
+    let key = search_node_key(path);
+    open_requests(ui)
+        .into_iter()
+        .filter(|request| key_is_beneath(&key, &request.root))
+        .max_by_key(|request| request.serial)
 }
 
 /// Whether search key `key` is `root` or beneath it; `""` holds everything.
@@ -948,9 +980,7 @@ impl<'a> HeaderOpening<'a> {
         );
         if let Some(folders) = self.search {
             state.set_open(folders.is_open(self.path));
-        } else if let Some(request) = current_open_request(ui)
-            && key_is_beneath(&search_node_key(self.path), &request.root)
-        {
+        } else if let Some(request) = open_request_for(ui, self.path) {
             let applied = id.with("open_request");
             if ui.data(|data| data.get_temp::<u64>(applied)) != Some(request.serial) {
                 state.set_open(request.open);
@@ -958,6 +988,14 @@ impl<'a> HeaderOpening<'a> {
             }
         }
         if self.force_open {
+            // A search's folders take their open state from `SearchFolders`
+            // every frame, so a reveal opening one is recorded there too;
+            // otherwise the next frame closes it under the row just revealed.
+            if let Some(folders) = self.search
+                && !folders.is_open(self.path)
+            {
+                folders.toggle(self.path, true, false);
+            }
             state.set_open(true);
         }
         state
@@ -1193,6 +1231,10 @@ impl FolderLayoutKey<'_> {
         self.opening.hash(&mut hasher);
         self.folders_before_tags.hash(&mut hasher);
         self.groups_mode.hash(&mut hasher);
+        // The source generation the tree was built for. The addresses above
+        // alone can be reused by a later rebuild with the same lengths (a move
+        // that keeps every count), which would reuse a stale height.
+        ui.data(|data| data.get_temp::<u64>(tree_generation_id())).hash(&mut hasher);
         let spacing = ui.spacing();
         spacing.interact_size.y.to_bits().hash(&mut hasher);
         spacing.item_spacing.y.to_bits().hash(&mut hasher);
@@ -1200,6 +1242,16 @@ impl FolderLayoutKey<'_> {
         ui.ctx().pixels_per_point().to_bits().hash(&mut hasher);
         hasher.finish()
     }
+}
+
+fn tree_generation_id() -> egui::Id {
+    egui::Id::unique("browser_tree_generation")
+}
+
+/// Note the source generation the tree about to be drawn was built for, so a
+/// folder block's cached height is never reused across a rebuild.
+pub(super) fn note_tree_generation(ui: &Ui, generation: u64) {
+    ui.data_mut(|data| data.insert_temp(tree_generation_id(), generation));
 }
 
 fn folder_animation_counter_id() -> egui::Id {
@@ -1229,10 +1281,11 @@ fn folder_animations(ui: &Ui) -> u64 {
 /// it had the last time it was drawn puts all of it outside the clip rect:
 /// then reserve that height and draw nothing.
 ///
-/// A folder's contents can only change while it is drawn — a click needs it
-/// on screen, and `on_path` (a reveal opening folders) always draws — so the
-/// cached height stays true while it is skipped. Anything else it depends on
-/// is in `key`, a [`FolderLayoutKey`] hash.
+/// A folder's contents change while it is skipped only through the source
+/// (New Folder inserts into the tree in place, a refresh rebuilds it), and
+/// every such change moves the kit generation the key hashes; anything else
+/// needs the folder on screen. Everything it depends on is in `key`, a
+/// [`FolderLayoutKey`] hash.
 fn with_folder_block_skipping(
     ui: &mut Ui,
     id_source: &str,
@@ -1469,7 +1522,7 @@ fn draw_tree_node_lazy_block(
         context_menu_separator(ui);
         subtree_open_menu_items(ui, &node.rel_path, None);
     });
-    if response.double_clicked() {
+    if response.double_clicked() && plain_click(&response) {
         clicked = Some(BrowserAction::OpenFolderBrowser {
             rel_path: node.rel_path.clone(),
             label: node.label.clone(),
@@ -1658,7 +1711,7 @@ fn draw_tree_node_block(
         context_menu_separator(ui);
         subtree_open_menu_items(ui, &node.rel_path, header_opening.search);
     });
-    if !groups_mode && header_response.double_clicked() {
+    if !groups_mode && header_response.double_clicked() && plain_click(&header_response) {
         clicked = Some(BrowserAction::OpenFolderBrowser {
             rel_path: node.rel_path.clone(),
             label: node.label.clone(),
@@ -2765,7 +2818,7 @@ fn show_group_tree_header<R>(
         });
     // The row's click covers its arrow, so the row opens and closes the
     // group, as a folder's does.
-    if response.clicked() && !toggle_clicked {
+    if response.clicked() && !toggle_clicked && plain_click(&response) {
         state.toggle(ui);
     }
     opening.after_toggle(ui, was_open, state.is_open());
@@ -2905,14 +2958,17 @@ fn show_folder_tree_header<R>(
     });
     if let Some(path) = folder_path {
         register_browser_folder(ui, response.id, Some(id), path, id_source, state.is_open());
-        register_browser_name(ui,&folder_pane_key(path),label);
+        // The bare folder name, not the displayed label: with prefixes shown
+        // the label starts with the group prefix, and type-ahead matches the
+        // start of the name.
+        register_browser_name(ui, &folder_pane_key(path), id_source);
         if select_browser_tag(ui, &response, &folder_pane_key(path)) {
             paint_browser_selection_border(ui, response.rect);
         }
         // In a folder tab's Tree view, a place to drop Flat view items.
         super::drag_move::tree_folder_target(ui, response.rect, path);
     }
-    if response.clicked() && !toggle_clicked {
+    if response.clicked() && !toggle_clicked && plain_click(&response) {
         state.toggle(ui);
     }
     opening.after_toggle(ui, was_open, state.is_open());
@@ -2999,6 +3055,21 @@ fn show_full_width_browser_row<R>(
 pub(in crate::app) fn collect_tag_keys(node: &TagTreeNode, entries: &[TagEntry]) -> Vec<String> {
     let mut keys = Vec::new();
     collect_tag_keys_into(node, entries, &mut keys);
+    keys
+}
+
+/// Every tag key under a whole folder tree: its own tags, then each
+/// subfolder's.
+pub(in crate::app) fn collect_tree_tag_keys(tree: &TagTree, entries: &[TagEntry]) -> Vec<String> {
+    let mut keys: Vec<String> = tree
+        .entries
+        .iter()
+        .filter_map(|&index| entries.get(index))
+        .map(|entry| entry.key.clone())
+        .collect();
+    for child in &tree.children {
+        collect_tag_keys_into(child, entries, &mut keys);
+    }
     keys
 }
 
@@ -3351,18 +3422,23 @@ pub(in crate::app) fn path_and_name_job(
             .trim_end_matches(tag_path::SEPARATOR)
             .split(tag_path::SEPARATOR)
             .collect();
+        // With no suffix that fits, a bare `…\` is shown only if it fits too:
+        // the name is the part that has to stay readable, and a prefix
+        // squeezed in beside a name already too wide takes its room.
         let shown = (0..segments.len())
             .map(|skip| {
                 let rest = segments[skip..].join("\\");
                 if skip == 0 { format!("{rest}\\") } else { format!("…\\{rest}\\") }
             })
-            .find(|text| measure(text) <= room)
-            .unwrap_or_else(|| "…\\".to_owned());
-        job.append(
-            &shown,
-            0.0,
-            egui::TextFormat::simple(font.clone(), subtle_dark()),
-        );
+            .chain(std::iter::once("…\\".to_owned()))
+            .find(|text| measure(text) <= room);
+        if let Some(shown) = shown {
+            job.append(
+                &shown,
+                0.0,
+                egui::TextFormat::simple(font.clone(), subtle_dark()),
+            );
+        }
     }
     job.append(name, 0.0, egui::TextFormat::simple(font, color));
     job.wrap.max_width = width.max(0.0);
@@ -3407,7 +3483,7 @@ pub(in crate::app) fn draw_entry_in(
         // Only a hovered row asks for its thumbnail. Every bitmap row laid
         // out used to, which read and decoded every bitmap in an expanded
         // folder.
-        match (entry.group_tag == u32::from_be_bytes(*b"bitm"))
+        match is_bitmap_group(entry.group_tag)
             .then(|| bitmap_hover_texture(ui, entry))
             .flatten()
         {
@@ -3616,7 +3692,11 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
     let deletable = browser_deletable_keys(ui);
     let delete_enabled = supports_delete_menu(entry, deletable.as_deref());
     let extract_enabled = supports_tag_extract_menu(entry);
-    let copy_enabled = matches!(entry.location, TagEntryLocation::LooseFile(_));
+    let loose = matches!(entry.location, TagEntryLocation::LooseFile(_));
+    // In the browser, gated on the kit being writable as the selection's
+    // Copy To is. The tag header publishes no read-only flag (it reads as
+    // read-only when unset), so there only the entry kind decides.
+    let copy_enabled = loose && (in_tag_header || !operation_read_only(ui));
     const PRIMARY_BUTTON_GAP: f32 = 4.0;
     let primary_button_width = (ui.available_width() - PRIMARY_BUTTON_GAP * 3.0) / 4.0;
     ui.horizontal(|ui| {
@@ -3632,7 +3712,11 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
         }
         // The same Copy To as a selection's: one key, the folder picked next.
         if context_menu_primary_button(ui, "Copy To", copy_enabled, primary_button_width)
-            .on_disabled_hover_text("Only loose tags can be copied to another folder")
+            .on_disabled_hover_text(if loose {
+                "This editing kit is read-only"
+            } else {
+                "Only loose tags can be copied to another folder"
+            })
             .clicked()
         {
             action = Some(BrowserAction::Bulk {
@@ -3743,7 +3827,11 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
 
     // A script tag's two tools, as its header offers them; the header's own
     // menu leaves them to its buttons.
-    let script_tag = &entry.group_tag.to_be_bytes() == b"hsc*" && !in_tag_header;
+    // Only where the script tools work (Halo 2, 3, ODST, Reach): elsewhere
+    // both items were offered enabled and only refused with a status line.
+    let script_tag = is_script_group(entry.group_tag)
+        && !in_tag_header
+        && crate::core::script_tags::supports_script_tags(browser_game(ui));
     if launch.supported && script_tag {
         if section_above {
             context_menu_separator(ui);
@@ -3869,10 +3957,9 @@ pub(in crate::app) fn draw_favorites(
             entry,
             filter,
             search_scope,
-            keywords
-                .get(&entry.key)
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
+            // By identity, as the snapshot is keyed: a raw loose-file key
+            // never matches, and every favourite lost its keywords.
+            crate::core::keywords::keywords_in(keywords, &entry.key),
         )
     };
     if !entries.iter().any(entry_matches)
@@ -3888,11 +3975,13 @@ pub(in crate::app) fn draw_favorites(
                 .and_then(|name| name.to_str())
                 .map(str::to_owned)
                 .unwrap_or_else(|| tag_path::relative_tag_path(folder));
+            // Filled while its folder tab is the one open, as a tree folder
+            // header and a favourite tag row are.
             let (response, icon_rect) = show_full_width_browser_row(
                 ui,
                 ui.make_persistent_id(("favorite_folder", folder)),
                 Sense::click(),
-                false,
+                is_current_folder(selected, folder),
                 |ui| {
                     ui.add_space(browser_disclosure_reservation(ui));
                     let (rect, _) =
@@ -4341,6 +4430,9 @@ pub(in crate::app) fn is_hlsl_include_tag(entry: &TagEntry) -> bool {
         || display_path_ends_with(entry, "hlsl_include")
 }
 
+/// The groups the animation extractor reads its graph from. A render model
+/// is not one: it names no animation graph, so the extractor refused it
+/// every time the menu offered it.
 pub(in crate::app) fn supports_animation_extraction(entry: &TagEntry) -> bool {
     entry_group_in(
         entry,
@@ -4348,8 +4440,6 @@ pub(in crate::app) fn supports_animation_extraction(entry: &TagEntry) -> bool {
             (b"jmad", "model_animation_graph"),
             MODEL_GROUP,
             (b"antr", "model_animations"),
-            (b"mode", "render_model"),
-            (b"mode", "model"),
         ],
     )
 }
@@ -4388,6 +4478,11 @@ pub(in crate::app) fn supports_bsp_geometry_extraction(group_tag: u32) -> bool {
     group_tag.to_be_bytes().as_slice() == b"sbsp"
 }
 
+/// A standalone mission script tag (`hsc*`).
+pub(in crate::app) fn is_script_group(group_tag: u32) -> bool {
+    group_tag == u32::from_be_bytes(*b"hsc*")
+}
+
 /// A scenario exports every BSP it references, one file each.
 pub(in crate::app) fn supports_scenario_geometry_extraction(group_tag: u32) -> bool {
     group_tag.to_be_bytes().as_slice() == b"scnr"
@@ -4400,12 +4495,25 @@ pub(in crate::app) fn supports_particle_geometry_extraction(group_tag: u32) -> b
     blam_tags::is_particle_model_group(group_tag)
 }
 
+/// The groups that carry an import-info stream. Not the geometry list:
+/// Halo CE's gbxmodel, model and collision geometry carry none, so the item
+/// always failed on them.
 pub(in crate::app) fn supports_tag_import_info_extraction(entry: &TagEntry) -> bool {
-    is_model_geometry_entry(entry)
+    entry_group_in(
+        entry,
+        &[
+            MODEL_GROUP,
+            (b"mode", "render_model"),
+            (b"coll", "collision_model"),
+            PHYSICS_MODEL_GROUP,
+        ],
+    )
 }
 
 /// Load the folders at `paths` in a lazy `tree`, adding their tags to
-/// `entries`, and say what the last one did for the status line. With
+/// `entries`, and say what happened for the status line: every failure, ahead
+/// of a later success that would otherwise hide it, or else what the last
+/// load did. With
 /// `group_tree`, the Groups view's tree is kept in step with them: only pass
 /// it when it has nothing better, since one built from the full tag index
 /// already holds every group, and rebuilding it from the handful of lazily
@@ -4419,7 +4527,8 @@ pub(in crate::app) fn load_lazy_folders(
     names: &TagNameIndex,
     paths: &[PathBuf],
 ) -> Option<String> {
-    let mut status = None;
+    let mut loaded = None;
+    let mut failures = Vec::new();
     for path in paths {
         let Some(node) = lazy_node_mut(&mut tree.children, path) else {
             continue;
@@ -4427,23 +4536,30 @@ pub(in crate::app) fn load_lazy_folders(
         if node.entries_loaded {
             continue;
         }
-        status = Some(match load_folder_node_entries(root, node, entries, names) {
+        match load_folder_node_entries(root, node, entries, names) {
             Ok(()) => {
-                if let Some(group_tree) = group_tree.as_deref_mut() {
-                    *group_tree = crate::core::source::build_group_tree(entries);
-                }
-                format!("Loaded {} tag(s) from {}", node.entries.len(), node.label)
+                loaded = Some(format!("Loaded {} tag(s) from {}", node.entries.len(), node.label));
             }
             Err(error) => {
                 // Marked loaded, and so left empty: an open folder that stays
                 // unloaded is asked for again by every frame that draws it,
                 // and each answer repaints, so a failure would retry forever.
                 node.entries_loaded = true;
-                format!("Failed to load folder {}: {error}", tag_path::relative_tag_path(&node.rel_path))
+                failures.push(format!("{}: {error}", tag_path::relative_tag_path(&node.rel_path)));
             }
-        });
+        }
     }
-    status
+    // Once for the lot rather than per folder: it is built from every entry.
+    if loaded.is_some()
+        && let Some(group_tree) = group_tree.as_mut()
+    {
+        **group_tree = crate::core::source::build_group_tree(entries);
+    }
+    match failures.as_slice() {
+        [] => loaded,
+        [failure] => Some(format!("Failed to load folder {failure}")),
+        _ => Some(format!("Failed to load {} folders: {}", failures.len(), failures.join("; "))),
+    }
 }
 
 /// The node at `path` among `nodes` and their descendants.
@@ -4467,6 +4583,111 @@ mod tests {
     use crate::core::source::{TagEntry, TagEntryLocation, TagTree};
     use eframe::egui;
     use std::time::Instant;
+
+    /// A reveal finds its ancestors and its target folder whatever their
+    /// letter case, as the current-folder highlight does.
+    #[test]
+    fn a_reveal_matches_folders_without_case() {
+        let remaining = ["Objects".to_owned()];
+        let reveal = Reveal { key: "Weapons", remaining: &remaining, folder: true };
+        assert!(reveal.matches_node("objects"));
+        assert!(!reveal.matches_node("levels"));
+        let target = Reveal { key: "Weapons", remaining: &[], folder: true };
+        assert!(target.is_target_folder("weapons"));
+    }
+
+    /// A second Collapse All does not cancel the first for folders that
+    /// were closed (so not drawn) when the first was made.
+    #[test]
+    fn a_later_collapse_all_keeps_an_earlier_one_pending() {
+        let ctx = egui::Context::default();
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            begin_open_requests(ui, None);
+            let objects = search_node_key(Path::new("objects"));
+            let levels = search_node_key(Path::new("levels"));
+            push_open_request(ui, objects, false);
+            push_open_request(ui, levels, false);
+            let inside = std::path::PathBuf::from("objects").join("props");
+            let request = open_request_for(ui, &inside).expect("the first request still holds objects");
+            assert!(!request.open);
+            assert!(open_request_for(ui, Path::new("scenery")).is_none());
+        });
+    }
+
+    fn named_entry(group: [u8; 4], name: &str) -> TagEntry {
+        TagEntry { group_name: Some(name.to_owned()), ..unnamed_entry_of(group) }
+    }
+
+    /// A tag with no group name is not offered Reimport on its FOURCC alone:
+    /// `mode` is Halo CE's model as well as Halo 3's render model.
+    #[test]
+    fn reimport_needs_the_group_name() {
+        assert!(!supports_tag_reimport(&unnamed_entry_of(*b"mode")));
+        assert!(!supports_tag_reimport(&named_entry(*b"mode", "model")));
+    }
+
+    /// Extract animations and Extract import info are offered only on tags
+    /// the extractors accept: never a render model for animations, never
+    /// Halo CE geometry for import info.
+    #[test]
+    fn extract_items_are_offered_only_where_they_can_succeed() {
+        assert!(supports_animation_extraction(&named_entry(*b"jmad", "model_animation_graph")));
+        assert!(supports_animation_extraction(&named_entry(*b"hlmt", "model")));
+        assert!(!supports_animation_extraction(&named_entry(*b"mode", "render_model")));
+        assert!(!supports_animation_extraction(&named_entry(*b"mode", "model")));
+        assert!(supports_tag_import_info_extraction(&named_entry(*b"mode", "render_model")));
+        assert!(supports_tag_import_info_extraction(&named_entry(*b"phmo", "physics_model")));
+        assert!(!supports_tag_import_info_extraction(&named_entry(*b"mod2", "gbxmodel")));
+        assert!(!supports_tag_import_info_extraction(&named_entry(*b"mode", "model")));
+        assert!(!supports_tag_import_info_extraction(&named_entry(*b"coll", "model_collision_geometry")));
+    }
+
+    /// A folder block's layout key changes with the source generation, so a
+    /// rebuilt tree that lands at the same addresses with the same counts
+    /// does not reuse a height cached for the old one.
+    #[test]
+    fn a_folder_layout_key_changes_with_the_source_generation() {
+        let node = crate::core::source::TagTreeNode::default();
+        let entries: Vec<TagEntry> = Vec::new();
+        let ctx = egui::Context::default();
+        let mut hashes = Vec::new();
+        for generation in [1, 1, 2] {
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                note_tree_generation(ui, generation);
+                hashes.push(
+                    FolderLayoutKey {
+                        node: &node,
+                        entries: &entries,
+                        filter: "",
+                        opening: 0,
+                        folders_before_tags: false,
+                        groups_mode: false,
+                    }
+                    .hash(ui),
+                );
+            });
+        }
+        assert_eq!(hashes[0], hashes[1], "the same tree keeps its key");
+        assert_ne!(hashes[1], hashes[2], "a rebuild gets a new key");
+    }
+
+    /// A row too narrow for even its name shows the name alone: a `…\`
+    /// prefix would take room from the part that has to stay readable. A
+    /// wide row still leads with the path.
+    #[test]
+    fn a_name_wider_than_its_row_gets_no_path_prefix() {
+        let ctx = egui::Context::default();
+        let mut narrow = String::new();
+        let mut wide = String::new();
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            let font = egui::FontId::proportional(14.0);
+            let name = "an_extremely_long_tag_name_that_cannot_fit";
+            narrow = path_and_name_job(ui, Some("objects\\props"), name, font.clone(), Color32::WHITE, 20.0).text;
+            wide = path_and_name_job(ui, Some("objects\\props"), name, font, Color32::WHITE, 4000.0).text;
+        });
+        assert_eq!(narrow, "an_extremely_long_tag_name_that_cannot_fit");
+        assert_eq!(wide, "objects\\props\\an_extremely_long_tag_name_that_cannot_fit");
+    }
     use super::{
         Reveal, TREE_ROW_TOPS, TREE_ROWS_LAID_OUT, TREE_SKIPS_ROWS, draw_tree, draw_tree_lazy,
     };
@@ -5335,6 +5556,30 @@ mod tests {
             1,
             "not handed over, the full-index tree keeps its groups"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A folder that fails to load is still reported when a later folder in
+    /// the same batch loads fine.
+    #[test]
+    fn a_failed_folder_load_is_not_hidden_by_a_later_success() {
+        let root = crate::core::test_kits::unique_temp_dir("lazy-folder-failure");
+        std::fs::create_dir_all(root.join("alpha")).unwrap();
+        std::fs::create_dir_all(root.join("zeta")).unwrap();
+        let mut tree = crate::core::source::build_folder_directory_tree(&root).unwrap();
+        // Gone by the time it is expanded, so reading it fails.
+        std::fs::remove_dir_all(root.join("alpha")).unwrap();
+        let mut entries = Vec::new();
+        let status = load_lazy_folders(
+            &mut tree,
+            &mut entries,
+            None,
+            &root,
+            &TagNameIndex::default(),
+            &[PathBuf::from("alpha"), PathBuf::from("zeta")],
+        )
+        .expect("a status");
+        assert!(status.starts_with("Failed to load folder alpha"), "{status}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -7095,15 +7340,20 @@ mod script_tag_menu_tests {
 
     /// The labels the tag menu paints for `entry`.
     fn menu_labels(entry: &TagEntry, in_tag_header: bool) -> Vec<String> {
-        menu_labels_drawn(entry, None, in_tag_header)
+        menu_labels_drawn(entry, None, in_tag_header, None)
     }
 
     /// [`menu_labels`] on a browser row, with Favorites offered.
     fn menu_labels_with(entry: &TagEntry, favorites: Option<&HashSet<String>>) -> Vec<String> {
-        menu_labels_drawn(entry, favorites, false)
+        menu_labels_drawn(entry, favorites, false, None)
     }
 
-    fn menu_labels_drawn(entry: &TagEntry, favorites: Option<&HashSet<String>>, in_tag_header: bool) -> Vec<String> {
+    fn menu_labels_drawn(
+        entry: &TagEntry,
+        favorites: Option<&HashSet<String>>,
+        in_tag_header: bool,
+        game: Option<GameId>,
+    ) -> Vec<String> {
         let ctx = egui::Context::default();
         crate::app::Baboon::configure_context(&ctx);
         let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
@@ -7115,6 +7365,7 @@ mod script_tag_menu_tests {
                         ..Default::default()
                     },
                 );
+                set_browser_game(ui, game);
                 let _ = draw_tag_context_menu_contents(ui, entry, favorites, false, in_tag_header);
             });
         });
@@ -7133,10 +7384,13 @@ mod script_tag_menu_tests {
     #[test]
     fn a_script_tags_tools_are_on_its_row_menu_but_not_its_header_menu() {
         let script = unnamed_entry_of(*b"hsc*");
-        let row = menu_labels(&script, false);
+        let row = menu_labels_drawn(&script, None, false, Some(GameId::Halo3));
         assert!(row.iter().any(|label| label == "Open in VS Code"), "{row:?}");
         assert!(row.iter().any(|label| label == "Recompile"), "{row:?}");
-        let header = menu_labels(&script, true);
+        // Where the script tools do not work, the row offers neither.
+        let halo4 = menu_labels_drawn(&script, None, false, Some(GameId::Halo4));
+        assert!(!halo4.iter().any(|label| label == "Open in VS Code" || label == "Recompile"), "{halo4:?}");
+        let header = menu_labels_drawn(&script, None, true, Some(GameId::Halo3));
         assert!(!header.iter().any(|label| label == "Open in VS Code" || label == "Recompile"), "{header:?}");
         // Other tags never have them.
         let other = menu_labels(&unnamed_entry_of(*b"bipd"), false);
@@ -7157,6 +7411,77 @@ mod script_tag_menu_tests {
         let at = |name: &str| labels.iter().position(|label| label == name)
             .unwrap_or_else(|| panic!("{name} missing from {labels:?}"));
         assert!(at("Delete") < at("Add to Favorites") && at("Add to Favorites") < at("Duplicate"), "{labels:?}");
+    }
+
+    /// Clicking a tag's Copy To asks for a copy of that one key, as a
+    /// selection's does; a Campaign Evolved container tag cannot be copied
+    /// to a folder, so its Copy To does nothing.
+    #[test]
+    fn a_tags_copy_to_dispatches_a_one_key_copy_and_is_off_for_a_container_tag() {
+        // Where Copy To is, found on the loose tag's menu: a disabled button
+        // need not paint the same, and nothing above the row differs.
+        let copy_to_at = std::cell::Cell::new(None::<egui::Pos2>);
+        let click_copy_to = |entry: &TagEntry| {
+            let ctx = egui::Context::default();
+            crate::app::Baboon::configure_context(&ctx);
+            let frame = |events| {
+                let mut action = None;
+                let output = crate::app::run_ui_test(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.set_width(CONTEXT_MENU_WIDTH);
+                        // The tag header: there only the entry kind decides.
+                        action = draw_tag_context_menu_contents(ui, entry, None, false, true);
+                    });
+                });
+                (output, action)
+            };
+            let (output, _) = frame(Vec::new());
+            let pos = *copy_to_at.get().get_or_insert_with(|| {
+                // The four primary buttons are the tall rects of the top row.
+                let mut buttons: Vec<egui::Rect> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect) if rect.rect.height() > 40.0 && rect.rect.height() < 70.0 => Some(rect.rect),
+                        _ => None,
+                    })
+                    .collect();
+                buttons.sort_by(|a, b| a.left().total_cmp(&b.left()));
+                assert_eq!(buttons.len(), 4, "Rename, Move, Copy To, Delete");
+                buttons[2].center()
+            });
+            copy_to_at.set(Some(pos));
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![press(true)]);
+            frame(vec![press(false)]).1
+        };
+
+        let mut loose = unnamed_entry_of(*b"bipd");
+        loose.key = "file:objects/brute/brute.biped".to_owned();
+        assert!(
+            matches!(
+                click_copy_to(&loose),
+                Some(BrowserAction::Bulk { ref keys, action: BulkAction::Copy, .. }) if *keys == [loose.key.clone()]
+            ),
+            "a loose tag's Copy To copies that one key"
+        );
+
+        let mut container = unnamed_entry_of(*b"bipd");
+        container.key = "ublock:pak:objects/brute/brute.biped".to_owned();
+        container.location = crate::core::source::TagEntryLocation::Container {
+            container: 0,
+            rel_path: "objects/brute/brute.biped".to_owned(),
+        };
+        assert!(
+            !matches!(click_copy_to(&container), Some(BrowserAction::Bulk { .. })),
+            "a container tag's Copy To is disabled"
+        );
     }
 
     #[test]

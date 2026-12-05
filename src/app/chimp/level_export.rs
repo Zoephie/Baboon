@@ -162,14 +162,19 @@ fn prim_name(raw: &str) -> String {
 }
 
 /// A prototype's prim name, kept unique across meshes whose leaves collide.
+///
+/// Unique without case, though USD prim names keep it: the Blender export
+/// writes each mesh to `meshes/{name}.blend`, and on Windows and default
+/// macOS volumes `SM_Rock` and `SM_rock` are one file, so the second would
+/// overwrite the first. `taken` holds the names lowercased.
 fn unique_prim_name(raw: &str, taken: &mut HashSet<String>) -> String {
     let base = prim_name(raw);
-    if taken.insert(base.clone()) {
+    if taken.insert(base.to_ascii_lowercase()) {
         return base;
     }
     for suffix in 1.. {
         let candidate = format!("{base}_{suffix}");
-        if taken.insert(candidate.clone()) {
+        if taken.insert(candidate.to_ascii_lowercase()) {
             return candidate;
         }
     }
@@ -385,6 +390,8 @@ pub(in crate::app) struct SegmentedExportReport {
     pub(in crate::app) materials: usize,
     pub(in crate::app) triangles: usize,
     pub(in crate::app) unreadable_meshes: usize,
+    /// The first [`UNREADABLE_NAMED`] unreadable meshes, as `(package, error)`.
+    pub(in crate::app) unreadable_named: Vec<(String, String)>,
     pub(in crate::app) dropped_placements: usize,
     pub(in crate::app) library_bytes: u64,
     pub(in crate::app) segment_bytes: u64,
@@ -441,10 +448,12 @@ pub(in crate::app) fn write_segmented_usd(
     let LevelPass {
         meshes: prototypes,
         unreadable,
+        unreadable_named,
         placed,
         segments,
     } = pass;
     report.unreadable_meshes = unreadable;
+    report.unreadable_named = unreadable_named;
     report.prototypes = prototypes.iter().flatten().count();
     report.materials = materials.len();
     report.dropped_placements = scene.placements.len() - placed.len();
@@ -475,9 +484,36 @@ pub(in crate::app) fn write_segmented_usd(
         drop(usd);
         report.segment_bytes += std::fs::metadata(&path)?.len();
     }
+    remove_stale_segments(directory, name, segments.len())?;
 
     write_segment_readme(directory, name, &library_name, &segments, budget, &report)?;
     Ok(report)
+}
+
+/// Remove `{name}_seg_NN.usda` files numbered `keep` or above, left by an
+/// earlier export of the same level into this folder that made more segments.
+/// They reference the library this export just rewrote, whose prim names may
+/// now name other meshes or none, and the README's "import any segment"
+/// would send the user to them.
+fn remove_stale_segments(directory: &Path, name: &str, keep: usize) -> std::io::Result<()> {
+    let prefix = format!("{name}_seg_");
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        let Some(number) = file_name
+            .to_str()
+            .and_then(|file| file.strip_prefix(&prefix))
+            .and_then(|rest| rest.strip_suffix(".usda"))
+            .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|digits| digits.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        if number >= keep {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// Export a level as raw geometry for Blender to assemble into `.blend` files.
@@ -504,6 +540,7 @@ pub(in crate::app) fn write_blend_export(
     let LevelPass {
         meshes: written,
         unreadable,
+        unreadable_named,
         placed,
         segments,
     } = level_pass(
@@ -521,6 +558,7 @@ pub(in crate::app) fn write_blend_export(
         },
     )?;
     report.unreadable_meshes = unreadable;
+    report.unreadable_named = unreadable_named;
     report.dropped_placements = scene.placements.len() - placed.len();
     report.segments = segments.len();
     let mut placements = Vec::with_capacity(placed.len());
@@ -550,6 +588,8 @@ struct LevelPass<T> {
     /// What `write` returned for each mesh, `None` where it did not decode.
     meshes: Vec<Option<T>>,
     unreadable: usize,
+    /// The first [`UNREADABLE_NAMED`] meshes that did not decode, with why.
+    unreadable_named: Vec<(String, String)>,
     /// The placements kept, as indices into `LevelScene::placements`. A
     /// segment's `placements` index into this.
     placed: Vec<usize>,
@@ -564,21 +604,25 @@ fn level_pass<T>(
     scene: &LevelScene,
     budget: SegmentBudget,
     progress: &dyn Fn(ExportStage, usize, usize),
-    mut load: impl FnMut(&str) -> Option<Prototype>,
+    mut load: impl FnMut(&str) -> Result<Prototype, String>,
     mut write: impl FnMut(Prototype) -> std::io::Result<T>,
 ) -> std::io::Result<LevelPass<T>> {
     let mut meshes = Vec::with_capacity(scene.meshes.len());
     let mut mesh_triangles = Vec::with_capacity(scene.meshes.len());
     let mut unreadable = 0;
+    let mut unreadable_named = Vec::new();
     for (index, package) in scene.meshes.iter().enumerate() {
         progress(ExportStage::Meshes, index, scene.meshes.len());
         match load(package) {
-            Some(prototype) => {
+            Ok(prototype) => {
                 mesh_triangles.push(prototype.mesh.indices.len() / 3);
                 meshes.push(Some(write(prototype)?));
             }
-            None => {
+            Err(error) => {
                 unreadable += 1;
+                if unreadable_named.len() < UNREADABLE_NAMED {
+                    unreadable_named.push((package.clone(), error));
+                }
                 mesh_triangles.push(0);
                 meshes.push(None);
             }
@@ -609,6 +653,7 @@ fn level_pass<T>(
     Ok(LevelPass {
         meshes,
         unreadable,
+        unreadable_named,
         placed,
         segments,
     })
@@ -647,6 +692,30 @@ fn write_library_prototype(usd: &mut impl std::io::Write, prototype: &Prototype)
     let _ = writeln!(usd, "            }}");
     write_mesh_body(usd, mesh, &format!("</World/Prototypes/{prim}/{material}>"));
     let _ = writeln!(usd, "        }}");
+}
+
+/// List the meshes a level export could not read, and why, in its README.
+/// Writes nothing when every mesh was read.
+pub(in crate::app) fn write_unreadable_meshes(
+    readme: &mut impl std::io::Write,
+    unreadable: usize,
+    named: &[(String, String)],
+) {
+    if unreadable == 0 {
+        return;
+    }
+    let _ = writeln!(readme);
+    let _ = writeln!(readme, "UNREADABLE MESHES");
+    let _ = writeln!(
+        readme,
+        "  {unreadable} mesh(es) could not be read; their placements are absent."
+    );
+    for (package, error) in named {
+        let _ = writeln!(readme, "  {package}: {error}");
+    }
+    if unreadable > named.len() {
+        let _ = writeln!(readme, "  ...and {} more.", unreadable - named.len());
+    }
 }
 
 /// Explain the split in the folder it produced, because a directory of segments
@@ -712,6 +781,7 @@ fn write_segment_readme(
             report.over_budget
         );
     }
+    write_unreadable_meshes(&mut readme, report.unreadable_meshes, &report.unreadable_named);
     let _ = writeln!(readme);
     let _ = writeln!(readme, "SEGMENTS");
     for (number, piece) in segments.iter().enumerate() {
@@ -765,14 +835,14 @@ pub(in crate::app) fn write_scene_usd(
         let mut geometry = BufWriter::new(File::create(&geometry_path)?);
         for package in &scene.meshes {
             match load_prototype(world, package, detail, &mut taken) {
-                Some(prototype) => {
+                Ok(prototype) => {
                     if !materials.contains(&prototype.material) {
                         materials.push(prototype.material.clone());
                     }
                     write_mesh(&mut geometry, &prototype);
                     prototypes.push(Some((prototype.prim, prototype.material)));
                 }
-                None => {
+                Err(_) => {
                     report.unreadable_meshes += 1;
                     prototypes.push(None);
                 }
@@ -807,20 +877,24 @@ pub(in crate::app) fn write_scene_usd(
     Ok(report)
 }
 
-/// One mesh, decoded and named, or `None` if it could not be read.
+/// How many unreadable meshes a level report names, with why. The rest are
+/// only counted: a level whose meshes all fail would otherwise fill the
+/// message and the README with the same error hundreds of times.
+pub(in crate::app) const UNREADABLE_NAMED: usize = 8;
+
+/// One mesh, decoded and named, or why it could not be read.
 fn load_prototype(
     world: &World,
     package: &str,
     detail: MeshDetail,
     taken: &mut HashSet<String>,
-) -> Option<Prototype> {
+) -> Result<Prototype, String> {
     let leaf = package.rsplit('/').next().unwrap_or("mesh");
     // The package, not an editor document: a document decodes its own mesh
     // preview (Nanite for a static mesh) and renders text panes, and the
     // mesh is decoded again just below.
     let (document, mesh) = load_chimp_package(world, package)
-        .and_then(|document| decode_mesh(world, &document, detail).map(|mesh| (document, mesh)))
-        .ok()?;
+        .and_then(|document| decode_mesh(world, &document, detail).map(|mesh| (document, mesh)))?;
     // The mesh's first material slot, resolved the same way the material list
     // written into a single-mesh export is.
     let material = prim_name(
@@ -829,7 +903,7 @@ fn load_prototype(
             .next()
             .unwrap_or_else(|| leaf.to_owned()),
     );
-    Some(Prototype {
+    Ok(Prototype {
         prim: unique_prim_name(leaf, taken),
         mesh,
         material,
@@ -907,13 +981,13 @@ pub(in crate::app) fn scene_to_usd(
 
     for package in &scene.meshes {
         match load_prototype(world, package, detail, &mut taken) {
-            Some(prototype) => {
+            Ok(prototype) => {
                 if !materials.contains(&prototype.material) {
                     materials.push(prototype.material.clone());
                 }
                 prototypes.push(Some(prototype));
             }
-            None => {
+            Err(_) => {
                 report.unreadable_meshes += 1;
                 prototypes.push(None);
             }
@@ -957,6 +1031,22 @@ pub(in crate::app) fn scene_to_usd(
 mod tests {
     use super::*;
 
+    /// A re-export with fewer segments removes the earlier export's higher
+    /// numbered segment files, and leaves other levels' files alone.
+    #[test]
+    fn a_smaller_re_export_removes_the_old_higher_segments() {
+        let directory = crate::core::test_kits::unique_temp_dir("stale-segments");
+        for file in ["c10_seg_00.usda", "c10_seg_01.usda", "c10_seg_02.usda", "c20_seg_05.usda", "c10_seg_notes.usda"] {
+            std::fs::write(directory.join(file), b"").unwrap();
+        }
+        remove_stale_segments(&directory, "c10", 2).unwrap();
+        assert!(directory.join("c10_seg_01.usda").exists());
+        assert!(!directory.join("c10_seg_02.usda").exists(), "left by the larger export");
+        assert!(directory.join("c20_seg_05.usda").exists(), "another level's");
+        assert!(directory.join("c10_seg_notes.usda").exists(), "not a segment");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
     #[test]
     fn usd_numbers_write_as_before_without_a_string_each() {
         assert_eq!(number_f32(0.8423903).to_string(), "0.8423903");
@@ -988,6 +1078,9 @@ mod tests {
         assert_eq!(unique_prim_name("SM_Rock", &mut taken), "SM_Rock_1");
         assert_eq!(unique_prim_name("SM_Rock", &mut taken), "SM_Rock_2");
         assert_eq!(unique_prim_name("SM-Rock", &mut taken), "SM_Rock_3");
+        // Leaves that differ only in case would be one .blend file on a
+        // case-insensitive volume, so they are kept apart too.
+        assert_eq!(unique_prim_name("SM_rock", &mut taken), "SM_rock_4");
     }
 
     /// One placement, as the text the exporter writes for it.
@@ -1132,7 +1225,7 @@ mod tests {
         }
         let (in_memory, memory_report) = scene_to_usd(&world, &scene, MeshDetail::Fallback);
 
-        let path = std::env::temp_dir().join("baboon-streaming-parity.usda");
+        let path = crate::core::test_kits::unique_temp_dir("streaming-parity").join("parity.usda");
         let stream_report = write_scene_usd(&world, &scene, MeshDetail::Fallback, &path)
             .expect("stream the export");
         let streamed = std::fs::read_to_string(&path).expect("read back the export");
@@ -1180,7 +1273,7 @@ mod tests {
                 read_cell_into(&document, &mut scene);
             }
         }
-        let directory = std::env::temp_dir().join("baboon-segment-test");
+        let directory = crate::core::test_kits::unique_temp_path("segment-test");
         let _ = std::fs::remove_dir_all(&directory);
         // Small enough that this really does split, whatever the slice holds.
         let budget = SegmentBudget {
@@ -1767,14 +1860,16 @@ mod tests {
             SegmentBudget::default(),
             &|_, _, _| progressed.set(progressed.get() + 1),
             |package| {
-                (package != "b").then(|| Prototype {
-                    prim: package.to_owned(),
-                    mesh: StaticMesh {
-                        indices: vec![0; 3],
-                        vertices: Vec::new(),
-                    },
-                    material: String::new(),
-                })
+                (package != "b")
+                    .then(|| Prototype {
+                        prim: package.to_owned(),
+                        mesh: StaticMesh {
+                            indices: vec![0; 3],
+                            vertices: Vec::new(),
+                        },
+                        material: String::new(),
+                    })
+                    .ok_or_else(|| "bad mesh".to_owned())
             },
             |prototype| Ok(prototype.prim),
         )
@@ -1785,6 +1880,11 @@ mod tests {
             [Some("a".to_owned()), None, Some("c".to_owned())]
         );
         assert_eq!(pass.unreadable, 1);
+        assert_eq!(
+            pass.unreadable_named,
+            [("b".to_owned(), "bad mesh".to_owned())],
+            "the unreadable mesh is named with its error"
+        );
         assert_eq!(pass.placed, [0, 2, 3], "b's placement has nothing to place");
         let segmented: usize = pass.segments.iter().map(|s| s.placements.len()).sum();
         assert_eq!(segmented, 3);

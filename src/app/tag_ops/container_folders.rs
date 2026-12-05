@@ -318,7 +318,9 @@ fn insert_loose_folder(tree: &mut TagTree, tree_root: &Path, parent: &Path, rela
         if children.iter().any(|node| node.rel_path == relative) { return; }
         children.push(TagTreeNode { label: leaf.to_owned(), rel_path: relative.to_owned(),
             children_loaded: true, entries_loaded: true, ..Default::default() });
-        children.sort_by_key(|node| node.label.to_lowercase());
+        // The tree builder's order, so the new folder sits where a rebuild
+        // would put it.
+        children.sort_by_cached_key(|node| crate::core::source::natural_key(&node.label));
     }
     fn visit(nodes: &mut [TagTreeNode], parent: &Path, relative: &Path, leaf: &str) {
         for node in nodes {

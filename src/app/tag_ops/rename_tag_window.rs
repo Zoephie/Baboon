@@ -27,6 +27,36 @@ fn folder_completion(model: &Model, kit: KitId) -> Option<TagPathCompletion<'_>>
 }
 
 /// Rename a tag within its folder, styled like Bulk Rename.
+/// What the apply button does, in the same terms as the window body: a Rename
+/// of a tag already in a pak moves it only when the dialog resolved a pak to
+/// move it inside; one of the game's own tags is copied into an overlay.
+fn apply_hover(state: &RenameTagState) -> &'static str {
+    match state.operation {
+        TagNameOperation::Duplicate => {
+            "Create an independent duplicate without rewriting references"
+        }
+        TagNameOperation::Rename if state.is_new_container && state.whole_path_editable => {
+            "Move this unsaved tag to the new path (nothing is written yet)"
+        }
+        TagNameOperation::Rename if state.is_new_container => {
+            "Rename this unsaved tag (nothing is written yet)"
+        }
+        TagNameOperation::SaveAsOverlay if state.is_new_container => {
+            "Copy this unsaved tag to the new path (nothing is written yet)"
+        }
+        TagNameOperation::SaveAsOverlay if state.is_container => {
+            "Copy this tag to the new path and edit the copy (nothing is written yet)"
+        }
+        TagNameOperation::Rename if state.in_place_pak.is_some() => {
+            "Move this tag inside the pak that already holds it"
+        }
+        TagNameOperation::Rename if state.is_container => {
+            "Copy this tag to the new path in an overlay container"
+        }
+        _ => "Rename the file and rewrite all references",
+    }
+}
+
 fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
     let ctx = cx.egui;
     let mut open = true;
@@ -37,13 +67,8 @@ fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
         .and_then(|index| cx.model.kits[index].source.as_ref());
     let game = source.and_then(|source| source.source.game());
     let group = source.and_then(|source| source.names.group_tag_for(&state.extension));
-    let current = tag_path::name(
-        state
-            .old_display
-            .rsplit_once('.')
-            .map_or(state.old_display.as_str(), |(stem, _)| stem),
-    )
-    .to_owned();
+    let current = tag_path::name(tag_path::without_extension(&state.old_display)).to_owned();
+    let hover = apply_hover(state);
     // A Campaign Evolved container is copied or rewritten rather than having
     // its referrers fixed: say what happens instead of listing references.
     let notes = if state.is_new_container {
@@ -106,11 +131,7 @@ fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
                     notes,
                     references,
                     scripts,
-                    apply_hover: if state.is_new_container {
-                        "Rename this unsaved tag (nothing is written yet)"
-                    } else {
-                        "Rename the file and fix every reference"
-                    },
+                    apply_hover: hover,
                 },
             );
         });
@@ -129,6 +150,7 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx, _: &AppReads) -> boo
         let mut cancel = false;
         {
             let state = &mut *this;
+            let hover = apply_hover(state);
             let title = match state.operation {
                 TagNameOperation::Duplicate => "Duplicate Tag",
                 TagNameOperation::Rename if state.whole_path_editable && state.is_new_container => {
@@ -171,9 +193,9 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx, _: &AppReads) -> boo
                         );
                         ui.horizontal(|ui| {
                             let parent = if state.fixed_parent.is_empty() {
-                                "(root)/".to_owned()
+                                format!("(root){}", tag_path::SEPARATOR)
                             } else {
-                                format!("{}/", state.fixed_parent)
+                                format!("{}{}", state.fixed_parent, tag_path::SEPARATOR)
                             };
                             ui.label(RichText::new(parent).color(subtle_dark()).monospace());
                             let response = ui.add(
@@ -412,28 +434,7 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx, _: &AppReads) -> boo
                                 },
                                 !state.new_path_input.trim().is_empty() && name_error.is_none(),
                             )
-                            .on_hover_text(match state.operation {
-                                TagNameOperation::Duplicate => {
-                                    "Create an independent duplicate without rewriting references"
-                                }
-                                TagNameOperation::Rename if state.is_new_container && state.whole_path_editable => {
-                                    "Move this unsaved tag to the new path (nothing is written yet)"
-                                }
-                                TagNameOperation::Rename if state.is_new_container => {
-                                    "Rename this unsaved tag (nothing is written yet)"
-                                }
-                                TagNameOperation::SaveAsOverlay if state.is_new_container => {
-                                    "Copy this unsaved tag to the new path (nothing is written yet)"
-                                }
-                                TagNameOperation::SaveAsOverlay if state.is_container => {
-                                    "Copy this tag to the new path and edit the copy (nothing is \
-                                         written yet)"
-                                }
-                                TagNameOperation::Rename if state.whole_path_editable => {
-                                    "Move this tag inside the pak that already holds it"
-                                }
-                                _ => "Rename the file and rewrite all references",
-                            })
+                            .on_hover_text(hover)
                             .clicked()
                             {
                                 do_apply = true;
@@ -454,6 +455,38 @@ mod tests {
     use super::*;
     use crate::app::loose_fixture::{LooseKit, app};
     use crate::core::tag_path_completion::Catalog;
+
+    /// A Rename of one of the game's own container tags copies it into an
+    /// overlay, so its button must not promise a move inside the pak.
+    #[test]
+    fn the_rename_button_of_a_shipped_container_tag_says_it_copies() {
+        let app = app();
+        let mut state = RenameTagState {
+            kit: app.model.active_kit_id(),
+            key: "objects\\crate.biped".to_owned(),
+            old_display: "objects\\crate.biped".to_owned(),
+            extension: "biped".to_owned(),
+            operation: TagNameOperation::Rename,
+            new_path_input: "objects\\crate".to_owned(),
+            fixed_parent: String::new(),
+            focus_input: false,
+            referrers: Vec::new(),
+            referrers_unavailable: false,
+            is_container: true,
+            is_new_container: false,
+            whole_path_editable: true,
+            in_place_pak: None,
+            scripts: None,
+        };
+        assert_eq!(apply_hover(&state), "Copy this tag to the new path in an overlay container");
+        state.in_place_pak = Some("pakchunk240-Windows".to_owned());
+        assert_eq!(apply_hover(&state), "Move this tag inside the pak that already holds it");
+        // A plain Rename, which edits only the leaf, says the same.
+        state.whole_path_editable = false;
+        assert_eq!(apply_hover(&state), "Move this tag inside the pak that already holds it");
+        state.in_place_pak = None;
+        assert_eq!(apply_hover(&state), "Copy this tag to the new path in an overlay container");
+    }
 
     #[test]
     fn the_path_completion_lists_the_dialogs_kit_while_another_is_focused() {

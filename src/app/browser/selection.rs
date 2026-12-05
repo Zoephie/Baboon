@@ -193,18 +193,24 @@ pub(in crate::app) fn selection_entries<'a>(
         .filter(|key| !is_folder_pane_key(key))
         .map(String::as_str)
         .collect();
-    let folders: Vec<_> = keys
+    // Folder keys are already tag paths (`\\`); each prefix ends in the
+    // separator so `props` does not take `propsx`. Compared without case and
+    // without lowercasing every entry's path, which this did per entry, per
+    // frame the selection menu was open.
+    let folders: Vec<String> = keys
         .iter()
         .filter_map(|key| key.strip_prefix(FOLDER_PANE_PREFIX))
-        .map(|path| path.replace('/', "\\").to_ascii_lowercase() + "\\")
+        .map(|path| format!("{path}\\"))
         .collect();
     entries
         .iter()
         .filter(|entry| {
             tags.contains(entry.key.as_str())
-                || (!folders.is_empty() && {
-                    let path = entry.display_path.to_ascii_lowercase();
-                    folders.iter().any(|prefix| path.starts_with(prefix))
+                || folders.iter().any(|prefix| {
+                    entry
+                        .display_path
+                        .get(..prefix.len())
+                        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
                 })
         })
         .collect()

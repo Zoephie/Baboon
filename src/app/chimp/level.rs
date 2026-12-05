@@ -64,7 +64,8 @@ pub(in crate::app) struct LevelSkips {
     pub(in crate::app) unresolved_mesh: usize,
     /// An instanced component whose placement array did not parse.
     pub(in crate::app) unreadable_instances: usize,
-    /// A cell package that could not be read at all.
+    /// A cell package that could not be read at all, or whose import map
+    /// did not resolve.
     pub(in crate::app) unreadable_cells: usize,
     /// Cells whose reader thread panicked, taking everything it had read
     /// from them with it.
@@ -72,12 +73,24 @@ pub(in crate::app) struct LevelSkips {
     /// A component naming a `StaticMesh` whose class this reader does not
     /// place (a spline mesh, a Blueprint-derived component class).
     pub(in crate::app) unsupported_component: usize,
+    /// A mesh component whose export did not decode, so its mesh and
+    /// transform could not be read.
+    pub(in crate::app) undecodable_components: usize,
+    /// A component whose attachment chain could not be followed to its root
+    /// (an undecodable parent, a cycle, or a chain past `MAX_ATTACH_DEPTH`).
+    /// Placing it with only part of the chain would put it in the wrong spot.
+    pub(in crate::app) broken_attachments: usize,
 }
 
 impl LevelSkips {
     #[cfg(test)]
     pub(in crate::app) fn total(&self) -> usize {
-        self.inherited_mesh + self.unresolved_mesh + self.unreadable_instances + self.unsupported_component
+        self.inherited_mesh
+            + self.unresolved_mesh
+            + self.unreadable_instances
+            + self.unsupported_component
+            + self.undecodable_components
+            + self.broken_attachments
     }
 
     fn absorb(&mut self, other: LevelSkips) {
@@ -87,6 +100,8 @@ impl LevelSkips {
         self.unreadable_cells += other.unreadable_cells;
         self.lost_cells += other.lost_cells;
         self.unsupported_component += other.unsupported_component;
+        self.undecodable_components += other.undecodable_components;
+        self.broken_attachments += other.broken_attachments;
     }
 
     /// What was left out of an export and why, for the line that reports it.
@@ -102,6 +117,8 @@ impl LevelSkips {
             ),
             (self.unresolved_mesh, "placement(s) with an unresolved mesh"),
             (self.unsupported_component, "mesh component(s) of a class not exported"),
+            (self.undecodable_components, "mesh component(s) that did not decode"),
+            (self.broken_attachments, "component(s) whose attachment chain is broken"),
         ]
         .into_iter()
         .filter(|(count, _)| *count > 0)
@@ -253,20 +270,20 @@ fn local_transform(block: &PropertyBlock) -> WorldMatrix {
     compose(translation, rotation, scale)
 }
 
-/// Compose a component's transform with every parent it attaches to.
-fn world_transform(exports: &[ChimpExport], index: usize) -> WorldMatrix {
+/// Compose a component's transform with every parent it attaches to, or
+/// `None` when the chain cannot be followed to its root: a parent that did
+/// not decode, a cycle, or a chain deeper than `MAX_ATTACH_DEPTH`.
+fn world_transform(exports: &[ChimpExport], index: usize) -> Option<WorldMatrix> {
     let mut matrix = IDENTITY;
     let mut at = Some(index);
     let mut seen = HashSet::new();
     let mut depth = 0;
     while let Some(current) = at {
         if depth >= MAX_ATTACH_DEPTH || !seen.insert(current) {
-            break;
+            return None;
         }
         depth += 1;
-        let Some(block) = exports.get(current).and_then(reflected) else {
-            break;
-        };
+        let block = exports.get(current).and_then(reflected)?;
         matrix = multiply(&matrix, &local_transform(block));
         // A positive FPackageIndex is an export in this same package; anything
         // else attaches outside the cell, which cooked components do not do.
@@ -275,7 +292,7 @@ fn world_transform(exports: &[ChimpExport], index: usize) -> WorldMatrix {
             _ => None,
         };
     }
-    matrix
+    Some(matrix)
 }
 
 /// The package a component's `StaticMesh` property points at.
@@ -308,7 +325,14 @@ fn mesh_component_kind(class: &str) -> Option<bool> {
 /// Appends rather than returns, because a level is the union of thousands of
 /// cells and callers accumulate them.
 pub(in crate::app) fn read_cell_into(cell: &ChimpPackage, scene: &mut LevelScene) {
-    let slots = read_import_slots(&cell.header).unwrap_or_default();
+    // A cell whose import map does not resolve cannot name any of its meshes.
+    // Counted as unreadable, not as every placement having an unresolved mesh,
+    // which would hide why the whole cell is missing.
+    let Ok(slots) = read_import_slots(&cell.header) else {
+        scene.skipped.unreadable_cells += 1;
+        scene.cells += 1;
+        return;
+    };
     let mut skips = LevelSkips::default();
 
     for (index, export) in cell.exports.iter().enumerate() {
@@ -322,6 +346,7 @@ pub(in crate::app) fn read_cell_into(cell: &ChimpPackage, scene: &mut LevelScene
             continue;
         };
         let Some(block) = reflected(export) else {
+            skips.undecodable_components += 1;
             continue;
         };
         let package = match mesh_package(block, &slots) {
@@ -337,13 +362,16 @@ pub(in crate::app) fn read_cell_into(cell: &ChimpPackage, scene: &mut LevelScene
                 continue;
             }
         };
-        let component = world_transform(&cell.exports, index);
+        let Some(component) = world_transform(&cell.exports, index) else {
+            skips.broken_attachments += 1;
+            continue;
+        };
         if !instanced {
             scene.place(&package, component);
             continue;
         }
+        // `reflected` returned a block above, so the export decoded.
         let Ok(decoded) = &export.decoded else {
-            skips.unreadable_instances += 1;
             continue;
         };
         match read_instance_transforms(&decoded.tail) {
@@ -531,6 +559,48 @@ mod tests {
             Some("Left out: 12 cell(s) lost to a reader crash")
         );
         assert_eq!(LevelSkips::default().summary(), None);
+    }
+
+    /// A component export holding only an `AttachParent` (a 1-based export
+    /// index, 0 for none), decoded or not.
+    fn attached(parent: i32, decoded: bool) -> ChimpExport {
+        use blam_tags::iostore::object::value::{BlockLayout, PropertyEntry};
+        let block = PropertyBlock {
+            entries: vec![PropertyEntry {
+                name: "AttachParent".into(),
+                value: PropValue::Object(parent),
+                slot: None,
+            }],
+            layout: BlockLayout::Unversioned { schema_len: 1, leading_empty: 0 },
+        };
+        ChimpExport {
+            object: "Component".to_owned(),
+            class: Some("SceneComponent".to_owned()),
+            decoded: if decoded {
+                Ok(blam_tags::iostore::object::export::Export {
+                    block: ExportBlock::Reflected(block),
+                    trailer: blam_tags::iostore::object::export::Trailer::NoGuid,
+                    tail: Vec::new(),
+                })
+            } else {
+                Err("bad export".to_owned())
+            },
+        }
+    }
+
+    /// A chain cut short by an undecodable parent or a cycle has no world
+    /// transform, rather than the part of it walked so far.
+    #[test]
+    fn a_broken_attachment_chain_has_no_world_transform() {
+        assert_eq!(world_transform(&[attached(0, true)], 0), Some(IDENTITY));
+        assert_eq!(world_transform(&[attached(2, true), attached(0, true)], 0), Some(IDENTITY));
+        assert_eq!(world_transform(&[attached(2, true), attached(0, false)], 0), None, "undecodable parent");
+        assert_eq!(world_transform(&[attached(2, true), attached(1, true)], 0), None, "cycle");
+        let skips = LevelSkips { undecodable_components: 1, broken_attachments: 2, ..LevelSkips::default() };
+        assert_eq!(
+            skips.summary().as_deref(),
+            Some("Left out: 1 mesh component(s) that did not decode, 2 component(s) whose attachment chain is broken")
+        );
     }
 
     #[test]

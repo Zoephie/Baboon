@@ -424,7 +424,8 @@ impl DraggedTagRef {
 }
 
 /// Cross-frame state of a tag drag that may end on a kit tool's window
-/// (Sapien, Guerilla) rather than inside Baboon. See `kit_tool_drop`.
+/// (Sapien, Guerilla) rather than inside Baboon. See
+/// [`crate::app::kits::tool_drop`].
 #[derive(Default)]
 pub(in crate::app) struct KitToolDragState {
     /// The kit tool window the drag is over right now, if any. The hover
@@ -434,10 +435,10 @@ pub(in crate::app) struct KitToolDragState {
     /// when it was shown; put back when the drag leaves the tool's window
     /// without dropping, unless it had already run its course.
     pub(in crate::app) saved_status: Option<(String, f64)>,
-    /// Executables of the processes a drag has passed over, by process id,
-    /// so a drag hovering a window costs one process query rather than one
-    /// per frame. Emptied between drags: a process id can be reused.
-    pub(in crate::app) executables: HashMap<u32, Option<PathBuf>>,
+    /// What the drag learned about each process it passed over, by process
+    /// id, so a drag hovering a window costs one process query rather than
+    /// one per frame. Emptied between drags: a process id can be reused.
+    pub(in crate::app) executables: HashMap<u32, crate::app::kits::KitToolProcess>,
     /// Palette tables per game, read from the definitions on a worker.
     pub(in crate::app) palettes: HashMap<GameId, PaletteTable>,
 }
@@ -503,6 +504,21 @@ pub(in crate::app) struct ContentExplorer {
     pub(in crate::app) index_unavailable: bool,
     pub(in crate::app) back: Vec<TagEntry>,
     pub(in crate::app) forward: Vec<TagEntry>,
+    /// Changes whenever `parents` and `children` are rebuilt, so the rows
+    /// drawn from them are cached by what they hold, not by their lengths:
+    /// coming Back to a tag whose referrers changed but kept their count
+    /// drew the old rows, and a click opened the new list's tag.
+    pub(in crate::app) revision: u64,
+    /// The references of `focus` that name no tag in the source, as paths:
+    /// listed beside the References, where a user looks for broken links,
+    /// rather than dropped from it.
+    pub(in crate::app) missing_children: Vec<String>,
+}
+
+/// A revision no other Content Explorer list has had.
+pub(in crate::app) fn next_explorer_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -523,6 +539,15 @@ pub(in crate::app) enum BrowserSort {
     Name,
     /// By group (type), then filename.
     Type,
+}
+
+/// The key `BrowserSort::Type` orders a tag by, the same in every view of a
+/// pane: its group's four-character code, then its file name without case.
+pub(in crate::app) fn type_sort_key(entry: &TagEntry) -> (String, String) {
+    (
+        format_group_tag(entry.group_tag),
+        tag_path::name(&entry.display_path).to_ascii_lowercase(),
+    )
 }
 
 impl BrowserSort {
@@ -549,6 +574,10 @@ pub(in crate::app) struct FilterCache {
     pending_since: Option<std::time::Instant>,
     job_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     receiver: Option<std::sync::mpsc::Receiver<SearchResults>>,
+    /// The keyword map `scoped_signature` hashed the address of, held so
+    /// that address cannot be freed and reused by a map with other contents
+    /// while the signature still names it.
+    keywords_held: Option<Arc<std::collections::BTreeMap<String, Vec<String>>>>,
     pub(in crate::app) entries: Vec<TagEntry>,
     pub(in crate::app) tree: TagTree,
     /// Matches inside each folder of `tree`, by [`search_node_key`].
@@ -584,9 +613,12 @@ impl Drop for FilterCache {
 }
 impl FilterCache {
     /// Names the result set `entries` holds once a search has answered: it
-    /// changes with the scope, the query and the source.
+    /// changes with the scope, the query and the source. `None` while a
+    /// search is running: the signature already names the coming results
+    /// while `entries` still holds the previous ones, and anything cached
+    /// under it then would be reused for results it was not worked out for.
     pub(in crate::app) fn signature(&self) -> Option<u64> {
-        self.scoped_signature
+        self.scoped_signature.filter(|_| !self.is_searching())
     }
 
     pub(in crate::app) fn is_searching(&self) -> bool {
@@ -635,6 +667,7 @@ impl FilterCache {
             }
             self.receiver = None;
             self.scoped_signature = Some(signature);
+            self.keywords_held = Some(Arc::clone(keywords));
             self.pending_since = Some(std::time::Instant::now());
             // A different query discards stale matches. A source refresh of
             // the same query keeps them visible until replacement results land.
@@ -934,6 +967,23 @@ fn run_browser_search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sorting by Type orders tags by their group's four-character code in
+    /// every view, never by the group's name, so switching views keeps the
+    /// order: `rmd ` (shader_decal) comes before `rmsh` (shader).
+    #[test]
+    fn type_sort_orders_by_four_character_code_not_group_name() {
+        let entry = |path: &str, group: &[u8; 4], name: &str| TagEntry {
+            key: path.to_owned(),
+            display_path: path.to_owned(),
+            group_tag: u32::from_be_bytes(*group),
+            group_name: Some(name.to_owned()),
+            location: crate::core::source::TagEntryLocation::LooseFile(path.into()),
+        };
+        let shader = entry("a.shader", b"rmsh", "shader");
+        let decal = entry("b.shader_decal", b"rmd ", "shader_decal");
+        assert!(type_sort_key(&decal) < type_sort_key(&shader));
+    }
 
     #[test]
     fn source_refresh_keeps_search_rows_until_replacement_but_query_changes_clear_them() {

@@ -37,6 +37,28 @@ pub(in crate::app) struct MergeUi {
     /// window opens at once with the selected items, and fills in the rest
     /// when the check sends its [`ReviewKind::Delete`] or [`ReviewKind::Move`].
     pub items_preview: Option<ItemsPreview>,
+    /// The preview's "left out because a selected folder holds them" note,
+    /// kept once the first review is answered and the preview cleared, so a
+    /// review the check rebuilds (files changed meanwhile) still says it.
+    pub covered: Option<String>,
+}
+
+impl MergeUi {
+    /// The "left out because a selected folder holds them" note for the
+    /// review: the preview's while it is open, else the one kept from it.
+    fn covered_note(&self) -> Option<String> {
+        self.items_preview
+            .as_ref()
+            .and_then(|preview| preview.covered.clone())
+            .or_else(|| self.covered.clone())
+    }
+
+    /// Drop the preview once its review is answered, keeping its note.
+    fn forget_preview(&mut self) {
+        if let Some(preview) = self.items_preview.take() {
+            self.covered = preview.covered.or(self.covered.take());
+        }
+    }
 }
 
 /// Which selection review: a bulk delete, or a bulk move into `destination`
@@ -438,6 +460,7 @@ fn date_label(seconds: u64) -> String {
 /// The open review, or a bulk delete review still being checked. `phase` is
 /// the check's progress, shown while it runs.
 pub(in crate::app) fn draw(ctx: &egui::Context, state: &mut MergeUi, phase: Option<&str>) {
+    let covered = state.covered_note();
     let Some(review) = state.review.as_mut() else {
         let Some(preview) = &state.items_preview else {
             return;
@@ -468,7 +491,6 @@ pub(in crate::app) fn draw(ctx: &egui::Context, state: &mut MergeUi, phase: Opti
         return;
     };
     let mut response = None;
-    let covered = state.items_preview.as_ref().and_then(|preview| preview.covered.clone());
     let modal = egui::Modal::new(egui::Id::unique("folder_merge_review"))
         .frame(egui::Frame::window(&ctx.global_style()))
         .show(ctx, |ui| {
@@ -558,8 +580,9 @@ pub(in crate::app) fn draw(ctx: &egui::Context, state: &mut MergeUi, phase: Opti
         }
         let review = state.review.take().unwrap();
         let _ = review.answer.send(answer);
-        // Answered: from here the delete runs, or stops, under the lock.
-        state.items_preview = None;
+        // Answered: from here the delete runs, or stops, under the lock. The
+        // note outlives the preview for a review the check asks again.
+        state.forget_preview();
     }
 }
 
@@ -592,6 +615,28 @@ impl Dialog for SaveBeforeFolderOperation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answering the first review clears the preview but keeps its covered
+    /// note, so a review rebuilt after files changed still says what the
+    /// selection left out.
+    #[test]
+    fn a_rebuilt_review_keeps_the_covered_note() {
+        let mut state = MergeUi {
+            control: Arc::new(MergeControl::default()),
+            review: None,
+            items_preview: Some(ItemsPreview {
+                action: ItemsAction::Move { destination: "levels".into() },
+                selected: Vec::new(),
+                game: None,
+                covered: Some("crate moves with its folder".into()),
+            }),
+            covered: None,
+        };
+        state.forget_preview();
+        assert!(state.items_preview.is_none());
+        assert_eq!(state.covered_note().as_deref(), Some("crate moves with its folder"));
+    }
+
     #[test]
     fn cancellation_and_apply_have_one_atomic_boundary() {
         let cancelled = MergeControl::default();
@@ -617,6 +662,7 @@ mod tests {
         let (answer, rx) = mpsc::channel();
         let mut state = MergeUi {
             items_preview: None,
+            covered: None,
             control: Arc::new(MergeControl::default()),
             review: Some(MergeReview {
                 notice: None,
