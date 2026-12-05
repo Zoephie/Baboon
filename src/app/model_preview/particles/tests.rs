@@ -1686,3 +1686,63 @@ fn a_synchronized_stream_is_its_value_plus_the_ticks() {
     assert_eq!(synchronized.stream_at(-1.0).0, 1_000, "no ticks before the start");
     assert_ne!(Synchronized::of_effect(1), Synchronized::of_effect(2));
 }
+
+/// A system of `emitters` that emits `rate` a second, each particle living
+/// `lifespan`, for a field test that needs no kit.
+fn test_system(object: u8, rate: f32, lifespan: f32) -> ParticleSystem {
+    let emitter = Emitter {
+        rate: ParticleProperty::fixed(rate).unwrap(),
+        lifespan: ParticleProperty::fixed(lifespan).unwrap(),
+        ..test_emitter(EmissionShape::Sprayer)
+    };
+    ParticleSystem::for_test(object, "", vec![Arc::new(emitter)])
+}
+
+/// What a field's system `index` has in flight.
+fn in_flight(field: &ParticleField, index: usize) -> usize {
+    field.running[index].iter().map(|run| run.particles.len()).sum()
+}
+
+/// WP19b-14: a parent's births each start a run of the child system it
+/// names, every run at its particle, and no more runs than the game's limit.
+#[test]
+fn a_birth_starts_a_run_of_its_child_system() {
+    let mut parent = test_system(0, 30.0, 2.0);
+    parent.attached = vec![(ParticleTrigger::Birth, 1)];
+    let mut child = test_system(0, 10.0, 1.0);
+    child.child = true;
+    let systems = vec![Arc::new(parent), Arc::new(child)];
+    let mut field = ParticleField::default();
+    let mut onsets = EffectOnsets::default();
+    field.advance(
+        &systems,
+        |_| None,
+        &mut onsets,
+        SimFrame { bones: None, eye: [0.0; 3], time: 0.5, load: 0 },
+        -1.0,
+    );
+    assert!(in_flight(&field, 0) > 0, "the parent emits");
+    let runs = &field.instances[1];
+    assert!(!runs.is_empty(), "its births start runs of the child");
+    assert!(runs.len() <= 320, "`particle_block.h`'s limit on runs");
+    assert!(field.instances[0].is_empty(), "a parent system has no runs of its own");
+    assert!(
+        runs.iter().any(|run| run.running.iter().any(|running| !running.particles.is_empty())),
+        "the runs emit"
+    );
+}
+
+/// WP19b-04 and WP19b-14: a list swapped for another of the same length in
+/// the same load starts afresh rather than running the old emitters on.
+#[test]
+fn a_same_length_swap_starts_the_field_afresh() {
+    let mut field = ParticleField::default();
+    let mut onsets = EffectOnsets::default();
+    let frame = |time: f32| SimFrame { bones: None, eye: [0.0; 3], time, load: 7 };
+    let emitting = vec![Arc::new(test_system(0, 60.0, 2.0))];
+    field.advance(&emitting, |_| None, &mut onsets, frame(0.5), -1.0);
+    assert!(in_flight(&field, 0) > 0);
+    let still = vec![Arc::new(test_system(0, 0.0, 2.0))];
+    field.advance(&still, |_| None, &mut onsets, frame(0.5 + 1.0 / 60.0), -1.0);
+    assert_eq!(in_flight(&field, 0), 0, "the old system's particles ran on");
+}
