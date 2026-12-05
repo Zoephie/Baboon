@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::tests::typed_edits::CTRL;
+use crate::app::tests::typed_edits::press_key;
 
 // The New Tag window is for the workspace it was opened in, and Create goes
 // there. It used to draw from whichever workspace had focus, so moving to

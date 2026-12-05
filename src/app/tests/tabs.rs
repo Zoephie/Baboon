@@ -1,4 +1,7 @@
 use super::*;
+use crate::app::tests::typed_edits::CTRL;
+use crate::app::tests::typed_edits::click_point;
+use crate::app::tests::typed_edits::press_key;
 
 // A kit's tag tabs: pressing in a pane focuses its tag, a middle-click closes
 // a tab, and the tab menu's closes reach the right tabs. Each goes through a

@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::tests::typed_edits::click_point;
+use crate::app::tests::typed_edits::settle;
 
 // An open tag's pane hands its edits on every frame, an empty set included,
 // because applying none is what ends the undo step that typing coalesces

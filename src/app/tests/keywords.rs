@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::tests::typed_edits::press_key;
 
 /// Two panes showing the same tag keep their own keyword drafts. The draft
 /// used to be one field on the app, shared by every pane in every kit.

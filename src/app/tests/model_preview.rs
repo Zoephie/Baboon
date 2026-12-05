@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::tests::typed_edits::press_key;
 
 /// The preview's snapshot: a camera right of the View menu, then its
 /// scale menu. Pressed, it asks for the frame on screen at the scale's

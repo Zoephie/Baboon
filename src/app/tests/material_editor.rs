@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::tests::typed_edits::press_key;
 
 /// The Material Editor always shows a shader Simplified, with no tabs to
 /// change it, and leaves the shader pages' choice (Classic, here) alone.
