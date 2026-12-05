@@ -429,7 +429,7 @@ impl SyntheticInstall {
         let paks = root.join("Paks");
         fs::create_dir_all(&paks).expect("create the synthetic Paks folder");
         let utoc = paks.join("pakchunk0-Windows.utoc");
-        let mut writer = OverrideContainerWriter::new("../../../");
+        let mut writer = OverrideContainerWriter::new();
         for (name, (bytes, store)) in packages {
             let id = FPackageId::from_name(name);
             writer.add_package(

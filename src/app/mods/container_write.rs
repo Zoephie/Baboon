@@ -1166,7 +1166,7 @@ mod tests {
         ));
         fs::create_dir_all(&scratch).expect("scratch dir");
         let utoc = scratch.join("leased_P.utoc");
-        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new("../../../");
+        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new();
         let mut id = [0u8; 12];
         id[..8].copy_from_slice(&0x0bad_f00d_dead_beefu64.to_le_bytes());
         id[11] = blam_tags::iostore::CHUNK_TYPE_BULK_DATA;
@@ -1220,7 +1220,7 @@ mod tests {
         ));
         fs::create_dir_all(&scratch).expect("scratch dir");
         let utoc = scratch.join("leased_P.utoc");
-        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new("../../../");
+        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new();
         let mut id = [0u8; 12];
         id[..8].copy_from_slice(&0x0bad_f00d_dead_beefu64.to_le_bytes());
         id[11] = blam_tags::iostore::CHUNK_TYPE_BULK_DATA;
@@ -1271,7 +1271,7 @@ mod tests {
         ));
         fs::create_dir_all(&scratch).expect("scratch dir");
         let utoc = scratch.join("held_P.utoc");
-        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new("../../../");
+        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new();
         let mut id = [0u8; 12];
         id[..8].copy_from_slice(&0x0bad_f00d_dead_beefu64.to_le_bytes());
         id[11] = blam_tags::iostore::CHUNK_TYPE_BULK_DATA;

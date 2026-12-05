@@ -1306,7 +1306,7 @@ mod tests {
         );
 
         // What the release is for: the container is rewritten where it stands.
-        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new("../../../");
+        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new();
         let mut id = [0u8; 12];
         id[..8].copy_from_slice(&0x0bad_f00d_dead_beefu64.to_le_bytes());
         id[11] = blam_tags::iostore::CHUNK_TYPE_BULK_DATA;

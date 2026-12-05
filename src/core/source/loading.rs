@@ -1562,7 +1562,7 @@ mod tests {
     fn a_mount_that_keeps_no_container_is_an_error() {
         let dir = crate::core::test_kits::unique_temp_dir("ce-tagless-container");
         let utoc = dir.join("audioonly_P.utoc");
-        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new("../../../");
+        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new();
         writer.add_chunk(
             blam_tags::iostore::writer::make_chunk_id(7, 0, blam_tags::iostore::writer::CHUNK_TYPE_BULK_DATA),
             vec![3; 64],
