@@ -21,6 +21,54 @@ use block_selector::*;
 mod block_index_row;
 pub(in crate::app) use block_index_row::*;
 
+
+/// The block or array a copy reads from: its path, its field name for the
+/// clipboard's label, and its element size (`None` for an inline array).
+pub(super) struct CopyTarget<'a> {
+    pub(super) path: &'a str,
+    pub(super) name: &'a str,
+    pub(super) element_size: Option<usize>,
+}
+
+/// What the header's copy menu asked for: the selected entry, or every one.
+pub(super) struct CopyAsked {
+    pub(super) entry: bool,
+    pub(super) whole: bool,
+    pub(super) selected: usize,
+    pub(super) count: usize,
+}
+
+/// Put the selected entry, or the whole block or array, on the clipboard,
+/// taking each element through `snapshot`. The block and array headers'
+/// one copy path.
+pub(super) fn request_copy(
+    edit: &mut FieldEditContext<'_>,
+    target: CopyTarget<'_>,
+    asked: CopyAsked,
+    snapshot: impl Fn(usize) -> Option<blam_tags::TagBlockElement>,
+) {
+    let indices: Vec<usize> = if asked.entry {
+        vec![asked.selected]
+    } else if asked.whole {
+        (0..asked.count).collect()
+    } else {
+        return;
+    };
+    let elements: Vec<_> = indices.into_iter().filter_map(snapshot).collect();
+    if !elements.is_empty() {
+        *edit.block_clip_request = Some(BlockClipboard {
+            game: edit.game,
+            group_tag: edit.group_tag,
+            block_path: target.path.to_owned(),
+            label: clean_field_name(target.name),
+            element_size: target.element_size,
+            whole_block: asked.whole,
+            elements,
+            id: BlockClipboard::next_id(),
+        });
+    }
+}
+
 #[cfg(test)]
 mod block_index_lookup_coverage;
 #[cfg(test)]
