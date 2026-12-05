@@ -631,7 +631,7 @@ unsafe fn draw_ce_sprites(
                     gl.active_texture(glow::TEXTURE1);
                     gl.bind_texture(glow::TEXTURE_2D, Some(map));
                     gl.active_texture(glow::TEXTURE0);
-                    gl.uniform_1_i32(effect_gl.mode.as_ref(), draw.mode);
+                    gl.uniform_1_i32(effect_gl.mode.as_ref(), draw.anchor.shader_mode());
                     gl.uniform_4_f32_slice(effect_gl.rows.as_ref(), draw.rows.as_flattened());
                     gl.uniform_3_f32(
                         effect_gl.zsprite.as_ref(),

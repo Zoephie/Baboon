@@ -6,6 +6,7 @@ use super::super::common::view::ViewFrame;
 use super::super::materials::decode_image;
 use super::shaders::{CeMapAnimation, read_effect_map_animation};
 use crate::core::shader_translate::SamplerKind;
+use super::options::{CeOption, ce_options};
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFile, TagStruct};
 use std::sync::Arc;
@@ -30,21 +31,24 @@ pub(crate) struct CeSecondaryMap {
     zsprite_scale: f32,
 }
 
-/// A second map's `anchor`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Anchor {
-    WithPrimary,
-    WithScreenSpace,
-    Zsprite,
+ce_options! {
+    /// A second map's `anchor`.
+    pub(crate) enum Anchor {
+        WithPrimary = "with primary",
+        WithScreenSpace = "with screen space",
+        Zsprite = "zsprite",
+    }
 }
 
 impl Anchor {
-    fn read(holder: TagStruct<'_>) -> Self {
-        match holder.read_enum_option("anchor").as_deref() {
-            Some("with screen space") => Self::WithScreenSpace,
-            Some("zsprite") => Self::Zsprite,
-            _ => Self::WithPrimary,
-        }
+    fn read_or_primary(holder: TagStruct<'_>) -> Self {
+        Self::read(holder, "anchor").unwrap_or_default()
+    }
+
+    /// What the `effect` shader's `u_mode` switches on: 1 over the sprite,
+    /// 2 over the screen, 3 as depth (0 is no second map).
+    pub(crate) fn shader_mode(self) -> i32 {
+        self.number() as i32 + 1
     }
 }
 
@@ -52,8 +56,7 @@ impl Anchor {
 #[derive(Debug, Clone)]
 pub(crate) struct CeSecondaryDraw {
     pub(crate) map: Arc<CeSecondaryMap>,
-    /// 1 over the sprite, 2 over the screen, 3 as depth.
-    pub(crate) mode: i32,
+    pub(crate) anchor: Anchor,
     /// `C_TEXTURE1_XFORM`'s two rows.
     pub(crate) rows: [[f32; 4]; 2],
     /// How far toward the camera the map's green moves a zsprite's pixels.
@@ -71,7 +74,7 @@ pub(in crate::app::model_preview) fn read_secondary_map(
         .filter(|path| !path.is_empty())?;
     let image = decode_image(reader, &path, SamplerKind::Texture2D, 0)?;
     Some(Arc::new(CeSecondaryMap {
-        anchor: Anchor::read(holder),
+        anchor: Anchor::read_or_primary(holder),
         image: Arc::new(image),
         animation: read_effect_map_animation(holder),
         zsprite_scale: holder.read_real("zsprite radius scale").unwrap_or(0.0),
@@ -90,11 +93,7 @@ impl CeSecondaryMap {
         };
         CeSecondaryDraw {
             map: self.clone(),
-            mode: match self.anchor {
-                Anchor::WithPrimary => 1,
-                Anchor::WithScreenSpace => 2,
-                Anchor::Zsprite => 3,
-            },
+            anchor: self.anchor,
             rows: self.animation.rows(time, &[1.0; 4]),
             radius: radius * scale,
         }
