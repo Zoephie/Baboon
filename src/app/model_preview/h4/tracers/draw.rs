@@ -103,7 +103,7 @@ impl H4TracerAt {
             }
         };
         H4TracerDraw {
-            shape: tracer.shape as f32,
+            shape: tracer.shape.shader_index(),
             ngon_sides: tracer.ngon_sides as f32,
             appearance: tracer.appearance as f32,
             percentile_step: step,

@@ -3,7 +3,7 @@
 use super::definition::TracerDefinition;
 use super::draw::TracerFrame;
 use super::profile::{H4TracerDraw, ProfileState, pack_profile, percentile_step};
-use super::properties::{MOST_PROFILES, TracerState};
+use super::properties::{MOST_PROFILES, OPACITY_FROM_SCALE_A, TracerState};
 use super::read::H4TracerAt;
 use crate::app::model_preview::common::clock::SimClock;
 use crate::app::model_preview::particles::SimFrame;
@@ -20,8 +20,6 @@ const SPAWNED_PER_FRAME_CONSTRAINED: usize = 2;
 
 const SPAWN_CONSTRAINT_THRESHOLD: usize = 25;
 
-/// `tracerAppearanceFlags`: `profile opacity from scale a`.
-const OPACITY_FROM_SCALE_A: u32 = 1 << 2;
 
 /// What `Tracer::Extend` and `PlaceProfilesToPoint` take for no distance.
 const PLACE_EPSILON: f32 = 1e-4;
