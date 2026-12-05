@@ -269,6 +269,10 @@ pub(in crate::app::model_preview) fn transform_point(rows: &[[f32; 4]], point: [
     })
 }
 
+/// The axes of no turn, as rows.
+pub(in crate::app::model_preview) const IDENTITY3: [[f32; 3]; 3] =
+    [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
 /// `vector` in the basis `axes`: `axes[0]·x + axes[1]·y + axes[2]·z`, summed
 /// left to right.
 pub(in crate::app::model_preview) fn basis_apply(axes: &[[f32; 3]; 3], [x, y, z]: [f32; 3]) -> [f32; 3] {
