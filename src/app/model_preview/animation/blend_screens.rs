@@ -640,7 +640,7 @@ pub(crate) fn lay_blend_screens(
         let Some(group) = animation.get(screen.animation) else {
             continue;
         };
-        if group.animation_type.as_deref() != Some("overlay") {
+        if group.kind() != blam_tags::animation::AnimationType::Overlay {
             continue;
         }
         let Some(data) = group

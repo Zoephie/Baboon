@@ -41,11 +41,7 @@ pub(in crate::app::model_preview) fn list_ce_animations(
 }
 
 pub(in crate::app::model_preview) fn ce_jma_kind(animation: &CeAnimation<'_>) -> JmaKind {
-    JmaKind::from_metadata(
-        animation.animation_type.as_deref(),
-        animation.frame_info_type.as_deref(),
-        animation.world_relative,
-    )
+    JmaKind::from_kinds(animation.kind(), animation.frame_info_kind(), animation.world_relative)
 }
 
 /// Halo CE's rest pose for an animation skeleton: the gbxmodel's node
