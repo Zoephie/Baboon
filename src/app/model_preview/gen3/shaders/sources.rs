@@ -24,9 +24,7 @@ fn include_tag(dialect: RenderMethodDialect, name: &str) -> String {
         }
         RenderMethodDialect::Reach => {
             let path = name.replace('/', "\\");
-            let stem = path
-                .rsplit_once('.')
-                .map_or(path.as_str(), |(stem, _)| stem);
+            let stem = crate::core::tag_path::without_extension(&path);
             format!("shaders\\{stem}")
         }
     }
