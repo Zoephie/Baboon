@@ -1178,13 +1178,10 @@ mod tests {
         app.dialogs.get::<TagImportDialog>().expect("Port Tags is open")
     }
 
-    /// Staging a new source lets go of an Include These run still converting
-    /// the previous source's references, which stops it.
-    #[test]
-    fn staging_another_source_stops_the_old_include_run() {
-        let source = LooseKit::new("port-include-superseded-source", "halo3_mcc");
-        source.write_mcc("objects\\weapons\\rifle\\rifle", "weapon", |_| {});
-        let destination = LooseKit::new("port-include-superseded-destination", "haloreach_mcc");
+    /// An app with `destination` installed and `source` as its game's editing
+    /// kit, with Port Tags open on `picked` (a tag path in `source`) and the
+    /// source resolved.
+    fn resolved_port(source: &LooseKit, destination: &LooseKit, picked: &str) -> Baboon {
         let mut app = app();
         destination.install(&mut app);
         app.model
@@ -1193,9 +1190,28 @@ mod tests {
             .insert(source.game.to_owned(), source.root.clone());
         app.open_port_tags_dialog(None);
         app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
-            source.path("objects").display().to_string();
+            source.path(picked).display().to_string();
         app.resolve_import_source(&ctx());
         pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        app
+    }
+
+    /// [`resolved_port`], then converted into the staging folder.
+    fn staged_port(source: &LooseKit, destination: &LooseKit, picked: &str) -> Baboon {
+        let mut app = resolved_port(source, destination, picked);
+        app.stage_conversion(&ctx());
+        pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
+        app
+    }
+
+    /// Staging a new source lets go of an Include These run still converting
+    /// the previous source's references, which stops it.
+    #[test]
+    fn staging_another_source_stops_the_old_include_run() {
+        let source = LooseKit::new("port-include-superseded-source", "halo3_mcc");
+        source.write_mcc("objects\\weapons\\rifle\\rifle", "weapon", |_| {});
+        let destination = LooseKit::new("port-include-superseded-destination", "haloreach_mcc");
+        let mut app = resolved_port(&source, &destination, "objects");
         assert!(dialog(&app).stage_wanted());
         let old_run = Arc::new(AtomicBool::new(false));
         {
@@ -1217,17 +1233,7 @@ mod tests {
         let source = LooseKit::new("port-convert-source", "halo3_mcc");
         source.write_mcc("objects\\weapons\\rifle\\rifle", "weapon", |_| {});
         let destination = LooseKit::new("port-convert-destination", "haloreach_mcc");
-        let mut app = app();
-        destination.install(&mut app);
-        app.model
-            .prefs
-            .editing_kit_paths
-            .insert(source.game.to_owned(), source.root.clone());
-        app.open_port_tags_dialog(None);
-        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
-            source.path("objects").display().to_string();
-        app.resolve_import_source(&ctx());
-        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        let mut app = resolved_port(&source, &destination, "objects");
         assert!(dialog(&app).is_conversion(), "{}", dialog(&app).source_game_note);
         assert!(dialog(&app).stage_wanted());
 
@@ -1266,14 +1272,7 @@ mod tests {
         let source = LooseKit::new("port-convert-other-kit-source", "halo3_mcc");
         source.write_mcc("objects\\weapons\\rifle\\rifle", "weapon", |_| {});
         let destination = LooseKit::new("port-convert-other-kit-destination", "haloreach_mcc");
-        let mut app = app();
-        destination.install(&mut app);
-        app.model.prefs.editing_kit_paths.insert(source.game.to_owned(), source.root.clone());
-        app.open_port_tags_dialog(None);
-        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
-            source.path("objects").display().to_string();
-        app.resolve_import_source(&ctx());
-        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        let mut app = resolved_port(&source, &destination, "objects");
         let mine = dialog(&app).stage_key();
         // Each part of the key on its own: changing both at once would pass
         // with either ignored.
@@ -1298,17 +1297,11 @@ mod tests {
         let source = LooseKit::new("port-convert-saved-source", "halo3_mcc");
         source.write_mcc("objects\\weapons\\rifle\\rifle", "weapon", |_| {});
         let destination = LooseKit::new("port-convert-saved-destination", "haloreach_mcc");
-        let mut app = app();
-        destination.install(&mut app);
-        app.model.prefs.editing_kit_paths.insert(source.game.to_owned(), source.root.clone());
-        app.open_port_tags_dialog(None);
-        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
-            source.path("objects").display().to_string();
+        let mut app = resolved_port(&source, &destination, "objects");
         let resolve = |app: &mut Baboon| {
             app.resolve_import_source(&ctx());
             pump_until(app, "the source to resolve", |app| !dialog(app).resolving);
         };
-        resolve(&mut app);
         app.stage_conversion(&ctx());
         pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
         assert!(dialog(&app).staged().is_some());
@@ -1346,19 +1339,7 @@ mod tests {
         });
         source.write_mcc(r"objects\props\crate", "render_model", |_| {});
         let destination = LooseKit::new("port-convert-include-destination", "haloreach_mcc");
-        let mut app = app();
-        destination.install(&mut app);
-        app.model
-            .prefs
-            .editing_kit_paths
-            .insert(source.game.to_owned(), source.root.clone());
-        app.open_port_tags_dialog(None);
-        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
-            source.path(r"objects\props\crate.model").display().to_string();
-        app.resolve_import_source(&ctx());
-        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
-        app.stage_conversion(&ctx());
-        pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
+        let mut app = staged_port(&source, &destination, r"objects\props\crate.model");
         assert_eq!(dialog(&app).error, None);
         app.check_copy_import();
         pump_until(&mut app, "the review", |app| !dialog(app).copy.checking);
@@ -1441,17 +1422,7 @@ mod tests {
         let source = LooseKit::new("port-convert-failed-source", "halo3_mcc");
         source.write_mcc(r"objects\weapons\rifle\rifle", "weapon", |_| {});
         let destination = LooseKit::new("port-convert-failed-destination", "haloreach_mcc");
-        let mut app = app();
-        destination.install(&mut app);
-        app.model
-            .prefs
-            .editing_kit_paths
-            .insert(source.game.to_owned(), source.root.clone());
-        app.open_port_tags_dialog(None);
-        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
-            source.path("objects").display().to_string();
-        app.resolve_import_source(&ctx());
-        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        let mut app = resolved_port(&source, &destination, "objects");
         assert!(dialog(&app).stage_wanted());
 
         let key = dialog(&app).stage_key();
@@ -1499,17 +1470,7 @@ mod tests {
         let source = LooseKit::new("port-convert-single-source", "halo3_mcc");
         source.write_mcc(r"objects\weapons\rifle\rifle", "weapon", |_| {});
         let destination = LooseKit::new("port-convert-single-destination", "haloreach_mcc");
-        let mut app = app();
-        destination.install(&mut app);
-        app.model
-            .prefs
-            .editing_kit_paths
-            .insert(source.game.to_owned(), source.root.clone());
-        app.open_port_tags_dialog(None);
-        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
-            source.path(r"objects\weapons\rifle\rifle.weapon").display().to_string();
-        app.resolve_import_source(&ctx());
-        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        let mut app = resolved_port(&source, &destination, r"objects\weapons\rifle\rifle.weapon");
         assert!(dialog(&app).is_conversion(), "{}", dialog(&app).source_game_note);
 
         app.stage_conversion(&ctx());
@@ -1529,16 +1490,7 @@ mod tests {
         let source = LooseKit::new("port-convert-dotted-source", "halo3_mcc");
         source.write_mcc(r"objects\weapons\sky\sky_1.0", "weapon", |_| {});
         let destination = LooseKit::new("port-convert-dotted-destination", "haloreach_mcc");
-        let mut app = app();
-        destination.install(&mut app);
-        app.model.prefs.editing_kit_paths.insert(source.game.to_owned(), source.root.clone());
-        app.open_port_tags_dialog(None);
-        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
-            source.path(r"objects\weapons\sky\sky_1.0.weapon").display().to_string();
-        app.resolve_import_source(&ctx());
-        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
-        app.stage_conversion(&ctx());
-        pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
+        let app = staged_port(&source, &destination, r"objects\weapons\sky\sky_1.0.weapon");
         assert_eq!(dialog(&app).error, None);
         let picked = dialog(&app).staged().and_then(|staged| staged.picked.clone()).expect("converted");
         assert!(picked.is_file() && picked.ends_with("sky_1.0.weapon"), "{}", picked.display());
@@ -1673,17 +1625,11 @@ mod tests {
         });
         source.write_mcc(r"objects\shared\crate", "render_model", |_| {});
         let destination = LooseKit::new("port-convert-include-saved-destination", "haloreach_mcc");
-        let mut app = app();
-        destination.install(&mut app);
-        app.model.prefs.editing_kit_paths.insert(source.game.to_owned(), source.root.clone());
-        app.open_port_tags_dialog(None);
-        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
-            source.path(r"objects\props").display().to_string();
+        let mut app = resolved_port(&source, &destination, r"objects\props");
         let resolve = |app: &mut Baboon| {
             app.resolve_import_source(&ctx());
             pump_until(app, "the source to resolve", |app| !dialog(app).resolving);
         };
-        resolve(&mut app);
         app.stage_conversion(&ctx());
         pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
         let state = &mut app.dialogs.get_mut::<TagImportDialog>().unwrap().copy;
@@ -1773,16 +1719,7 @@ mod tests {
         let source = LooseKit::new("port-convert-closes-source", "halo3_mcc");
         source.write_mcc(r"objects\weapons\rifle\rifle", "weapon", |_| {});
         let destination = LooseKit::new("port-convert-closes-destination", "haloreach_mcc");
-        let mut app = app();
-        destination.install(&mut app);
-        app.model.prefs.editing_kit_paths.insert(source.game.to_owned(), source.root.clone());
-        app.open_port_tags_dialog(None);
-        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
-            source.path("objects").display().to_string();
-        app.resolve_import_source(&ctx());
-        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
-        app.stage_conversion(&ctx());
-        pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
+        let mut app = staged_port(&source, &destination, "objects");
         let staging = dialog(&app).staged().expect("staged").dir.0.clone();
         assert!(staging.exists());
 
