@@ -117,7 +117,7 @@ impl TypedEdit {
         let bytes = std::fs::read(self.kit.root.join("weapons/b.weapon")).unwrap();
         let tag = crate::core::source::read_tag_from_bytes(
             &bytes,
-            GameId::from_id("haloce_mcc"),
+            Some(GameId::HaloCe),
             Some(&locate_definitions_root()),
             group_tag("haloce_mcc", "weapon"),
         )

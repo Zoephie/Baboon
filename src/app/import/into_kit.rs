@@ -602,7 +602,7 @@ mod tests {
             .insert(GameId::Halo3, closed.root.clone());
         let kits = halo3(other_kits(&app.model, 0));
         assert_eq!(kits.len(), 2);
-        assert_eq!(kits[1].target, KitTarget::Builtin(GameId::from_id("halo3_mcc").unwrap()));
+        assert_eq!(kits[1].target, KitTarget::Builtin(GameId::Halo3));
         assert!(path_identity(&kits[1].tags) == path_identity(&import_tags_root(&closed.root)));
         let (kit, rel) =
             kit_holding(&kits, &import_tags_root(&closed.root).join("objects").join("props")).unwrap();
@@ -622,7 +622,7 @@ mod tests {
         app.model.prefs.editing_kit_paths.clear();
         app.model.prefs.custom_editing_kit_profiles.clear();
         let from = app.model.kits[0].id;
-        let game = GameId::from_id("halo3_mcc").unwrap();
+        let game = GameId::Halo3;
         app.copy_into_kit(from, KitTarget::Builtin(game), source.path("objects\\props"), None, &ctx());
         assert!(
             app.dialogs.get::<TagImportDialog>().is_none(),
@@ -636,7 +636,7 @@ mod tests {
         let (source, destination) =
             (source_kit(), LooseKit::new("into-kit-destination", "halo3_mcc"));
         let mut app = two_kits(&source, &destination);
-        let game = GameId::from_id("halo3_mcc").unwrap();
+        let game = GameId::Halo3;
         // Both open kits, the one Port Tags is in included. The game's own
         // kit is the open destination, so it is listed once, through its tab.
         app.model

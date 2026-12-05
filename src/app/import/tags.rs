@@ -1153,7 +1153,7 @@ mod tests {
     #[test]
     fn an_import_into_a_closed_kit_is_refused() {
         let mut app = Baboon::for_test();
-        let game = GameId::from_id("halo3_mcc");
+        let game = Some(GameId::Halo3);
         app.install_loaded_source(LoadedSourceData {
             label: "H3EK".to_owned(),
             source: TagSource::LooseFolder {

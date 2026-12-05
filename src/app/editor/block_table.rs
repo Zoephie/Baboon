@@ -675,7 +675,7 @@ mod tests {
             return;
         }
         let defs = crate::core::bundled::locate_definitions_root();
-        let game = GameId::from_id("halo3_mcc");
+        let game = Some(GameId::Halo3);
         let tag = crate::core::source::read_tag_at_path(&chud, game, Some(&defs), u32::from_be_bytes(*b"chgd")).unwrap();
         let names = TagNameIndex::default();
         let row = table_row(&tag, "skins", 1, 1, Some(1), &entry_labeler(&tag, &names, game, Some(&defs))).unwrap();

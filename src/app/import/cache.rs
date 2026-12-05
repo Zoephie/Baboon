@@ -858,7 +858,7 @@ mod tests {
         let mut app = Baboon::for_test();
         let cache = app.model.kits[0].id;
         let target = app.add_kit();
-        let game = GameId::from_id("halo3_mcc");
+        let game = Some(GameId::Halo3);
         app.install_loaded_source(LoadedSourceData {
             label: "H3EK".to_owned(),
             source: TagSource::LooseFolder {

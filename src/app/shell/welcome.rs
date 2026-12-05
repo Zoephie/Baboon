@@ -864,7 +864,7 @@ mod tests {
             [profile("halo3_mcc", "/kits/h3"), profile("haloreach_mcc", "/kits/h3/tags/sub")],
             [profile("haloreach_mcc", "/kits/h3/tags/sub"), profile("halo3_mcc", "/kits/h3")],
         ] {
-            assert_eq!(recent_tag_game(path, &profiles, &validation), GameId::from_id("haloreach_mcc"));
+            assert_eq!(recent_tag_game(path, &profiles, &validation), Some(GameId::HaloReach));
         }
     }
 

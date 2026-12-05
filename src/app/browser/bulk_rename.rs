@@ -1557,7 +1557,7 @@ mod tests {
         // The same path reopened with another engine is a different source too.
         let mut source = original.source();
         if let TagSource::LooseFolder { game, .. } = &mut source.source {
-            *game = GameId::from_id("halo2_mcc");
+            *game = Some(GameId::Halo2);
         }
         app.model.kits[0].source = Some(source);
         app.apply_bulk_rename(false, &ctx());
