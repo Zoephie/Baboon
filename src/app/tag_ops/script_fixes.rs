@@ -481,16 +481,15 @@ mod tests {
             control: std::sync::Arc::new(super::super::folder_merge_review::MergeControl::default()),
             data: None,
         };
-        let done = folder_merge_ops::run_renames(
-            &kit.root.clone(),
-            &[(
-                kit.path("objects/characters/grunt"),
-                kit.path("objects/characters/grunt_v2"),
-            )],
-            &kit.names(),
-            Some(GameId::Halo2),
-            kit.entries(),
-            Some(kit.index()),
+        let done = folder_merge_ops::run_renames_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo2),
+                all_entries: kit.entries(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            &[( kit.path("objects/characters/grunt"), kit.path("objects/characters/grunt_v2"), )],
             &context,
             &tx,
         )

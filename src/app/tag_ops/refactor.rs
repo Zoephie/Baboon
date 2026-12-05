@@ -720,10 +720,14 @@ pub(in crate::app) struct RefactorIndexChanges {
     pub(in crate::app) touched: HashSet<String>,
 }
 
+/// [`prepare_refactor_index`] for a caller that names the loose folder's
+/// tags folder and game apart from `source`; they are `source`'s own, so
+/// only `source` is read. Kept for the browser's bulk Delete until it calls
+/// [`prepare_refactor_index`].
 pub(in crate::app) fn prepare_tag_refactor_index_cancellable(
-    root: &Path,
+    _root: &Path,
     source: &TagSource,
-    game: Option<GameId>,
+    _game: Option<GameId>,
     names: &TagNameIndex,
     previous_entries: &[TagEntry],
     existing: Option<ReverseDependencyIndex>,
@@ -731,6 +735,25 @@ pub(in crate::app) fn prepare_tag_refactor_index_cancellable(
     tx: &Sender<WorkerMessage>,
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> Result<(Vec<TagEntry>, ReverseDependencyIndex, RefactorIndexChanges), String> {
+    prepare_refactor_index(source, names, previous_entries, existing, label, tx, cancelled)
+}
+
+/// The loose folder `source`'s entries and reverse-dependency index brought
+/// up to date with its files before a refactor: `existing` (or the saved
+/// index) refreshed, and every tag that changed since `previous_entries`
+/// reread. Refused for any other kind of source.
+pub(in crate::app) fn prepare_refactor_index(
+    source: &TagSource,
+    names: &TagNameIndex,
+    previous_entries: &[TagEntry],
+    existing: Option<ReverseDependencyIndex>,
+    label: &str,
+    tx: &Sender<WorkerMessage>,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<(Vec<TagEntry>, ReverseDependencyIndex, RefactorIndexChanges), String> {
+    let (Some(root), game) = (source.loose_root(), source.game()) else {
+        return Err("Moving, copying and deleting tags needs a loose tags folder".into());
+    };
     if cancelled() {
         return Err("Folder operation cancelled; no files changed".into());
     }
@@ -1158,14 +1181,41 @@ pub(in crate::app) fn copy_items_to_free_targets(
     roots: &[(PathBuf, PathBuf)],
     names: &TagNameIndex,
     game: Option<GameId>,
-    // Taken only once the quick copy goes ahead, so a `None` leaves them
-    // for the reviewed copy.
     existing_all_entries: &mut Vec<TagEntry>,
     existing_reverse_dependencies: &mut Option<ReverseDependencyIndex>,
     context: &super::folder_merge_ops::MergeContext,
     label: &str,
     tx: &Sender<WorkerMessage>,
 ) -> Result<Option<FolderRefactorFinished>, String> {
+    // [`copy_items_to_free_targets_in`] for a caller that holds the entries
+    // and index apart; kept for the browser's bulk Copy until it builds a
+    // [`RefactorSnapshot`]. What the copy leaves in the snapshot goes back.
+    let mut snapshot = RefactorSnapshot {
+        root,
+        names,
+        game,
+        all_entries: std::mem::take(existing_all_entries),
+        reverse_dependencies: existing_reverse_dependencies.take(),
+    };
+    let result = copy_items_to_free_targets_in(&mut snapshot, roots, context, label, tx);
+    *existing_all_entries = snapshot.all_entries;
+    *existing_reverse_dependencies = snapshot.reverse_dependencies;
+    result
+}
+
+/// [`copy_items_to_free_targets`] on a captured [`RefactorSnapshot`]. Its
+/// entries and index are taken only once the quick copy goes ahead, so a
+/// `None` leaves them in `snapshot` for the reviewed copy.
+pub(in crate::app) fn copy_items_to_free_targets_in(
+    snapshot: &mut RefactorSnapshot<'_>,
+    roots: &[(PathBuf, PathBuf)],
+    context: &super::folder_merge_ops::MergeContext,
+    label: &str,
+    tx: &Sender<WorkerMessage>,
+) -> Result<Option<FolderRefactorFinished>, String> {
+    let (root, names, game) = (snapshot.root, snapshot.names, snapshot.game);
+    let existing_all_entries = &mut snapshot.all_entries;
+    let existing_reverse_dependencies = &mut snapshot.reverse_dependencies;
     if existing_all_entries.is_empty() {
         return Ok(None);
     }
@@ -2134,10 +2184,8 @@ mod tests {
         crate::core::source::ENTRY_REFRESH_FILE_CHECKS
             .with(|hook| *hook.borrow_mut() = Some(checks.clone()));
         let (tx, _rx) = mpsc::channel();
-        let result = prepare_tag_refactor_index_cancellable(
-            &kit.root,
+        let result = prepare_refactor_index(
             &kit.source().source,
-            Some(GameId::Halo2),
             &kit.names(),
             &entries,
             Some(index),
