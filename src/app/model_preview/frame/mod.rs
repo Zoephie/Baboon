@@ -316,9 +316,9 @@ impl ModelGpuFrame {
                         .filter(|layer| self.dx9_draws(**layer))
                         .flat_map(|layer| &material.dx9_layers[*layer as usize])
                         .any(|pass| {
-                            let outputs = self.outputs_of(batch.material_index as usize);
+                            // The kept answer first; the outputs only when it is no.
                             pass.moves()
-                                || pass.moves_with(&outputs)
+                                || pass.moves_with(&self.outputs_of(batch.material_index as usize))
                                 || (self.object_moves && pass.reads_outputs())
                         })
                 })

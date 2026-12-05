@@ -85,6 +85,7 @@ fn read_animations(parameter: TagStruct<'_>) -> Vec<Dx9Animation> {
                 held_input,
                 range_input,
                 function: Arc::new(animation_function(&property)?),
+                moves: Default::default(),
             })
         })
         .collect()
