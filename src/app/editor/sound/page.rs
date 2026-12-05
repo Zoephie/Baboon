@@ -244,15 +244,12 @@ pub(in crate::app) fn draw_sound_player(
                         .save_file()
                         && let Some(item_source) = row_extract_source(tag, row, source, raw_ce, false)
                     {
-                        *edit.sound_extract_request = Some(ExtractRequest {
-                            skipped: 0,
-                            items: vec![ExtractItem {
-                                out_path: path,
-                                source: item_source,
-                            }],
-                            tags_root: edit.tags_root.map(std::path::Path::to_path_buf),
-                            label: row.name.clone(),
-                        });
+                        let item = ExtractItem {
+                            out_path: path,
+                            source: item_source,
+                        };
+                        *edit.sound_extract_request =
+                            Some(sound_extract_request(vec![item], edit.tags_root, row.name.clone()));
                     }
                 }
                 if let Some(h2) = h2.as_ref().filter(|_| localized) {
@@ -303,12 +300,7 @@ pub(in crate::app) fn draw_sound_player(
                                     false,
                                 ));
                             }
-                            *edit.sound_extract_request = Some(ExtractRequest {
-                                skipped: 0,
-                                items,
-                                tags_root: edit.tags_root.map(std::path::Path::to_path_buf),
-                                label: "all languages".to_owned(),
-                            });
+                            *edit.sound_extract_request = Some(sound_extract_request(items, edit.tags_root, "all languages".to_owned()));
                         }
                     }
                 }
@@ -338,16 +330,7 @@ pub(in crate::app) fn draw_sound_player(
                     });
                     if let Some(base) = base {
                         let items = build_extract_items(tag, rows, source, &base, raw_ce);
-                        let label = base
-                            .file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "sound".to_owned());
-                        *edit.sound_extract_request = Some(ExtractRequest {
-                            skipped: 0,
-                            items,
-                            tags_root: edit.tags_root.map(std::path::Path::to_path_buf),
-                            label,
-                        });
+                        *edit.sound_extract_request = Some(sound_extract_request(items, edit.tags_root, folder_label(&base)));
                     }
                 }
                 if has_inline_ogg {
