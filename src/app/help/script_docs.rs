@@ -86,21 +86,21 @@ pub(in crate::app) struct TypeUsage {
 
 pub(in crate::app) struct ScriptDocsUiState {
     database: LazyDatabase,
-    pub(in crate::app) game: String,
+    pub(in crate::app) game: GameId,
     pub(in crate::app) category: ScriptDocCategory,
     pub(in crate::app) network_filter: ScriptDocNetworkFilter,
     pub(in crate::app) search: String,
     pub(in crate::app) selected: Option<String>,
     pub(in crate::app) rows: Vec<ScriptDocRow>,
     pub(in crate::app) detail: Option<ScriptDocDetail>,
-    last_query: Option<(String, ScriptDocCategory, ScriptDocNetworkFilter, String)>,
+    last_query: Option<(GameId, ScriptDocCategory, ScriptDocNetworkFilter, String)>,
 }
 
 impl Default for ScriptDocsUiState {
     fn default() -> Self {
         Self {
             database: LazyDatabase::Unloaded,
-            game: GameId::HaloCe.as_str().to_owned(),
+            game: GameId::HaloCe,
             category: ScriptDocCategory::Functions,
             network_filter: ScriptDocNetworkFilter::All,
             search: String::new(),
@@ -140,7 +140,7 @@ impl ScriptDocsUiState {
             return;
         }
         let query = (
-            self.game.clone(),
+            self.game,
             self.category,
             self.network_filter,
             self.search.clone(),
@@ -150,7 +150,7 @@ impl ScriptDocsUiState {
         };
         match query_rows(
             connection,
-            &self.game,
+            self.game.as_str(),
             self.category,
             self.network_filter,
             &self.search,
@@ -185,7 +185,7 @@ impl ScriptDocsUiState {
         let LazyDatabase::Loaded(connection) = &self.database else {
             return;
         };
-        match query_detail(connection, &self.game, self.category, &key) {
+        match query_detail(connection, self.game.as_str(), self.category, &key) {
             Ok(detail) => {
                 self.selected = Some(key);
                 self.detail = detail;
@@ -472,7 +472,7 @@ mod tests {
         let mut state = ScriptDocsUiState::default();
         state.ensure_loaded(&Path::new(env!("CARGO_MANIFEST_DIR")).join("docs"));
         assert!(state.error().is_none(), "{:?}", state.error());
-        GameId::Halo3.as_str().clone_into(&mut state.game);
+        state.game = GameId::Halo3;
         state.refresh();
         state.select("sleep".to_owned());
         assert_eq!(state.selected.as_deref(), Some("sleep"));
@@ -494,7 +494,7 @@ mod tests {
     #[test]
     fn another_game_drops_the_selection_even_when_the_name_is_listed_there_too() {
         let mut state = loaded_state();
-        GameId::HaloReach.as_str().clone_into(&mut state.game);
+        state.game = GameId::HaloReach;
         state.refresh();
         assert!(state.rows.iter().any(|row| row.key == "sleep"));
         assert!(state.selected.is_none() && state.detail.is_none());
