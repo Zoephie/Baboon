@@ -9,7 +9,7 @@ use crate::app::help::HelpCommand;
 use crate::app::editor::lost_focus_once;
 use crate::app::references::read_entry_dependencies;
 use crate::app::tag_ops::{
-    ReferenceNeedles, rewrite_reference_needles, rewrite_references_in_tag,
+    ReferenceNeedles, rewrite_reference_needles, rewrite_references_and_dependencies,
 };
 
 pub(in crate::app) mod tags;

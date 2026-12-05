@@ -958,20 +958,17 @@ fn rewrite_transactional(
         );
         let mut tag = read_entry(source, entry)
             .map_err(|e| format!("Could not parse {}: {e}", entry.display_path))?;
-        let changed = rewrite_references_in_tag(&mut tag, rewrites)
-            .map_err(|e| format!("Could not rewrite {}: {e}", entry.display_path))?;
+        let (changed, rebuild_error) =
+            refactor::rewrite_references_and_dependencies(&mut tag, rewrites, schema)
+                .map_err(|e| format!("Could not rewrite {}: {e}", entry.display_path))?;
         if changed == 0 {
             continue;
         }
-        if tag.classic_engine().is_none()
-            && let Some(schema) = schema
-        {
-            tag.rebuild_dependency_list(schema).map_err(|e| {
-                format!(
-                    "Could not rebuild dependencies for {}: {e}",
-                    entry.display_path
-                )
-            })?;
+        if let Some(e) = rebuild_error {
+            return Err(format!(
+                "Could not rebuild dependencies for {}: {e}",
+                entry.display_path
+            ));
         }
         transaction.will_modify(path)?;
         tag.write_atomic(path)

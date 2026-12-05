@@ -1691,20 +1691,18 @@ pub(in crate::app) fn rewrite_references_in_entries(
                 continue;
             }
         };
-        let changed = match rewrite_references_in_tag(&mut tag, rewrites) {
-            Ok(changed) => changed,
-            Err(error) => {
-                result.failed.push((entry.display_path.clone(), error));
-                continue;
-            }
-        };
+        let (changed, rebuild_error) =
+            match rewrite_references_and_dependencies(&mut tag, rewrites, dependency_schema_path) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    result.failed.push((entry.display_path.clone(), error));
+                    continue;
+                }
+            };
         if changed == 0 {
             continue;
         }
-        if tag.classic_engine().is_none()
-            && let Some(schema_path) = dependency_schema_path
-            && let Err(error) = tag.rebuild_dependency_list(schema_path)
-        {
+        if let Some(error) = rebuild_error {
             let _ = tx.send(WorkerMessage::TerminalLine(format!(
                 "Warning: could not rebuild dependency list for {}: {error}",
                 entry.display_path
@@ -1851,6 +1849,28 @@ pub(in crate::app) fn rewrite_references_in_tag(
     } else {
         Err(format!("could not rewrite the reference at {}", refused.join(", ")))
     }
+}
+
+/// [`rewrite_references_in_tag`], then — when anything changed and `tag` is not
+/// a classic tag — rebuild its dependency list against `schema`.
+///
+/// Returns how many references changed and the rebuild's error, if it failed.
+/// The rebuild error is handed back rather than returned as `Err` because the
+/// callers disagree on it: a refactor warns and still writes the tag, a merge
+/// or import fails. A rewrite error is always `Err`.
+pub(in crate::app) fn rewrite_references_and_dependencies(
+    tag: &mut TagFile,
+    rewrites: &HashMap<(u32, String), String>,
+    schema: Option<&Path>,
+) -> Result<(usize, Option<String>), String> {
+    let changed = rewrite_references_in_tag(tag, rewrites)?;
+    if changed == 0 || tag.classic_engine().is_some() {
+        return Ok((changed, None));
+    }
+    let rebuild_error = schema
+        .and_then(|schema| tag.rebuild_dependency_list(schema).err())
+        .map(|error| error.to_string());
+    Ok((changed, rebuild_error))
 }
 
 /// Remove what a failed copy made, newest first, and name what could not be
