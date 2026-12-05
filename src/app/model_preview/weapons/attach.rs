@@ -2,7 +2,8 @@
 
 use crate::app::tag_path;
 use super::super::{RenderModelPreview, TagReader};
-use super::graph::{descendants, string_id_in};
+use super::graph::string_id_in;
+use crate::app::model_preview::animation::ik::solve::descendants;
 use super::unit::UnitWeapons;
 use super::{
     AttachedObject, MarkerFrame, WeaponIk, attach_point, attach_vector, build_render_preview,
@@ -87,7 +88,7 @@ pub(in crate::app::model_preview) fn attach_weapon(
                 };
                 // `unit_apply_ik_points` solves a node once.
                 if points.iter().all(|other| other.hand() != point.hand()) {
-                    point.carried = descendants(preview, point.hand());
+                    point.carried = descendants(&preview.nodes, point.hand());
                     points.push(point);
                 }
             }

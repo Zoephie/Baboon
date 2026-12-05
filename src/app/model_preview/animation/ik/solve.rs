@@ -194,6 +194,17 @@ fn below(children: &[Vec<usize>], node: usize) -> Vec<usize> {
     out
 }
 
+/// Every node below `node` in `nodes`' hierarchy, each once and never
+/// `node` itself, however the parents loop or point past the end: what a
+/// turn of `node` carries along, here and for a held weapon's hand
+/// (`render_model_adjust_hand`).
+pub(in crate::app::model_preview) fn descendants(
+    nodes: &[RenderModelPreviewNode],
+    node: usize,
+) -> Vec<usize> {
+    below(&children_of(nodes), node)
+}
+
 /// `render_model_apply_two_bone_ik` with `g_enable_new_ik_method`: the
 /// effector's parent and grandparent turned so it reaches `desired`, taking
 /// its turn, then what hangs off each moved along with it.
