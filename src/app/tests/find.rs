@@ -17,8 +17,8 @@ fn find_searches_a_large_tag_over_frames_and_reveals_the_first_match() {
     h.app.open_find();
     h.idle(2);
     h.frame(vec![egui::Event::Text("0".to_owned())]);
-    assert_eq!(h.app.search.find.query, "0");
-    assert!(h.app.search.find.run.is_some(), "still searching after the keystroke's frame");
+    assert_eq!(h.app.search.find.query.text, "0");
+    assert!(h.app.search.find.progress.run.is_some(), "still searching after the keystroke's frame");
     h.frame(Vec::new());
     assert!(h.painted.iter().any(|text| text == "Searching\u{2026}"), "{:?}", h.painted);
     let mut frames = 0;
@@ -32,13 +32,13 @@ fn find_searches_a_large_tag_over_frames_and_reveals_the_first_match() {
     assert_eq!(h.app.search.find.active, Some(0));
     let nav = h.app.references.field_nav.as_ref().expect("the first match is revealed");
     assert_eq!((nav.tag_key.as_str(), nav.field_path.as_str()), (key.as_str(), first.field_path.as_str()));
-    assert!(h.app.search.find.slow_search, "the next search waits for a pause in typing");
+    assert!(h.app.search.find.progress.slow_search, "the next search waits for a pause in typing");
     // Typing more narrows those results, and going back recalls them:
     // neither walks the tag again.
     let zeros = h.app.search.find.occurrences.len();
     h.frame(vec![egui::Event::Text(".".to_owned())]);
-    assert_eq!(h.app.search.find.query, "0.");
-    assert!(h.app.search.find.run.is_none(), "narrowed at once");
+    assert_eq!(h.app.search.find.query.text, "0.");
+    assert!(h.app.search.find.progress.run.is_none(), "narrowed at once");
     assert!(h.app.search.find.occurrences.iter().all(|hit| &hit.text[hit.range.clone()] == "0."));
     h.frame(vec![egui::Event::Key {
         key: egui::Key::Backspace,
@@ -47,14 +47,14 @@ fn find_searches_a_large_tag_over_frames_and_reveals_the_first_match() {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     }]);
-    assert_eq!(h.app.search.find.query, "0");
-    assert!(h.app.search.find.run.is_none(), "recalled at once");
+    assert_eq!(h.app.search.find.query.text, "0");
+    assert!(h.app.search.find.progress.run.is_none(), "recalled at once");
     assert_eq!(h.app.search.find.occurrences.len(), zeros);
     // Anything else walks again, once typing pauses.
-    h.app.search.find.match_case = true;
+    h.app.search.find.query.match_case = true;
     h.frame(Vec::new());
     let now = h.ctx.input(|input| input.time);
-    let run = h.app.search.find.run.as_ref().expect("the next search is waiting");
+    let run = h.app.search.find.progress.run.as_ref().expect("the next search is waiting");
     assert!(run.start_at > now && run.slices == 0, "it waits for typing to pause");
 }
 
@@ -74,7 +74,7 @@ fn find_keeps_the_first_matches_while_typing_and_the_rest_on_enter() {
     h.frame(vec![egui::Event::Text("0".to_owned())]);
     frames_until(&mut h, "the search", |h| !h.app.search.find.busy());
     assert_eq!(h.app.search.find.occurrences.len(), 3);
-    assert!(h.app.search.find.capped);
+    assert!(h.app.search.find.progress.capped);
     h.frame(Vec::new());
     assert!(h.painted.iter().any(|text| text == "1/3+"), "{:?}", h.painted);
     let first = h.app.search.find.occurrences.clone();
@@ -85,11 +85,11 @@ fn find_keeps_the_first_matches_while_typing_and_the_rest_on_enter() {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     }]);
-    assert!(h.app.search.find.full_results, "Enter asks for every match");
+    assert!(h.app.search.find.progress.full_results, "Enter asks for every match");
     h.frame(Vec::new());
     frames_until(&mut h, "every match", |h| !h.app.search.find.busy());
     let find = &h.app.search.find;
-    assert!(!find.capped && find.occurrences.len() > 3, "{} {}", find.capped, find.occurrences.len());
+    assert!(!find.progress.capped && find.occurrences.len() > 3, "{} {}", find.progress.capped, find.occurrences.len());
     assert_eq!(find.occurrences[..3], first[..]);
     assert_eq!(find.active, Some(1), "still on the match stepped to");
 }
@@ -108,14 +108,14 @@ fn stepping_back_from_the_first_capped_match_lands_on_the_last_of_all() {
     h.idle(2);
     h.frame(vec![egui::Event::Text("0".to_owned())]);
     frames_until(&mut h, "the search", |h| !h.app.search.find.busy());
-    assert!(h.app.search.find.capped && h.app.search.find.active == Some(0));
+    assert!(h.app.search.find.progress.capped && h.app.search.find.active == Some(0));
 
     let ctx = h.ctx.clone();
     h.app.step_find(&ctx, -1);
     h.frame(Vec::new());
     frames_until(&mut h, "every match", |h| !h.app.search.find.busy());
     let find = &h.app.search.find;
-    assert!(!find.capped && find.occurrences.len() > 3, "{} {}", find.capped, find.occurrences.len());
+    assert!(!find.progress.capped && find.occurrences.len() > 3, "{} {}", find.progress.capped, find.occurrences.len());
     assert_eq!(
         find.active,
         Some(find.occurrences.len() - 1),
@@ -141,19 +141,20 @@ fn replace_never_acts_on_the_matches_typing_capped() {
     h.idle(2);
     h.frame(vec![egui::Event::Text("0".to_owned())]);
     frames_until(&mut h, "the search", |h| !h.app.search.find.busy());
-    assert!(h.app.search.find.capped, "typing kept only the first matches");
+    assert!(h.app.search.find.progress.capped, "typing kept only the first matches");
 
     let ctx = h.ctx.clone();
     h.app.set_find_mode(true, &ctx);
     let find = &h.app.search.find;
     assert!(find.replace_run.is_none(), "Replace took the capped list as its matches");
     assert!(find.occurrences.is_empty(), "the capped list is still listed for Replace");
+    assert!(!find.progress.capped, "the counter still says the dropped list had more");
 
     // The Find button in Replace mode.
     h.app.apply_search_command(crate::app::search::SearchCommand::FindRunSelection, &ctx);
     frames_until(&mut h, "every match", |h| !h.app.search.find.busy());
     let find = &h.app.search.find;
-    assert!(!find.capped, "Replace's own Find is capped too");
+    assert!(!find.progress.capped, "Replace's own Find is capped too");
     assert!(find.occurrences.len() > 3, "Replace's Find found {} match(es)", find.occurrences.len());
 }
 
@@ -174,10 +175,10 @@ fn a_waiting_search_ends_when_replace_or_all_tags_takes_over() {
         h.app.open_find();
         h.idle(2);
         // As after a slow search: the next one waits for typing to pause.
-        h.app.search.find.slow_search = true;
+        h.app.search.find.progress.slow_search = true;
         h.frame(vec![egui::Event::Text("0".to_owned())]);
         let now = h.ctx.input(|input| input.time);
-        let run = h.app.search.find.run.as_ref().expect("a search waiting for a pause");
+        let run = h.app.search.find.progress.run.as_ref().expect("a search waiting for a pause");
         assert!(run.start_at > now, "the search did not wait, so nothing below is tested");
     };
 
@@ -188,17 +189,17 @@ fn a_waiting_search_ends_when_replace_or_all_tags_takes_over() {
 
     h.app.set_find_mode(false, &ctx);
     waiting(&mut h);
-    let stuck = h.app.search.find.run.as_ref().map(|run| run.key.clone());
-    h.app.search.find.within = crate::app::search::FindWithin::AllTags;
+    let stuck = h.app.search.find.progress.run.as_ref().map(|run| run.key.clone());
+    h.app.search.find.query.within = crate::app::search::FindWithin::AllTags;
     h.app.refresh_find(&ctx);
     // All Tags walks the open tags in slices through a run of its own
     // (which may itself wait for typing to pause); what must be gone is
     // the Current Tag run that was waiting.
     assert!(
-        h.app.search.find.run.as_ref().map(|run| run.key.clone()) != stuck,
+        h.app.search.find.progress.run.as_ref().map(|run| run.key.clone()) != stuck,
         "All Tags left the waiting search running"
     );
-    assert!(!h.app.search.find.jump_on_results, "and its jump still pending");
+    assert!(!h.app.search.find.progress.jump_on_results, "and its jump still pending");
 }
 
 /// While Find's box holds text, the tag pane's scroll bar marks where
@@ -296,10 +297,10 @@ fn probe_find_on_a_large_scenario() {
         }
         eprintln!(
             "{:>8?}: own frame {own:>10.1?}, slowest after {slowest:>10.1?}, results in {:>10.1?}, {}{} matches",
-            h.app.search.find.query,
+            h.app.search.find.query.text,
             started.elapsed(),
             h.app.search.find.occurrences.len(),
-            if h.app.search.find.capped { "+" } else { "" }
+            if h.app.search.find.progress.capped { "+" } else { "" }
         );
     };
     for letter in ["m", "a", "r", "i", "n", "e"] {

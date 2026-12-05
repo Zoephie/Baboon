@@ -29,23 +29,21 @@ impl Dialog for FindWindow {
         if !find.open {
             return false;
         }
-        let mut query = find.query();
-        let mut replacement = find.replacement.clone();
-        let mut replace_mode = find.replace_mode;
-        let mut replacement_changed = false;
-        let mut replace_action = None;
-        let mut filter_results = find.filter_results;
+        let mut draft = FindDraft {
+            query: find.query(),
+            replacement: find.replacement.clone(),
+            replace_mode: find.replace_mode,
+            filter_results: find.filter_results,
+            changed: false,
+            replacement_changed: false,
+            filter_changed: false,
+            replace_action: None,
+            run_selection: false,
+            step: 0,
+            query_escape: false,
+        };
         let ctx = cx.egui;
         let mut open = true;
-        let mut step = 0;
-        let mut run_selection = false;
-        let mut changed = false;
-        let mut filter_changed = false;
-        // Enter and Escape belong to the query box. They used to be read from
-        // the global input, so committing a field edit with Enter anywhere in
-        // the app stepped to the next match, and Escape out of any menu or edit
-        // closed Find.
-        let mut query_escape = false;
         let default_pos = ctx.content_rect().right_top() + egui::vec2(-618.0, 72.0);
         egui::Window::new("Find")
             .id(egui::Id::unique("find_in_tag"))
@@ -60,345 +58,26 @@ impl Dialog for FindWindow {
             .default_pos(default_pos)
             .show(ctx, |ui| {
                 ui.spacing_mut().window_margin = egui::Margin { left: 12, right: 12, top: 0, bottom: 0 };
-                let mut selected = usize::from(replace_mode);
+                let mut selected = usize::from(draft.replace_mode);
                 if draw_tabbed_window_header(ui, &[("Find", ButtonIcon::Find), ("Replace", ButtonIcon::Replace)],
                     &mut selected, &mut open, Some(("Open Find and Replace documentation", egui::Id::unique("find_replace_help")))) {
                     cx.send(crate::app::help::HelpCommand::ShowDocSection(crate::app::help::FIND_REPLACE_HELP_SECTION));
                 }
-                replace_mode = selected == 1;
-                if replace_mode != find.replace_mode { self.focus_query = true; }
+                draft.replace_mode = selected == 1;
+                if draft.replace_mode != find.replace_mode { self.focus_query = true; }
                 ui.add_space(8.0);
                 ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = FIND_ROW_GAP;
-                ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        find_row_label(ui, "Find:");
-                        let response = ui.add_sized(
-                            [ui.available_width(), 25.0],
-                            crate::app::ui_kit::singleline_text_edit(&mut query.text)
-                                .id(egui::Id::unique("find_query"))
-                                .vertical_align(egui::Align::Center),
-                        );
-                        if self.focus_query {
-                            response.request_focus();
-                            if let Some(mut state) = egui::TextEdit::load_state(ctx, response.id) {
-                                state
-                                    .cursor
-                                    .set_char_range(Some(egui::text::CCursorRange::two(
-                                        egui::text::CCursor::new(0),
-                                        egui::text::CCursor::new(query.text.chars().count()),
-                                    )));
-                                state.store(ctx, response.id);
-                            }
-                            self.focus_query = false;
-                        }
-                        changed |= response.changed();
-                        // A single-line box gives up focus on Enter and Escape,
-                        // so the key arrives on the frame it loses focus.
-                        let in_query = response.has_focus() || lost_focus_once(&response);
-                        let (enter, escape, shift) = ui.input(|input| {
-                            (
-                                input.key_pressed(egui::Key::Enter),
-                                input.key_pressed(egui::Key::Escape),
-                                input.modifiers.shift,
-                            )
-                        });
-                        if in_query && enter && !find.busy() {
-                            if query.is_explicit(replace_mode) {
-                                run_selection = !query.text.is_empty() && (query.strings.as_ref().is_none_or(|options| !options.selected_rows)
-                                    || find.string_context.as_ref().is_some_and(|context| !context.selected.is_empty()));
-                            } else {
-                                step = if shift { -1 } else { 1 };
-                            }
-                            // Keep the box focused so Enter keeps stepping.
-                            response.request_focus();
-                        }
-                        query_escape = in_query && escape;
-                });
-                if replace_mode {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        find_row_label(ui, "Replace With:");
-                        let response = ui.add_sized([ui.available_width(), 25.0],
-                            crate::app::ui_kit::singleline_text_edit(&mut replacement)
-                                .id(egui::Id::unique("find_replacement")).vertical_align(egui::Align::Center));
-                        replacement_changed = response.changed();
-                        let focused = response.has_focus() || lost_focus_once(&response);
-                        query_escape |= focused && ui.input(|input| input.key_pressed(egui::Key::Escape));
-                    });
-                }
-                let selection_width = 170.0;
-                let options_width = ui.available_width() - selection_width - 16.0;
-                let option_width = (options_width - FIND_LABEL_WIDTH - 12.0).max(130.0);
-                ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
-                ui.allocate_ui_with_layout(Vec2::new(options_width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                egui::Grid::new("find_options")
-                    .num_columns(2)
-                    .spacing([12.0, FIND_ROW_GAP])
-                    .show(ui, |ui| {
-                        find_row_label(ui, "Within:");
-                        if let Some(options) = &mut query.strings {
-                            crate::app::ui_kit::ValueComboBox::from_id_salt("find_string_within")
-                                .selected_text(if options.selected_rows { "Selected Rows" } else { "Current Tag" })
-                                .width(option_width).truncate().show_ui(ui, |ui| {
-                                    changed |= ui.selectable_value(&mut options.selected_rows, false, "Current Tag").changed();
-                                    changed |= ui.selectable_value(&mut options.selected_rows, true, "Selected Rows").changed();
-                                });
-                        } else {
-                        ui.scope(|ui| {
-                            crate::app::ui_kit::ValueComboBox::from_id_salt("find_within")
-                                .selected_text(query.within.label())
-                                .width(option_width)
-                                .show_ui(ui, |ui| {
-                                    changed |= ui
-                                        .selectable_value(
-                                            &mut query.within,
-                                            FindWithin::CurrentTag,
-                                            FindWithin::CurrentTag.label(),
-                                        )
-                                        .changed();
-                                    changed |= ui
-                                        .selectable_value(
-                                            &mut query.within,
-                                            FindWithin::OpenTags,
-                                            FindWithin::OpenTags.label(),
-                                        )
-                                        .changed();
-                                    changed |= ui.add_enabled_ui(!replace_mode, |ui| ui
-                                        .selectable_value(
-                                            &mut query.within,
-                                            FindWithin::AllTags,
-                                            FindWithin::AllTags.label(),
-                                        )
-                                        .on_disabled_hover_text("Replace is available in Current Tag and Open Tags")
-                                        .changed()).inner;
-                                });
-                        });
-                        }
-                        ui.end_row();
-
-                        find_row_label(ui, "Look In:");
-                        if let Some(options) = &mut query.strings {
-                            let has_ids = find
-                                    .string_context
-                                    .as_ref()
-                                    .is_some_and(|context| context.has_ids);
-                            let hud = find.string_context.as_ref().is_some_and(|context| context.tag_key.ends_with(".hud_message_text"));
-                            let label = match (has_ids && options.ids, options.text) {
-                                (true, true) => if hud { "Names + Text" } else { "String IDs + String Text" },
-                                (true, false) => if hud { "Names" } else { "String IDs" },
-                                (false, true) => if hud { "Text" } else { "String Text" },
-                                (false, false) => "Nothing",
-                            };
-                            crate::app::ui_kit::ValueComboBox::from_id_salt("find_string_look_in")
-                                .selected_text(label)
-                                .width(option_width).truncate()
-                                .show_ui(ui, |ui| {
-                                changed |= ui
-                                    .checkbox_enabled(
-                                        has_ids,
-                                        &mut options.ids, if hud { "Names" } else { "String IDs" },
-                                    )
-                                    .on_disabled_hover_text(
-                                        "Halo CE string lists have no string IDs",
-                                    )
-                                    .changed();
-                                changed |= ui.baboon_checkbox(&mut options.text, if hud { "Text" } else { "String Text" }).changed();
-                            });
-                        } else {
-                            if replace_mode {
-                                let (rect, response) = ui.allocate_exact_size(Vec2::new(option_width, 25.0), Sense::hover());
-                                ui.painter().rect_stroke(rect, ui.visuals().widgets.inactive.corner_radius,
-                                    Stroke::new(1.0, foundation_input_edge()), egui::StrokeKind::Inside);
-                                let content = rect.shrink2(ui.spacing().button_padding);
-                                ui.scope_builder(egui::UiBuilder::new().max_rect(content)
-                                    .layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-                                    ui.add(egui::Label::new(RichText::new("Field Values")
-                                        .text_style(TextStyle::Button).color(text_dark())).truncate());
-                                });
-                                response.on_hover_text("Field Values is the only option in Replace mode because only field values can be edited.");
-                            } else {
-                            crate::app::ui_kit::ValueComboBox::from_id_salt("find_look_in")
-                                .selected_text(query.look_in.label())
-                                .width(option_width)
-                                .show_ui(ui, |ui| {
-                                    changed |= ui
-                                        .baboon_checkbox(&mut query.look_in.field_names, "Field names")
-                                        .changed();
-                                    changed |= ui
-                                        .baboon_checkbox(&mut query.look_in.field_values, "Field values")
-                                        .changed();
-                                    changed |=
-                                        ui.baboon_checkbox(&mut query.look_in.blocks, "Blocks").changed();
-                                });
-                            }
-                        }
-
-                        ui.end_row();
-                        if let (Some(options), Some(context)) =
-                            (&mut query.strings, &find.string_context)
-                        {
-                            find_row_label(ui, "Language:");
-                            ui.add_enabled_ui(options.text, |ui| {
-                                let label = match options.language {
-                                    StringFindLanguage::Current => format!(
-                                        "Current Language ({})",
-                                        context
-                                            .languages
-                                            .get(context.language)
-                                            .map(String::as_str)
-                                            .unwrap_or("English")
-                                    ),
-                                    StringFindLanguage::All => "All Languages".to_owned(),
-                                    StringFindLanguage::Language(index) => context
-                                        .languages
-                                        .get(index)
-                                        .cloned()
-                                        .unwrap_or_else(|| "Current Language".to_owned()),
-                                };
-                                crate::app::ui_kit::ValueComboBox::from_id_salt("find_string_language")
-                                    .selected_text(label)
-                                    .width(option_width).truncate()
-                                    .show_ui(ui, |ui| {
-                                        changed |= ui
-                                            .selectable_value(
-                                                &mut options.language,
-                                                StringFindLanguage::Current,
-                                                "Current Language",
-                                            )
-                                            .changed();
-                                        changed |= ui
-                                            .selectable_value(
-                                                &mut options.language,
-                                                StringFindLanguage::All,
-                                                "All Languages",
-                                            )
-                                            .changed();
-                                        ui.separator();
-                                        for (index, language) in
-                                            context.languages.iter().enumerate()
-                                        {
-                                            changed |= ui
-                                                .selectable_value(
-                                                    &mut options.language,
-                                                    StringFindLanguage::Language(index),
-                                                    language,
-                                                )
-                                                .changed();
-                                        }
-                                    });
-                            });
-                            ui.end_row();
-                        }
-                    });
-                });
-                egui::Frame::new()
-                    .stroke(Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color))
-                    .corner_radius(4)
-                    .inner_margin(8)
-                    .show(ui, |ui| {
-                        ui.set_width(selection_width - 18.0);
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing.y = FIND_ROW_GAP;
-                        // Native checkboxes otherwise reserve a button-height
-                        // row around their smaller square, inflating visible gaps.
-                        ui.spacing_mut().interact_size.y = ui.spacing().icon_width;
-                        ui.label(RichText::new("Selection Options").strong().color(subtle_dark()));
-                        changed |= ui.baboon_checkbox(&mut query.match_case, "Match Case").changed();
-                        changed |= ui.baboon_checkbox(&mut query.whole_word, "Match Whole Word").changed();
-                        });
-                    });
-                });
+                    ui.spacing_mut().item_spacing.y = FIND_ROW_GAP;
+                    self.query_rows(ui, ctx, find, &mut draft);
+                    option_grid(ui, find, &mut draft);
                 });
                 ui.add_space(8.0);
-                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0),
-                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let background = ui.max_rect().expand2(Vec2::new(12.0, 0.0));
-                    let fill = ui.painter().add(egui::Shape::Noop);
-                    paint_frame_band(ui, fill, background, ui.visuals().window_corner_radius,
-                        ui.visuals().window_stroke, foundation_block_bar(), false);
-                    let manual = query.is_explicit(replace_mode);
-                    if manual {
-                        let no_selection = query.strings.as_ref().is_some_and(|options| options.selected_rows)
-                            && find.string_context.as_ref().is_none_or(|context| context.selected.is_empty());
-                        let enabled = !find.searching && !query.text.is_empty() && !no_selection;
-                        let hint = if find.searching { "A search is in progress; see the bottom status bar" }
-                            else if no_selection { "Select rows in the Strings Editor to search" }
-                            else if query.text.is_empty() { "Enter text to find" }
-                            else if query.within == FindWithin::AllTags { "Search all tags using the current settings" }
-                            else if find.selection_run.as_ref().is_some_and(|run| run.changed) { "Strings changed; click Find to refresh the results" }
-                            else { "Search or refresh results using the current scope and settings" };
-                        run_selection |= icon_text_button(ui, ButtonIcon::Find, "Find", enabled)
-                            .on_hover_text(hint).on_disabled_hover_text(hint).clicked();
-                    }
-                    if ui.add_enabled_ui(!manual || find.filter_run.as_ref().is_some_and(|run| run.kit == cx.model.active_kit_id()), |ui| toggle_icon_text_button(
-                        ui,
-                        ButtonIcon::Filter,
-                        "Filter Results",
-                        filter_results,
-                    )
-                    .on_hover_text(if query.strings.is_some() {
-                        "Show only matching string rows"
-                    } else {
-                        "Show only matching fields and blocks in the selected scope"
-                    })
-                    .on_disabled_hover_text("Run Find before filtering its results")
-                    .clicked()).inner
-                    {
-                        filter_results = !filter_results;
-                        filter_changed = true;
-                    }
-                    if replace_mode {
-                        let ready = !changed && !find.searching && !query.text.is_empty()
-                            && replace_mode == find.replace_mode && query.within != FindWithin::AllTags
-                            && !cx.model.editing_kit_is_read_only(cx.model.active)
-                            && !find.replace_needs_refresh();
-                        if icon_text_button(ui, ButtonIcon::Replace, "Replace", ready && find.active_occurrence().is_some()).clicked() { replace_action = Some(false); }
-                        if icon_text_button(ui, ButtonIcon::Replace, "Replace All", ready && !find.occurrences.is_empty()).clicked() { replace_action = Some(true); }
-                    }
-                    let can_navigate = !changed && !find.occurrences.is_empty() && !find.busy();
-                    // A large tag's search takes a few frames; until it
-                    // finishes, the matches shown are the ones from before an
-                    // edit, or none after a change of query.
-                    let counter = if find.run.is_some() {
-                        "Searching\u{2026}".to_owned()
-                    } else {
-                        // "10,000+" while the matches stop at the typing limit.
-                        let total = if find.capped {
-                            format!("{}+", thousands(find.occurrences.len()))
-                        } else {
-                            find.occurrences.len().to_string()
-                        };
-                        format!("{}/{total}", find.active.map_or(0, |index| index + 1))
-                    };
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icon_button(
-                            ui,
-                            ButtonIcon::Right,
-                            if replace_mode || query.strings.as_ref().is_some_and(|options| options.selected_rows) { "Next match" } else { "Next match (Enter)" },
-                            can_navigate,
-                            text_dark(),
-                        )
-                        .clicked()
-                        {
-                            step = 1;
-                        }
-                        if icon_button(
-                            ui,
-                            ButtonIcon::Left,
-                            if replace_mode || query.strings.as_ref().is_some_and(|options| options.selected_rows) { "Previous match" } else { "Previous match (Shift+Enter)" },
-                            can_navigate,
-                            text_dark(),
-                        )
-                        .clicked()
-                        {
-                            step = -1;
-                        }
-                        ui.label(RichText::new(counter).strong().color(subtle_dark()));
-                    });
-                });
+                action_bar(ui, cx, find, &mut draft);
             });
+        let FindDraft {
+            query, replacement, replace_mode, filter_results, changed, replacement_changed,
+            filter_changed, replace_action, run_selection, step, query_escape,
+        } = draft;
         if changed {
             cx.send(SearchCommand::FindChanged(query));
         }
@@ -424,6 +103,373 @@ impl Dialog for FindWindow {
         }
         true
     }
+}
+
+/// What the Find window's controls changed this frame: the query and
+/// replacement as edited, and what was pressed. The window sends it as
+/// commands once it is drawn.
+struct FindDraft {
+    query: FindQuery,
+    replacement: String,
+    replace_mode: bool,
+    filter_results: bool,
+    /// The query changed.
+    changed: bool,
+    replacement_changed: bool,
+    filter_changed: bool,
+    /// Replace (`false`) or Replace All (`true`) was pressed.
+    replace_action: Option<bool>,
+    /// Find was pressed, or Enter in a query that runs only when asked.
+    run_selection: bool,
+    /// Step to the next (1) or previous (-1) match.
+    step: isize,
+    /// Enter and Escape belong to the query box. They used to be read from
+    /// the global input, so committing a field edit with Enter anywhere in
+    /// the app stepped to the next match, and Escape out of any menu or edit
+    /// closed Find.
+    query_escape: bool,
+}
+
+impl FindWindow {
+    /// The query box, and in Replace mode the replacement box under it.
+    fn query_rows(&mut self, ui: &mut Ui, ctx: &egui::Context, find: &FindDialogState, draft: &mut FindDraft) {
+        ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                find_row_label(ui, "Find:");
+                let response = ui.add_sized(
+                    [ui.available_width(), 25.0],
+                    crate::app::ui_kit::singleline_text_edit(&mut draft.query.text)
+                        .id(egui::Id::unique("find_query"))
+                        .vertical_align(egui::Align::Center),
+                );
+                if self.focus_query {
+                    response.request_focus();
+                    if let Some(mut state) = egui::TextEdit::load_state(ctx, response.id) {
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(draft.query.text.chars().count()),
+                            )));
+                        state.store(ctx, response.id);
+                    }
+                    self.focus_query = false;
+                }
+                draft.changed |= response.changed();
+                // A single-line box gives up focus on Enter and Escape,
+                // so the key arrives on the frame it loses focus.
+                let in_query = response.has_focus() || lost_focus_once(&response);
+                let (enter, escape, shift) = ui.input(|input| {
+                    (
+                        input.key_pressed(egui::Key::Enter),
+                        input.key_pressed(egui::Key::Escape),
+                        input.modifiers.shift,
+                    )
+                });
+                if in_query && enter && !find.busy() {
+                    if draft.query.is_explicit(draft.replace_mode) {
+                        draft.run_selection = !draft.query.text.is_empty() && (draft.query.strings.as_ref().is_none_or(|options| !options.selected_rows)
+                            || find.string_context.as_ref().is_some_and(|context| !context.selected.is_empty()));
+                    } else {
+                        draft.step = if shift { -1 } else { 1 };
+                    }
+                    // Keep the box focused so Enter keeps stepping.
+                    response.request_focus();
+                }
+                draft.query_escape = in_query && escape;
+        });
+        if draft.replace_mode {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                find_row_label(ui, "Replace With:");
+                let response = ui.add_sized([ui.available_width(), 25.0],
+                    crate::app::ui_kit::singleline_text_edit(&mut draft.replacement)
+                        .id(egui::Id::unique("find_replacement")).vertical_align(egui::Align::Center));
+                draft.replacement_changed = response.changed();
+                let focused = response.has_focus() || lost_focus_once(&response);
+                draft.query_escape |= focused && ui.input(|input| input.key_pressed(egui::Key::Escape));
+            });
+        }
+    }
+}
+
+/// Where Find searches and what in (or, over a string list, which strings
+/// and languages), beside the Match Case and Whole Word options.
+fn option_grid(ui: &mut Ui, find: &FindDialogState, draft: &mut FindDraft) {
+    let selection_width = 170.0;
+    let options_width = ui.available_width() - selection_width - 16.0;
+    let option_width = (options_width - FIND_LABEL_WIDTH - 12.0).max(130.0);
+    ui.horizontal_top(|ui| {
+    ui.spacing_mut().item_spacing.x = 16.0;
+    ui.allocate_ui_with_layout(Vec2::new(options_width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+    egui::Grid::new("find_options")
+        .num_columns(2)
+        .spacing([12.0, FIND_ROW_GAP])
+        .show(ui, |ui| {
+            find_row_label(ui, "Within:");
+            if let Some(options) = &mut draft.query.strings {
+                crate::app::ui_kit::ValueComboBox::from_id_salt("find_string_within")
+                    .selected_text(if options.selected_rows { "Selected Rows" } else { "Current Tag" })
+                    .width(option_width).truncate().show_ui(ui, |ui| {
+                        draft.changed |= ui.selectable_value(&mut options.selected_rows, false, "Current Tag").changed();
+                        draft.changed |= ui.selectable_value(&mut options.selected_rows, true, "Selected Rows").changed();
+                    });
+            } else {
+            ui.scope(|ui| {
+                crate::app::ui_kit::ValueComboBox::from_id_salt("find_within")
+                    .selected_text(draft.query.within.label())
+                    .width(option_width)
+                    .show_ui(ui, |ui| {
+                        draft.changed |= ui
+                            .selectable_value(
+                                &mut draft.query.within,
+                                FindWithin::CurrentTag,
+                                FindWithin::CurrentTag.label(),
+                            )
+                            .changed();
+                        draft.changed |= ui
+                            .selectable_value(
+                                &mut draft.query.within,
+                                FindWithin::OpenTags,
+                                FindWithin::OpenTags.label(),
+                            )
+                            .changed();
+                        draft.changed |= ui.add_enabled_ui(!draft.replace_mode, |ui| ui
+                            .selectable_value(
+                                &mut draft.query.within,
+                                FindWithin::AllTags,
+                                FindWithin::AllTags.label(),
+                            )
+                            .on_disabled_hover_text("Replace is available in Current Tag and Open Tags")
+                            .changed()).inner;
+                    });
+            });
+            }
+            ui.end_row();
+
+            find_row_label(ui, "Look In:");
+            if let Some(options) = &mut draft.query.strings {
+                let has_ids = find
+                        .string_context
+                        .as_ref()
+                        .is_some_and(|context| context.has_ids);
+                let hud = find.string_context.as_ref().is_some_and(|context| context.tag_key.ends_with(".hud_message_text"));
+                let label = match (has_ids && options.ids, options.text) {
+                    (true, true) => if hud { "Names + Text" } else { "String IDs + String Text" },
+                    (true, false) => if hud { "Names" } else { "String IDs" },
+                    (false, true) => if hud { "Text" } else { "String Text" },
+                    (false, false) => "Nothing",
+                };
+                crate::app::ui_kit::ValueComboBox::from_id_salt("find_string_look_in")
+                    .selected_text(label)
+                    .width(option_width).truncate()
+                    .show_ui(ui, |ui| {
+                    draft.changed |= ui
+                        .checkbox_enabled(
+                            has_ids,
+                            &mut options.ids, if hud { "Names" } else { "String IDs" },
+                        )
+                        .on_disabled_hover_text(
+                            "Halo CE string lists have no string IDs",
+                        )
+                        .changed();
+                    draft.changed |= ui.baboon_checkbox(&mut options.text, if hud { "Text" } else { "String Text" }).changed();
+                });
+            } else {
+                if draft.replace_mode {
+                    let (rect, response) = ui.allocate_exact_size(Vec2::new(option_width, 25.0), Sense::hover());
+                    ui.painter().rect_stroke(rect, ui.visuals().widgets.inactive.corner_radius,
+                        Stroke::new(1.0, foundation_input_edge()), egui::StrokeKind::Inside);
+                    let content = rect.shrink2(ui.spacing().button_padding);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(content)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                        ui.add(egui::Label::new(RichText::new("Field Values")
+                            .text_style(TextStyle::Button).color(text_dark())).truncate());
+                    });
+                    response.on_hover_text("Field Values is the only option in Replace mode because only field values can be edited.");
+                } else {
+                crate::app::ui_kit::ValueComboBox::from_id_salt("find_look_in")
+                    .selected_text(draft.query.look_in.label())
+                    .width(option_width)
+                    .show_ui(ui, |ui| {
+                        draft.changed |= ui
+                            .baboon_checkbox(&mut draft.query.look_in.field_names, "Field names")
+                            .changed();
+                        draft.changed |= ui
+                            .baboon_checkbox(&mut draft.query.look_in.field_values, "Field values")
+                            .changed();
+                        draft.changed |=
+                            ui.baboon_checkbox(&mut draft.query.look_in.blocks, "Blocks").changed();
+                    });
+                }
+            }
+
+            ui.end_row();
+            if let (Some(options), Some(context)) =
+                (&mut draft.query.strings, &find.string_context)
+            {
+                find_row_label(ui, "Language:");
+                ui.add_enabled_ui(options.text, |ui| {
+                    let label = match options.language {
+                        StringFindLanguage::Current => format!(
+                            "Current Language ({})",
+                            context
+                                .languages
+                                .get(context.language)
+                                .map(String::as_str)
+                                .unwrap_or("English")
+                        ),
+                        StringFindLanguage::All => "All Languages".to_owned(),
+                        StringFindLanguage::Language(index) => context
+                            .languages
+                            .get(index)
+                            .cloned()
+                            .unwrap_or_else(|| "Current Language".to_owned()),
+                    };
+                    crate::app::ui_kit::ValueComboBox::from_id_salt("find_string_language")
+                        .selected_text(label)
+                        .width(option_width).truncate()
+                        .show_ui(ui, |ui| {
+                            draft.changed |= ui
+                                .selectable_value(
+                                    &mut options.language,
+                                    StringFindLanguage::Current,
+                                    "Current Language",
+                                )
+                                .changed();
+                            draft.changed |= ui
+                                .selectable_value(
+                                    &mut options.language,
+                                    StringFindLanguage::All,
+                                    "All Languages",
+                                )
+                                .changed();
+                            ui.separator();
+                            for (index, language) in
+                                context.languages.iter().enumerate()
+                            {
+                                draft.changed |= ui
+                                    .selectable_value(
+                                        &mut options.language,
+                                        StringFindLanguage::Language(index),
+                                        language,
+                                    )
+                                    .changed();
+                            }
+                        });
+                });
+                ui.end_row();
+            }
+        });
+    });
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color))
+        .corner_radius(4)
+        .inner_margin(8)
+        .show(ui, |ui| {
+            ui.set_width(selection_width - 18.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = FIND_ROW_GAP;
+            // Native checkboxes otherwise reserve a button-height
+            // row around their smaller square, inflating visible gaps.
+            ui.spacing_mut().interact_size.y = ui.spacing().icon_width;
+            ui.label(RichText::new("Selection Options").strong().color(subtle_dark()));
+            draft.changed |= ui.baboon_checkbox(&mut draft.query.match_case, "Match Case").changed();
+            draft.changed |= ui.baboon_checkbox(&mut draft.query.whole_word, "Match Whole Word").changed();
+            });
+        });
+    });
+}
+
+/// The band along the window's foot: Find, Filter Results, Replace and
+/// Replace All, the match counter and the step arrows.
+fn action_bar(ui: &mut Ui, cx: &Ctx, find: &FindDialogState, draft: &mut FindDraft) {
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0),
+        egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        let background = ui.max_rect().expand2(Vec2::new(12.0, 0.0));
+        let fill = ui.painter().add(egui::Shape::Noop);
+        paint_frame_band(ui, fill, background, ui.visuals().window_corner_radius,
+            ui.visuals().window_stroke, foundation_block_bar(), false);
+        let manual = draft.query.is_explicit(draft.replace_mode);
+        if manual {
+            let no_selection = draft.query.strings.as_ref().is_some_and(|options| options.selected_rows)
+                && find.string_context.as_ref().is_none_or(|context| context.selected.is_empty());
+            let enabled = !find.progress.searching && !draft.query.text.is_empty() && !no_selection;
+            let hint = if find.progress.searching { "A search is in progress; see the bottom status bar" }
+                else if no_selection { "Select rows in the Strings Editor to search" }
+                else if draft.query.text.is_empty() { "Enter text to find" }
+                else if draft.query.within == FindWithin::AllTags { "Search all tags using the current settings" }
+                else if find.selection_run.as_ref().is_some_and(|run| run.changed) { "Strings draft.changed; click Find to refresh the results" }
+                else { "Search or refresh results using the current scope and settings" };
+            draft.run_selection |= icon_text_button(ui, ButtonIcon::Find, "Find", enabled)
+                .on_hover_text(hint).on_disabled_hover_text(hint).clicked();
+        }
+        if ui.add_enabled_ui(!manual || find.filter_run.as_ref().is_some_and(|run| run.kit == cx.model.active_kit_id()), |ui| toggle_icon_text_button(
+            ui,
+            ButtonIcon::Filter,
+            "Filter Results",
+            draft.filter_results,
+        )
+        .on_hover_text(if draft.query.strings.is_some() {
+            "Show only matching string rows"
+        } else {
+            "Show only matching fields and blocks in the selected scope"
+        })
+        .on_disabled_hover_text("Run Find before filtering its results")
+        .clicked()).inner
+        {
+            draft.filter_results = !draft.filter_results;
+            draft.filter_changed = true;
+        }
+        if draft.replace_mode {
+            let ready = !draft.changed && !find.progress.searching && !draft.query.text.is_empty()
+                && draft.replace_mode == find.replace_mode && draft.query.within != FindWithin::AllTags
+                && !cx.model.editing_kit_is_read_only(cx.model.active)
+                && !find.replace_needs_refresh();
+            if icon_text_button(ui, ButtonIcon::Replace, "Replace", ready && find.active_occurrence().is_some()).clicked() { draft.replace_action = Some(false); }
+            if icon_text_button(ui, ButtonIcon::Replace, "Replace All", ready && !find.occurrences.is_empty()).clicked() { draft.replace_action = Some(true); }
+        }
+        let can_navigate = !draft.changed && !find.occurrences.is_empty() && !find.busy();
+        // A large tag's search takes a few frames; until it
+        // finishes, the matches shown are the ones from before an
+        // edit, or none after a change of draft.query.
+        let counter = if find.progress.run.is_some() {
+            "Searching\u{2026}".to_owned()
+        } else {
+            // "10,000+" while the matches stop at the typing limit.
+            let total = if find.progress.capped {
+                format!("{}+", thousands(find.occurrences.len()))
+            } else {
+                find.occurrences.len().to_string()
+            };
+            format!("{}/{total}", find.active.map_or(0, |index| index + 1))
+        };
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if icon_button(
+                ui,
+                ButtonIcon::Right,
+                if draft.replace_mode || draft.query.strings.as_ref().is_some_and(|options| options.selected_rows) { "Next match" } else { "Next match (Enter)" },
+                can_navigate,
+                text_dark(),
+            )
+            .clicked()
+            {
+                draft.step = 1;
+            }
+            if icon_button(
+                ui,
+                ButtonIcon::Left,
+                if draft.replace_mode || draft.query.strings.as_ref().is_some_and(|options| options.selected_rows) { "Previous match" } else { "Previous match (Shift+Enter)" },
+                can_navigate,
+                text_dark(),
+            )
+            .clicked()
+            {
+                draft.step = -1;
+            }
+            ui.label(RichText::new(counter).strong().color(subtle_dark()));
+        });
+    });
 }
 
 /// A count with thousands separated by commas: `10,000`.
@@ -453,7 +499,7 @@ mod tests {
                 let mut app = Baboon::for_test();
                 app.open_find();
                 app.set_find_mode(replace, &driver.ctx);
-                if strings { app.search.find.strings = Some(StringFindOptions::default()); }
+                if strings { app.search.find.query.strings = Some(StringFindOptions::default()); }
                 driver.frame(&mut app, Vec::new());
                 driver.frame(&mut app, Vec::new());
                 let pos = driver.ctx.read_response(egui::Id::unique("find_replace_help")).unwrap().rect.center();
@@ -637,7 +683,7 @@ mod tests {
                 query,
             );
         }
-        assert_eq!(app.search.find.query, "sky");
+        assert_eq!(app.search.find.query.text, "sky");
     }
 
     #[test]
@@ -646,7 +692,7 @@ mod tests {
         let mut app = Baboon::for_test();
         app.open_find();
         app.set_find_mode(true, &ctx);
-        app.search.find.query = "needle".into();
+        app.search.find.query.text = "needle".into();
         frame(&mut app, &ctx, Vec::new(), Some(egui::Id::unique("find_query")));
         assert!(app.search.find.replace_run.is_none());
         frame(&mut app, &ctx, vec![key(egui::Key::Enter)], None);

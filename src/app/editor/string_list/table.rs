@@ -252,22 +252,80 @@ pub(super) fn draw_table(
     draw_table_contents(ui, cache, syntax, editable, edit, view, actions)
 }
 
-/// Rows' tops and heights for [`string_find_marks`]: every match's, then
-/// the active one's.
+/// Rows' tops and heights for the scroll bar's Find marks: every match's,
+/// then the active one's.
 pub(super) type StringFindMarks = (Vec<(f32, f32)>, Option<(f32, f32)>);
+
+/// The display rows Find's matches fall on in one layout (every match's, in
+/// order, then the active one's), and what they were found from. Kept in the
+/// view between frames: finding them sizes two lists by the entry count and
+/// walks every match, while placing them each frame (rows' heights change as
+/// rows wrap) costs a look-up per match.
+#[derive(Clone)]
+pub(super) struct StringFindRows {
+    generation: u64,
+    active: Option<usize>,
+    language: usize,
+    /// Held, not just compared by address, so a freed layout's address
+    /// can't come back as a new one's.
+    layout: Arc<display::Layout>,
+    rows: Arc<[usize]>,
+    active_row: Option<usize>,
+}
+
+#[cfg(test)]
+impl StringFindRows {
+    /// The rows found, by address: the same address is the same finding.
+    pub(super) fn rows_found(&self) -> *const [usize] {
+        Arc::as_ptr(&self.rows)
+    }
+}
 
 /// Where Find's matches in this string list show in the table: each
 /// matching row's top and height below the body's top (a string in a
 /// closed group at the group's row), and the active match's. Text matches
-/// count only in the language shown.
+/// count only in the language shown. The rows are found once per set of
+/// matches, current match, language and layout (`memo`), and placed by
+/// `row_offsets` and `row_heights` each call.
 pub(super) fn string_find_marks(
     marks: FindScrollMarks<'_>,
     tag_key: &str,
     language: usize,
-    layout: &display::Layout,
+    layout: &Arc<display::Layout>,
     row_offsets: &[f32],
     row_heights: &[f32],
+    memo: &mut Option<StringFindRows>,
 ) -> StringFindMarks {
+    let fresh = memo.as_ref().is_some_and(|held| {
+        held.generation == marks.generation
+            && held.active == marks.active
+            && held.language == language
+            && Arc::ptr_eq(&held.layout, layout)
+    });
+    if !fresh {
+        let (rows, active_row) = string_find_rows(marks, tag_key, language, layout);
+        *memo = Some(StringFindRows {
+            generation: marks.generation,
+            active: marks.active,
+            language,
+            layout: layout.clone(),
+            rows: rows.into(),
+            active_row,
+        });
+    }
+    let held = memo.as_ref().expect("found above");
+    let place = |row: usize| Some((*row_offsets.get(row)?, *row_heights.get(row)?));
+    (held.rows.iter().filter_map(|&row| place(row)).collect(), held.active_row.and_then(place))
+}
+
+/// The display rows of [`string_find_marks`]: every match's, then the
+/// active one's.
+fn string_find_rows(
+    marks: FindScrollMarks<'_>,
+    tag_key: &str,
+    language: usize,
+    layout: &display::Layout,
+) -> (Vec<usize>, Option<usize>) {
     let mut entry_rows: Vec<Option<usize>> = Vec::new();
     let mut group_rows = vec![None; layout.groups.len()];
     for (display_index, row) in layout.rows.iter().enumerate() {
@@ -287,18 +345,17 @@ pub(super) fn string_find_marks(
             entry_groups[index] = Some(group_index);
         }
     }
-    let place = |hit: &FindOccurrence| -> Option<(f32, f32)> {
+    let place = |hit: &FindOccurrence| -> Option<usize> {
         if hit.tag_key != tag_key { return None; }
         let index = match hit.kind {
             FindTargetKind::StringId(index) => index,
             FindTargetKind::StringText { index, language: shown } if shown == language => index,
             _ => return None,
         };
-        let row = entry_rows.get(index).copied().flatten().or_else(|| {
+        entry_rows.get(index).copied().flatten().or_else(|| {
             let group = entry_groups.get(index).copied().flatten()?;
             group_rows[group]
-        })?;
-        Some((row_offsets[row], row_heights[row]))
+        })
     };
     let rows = marks.occurrences.iter().filter_map(&place).collect();
     let active = marks.active.and_then(|index| marks.occurrences.get(index)).and_then(&place);
@@ -508,7 +565,7 @@ pub(super) fn draw_table_contents(
             let mut row_offsets = vec![0.0];
             for height in &row_heights { row_offsets.push(row_offsets.last().unwrap() + height + row_spacing); }
             if let Some(marks) = find_marks {
-                string_marks = Some(string_find_marks(marks, find_tag, language, &layout, &row_offsets, &row_heights));
+                string_marks = Some(string_find_marks(marks, find_tag, language, &layout, &row_offsets, &row_heights, &mut view.find_rows));
             }
             let frame = RowContext {
                 cache, list, layout: &layout, syntax, ctx: &ctx, row_painter: &row_painter, table_id,

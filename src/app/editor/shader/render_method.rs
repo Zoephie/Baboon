@@ -52,6 +52,24 @@ pub(in crate::app) fn render_method_flags_schema(tag: &TagFile, path: &str) -> O
     Some((raw, options))
 }
 
+/// The path the field tree and Find address the field at `path` by: each
+/// struct and field segment with its `#ordinal`, as `append_field_path_for`
+/// writes it. Empty when `path` doesn't resolve, as then nothing is found.
+/// `path` names fields of nested structs only (no block elements), as the
+/// render_method rows' paths do.
+pub(in crate::app) fn render_method_find_path(tag: &TagFile, path: &str) -> String {
+    let mut canonical = String::new();
+    let mut found = String::new();
+    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+        canonical = append_field_path(&canonical, segment);
+        let Some(field) = tag.root().field_path(&canonical) else {
+            return String::new();
+        };
+        found = append_field_path_for(&found, &field);
+    }
+    found
+}
+
 /// The `sort layer` field's option names and the index of its stored value.
 pub(in crate::app) fn render_method_sort_layer_schema(tag: &TagFile, path: &str) -> Option<(usize, Vec<String>)> {
     if path.is_empty() {
@@ -363,6 +381,29 @@ mod tests {
         let labels: Vec<&str> = options.iter().map(|option| option.label.as_str()).collect();
         assert!(labels.contains(&"never render for shields") && labels.contains(&"only render for shields"), "{labels:?}");
         assert_eq!(raw, (1 << 3) | (1 << 9), "the unnamed bit 9 is part of the mask a toggle writes back");
+
+        // Find matches the flags field's options by bit at the field tree's
+        // path, with the labels this row paints: the row lights them there.
+        let find_path = render_method_find_path(&tag, &path);
+        let names = TagNameIndex::default();
+        let found = crate::app::search::collect_find_occurrences(
+            crate::app::search::FindSource { tag: &tag, tag_key: "k", names: &names, docs: None, labels: None },
+            &crate::app::search::FindSearch {
+                query: "only render for shields",
+                look_in: crate::app::search::FindLookIn { field_names: false, field_values: true, blocks: false },
+                match_case: true,
+                whole_word: false,
+                expert_mode: true,
+                limit: None,
+            },
+        );
+        let shields = options.iter().find(|option| option.label == "only render for shields").unwrap();
+        assert!(
+            found.iter().any(|hit| hit.field_path == find_path
+                && hit.kind == crate::app::search::FindTargetKind::FlagOption(shields.bit)
+                && *hit.text == *shields.label),
+            "{find_path}: {found:?}"
+        );
 
         let sort = render_method_existing_field_path(&tag, &prefix, &["sort layer", "sort layer*"]);
         crate::core::document::apply::apply_field_edit(&mut tag, &sort, "3").unwrap();

@@ -304,7 +304,7 @@ impl BlockTableState {
             label: self.request.label.clone(),
             element_size: Some(element_size),
             whole_block: false,
-            elements,
+            elements: elements.into(),
             id: BlockClipboard::next_id(),
         })
     }
@@ -425,7 +425,7 @@ impl BlockTableState {
             return Ok(());
         };
         let first = self.next_id;
-        self.stage_all(vec![BlockOpKind::Duplicates { at: last + 1, elements }], names)?;
+        self.stage_all(vec![BlockOpKind::Duplicates { at: last + 1, elements: elements.into() }], names)?;
         self.select_added(first);
         Ok(())
     }
@@ -1163,7 +1163,7 @@ mod tests {
         // the entries' names, or a count when they have none.
         assert_eq!(table.clipboard_text(&clip), "variant_0");
         assert_eq!(clip.summary_text(), format!("1 '{}' entry", clip.label));
-        let two = BlockClipboard { elements: vec![clip.elements[0].clone(); 2], ..clip.clone() };
+        let two = BlockClipboard { elements: vec![clip.elements[0].clone(); 2].into(), ..clip.clone() };
         assert_eq!(two.summary_text(), format!("2 '{}' entries", clip.label));
 
         // Pasting straight after the cut leaves the rows where they are.

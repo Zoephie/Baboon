@@ -79,29 +79,29 @@ impl Baboon {
     pub(in crate::app) fn open_find_in_context(&mut self, ctx: &egui::Context) {
         let kit = &self.model.kits[self.model.active];
         let context = kit.selected_key.as_ref().and_then(|key| {
-            ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(kit.id, key)))
+            string_find_context(ctx, kit.id, key)
         }).filter(|context| context.editor_active);
         let strings = context.as_ref().map(|context| {
             let same_tag = self.search.find.string_context.as_ref().is_some_and(|previous| previous.kit == context.kit && previous.tag_key == context.tag_key);
-            let mut options = if same_tag { self.search.find.strings.clone().unwrap_or_default() } else { StringFindOptions::default() };
+            let mut options = if same_tag { self.search.find.query.strings.clone().unwrap_or_default() } else { StringFindOptions::default() };
             if !context.has_ids { options.ids = false; }
             if let StringFindLanguage::Language(index) = options.language && index >= context.languages.len() {
                 options.language = StringFindLanguage::Current;
             }
             options
         });
-        if self.search.find.strings != strings || self.search.find.string_context.as_ref().map(|c| (&c.tag_key, c.kit)) != context.as_ref().map(|c| (&c.tag_key, c.kit)) {
+        if self.search.find.query.strings != strings || self.search.find.string_context.as_ref().map(|c| (&c.tag_key, c.kit)) != context.as_ref().map(|c| (&c.tag_key, c.kit)) {
             self.search.find.results_key = None;
             self.search.find.selection_run = None;
             self.search.find.active = None;
             self.search.find.filter_results = false;
             self.search.find.filter_run = None;
             self.search.find.all_request_id += 1;
-            self.search.find.searching = false;
+            self.search.find.progress.stop();
             self.search.pending_find_jump = None;
         }
-        if strings.is_some() { self.search.find.within = FindWithin::CurrentTag; }
-        self.search.find.strings = strings;
+        if strings.is_some() { self.search.find.query.within = FindWithin::CurrentTag; }
+        self.search.find.query.strings = strings;
         self.search.find.string_context = context;
         self.open_find();
     }
@@ -123,13 +123,9 @@ impl Baboon {
                 self.search.find.all_request_id += 1;
                 self.search.find.all_signature = None;
                 self.search.find.all_closed_occurrences.clear();
-                self.search.find.searching = false;
-                self.search.find.progress = None;
+                self.search.find.progress.stop();
                 self.search.pending_find_jump = None;
                 self.search.find.occurrences.clear();
-                self.search.find.capped = false;
-                self.search.find.full_results = false;
-                self.search.find.step_when_complete = None;
                 self.search.find.matching_cells = Default::default();
                 self.search.find.replace_status = None;
                 self.search.find.set_query(query);
@@ -143,7 +139,7 @@ impl Baboon {
                 }
                 // A large tag's results come over the next frames: reveal
                 // the first when they do.
-                self.search.find.jump_on_results = self.search.find.run.is_some();
+                self.search.find.progress.jump_on_results = self.search.find.progress.run.is_some();
             }
             SearchCommand::FindFilter(filter) => self.search.find.filter_results = filter,
             SearchCommand::FindMode(replace) => self.set_find_mode(replace, ctx),
@@ -156,18 +152,18 @@ impl Baboon {
             SearchCommand::FindRunSelection => {
                 if self.search.find.replace_mode {
                     self.run_replace_find(ctx);
-                } else if self.search.find.within == FindWithin::AllTags && self.search.find.strings.is_none() {
+                } else if self.search.find.query.within == FindWithin::AllTags && self.search.find.query.strings.is_none() {
                     self.search.find.all_requested = true;
                     self.search.find.all_signature = None;
                     self.search.find.results_key = None;
                     self.refresh_find(ctx);
-                } else if self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows) {
+                } else if self.search.find.query.strings.as_ref().is_some_and(|options| options.selected_rows) {
                     self.run_selected_string_find(ctx);
                 } else {
                     self.search.find.results_key = None;
                     self.refresh_find(ctx);
                     if let Some(hit) = self.search.find.active_occurrence().cloned() { self.activate_find_occurrence(ctx, hit); }
-                    self.search.find.jump_on_results = self.search.find.run.is_some();
+                    self.search.find.progress.jump_on_results = self.search.find.progress.run.is_some();
                 }
             }
             SearchCommand::FindClose => self.search.find.close(),
@@ -181,7 +177,7 @@ impl Baboon {
                 if let Some(index) = self.model.kit_index(kit) {
                     self.focus_kit(index);
                     self.model.kits[index].selected_key = Some(key);
-                    self.search.find.within = FindWithin::CurrentTag;
+                    self.search.find.query.within = FindWithin::CurrentTag;
                     self.open_find_in_context(ctx);
                 }
             }

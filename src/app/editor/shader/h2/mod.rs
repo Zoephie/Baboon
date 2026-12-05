@@ -62,6 +62,7 @@ pub(in crate::app) fn build_h2ek_shader_editor_model(
         atmosphere_flags: ShaderFlagsRow {
             label: String::new(),
             path: String::new(),
+            find_path: String::new(),
             raw: 0,
             options: Vec::new(),
         },

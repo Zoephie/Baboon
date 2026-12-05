@@ -152,7 +152,7 @@ pub(in crate::app) fn build_field_value_index(
             continue;
         };
         let mut blob = String::new();
-        collect_searchable_text(&tag.root(), &mut blob, 0);
+        collect_searchable_text(&tag.root(), &mut blob);
         if !blob.is_empty() {
             blobs.push((entry.key.clone(), blob));
         }
@@ -166,40 +166,15 @@ pub(in crate::app) fn build_field_value_index(
 /// scenario, a long string list) holds past it, while the live search before
 /// the index existed found it. The depth guard only stops a malformed tag
 /// from recursing without end; real tags nest far less.
-pub(in crate::app) fn collect_searchable_text(element: &TagStruct, blob: &mut String, depth: usize) {
-    const MAX_DEPTH: usize = 256;
-    if depth > MAX_DEPTH {
-        return;
-    }
-    for field in element.fields() {
-        if let Some(elements) = container_elements(&field) {
-            for (_, child) in elements {
-                collect_searchable_text(&child, blob, depth + 1);
-            }
-            continue;
+pub(in crate::app) fn collect_searchable_text(element: &TagStruct, blob: &mut String) {
+    let _ = crate::app::references::visit_fields(*element, None, &mut |field, _| {
+        if let Some(text) = field_searchable_text(field.value())
+            && !text.is_empty()
+        {
+            append_searchable_text(blob, &text);
         }
-        if let Some(nested) = crate::app::references::struct_or_resource(&field) {
-            collect_searchable_text(&nested, blob, depth + 1);
-            continue;
-        }
-        let Some(text) = field_searchable_text(field.value()) else {
-            continue;
-        };
-        if text.is_empty() {
-            continue;
-        }
-        append_searchable_text(blob, &text);
-    }
-}
-
-/// A block's or an array's elements with their indices; `None` for any other
-/// field. Arrays hold fields like any block does, and the search skipped them.
-fn container_elements<'a>(field: &TagField<'a>) -> Option<Vec<(usize, TagStruct<'a>)>> {
-    if let Some(block) = field.as_block() {
-        return Some((0..block.len()).filter_map(|i| Some((i, block.element(i)?))).collect());
-    }
-    let array = field.as_array()?;
-    Some((0..array.len()).filter_map(|i| Some((i, array.element(i)?))).collect())
+        std::ops::ControlFlow::Continue(())
+    });
 }
 
 pub(in crate::app) fn append_searchable_text(blob: &mut String, text: &str) {
@@ -209,43 +184,30 @@ pub(in crate::app) fn append_searchable_text(blob: &mut String, text: &str) {
     blob.push_str(&text.to_ascii_lowercase());
 }
 
+/// The first field under `element` whose searchable text holds
+/// `query_lower`: its breadcrumb path below `path`, and the text.
 pub(in crate::app) fn first_field_value_match(
     element: &TagStruct,
     query_lower: &str,
     path: &str,
 ) -> Option<(String, String)> {
-    for field in element.fields() {
-        let clean = clean_field_name(field.name());
-        let field_path = if path.is_empty() {
-            clean
-        } else {
-            format!("{path}/{clean}")
-        };
-        if let Some(elements) = container_elements(&field) {
-            for (index, child) in elements {
-                if let Some(hit) =
-                    first_field_value_match(&child, query_lower, &format!("{field_path}[{index}]"))
-                {
-                    return Some(hit);
-                }
+    let mut walked = path.to_owned();
+    let mut hit = None;
+    let _ = crate::app::references::visit_fields(
+        *element,
+        Some((&mut walked, crate::app::references::FieldSegment::Clean)),
+        &mut |field, field_path| {
+            if let Some(text) = field_searchable_text(field.value())
+                && !text.is_empty()
+                && text.to_ascii_lowercase().contains(query_lower)
+            {
+                hit = Some((field_path.unwrap_or_default().to_owned(), text));
+                return std::ops::ControlFlow::Break(());
             }
-            continue;
-        }
-        if let Some(nested) = crate::app::references::struct_or_resource(&field) {
-            if let Some(hit) = first_field_value_match(&nested, query_lower, &field_path) {
-                return Some(hit);
-            }
-            continue;
-        }
-        let Some(text) = field_searchable_text(field.value()) else {
-            continue;
-        };
-        if text.is_empty() || !text.to_ascii_lowercase().contains(query_lower) {
-            continue;
-        }
-        return Some((field_path, text));
-    }
-    None
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    hit
 }
 
 pub(in crate::app) fn field_searchable_text(value: Option<TagFieldData>) -> Option<String> {
@@ -554,7 +516,7 @@ mod tests {
         .unwrap();
 
         let mut blob = String::new();
-        collect_searchable_text(&tag.root(), &mut blob, 0);
+        collect_searchable_text(&tag.root(), &mut blob);
         assert!(blob.contains("needle"), "{blob}");
         assert_eq!(
             first_field_value_match(&tag.root(), "needle", ""),
@@ -613,7 +575,7 @@ mod tests {
         apply_model_variant_ops(&mut tag, ops, &mut dirty);
 
         let mut blob = String::new();
-        collect_searchable_text(&tag.root(), &mut blob, 0);
+        collect_searchable_text(&tag.root(), &mut blob);
 
         assert!(blob.len() > 4000, "the fixture is larger than the old cap");
         assert!(first_field_value_match(&tag.root(), "needle", "").is_some());

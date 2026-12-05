@@ -223,6 +223,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
         atmosphere_flags: ShaderFlagsRow {
             label: String::new(),
             path: String::new(),
+            find_path: String::new(),
             raw: 0,
             options: Vec::new(),
         },

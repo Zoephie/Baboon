@@ -2488,3 +2488,44 @@ fn the_pasted_rows_view_id_is_the_panes_own() {
         "a view id that ignored the tile would agree with every pane"
     );
 }
+
+/// The scroll bar's Find marks find their rows once per set of matches,
+/// current match, language and layout, and place them by the heights given
+/// each frame: the same inputs reuse the rows found, new heights move the
+/// marks without finding them again, and new matches find them again.
+#[test]
+fn string_find_marks_find_their_rows_once_and_place_them_each_frame() {
+    let list = strings::read_string_list(&string_list_tag(&["alpha", "beta", "gamma"])).unwrap();
+    let expanded = BTreeSet::new();
+    let options = display::LayoutOptions {
+        grouped: false, sort: StringSort::Index, descending: false, expanded: &expanded, filtered: false, editable: false,
+    };
+    let layout = Arc::new(display::layout(&list, &[0, 1, 2], options));
+    let hits: Vec<FindOccurrence> = [0, 2]
+        .into_iter()
+        .map(|index| FindOccurrence {
+            tag_key: "k".to_owned(),
+            field_path: String::new(),
+            kind: FindTargetKind::StringText { index, language: 0 },
+            text: "a".into(),
+            range: 0..1,
+        })
+        .collect();
+    let marks = |generation| FindScrollMarks { occurrences: &hits, generation, active: Some(1) };
+    let row_of = |index: usize| layout.rows.iter().position(|row| matches!(row, DisplayRow::Entry { index: at, .. } if *at == index)).unwrap();
+    let offsets: Vec<f32> = (0..=layout.rows.len()).map(|row| row as f32 * 10.0).collect();
+    let heights = vec![10.0; layout.rows.len()];
+    let mut memo = None;
+    let first = table::string_find_marks(marks(1), "k", 0, &layout, &offsets, &heights, &mut memo);
+    assert_eq!(first.0, vec![(offsets[row_of(0)], 10.0), (offsets[row_of(2)], 10.0)]);
+    assert_eq!(first.1, Some((offsets[row_of(2)], 10.0)));
+    let found = memo.as_ref().map(|held: &table::StringFindRows| held.rows_found());
+
+    let taller: Vec<f32> = (0..=layout.rows.len()).map(|row| row as f32 * 20.0).collect();
+    let moved = table::string_find_marks(marks(1), "k", 0, &layout, &taller, &heights, &mut memo);
+    assert_eq!(moved.0[1], (taller[row_of(2)], 10.0), "new heights move the marks");
+    assert!(memo.as_ref().map(table::StringFindRows::rows_found) == found, "the same matches reuse the rows found");
+
+    let _ = table::string_find_marks(marks(2), "k", 0, &layout, &offsets, &heights, &mut memo);
+    assert!(memo.as_ref().map(table::StringFindRows::rows_found) != found, "new matches find their rows again");
+}

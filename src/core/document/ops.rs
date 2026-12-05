@@ -55,6 +55,9 @@ pub(crate) enum H2ShaderParamOp {
 
 /// A deferred structural edit to a block (add/insert/duplicate/delete),
 /// applied to the tag after the immutable render borrow ends.
+/// The copied elements a paste, duplicate or replace carries are shared
+/// (`Arc<[_]>`), as the clipboard holds them: staging an op, and the editor's
+/// candidate it applies to first, take no copy of them.
 #[derive(Clone)]
 pub(crate) enum BlockOpKind {
     Add,
@@ -67,7 +70,7 @@ pub(crate) enum BlockOpKind {
     /// Insert copied element(s) at the given index.
     Paste {
         at: usize,
-        elements: Vec<blam_tags::TagBlockElement>,
+        elements: std::sync::Arc<[blam_tags::TagBlockElement]>,
     },
     /// Insert copies of elements of this same block, taken in its current
     /// order, at the given index. The insert is `Paste`'s; the difference is
@@ -78,16 +81,16 @@ pub(crate) enum BlockOpKind {
     /// the entry after it still names that entry once the copies push it along.
     Duplicates {
         at: usize,
-        elements: Vec<blam_tags::TagBlockElement>,
+        elements: std::sync::Arc<[blam_tags::TagBlockElement]>,
     },
     /// Replace the element at `at` with the copied element(s).
     ReplaceElement {
         at: usize,
-        elements: Vec<blam_tags::TagBlockElement>,
+        elements: std::sync::Arc<[blam_tags::TagBlockElement]>,
     },
     /// Clear the block and fill it with the copied element(s).
     ReplaceBlock {
-        elements: Vec<blam_tags::TagBlockElement>,
+        elements: std::sync::Arc<[blam_tags::TagBlockElement]>,
     },
     /// Append zero-filled elements until the block holds at least `len`,
     /// then set `field` of element `index` to `input`. One op, so the new

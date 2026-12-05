@@ -139,9 +139,8 @@ pub(in crate::app) fn draw_foundation_block(
         });
     }
 
-    // Paste / replace from the clipboard. The elements are cloned only for an
-    // action that was clicked: this runs for every block drawn, every frame,
-    // and used to deep-copy the whole clipboard each time.
+    // Paste / replace from the clipboard. The elements are shared (an Arc
+    // clone), taken only for an action actually chosen this frame.
     if let Some(clip) = edit.block_clipboard
         && (actions.paste || actions.replace_element || actions.replace_block)
     {
