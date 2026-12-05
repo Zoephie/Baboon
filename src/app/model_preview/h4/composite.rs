@@ -16,7 +16,6 @@ use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
 use crate::app::model_preview::gl::screen::{premultiplied_over, screen_program};
 use crate::app::model_preview::gl::texture::upload_image_linear;
 use eframe::glow::{self, HasContext};
-use std::sync::Arc;
 
 impl H4Game {
     /// Halo 4's `c_render_shield::render_object_internal`: every part that
@@ -76,21 +75,22 @@ impl H4Game {
         unsafe {
             let grading = frame.preview.h4.color_grading.as_ref();
             let image = grading.map(|(image, ..)| image);
-            if !grading_is_current(self.pane.grading.as_ref().map(|(known, _)| known), image) {
-                if let Some((_, Some(texture))) = self.pane.grading.take() {
-                    gl.delete_texture(texture);
-                }
-                // Sampler 8: bilinear, clamped.
-                let sampler = Sampler {
-                    address: [BitmapAddressMode::Clamp; 2],
-                    filter: BitmapFilterMode::Bilinear,
-                };
-                self.pane.grading = image.map(|image| {
-                    let uploaded =
-                        upload_image_linear(gl, image, ImageTexels::Linear, None, Some(sampler));
-                    (Arc::clone(image), uploaded)
-                });
-            }
+            // Sampler 8: bilinear, clamped.
+            let sampler = Sampler {
+                address: [BitmapAddressMode::Clamp; 2],
+                filter: BitmapFilterMode::Bilinear,
+            };
+            // A failed upload keeps its image with no texture, so it is not
+            // tried again every frame.
+            self.pane.grading.get_or_upload(
+                image,
+                |image| upload_image_linear(gl, image, ImageTexels::Linear, None, Some(sampler)),
+                |old| {
+                    if let Some(texture) = old {
+                        gl.delete_texture(texture);
+                    }
+                },
+            );
             let size = match grading.map(|(image, ..)| &**image) {
                 Some(Image::Volume {
                     width,
@@ -102,8 +102,9 @@ impl H4Game {
             };
             let (scale, offset) = super::composite::h4_grading_scale_offset(size);
             self.pane.grading
-                .as_ref()
-                .and_then(|(_, texture)| *texture)
+                .get()
+                .copied()
+                .flatten()
                 .map(|texture| super::bloom::H4BloomGrading {
                     texture,
                     scale,
@@ -176,16 +177,6 @@ impl H4Game {
     }
 }
 
-/// Whether the uploaded grading lookup is `now`'s: the same image, not one
-/// equal to it, since another load's image can differ after an edit.
-fn grading_is_current(held: Option<&Arc<Image>>, now: Option<&Arc<Image>>) -> bool {
-    match (held, now) {
-        (Some(held), Some(now)) => Arc::ptr_eq(held, now),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
 /// `final_composite` (`postprocess/final_composite_shared.fxh`), at the
 /// preview's camera fx: the HDR target brought back up (`× (8, 8, 8, 32)`)
 /// and the bloom added unscaled; hue, saturation and contrast are off (not
@@ -207,29 +198,4 @@ pub(in crate::app::model_preview) fn h4_grading_scale_offset(
     let scale = size.map(|side| (side.max(1) as f32 - 1.0) / side.max(1) as f32);
     let offset = size.map(|side| 0.5 / side.max(1) as f32);
     (scale, offset)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn image() -> Arc<Image> {
-        Arc::new(Image::Volume {
-            width: 1,
-            height: 1,
-            depth: 1,
-            rgba: vec![0; 4],
-        })
-    }
-
-    #[test]
-    fn the_grading_lookup_uploads_again_for_a_new_load_but_not_for_the_same_image() {
-        let held = image();
-        assert!(grading_is_current(Some(&held), Some(&held.clone())));
-        assert!(grading_is_current(None, None));
-        // A later load reads an equal image into a new allocation.
-        assert!(!grading_is_current(Some(&held), Some(&image())));
-        assert!(!grading_is_current(None, Some(&held)));
-        assert!(!grading_is_current(Some(&held), None));
-    }
 }

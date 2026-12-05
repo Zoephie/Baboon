@@ -34,7 +34,8 @@ pub(in crate::app::model_preview) struct H4Holograms {
     /// so a new load always uploads its own.
     /// One map per screen material, combine then composite, since the two
     /// may name a sampler alike with different bitmaps.
-    pub(super) uploaded: Option<(Arc<H4HologramPost>, [ScreenTextures; 2])>,
+    pub(super) uploaded:
+        crate::app::model_preview::gl::upload::ArcKeyed<H4HologramPost, [ScreenTextures; 2]>,
 }
 
 impl H4Holograms {
@@ -62,7 +63,7 @@ impl H4Holograms {
                 framebuffer,
                 combined,
                 combined_framebuffer,
-                uploaded: None,
+                uploaded: Default::default(),
             })
         }
     }
@@ -79,8 +80,9 @@ impl H4Holograms {
             }
             for texture in self
                 .uploaded
+                .into_uploaded()
                 .into_iter()
-                .flat_map(|(_, maps)| maps)
+                .flatten()
                 .flat_map(HashMap::into_values)
             {
                 gl.delete_texture(texture);

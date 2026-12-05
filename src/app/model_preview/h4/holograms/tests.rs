@@ -1,15 +1,4 @@
-use super::pass::*;
 use super::*;
-use std::sync::Arc;
-
-#[test]
-fn a_new_loads_post_uploads_again_but_the_same_post_does_not() {
-    let held = Arc::new(0u8);
-    assert!(uploaded_from(Some(&held), &held.clone()));
-    // A later load reads an equal post into a new allocation.
-    assert!(!uploaded_from(Some(&held), &Arc::new(0u8)));
-    assert!(!uploaded_from(None, &held));
-}
 
 /// The sphere rides node 0 and shrinks with node 1's scale: at rest it is
 /// the offset from node 0's bind place; posed half size and moved up, the
