@@ -195,8 +195,8 @@ pub(in crate::app::model_preview) fn halo_ce_vertex_constants(
 ) -> Vec<[f32; 4]> {
     use super::super::super::gen3::pipeline::view_projection;
     use super::super::super::{eye_position, unrotate_view_vector};
-    let sprites: Vec<_> = collection.plate.sequences.iter().flatten().collect();
-    let length = (FRAME_DATA + sprites.len()).max(TYPE_DATA + collection.types.len());
+    let sprites = || collection.plate.sequences.iter().flatten();
+    let length = (FRAME_DATA + sprites().count()).max(TYPE_DATA + collection.types.len());
     let mut constants = vec![[0.0; 4]; length];
     let columns = view_projection(&frame.camera);
     for (row, constant) in constants.iter_mut().take(4).enumerate() {
@@ -224,7 +224,7 @@ pub(in crate::app::model_preview) fn halo_ce_vertex_constants(
     for (index, kind) in collection.types.iter().enumerate() {
         constants[TYPE_DATA + index] = type_data(collection, kind, fade);
     }
-    for (index, sprite) in sprites.iter().enumerate() {
+    for (index, sprite) in sprites().enumerate() {
         let [left, right, top, bottom] = sprite.bounds;
         constants[FRAME_DATA + index] = [left, top, right - left, bottom - top];
     }

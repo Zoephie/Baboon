@@ -42,6 +42,8 @@ pub(in crate::app::model_preview) struct StippleWriter {
     program: glow::NativeProgram,
     array: glow::NativeVertexArray,
     written: Option<Written>,
+    /// `u_pattern`, `u_size` and `u_value`, looked up once.
+    locations: [Option<glow::NativeUniformLocation>; 3],
 }
 
 impl StippleWriter {
@@ -65,10 +67,13 @@ impl StippleWriter {
                 gl.delete_program(program);
                 return None;
             };
+            let locations =
+                ["u_pattern", "u_size", "u_value"].map(|name| gl.get_uniform_location(program, name));
             Some(Self {
                 program,
                 array,
                 written: None,
+                locations,
             })
         }
     }
@@ -110,15 +115,13 @@ impl StippleWriter {
                 return;
             }
             self.written = Some(written);
-            let enabled: Vec<(u32, bool)> = [
+            let enabled = [
                 glow::DEPTH_TEST,
                 glow::BLEND,
                 glow::CULL_FACE,
                 glow::STENCIL_TEST,
             ]
-            .into_iter()
-            .map(|capability| (capability, gl.is_enabled(capability)))
-            .collect();
+            .map(|capability| (capability, gl.is_enabled(capability)));
             let depth_write = gl.get_parameter_i32(glow::DEPTH_WRITEMASK) != 0;
             let mut color_write = [0; 4];
             gl.get_parameter_i32_slice(glow::COLOR_WRITEMASK, &mut color_write);
@@ -150,13 +153,15 @@ impl StippleWriter {
             for (slot, value) in pattern.iter_mut().zip(&stipple.values) {
                 *slot = i32::from(*value);
             }
-            let location = |name: &str| gl.get_uniform_location(self.program, name);
-            gl.uniform_1_i32_slice(location("u_pattern").as_ref(), &pattern);
-            gl.uniform_2_i32(location("u_size").as_ref(), width as i32, height as i32);
-            let value_location = location("u_value");
-            let mut values: Vec<u8> = stipple.values.clone();
-            values.sort_unstable();
-            values.dedup();
+            let [pattern_location, size_location, value_location] = &self.locations;
+            gl.uniform_1_i32_slice(pattern_location.as_ref(), &pattern);
+            gl.uniform_2_i32(size_location.as_ref(), width as i32, height as i32);
+            // Each value the pattern holds, once, lowest first.
+            let mut held = [false; 256];
+            for value in &stipple.values {
+                held[usize::from(*value)] = true;
+            }
+            let values = (0..=u8::MAX).filter(|value| held[usize::from(*value)]);
             for value in values {
                 gl.uniform_1_i32(value_location.as_ref(), i32::from(value));
                 gl.stencil_func(glow::ALWAYS, i32::from(value), mask);
