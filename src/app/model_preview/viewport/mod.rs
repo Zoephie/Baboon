@@ -282,7 +282,8 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
                 continue;
             }
             let axis_deltas = marker_axis_screen_deltas(&camera, axes);
-            draw_marker_axes(&painter, projected.pos, axis_deltas);
+            let dimmed = !marker_shown(marker, &state.region_selections);
+            draw_marker_axes(&painter, projected.pos, axis_deltas, dimmed);
             if hover_pos.is_some_and(|pos| marker_axes_hovered(pos, projected.pos, axis_deltas)) {
                 draw_preview_hover_label(
                     &painter,
