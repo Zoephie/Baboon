@@ -236,8 +236,10 @@ pub(in crate::app) fn draw_folder_browser_pane(
     let scan_failure = cx.model.kits[kit_index].index_jobs.scan_failure_at(generation);
     let table_keywords = cx.model.kits[kit_index].keywords.snapshot();
     let table_catalog = Arc::clone(&cx.model.keyword_catalog);
-    let keyword_reads: crate::app::ui_kit::search_field::KeywordReads =
-        (&cx.model.kits[kit_index].keywords, &cx.model.keyword_catalog);
+    let keyword_reads = crate::app::ui_kit::search_field::KeywordReads {
+        store: &cx.model.kits[kit_index].keywords,
+        catalog: &cx.model.keyword_catalog,
+    };
     let source = cx.model.kits[kit_index].source.as_ref();
     let (bitmap_library, model_library) = (&mut view.bitmap_browser, &mut view.model_browser);
 
@@ -1058,7 +1060,10 @@ fn draw_kit_browser_inner(
             &mut view.browser.filter,
             &mut view.browser.keyword_terms,
             &view.browser.search_scope.hint(),
-            Some((&cx.model.kits[kit_index].keywords, &cx.model.keyword_catalog)),
+            Some(crate::app::ui_kit::search_field::KeywordReads {
+                store: &cx.model.kits[kit_index].keywords,
+                catalog: &cx.model.keyword_catalog,
+            }),
             view.browser.search_scope.keywords,
         );
         if let Some(warning) = browser::browser_filter_warning(&view.browser.filter) {
