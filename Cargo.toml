@@ -22,7 +22,6 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
-atomic-write-file = "0.3"
 blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "b4e48a98327a8cc42363a32cc1c968ef1de3028a", features = ["audio", "iostore", "halo5"] }
 directories = "6"
 display-info = "0.5"
