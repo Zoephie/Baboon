@@ -830,13 +830,10 @@ fn a_color_is_overridden_and_repicked_through_the_color_picker() {
 
     // Type a hex colour into the picker and press OK.
     let mut color_popup = Some(popup);
-    let mut swatches = default_color_swatches();
-    let mut last_dir = None;
+    let swatches = default_color_swatches();
     let mut result = None;
     let mut draw = |ui: &mut egui::Ui| {
-        if let Some(done) =
-            draw_color_popup(ui.ctx(), &mut color_popup, &mut swatches, &mut last_dir)
-        {
+        if let (Some(done), _) = draw_color_popup(ui.ctx(), &mut color_popup, &swatches, &None) {
             result = Some(done);
         }
     };

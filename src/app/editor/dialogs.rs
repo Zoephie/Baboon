@@ -245,15 +245,21 @@ fn color_result_ops(result: ColorPopupResult) -> Option<(String, &'static str, D
 
 impl Dialog for ColorPopupWindow {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
-        let mut swatches = cx.model.prefs.custom_color_swatches.clone();
-        let mut palette_dir = cx.model.prefs.palette_last_dir.clone();
-        let result = draw_color_popup(cx.egui, &mut self.popup, &mut swatches, &mut palette_dir);
-        if swatches != cx.model.prefs.custom_color_swatches
-            || palette_dir != cx.model.prefs.palette_last_dir
-        {
+        // The palette is read in place; only a change is copied out.
+        let (result, palette) = draw_color_popup(
+            cx.egui,
+            &mut self.popup,
+            &cx.model.prefs.custom_color_swatches,
+            &cx.model.prefs.palette_last_dir,
+        );
+        if let Some(PaletteChange { swatches, last_dir }) = palette {
             cx.edit_prefs(move |prefs| {
-                prefs.custom_color_swatches = swatches;
-                prefs.palette_last_dir = palette_dir;
+                if let Some(swatches) = swatches {
+                    prefs.custom_color_swatches = swatches;
+                }
+                if let Some(last_dir) = last_dir {
+                    prefs.palette_last_dir = last_dir;
+                }
             });
         }
         if let Some(result) = result {
