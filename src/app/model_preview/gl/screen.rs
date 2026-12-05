@@ -44,6 +44,7 @@ pub(in crate::app::model_preview) unsafe fn screen_program(
         FAILED.with(|failed| failed.borrow_mut().insert(fragment.to_owned()));
         None
     };
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let stages = [
             (glow::VERTEX_SHADER, COMPOSITE_VERTEX),
@@ -71,6 +72,7 @@ mod gl_tests {
         const FINE: &str = "#version 410 core\nout vec4 colour;\nvoid main() { colour = vec4(1.0); }\n";
         let gl = headless_gl();
         let failed = |fragment: &str| FAILED.with(|failed| failed.borrow().contains(fragment));
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             assert!(screen_program(&gl, BROKEN).is_none());
             assert!(failed(BROKEN), "the failure is remembered");

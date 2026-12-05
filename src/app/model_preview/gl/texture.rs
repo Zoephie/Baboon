@@ -22,6 +22,7 @@ use super::super::common::image::{Image, ImageTexels, Sampler};
 pub(in crate::app::model_preview) unsafe fn upload_placeholder_texture(
     gl: &glow::Context,
 ) -> Option<glow::NativeTexture> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe { upload_solid(gl, glow::TEXTURE_2D, [255, 255, 255, 255]) }
 }
 
@@ -37,6 +38,7 @@ pub(in crate::app::model_preview) unsafe fn upload_solid(
     target: u32,
     color: [u8; 4],
 ) -> Option<glow::NativeTexture> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let texture = gl.create_texture().ok()?;
         gl.bind_texture(target, Some(texture));
@@ -97,6 +99,7 @@ pub(in crate::app::model_preview) unsafe fn upload_image(
     gl: &glow::Context,
     image: &Image,
 ) -> Option<glow::NativeTexture> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let texture = upload_image_linear(gl, image, ImageTexels::Linear, None, None)?;
         if let Image::Cube { .. } = image {
@@ -122,6 +125,7 @@ pub(in crate::app::model_preview) unsafe fn upload_image(
 pub(in crate::app::model_preview) unsafe fn upload_black_flat(
     gl: &glow::Context,
 ) -> Option<glow::NativeTexture> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe { upload_solid(gl, glow::TEXTURE_2D, [0, 0, 0, 255]) }
 }
 
@@ -134,6 +138,7 @@ pub(in crate::app::model_preview) unsafe fn upload_black_flat(
 pub(in crate::app::model_preview) unsafe fn upload_black_cube(
     gl: &glow::Context,
 ) -> Option<glow::NativeTexture> {
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe { upload_solid(gl, glow::TEXTURE_CUBE_MAP, [0, 0, 0, 255]) }
 }
 
@@ -164,6 +169,7 @@ pub(in crate::app::model_preview) unsafe fn gen3_apply_sampler(
         BitmapFilterMode::Anisotropic4Expensive => (glow::LINEAR_MIPMAP_LINEAR, glow::LINEAR, 4.0),
         _ => (glow::LINEAR_MIPMAP_LINEAR, glow::LINEAR, 1.0),
     };
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         gl.tex_parameter_i32(target, glow::TEXTURE_MIN_FILTER, minify as i32);
         gl.tex_parameter_i32(target, glow::TEXTURE_MAG_FILTER, magnify as i32);
@@ -223,6 +229,7 @@ pub(in crate::app::model_preview) unsafe fn bind_sampler(
     fallbacks: SamplerFallbacks,
 ) {
     use crate::core::hlsl::parse::TextureKind;
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         match kind {
             TextureKind::Line => gl.bind_texture(glow::TEXTURE_1D, texture),
@@ -267,6 +274,7 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
     // them, the max level set below stops sampling at the last, so generating
     // the chain first only to write over it was most of an upload's time. A
     // volume takes no stored mips, and always generates.
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     let finish = |target, generate: bool| unsafe {
         if generate {
             gl.generate_mipmap(target);
@@ -278,6 +286,7 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
         );
         gl.tex_parameter_i32(target, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
     };
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         let texture = gl.create_texture().ok()?;
         match image {
@@ -461,6 +470,7 @@ mod tests {
             eprintln!("skipped: GL {}.{}", version.major, version.minor);
             return;
         }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let max_level = |mips: Option<&[Image]>| unsafe {
             let texture = upload_image_linear(&gl, &flat(8), ImageTexels::Linear, mips, None).unwrap();
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));

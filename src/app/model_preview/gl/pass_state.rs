@@ -215,6 +215,7 @@ impl PassState {
     /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn apply(&self, gl: &glow::Context) {
         for call in &self.calls {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             unsafe {
                 match *call {
                     StateCall::Enable(capability) => gl.enable(capability),
