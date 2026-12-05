@@ -983,9 +983,14 @@ fn block_element_remap(tag: &TagFile, op: &BlockOp) -> Result<Option<BlockElemen
         return Ok(None);
     };
     let len = block.len();
-    // Validate clipboard commands before deleting/replacing anything. Preserve
-    // the ability to repair existing over-limit blocks without growing them.
+    // Validate every op that grows the block before deleting/replacing
+    // anything, so the limit holds here and not only where a caller gated
+    // it. Preserve the ability to repair existing over-limit blocks without
+    // growing them.
     let next_len = match &op.kind {
+        BlockOpKind::Add | BlockOpKind::Insert(_) | BlockOpKind::Duplicate(_) => {
+            Some(len.saturating_add(1))
+        }
         BlockOpKind::Paste { elements, .. } | BlockOpKind::Duplicates { elements, .. } => {
             Some(len.saturating_add(elements.len()))
         }
@@ -1568,6 +1573,25 @@ mod tests {
         assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().len(), 1);
     }
 
+    /// The shared entry point holds a block's limit for the ops that grow it
+    /// by one as well as for clipboard ops: a full block refuses Add, Insert
+    /// and Duplicate and is left as it was, whatever its caller gated.
+    #[test]
+    fn a_full_block_refuses_add_insert_and_duplicate() {
+        let mut tag = TagFile::new(crate::core::test_kits::definitions().join("halo2_mcc/new_hud_definition.json")).unwrap();
+        let add = |tag: &mut TagFile, path: &str| apply_one_block_op(tag,
+            &BlockOp { path: path.to_owned(), kind: BlockOpKind::Add });
+        add(&mut tag, "bitmap widgets").unwrap();
+        let path = "bitmap widgets[0]/effect";
+        add(&mut tag, path).unwrap();
+        assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().definition().max_count(), 1);
+        for kind in [BlockOpKind::Add, BlockOpKind::Insert(0), BlockOpKind::Duplicate(0)] {
+            let result = apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(), kind });
+            assert!(result.as_ref().is_err_and(|error| error.contains("maximum of 1")), "{result:?}");
+            assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().len(), 1);
+        }
+    }
+
     #[test]
     fn entry_replacement_preserves_links_and_whole_block_replacement_clears_them() {
         for whole_block in [false, true] {
@@ -1685,19 +1709,37 @@ mod tests {
 
     /// Bits past the block's end stand for no element: they stay put, and a
     /// bit pushed past the field's width is dropped rather than wrapped.
+    ///
+    /// `basic block` holds at most 4, and an op refuses to grow it past
+    /// that, so the oversized block is built and the insert made through the
+    /// engine, then remapped as an Insert op remaps.
     #[test]
     fn block_flags_past_the_block_or_the_width() {
         let mut tag = test_tag();
-        add_basic_elements(&mut tag, 8);
+        let grow = |tag: &mut TagFile, insert_at: Option<usize>| {
+            let mut root = tag.root_mut();
+            let mut field = root.field_path_mut("basic block").unwrap();
+            let mut block = field.as_block_mut().unwrap();
+            match insert_at {
+                Some(at) => block.insert_element(at).unwrap(),
+                None => _ = block.add_element(),
+            }
+        };
+        for _ in 0..8 {
+            grow(&mut tag, None);
+        }
         // Element 7 set, plus (where the field is wide enough) bit 9, which no
         // element has.
         apply_field_edit(&mut tag, "byte block flags", &(1 << 7).to_string()).unwrap();
         for name in ["word block flags", "dword block flags"] {
             apply_field_edit(&mut tag, name, &((1 << 7) | (1 << 9)).to_string()).unwrap();
         }
-        apply_one_block_op(
+        grow(&mut tag, Some(0));
+        remap_block_index_references(
             &mut tag,
-            &BlockOp { path: "basic block".to_owned(), kind: BlockOpKind::Insert(0) },
+            "basic block",
+            &BlockElementRemap::inserted(8, 0, 1).excluding_new_elements(0..1),
+            &Default::default(),
         )
         .unwrap();
         let [byte, word, dword] = test_flags(&tag);
