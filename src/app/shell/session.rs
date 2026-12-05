@@ -808,10 +808,7 @@ impl Baboon {
             return None;
         }
         let source = self.model.source()?;
-        let TagSource::LooseFolder { root, .. } = &source.source else {
-            return None;
-        };
-        let root = fs::canonicalize(root).ok()?;
+        let root = fs::canonicalize(source.source.loose_root()?).ok()?;
         let path = fs::canonicalize(path).ok()?;
         if !path.starts_with(&root) {
             return None;

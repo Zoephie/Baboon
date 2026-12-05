@@ -128,10 +128,7 @@ impl Baboon {
         let source_len = kit
             .source
             .as_ref()
-            .map(|source| match source.source {
-                TagSource::LooseFolder { .. } => 0,
-                _ => source.full_entry_set().len(),
-            })
+            .map(|source| if source.source.is_loose_folder() { 0 } else { source.full_entry_set().len() })
             .unwrap_or(0);
         let generation = kit.generation;
         if pane.cached_generation != generation || pane.cached_source_len != source_len {
@@ -1359,7 +1356,7 @@ fn draw_kit_browser_inner(
                 } else {
                     match mode {
                         BrowserMode::Flat | BrowserMode::Folders => {
-                            if let TagSource::LooseFolder { .. } = &source.source {
+                            if source.source.is_loose_folder() {
                                 let cx = TreeDrawCx {
                                     entries: &source.entries,
                                     selected: selected.as_deref(),

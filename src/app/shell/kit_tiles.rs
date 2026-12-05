@@ -535,7 +535,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
 fn is_campaign_evolved(kit: &Kit) -> bool {
     kit.source
         .as_ref()
-        .is_some_and(|source| matches!(&source.source, TagSource::IoStoreContainerSet { .. }))
+        .is_some_and(|source| source.source.is_container_set())
 }
 
 /// Draw every open kit as a tiled workspace. Dragging a game tab against a

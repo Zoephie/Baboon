@@ -318,7 +318,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             let writable = self.cx.model.kits[self.kit_index]
                 .source
                 .as_ref()
-                .is_some_and(|source| matches!(source.source, TagSource::LooseFolder { .. }))
+                .is_some_and(|source| source.source.is_loose_folder())
                 && !self.cx.model.editing_kit_is_read_only(self.kit_index);
             if let Some(action) = crate::app::browser::drag_move::drop_target(
                 ctx,
@@ -350,7 +350,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
                 crate::app::browser::style_tag_context_menu(ui);
                 if is_folder_pane_key(&key) {
                     if crate::app::browser::context_menu_button(ui,"Reveal in Browser").clicked() {self.reveal=Some(key.clone());close_menu(ui);}
-                    let loose=self.cx.model.kits[self.kit_index].source.as_ref().is_some_and(|source|matches!(source.source,TagSource::LooseFolder {..}));
+                    let loose=self.cx.model.kits[self.kit_index].source.as_ref().is_some_and(|source|source.source.is_loose_folder());
                     if ui.add_enabled_ui(loose,|ui|crate::app::browser::context_menu_button(ui,crate::app::browser::actions::folder_opener_label())).inner
                         .on_disabled_hover_text("This folder is inside a container and has no folder on disk").clicked() {self.reveal_in_explorer=Some(key.clone());close_menu(ui);}
                     ui.separator();

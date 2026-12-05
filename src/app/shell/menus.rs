@@ -638,7 +638,7 @@ fn draw_tools_menu(cx: &Ctx, ui: &mut Ui) {
     let can_fix_dependencies = has_current
         && cx
             .model.source()
-            .is_some_and(|source| matches!(source.source, TagSource::LooseFolder { .. }));
+            .is_some_and(|source| source.source.is_loose_folder());
     if icon_text_button(ui, ButtonIcon::FixDependencies, "Fix Tag Dependencies", can_fix_dependencies)
         .clicked()
     {
@@ -677,10 +677,7 @@ fn draw_tools_menu(cx: &Ctx, ui: &mut Ui) {
         // Loose folders and Campaign Evolved containers can
         // both be indexed; cache sources cannot.
         let indexable = cx.model.source().is_some_and(|source| {
-            matches!(
-                source.source,
-                TagSource::LooseFolder { .. } | TagSource::IoStoreContainerSet { .. }
-            )
+            source.source.is_loose_folder() || source.source.is_container_set()
         });
         let has_index = cx
             .model.source()
@@ -708,7 +705,7 @@ fn draw_tools_menu(cx: &Ctx, ui: &mut Ui) {
     // cached index file.
     let can_regen = cx
         .model.source()
-        .map(|s| matches!(s.source, TagSource::LooseFolder { .. }) && s.game.is_some())
+        .map(|s| s.source.is_loose_folder() && s.game.is_some())
         .unwrap_or(false);
     if ui
         .add_enabled(
@@ -722,7 +719,7 @@ fn draw_tools_menu(cx: &Ctx, ui: &mut Ui) {
         cx.send(AppAction::RegenerateTagIndex);
     }
     let can_refresh_browser = cx.model.source().is_some_and(|source| {
-        matches!(source.source, TagSource::LooseFolder { .. }) && source.game.is_some()
+        source.source.is_loose_folder() && source.game.is_some()
     });
     if ui
         .add_enabled(

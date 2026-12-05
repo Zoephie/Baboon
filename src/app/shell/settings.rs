@@ -1633,9 +1633,7 @@ impl Baboon {
                     .iter()
                     .enumerate()
                     .filter(|(_, kit)| {
-                        kit.source.as_ref().is_some_and(|source| {
-                            matches!(&source.source, TagSource::IoStoreContainerSet { .. })
-                        })
+                        kit.source.as_ref().is_some_and(|source| source.source.is_container_set())
                     })
                     .map(|(index, _)| index)
                     .collect();
