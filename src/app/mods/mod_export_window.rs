@@ -46,6 +46,19 @@ impl DiffNode {
     }
 }
 
+/// What every part of a reviewed tag's diff is drawn with: the tag's names,
+/// group and game, the definitions, the expert flag, and the id scope that
+/// keeps one row's widgets apart from another's.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct DiffDraw<'a> {
+    pub(in crate::app) names: &'a TagNameIndex,
+    pub(in crate::app) group_tag: u32,
+    pub(in crate::app) game: Option<GameId>,
+    pub(in crate::app) definitions_root: Option<&'a Path>,
+    pub(in crate::app) expert_mode: bool,
+    pub(in crate::app) scope: &'a str,
+}
+
 impl Baboon {
     /// Split a diff path into the element it belongs to and the field within
     /// it, so changes can be grouped under one heading per element.
@@ -236,19 +249,14 @@ impl Baboon {
     /// formatted, enums named and references resolved exactly as they are when
     /// editing, which is what makes the change inspectable rather than merely
     /// visible.
-    #[allow(clippy::too_many_arguments)]
     fn draw_diff_side(
         ui: &mut Ui,
         tag: &blam_tags::TagFile,
         path: &str,
         filter: &std::sync::Arc<FieldFilter>,
-        names: &TagNameIndex,
-        group_tag: u32,
-        game: Option<GameId>,
-        definitions_root: Option<&Path>,
-        expert_mode: bool,
-        scope: &str,
+        draw: DiffDraw<'_>,
     ) {
+        let DiffDraw { names, group_tag, game, definitions_root, expert_mode, scope } = draw;
         // The editor collects deferred edits as it draws. Nothing here is
         // editable, so they are collected into locals and dropped.
         let mut sinks = EditSinks::default();
@@ -286,17 +294,7 @@ impl Baboon {
     /// selector, so changes spanning elements 3 and 7 could never both be on
     /// screen. Each changed element gets its own section, which is what makes
     /// the whole change visible at once.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_mod_export_diff(
-        ui: &mut Ui,
-        diff: &ModRowDiff,
-        names: &TagNameIndex,
-        group_tag: u32,
-        game: Option<GameId>,
-        definitions_root: Option<&Path>,
-        expert_mode: bool,
-        scope: &str,
-    ) {
+    fn draw_mod_export_diff(ui: &mut Ui, diff: &ModRowDiff, draw: DiffDraw<'_>) {
         if let Some(error) = diff.error.as_deref() {
             ui.label(RichText::new(error).color(removed_text()).small());
             return;
@@ -321,18 +319,7 @@ impl Baboon {
             }
             Self::build_diff_tree(sections)
         });
-        Self::draw_diff_node(
-            ui,
-            tree,
-            0,
-            diff,
-            names,
-            group_tag,
-            game,
-            definitions_root,
-            expert_mode,
-            scope,
-        );
+        Self::draw_diff_node(ui, tree, 0, diff, draw);
         if diff.truncated {
             ui.add_space(4.0);
             ui.label(
@@ -382,31 +369,10 @@ impl Baboon {
     }
 
     /// One container and everything that changed inside it.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_diff_node(
-        ui: &mut Ui,
-        node: &DiffNode,
-        depth: usize,
-        diff: &ModRowDiff,
-        names: &TagNameIndex,
-        group_tag: u32,
-        game: Option<GameId>,
-        definitions_root: Option<&Path>,
-        expert_mode: bool,
-        scope: &str,
-    ) {
+    fn draw_diff_node(ui: &mut Ui, node: &DiffNode, depth: usize, diff: &ModRowDiff, draw: DiffDraw<'_>) {
+        let scope = draw.scope;
         for section in &node.sections {
-            Self::draw_diff_section(
-                ui,
-                section,
-                diff,
-                names,
-                group_tag,
-                game,
-                definitions_root,
-                expert_mode,
-                scope,
-            );
+            Self::draw_diff_section(ui, section, diff, draw);
         }
         for child in &node.children {
             // The editor's own container chrome, so a block in the review looks
@@ -423,36 +389,15 @@ impl Baboon {
                 true,
                 None,
                 |ui| {
-                    Self::draw_diff_node(
-                        ui,
-                        child,
-                        depth + 1,
-                        diff,
-                        names,
-                        group_tag,
-                        game,
-                        definitions_root,
-                        expert_mode,
-                        scope,
-                    );
+                    Self::draw_diff_node(ui, child, depth + 1, diff, draw);
                 },
             );
         }
     }
 
     /// One changed element, inside whatever container is already drawn around it.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_diff_section(
-        ui: &mut Ui,
-        section: &DiffSection,
-        diff: &ModRowDiff,
-        names: &TagNameIndex,
-        group_tag: u32,
-        game: Option<GameId>,
-        definitions_root: Option<&Path>,
-        expert_mode: bool,
-        scope: &str,
-    ) {
+    fn draw_diff_section(ui: &mut Ui, section: &DiffSection, diff: &ModRowDiff, draw: DiffDraw<'_>) {
+        let scope = draw.scope;
         let DiffSection {
             element,
             base_element,
@@ -540,12 +485,7 @@ impl Baboon {
                                             tag,
                                             path,
                                             filter,
-                                            names,
-                                            group_tag,
-                                            game,
-                                            definitions_root,
-                                            expert_mode,
-                                            &format!("{scope}|{side}"),
+                                            DiffDraw { scope: &format!("{scope}|{side}"), ..draw },
                                         ),
                                         None => {
                                             ui.label(
@@ -861,12 +801,14 @@ impl Dialog for ModExportDialog {
                                         Some(diff) => Baboon::draw_mod_export_diff(
                                             ui,
                                             diff,
-                                            names,
-                                            row.group_tag,
-                                            game,
-                                            definitions_root.as_deref(),
-                                            expert_mode,
-                                            &row.identity,
+                                            DiffDraw {
+                                                names,
+                                                group_tag: row.group_tag,
+                                                game,
+                                                definitions_root: definitions_root.as_deref(),
+                                                expert_mode,
+                                                scope: &row.identity,
+                                            },
                                         ),
                                         None => {
                                             ui.label(
@@ -1465,12 +1407,14 @@ mod tests {
                     Baboon::draw_mod_export_diff(
                         ui,
                         &diff,
-                        &TagNameIndex::default(),
-                        u32::from_be_bytes(*b"scnr"),
-                        None,
-                        None,
-                        false,
-                        "review",
+                        DiffDraw {
+                            names: &TagNameIndex::default(),
+                            group_tag: u32::from_be_bytes(*b"scnr"),
+                            game: None,
+                            definitions_root: None,
+                            expert_mode: false,
+                            scope: "review",
+                        },
                     );
                 });
             });
