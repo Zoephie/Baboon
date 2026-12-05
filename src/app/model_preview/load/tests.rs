@@ -831,7 +831,7 @@ fn overlays_landing_keep_the_variant_chosen() {
     };
     assert_eq!(
         super::super::selection::detect_active_variant(data, state),
-        Some(chosen)
+        super::super::selection::ActiveVariant::of(chosen)
     );
 }
 

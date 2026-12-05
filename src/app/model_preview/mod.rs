@@ -130,7 +130,7 @@ use renderer::{
     model_gl_notes, paint_model_gl, preview_background,
 };
 use selection::{
-    compute_variant_selection, default_permutation, default_variant_index, detect_active_variant,
+    ActiveVariant, compute_variant_selection, default_permutation, default_variant_index, detect_active_variant,
     is_model_physics_overlay_region, normalized_new_variant_name, reset_model_preview_selection,
     selected_variant_regions,
 };

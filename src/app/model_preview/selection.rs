@@ -141,30 +141,56 @@ fn default_permutation_of(region: &RenderModelPreviewRegion) -> &str {
         .map_or("", String::as_str)
 }
 
-/// Reverse-sync: which variant choice (`None` = `<None>`/base, `Some(idx)` =
-/// a named variant) the live region selection currently matches, or `None` if
-/// it matches no known variant ("(custom)"). Checks the active selection first
-/// so an exact match stays put.
+/// Which variant the live region selection matches.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::app::model_preview) enum ActiveVariant {
+    /// `<None>`: the base selection, no variant.
+    Base,
+    /// The named variant at this index.
+    Variant(usize),
+    /// No known variant: "(custom)".
+    Custom,
+}
+
+impl ActiveVariant {
+    /// The variant `choice` names: none for the base selection.
+    pub(in crate::app::model_preview) fn of(choice: Option<usize>) -> Self {
+        choice.map_or(Self::Base, Self::Variant)
+    }
+
+    /// The choice it is, as `selected_variant` holds it; none when custom.
+    pub(in crate::app::model_preview) fn choice(self) -> Option<Option<usize>> {
+        match self {
+            Self::Base => Some(None),
+            Self::Variant(index) => Some(Some(index)),
+            Self::Custom => None,
+        }
+    }
+}
+
+/// Reverse-sync: which variant the live region selection currently matches,
+/// or [`ActiveVariant::Custom`] when it matches no known variant. Checks the
+/// active selection first so an exact match stays put.
 pub(super) fn detect_active_variant(
     data: &ModelPreviewData,
     state: &ModelPreviewState,
-) -> Option<Option<usize>> {
+) -> ActiveVariant {
     let matches =
         |choice: Option<usize>| selection_matches(data, choice, &state.region_selections);
     let current = state.selected_variant;
     if matches(current) {
-        return Some(current);
+        return ActiveVariant::of(current);
     }
     if current.is_some() && matches(None) {
-        return Some(None);
+        return ActiveVariant::Base;
     }
     for idx in 0..data.variants.len() {
         let choice = Some(idx);
         if choice != current && matches(choice) {
-            return Some(choice);
+            return ActiveVariant::Variant(idx);
         }
     }
-    None // matches no known variant → "(custom)"
+    ActiveVariant::Custom
 }
 
 pub(super) fn selected_variant_regions(
