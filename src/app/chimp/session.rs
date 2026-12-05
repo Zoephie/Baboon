@@ -450,10 +450,6 @@ impl Baboon {
         false
     }
 
-
-
-
-
     fn restore_chimp_recovery(&mut self, kit_index: usize, world: &Arc<World>) {
         let (directory, manifest) = match self.model.load_chimp_recovery_manifest(kit_index) {
             Ok(Some(found)) => found,
@@ -698,8 +694,6 @@ impl Baboon {
         }
         Ok(())
     }
-
-
 
     pub(in crate::app) fn open_chimp_discard_prompt(
         &mut self,

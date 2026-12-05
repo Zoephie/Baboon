@@ -28,7 +28,6 @@ pub(in crate::app) enum ChimpSaveAction {
 
 impl Baboon {
 
-
     pub(in crate::app) fn open_chimp_save_dialog(&mut self, kit_index: usize) {
         self.open_chimp_save_dialog_with_pending(kit_index, None);
     }
@@ -54,8 +53,6 @@ impl Baboon {
             pending_close_action: None,
         });
     }
-
-
 
     fn open_chimp_save_dialog_with_pending(
         &mut self,
@@ -191,7 +188,6 @@ impl Baboon {
         }
     }
 
-
     /// Run the close a save was for, or ask again about what is still
     /// modified. `failure` is why the save did not happen, `None` when it
     /// did: the prompt then says the packages left were edited while it ran,
@@ -216,8 +212,6 @@ impl Baboon {
             self.open_chimp_discard_prompt(kit_index, packages, Some(action), Some(reason));
         }
     }
-
-
 
     /// Start a Chimp save. Returns false when nothing was started, in which
     /// case a pending close is the caller's to settle now; otherwise it is
@@ -1186,7 +1180,6 @@ impl Model {
                 .unwrap_or_else(|| root.clone()),
         )
     }
-
 
     /// Rebuild every dirty package in the kit, recording the edit count each
     /// was rebuilt at.
