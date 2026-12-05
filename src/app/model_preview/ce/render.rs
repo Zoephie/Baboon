@@ -15,6 +15,7 @@ use super::draw::{
 use super::lights::CePointBinds;
 use super::slot::CeSlot;
 use crate::app::model_preview::common::sprite_gl::{draw_flare_sprites, sprite_occlusion};
+use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
 
 /// Halo CE's own part of the dx9 shading: its flags and effects, its
@@ -24,7 +25,7 @@ use eframe::glow::{self, HasContext as _};
 pub(in crate::app::model_preview) struct CeGame {
     slots: GameSlots<CeSlot>,
     /// The `effect` shader's program, made on first use.
-    effect_gl: Option<Option<CeEffectGl>>,
+    effect_gl: Tried<CeEffectGl>,
     /// Its passes' point lights.
     points: CePointBinds,
 }

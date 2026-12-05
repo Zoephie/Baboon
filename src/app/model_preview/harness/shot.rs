@@ -339,15 +339,8 @@ pub(super) fn render(
 
 /// `shot`'s model loaded, posed and set as `options` say, and its frame.
 pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot, options: &ShotOptions) -> ShotFrame {
-    let names = match source {
-        TagSource::LooseFolder {
-            definitions_root, ..
-        } => TagNameIndex::load_game(definitions_root, options.game).unwrap(),
-        _ => unreachable!(),
-    };
-    let TagSource::LooseFolder { root, .. } = source else {
-        unreachable!()
-    };
+    let names = TagNameIndex::load_game(source.definitions_root().unwrap(), options.game).unwrap();
+    let root = source.loose_root().unwrap();
     // A sky has a render_model and nothing above it.
     let file = root.join(format!("{}.model", shot.model.replace('\\', "/")));
     let (extension, group) = if let Some(kind) = shot.kind.clone().or_else(|| options.kind.clone())
@@ -1382,9 +1375,7 @@ fn without_game_shaders_no_game_pass_draws() {
         let Some(source) = super::kit::kit_source(game) else {
             continue;
         };
-        let TagSource::LooseFolder { root, .. } = &source else {
-            unreachable!()
-        };
+        let root = source.loose_root().unwrap();
         let data = super::kit::kit_preview(root, game, model, "vehicle", *b"vehi");
         let textures = materials::resolve_model_textures(&source, None, &data.preview.materials, true);
         assert!(

@@ -921,14 +921,8 @@ pub(in crate::app::model_preview) fn read_opened_tag(
         // classic (H2/CE) tag has no self-describing layout for
         // `TagFile::read_from_bytes` to find.
         Some(Ok(bytes)) => {
-            let (game, definitions_root) = match source {
-                TagSource::LooseFolder {
-                    game,
-                    definitions_root,
-                    ..
-                } => (*game, Some(definitions_root.as_path())),
-                _ => (None, None),
-            };
+            let definitions_root = source.definitions_root();
+            let game = if source.is_loose_folder() { source.game() } else { None };
             crate::core::source::read_tag_from_bytes(
                 &bytes,
                 game,

@@ -138,11 +138,7 @@ impl RenderCore {
         own: &dyn Dx9Binds,
     ) -> bool {
         unsafe {
-            let Some((framebuffer, _)) = *self
-                .dx9
-                .shadow_map
-                .get_or_insert_with(|| make_shadow_map(gl))
-            else {
+            let Some(&mut (framebuffer, _)) = self.dx9.shadow_map.get_or_try(|| make_shadow_map(gl)) else {
                 return false;
             };
             // The passes bind the light from it, here and in a later apply.

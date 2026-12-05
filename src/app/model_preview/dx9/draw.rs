@@ -21,6 +21,7 @@ use super::super::{
 use super::binds::Dx9Binds;
 use super::shadow::{SHADOW_MAP_UNIT, ShadowStyle, shadow_matrix};
 use crate::core::h2_pixel_shader::SamplerKind;
+use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -49,10 +50,9 @@ pub(in crate::app::model_preview) struct Dx9Gl {
     pub(in crate::app::model_preview) target_failures: TargetFailures,
     /// The gel and `H2GelRows` of the frustum light drawing now.
     pub(in crate::app::model_preview) gel_now: Option<(Option<glow::NativeTexture>, [[f32; 4]; 4])>,
-    /// Made on first use; `Some(None)` once making it failed, so a driver
-    /// that cannot is not asked again (and nothing leaks) every frame.
-    pub(in crate::app::model_preview) shadow_map:
-        Option<Option<(glow::NativeFramebuffer, glow::NativeTexture)>>,
+    /// Made on first use; `Failed` once making it failed, so a driver that
+    /// cannot is not asked again (and nothing leaks) every frame.
+    pub(in crate::app::model_preview) shadow_map: Tried<(glow::NativeFramebuffer, glow::NativeTexture)>,
     /// The style of the self shadow drawn last, which its passes and a later
     /// apply bind the light from.
     pub(in crate::app::model_preview) shadow: Option<ShadowStyle>,
@@ -79,7 +79,7 @@ impl Dx9Gl {
             frame_copy: None,
             target_failures: TargetFailures::default(),
             gel_now: None,
-            shadow_map: None,
+            shadow_map: Tried::Untried,
             shadow: None,
         }
     }
@@ -739,7 +739,7 @@ impl RenderCore {
                 // A caster draws into the map: bound then, it would be read
                 // and written at once.
                 if pass.stage == Dx9VertexStage::ShadowMask
-                    && let Some(Some((_, map))) = self.dx9.shadow_map
+                    && let Some(&(_, map)) = self.dx9.shadow_map.made()
                 {
                     let location = program.location(gl, "u_shadow_map");
                     PassState::new()
@@ -923,7 +923,7 @@ mod tests {
             frame_copy: None,
             target_failures: TargetFailures::default(),
             gel_now: None,
-            shadow_map: None,
+            shadow_map: Tried::Untried,
             shadow: None,
         };
         let pass = Dx9DrawPass::new(Dx9VertexStage::CeMeter, "void main() {}".to_owned(), depth);

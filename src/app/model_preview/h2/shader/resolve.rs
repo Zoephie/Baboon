@@ -9,7 +9,7 @@ use super::super::super::materials::{
     DetailComposition, DetailFunction, MaterialTextures, ResolveCaches, SLOT_PARAMETERS,
     SlotBitmap, TextureSlot, cached_bitmap, decode_image,
 };
-use super::super::super::{TagFile, TagReader, TagSource, TagStruct, tag_path};
+use super::super::super::{TagFile, TagReader, TagStruct, tag_path};
 use super::super::shader::{
     h2_pass_needs_frame_texture, prepare_draw_pass, resolve_h2_layer_passes,
 };
@@ -278,7 +278,7 @@ fn prepare_h2_passes(
     camo_bump: Option<String>,
     decorator: Option<DecoratorSlot>,
 ) -> Result<Vec<Dx9DrawPass>, String> {
-    let TagSource::LooseFolder { root, .. } = &reader.source else {
+    let Some(root) = reader.source.loose_root() else {
         return Ok(Vec::new());
     };
     let load =

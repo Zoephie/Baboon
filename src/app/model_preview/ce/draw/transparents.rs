@@ -9,6 +9,7 @@ use super::super::super::{ModelGpuFrame, RenderCore, common};
 use super::effect_gl::CeEffectGl;
 use super::sprites::{CeGroup, ce_groups, ce_has_groups, ce_z_sort, draw_ce_group};
 use crate::app::model_preview::ce;
+use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
 
 /// Halo CE's transparents as `rasterizer_transparent_geometry_draw` draws
@@ -20,7 +21,7 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_transparents(
     frame: &ModelGpuFrame,
     slot: usize,
     ce: &mut ce::slot::CeSlot,
-    effect_gl: &mut Option<Option<CeEffectGl>>,
+    effect_gl: &mut Tried<CeEffectGl>,
     own: &dyn Dx9Binds,
 ) {
     enum Transparent {
@@ -32,8 +33,8 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_transparents(
         let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
         let mut groups = Vec::new();
         if core.draws_object_sprites(frame) && ce_has_groups(&frame.preview) {
-            core.sprite_gl
-                .get_or_insert_with(|| link_sprite_gl(gl, core.program));
+            let program = core.program;
+            core.sprite_gl.get_or_try(|| link_sprite_gl(gl, program));
             core.slots[slot].sync_sprite_textures(gl, frame);
             groups = ce_groups(gl, ce, frame, bones, &view);
         }
@@ -78,7 +79,7 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_transparents(
                     );
                 }
                 Transparent::Group(group) => {
-                    let Some(flares) = core.sprite_gl.as_ref().and_then(Option::as_ref) else {
+                    let Some(flares) = core.sprite_gl.made() else {
                         continue;
                     };
                     draw_ce_group(

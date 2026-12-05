@@ -17,7 +17,6 @@ use super::super::{
     TagReader, loose_weapon_paths, object_reference, tag_path,
 };
 use super::functions::{CeObjectFunctions, read_ce_forced_permutation, read_ce_object_functions};
-use crate::core::source::TagSource;
 use std::collections::HashMap;
 
 /// The stance a unit nobody is driving stands in.
@@ -314,7 +313,7 @@ pub(in crate::app::model_preview) fn list_ce_weapons(
 }
 
 fn equippable_of(reader: &TagReader, graph: &TagFile) -> Vec<CeEquippable> {
-    let TagSource::LooseFolder { root, .. } = &reader.source else {
+    let Some(root) = reader.source.loose_root() else {
         return Vec::new();
     };
     let mut equippable: Vec<_> = loose_weapon_paths(root)

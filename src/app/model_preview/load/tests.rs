@@ -1154,8 +1154,7 @@ fn entry(display_path: &str, tag: &TagFile, location: TagEntryLocation) -> TagEn
         key: format!("file:{display_path}"),
         display_path: crate::core::tag_path::relative_tag_path(Path::new(display_path)),
         group_tag: tag.header.group_tag,
-        group_name: display_path
-            .rsplit_once('.')
+        group_name: crate::core::tag_path::split_extension(display_path)
             .map(|(_, extension)| extension.to_owned()),
         location,
     }

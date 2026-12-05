@@ -2,7 +2,7 @@
 
 use super::super::{
     ModelPreviewData, RenderModelPreview, TagEntry, TagEntryLocation, TagFile, TagNameIndex,
-    TagSource, file_entry_key, group_tag_to_extension, model_preview_data, read_entry,
+    file_entry_key, group_tag_to_extension, model_preview_data, read_entry,
     resolve_tag_path,
 };
 use super::render_model::build_render_preview_at;
@@ -77,7 +77,7 @@ pub(super) fn read_model_render(
     if rel_path.trim().is_empty() {
         return Err("This model tag has an empty render model reference.".to_owned());
     }
-    let Some(TagSource::LooseFolder { root, .. }) = reader.map(|reader| &reader.source) else {
+    let Some(root) = reader.and_then(|reader| reader.source.loose_root()) else {
         return Err("Render model preview requires a loaded loose-folder editing kit.".to_owned());
     };
     let extension = names
