@@ -621,23 +621,20 @@ fn import_structure(
         "{stem}: {} vertices, {} triangles, {} portals",
         report.vertices, report.triangles, report.portals_written
     );
-    for note in material_notes(&report) {
-        summary.push_str("; ");
-        summary.push_str(note);
-    }
+    push_material_notes(&mut summary, &report);
     Ok((summary, entry, tag))
 }
 
-/// The report's notes about materials: shaders tool would not find (written
-/// as `shaders\invalid`), unknown material types, and materials given no
-/// sbsp material. The rest of `not_written` is blocks this importer does not
-/// fill, the same for every BSP, and stays out of the summary.
-fn material_notes(report: &blam_tags::sbsp_import::SbspReport) -> impl Iterator<Item = &str> {
-    report
-        .not_written
-        .iter()
-        .map(String::as_str)
-        .filter(|note| note.starts_with("material"))
+/// Append the report's notes about materials to `summary`: shaders tool
+/// would not find (written as `shaders\invalid`), unknown material types,
+/// and materials given no sbsp material. The report's `not_written` is
+/// blocks this importer does not fill, the same for every BSP, and stays
+/// out of the summary.
+fn push_material_notes(summary: &mut String, report: &blam_tags::sbsp_import::SbspReport) {
+    use std::fmt::Write as _;
+    for note in &report.material_notes {
+        let _ = write!(summary, "; {note}");
+    }
 }
 
 /// Every group descended from `render_method` in `game`, with the name its
@@ -703,15 +700,16 @@ mod tests {
     #[test]
     fn a_bsp_summary_names_its_unresolved_shaders_and_not_the_unfilled_blocks() {
         let report = blam_tags::sbsp_import::SbspReport {
-            not_written: vec![
-                "material render methods: unable to find shader (rock) anywhere, so they are shaders\\invalid".to_owned(),
-                "decorators".to_owned(),
-            ],
+            material_notes: vec![blam_tags::sbsp_import::MaterialNote::ShaderNotFound { shaders: vec!["rock".to_owned()] }],
+            not_written: vec!["decorators".to_owned()],
             ..Default::default()
         };
-        let notes: Vec<&str> = material_notes(&report).collect();
-        assert_eq!(notes.len(), 1);
-        assert!(notes[0].contains("unable to find shader (rock)"));
+        let mut summary = "bsp: 4 vertices".to_owned();
+        push_material_notes(&mut summary, &report);
+        assert!(summary.starts_with("bsp: 4 vertices; "), "{summary}");
+        assert!(summary.contains("unable to find shader (rock)"), "{summary}");
+        assert!(!summary.contains("decorators"), "{summary}");
+        assert_eq!(summary.matches("; ").count(), 1, "{summary}");
     }
 
     #[test]
