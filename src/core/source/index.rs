@@ -869,8 +869,6 @@ fn refresh_entry_index_remembering_non_tags(
         .unwrap_or(1);
     #[cfg(test)]
     let worker_count = ENTRY_REFRESH_WORKERS.with(std::cell::Cell::get).unwrap_or(worker_count);
-    let worker_count = worker_count.clamp(1, paths.len().max(1));
-    let chunk_size = paths.len().div_ceil(worker_count).max(1);
     let added = AtomicUsize::new(0);
     let updated = AtomicUsize::new(0);
     let checked = AtomicUsize::new(0);
@@ -881,117 +879,99 @@ fn refresh_entry_index_remembering_non_tags(
     // thread finished first.
     #[cfg(test)]
     let file_checks = ENTRY_REFRESH_FILE_CHECKS.with(|checks| checks.borrow().clone());
-    let chunks: Vec<ResolvedFiles> = std::thread::scope(|scope| -> Result<Vec<ResolvedFiles>> {
-        let mut handles = Vec::new();
-        for chunk in paths.chunks(chunk_size) {
-            let cache = CachedEntries { by_rel: &cached_by_rel, by_folded: &cached_by_folded, walked: &walked };
-            let added = &added;
-            let updated = &updated;
-            let checked = &checked;
+    let cache = CachedEntries { by_rel: &cached_by_rel, by_folded: &cached_by_folded, walked: &walked };
+    let chunks: Vec<ResolvedFiles> = super::tree::parallel_file_pass(&paths, worker_count, "entry index refresh", |chunk| -> Result<ResolvedFiles> {
+        let mut resolved = Vec::with_capacity(chunk.len());
+        for path in chunk {
+            let processed = checked.fetch_add(1, Ordering::Relaxed);
+            progress(EntryIndexScanProgress { processed, total, matched: 0 })?;
+            let rel = path.strip_prefix(root).unwrap_or(path.as_path());
+            let rel_exact = path_to_display(rel);
+            // Fingerprints are filed without case.
+            let rel_key = rel_exact.to_ascii_lowercase();
+            let cached = cache.entry_for(&rel_exact);
+            // Where the result is filed: the cached entry it stands
+            // for, so the merge below knows which one it replaced.
+            let slot = cached.map_or_else(|| rel_exact.clone(), |(spelling, _)| spelling.clone());
+            // A file that vanished since the walk, or is locked, is
+            // left out rather than failing the refresh; seen-but-absent
+            // counts it as removed, which is what it now is.
             #[cfg(test)]
-            let file_checks = file_checks.clone();
-            handles.push(scope.spawn(move || -> Result<ResolvedFiles> {
-                let mut resolved = Vec::with_capacity(chunk.len());
-                for path in chunk {
-                    let processed = checked.fetch_add(1, Ordering::Relaxed);
-                    progress(EntryIndexScanProgress { processed, total, matched: 0 })?;
-                    let rel = path.strip_prefix(root).unwrap_or(path.as_path());
-                    let rel_exact = path_to_display(rel);
-                    // Fingerprints are filed without case.
-                    let rel_key = rel_exact.to_ascii_lowercase();
-                    let cached = cache.entry_for(&rel_exact);
-                    // Where the result is filed: the cached entry it stands
-                    // for, so the merge below knows which one it replaced.
-                    let slot = cached.map_or_else(|| rel_exact.clone(), |(spelling, _)| spelling.clone());
-                    // A file that vanished since the walk, or is locked, is
-                    // left out rather than failing the refresh; seen-but-absent
-                    // counts it as removed, which is what it now is.
-                    #[cfg(test)]
-                    if let Some(checks) = &file_checks { checks.fetch_add(1, Ordering::Relaxed); }
-                    let fingerprint = match file_fingerprint(path) {
-                        Ok(fingerprint) => fingerprint,
-                        Err(error) if crate::core::source::skippable_file_error(&error) => continue,
-                        Err(error) => return Err(error),
-                    };
-                    // Matched ignoring case, but reused only when its key is
-                    // spelled as the file is now. A saved entry whose folder
-                    // differs in case (an earlier move can leave one) would
-                    // otherwise keep that spelling for good: Windows still finds
-                    // the file, so nothing ever corrected it, and every move's
-                    // check against the disk disagreed.
-                    if let (Some((_, cached)), Some(current)) = (cached, fingerprint.as_ref())
-                        && cached_fingerprints
-                            .get(&rel_key)
-                            .is_some_and(|cached_fp| cached_fp == current)
-                        // Exactly, separators too: a root typed with `/` and
-                        // one with `\` share a saved index on Windows, and a
-                        // key reused in the other spelling gave the file a
-                        // second key beside the one the browser builds.
-                        && cached.key == crate::core::tag_key::file_entry_key(path)
-                    {
-                        // The file is unchanged, but the names it was saved
-                        // under may not be: a session that fell back to
-                        // cross-game names, or a definitions update. A classic
-                        // kit picks a tag's layout by its group name, so a
-                        // stale one broke every read of it. Worked out again
-                        // from the group tag, which needs no read.
-                        let mut entry = cached.clone();
-                        entry.group_name = names.name_for(entry.group_tag).map(str::to_owned);
-                        entry.display_path = display_path_with_friendly_extension(rel, entry.group_tag, names);
-                        resolved.push((slot, Some(entry), false, None));
-                        continue;
-                    }
-                    // A file that was not a tag last time and has not changed
-                    // since is still not one: its header decides, nothing else.
-                    if cached.is_none()
-                        && let Some(current) = fingerprint
-                        && known_non_tags.get(&rel_exact) == Some(&current)
-                    {
-                        resolved.push((slot, None, false, Some((rel_exact, current))));
-                        continue;
-                    }
-                    let known = cached.is_some();
-                    let probed = match super::tree::loose_entry_from_walk(root, path, names) {
-                        Ok(probed) => probed,
-                        // A known tag that is there but can't be opened is
-                        // usually being saved by a tool right now: it keeps
-                        // its entry and old fingerprint, so the next refresh
-                        // reads it again, rather than counting as deleted.
-                        Err(error) if known && crate::core::source::skippable_file_error(&error) && !is_not_found(&error) => {
-                            resolved.push((slot, cached.map(|(_, entry)| entry.clone()), false, None));
-                            continue;
-                        }
-                        Err(error) if crate::core::source::skippable_file_error(&error) => continue,
-                        Err(error) => return Err(error),
-                    };
-                    match probed {
-                        Some(entry) => {
-                            if known {
-                                updated.fetch_add(1, Ordering::Relaxed);
-                            } else {
-                                added.fetch_add(1, Ordering::Relaxed);
-                            }
-                            resolved.push((slot, Some(entry), true, None));
-                        }
-                        None => {
-                            if known {
-                                updated.fetch_add(1, Ordering::Relaxed);
-                            }
-                            resolved.push((slot, None, known, fingerprint.map(|current| (rel_exact, current))));
-                        }
-                    }
+            if let Some(checks) = &file_checks { checks.fetch_add(1, Ordering::Relaxed); }
+            let fingerprint = match file_fingerprint(path) {
+                Ok(fingerprint) => fingerprint,
+                Err(error) if crate::core::source::skippable_file_error(&error) => continue,
+                Err(error) => return Err(error),
+            };
+            // Matched ignoring case, but reused only when its key is
+            // spelled as the file is now. A saved entry whose folder
+            // differs in case (an earlier move can leave one) would
+            // otherwise keep that spelling for good: Windows still finds
+            // the file, so nothing ever corrected it, and every move's
+            // check against the disk disagreed.
+            if let (Some((_, cached)), Some(current)) = (cached, fingerprint.as_ref())
+                && cached_fingerprints
+                    .get(&rel_key)
+                    .is_some_and(|cached_fp| cached_fp == current)
+                // Exactly, separators too: a root typed with `/` and
+                // one with `\` share a saved index on Windows, and a
+                // key reused in the other spelling gave the file a
+                // second key beside the one the browser builds.
+                && cached.key == crate::core::tag_key::file_entry_key(path)
+            {
+                // The file is unchanged, but the names it was saved
+                // under may not be: a session that fell back to
+                // cross-game names, or a definitions update. A classic
+                // kit picks a tag's layout by its group name, so a
+                // stale one broke every read of it. Worked out again
+                // from the group tag, which needs no read.
+                let mut entry = cached.clone();
+                entry.group_name = names.name_for(entry.group_tag).map(str::to_owned);
+                entry.display_path = display_path_with_friendly_extension(rel, entry.group_tag, names);
+                resolved.push((slot, Some(entry), false, None));
+                continue;
+            }
+            // A file that was not a tag last time and has not changed
+            // since is still not one: its header decides, nothing else.
+            if cached.is_none()
+                && let Some(current) = fingerprint
+                && known_non_tags.get(&rel_exact) == Some(&current)
+            {
+                resolved.push((slot, None, false, Some((rel_exact, current))));
+                continue;
+            }
+            let known = cached.is_some();
+            let probed = match super::tree::loose_entry_from_walk(root, path, names) {
+                Ok(probed) => probed,
+                // A known tag that is there but can't be opened is
+                // usually being saved by a tool right now: it keeps
+                // its entry and old fingerprint, so the next refresh
+                // reads it again, rather than counting as deleted.
+                Err(error) if known && crate::core::source::skippable_file_error(&error) && !is_not_found(&error) => {
+                    resolved.push((slot, cached.map(|(_, entry)| entry.clone()), false, None));
+                    continue;
                 }
-                Ok(resolved)
-            }));
+                Err(error) if crate::core::source::skippable_file_error(&error) => continue,
+                Err(error) => return Err(error),
+            };
+            match probed {
+                Some(entry) => {
+                    if known {
+                        updated.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        added.fetch_add(1, Ordering::Relaxed);
+                    }
+                    resolved.push((slot, Some(entry), true, None));
+                }
+                None => {
+                    if known {
+                        updated.fetch_add(1, Ordering::Relaxed);
+                    }
+                    resolved.push((slot, None, known, fingerprint.map(|current| (rel_exact, current))));
+                }
+            }
         }
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle
-                    .join()
-                    .map_err(|_| anyhow!("entry index refresh worker panicked"))?
-            })
-            .collect()
+        Ok(resolved)
     })?;
     progress(EntryIndexScanProgress { processed: total, total, matched: 0 })?;
 
