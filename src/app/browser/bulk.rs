@@ -602,25 +602,39 @@ fn run_files(
     // reviewed copy, which reads the kit itself, does the job.
     } else if let Some(done) = (request.action == BulkAction::Copy && complete)
         .then(|| {
-            crate::app::tag_ops::refactor::copy_items_to_free_targets(
+            // What the quick copy leaves in the snapshot goes back, for the
+            // reviewed copy below.
+            let mut snapshot = crate::app::tag_ops::refactor::RefactorSnapshot {
                 root,
-                &roots,
                 names,
                 game,
-                &mut previous,
-                &mut index,
+                all_entries: std::mem::take(&mut previous),
+                reverse_dependencies: index.take(),
+            };
+            let result = crate::app::tag_ops::refactor::copy_items_to_free_targets_in(
+                &mut snapshot,
+                &roots,
                 context,
                 "Copying Items",
                 tx,
-            )
+            );
+            previous = snapshot.all_entries;
+            index = snapshot.reverse_dependencies;
+            result
         })
         .transpose()?
         .flatten()
     {
         done
     } else {
-        folder_merge_ops::run_many(
-            root,
+        folder_merge_ops::run_many_in(
+            crate::app::tag_ops::refactor::RefactorSnapshot {
+                root,
+                names,
+                game,
+                all_entries: previous,
+                reverse_dependencies: index,
+            },
             &roots.clone(),
             moving,
             if moving {
@@ -628,10 +642,6 @@ fn run_files(
             } else {
                 "Copying Items"
             },
-            names,
-            game,
-            previous,
-            index,
             context,
             tx,
             true,
@@ -848,10 +858,8 @@ fn delete_files(
     let mut rebuilds = 0;
     let mut rebuilt: Option<String> = None;
     loop {
-        let (entries, mut index, mut changes) = refactor::prepare_tag_refactor_index_cancellable(
-            root,
+        let (entries, mut index, mut changes) = refactor::prepare_refactor_index(
             &source,
-            game,
             names,
             &previous,
             previous_index.take(),

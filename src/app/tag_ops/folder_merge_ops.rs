@@ -131,38 +131,6 @@ pub(in crate::app) fn run(
     run_batch(snapshot, &[(source, destination)], moving, label, context, tx, BatchMode::Summary)
 }
 
-/// [`run_many_in`] for a caller that has not captured a [`RefactorSnapshot`].
-/// Kept for the browser's bulk Move and Copy until they build one.
-pub(in crate::app) fn run_many(
-    root: &Path,
-    roots: &[(PathBuf, PathBuf)],
-    moving: bool,
-    label: &str,
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    previous_entries: Vec<TagEntry>,
-    previous_index: Option<ReverseDependencyIndex>,
-    context: &MergeContext,
-    tx: &Sender<WorkerMessage>,
-    items_review: bool,
-) -> Result<FolderRefactorFinished, String> {
-    run_many_in(
-        RefactorSnapshot {
-            root,
-            names,
-            game,
-            all_entries: previous_entries,
-            reverse_dependencies: previous_index,
-        },
-        roots,
-        moving,
-        label,
-        context,
-        tx,
-        items_review,
-    )
-}
-
 /// Move or copy every `(source, destination)` in `roots` as one batch.
 pub(in crate::app) fn run_many_in(
     snapshot: RefactorSnapshot<'_>,
@@ -198,32 +166,6 @@ enum BatchMode {
     /// `same_folder` for a rename proper (Bulk Rename); a single tag or
     /// folder Move or Rename may go anywhere in the kit.
     Renaming { same_folder: bool },
-}
-
-/// [`run_renames_in`] for a caller that has not captured a
-/// [`RefactorSnapshot`]. Kept for Bulk Rename until it builds one.
-pub(in crate::app) fn run_renames(
-    root: &Path,
-    roots: &[(PathBuf, PathBuf)],
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    previous_entries: Vec<TagEntry>,
-    previous_index: Option<ReverseDependencyIndex>,
-    context: &MergeContext,
-    tx: &Sender<WorkerMessage>,
-) -> Result<FolderRefactorFinished, String> {
-    run_renames_in(
-        RefactorSnapshot {
-            root,
-            names,
-            game,
-            all_entries: previous_entries,
-            reverse_dependencies: previous_index,
-        },
-        roots,
-        context,
-        tx,
-    )
 }
 
 /// Rename is collision-strict: a reviewed name is never silently merged,

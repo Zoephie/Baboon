@@ -720,24 +720,6 @@ pub(in crate::app) struct RefactorIndexChanges {
     pub(in crate::app) touched: HashSet<String>,
 }
 
-/// [`prepare_refactor_index`] for a caller that names the loose folder's
-/// tags folder and game apart from `source`; they are `source`'s own, so
-/// only `source` is read. Kept for the browser's bulk Delete until it calls
-/// [`prepare_refactor_index`].
-pub(in crate::app) fn prepare_tag_refactor_index_cancellable(
-    _root: &Path,
-    source: &TagSource,
-    _game: Option<GameId>,
-    names: &TagNameIndex,
-    previous_entries: &[TagEntry],
-    existing: Option<ReverseDependencyIndex>,
-    label: &str,
-    tx: &Sender<WorkerMessage>,
-    cancelled: &(impl Fn() -> bool + Sync),
-) -> Result<(Vec<TagEntry>, ReverseDependencyIndex, RefactorIndexChanges), String> {
-    prepare_refactor_index(source, names, previous_entries, existing, label, tx, cancelled)
-}
-
 /// The loose folder `source`'s entries and reverse-dependency index brought
 /// up to date with its files before a refactor: `existing` (or the saved
 /// index) refreshed, and every tag that changed since `previous_entries`
@@ -1176,36 +1158,9 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
 /// other are repointed at each other; a reference to anything else still
 /// names the original, which stays. `None` when a target is taken (or a
 /// tag isn't known), for the reviewed copy to handle.
-pub(in crate::app) fn copy_items_to_free_targets(
-    root: &Path,
-    roots: &[(PathBuf, PathBuf)],
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    existing_all_entries: &mut Vec<TagEntry>,
-    existing_reverse_dependencies: &mut Option<ReverseDependencyIndex>,
-    context: &super::folder_merge_ops::MergeContext,
-    label: &str,
-    tx: &Sender<WorkerMessage>,
-) -> Result<Option<FolderRefactorFinished>, String> {
-    // [`copy_items_to_free_targets_in`] for a caller that holds the entries
-    // and index apart; kept for the browser's bulk Copy until it builds a
-    // [`RefactorSnapshot`]. What the copy leaves in the snapshot goes back.
-    let mut snapshot = RefactorSnapshot {
-        root,
-        names,
-        game,
-        all_entries: std::mem::take(existing_all_entries),
-        reverse_dependencies: existing_reverse_dependencies.take(),
-    };
-    let result = copy_items_to_free_targets_in(&mut snapshot, roots, context, label, tx);
-    *existing_all_entries = snapshot.all_entries;
-    *existing_reverse_dependencies = snapshot.reverse_dependencies;
-    result
-}
-
-/// [`copy_items_to_free_targets`] on a captured [`RefactorSnapshot`]. Its
-/// entries and index are taken only once the quick copy goes ahead, so a
-/// `None` leaves them in `snapshot` for the reviewed copy.
+///
+/// The snapshot's entries and index are taken only once the quick copy goes
+/// ahead, so a `None` leaves them in `snapshot` for the reviewed copy.
 pub(in crate::app) fn copy_items_to_free_targets_in(
     snapshot: &mut RefactorSnapshot<'_>,
     roots: &[(PathBuf, PathBuf)],
@@ -1952,16 +1907,18 @@ mod tests {
             (first.clone(), made.join("a.model")),
             (second.clone(), blocker.join("inner").join("b.model")),
         ];
-        let mut entries = kit.entries();
-        let mut reverse_dependencies = None;
+        let names = kit.names();
+        let mut snapshot = RefactorSnapshot {
+            root: &kit.root,
+            names: &names,
+            game: Some(GameId::Halo3),
+            all_entries: kit.entries(),
+            reverse_dependencies: None,
+        };
         let (tx, _rx) = std::sync::mpsc::channel();
-        let result = copy_items_to_free_targets(
-            &kit.root,
+        let result = copy_items_to_free_targets_in(
+            &mut snapshot,
             &roots,
-            &kit.names(),
-            Some(GameId::Halo3),
-            &mut entries,
-            &mut reverse_dependencies,
             &super::super::folder_merge_ops::MergeContext::unreviewed(),
             "Copying",
             &tx,

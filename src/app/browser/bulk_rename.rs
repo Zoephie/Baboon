@@ -1612,13 +1612,15 @@ impl Baboon {
             self.spawn_job(
                 move || WorkerMessage::BrowserBulkFinished {
                     stamp,
-                    result: folder_merge_ops::run_renames(
-                        &root,
+                    result: folder_merge_ops::run_renames_in(
+                        crate::app::tag_ops::refactor::RefactorSnapshot {
+                            root: &root,
+                            names: &names,
+                            game,
+                            all_entries: entries,
+                            reverse_dependencies: dependencies,
+                        },
                         &roots,
-                        &names,
-                        game,
-                        entries,
-                        dependencies,
                         &context,
                         &tx,
                     )
@@ -2018,13 +2020,15 @@ mod tests {
             control: Arc::new(crate::app::tag_ops::folder_merge_review::MergeControl::default()),
             data: None,
         };
-        folder_merge_ops::run_renames(
-            &kit.root.clone(),
+        folder_merge_ops::run_renames_in(
+            crate::app::tag_ops::refactor::RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: GameId::from_id(kit.game),
+                all_entries: kit.entries(),
+                reverse_dependencies: Some(kit.index()),
+            },
             roots,
-            &kit.names(),
-            GameId::from_id(kit.game),
-            kit.entries(),
-            Some(kit.index()),
             &context,
             &tx,
         )
