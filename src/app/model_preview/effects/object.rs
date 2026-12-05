@@ -1,5 +1,6 @@
 //! The effects an object carries, with their markers and vectors.
 
+use crate::app::model_preview::common::marker::markers_named;
 use crate::app::model_preview::common::attached::attachments_of;
 use super::super::{RenderModelPreviewMarker, TagReader, object_reference};
 use super::events::{
@@ -152,9 +153,7 @@ pub(in crate::app::model_preview) fn part_markers(
     name: &str,
     once: bool,
 ) -> Vec<RenderModelPreviewMarker> {
-    let named = markers
-        .iter()
-        .filter(|marker| marker.name.eq_ignore_ascii_case(name));
+    let named = markers_named(markers, name);
     let named: Vec<_> = named.take(MOST_MARKERS).cloned().collect();
     if !named.is_empty() {
         return named;

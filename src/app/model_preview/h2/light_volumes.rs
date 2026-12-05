@@ -1,6 +1,7 @@
 //! Halo 2's `light_volume`: sprites strung along a marker's forward, each a
 //! quad facing the screen, stretched along the axis as the view turns side on.
 
+use crate::app::model_preview::common::marker::markers_named;
 use crate::app::model_preview::common::attached::attachment_refs;
 use std::sync::Arc;
 
@@ -237,9 +238,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
         let name = marker_name(attachment, "marker");
         // `sub_86F0D0`: none, or one of the four. A light's own volume is white.
         let change_color = function_slot_of(attachment, "change color").filter(|_| attached);
-        let named = markers
-            .iter()
-            .filter(|marker| marker.name.eq_ignore_ascii_case(&name));
+        let named = markers_named(markers, &name);
         for marker in named.take(if attached { usize::MAX } else { 1 }) {
             let (place, node) = frame(marker);
             found.push(H2LightVolume {

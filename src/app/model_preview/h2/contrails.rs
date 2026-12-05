@@ -2,6 +2,7 @@
 //! tag's `point states`, drawn as a ribbon. Unlike Halo 3's they keep coming
 //! from something standing still.
 
+use crate::app::model_preview::common::marker::markers_named;
 use crate::app::model_preview::common::attached::attachments_of;
 use std::sync::Arc;
 
@@ -215,9 +216,7 @@ pub(in crate::app::model_preview) fn read_h2_contrails(
             .map(Arc::new);
         let states = Arc::new(states);
         let name = marker_name(attachment, "marker");
-        for marker in markers
-            .iter()
-            .filter(|marker| marker.name.eq_ignore_ascii_case(&name))
+        for marker in markers_named(markers, &name)
         {
             let (place, node) = frame(marker);
             found.push(H2ContrailAt {

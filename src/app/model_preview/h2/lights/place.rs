@@ -1,5 +1,6 @@
 //! Placing Halo 2's flares and lights on an object's markers, and the function values that scale them.
 
+use crate::app::model_preview::common::marker::markers_named;
 use crate::app::model_preview::common::attached::attachment_refs;
 use super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::flares::{H2Flare, H2FlareAt, H2FlareEffect, read_h2_flare};
@@ -157,9 +158,7 @@ pub(in crate::app::model_preview) fn read_h2_flares(
             .read_string_id("primary scale")
             .unwrap_or_default();
         let change_color = function_slot_of(attachment, "change color");
-        let mut named = markers
-            .iter()
-            .filter(|marker| marker.name.eq_ignore_ascii_case(&name));
+        let mut named = markers_named(markers, &name);
         if group == light_group {
             let Some(marker) = named.next() else {
                 continue;

@@ -50,6 +50,19 @@ impl MarkerFrame {
     }
 }
 
+/// The markers of `markers` called `name`, letter case aside. An empty name
+/// matches a marker of no name, as the attachment, antenna, cloth and strip
+/// readers have always matched; [`MarkerFrame::find`] and the readers that
+/// take no name as the origin skip an empty name themselves.
+pub(in crate::app::model_preview) fn markers_named<'a>(
+    markers: &'a [RenderModelPreviewMarker],
+    name: &'a str,
+) -> impl Iterator<Item = &'a RenderModelPreviewMarker> {
+    markers
+        .iter()
+        .filter(move |marker| marker.name.eq_ignore_ascii_case(name))
+}
+
 /// Where a point of the child goes when its `child` marker meets `parent`.
 pub(in crate::app::model_preview) fn attach_point(
     parent: &MarkerFrame,

@@ -1,5 +1,6 @@
 //! Reading beams and contrails: their properties, shapes, looks and definitions, and the strips on an object.
 
+use crate::app::model_preview::common::marker::markers_named;
 use super::super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::{
     EffectTimes, MarkerFrame, SpriteShader, elements, for_each_attached_part, has_flag,
@@ -552,9 +553,8 @@ pub(in crate::app::model_preview) fn read_h3_strips(
                 let (place, node) = part.placed(place, node);
                 let place = part_frame(&place, offset, yaw, pitch);
                 let end = part.secondary_marker.as_ref().and_then(|name| {
-                    let far = markers
-                        .iter()
-                        .find(|marker| marker.name.eq_ignore_ascii_case(name))?;
+                    let far = markers_named(markers, name)
+                        .next()?;
                     let (far, node) = frame(far);
                     Some((node, far.position))
                 });

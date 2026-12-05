@@ -2,6 +2,7 @@
 //! `c_lights_view::submit_visibility_and_render` draws it through each
 //! shader's `dynamic_light` entry.
 
+use crate::app::model_preview::common::marker::markers_named;
 use crate::app::model_preview::common::attached::attachments_of;
 use std::sync::Arc;
 
@@ -427,9 +428,8 @@ pub(in crate::app::model_preview) fn read_h3_lights(
             continue;
         };
         let name = marker_name(attachment, "marker");
-        let Some(marker) = markers
-            .iter()
-            .find(|marker| marker.name.eq_ignore_ascii_case(&name))
+        let Some(marker) = markers_named(markers, &name)
+            .next()
         else {
             continue;
         };

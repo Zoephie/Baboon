@@ -3,6 +3,7 @@
 //! here; Reach's (and so Halo 4's), whose far end its [`spring`] moves, in
 //! `reach::antennas`; Halo CE's own in `ce::antennas`.
 
+use crate::app::model_preview::common::marker::markers_named;
 use std::sync::Arc;
 
 use blam_tags::TagFile;
@@ -355,9 +356,8 @@ fn read_antenna(
     let name = root
         .read_string_id("attachment marker name")
         .or_else(|| root.read_string("attachment marker name"))?;
-    let marker = markers
-        .iter()
-        .find(|marker| marker.name.eq_ignore_ascii_case(&name))?;
+    let marker = markers_named(markers, &name)
+        .next()?;
     let bitmap_path = root
         .read_tag_ref_path("bitmaps")
         .filter(|path| !path.is_empty())?;
