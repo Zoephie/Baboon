@@ -237,17 +237,14 @@ impl ParticleProperty {
 
     /// The same thing, for what Halo 2 has no property for.
     pub(in crate::app::model_preview) fn fixed(value: f32) -> Option<Self> {
-        use blam_tags::tag_function::{FunctionEncoding, FunctionType, H2Function};
-        let mut function = H2Function::new(FunctionType::Identity);
-        function.set_clamp_range(value, value).ok()?;
+        use blam_tags::tag_function::FunctionType;
+        use crate::app::model_preview::common::named_function::clamped_function;
         Some(Self {
             input: ParticleInput::Other,
             range: ParticleInput::Other,
             adds: None,
             modifier: ParticleInput::Other,
-            function: Arc::new(
-                TagFunction::parse_encoded(FunctionEncoding::H2, &function.to_bytes()).ok()?,
-            ),
+            function: Arc::new(clamped_function(FunctionType::Identity, value)?),
             ends: [[0.0; 3]; 2],
             scale: 1.0,
         })

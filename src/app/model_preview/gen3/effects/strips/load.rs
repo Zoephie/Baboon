@@ -169,16 +169,14 @@ impl StripProperty {
     /// `c_editable_property_base::set_to_default`, for what a tag older than
     /// the property has none of.
     pub(super) fn fixed(value: f32) -> Option<Self> {
-        use blam_tags::tag_function::{FunctionEncoding, FunctionType, H2Function};
-        let mut function = H2Function::new(FunctionType::Identity);
-        function.set_clamp_range(value, value).ok()?;
+        use blam_tags::tag_function::FunctionType;
+        use crate::app::model_preview::common::named_function::clamped_function;
         Some(Self {
             input: StripInput::Invalid,
             range: StripInput::Invalid,
             adds: None,
             modifier: StripInput::Invalid,
-            function: TagFunction::parse_encoded(FunctionEncoding::H2, &function.to_bytes())
-                .ok()?,
+            function: clamped_function(FunctionType::Identity, value)?,
             ends: [[0.0; 3]; 2],
         })
     }

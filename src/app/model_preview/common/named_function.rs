@@ -65,3 +65,15 @@ fn laid_out_function(mapping: TagStruct<'_>) -> Option<TagFunction> {
     }
     crate::app::editor::function_editor::h2_tag_function(&bytes)
 }
+
+/// What tool's `c_function_definition_editor` makes of a fixed value: a
+/// Halo 2 function of type `kind`, clamped to `value` at both ends.
+pub(in crate::app::model_preview) fn clamped_function(
+    kind: blam_tags::tag_function::FunctionType,
+    value: f32,
+) -> Option<TagFunction> {
+    use blam_tags::tag_function::{FunctionEncoding, H2Function};
+    let mut function = H2Function::new(kind);
+    function.set_clamp_range(value, value).ok()?;
+    TagFunction::parse_encoded(FunctionEncoding::H2, &function.to_bytes()).ok()
+}
