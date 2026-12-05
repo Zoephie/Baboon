@@ -5,8 +5,11 @@ use crate::app::ui_kit::wheel::combo_box_with_scroll;
 
 pub(super) const FOUNDATION_LABEL_INSET: f32 = 11.0;
 
+/// The width below which a field's label goes above its controls.
+pub(super) const FIELD_ROW_BREAKPOINT: f32 = 760.0;
+
 pub(super) fn stacked_field_row(ui: &Ui) -> bool {
-    ui.available_width() < 760.0
+    ui.available_width() < FIELD_ROW_BREAKPOINT
 }
 
 /// Keep the label beside its controls when there is room; in narrow panes
@@ -15,7 +18,7 @@ pub(super) fn foundation_field_row<R>(
     ui: &mut Ui, meta: &FieldDisplayMeta, depth: usize,
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    foundation_field_row_at(ui, meta, depth, 760.0, controls)
+    foundation_field_row_at(ui, meta, depth, FIELD_ROW_BREAKPOINT, controls)
 }
 
 pub(super) fn foundation_field_row_at<R>(
@@ -111,7 +114,7 @@ pub(super) fn foundation_caption_space(ui: &Ui, caption: &str) -> f32 {
         .size().x + ui.spacing().item_spacing.x
 }
 
-pub(super) fn foundation_field_breakpoint(ui: &Ui, _depth: usize, controls_width: f32, suffix: &str) -> f32 {
+pub(super) fn foundation_field_breakpoint(ui: &Ui, controls_width: f32, suffix: &str) -> f32 {
     FOUNDATION_LABEL_WIDTH + controls_width
         + foundation_caption_space(ui, suffix) + 28.0
 }
@@ -144,7 +147,7 @@ fn foundation_component_row<R>(
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     let prefix = parts.first().map_or(0.0, |(label, _)| component_label_width(ui, label) + COMPONENT_LABEL_GAP);
-    foundation_field_row_inner(ui, meta, depth, 760.0, prefix, controls)
+    foundation_field_row_inner(ui, meta, depth, FIELD_ROW_BREAKPOINT, prefix, controls)
 }
 
 fn foundation_component_width(ui: &Ui, parts: &[(String, String)], preferred: f32, reserve: f32) -> f32 {
@@ -550,7 +553,7 @@ pub(in crate::app) fn draw_foundation_bounds_row(
     let mut upper = edit.buffers.take(&upper_key, upper_value);
 
     let controls_width = 184.0 + foundation_caption_space(ui, "to") + 2.0 * ui.spacing().item_spacing.x;
-    let breakpoint = foundation_field_breakpoint(ui, depth, controls_width, suffix);
+    let breakpoint = foundation_field_breakpoint(ui, controls_width, suffix);
     foundation_field_row_at(ui, meta, depth, breakpoint, |ui| {
         let editable = edit.can_edit(meta);
         let width = ((ui.available_size_before_wrap().x - foundation_caption_space(ui, suffix)
@@ -1210,14 +1213,14 @@ pub(super) fn draw_foundation_labelled_cell_row(
     depth: usize,
     cell: impl FnOnce(&mut Ui, f32),
 ) {
-    draw_foundation_cell_row_at(ui, meta, suffix, depth, 760.0, cell);
+    draw_foundation_cell_row_at(ui, meta, suffix, depth, FIELD_ROW_BREAKPOINT, cell);
 }
 
 pub(super) fn draw_foundation_cell_row_with_min_width(
     ui: &mut Ui, meta: &FieldDisplayMeta, suffix: &str, depth: usize, minimum_width: f32,
     cell: impl FnOnce(&mut Ui, f32),
 ) {
-    let breakpoint = foundation_field_breakpoint(ui, depth, minimum_width, suffix);
+    let breakpoint = foundation_field_breakpoint(ui, minimum_width, suffix);
     draw_foundation_cell_row_at(ui, meta, suffix, depth, breakpoint, cell);
 }
 
@@ -1371,7 +1374,7 @@ pub(in crate::app) fn draw_foundation_enum_row(
     path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let breakpoint = foundation_field_breakpoint(ui, depth, 180.0, "");
+    let breakpoint = foundation_field_breakpoint(ui, 180.0, "");
     foundation_field_row_at(ui, meta, depth, breakpoint, |ui| {
         let selected_label = enum_option_label(options, current.unwrap_or(-1));
         let picked = ui
@@ -1779,7 +1782,7 @@ mod tests {
                         let right = ui.max_rect().right();
                         super::with_test_edit_context(|edit| {
                             let meta = field_display_meta("responsive field");
-                            text_stacked = ui.available_width() < foundation_field_breakpoint(ui, 1, 300.0, "world units");
+                            text_stacked = ui.available_width() < foundation_field_breakpoint(ui, 300.0, "world units");
                             let id = edit.widget_id(("text", format!("{}|text", edit.tag_key)));
                             draw_foundation_editable_text_row(ui, FieldRow { meta: &meta, depth: 1, path: "text" }, &"long value ".repeat(10), "world units", 300.0, edit);
                             text_rect = ctx.read_response(id).unwrap().rect;

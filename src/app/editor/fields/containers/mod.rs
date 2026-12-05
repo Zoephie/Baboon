@@ -338,7 +338,7 @@ fn draw_planned_rows(
 ) {
     let StructRows { entries, scope, .. } = *context;
     let FieldScope { depth, path_prefix, .. } = scope;
-    let reference_value_width = shared_tag_reference_value_width(ui, depth);
+    let reference_value_width = shared_tag_reference_value_width(ui);
     for row in rows {
         match row {
             PlannedRow::Explanation(index) => {

@@ -45,7 +45,7 @@ pub(in crate::app) fn value_stepper(
 /// Whether `response`'s widget gave up keyboard focus, reported on one pass
 /// only.
 ///
-/// egui 0.36 reports [`egui::Response::lost_focus`] for two passes after the
+/// egui (0.36 and later) reports [`egui::Response::lost_focus`] for two passes after the
 /// widget last had focus at the start of one, so that a focus taken after the
 /// widget was drawn still reaches it on the next pass. Every caller here acts
 /// on the loss — commits an edit, resolves a path — and must act once, so
@@ -368,7 +368,8 @@ pub(in crate::app) fn foundation_input_cell(ui: &mut Ui, text: &str, width: f32)
 }
 
 /// Like [`foundation_input_cell`] but with an explicit text color and an
-/// optional hover tooltip override (used to flag missing tag references in red).
+/// optional hover tooltip override (the Halo 3 function editor's read-only
+/// variable picker uses both to show a muted variable and why).
 pub(in crate::app) fn foundation_input_cell_colored(
     ui: &mut Ui,
     mut text: &str,
@@ -587,14 +588,13 @@ fn foundation_value_text_box(
     })
 }
 
-fn tag_reference_value_width(available: f32) -> f32 {
-    available.clamp(300.0, 520.0)
-}
+/// Room a tag reference row keeps beside its value for the action buttons.
+const REFERENCE_ACTIONS_WIDTH: f32 = 260.0;
 
-pub(in crate::app) fn shared_tag_reference_value_width(ui: &Ui, _depth: usize) -> f32 {
-    let available =
-        (ui.available_width() - FOUNDATION_LABEL_WIDTH - 260.0).clamp(220.0, 760.0);
-    tag_reference_value_width(available)
+/// The width of a tag reference row's value box: what the row leaves after
+/// its label and actions, kept between 300 and 520.
+pub(in crate::app) fn shared_tag_reference_value_width(ui: &Ui) -> f32 {
+    (ui.available_width() - FOUNDATION_LABEL_WIDTH - REFERENCE_ACTIONS_WIDTH).clamp(300.0, 520.0)
 }
 
 fn tag_reference_icon_footprint() -> f32 {
@@ -1071,7 +1071,7 @@ const ANGLE_SIGNIFICANT_DIGITS: i32 = 6;
 /// `0.01 degrees` field read as `0` (0.000175 rad, below the old two-decimal
 /// display) and, worse, made a `0.15` typed into a box labelled degrees mean
 /// 0.15 *radians* — 8.59°, fifty-seven times what was asked for. So degrees are
-/// the default, and [`crate::core::format::angles_in_degrees`] turns them off for
+/// the default, and [`crate::core::format::set_angles_in_degrees`] turns them off for
 /// anyone who wants to see what is actually stored.
 ///
 /// Degrees are rounded to six significant digits rather than round-tripped
@@ -1221,7 +1221,7 @@ pub(in crate::app) fn picker_search_field(
         search.request_focus();
     }
     if !filter.is_empty() {
-        // egui 0.36's response rect already includes the text edit's margin.
+        // egui's (0.36 and later) response rect already includes the text edit's margin.
         let field_rect = search.rect;
         let clear = search_clear_control(ui, field_rect, search.id.with("clear_search"));
         if clear.clicked() {
@@ -1259,7 +1259,7 @@ pub(in crate::app) fn picker_results<R>(
     .inner
 }
 
-/// Shared picker button with a muted total beside the dropdown arrow: `…`
+/// Shared picker button with a muted total beside the dropdown arrow: `(…)`
 /// while `count` is not yet known.
 ///
 /// The button's id comes from `popup_id`, not from the next auto id where
@@ -2357,7 +2357,7 @@ mod tests {
 
     /// Typing into one text box and then clicking straight into another
     /// reports the first box's loss exactly once, whichever is drawn first.
-    /// egui 0.36 gives focus to the clicked box on the press but takes it
+    /// egui (0.36 and later) gives focus to the clicked box on the press but takes it
     /// from the first only on the click, so a first box drawn earlier learns
     /// of the loss a frame late; requiring that it had focus at the start of
     /// that frame dropped the loss, and with it the edit.
@@ -2458,7 +2458,7 @@ mod tests {
     }
 
     /// The wheel scrolls the tag editor while a tag is dragged over it. egui
-    /// 0.36 stopped scroll areas taking the wheel during any drag, so a field
+    /// (0.36 and later) stops scroll areas taking the wheel during any drag, so a field
     /// below the fold couldn't be reached to drop on.
     #[test]
     fn the_wheel_scrolls_while_a_tag_is_dragged() {
