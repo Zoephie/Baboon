@@ -1,5 +1,5 @@
-//! Depth-tested Glow rendering, markers, and preview geometry conversion.
-//! It owns model-preview data preparation and rendering; tag mutation and general editor presentation belong elsewhere.
+//! Depth-tested Glow rendering of loaded preview data: the GL slots, the
+//! shared program, snapshots and the hand-off to each game's drawing.
 
 use super::ModelGpuFrame;
 use super::gl::scope::PostScope;

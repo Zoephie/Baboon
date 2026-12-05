@@ -1,5 +1,6 @@
-//! Model loading, variant selection, and depth-tested preview presentation.
-//! It owns model-preview data preparation and rendering; tag mutation and general editor presentation belong elsewhere.
+//! The model preview: loading a tag's geometry and features, choosing its
+//! variant, and drawing it in a depth-tested viewport. Tag mutation and
+//! general editor presentation belong elsewhere.
 
 use super::{
     GameId, TagEntry, TagEntryLocation, TagNameIndex, TagSource, file_entry_key, read_entry,

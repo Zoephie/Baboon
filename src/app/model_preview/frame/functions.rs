@@ -133,7 +133,7 @@ fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
     names
 }
 
-/// Every name an opened Halo 2 object answers to.
+/// Every name an opened object answers to.
 pub(in crate::app::model_preview) fn object_function_values(
     data: &ModelPreviewData,
     set: &super::super::functions::FunctionInputs,
