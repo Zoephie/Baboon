@@ -1,7 +1,7 @@
 //! Running particle systems: their types' states, emission and particles, a tick at a time.
 
 use super::super::super::{SimClock, frame_steps, resume_point};
-use super::super::ticks::PRE_ROLL;
+use super::super::ticks::{PRE_ROLL, STEP};
 use super::draw::{CePctlQuad, SeenAt, system_quads};
 use super::read::{
     ANIMATION, COLOR, CeParticleSystemAt, CePctlDef, CreationPhysics, MINIMUM, ParticleType,
@@ -638,7 +638,7 @@ fn jet(
     random: &mut CeRandom,
 ) -> ([f32; 3], [f32; 3], [f32; 3]) {
     let [speed, spread, upright] = kind.constants;
-    let per_tick = speed * 0.033_333_335;
+    let per_tick = speed * STEP;
     let scattered = spread * per_tick;
     let straight = (1.0 - spread) * per_tick;
     let direction = random.direction3d();
