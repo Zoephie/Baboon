@@ -838,9 +838,9 @@ impl LoadedSourceData {
             if self.complete_scan || !self.all_entries.is_empty() {
                 self.all_entries.retain(|existing| existing.key != key);
                 insert_entry_sorted(&mut self.all_entries, entry.clone());
-                if let Some(game) = self.game.map(GameId::as_str) {
+                if let Some(game) = self.game {
                     write_index_row_soon(IndexRowWrite::Upsert {
-                        game: game.to_owned(),
+                        game,
                         root: root.to_path_buf(),
                         entry,
                     });
@@ -870,10 +870,10 @@ impl LoadedSourceData {
         self.all_entries.retain(|entry| entry.key != key);
         let removed = self.entries.len() + self.all_entries.len() != before;
         if let (TagSource::LooseFolder { root, .. }, Some(game)) =
-            (&self.source, self.game.map(GameId::as_str))
+            (&self.source, self.game)
         {
             write_index_row_soon(IndexRowWrite::Delete {
-                game: game.to_owned(),
+                game,
                 root: root.clone(),
                 key: key.to_owned(),
             });
