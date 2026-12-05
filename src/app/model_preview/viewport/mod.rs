@@ -338,7 +338,7 @@ fn handle_camera_input(
         state.focus[1] += moved[1];
         state.focus[2] += moved[2];
     };
-    state.pose.follow(data.geometry_id);
+    state.pose.follow(&data.preview.nodes);
     let wheel = viewport_wheel_zoom(ui, response);
     let posing = state.pose.on && pose_drag(ui, response, data, state, rect, wheel);
     if response.dragged_by(egui::PointerButton::Middle) {
@@ -518,7 +518,7 @@ fn pose_drag(
         && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
         && let Some(joint) = joint_at(state, pointer)
     {
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         if shift {
             state.pose.select_below(&data.preview.nodes, joint);
         } else {

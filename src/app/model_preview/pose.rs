@@ -59,9 +59,25 @@ pub(crate) struct PoseEdit {
     pub pins: BTreeMap<usize, [f32; 3]>,
     /// How far the skeleton's roots are moved, in model space.
     pub offset: [f32; 3],
-    /// The geometry the turns are for (`ModelPreviewData::geometry_id`);
-    /// another model's nodes start unposed.
-    pub geometry: u64,
+    /// The skeleton the turns are for ([`skeleton_key`]): a reload of the
+    /// same model (a weapon pick, Game Shaders, a level of detail) keeps the
+    /// pose, and another skeleton's nodes start unposed.
+    pub skeleton: u64,
+}
+
+/// What identifies a skeleton across reloads: its node count, and each
+/// node's name and parent in order. A pose's node indices mean the same
+/// joints for any load with the same key, whatever its geometry id.
+pub(crate) fn skeleton_key(nodes: &[RenderModelPreviewNode]) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    nodes.len().hash(&mut hasher);
+    for node in nodes {
+        node.name.hash(&mut hasher);
+        node.parent.hash(&mut hasher);
+    }
+    // 0 is the key of no pose yet.
+    hasher.finish().max(1)
 }
 
 /// A joint being dragged.
@@ -249,7 +265,7 @@ impl Default for PoseEdit {
             local: false,
             pins: BTreeMap::new(),
             offset: [0.0; 3],
-            geometry: 0,
+            skeleton: 0,
         }
     }
 }
@@ -283,19 +299,25 @@ impl PoseEdit {
         }
     }
 
-    /// Unposed, for `geometry`'s nodes, if the turns are another model's.
-    pub(crate) fn follow(&mut self, geometry: u64) {
-        if self.geometry != geometry {
+    /// Unposed, for `nodes`, if the turns are another skeleton's.
+    pub(crate) fn follow(&mut self, nodes: &[RenderModelPreviewNode]) {
+        let skeleton = skeleton_key(nodes);
+        if self.skeleton != skeleton {
             *self = Self {
                 on: self.on,
                 chain: self.chain,
                 limits: self.limits,
                 gizmo: self.gizmo,
                 local: self.local,
-                geometry,
+                skeleton,
                 ..Self::default()
             };
         }
+    }
+
+    /// Whether the turns are for `nodes`' skeleton.
+    pub(crate) fn is_for(&self, nodes: &[RenderModelPreviewNode]) -> bool {
+        self.skeleton == skeleton_key(nodes)
     }
 
     /// Every turn, scale, move and pin undone.
@@ -1666,19 +1688,32 @@ mod tests {
         );
     }
 
-    /// Another model's nodes start unposed; the same one keeps its pose.
+    /// Another skeleton's nodes start unposed; a reload of the same one (a
+    /// new geometry id, the same nodes) keeps its pose.
     #[test]
-    fn a_pose_belongs_to_its_geometry() {
+    fn a_pose_belongs_to_its_skeleton() {
+        let node = |name: &str, parent: i16| RenderModelPreviewNode {
+            name: name.into(),
+            parent,
+            bind_rotation: [0.0, 0.0, 0.0, 1.0],
+            bind_translation: [0.0; 3],
+            inverse_bind: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+        };
+        let skeleton = vec![node("pelvis", -1), node("spine", 0)];
         let mut edit = PoseEdit {
             on: true,
-            geometry: 1,
             ..Default::default()
         };
-        edit.turns.insert(0, RealQuaternion::IDENTITY);
-        edit.follow(1);
-        assert!(edit.is_posed());
-        edit.follow(2);
-        assert!(!edit.is_posed() && edit.on);
+        edit.follow(&skeleton);
+        edit.turns.insert(1, RealQuaternion::IDENTITY);
+        edit.follow(&skeleton.clone());
+        assert!(edit.is_posed() && edit.is_for(&skeleton), "reloaded: kept");
+        let other = vec![node("pelvis", -1), node("head", 0)];
+        assert!(!edit.is_for(&other));
+        edit.follow(&other);
+        assert!(!edit.is_posed() && edit.on, "another skeleton starts unposed");
+        let reparented = vec![node("pelvis", -1), node("head", -1)];
+        assert!(!edit.is_for(&reparented), "the parents are part of it");
     }
 
     /// With `BLAM_TEST_H3EK`: the Chief's arm dragged up, unanimated. Every
@@ -1702,7 +1737,7 @@ mod tests {
             *b"mode",
         );
         let mut state = ModelPreviewState::default();
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         let nodes = &data.preview.nodes;
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let (upperarm, hand) = (find("r_upperarm"), find("r_hand"));
@@ -1856,7 +1891,7 @@ mod tests {
             *b"mode",
         );
         let mut state = ModelPreviewState::default();
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         let nodes = &data.preview.nodes;
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let hand = find("r_hand");
@@ -2021,7 +2056,7 @@ mod tests {
             panic!("the elbow is a hinge")
         };
         let mut state = ModelPreviewState::default();
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         let base = pose_beneath(&data, &state);
         let chain = chain_above(nodes, hand, DEFAULT_CHAIN);
         let shoulder = base[find("r_upperarm")].translation();
@@ -2161,7 +2196,7 @@ mod tests {
         let nodes = &data.preview.nodes;
         let find = |name: &str| nodes.iter().position(|node| node.name == name).unwrap();
         let mut state = ModelPreviewState::default();
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         let base = pose_beneath(&data, &state);
         let feet = [find("l_foot"), find("r_foot")];
         for foot in feet {
@@ -2251,7 +2286,7 @@ mod tests {
         let hand = nodes.iter().position(|node| node.name == "l_hand").unwrap();
         for limited in [false, true] {
             let mut state = ModelPreviewState::default();
-            state.pose.follow(data.geometry_id);
+            state.pose.follow(&data.preview.nodes);
             let base = pose_beneath(&data, &state);
             let start = base[hand].translation();
             let chain = chain_above(nodes, hand, DEFAULT_CHAIN);
@@ -2305,7 +2340,7 @@ mod tests {
         // `angle` (out to the left for a positive one) and held.
         let swung = |angle: f32| {
             let mut state = ModelPreviewState::default();
-            state.pose.follow(data.geometry_id);
+            state.pose.follow(&data.preview.nodes);
             let base = pose_beneath(&data, &state);
             let parent = base[nodes[thigh].parent as usize];
             // About +x: a leg hanging down swings toward +y, the left.

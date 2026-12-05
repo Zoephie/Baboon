@@ -2029,7 +2029,7 @@ fn a_drag_round_the_gizmos_z_ring_turns_the_joint_about_z() {
     // Looking down on it from above, so the z ring is a full circle.
     state.pitch = 1.2;
     // The pose belongs to this model before the elbow is picked.
-    state.pose.follow(data.geometry_id);
+    state.pose.follow(&data.preview.nodes);
     state.pose.selected = Some(1);
     let context = egui::Context::default();
     let mut time = 0.0;
@@ -2122,7 +2122,7 @@ fn a_drag_outward_on_the_scale_circle_grows_the_joint() {
     state.pose.on = true;
     state.pose.gizmo = GizmoMode::Scale;
     // The pose belongs to this model before the elbow is picked.
-    state.pose.follow(data.geometry_id);
+    state.pose.follow(&data.preview.nodes);
     state.pose.selected = Some(1);
     let context = egui::Context::default();
     let mut time = 0.0;
@@ -2602,7 +2602,7 @@ fn the_preview_header_never_overlaps_itself() {
     for width in [1400.0_f32, 1000.0, 800.0, 640.0, 520.0, 440.0, 380.0, 340.0] {
         let mut state = ModelPreviewState::default();
         state.pose.on = true;
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         state.pose.turns.insert(0, blam_tags::math::RealQuaternion::IDENTITY);
         // Untextured, so the viewport draws rather than waiting on textures.
         state.set_shading(crate::app::model_preview::ModelShading::Solid);
