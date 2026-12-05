@@ -2,6 +2,7 @@
 //! command line, and finding or asking for the kit's folder.
 
 use super::*;
+use super::loading::spawn_source_load;
 
 impl Baboon {
     /// Open the built-in kit for `shortcut`'s game. Returns false when nothing
@@ -306,30 +307,14 @@ impl Baboon {
         let tags_root = layout.tags;
         let recent_path = identity_path;
         self.model.info(format!("Indexing {} as {game}", tags_root.display()));
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            ctx,
-            move || {
-                let result = load_editing_kit_layout(tags_root, label, game, &names, &definitions_root)
-                    .map(|mut source| {
-                        source.chosen_kit_layout = chosen_layout;
-                        source
-                    })
-                    .map_err(|error| error.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result: result.map(Box::new),
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
+            load_editing_kit_layout(tags_root, label, game, &names, &definitions_root)
+                .map(|mut source| {
+                    source.chosen_kit_layout = chosen_layout;
+                    source
+                })
+                .map_err(|error| error.to_string())
+        });
     }
 
     pub(in crate::app) fn choose_editing_kit_path(&mut self, shortcut: EditingKitShortcut) {

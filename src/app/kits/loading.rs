@@ -35,6 +35,34 @@ impl IndexJobs {
     }
 }
 
+/// Run `load` on a worker and land its result in `kit` as
+/// `WorkerMessage::SourceLoaded`, remembering `recent_path` on success.
+///
+/// Through `spawn_worker`: a loader that panicked used to send nothing,
+/// leaving the kit reserved for this load ("starting up") for good.
+pub(in crate::app) fn spawn_source_load(
+    tx: &Sender<WorkerMessage>,
+    ctx: &egui::Context,
+    kit: KitId,
+    recent_path: Option<PathBuf>,
+    load: impl FnOnce() -> Result<LoadedSourceData, String> + Send + 'static,
+) {
+    spawn_worker(
+        tx,
+        ctx,
+        move || WorkerMessage::SourceLoaded {
+            kit,
+            result: load().map(Box::new),
+            recent_path,
+        },
+        move |error| WorkerMessage::SourceLoaded {
+            kit,
+            result: Err(format!("Loading failed: {error}")),
+            recent_path: None,
+        },
+    );
+}
+
 impl Baboon {
     /// Applies `WorkerMessage::SourceLoaded`, including source reset and follow-up index work.
     pub(in crate::app) fn handle_source_loaded(
@@ -534,25 +562,9 @@ impl Baboon {
         let kit = self.model.active_kit_id();
         let names = self.model.default_names.clone();
         self.model.info(format!("Loading {}", path.display()));
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            ctx,
-            move || {
-                let result = load_single_file(path, &names).map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result: result.map(Box::new),
-                    recent_path: None,
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        spawn_source_load(&tx, ctx, kit, None, move || {
+            load_single_file(path, &names).map_err(|e| e.to_string())
+        });
     }
 
     pub(in crate::app) fn begin_load_folder(&mut self, ctx: egui::Context) {
@@ -606,26 +618,10 @@ impl Baboon {
             None => format!("Indexing {}", folder_info.scan_root.display()),
         });
         let recent_path = clean_recent_path(&path);
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            &ctx,
-            move || {
-                let result = load_folder(&path, &names, &definitions_root, &ek_folder_aliases)
-                    .map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result: result.map(Box::new),
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        spawn_source_load(&tx, &ctx, kit, Some(recent_path), move || {
+            load_folder(&path, &names, &definitions_root, &ek_folder_aliases)
+                .map_err(|e| e.to_string())
+        });
     }
 
     /// The profile that chose `path` as its tags folder, if any. Read from the
@@ -667,25 +663,9 @@ impl Baboon {
         let names = self.model.default_names.clone();
         self.model.info(format!("Opening {}", path.display()));
         let recent_path = clean_recent_path(&path);
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            ctx,
-            move || {
-                let result = load_monolithic_blob_index(&path, &names).map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result: result.map(Box::new),
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
+            load_monolithic_blob_index(&path, &names).map_err(|e| e.to_string())
+        });
     }
 
     pub(in crate::app) fn begin_load_iostore_container(&mut self, ctx: &egui::Context) {
@@ -716,26 +696,10 @@ impl Baboon {
         let pak_root = self.model.campaign_evolved_pak_root();
         self.model.info(format!("Mounting {}", path.display()));
         let recent_path = clean_recent_path(&path);
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            ctx,
-            move || {
-                let result = load_iostore_container(path, pak_root, &names, &definitions_root)
-                    .map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result: result.map(Box::new),
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
+            load_iostore_container(path, pak_root, &names, &definitions_root)
+                .map_err(|e| e.to_string())
+        });
     }
 
     /// Mount every container in `paks_dir` as one merged set. `requested` is the folder the user
@@ -758,26 +722,10 @@ impl Baboon {
         let definitions_root = locate_definitions_root();
         self.model.info(format!("Mounting containers in {}", paks_dir.display()));
         let recent_path = clean_recent_path(requested);
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            ctx,
-            move || {
-                let result = load_iostore_container_set(paks_dir, &names, &definitions_root)
-                    .map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result: result.map(Box::new),
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
+            load_iostore_container_set(paks_dir, &names, &definitions_root)
+                .map_err(|e| e.to_string())
+        });
     }
 
     pub(in crate::app) fn load_recent_folder(&mut self, path: PathBuf, ctx: egui::Context) {
