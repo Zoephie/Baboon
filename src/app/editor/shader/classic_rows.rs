@@ -42,12 +42,10 @@ pub(super) fn classic_shader_row_edit(
             let raw = color.0;
             Some(ShaderRowEdit {
                 path: path.to_owned(),
-                current: format!(
-                    "{},{},{},1",
-                    byte_to_float(((raw >> 16) & 0xFF) as u8),
-                    byte_to_float(((raw >> 8) & 0xFF) as u8),
-                    byte_to_float((raw & 0xFF) as u8)
-                ),
+                current: {
+                    let [r, g, b] = crate::core::color::unpack_rgb(raw);
+                    crate::core::color::format_rgba_text([r, g, b, 1.0])
+                },
                 kind: ShaderRowEditKind::ColorField { argb: false },
             })
         }
@@ -55,13 +53,10 @@ pub(super) fn classic_shader_row_edit(
             let raw = color.0;
             Some(ShaderRowEdit {
                 path: path.to_owned(),
-                current: format!(
-                    "{},{},{},{}",
-                    byte_to_float(((raw >> 16) & 0xFF) as u8),
-                    byte_to_float(((raw >> 8) & 0xFF) as u8),
-                    byte_to_float((raw & 0xFF) as u8),
-                    byte_to_float(((raw >> 24) & 0xFF) as u8)
-                ),
+                current: crate::core::color::format_rgba_text(crate::core::color::unpack_argb(
+                    raw,
+                    crate::core::color::AlphaRule::AsStored,
+                )),
                 kind: ShaderRowEditKind::ColorField { argb: true },
             })
         }

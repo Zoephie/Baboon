@@ -177,17 +177,7 @@ pub(super) fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_e
 }
 
 pub(in crate::app) fn parse_shader_rgba(input: &str) -> Option<[f32; 4]> {
-    let values = input
-        .split(',')
-        .map(str::trim)
-        .map(str::parse::<f32>)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    match values.as_slice() {
-        [r, g, b] => Some([*r, *g, *b, 1.0]),
-        [r, g, b, a] => Some([*r, *g, *b, *a]),
-        _ => None,
-    }
+    crate::core::color::parse_rgba_text(input).ok()
 }
 
 /// Compare two grid-cell value texts, tolerating numeric formatting differences

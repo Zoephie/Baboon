@@ -311,13 +311,7 @@ pub(in crate::app) fn extract_constant_color(f: &TagFunction) -> Option<[f32; 4]
         TagFunction::Blob(blob) => blob.header().colors()[0],
         TagFunction::H2(h2) => h2.color(0)?,
     };
-    let alpha = ((argb >> 24) & 0xFF) as f32 / 255.0;
-    Some([
-        ((argb >> 16) & 0xFF) as f32 / 255.0, // r
-        ((argb >> 8) & 0xFF) as f32 / 255.0,  // g
-        (argb & 0xFF) as f32 / 255.0,         // b
-        if alpha == 0.0 { 1.0 } else { alpha },
-    ])
+    Some(crate::core::color::unpack_argb(argb, crate::core::color::AlphaRule::ZeroIsOpaque))
 }
 
 /// Build a 32-byte `mapping_function` hex blob for a Constant 1-color function.
@@ -1344,21 +1338,9 @@ pub(in crate::app) fn shader_color_row(
 }
 
 fn default_shader_color_function_hex(argb: u32, is_argb_parameter: bool) -> String {
-    let a8 = ((argb >> 24) & 0xFF) as u8;
-    let r8 = ((argb >> 16) & 0xFF) as u8;
-    let g8 = ((argb >> 8) & 0xFF) as u8;
-    let b8 = (argb & 0xFF) as u8;
-    let function_alpha = if is_argb_parameter {
-        a8 as f32 / 255.0
-    } else {
-        1.0
-    };
-    constant_color_function_hex(
-        r8 as f32 / 255.0,
-        g8 as f32 / 255.0,
-        b8 as f32 / 255.0,
-        function_alpha,
-    )
+    let [r, g, b, a] = crate::core::color::unpack_argb(argb, crate::core::color::AlphaRule::AsStored);
+    let function_alpha = if is_argb_parameter { a } else { 1.0 };
+    constant_color_function_hex(r, g, b, function_alpha)
 }
 
 pub(in crate::app) fn shader_alpha_row(
@@ -1717,14 +1699,8 @@ pub(in crate::app) fn shader_default_value_cell(text: String) -> ShaderGridCell 
 }
 
 pub(in crate::app) fn material_color_from_argb(title: &str, argb: u32) -> MaterialColorPopup {
-    let alpha = ((argb >> 24) & 0xFF) as f32 / 255.0;
-    MaterialColorPopup::new(
-        title,
-        ((argb >> 16) & 0xFF) as f32 / 255.0,
-        ((argb >> 8) & 0xFF) as f32 / 255.0,
-        (argb & 0xFF) as f32 / 255.0,
-        if alpha == 0.0 { 1.0 } else { alpha },
-    )
+    let [r, g, b, a] = crate::core::color::unpack_argb(argb, crate::core::color::AlphaRule::ZeroIsOpaque);
+    MaterialColorPopup::new(title, r, g, b, a)
 }
 
 /// A bitmap path as the shader grid writes it in every cell and edit box:

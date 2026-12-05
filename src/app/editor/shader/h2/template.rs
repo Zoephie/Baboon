@@ -874,23 +874,13 @@ pub(super) fn color_value_to_rgba(value: &TagFieldData) -> Option<[f32; 4]> {
             Some([color.red, color.green, color.blue, color.alpha])
         }
         TagFieldData::RgbColor(color) => {
-            let raw = color.0;
-            Some([
-                byte_to_float(((raw >> 16) & 0xFF) as u8),
-                byte_to_float(((raw >> 8) & 0xFF) as u8),
-                byte_to_float((raw & 0xFF) as u8),
-                1.0,
-            ])
+            let [r, g, b] = crate::core::color::unpack_rgb(color.0);
+            Some([r, g, b, 1.0])
         }
-        TagFieldData::ArgbColor(color) => {
-            let raw = color.0;
-            Some([
-                byte_to_float(((raw >> 16) & 0xFF) as u8),
-                byte_to_float(((raw >> 8) & 0xFF) as u8),
-                byte_to_float((raw & 0xFF) as u8),
-                byte_to_float(((raw >> 24) & 0xFF) as u8),
-            ])
-        }
+        TagFieldData::ArgbColor(color) => Some(crate::core::color::unpack_argb(
+            color.0,
+            crate::core::color::AlphaRule::AsStored,
+        )),
         _ => None,
     }
 }
