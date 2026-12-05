@@ -1905,7 +1905,7 @@ mod tests {
     fn block_search_includes_injected_documentation_titles_and_bodies() {
         let tag = TagFile::new(test_definition_path("halo3_mcc/model.json"))
             .expect("model test definition");
-        let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "model");
+        let docs = build_def_docs(crate::core::test_kits::definitions(), GameId::Halo3, "model");
         let blocks_only = FindLookIn {
             field_names: false,
             field_values: false,
@@ -2060,8 +2060,8 @@ mod tests {
     fn a_sliced_walk_finds_what_an_unbroken_one_does() {
         let mut tag = TagFile::new(test_definition_path("halo3_mcc/scenario.json")).unwrap();
         fill_blocks(&mut tag.root_mut(), 2);
-        let names = TagNameIndex::load_game(std::path::Path::new("definitions"), GameId::Halo3).unwrap();
-        let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "scenario");
+        let names = TagNameIndex::load_game(crate::core::test_kits::definitions(), GameId::Halo3).unwrap();
+        let docs = build_def_docs(crate::core::test_kits::definitions(), GameId::Halo3, "scenario");
         let look_in = FindLookIn { field_names: true, field_values: true, blocks: true };
         for query in ["e", "point", "0"] {
             let whole = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs) }, &FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
@@ -2168,7 +2168,7 @@ mod tests {
     fn skipping_numbers_finds_every_value_match() {
         let mut tag = TagFile::new(test_definition_path("halo3_mcc/scenario.json")).unwrap();
         fill_blocks(&mut tag.root_mut(), 1);
-        let names = TagNameIndex::load_game(std::path::Path::new("definitions"), GameId::Halo3).unwrap();
+        let names = TagNameIndex::load_game(crate::core::test_kits::definitions(), GameId::Halo3).unwrap();
         let look_in = FindLookIn { field_names: false, field_values: true, blocks: false };
         fn every_value(tag_struct: TagStruct<'_>, names: &TagNameIndex, query: &str, count: &mut usize) {
             for field in tag_struct.fields() {
@@ -2203,8 +2203,8 @@ mod tests {
     fn narrowing_finds_what_a_fresh_walk_does() {
         let mut tag = TagFile::new(test_definition_path("halo3_mcc/scenario.json")).unwrap();
         fill_blocks(&mut tag.root_mut(), 1);
-        let names = TagNameIndex::load_game(std::path::Path::new("definitions"), GameId::Halo3).unwrap();
-        let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "scenario");
+        let names = TagNameIndex::load_game(crate::core::test_kits::definitions(), GameId::Halo3).unwrap();
+        let docs = build_def_docs(crate::core::test_kits::definitions(), GameId::Halo3, "scenario");
         let look_in = FindLookIn { field_names: true, field_values: true, blocks: true };
         let walk = |query: &str, match_case: bool| {
             collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs) }, &FindSearch { query, look_in, match_case, whole_word: false, expert_mode: true, limit: None })

@@ -630,7 +630,7 @@ mod tests {
     /// few kilobytes is found by an indexed search as by a live one.
     #[test]
     fn the_index_keeps_text_past_the_first_kilobytes_of_a_tag() {
-        let mut tag = TagFile::new("definitions/halo2_mcc/model.json").unwrap();
+        let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("halo2_mcc/model.json")).unwrap();
         let mut dirty = Dirty::default();
         // Long names, as the block holds at most 64 variants.
         let mut ops: Vec<ModelVariantOp> = (0..40)
@@ -655,7 +655,7 @@ mod tests {
 
     #[test]
     fn first_match_finds_a_string_id_value_and_path() {
-        let mut tag = TagFile::new("definitions/halo2_mcc/model.json").unwrap();
+        let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("halo2_mcc/model.json")).unwrap();
         let mut dirty = Dirty::default();
         apply_model_variant_ops(
             &mut tag,

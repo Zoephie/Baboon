@@ -1000,7 +1000,8 @@ mod tests {
         // derive and nothing to clone.
         for group in ["object", "unit", "item", "device"] {
             let error = new_container_template_for(None, group)
-                .expect_err("{group} must not be authorable without a donor");
+                .err()
+                .unwrap_or_else(|| panic!("{group} must not be authorable without a donor"));
             assert!(
                 error.contains(group),
                 "the refusal should name the group, got: {error}"
