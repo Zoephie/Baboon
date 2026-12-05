@@ -7,12 +7,13 @@ use super::super::super::{
 };
 use super::options::{
     ENTRY_ALBEDO, ENTRY_DEFAULT, ENTRY_SINGLE_PASS_SINGLE_PROBE, ENTRY_STATIC_PROBE, H4Shader,
-    bitmap_kind, h4_address, h4_blend, h4_filter, read_shader,
+    bitmap_kind, h4_blend, h4_sampler, read_shader,
 };
 use super::{
     Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3Pass, Gen3Texture, H4HologramPost,
     H4ScreenMaterial, H4Submit, Sampler, SamplerKind, Stage, TextureKind, elements, translate_pass,
 };
+use super::submit::HologramKind;
 use blam_tags::material::{BakedMaterial, Material, MaterialShader, bake, shader_flags};
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use std::collections::HashMap;
@@ -104,10 +105,7 @@ fn screen_material(
         else {
             continue;
         };
-        let sampler = Sampler {
-            address: [h4_address(texture.address_u), h4_address(texture.address_v)],
-            filter: h4_filter(texture.filter),
-        };
+        let sampler = h4_sampler(texture);
         textures.push(Gen3Texture::sampled(uniform, image, texels, mips, Some(sampler)));
     }
     // `set_explicit_shaders` (X360 0x82AA4FC8) submits for every phase.
@@ -342,8 +340,11 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
     let result = match lit {
         Some((lit, lit_entry)) => {
             // `handle_object_part` clips a blended hologram below full alpha.
-            let clip =
-                (hologram || blended_hologram).then_some(if blended_hologram { 1.0 } else { 0.0 });
+            let clip = if blended_hologram {
+                Some(HologramKind::Blended)
+            } else {
+                hologram.then_some(HologramKind::Plain)
+            };
             // A hologram whose screen materials do not read draws in the
             // ordinary scene, opaque; the panel says why.
             let post = match clip.map(|_| hologram_post(reader, caches)) {
@@ -419,10 +420,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                     image,
                     texels,
                     mips,
-                    sampler: Some(Sampler {
-                        address: [h4_address(texture.address_u), h4_address(texture.address_v)],
-                        filter: h4_filter(texture.filter),
-                    }),
+                    sampler: Some(h4_sampler(texture)),
                     frames,
                 });
             }

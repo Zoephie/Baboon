@@ -4,7 +4,6 @@
 //! which parts draw it. See `docs/reach-preview-research/shield.md`.
 
 use crate::app::model_preview::load::TagReader;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use blam_tags::{TagFile, TagStruct};
@@ -316,7 +315,7 @@ impl ShieldSettings {
         &self,
         state: &ShieldState<'_>,
         center: [f32; 3],
-    ) -> HashMap<&'static str, [f32; 4]> {
+    ) -> ShieldValues {
         let tinted = |pair: &Option<(ShieldChannel, ShieldChannel)>, salt: u32| {
             pair.as_ref().map_or([0.0; 3], |(color, intensity)| {
                 let scale = intensity.scalar(state, salt + 1);
@@ -334,46 +333,49 @@ impl ShieldSettings {
         let plasma = tinted(&self.plasma_center, 2);
         let plasma_edge = tinted(&self.plasma_edge, 4);
         let k = t * self.oscillation_scroll;
-        let mut values = HashMap::new();
-        values.insert(
-            "plasma_offsets",
-            [scroll / 12.0, scroll / 13.0, -scroll / 11.0, scroll / 17.0],
-        );
-        values.insert("edge_glow", [edge_glow[0], edge_glow[1], edge_glow[2], 1.0]);
-        values.insert("plasma_color", [plasma[0], plasma[1], plasma[2], 1.0]);
-        values.insert(
-            "plasma_edge_color",
-            [
-                plasma_edge[0] - plasma[0],
-                plasma_edge[1] - plasma[1],
-                plasma_edge[2] - plasma[2],
-                1.0,
-            ],
-        );
-        values.insert("edge_scales", self.edge_scales);
-        values.insert("edge_offsets", self.edge_offsets);
-        values.insert("plasma_scales", self.plasma_scales);
-        values.insert("depth_fade_params", self.depth_fade_params);
-        values.insert("depth_constants", [0.0, 0.0, 0.0, self.inverse_depth_fade]);
-        values.insert(
-            "vertex_params",
-            [
-                scalar(&self.extrusion, 6),
-                0.0,
-                scalar(&self.oscillation_amplitude, 7),
-                self.oscillation_tiling,
-            ],
-        );
-        values.insert("vertex_params2", [k, k, -1.07 * k, 1.08 * k]);
-        // No hit: the impact sits at the centre, too small to reach anything.
-        values.insert(
-            "impact0_params",
-            [center[0], center[1], center[2], SMALLEST],
-        );
-        values.insert("impact0_color", [0.0; 4]);
-        values
+        [
+            (
+                "plasma_offsets",
+                [scroll / 12.0, scroll / 13.0, -scroll / 11.0, scroll / 17.0],
+            ),
+            ("edge_glow", [edge_glow[0], edge_glow[1], edge_glow[2], 1.0]),
+            ("plasma_color", [plasma[0], plasma[1], plasma[2], 1.0]),
+            (
+                "plasma_edge_color",
+                [
+                    plasma_edge[0] - plasma[0],
+                    plasma_edge[1] - plasma[1],
+                    plasma_edge[2] - plasma[2],
+                    1.0,
+                ],
+            ),
+            ("edge_scales", self.edge_scales),
+            ("edge_offsets", self.edge_offsets),
+            ("plasma_scales", self.plasma_scales),
+            ("depth_fade_params", self.depth_fade_params),
+            ("depth_constants", [0.0, 0.0, 0.0, self.inverse_depth_fade]),
+            (
+                "vertex_params",
+                [
+                    scalar(&self.extrusion, 6),
+                    0.0,
+                    scalar(&self.oscillation_amplitude, 7),
+                    self.oscillation_tiling,
+                ],
+            ),
+            ("vertex_params2", [k, k, -1.07 * k, 1.08 * k]),
+            // No hit: the impact sits at the centre, too small to reach anything.
+            (
+                "impact0_params",
+                [center[0], center[1], center[2], SMALLEST],
+            ),
+            ("impact0_color", [0.0; 4]),
+        ]
     }
 }
+
+/// The constants [`ShieldSettings::values`] gives a shield pass, by uniform.
+pub(crate) type ShieldValues = [(&'static str, [f32; 4]); 13];
 
 /// `object_get_active_shield_render_parameters`' choice of `shield_impact`,
 /// third person: from the last damage section back, the first that is a
@@ -440,13 +442,17 @@ pub(in crate::app::model_preview) fn shield_parts(
 pub(in crate::app::model_preview) struct ShieldDraw<'a> {
     pub(in crate::app::model_preview) parts: &'a [Gen3Batch],
     pub(in crate::app::model_preview) pass: &'a Arc<Gen3Pass>,
-    pub(in crate::app::model_preview) values: HashMap<&'static str, [f32; 4]>,
+    pub(in crate::app::model_preview) values: ShieldValues,
 }
 
 impl Gen3State {
     /// `c_render_shield::render_object_internal` for Reach and Halo 4: each
     /// of `shield.parts` through the shield's pass, with the game's values,
     /// added over what lies behind with no depth written and no face culled.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn draw_shield_parts(
         &mut self,
         core: &mut RenderCore,
@@ -455,27 +461,19 @@ impl Gen3State {
         slot: usize,
         shield: ShieldDraw<'_>,
     ) {
-        let ShieldDraw {
-            parts,
-            pass,
-            mut values,
-        } = shield;
+        let ShieldDraw { parts, pass, values } = shield;
         let camera = &frame.camera;
         let eye = if camera.perspective > 0.0 {
             1.0 / camera.perspective
         } else {
             1.0e5
         };
-        values.insert(
-            DEPTH_DECODE,
-            [
-                camera.depth_scale * camera.depth_map[0],
-                camera.depth_map[1],
-                camera.perspective,
-                eye,
-            ],
-        );
-        values.insert(WORLD_SCALE, [camera.scale; 4]);
+        let decode = [
+            camera.depth_scale * camera.depth_map[0],
+            camera.depth_map[1],
+            camera.perspective,
+            eye,
+        ];
         unsafe {
             // What the pass fades against: everything drawn so far.
             if let Some(targets) = self.targets.as_ref() {
@@ -497,11 +495,15 @@ impl Gen3State {
             gl.blend_equation(glow::FUNC_ADD);
             gl.blend_func(glow::ONE, glow::ONE);
             gl.color_mask(true, true, true, true);
-            self.pass_values = Some(values);
+            self.pass_values.set(
+                values
+                    .into_iter()
+                    .chain([(DEPTH_DECODE, decode), (WORLD_SCALE, [camera.scale; 4])]),
+            );
             for (batch, material) in parts {
                 self.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, pass, None);
             }
-            self.pass_values = None;
+            self.pass_values.clear();
             gen3_set_cull(gl, frame);
         }
     }

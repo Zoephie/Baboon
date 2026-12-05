@@ -139,10 +139,10 @@ impl CheapEmitterTag {
 /// What tool's `c_function_definition_editor` makes of a constant: function
 /// type 1, clamped to `value` at both ends.
 pub(super) fn constant_function(value: f32) -> Option<TagFunction> {
-    use blam_tags::tag_function::{FunctionEncoding, FunctionType, H2Function};
-    let mut function = H2Function::new(FunctionType::Constant);
-    function.set_clamp_range(value, value).ok()?;
-    TagFunction::parse_encoded(FunctionEncoding::H2, &function.to_bytes()).ok()
+    crate::app::model_preview::common::named_function::clamped_function(
+        blam_tags::tag_function::FunctionType::Constant,
+        value,
+    )
 }
 
 /// `postprocess`'s distance fade: the scale and bias `calculate_LOD_scale`

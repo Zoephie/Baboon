@@ -389,6 +389,18 @@ struct H3LightTag {
     flare: Option<Arc<Gen3Flare>>,
 }
 
+/// Where and by what a marker places an [`H3LightTag`].
+struct H3LightPlacement {
+    place: MarkerFrame,
+    node: usize,
+    only_under: Option<(String, String)>,
+    scale_by: String,
+    change_color: Option<usize>,
+    by_effect: Option<Gen3EffectScale>,
+    event: Option<(Arc<EffectTimes>, usize)>,
+    world_oriented: bool,
+}
+
 /// An object's attached `light`s, at the first marker of each name, and those
 /// its attached effects make, `light_new_unattached` at each of a location's.
 pub(in crate::app::model_preview) fn read_h3_lights(
@@ -404,39 +416,43 @@ pub(in crate::app::model_preview) fn read_h3_lights(
         return lights;
     }
     let light_group = u32::from_be_bytes(*b"ligh");
-    let place_light = |tag: H3LightTag,
-                       place: MarkerFrame,
-                       node: usize,
-                       only_under: Option<(String, String)>,
-                       scale_by: String,
-                       change_color: Option<usize>,
-                       by_effect: Option<Gen3EffectScale>,
-                       event: Option<(Arc<EffectTimes>, usize)>,
-                       world_oriented: bool| H3Light {
-        event,
-        world_oriented,
-        destroy_after: tag.destroy_after,
-        object: owner,
-        node,
-        position: place.position,
-        forward: place.axes[0],
-        up: place.axes[2],
-        only_under,
-        scale_by,
-        by_effect,
-        change_color,
-        frustum: tag.frustum,
-        maximum_distance: tag.maximum_distance,
-        near_width: tag.near_width,
-        height_scale: tag.height_scale,
-        field_of_view: tag.field_of_view,
-        diffusion: tag.diffusion,
-        smoothness: tag.smoothness,
-        spherical: tag.spherical,
-        color: tag.color,
-        intensity: tag.intensity,
-        gel: tag.gel,
-        flare: tag.flare,
+    let place_light = |tag: H3LightTag, placement: H3LightPlacement| {
+        let H3LightPlacement {
+            place,
+            node,
+            only_under,
+            scale_by,
+            change_color,
+            by_effect,
+            event,
+            world_oriented,
+        } = placement;
+        H3Light {
+            event,
+            world_oriented,
+            destroy_after: tag.destroy_after,
+            object: owner,
+            node,
+            position: place.position,
+            forward: place.axes[0],
+            up: place.axes[2],
+            only_under,
+            scale_by,
+            by_effect,
+            change_color,
+            frustum: tag.frustum,
+            maximum_distance: tag.maximum_distance,
+            near_width: tag.near_width,
+            height_scale: tag.height_scale,
+            field_of_view: tag.field_of_view,
+            diffusion: tag.diffusion,
+            smoothness: tag.smoothness,
+            spherical: tag.spherical,
+            color: tag.color,
+            intensity: tag.intensity,
+            gel: tag.gel,
+            flare: tag.flare,
+        }
     };
     for (path, attachment) in attachments_of(object, light_group) {
         let Some(tag) = read_h3_light(reader, &path) else {
@@ -455,14 +471,16 @@ pub(in crate::app::model_preview) fn read_h3_lights(
         let change_color = function_slot_of(attachment, "change color");
         lights.push(place_light(
             tag,
-            place,
-            node,
-            None,
-            scale_by,
-            change_color,
-            None,
-            None,
-            false,
+            H3LightPlacement {
+                place,
+                node,
+                only_under: None,
+                scale_by,
+                change_color,
+                by_effect: None,
+                event: None,
+                world_oriented: false,
+            },
         ));
     }
     for_each_attached_part(reader, object, |part| {
@@ -487,14 +505,16 @@ pub(in crate::app::model_preview) fn read_h3_lights(
             let (scale_by, change_color) = (part.effect.scale_by.clone(), part.effect.change_color);
             lights.push(place_light(
                 tag,
-                place,
-                node,
-                only_under,
-                scale_by,
-                change_color,
-                by_effect,
-                event,
-                part.world_oriented,
+                H3LightPlacement {
+                    place,
+                    node,
+                    only_under,
+                    scale_by,
+                    change_color,
+                    by_effect,
+                    event,
+                    world_oriented: part.world_oriented,
+                },
             ));
         }
     });

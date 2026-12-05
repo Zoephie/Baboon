@@ -42,12 +42,12 @@ pub(in crate::app::model_preview) fn read_halo_2_set(
     let vertices = elements(root, "raw vertices")
         .iter()
         .map(|vertex| read_vertex(*vertex))
-        .collect();
+        .collect::<Vec<_>>();
     let indices = elements(root, "indices")
         .iter()
         // `short_integer`s, read unsigned as an index buffer of `u16`s is.
         .map(|index| index.read_int_any("index").unwrap_or(0) as u16 as u32)
-        .collect();
+        .collect::<Vec<_>>();
     let plates = shaders
         .iter()
         .map(|shader| reader.and_then(|reader| read_plate(reader, shader)))
@@ -57,8 +57,8 @@ pub(in crate::app::model_preview) fn read_halo_2_set(
         plates,
         classes,
         models,
-        vertices,
-        indices,
+        vertices: vertices.into(),
+        indices: indices.into(),
         records: Vec::new(),
     })
 }

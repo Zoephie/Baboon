@@ -126,6 +126,10 @@ impl ReachGame {
     /// `render_cheap_screenspace_lights_from_draw_list`, then the screen-space
     /// `light`s, into `accumulation_target`. Its depth is copied first, for the
     /// pass to read.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_screen_lights(
         cx: &mut Gen3Cx<'_>,
         lit: &[ReachLitLight],

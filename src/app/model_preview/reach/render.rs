@@ -116,7 +116,7 @@ impl Gen3Game for ReachGame {
         let state = &mut *cx.state;
         if let Some(mask) = self.mask.take() {
             state.shadow_mask = Some(mask);
-            state.pass_values = Some([("shadow_mask_enabled", [1.0; 4])].into_iter().collect());
+            state.pass_values.set([("shadow_mask_enabled", [1.0; 4])]);
         }
     }
 
@@ -146,7 +146,7 @@ impl Gen3Game for ReachGame {
             ("k_vs_active_camo_factor", draw.factor),
             ("p_lighting_constant_9", draw.factor),
         ];
-        state.pass_values = Some(values.into_iter().collect());
+        state.pass_values.set(values);
         frame.active_camo.then_some(draw.opaque)
     }
 

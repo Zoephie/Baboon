@@ -158,6 +158,10 @@ impl Gen3State {
     /// lights (`build_simple_light_draw_list`), the opaque parts' lit pass,
     /// then what the game draws after the opaque parts. What blends, for the
     /// transparents.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn static_lighting<'b>(
         &mut self,
         core: &mut RenderCore,
@@ -206,7 +210,7 @@ impl Gen3State {
                 self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, None);
             }
             self.shadow_mask = None;
-            self.pass_values = None;
+            self.pass_values.clear();
             game.after_opaque(
                 &mut Gen3Cx {
                     gl,
@@ -223,6 +227,10 @@ impl Gen3State {
 
     /// `submit_visibility_and_render`: the object's lights, additive, each
     /// on its own, which the game draws.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn dynamic_lights(
         &mut self,
         core: &mut RenderCore,

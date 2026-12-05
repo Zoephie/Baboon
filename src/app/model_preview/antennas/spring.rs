@@ -160,14 +160,9 @@ pub(in crate::app::model_preview) fn posed_marker(
     bones: Option<&[[f32; 4]]>,
 ) -> ([f32; 3], [f32; 3]) {
     let (place, forward) = posed_on(node, position, forward, bones);
-    let length = super::super::common::math::length(forward);
     (
         place,
-        if length > 0.0 {
-            scaled(forward, 1.0 / length)
-        } else {
-            forward
-        },
+        super::super::common::math::unit_by_reciprocal_or_unchanged(forward),
     )
 }
 

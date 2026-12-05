@@ -17,6 +17,10 @@ impl H4Game {
     /// and the nearest part alone shows, as its depth decides. Otherwise its
     /// lit base wrote depth, which the camo meets nudged toward the eye by
     /// `camo depth bias function`'s constant.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_camo(
         &mut self,
         cx: &mut Gen3Cx<'_>,
@@ -30,19 +34,15 @@ impl H4Game {
         /// buffer's units.
         const DEPTH_BIAS: f32 = -2e-5 * 16_777_216.0;
         let [width, height] = size.map(|side| side as f32);
-        state.pass_values = Some(
-            [
-                ("ps_activeCamoFactor", draw.factor),
-                ("ps_distortionTextureTransform", draw.transform),
-                (
-                    "distortionTextureEnabled",
-                    [f32::from(u8::from(draw.textured)); 4],
-                ),
-                ("ps_textureSize", [width, height, 1.0 / width, 1.0 / height]),
-            ]
-            .into_iter()
-            .collect(),
-        );
+        state.pass_values.set([
+            ("ps_activeCamoFactor", draw.factor),
+            ("ps_distortionTextureTransform", draw.transform),
+            (
+                "distortionTextureEnabled",
+                [f32::from(u8::from(draw.textured)); 4],
+            ),
+            ("ps_textureSize", [width, height, 1.0 / width, 1.0 / height]),
+        ]);
         unsafe {
             let hooks = super::pass_hooks::h4_pass_hooks(state);
             if hooks.camo_scene.is_none() {
@@ -106,6 +106,6 @@ impl H4Game {
             gl.disable(glow::POLYGON_OFFSET_FILL);
             gl.depth_mask(true);
         }
-        state.pass_values = None;
+        state.pass_values.clear();
     }
 }

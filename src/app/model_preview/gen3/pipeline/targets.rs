@@ -35,6 +35,9 @@ pub(in crate::app::model_preview) struct Gen3Targets {
 }
 
 impl Gen3Targets {
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn new(
         gl: &glow::Context,
         size: [i32; 2],
@@ -101,6 +104,9 @@ impl Gen3Targets {
         }
     }
 
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn delete(self, gl: &glow::Context) {
         unsafe {
             gl.delete_framebuffer(self.albedo_framebuffer);

@@ -55,6 +55,10 @@ const NO_FAR_FADE: [f32; 2] = [1e-4, 10_000.0];
 
 /// Draw `draws` of one particle system, whose look is `render`, into the
 /// bound light target. `depth` is a copy of the scene's depth for the fade.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn draw_h4_particles(
     cx: &mut H4EffectCx<'_>,
     render: &H4ParticleRender,
@@ -231,6 +235,10 @@ const MESH_VARIANTS: [&str; 15] = [
 
 /// `SetMaterialRenderState` (X360 0x83AD5618): `vsRenderState`, member by
 /// member.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 unsafe fn set_render_state(
     gl: &glow::Context,
     state: &mut H4EffectGl,

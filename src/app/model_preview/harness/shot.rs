@@ -50,11 +50,9 @@
 //! reports them as ignored: run one with `cargo test --release <name> --
 //! --ignored` and its variable set.
 
-use crate::core::format::TagNameIndexExt as _;
 use super::super::*;
 use super::gl::{headless_gl, headless_gl_recording, take_feedback_loops, take_gl_log, unlogged};
 use super::gl_state::gl_state;
-use crate::core::format::TagNameIndex;
 use crate::core::game::GameId;
 use crate::core::source::TagSource;
 use eframe::egui;
@@ -328,6 +326,14 @@ pub(super) fn drawn_pixels(pixels: &[u8], background: [u8; 3]) -> usize {
         .count()
 }
 
+/// How many pixels two shots of one size differ at, colour only.
+pub(super) fn changed_pixels(a: &[u8], b: &[u8]) -> usize {
+    a.chunks(4)
+        .zip(b.chunks(4))
+        .filter(|(a, b)| a[..3] != b[..3])
+        .count()
+}
+
 /// A shot's model loaded and posed, and the frame the viewport would draw of
 /// it: what [`render`] paints, and what a snapshot test draws again.
 pub(in crate::app::model_preview) struct ShotFrame {
@@ -351,7 +357,7 @@ pub(super) fn render(
 
 /// `shot`'s model loaded, posed and set as `options` say, and its frame.
 pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot, options: &ShotOptions) -> ShotFrame {
-    let names = TagNameIndex::load_game(source.definitions_root().unwrap(), options.game).unwrap();
+    let names = super::kit::kit_names(source.definitions_root().unwrap(), options.game).unwrap();
     let root = source.loose_root().unwrap();
     // A sky has a render_model and nothing above it.
     let file = root.join(format!("{}.model", shot.model.replace('\\', "/")));
@@ -586,18 +592,8 @@ fn paint_shot(
     let (width, height) = (rect.width() as i32, rect.height() as i32);
     eprintln!("NOTE moves {}", frame.moves());
     unsafe {
-        let target = shot_framebuffer(gl, width, height);
+        let target = begin_shot(gl, [width, height], frame.background);
         let framebuffer = target.framebuffer;
-        // As the renderer's own targets leave it, so no shot's state says
-        // whether the renderer made its targets in it.
-        gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-        gl.viewport(0, 0, width, height);
-        gl.color_mask(true, true, true, true);
-        gl.depth_mask(true);
-        let [r, g, b] = frame.background;
-        gl.clear_color(r, g, b, 1.0);
-        gl.clear_depth_f32(1.0);
-        gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
         // The target and clear above are the harness's setup, not the shot's:
         // the call log starts with the paint.
         take_gl_log();
@@ -680,17 +676,7 @@ fn paint_shot(
         // The probe's own calls (a glActiveTexture per unit) are the
         // harness's, not the shot's, so they stay out of its call log.
         let gl_state = unlogged(|| gl_state(gl, framebuffer));
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-        gl.read_pixels(
-            0,
-            0,
-            width,
-            height,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            glow::PixelPackData::Slice(Some(&mut pixels)),
-        );
+        let mut pixels = read_shot(gl, &target, [width, height]);
         target.delete(gl);
         if options.markers.is_some() {
             draw_markers(&mut pixels, data, state, rect, frame.bones.as_deref());
@@ -746,6 +732,43 @@ unsafe fn shot_framebuffer(gl: &glow::Context, width: i32, height: i32) -> ShotT
     }
 }
 
+/// A shot's target of `size`, bound and cleared to `background` with depth
+/// at its farthest, every channel and depth written.
+unsafe fn begin_shot(gl: &glow::Context, [width, height]: [i32; 2], background: [f32; 3]) -> ShotTarget {
+    unsafe {
+        let target = shot_framebuffer(gl, width, height);
+        // As the renderer's own targets leave it, so no shot's state says
+        // whether the renderer made its targets in it.
+        gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+        gl.viewport(0, 0, width, height);
+        gl.color_mask(true, true, true, true);
+        gl.depth_mask(true);
+        let [r, g, b] = background;
+        gl.clear_color(r, g, b, 1.0);
+        gl.clear_depth_f32(1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+        target
+    }
+}
+
+/// `target`'s pixels, of `size`: RGBA, bottom row first.
+unsafe fn read_shot(gl: &glow::Context, target: &ShotTarget, [width, height]: [i32; 2]) -> Vec<u8> {
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    unsafe {
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
+        gl.read_pixels(
+            0,
+            0,
+            width,
+            height,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelPackData::Slice(Some(&mut pixels)),
+        );
+    }
+    pixels
+}
+
 /// `frame` painted as the viewport paints it, into a byte framebuffer of
 /// `size` cleared to its background: RGBA, bottom row first. Only the snapshot tests,
 /// which run on macOS, use it.
@@ -756,25 +779,13 @@ pub(in crate::app::model_preview) unsafe fn paint_frame(
     frame: &ModelGpuFrame,
     size: [i32; 2],
 ) -> Vec<u8> {
-    let [width, height] = size;
     unsafe {
-        let target = shot_framebuffer(gl, width, height);
-        let framebuffer = target.framebuffer;
-        gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-        gl.viewport(0, 0, width, height);
-        gl.color_mask(true, true, true, true);
-        gl.depth_mask(true);
-        let [r, g, b] = frame.background;
-        gl.clear_color(r, g, b, 1.0);
-        gl.clear_depth_f32(1.0);
-        gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+        let target = begin_shot(gl, size, frame.background);
         renderer.paint(gl, frame);
         // As `paint_shot` does: a GL error here would otherwise go unseen, and a
         // test comparing two paints could compare two failures to each other.
         assert_eq!(gl.get_error(), 0, "GL error during the viewport's frame");
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-        gl.read_pixels(0, 0, width, height, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
+        let pixels = read_shot(gl, &target, size);
         target.delete(gl);
         pixels
     }
@@ -1006,6 +1017,72 @@ fn halo_3s_self_shadow_reads_its_own_normals_after_another_gen3_preview() {
     );
 }
 
+/// `game`'s decorator sets `swaying` (in the wind) and `still`, drawn with
+/// Game Shaders at 0 and 2.5 seconds from `pitch`: both draw each time, the
+/// swaying set moves more than `min_moved` pixels, and the still set none.
+fn assert_sways_only_in_wind(
+    source: &TagSource,
+    game: GameId,
+    [swaying, still]: [&str; 2],
+    pitch: f32,
+    min_moved: usize,
+) {
+    let shot = |model: &str| Shot {
+        model: model.to_owned(),
+        shaders: true,
+        lights: false,
+        yaw: 0.6,
+        pitch,
+        kind: Some("decorator_set".to_owned()),
+    };
+    let at = |time: f32| ShotOptions {
+        time,
+        ..ShotOptions::new(game)
+    };
+    let gl = Arc::new(headless_gl());
+    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
+    let (swaying, still) = (shot(swaying), shot(still));
+    let [swaying_before, swaying_after, still_before, still_after] =
+        [(&swaying, 0.0), (&swaying, 2.5), (&still, 0.0), (&still, 2.5)]
+            .map(|(shot, time)| render(&gl, &mut renderer, source, shot, &at(time)).pixels);
+    let drawn = |pixels: &[u8]| drawn_pixels(pixels, shot_background(&at(0.0)));
+    assert!(drawn(&swaying_before) > 10_000 && drawn(&still_before) > 10_000, "both sets drew");
+    // Still drawn once moved: a set that vanished would count as moved too.
+    assert!(drawn(&swaying_after) > 10_000 && drawn(&still_after) > 10_000, "both sets drew later");
+    assert!(changed_pixels(&swaying_before, &swaying_after) > min_moved, "the wind moved the swaying set");
+    assert_eq!(changed_pixels(&still_before, &still_after), 0, "nothing moved the still set");
+}
+
+/// `game`'s screen-facing decorators at `path` (of `kind`): with Game
+/// Shaders they cover as much of the picture from two headings a
+/// quarter-turn apart, and baked facing one way they all but vanish edge-on
+/// from one of them.
+fn assert_faces_eye(source: &TagSource, game: GameId, path: &str, kind: &str) {
+    let shot = |shaders: bool, yaw: f32| Shot {
+        model: path.to_owned(),
+        shaders,
+        lights: false,
+        yaw,
+        pitch: 0.05,
+        kind: Some(kind.to_owned()),
+    };
+    let gl = Arc::new(headless_gl());
+    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
+    let options = ShotOptions::new(game);
+    let mut covered = |shaders: bool, yaw: f32| {
+        let pixels = render(&gl, &mut renderer, source, &shot(shaders, yaw), &options).pixels;
+        drawn_pixels(&pixels, shot_background(&options)) as f32
+    };
+    let ratio = |a: f32, b: f32| a.min(b) / a.max(b).max(1.0);
+    let turning = ratio(covered(true, 0.0), covered(true, std::f32::consts::FRAC_PI_2));
+    let (along, across) = (covered(false, 0.0), covered(false, std::f32::consts::FRAC_PI_2));
+    // One heading must draw: two empty pictures give a ratio of 0 as well.
+    assert!(along.max(across) > 10_000.0, "baked, the set drew from one heading");
+    let baked = ratio(along, across);
+    assert!(turning > 0.6, "with Game Shaders they face the eye from both: {turning}");
+    assert!(baked < 0.4, "baked one way, they go edge-on from one: {baked}");
+}
+
 /// With `BLAM_TEST_H3EK`: Game Shaders draw a Halo 3 decorator set through
 /// its own explicit shader, instanced: the Isolation dead grass, whose
 /// `wind + dynamic lights` sways, moves between two times, and the
@@ -1015,31 +1092,16 @@ fn a_halo_3_decorator_set_sways_only_in_the_wind() {
     let Some(halo3) = super::kit::kit_source(GameId::Halo3) else {
         return;
     };
-    let shot = |model: &str| Shot {
-        model: model.to_owned(),
-        shaders: true,
-        lights: false,
-        yaw: 0.6,
-        pitch: 0.12,
-        kind: Some("decorator_set".to_owned()),
-    };
-    let at = |time: f32| ShotOptions {
-        time,
-        ..ShotOptions::new(GameId::Halo3)
-    };
-    let gl = Arc::new(headless_gl());
-    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-    let grass = shot("levels\\shared\\decorators\\outskirts_tall_grass\\isolation_deadgrass");
-    let still = shot("levels\\dlc\\bunkerworld\\decorators\\crapweed");
-    let [grass_before, grass_after, still_before, still_after] = [(&grass, 0.0), (&grass, 2.5), (&still, 0.0), (&still, 2.5)]
-        .map(|(shot, time)| render(&gl, &mut renderer, &halo3, shot, &at(time)).pixels);
-    let drawn = |pixels: &[u8]| drawn_pixels(pixels, shot_background(&at(0.0)));
-    assert!(drawn(&grass_before) > 10_000 && drawn(&still_before) > 10_000, "both sets drew");
-    // Still drawn once moved: a set that vanished would count as moved too.
-    assert!(drawn(&grass_after) > 10_000 && drawn(&still_after) > 10_000, "both sets drew later");
-    let moved = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a[..3] != b[..3]).count();
-    assert!(moved(&grass_before, &grass_after) > 10_000, "the wind moved the grass");
-    assert_eq!(moved(&still_before, &still_after), 0, "nothing moved the still set");
+    assert_sways_only_in_wind(
+        &halo3,
+        GameId::Halo3,
+        [
+            "levels\\shared\\decorators\\outskirts_tall_grass\\isolation_deadgrass",
+            "levels\\dlc\\bunkerworld\\decorators\\crapweed",
+        ],
+        0.12,
+        10_000,
+    );
 }
 
 /// With `BLAM_TEST_HREK`: Reach's decorators draw through Reach's own
@@ -1051,30 +1113,16 @@ fn a_reach_decorator_set_sways_only_in_the_wind() {
     let Some(reach) = super::kit::kit_source(GameId::HaloReach) else {
         return;
     };
-    let shot = |model: &str| Shot {
-        model: model.to_owned(),
-        shaders: true,
-        lights: false,
-        yaw: 0.6,
-        pitch: 0.2,
-        kind: Some("decorator_set".to_owned()),
-    };
-    let at = |time: f32| ShotOptions {
-        time,
-        ..ShotOptions::new(GameId::HaloReach)
-    };
-    let gl = Arc::new(headless_gl());
-    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-    let gorse = shot("levels\\shared\\decorators\\gorse_bush\\gorse_bush_m70");
-    let rocks = shot("levels\\shared\\decorators\\rock_small_m20\\rock_small_m20");
-    let [gorse_before, gorse_after, rocks_before, rocks_after] = [(&gorse, 0.0), (&gorse, 2.5), (&rocks, 0.0), (&rocks, 2.5)]
-        .map(|(shot, time)| render(&gl, &mut renderer, &reach, shot, &at(time)).pixels);
-    let drawn = |pixels: &[u8]| drawn_pixels(pixels, shot_background(&at(0.0)));
-    assert!(drawn(&gorse_before) > 10_000 && drawn(&rocks_before) > 10_000, "both sets drew");
-    assert!(drawn(&gorse_after) > 10_000, "the swaying set still drew once moved");
-    let moved = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a[..3] != b[..3]).count();
-    assert!(moved(&gorse_before, &gorse_after) > 5_000, "the wind moved the gorse");
-    assert_eq!(moved(&rocks_before, &rocks_after), 0, "nothing moved the rocks");
+    assert_sways_only_in_wind(
+        &reach,
+        GameId::HaloReach,
+        [
+            "levels\\shared\\decorators\\gorse_bush\\gorse_bush_m70",
+            "levels\\shared\\decorators\\rock_small_m20\\rock_small_m20",
+        ],
+        0.2,
+        5_000,
+    );
 }
 
 /// With `BLAM_TEST_H4EK`: Halo 4's decorators draw through the source their
@@ -1086,30 +1134,16 @@ fn a_halo_4_decorator_set_sways_only_in_the_wind() {
     let Some(halo4) = super::kit::kit_source(GameId::Halo4) else {
         return;
     };
-    let shot = |model: &str| Shot {
-        model: model.to_owned(),
-        shaders: true,
-        lights: false,
-        yaw: 0.6,
-        pitch: 0.2,
-        kind: Some("decorator_set".to_owned()),
-    };
-    let at = |time: f32| ShotOptions {
-        time,
-        ..ShotOptions::new(GameId::Halo4)
-    };
-    let gl = Arc::new(headless_gl());
-    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-    let bush = shot("environments\\shared\\decorators\\bush_a\\bush_a");
-    let rocks = shot("environments\\shared\\decorators\\crash\\crash_rock_med\\crash_rock_med");
-    let [bush_before, bush_after, rocks_before, rocks_after] = [(&bush, 0.0), (&bush, 2.5), (&rocks, 0.0), (&rocks, 2.5)]
-        .map(|(shot, time)| render(&gl, &mut renderer, &halo4, shot, &at(time)).pixels);
-    let drawn = |pixels: &[u8]| drawn_pixels(pixels, shot_background(&at(0.0)));
-    assert!(drawn(&bush_before) > 10_000 && drawn(&rocks_before) > 10_000, "both sets drew");
-    assert!(drawn(&bush_after) > 10_000, "the swaying set still drew once moved");
-    let moved = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a[..3] != b[..3]).count();
-    assert!(moved(&bush_before, &bush_after) > 5_000, "the wind moved the bush");
-    assert_eq!(moved(&rocks_before, &rocks_after), 0, "nothing moved the rocks");
+    assert_sways_only_in_wind(
+        &halo4,
+        GameId::Halo4,
+        [
+            "environments\\shared\\decorators\\bush_a\\bush_a",
+            "environments\\shared\\decorators\\crash\\crash_rock_med\\crash_rock_med",
+        ],
+        0.2,
+        5_000,
+    );
 }
 
 /// With `BLAM_TEST_HREK`: Reach's arid grass cross-fades between its levels
@@ -1144,7 +1178,7 @@ fn reach_decorators_cross_fade_between_levels() {
     let gl = Arc::new(headless_gl());
     let mut renderer = ModelGlRenderer::new(&gl).unwrap();
     let mut pixels = |options: &ShotOptions| render(&gl, &mut renderer, &reach, &shot, options).pixels;
-    let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a[..3] != b[..3]).count();
+    let differ = changed_pixels;
     let near = [pixels(&at(8.0, false, 0)), pixels(&at(8.0, true, 0))];
     let drawn = drawn_pixels(&near[0], shot_background(&at(8.0, false, 0)));
     assert!(drawn > 10_000, "the grass drew: {drawn}");
@@ -1196,7 +1230,7 @@ fn halo_4_decorators_swap_levels_with_distance() {
     let gl = Arc::new(headless_gl());
     let mut renderer = ModelGlRenderer::new(&gl).unwrap();
     let mut pixels = |options: &ShotOptions| render(&gl, &mut renderer, &halo4, &shot, options).pixels;
-    let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a[..3] != b[..3]).count();
+    let differ = changed_pixels;
     let near = [pixels(&at(8.0, false)), pixels(&at(8.0, true))];
     assert!(drawn_pixels(&near[0], shot_background(&at(8.0, false))) > 10_000, "the juniper drew");
     assert_eq!(differ(&near[0], &near[1]), 0, "up close the fade changes nothing");
@@ -1219,29 +1253,12 @@ fn halo_2_decorators_turn_to_the_eye_with_game_shaders() {
     let Some(halo2) = super::kit::kit_source(GameId::Halo2) else {
         return;
     };
-    let shot = |shaders: bool, yaw: f32| Shot {
-        model: "scenarios\\decorators\\grass\\grass_field\\grass_field".to_owned(),
-        shaders,
-        lights: false,
-        yaw,
-        pitch: 0.05,
-        kind: Some("decorator_set".to_owned()),
-    };
-    let gl = Arc::new(headless_gl());
-    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-    let options = ShotOptions::new(GameId::Halo2);
-    let mut covered = |shaders: bool, yaw: f32| {
-        let pixels = render(&gl, &mut renderer, &halo2, &shot(shaders, yaw), &options).pixels;
-        drawn_pixels(&pixels, shot_background(&options)) as f32
-    };
-    let ratio = |a: f32, b: f32| a.min(b) / a.max(b).max(1.0);
-    let turning = ratio(covered(true, 0.0), covered(true, std::f32::consts::FRAC_PI_2));
-    let (along, across) = (covered(false, 0.0), covered(false, std::f32::consts::FRAC_PI_2));
-    // One heading must draw: two empty pictures give a ratio of 0 as well.
-    assert!(along.max(across) > 10_000.0, "baked, the field drew from one heading");
-    let baked = ratio(along, across);
-    assert!(turning > 0.6, "with Game Shaders the quads face the eye from both: {turning}");
-    assert!(baked < 0.4, "baked one way, they go edge-on from one: {baked}");
+    assert_faces_eye(
+        &halo2,
+        GameId::Halo2,
+        "scenarios\\decorators\\grass\\grass_field\\grass_field",
+        "decorator_set",
+    );
 }
 
 /// With `BLAM_TEST_HCEEK`: Halo CE's viewer-facing detail objects turn
@@ -1254,29 +1271,12 @@ fn halo_ce_detail_objects_turn_to_the_eye_with_game_shaders() {
     let Some(halo_ce) = super::kit::kit_source(GameId::HaloCe) else {
         return;
     };
-    let shot = |shaders: bool, yaw: f32| Shot {
-        model: "effects\\detail_objects\\grass_field\\grass_field".to_owned(),
-        shaders,
-        lights: false,
-        yaw,
-        pitch: 0.05,
-        kind: Some("detail_object_collection".to_owned()),
-    };
-    let gl = Arc::new(headless_gl());
-    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-    let options = ShotOptions::new(GameId::HaloCe);
-    let mut covered = |shaders: bool, yaw: f32| {
-        let pixels = render(&gl, &mut renderer, &halo_ce, &shot(shaders, yaw), &options).pixels;
-        drawn_pixels(&pixels, shot_background(&options)) as f32
-    };
-    let ratio = |a: f32, b: f32| a.min(b) / a.max(b).max(1.0);
-    let turning = ratio(covered(true, 0.0), covered(true, std::f32::consts::FRAC_PI_2));
-    let (along, across) = (covered(false, 0.0), covered(false, std::f32::consts::FRAC_PI_2));
-    // One heading must draw: two empty pictures give a ratio of 0 as well.
-    assert!(along.max(across) > 10_000.0, "baked, the field drew from one heading");
-    let baked = ratio(along, across);
-    assert!(turning > 0.6, "with Game Shaders they face the eye from both: {turning}");
-    assert!(baked < 0.4, "baked one way, they go edge-on from one: {baked}");
+    assert_faces_eye(
+        &halo_ce,
+        GameId::HaloCe,
+        "effects\\detail_objects\\grass_field\\grass_field",
+        "detail_object_collection",
+    );
 }
 
 /// The gen3 pipelines share one set of targets: a Reach frame after a Halo 3

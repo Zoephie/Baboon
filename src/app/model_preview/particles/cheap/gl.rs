@@ -112,6 +112,10 @@ pub(in crate::app::model_preview) unsafe fn link_cheap_gl(
 /// clamped (`shader_setup_type_library`, the 360's 0x82DB2B50) [inferred: by
 /// the tag enum's order, as Baboon reads sampler modes elsewhere], linear
 /// within a layer and between levels, and GL never filters across layers.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn upload_cheap_render_texture(
     gl: &glow::Context,
     render: &particles::cheap::CheapRenderTexture,

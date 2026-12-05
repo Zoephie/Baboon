@@ -311,9 +311,9 @@ impl H4TracerField {
             state.speed = running.speed;
             state.length = running.length;
             if live {
-                running.place_to(&tracer.definition, &state, at, &mut spawned);
+                running.place_to(&tracer.definition.tracer, &state, at, &mut spawned);
             }
-            running.update(&tracer.definition, &state, dt);
+            running.update(&tracer.definition.tracer, &state, dt);
         }
     }
 
@@ -339,8 +339,8 @@ impl H4TracerField {
         state.speed = running.speed;
         state.length = running.length;
         let definition = &*tracer.definition;
-        let step = percentile_step(running.length, definition.density.scalar(&state));
-        let offset = definition.offset.scalar(&state);
+        let step = percentile_step(running.length, definition.tracer.density.scalar(&state));
+        let offset = definition.tracer.offset.scalar(&state);
         let states = running
             .rows
             .iter()

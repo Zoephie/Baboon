@@ -4,14 +4,16 @@
 use eframe::glow::{self, HasContext};
 
 use super::pass_state::{PassState, TextureUnit};
+use super::program::Linked;
 use super::scope::PostScope;
 use super::screen::screen_program;
 use super::target::{ColorTarget, Made, Sampling, Texels};
 
-/// The program a chain draws every pass with, and what a pass that adds
-/// nothing leaves bound (the program samples `added` regardless).
+/// The program a chain draws every pass with, its uniforms looked up once,
+/// and what a pass that adds nothing leaves bound (the program samples
+/// `added` regardless).
 pub(in crate::app::model_preview) struct ScreenChain {
-    pub(in crate::app::model_preview) program: glow::NativeProgram,
+    pub(in crate::app::model_preview) program: Linked,
     pub(in crate::app::model_preview) nothing: Option<glow::NativeTexture>,
 }
 
@@ -102,7 +104,7 @@ impl ScreenChain {
     ) -> Option<Self> {
         Some(Self {
             // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-            program: unsafe { screen_program(gl, fragment) }?,
+            program: Linked::new(unsafe { screen_program(gl, fragment) }?),
             nothing,
         })
     }
@@ -125,7 +127,7 @@ impl ScreenChain {
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let scope = PostScope::capture(gl);
-            chain_state(self.program, vertex_array).apply(gl);
+            chain_state(self.program.program, vertex_array).apply(gl);
             gl.uniform_1_i32(self.uniform(gl, "source").as_ref(), 0);
             gl.uniform_1_i32(self.uniform(gl, "added").as_ref(), 1);
             gl.bind_texture(glow::TEXTURE_2D, Some(input));
@@ -136,7 +138,7 @@ impl ScreenChain {
         }
     }
 
-    /// The program's uniform `name`.
+    /// The program's uniform `name`, asked of GL the first time only.
     ///
     /// # Safety
     ///
@@ -147,7 +149,7 @@ impl ScreenChain {
         name: &str,
     ) -> Option<glow::NativeUniformLocation> {
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe { gl.get_uniform_location(self.program, name) }
+        unsafe { self.program.location(gl, name) }
     }
 
     /// One pass into `target`, at its size: `source` on unit 0, `added` (or
@@ -324,7 +326,7 @@ mod gl_tests {
             )
             .unwrap();
             let chain = ScreenChain {
-                program,
+                program: crate::app::model_preview::gl::program::Linked::new(program),
                 nothing: None,
             };
             let vertex_array = gl.create_vertex_array().unwrap();

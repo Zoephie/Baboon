@@ -18,6 +18,10 @@ use crate::core::shader_translate::SamplerKind;
 
 impl ReachGame {
     /// Reach's `final_composite`: see [`REACH_COMPOSITE_FRAGMENT`].
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_composite(
         &mut self,
         cx: &mut Gen3Cx<'_>,

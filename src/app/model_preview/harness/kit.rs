@@ -98,7 +98,7 @@ pub(in crate::app::model_preview) fn try_kit_preview_with(
 ) -> Result<ModelPreviewData, String> {
     let root = root.as_ref();
     let definitions_root = crate::core::bundled::locate_definitions_root();
-    let names = TagNameIndex::load_game(&definitions_root, game)
+    let names = kit_names(&definitions_root, game)
         .map_err(|error| format!("{game:?} tag names: {error}"))?;
     let source = TagSource::LooseFolder {
         root: root.to_path_buf(),
@@ -111,6 +111,26 @@ pub(in crate::app::model_preview) fn try_kit_preview_with(
     let entry = kit_entry(root, path, extension, group);
     load_model_preview(&tag, &entry, &names, Some(&source), settings)
         .map_err(|error| format!("{game:?} {key}: {error}"))
+}
+
+/// `game`'s tag names under `definitions_root`, read once per test thread: a
+/// sweep loads a preview per object, and each read parses the whole index.
+/// A failed read is not kept, and is tried again.
+pub(in crate::app::model_preview) fn kit_names(
+    definitions_root: &Path,
+    game: GameId,
+) -> anyhow::Result<std::rc::Rc<TagNameIndex>> {
+    thread_local! {
+        static NAMES: std::cell::RefCell<std::collections::HashMap<(PathBuf, GameId), std::rc::Rc<TagNameIndex>>> =
+            std::cell::RefCell::default();
+    }
+    let key = (definitions_root.to_path_buf(), game);
+    if let Some(known) = NAMES.with(|names| names.borrow().get(&key).cloned()) {
+        return Ok(known);
+    }
+    let names = std::rc::Rc::new(TagNameIndex::load_game(definitions_root, game)?);
+    NAMES.with(|known| known.borrow_mut().insert(key, std::rc::Rc::clone(&names)));
+    Ok(names)
 }
 
 /// The entry of the loose tag `path` with `extension` under the kit's `tags`

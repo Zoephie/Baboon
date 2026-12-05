@@ -24,6 +24,10 @@ impl GameSlot for H4Slot {
 
 impl H4Slot {
     /// The effects' GL state let go when the slot's geometry is another.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn sync_effects(
         &mut self,
         gl: &glow::Context,

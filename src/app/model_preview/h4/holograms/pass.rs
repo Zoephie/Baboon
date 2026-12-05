@@ -26,6 +26,10 @@ impl H4Game {
     /// `window` of the held hologram bloom `held`, copied into a target of
     /// `size` for the combine to read at its own places. Leaves `framebuffer`
     /// bound.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn hologram_window_of(
         &mut self,
         gl: &glow::Context,
@@ -78,6 +82,10 @@ impl H4Game {
     /// `RenderHolograms`' generate pass, after the albedo (`c_player_view::render`
     /// X360 0x82A3B5F4): the holograms into their own surface, then its bloom
     /// and `final_combine_hologram`. `scene` holds the depth to test against.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn generate_holograms(
         &mut self,
         cx: &mut Gen3Cx<'_>,
@@ -330,6 +338,10 @@ impl H4Game {
     /// the crop into the scene's light, premultiplied (blend mode 5), with no
     /// depth. Leaves the blend off, as it found it, and depth writes off for
     /// the caller's next draw to set.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn composite_holograms(
         &mut self,
         cx: &mut Gen3Cx<'_>,
@@ -381,6 +393,10 @@ impl H4Game {
     /// One screen material's pass over the picture: the engine's values
     /// first, then the frame's, then the material's functions on `owner`'s
     /// values, then its bake.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn screen_pass(
         &mut self,
         core: &mut RenderCore,

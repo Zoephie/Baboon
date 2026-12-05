@@ -44,6 +44,10 @@ impl Gen3State {
     /// it for the next frame whatever `draw` returns. `None` when the pass
     /// does not link. The program leaves the cache while `draw` runs, so
     /// `draw` can use the renderer too.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn with_program<R>(
         &mut self,
         core: &mut RenderCore,
@@ -58,6 +62,10 @@ impl Gen3State {
     /// `pass`'s program, linked the first time its source is asked for. It
     /// stays in the cache while lent, so a pass drawn inside another's draw
     /// finds it.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn program(
         &mut self,
         core: &mut RenderCore,
@@ -178,6 +186,10 @@ impl<T> LinkedCache<T> {
 }
 
 /// `pass`'s stages linked, with the attributes the preview's vertices bind.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 unsafe fn link_pass(
     core: &RenderCore,
     gl: &glow::Context,

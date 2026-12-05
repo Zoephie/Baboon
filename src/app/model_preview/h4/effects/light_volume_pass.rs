@@ -52,6 +52,10 @@ fn each_overall_member(draw: &H4VolumeDraw, mut visit: impl FnMut(&'static str, 
 
 /// Draw one volume, through `material`, into the bound light target.
 /// `depth` is a copy of the scene's depth for the fade.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn draw_h4_light_volume(
     cx: &mut H4EffectCx<'_>,
     material: &H4EffectMaterial,

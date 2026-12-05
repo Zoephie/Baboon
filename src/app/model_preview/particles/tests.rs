@@ -509,26 +509,9 @@ fn a_particle_on_the_card_waits_a_frame_then_moves_before_it_accelerates() {
         "fx\\cinematics\\120lc_activation\\02\\shot_03\\halochunk_impact",
     );
     let particle = Particle {
-        id: 1,
-        colliding: false,
-        landed: false,
-        resting: false,
         spawned_this_frame: true,
-        on_card: false,
-        axis: [0.0, 0.0, 1.0],
-        age: 0.0,
-        inverse_lifespan: 0.1,
-        position: [0.0; 3],
         velocity: [1.0, 0.0, 0.0],
-        rotation: 0.0,
-        rotation_rate: 0.0,
-        frame: 0.0,
-        frame_rate: 0.0,
-        seeds: [0.0; SEEDS],
-        emission_time: 0.0,
-        flip: [false; 3],
-        sequence: 0,
-        system_seeds: [0.0; SYSTEM_SEEDS],
+        ..test_particle()
     };
     let (mut particles, mut ended, dt) = (vec![particle], Vec::new(), 1.0 / 60.0);
     let state = ParticleState {
@@ -573,26 +556,10 @@ fn a_particle_at_rest_moves_to_the_card_and_drifts() {
         (ParticleUpdate::Cpu, true)
     );
     let particle = Particle {
-        id: 1,
-        colliding: false,
         landed: true,
-        resting: false,
-        spawned_this_frame: false,
-        on_card: false,
-        axis: [0.0, 0.0, 1.0],
-        age: 0.0,
-        inverse_lifespan: 0.1,
-        position: [0.0; 3],
         velocity: [0.1, 0.0, 0.0],
-        rotation: 0.0,
         rotation_rate: 0.5,
-        frame: 0.0,
-        frame_rate: 0.0,
-        seeds: [0.0; SEEDS],
-        emission_time: 0.0,
-        flip: [false; 3],
-        sequence: 0,
-        system_seeds: [0.0; SYSTEM_SEEDS],
+        ..test_particle()
     };
     let (mut particles, mut ended, dt) = (vec![particle], Vec::new(), 1.0 / 60.0);
     let state = ParticleState {

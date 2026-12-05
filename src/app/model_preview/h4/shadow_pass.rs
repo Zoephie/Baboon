@@ -47,6 +47,10 @@ const LAYOUT: ShadowLayout = ShadowLayout {
 impl H4Game {
     /// The object's shadow into its mask, if it casts one: the mask, or none.
     /// Reads the depth and normals the albedo pass left.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_shadow(
         &mut self,
         cx: &mut Gen3Cx<'_>,

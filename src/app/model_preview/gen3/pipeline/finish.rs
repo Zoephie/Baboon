@@ -7,6 +7,7 @@ use super::{Gen3Cx, Gen3Game, Gen3State, screen_program};
 use crate::app::model_preview::gen3;
 use crate::app::model_preview::gl::blit::{blit_color, blit_depth};
 use crate::app::model_preview::gl::blit::empty_vertex_array;
+use crate::app::model_preview::gl::program::Linked;
 use eframe::glow;
 use eframe::glow::HasContext as _;
 
@@ -37,6 +38,10 @@ pub(in crate::app::model_preview) struct PictureCopies {
 impl PictureCopies {
     /// The picture into `behind`. A shader reads the picture through
     /// texcoords that run top down, so it is turned over unless `upright`.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn screen_copy(
         &self,
         gl: &glow::Context,
@@ -52,6 +57,10 @@ impl PictureCopies {
     }
 
     /// The scene's depth and stencil into `depth_copy`.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn copy_depth(&self, gl: &glow::Context) {
         unsafe {
             if !self.depth_copied.replace(true) {
@@ -70,6 +79,10 @@ impl PictureCopies {
 impl Gen3State {
     /// `apply_distortions`: each pixel the distortions leaned reads the scene
     /// from where they leaned it.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn apply_distortions(
         &mut self,
         gl: &glow::Context,
@@ -78,21 +91,24 @@ impl Gen3State {
     ) {
         unsafe {
             if self.distortion_program.is_none() {
-                self.distortion_program = screen_program(gl, DISTORTION_FRAGMENT);
+                self.distortion_program = screen_program(gl, DISTORTION_FRAGMENT).map(Linked::new);
             }
-            let (Some(program), Some(targets)) = (self.distortion_program, self.targets.as_ref())
+            let (Some(linked), Some(targets)) = (self.distortion_program.as_ref(), self.targets.as_ref())
             else {
                 return;
             };
+            let program = linked.program;
+            let scene = linked.location(gl, "scene");
+            let displacement = linked.location(gl, "displacement");
             blit_color(gl, accumulation_target, targets.scene_copy_framebuffer, size, false);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(accumulation_target));
             gl.use_program(Some(program));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(targets.scene_copy));
-            gl.uniform_1_i32(gl.get_uniform_location(program, "scene").as_ref(), 0);
+            gl.uniform_1_i32(scene.as_ref(), 0);
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(targets.distortion));
-            gl.uniform_1_i32(gl.get_uniform_location(program, "displacement").as_ref(), 1);
+            gl.uniform_1_i32(displacement.as_ref(), 1);
             gl.active_texture(glow::TEXTURE0);
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::BLEND);
@@ -105,6 +121,10 @@ impl Gen3State {
     /// `c_player_view`'s last steps: `render_screen_shaders`, then the blur, on
     /// a surface that holds light rather than the encoded frame, as the game's
     /// sRGB one does.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn finish_picture(
         &mut self,
         core: &mut RenderCore,
@@ -186,7 +206,7 @@ impl Gen3State {
             for shader in shaders.iter().filter(|shader| shader.at_frame_end()) {
                 let screen = u32::from_be_bytes(*b"rmss");
                 let found = frame.preview.materials.iter().position(|material| {
-                    material.shader_group == screen && material.shader_path == shader.path
+                    material.shader_group == screen && material.shader_path == *shader.path
                 });
                 let textures = frame.textures.as_ref();
                 let material = found.and_then(|at| {
@@ -219,19 +239,20 @@ impl Gen3State {
             }
             if let Some((spread, cover)) = blur {
                 if self.blur_program.is_none() {
-                    self.blur_program = screen_program(gl, BLUR_FRAGMENT);
+                    self.blur_program = screen_program(gl, BLUR_FRAGMENT).map(Linked::new);
                 }
-                if let Some(program) = self.blur_program {
+                if let Some(linked) = self.blur_program.as_ref() {
+                    let program = linked.program;
+                    let picture = linked.location(gl, "picture");
+                    let spread_at = linked.location(gl, "spread");
+                    let cover_at = linked.location(gl, "cover");
                     copies.screen_copy(gl, true);
                     gl.use_program(Some(program));
                     gl.active_texture(glow::TEXTURE0);
                     gl.bind_texture(glow::TEXTURE_2D, Some(behind));
-                    gl.uniform_1_i32(gl.get_uniform_location(program, "picture").as_ref(), 0);
-                    gl.uniform_2_f32_slice(
-                        gl.get_uniform_location(program, "spread").as_ref(),
-                        &spread,
-                    );
-                    gl.uniform_1_f32(gl.get_uniform_location(program, "cover").as_ref(), cover);
+                    gl.uniform_1_i32(picture.as_ref(), 0);
+                    gl.uniform_2_f32_slice(spread_at.as_ref(), &spread);
+                    gl.uniform_1_f32(cover_at.as_ref(), cover);
                     gl.enable(glow::BLEND);
                     gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
                     gl.bind_vertex_array(Some(self.empty_array(gl)));
@@ -257,6 +278,9 @@ impl Gen3State {
         }
     }
 
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn empty_array(
         &mut self,
         gl: &glow::Context,

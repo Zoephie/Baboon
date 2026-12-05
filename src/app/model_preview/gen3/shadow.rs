@@ -52,6 +52,10 @@ impl Gen3State {
     /// framebuffer, seen through its view projection, biased by its slope
     /// and depth bias, culled as ever. Leaves depth testing on and every
     /// channel writable.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn generate_shadow_depth(
         &mut self,
         core: &mut RenderCore,
@@ -100,6 +104,10 @@ impl Gen3State {
     /// The scene's depth and stencil, `size` of them, from `scene` (a pass's
     /// framebuffer that holds them) into `depth_copy`, to find each pixel's
     /// place in the world. Leaves the viewport at `size`.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn copy_scene_depth(
         gl: &glow::Context,
         size: [i32; 2],
@@ -130,6 +138,10 @@ impl Gen3State {
     /// `program` bound with `textures` on units 0 up, and the frame's
     /// `screen_to_world` (from [`Self::shadow_screen_to_world`]) and the
     /// light's `shadow_view_projection` set.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn begin_shadow_apply(
         gl: &glow::Context,
         mask: glow::NativeFramebuffer,
@@ -166,6 +178,10 @@ impl Gen3State {
 
     /// The apply's triangle, kept to `channels` and the least of each, then
     /// the state the scene draws with again and the slot's vertex array.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn draw_shadow_apply(
         &mut self,
         core: &mut RenderCore,

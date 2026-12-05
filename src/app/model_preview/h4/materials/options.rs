@@ -2,7 +2,8 @@
 
 use super::super::super::{ResolveCaches, TagReader};
 use super::{
-    Gen3Blend, Gen3Pass, H4_DEFINES, H4ShaderSource, Program, Stage, elements, translate_pass,
+    Gen3Blend, Gen3Pass, H4_DEFINES, H4ShaderSource, Program, Sampler, Stage, elements,
+    translate_pass,
 };
 use blam_tags::material::MaterialShader;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
@@ -56,7 +57,7 @@ pub(in crate::app::model_preview) fn h4_blend(mode: u8) -> Gen3Blend {
 }
 
 /// `bitmap_filter_mode` as stored, onto the shared enum's meanings.
-pub(super) fn h4_filter(filter: u8) -> BitmapFilterMode {
+fn h4_filter(filter: u8) -> BitmapFilterMode {
     match filter {
         1 => BitmapFilterMode::Point,
         2 => BitmapFilterMode::Bilinear,
@@ -67,8 +68,16 @@ pub(super) fn h4_filter(filter: u8) -> BitmapFilterMode {
     }
 }
 
-pub(super) fn h4_address(address: u8) -> BitmapAddressMode {
+fn h4_address(address: u8) -> BitmapAddressMode {
     BitmapAddressMode::from_index(i128::from(address)).unwrap_or_default()
+}
+
+/// The sampler a baked texture's stored address modes and filter give it.
+pub(super) fn h4_sampler(texture: &blam_tags::material::BakedTexture) -> Sampler {
+    Sampler {
+        address: [h4_address(texture.address_u), h4_address(texture.address_v)],
+        filter: h4_filter(texture.filter),
+    }
 }
 
 /// Whether a bitmap tag exists, and whether its first image is a cube.

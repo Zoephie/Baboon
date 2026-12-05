@@ -5,7 +5,6 @@
 use super::lighting::h4_frame_values;
 use eframe::glow::{self, HasContext};
 
-use super::super::common::fields::elements;
 use super::super::frame::ModelGpuFrame;
 use super::super::gen3::pipeline::{set_value, view_projection};
 use super::super::gen3::render::Gen3Cx;
@@ -65,6 +64,10 @@ impl H4Game {
     /// the falloff reaches zero within it, so the picture's whole is the same
     /// \[inferred\], save a physically correct light whose radius from its
     /// colour outreaches its end, which the volume would cut.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_lights(
         &mut self,
         cx: &mut Gen3Cx<'_>,
@@ -200,21 +203,14 @@ pub(crate) fn h4_light_program(
     reader: &TagReader,
     physical: bool,
 ) -> Option<crate::core::hlsl::parse::Program> {
-    let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
-        .ok()?;
+    use super::materials::shaders::{ExplicitStage, h4_explicit_path, h4_program};
     let index = if physical {
         POINT_PHYSICALLY_CORRECT
     } else {
         GOBO_SPECULAR
     };
-    let explicit = elements(globals.root(), "explicit shaders");
-    let path = explicit
-        .get(index)?
-        .read_tag_ref_path("explicit pixel shader")
-        .filter(|path| !path.is_empty())?;
-    let shader = super::materials::shaders::H4ShaderSource::read(reader, &path).ok()?;
-    shader.program(&super::materials::shaders::H4_DEFINES).ok()
+    let path = h4_explicit_path(reader, index, ExplicitStage::Pixel).ok()?;
+    h4_program(reader, &path).ok()
 }
 
 /// A technique's `tiny_position` pixel shader over a full-screen triangle.

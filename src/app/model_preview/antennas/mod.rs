@@ -254,24 +254,11 @@ impl Antenna {
             };
             let across = cross(view.forward, link);
             let width = vector_length(across).max(UNSET);
-            let across = across.map(|axis| axis / width);
-            let [left, right, top, bottom] = vertex.rect;
-            let [x, y] = vertex.registration;
-            let corner = |u: f32, v: f32| {
-                let along = (u - (x + left)) * scale;
-                let side = (top + y - v) * scale;
-                let place: [f32; 3] = std::array::from_fn(|axis| {
-                    start[axis] + link[axis] * along - across[axis] * side
-                });
-                [place[0], place[1], place[2], u, v]
-            };
+            // Its side runs the other way from the spring's, so negated:
+            // adding a negated product is subtracting it, bit for bit.
+            let across = across.map(|axis| -(axis / width));
             AntennaQuad {
-                corners: [
-                    corner(left, bottom),
-                    corner(right, bottom),
-                    corner(left, top),
-                    corner(right, top),
-                ],
+                corners: sprite_corners(start, link, across, vertex, [scale; 2], STRIP_ORDER),
                 color: vertex.color,
             }
         };
@@ -316,32 +303,53 @@ impl Antenna {
             let across = cross(from_eye, link);
             let breadth = vector_length(across).max(UNSET);
             let across = across.map(|axis| axis / breadth);
-            let [left, right, top, bottom] = vertex.rect;
-            let [x, y] = vertex.registration;
-            let corner = |u: f32, v: f32| {
-                let along = (u - (left + x)) * along_scale;
-                let side = (top + y - v) * width;
-                let place: [f32; 3] = std::array::from_fn(|axis| {
-                    start[axis] + link[axis] * along + across[axis] * side
-                });
-                [place[0], place[1], place[2], u, v]
-            };
             // `real_argb_color_to_pixel32`: the tag's color, held to what a
             // byte can carry.
             let color = vertex.color.map(|channel| channel.clamp(0.0, 1.0));
             quads.push(AntennaQuad {
-                // `build_sprite`'s strip: right top, right bottom, left top, left bottom.
-                corners: [
-                    corner(right, top),
-                    corner(right, bottom),
-                    corner(left, top),
-                    corner(left, bottom),
-                ],
+                corners: sprite_corners(
+                    start,
+                    link,
+                    across,
+                    vertex,
+                    [along_scale, width],
+                    BUILD_SPRITE_ORDER,
+                ),
                 color,
             });
         }
         quads
     }
+}
+
+/// Which of a sprite's `rect` edges (left, right, top, bottom) each corner
+/// takes, u then v: left bottom, right bottom, left top, right top.
+const STRIP_ORDER: [[usize; 2]; 4] = [[0, 3], [1, 3], [0, 2], [1, 2]];
+
+/// `build_sprite`'s strip: right top, right bottom, left top, left bottom.
+const BUILD_SPRITE_ORDER: [[usize; 2]; 4] = [[1, 2], [1, 3], [0, 2], [0, 3]];
+
+/// A link's sprite: its corners from `start`, along `link` and to `across`,
+/// each texel of `vertex`'s rect off its registration point scaled by
+/// `scales` (along, across), in `order`, as place then texel.
+fn sprite_corners(
+    start: [f32; 3],
+    link: [f32; 3],
+    across: [f32; 3],
+    vertex: &AntennaVertex,
+    [along_scale, side_scale]: [f32; 2],
+    order: [[usize; 2]; 4],
+) -> [[f32; 5]; 4] {
+    let [left, _, top, _] = vertex.rect;
+    let [x, y] = vertex.registration;
+    order.map(|[u, v]| {
+        let (u, v) = (vertex.rect[u], vertex.rect[v]);
+        let along = (u - (left + x)) * along_scale;
+        let side = (top + y - v) * side_scale;
+        let place: [f32; 3] =
+            std::array::from_fn(|axis| start[axis] + link[axis] * along + across[axis] * side);
+        [place[0], place[1], place[2], u, v]
+    })
 }
 
 fn read_antenna(

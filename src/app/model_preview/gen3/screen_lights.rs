@@ -12,6 +12,10 @@ impl Gen3State {
     /// Ready the screen lights over `accumulation`, `size` of it: its depth
     /// copied for the passes to read, then no depth test or culling, adding
     /// one to one into its colour alone, through the empty vertex array.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn begin_screen_lights(
         &mut self,
         gl: &glow::Context,
@@ -37,6 +41,10 @@ impl Gen3State {
     /// Bind each of `pass`'s textures that `texture` answers for to its own
     /// unit, in the pass's order; one it does not answer for keeps its unit
     /// and is left unset.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn bind_screen_light_textures(
         gl: &glow::Context,
         pass: &Gen3Pass,
@@ -56,6 +64,10 @@ impl Gen3State {
     }
 
     /// The scene's state again once the lights are drawn.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn end_screen_lights(gl: &glow::Context) {
         unsafe {
             gl.active_texture(glow::TEXTURE0);

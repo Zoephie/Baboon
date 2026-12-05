@@ -30,7 +30,7 @@ impl H4TracerAt {
 
     /// World units nearer the camera it sorts.
     pub(crate) fn sort_bias(&self) -> f32 {
-        self.definition.sort_bias
+        self.definition.tracer.sort_bias
     }
 
     /// Its location this frame, and its forward.
@@ -94,7 +94,7 @@ impl H4TracerAt {
         direction: [f32; 3],
         states: Vec<[u32; 16]>,
     ) -> H4TracerDraw {
-        let tracer = &*self.definition;
+        let tracer = &self.definition.tracer;
         let random = |flag: u32, seed: f32| {
             if tracer.appearance & flag != 0 {
                 seed
@@ -149,7 +149,7 @@ impl H4TracerAt {
         let TracerPath::PointToPoint { end } = self.path else {
             return None;
         };
-        let tracer = &*self.definition;
+        let tracer = &self.definition.tracer;
         if tracer.most_profiles <= 0 {
             return None;
         }

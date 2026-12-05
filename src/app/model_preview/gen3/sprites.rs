@@ -41,6 +41,10 @@ pub(in crate::app::model_preview) enum SpriteStage {
 
 impl Gen3State {
     /// The part of the frame's sprites `stage` names.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn draw_sprites(
         &mut self,
         core: &mut RenderCore,
@@ -258,6 +262,10 @@ impl SpritePass<'_> {
     /// `render_effects`, among the transparents: every profile is its own
     /// quad. The shared simulations step once a frame, by whichever call draws
     /// first, and the game's own with them.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn advance(
         &self,
         game: &mut dyn Gen3Game,
@@ -345,6 +353,10 @@ impl SpritePass<'_> {
 
     /// One sorted sprite: the game's own first, through its hook, else the
     /// shared draw for its kind.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_sorted(
         &self,
         game: &mut dyn Gen3Game,
@@ -368,6 +380,10 @@ impl SpritePass<'_> {
 
     /// A light volume, through the sprite program: its map or its circular
     /// falloff, faded by the scene's depth where it asks.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_volume(
         &self,
         game: &mut dyn Gen3Game,
@@ -431,6 +447,10 @@ impl SpritePass<'_> {
     }
 
     /// A particle system, the game's own or through the particle program.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_system(
         &self,
         game: &mut dyn Gen3Game,
@@ -465,6 +485,10 @@ impl SpritePass<'_> {
     }
 
     /// A strip, through the particle program, from its simulation.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_strip(&self, uploaded: &mut ModelGpuSlot, index: usize) {
         let (frame, camera, stops) = (self.frame, self.camera, self.stops);
         let strip = &frame.preview.gen3.strips[index];
@@ -528,6 +552,10 @@ impl SpritePass<'_> {
 
     /// `s_cheap_particle_system::render`: after every other transparent, in
     /// one batch, in ring-slot order.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_cheap_particles(
         &self,
         game: &dyn Gen3Game,
@@ -566,6 +594,10 @@ impl SpritePass<'_> {
 
     /// The lens flares, under the flares' added blend: each tested for
     /// occlusion, and a light's own going out with its light.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_flares(&self, uploaded: &mut ModelGpuSlot, viewport: [i32; 2]) {
         let (gl, frame, flares, camera, bones, view) = (
             self.gl,

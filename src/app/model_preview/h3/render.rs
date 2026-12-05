@@ -33,14 +33,14 @@ pub(in crate::app::model_preview) struct H3Game {
     /// them would be rebuilt every frame by two panes of different sizes.
     blooms: SlotSurfaces<Option<H3Bloom>>,
     /// The final composite's program.
-    pub(super) composite_program: Option<glow::NativeProgram>,
+    pub(super) composite_program: Option<crate::app::model_preview::gl::program::Linked>,
     /// Each of the renderer's slots' state.
     pub(super) slots: GameSlots<H3Slot>,
     /// Whether this frame's self shadow drew its map, for the apply.
     shadowed: bool,
     /// VISR's and the motion suck's programs. VISR's mask is the slot's.
-    pub(super) vision_program: Option<glow::NativeProgram>,
-    pub(super) suck_program: Option<glow::NativeProgram>,
+    pub(super) vision_program: Option<crate::app::model_preview::gl::program::Linked>,
+    pub(super) suck_program: Option<crate::app::model_preview::gl::program::Linked>,
 }
 
 impl Gen3Game for H3Game {

@@ -27,6 +27,10 @@ const COMPOSITE_FRAGMENT: &str = include_str!("shaders/composite.frag");
 impl H3Game {
     /// Halo 3's `final_composite`: the lit scene and its bloom through the
     /// tone curve onto the frame.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_composite(
         &mut self,
         cx: &mut Gen3Cx<'_>,
@@ -38,30 +42,32 @@ impl H3Game {
         let state = &mut *cx.state;
         unsafe {
             if self.composite_program.is_none() {
-                self.composite_program = screen_program(gl, COMPOSITE_FRAGMENT);
+                self.composite_program = screen_program(gl, COMPOSITE_FRAGMENT)
+                    .map(crate::app::model_preview::gl::program::Linked::new);
             }
-            let Some(program) = self.composite_program else {
+            let Some(linked) = self.composite_program.as_ref() else {
                 return;
             };
-            let at = |name: &str| gl.get_uniform_location(program, name);
+            let program = linked.program;
+            let at = |name: &str| linked.location(gl, name);
             PassState::new()
                 .use_program(program)
                 .sampler(TextureUnit(0), glow::TEXTURE_2D, Some(accumulation), at("accumulation"))
                 .sampler(TextureUnit(1), glow::TEXTURE_2D, bloom.or(core.black_flat), at("bloom"))
                 .active_texture(TextureUnit(0))
                 .apply(gl);
-            let location = gl.get_uniform_location(program, "tone_curve_constants");
+            let location = at("tone_curve_constants");
             gl.uniform_4_f32_slice(location.as_ref(), &TONE_CURVE);
             let matrix = screen.color_matrix();
             let columns: [f32; 16] = std::array::from_fn(|at| matrix[at % 4][at / 4]);
-            let location = gl.get_uniform_location(program, "hue_saturation");
+            let location = at("hue_saturation");
             gl.uniform_matrix_4_f32_slice(location.as_ref(), false, &columns);
             gl.uniform_1_f32(
-                gl.get_uniform_location(program, "contrast").as_ref(),
+                at("contrast").as_ref(),
                 screen.gamma(),
             );
             gl.uniform_1_f32(
-                gl.get_uniform_location(program, "exposure").as_ref(),
+                at("exposure").as_ref(),
                 screen.exposure(),
             );
             core.set_composite_window(gl, program, screen.view_scale(HALF_LENS));

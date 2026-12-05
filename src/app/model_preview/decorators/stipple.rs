@@ -47,6 +47,9 @@ pub(in crate::app::model_preview) struct StippleWriter {
 }
 
 impl StippleWriter {
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn new(gl: &glow::Context) -> Option<Self> {
         unsafe {
             let program = match link(
@@ -92,6 +95,10 @@ impl StippleWriter {
 
     /// `stipple` in the bound target's stencil, within `mask`, unless this
     /// frame already gave it; the state it changes put back.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn write(
         &mut self,
         gl: &glow::Context,

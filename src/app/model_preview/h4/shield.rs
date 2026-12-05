@@ -7,15 +7,13 @@
 //! `docs/h4-preview-research/shadow-camo-shields.md` §3.
 
 use crate::app::model_preview::load::TagReader;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use blam_tags::TagFile;
 
-use super::super::common::fields::elements;
 use super::super::functions::FunctionValues;
 use super::super::gen3::shaders::{Gen3Pass, Gen3Texture};
-use super::super::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, shield_impact_path};
+use super::super::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, ShieldValues, shield_impact_path};
 use crate::app::model_preview::h4::materials::shaders::rewire_depth_fade;
 use crate::core::hlsl::emit::Stage;
 
@@ -43,7 +41,7 @@ impl H4Shield {
         time: f32,
         values: Option<&FunctionValues>,
         center: [f32; 3],
-    ) -> HashMap<&'static str, [f32; 4]> {
+    ) -> ShieldValues {
         let state = self
             .settings
             .state(damage, time, values)
@@ -91,17 +89,9 @@ pub(crate) fn read_h4_shield(reader: &TagReader, model: &TagFile) -> Option<Arc<
 /// the preview's depth: `ComputeDepthFade`'s `psDepthConstants` decode is
 /// the game's reversed depth, here the preview's window depth to world units.
 pub(crate) fn h4_shield_pass(reader: &TagReader, technique: usize) -> Result<Gen3Pass, String> {
-    let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
-        .map_err(|error| error.to_string())?;
-    let explicit = elements(globals.root(), "explicit shaders");
-    let entry = explicit.get(SHIELD_IMPACT).ok_or("no explicit shader 61")?;
-    let path = entry
-        .read_tag_ref_path("explicit pixel shader")
-        .filter(|path| !path.is_empty())
-        .ok_or("no pixel shader")?;
-    let program = super::materials::shaders::H4ShaderSource::read(reader, &path)?
-        .program(&super::materials::shaders::H4_DEFINES)?;
+    use super::materials::shaders::{ExplicitStage, h4_explicit_path, h4_program};
+    let path = h4_explicit_path(reader, SHIELD_IMPACT, ExplicitStage::Pixel)?;
+    let program = h4_program(reader, &path)?;
     let vertex = super::materials::shaders::translate_technique(
         &program,
         technique,
@@ -174,12 +164,13 @@ mod tests {
         );
         // `shield_vitality` reads full: the edge glow's intensity is on it.
         let values = shield.values(1.0, 0.5, None, [0.0; 3]);
+        let (_, edge_glow) = values
+            .iter()
+            .find(|(name, _)| *name == "edge_glow")
+            .expect("the edge glow");
         assert!(
-            values["edge_glow"][..3]
-                .iter()
-                .any(|channel| *channel > 0.0),
-            "{:?}",
-            values["edge_glow"]
+            edge_glow[..3].iter().any(|channel| *channel > 0.0),
+            "{edge_glow:?}"
         );
     }
 }

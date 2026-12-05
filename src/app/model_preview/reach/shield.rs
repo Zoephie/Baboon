@@ -102,6 +102,10 @@ fn shield_pass(pass: &Gen3Pass) -> Result<Gen3Pass, String> {
 /// `c_render_shield::render_object_internal`: every part that takes the
 /// shield, through 61 or 119, added over what lies behind with no depth
 /// written and no face culled.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn draw_reach_shield(
     pipeline: &mut Gen3State,
     core: &mut RenderCore,

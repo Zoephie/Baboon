@@ -190,6 +190,9 @@ pub(in crate::app::model_preview) struct BloomPicture {
 }
 
 impl H4Bloom {
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn new(
         gl: &glow::Context,
         nothing: Option<glow::NativeTexture>,
@@ -207,6 +210,10 @@ impl H4Bloom {
     /// What the final composite adds: the bloom of `picture.accumulation` by
     /// `settings`. Leaves `picture.scene` bound, and the viewport and scissor
     /// as they were. A hologram's chain reads no grading.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn build(
         &mut self,
         gl: &glow::Context,

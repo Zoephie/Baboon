@@ -189,6 +189,10 @@ impl DecoratorBuffers {
     /// attribute locations for `a_position`, `a_texcoord` and `a_normal`,
     /// which a pass links the decorator's `POSITION`, `TEXCOORD0` and
     /// `NORMAL` to.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn sync<'a>(
         held: &'a mut Option<Self>,
         gl: &glow::Context,
@@ -252,6 +256,9 @@ impl DecoratorBuffers {
         }
     }
 
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn new(gl: &glow::Context) -> Option<Self> {
         unsafe {
             // What was made before a failure is deleted with it.
@@ -284,6 +291,10 @@ impl DecoratorBuffers {
     /// Upload every level's strips and the packed placements, and lay out
     /// the vertex array; whether the main program has the attributes to lay
     /// out.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn upload(
         &mut self,
         gl: &glow::Context,
@@ -363,6 +374,10 @@ impl DecoratorBuffers {
     /// with the Distance card's fade on, each through its stipple; otherwise
     /// the level the card shows, whole. `instance_data` is the program's
     /// uniform of that name, which says how much of a strip draws.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn draw(
         &self,
         gl: &glow::Context,
@@ -435,6 +450,10 @@ impl DecoratorBuffers {
     }
 
     /// Read the strips through another program's attribute locations.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn relocate(&mut self, gl: &glow::Context, locations: [Option<u32>; 3]) {
         unsafe {
             gl.bind_vertex_array(Some(self.vertex_array));
@@ -452,6 +471,10 @@ impl DecoratorBuffers {
     /// Point the vertex array at the strip from vertex `first` and the
     /// instances from `first_instance`: the shader counts each strip's
     /// vertices from 0, as the game's `instance_data` does.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn point(&self, gl: &glow::Context, first: i32, first_instance: usize) {
         let stride = (VERTEX_FLOATS * size_of::<f32>()) as i32;
         let [position, texcoord, normal] = self.locations;

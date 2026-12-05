@@ -2,10 +2,10 @@
 
 use super::super::super::gen3::materials::read_gen3_bitmap;
 use super::super::super::{ResolveCaches, TagReader};
-use super::options::{ENTRY_DEFAULT, bitmap_kind, h4_address, h4_filter, read_shader};
+use super::options::{ENTRY_DEFAULT, bitmap_kind, h4_sampler, read_shader};
 use super::resolve::{sampler_kind, texture_uniform};
 use super::{
-    Gen3Pass, Gen3Texture, H4Submit, Sampler, SamplerKind, Stage, TextureKind, elements,
+    Gen3Pass, Gen3Texture, H4Submit, SamplerKind, Stage, TextureKind, elements,
     translate_pass,
 };
 use blam_tags::material::{Material, bake};
@@ -109,10 +109,7 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
         } else {
             Vec::new()
         };
-        let sampler = Sampler {
-            address: [h4_address(texture.address_u), h4_address(texture.address_v)],
-            filter: h4_filter(texture.filter),
-        };
+        let sampler = h4_sampler(texture);
         textures.push(Gen3Texture {
             uniform: uniform.to_owned(),
             image,

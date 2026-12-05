@@ -38,6 +38,9 @@ pub(in crate::app::model_preview) struct H4Holograms {
 }
 
 impl H4Holograms {
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn new(gl: &glow::Context, size: [i32; 2]) -> Option<Self> {
         let mut made = Made::new(gl);
         unsafe {
@@ -64,6 +67,9 @@ impl H4Holograms {
         }
     }
 
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn delete(self, gl: &glow::Context) {
         unsafe {
             gl.delete_framebuffer(self.framebuffer);
@@ -297,6 +303,10 @@ pub(in crate::app::model_preview) fn draws_as_hologram(material: &Gen3Material) 
 
 /// `alpha_blend_max` (22), the blend pass's state: an alpha blend whose alpha
 /// keeps the larger [inferred from the name; MCC's state table not read].
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(super) unsafe fn set_alpha_blend_max(gl: &glow::Context) {
     unsafe {
         gl.blend_equation_separate(glow::FUNC_ADD, glow::MAX);

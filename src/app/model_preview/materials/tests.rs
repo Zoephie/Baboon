@@ -49,10 +49,7 @@ fn model_materials(source: &TagSource, rel: &str) -> Result<Vec<RenderModelPrevi
             .map(|material| RenderModelPreviewMaterial {
                 shader_path: material.render_method.clone(),
                 shader_group: material.render_method_group,
-                ce: Default::default(),
-                h2: Default::default(),
-                object: 0,
-                surface: String::new(),
+                ..Default::default()
             })
             .collect(),
     )
@@ -202,14 +199,7 @@ fn a_material_with_no_shader_reports_why() {
     let source = loose_source(PathBuf::from("C:/nonexistent/tags"), "halo3_mcc");
     let resolved = resolve_model_textures(
         &source, None,
-        &[RenderModelPreviewMaterial {
-            shader_path: String::new(),
-            shader_group: 0,
-            ce: Default::default(),
-            h2: Default::default(),
-            object: 0,
-            surface: String::new(),
-        }],
+        &[material("", [0; 4])],
         true,
     );
     assert_eq!(resolved.len(), 1);
@@ -263,14 +253,7 @@ fn a_gen3_material_translates_its_passes_only_for_game_shaders() {
         return;
     };
     let source = loose_source(root, "halo3_mcc");
-    let material = RenderModelPreviewMaterial {
-        shader_path: r"objects\characters\dervish\shaders\dervish_armor".to_owned(),
-        shader_group: u32::from_be_bytes(*b"rmsh"),
-        ce: Default::default(),
-        h2: Default::default(),
-        object: 0,
-        surface: String::new(),
-    };
+    let material = material(r"objects\characters\dervish\shaders\dervish_armor", *b"rmsh");
     let resolve = |game_shaders| {
         resolve_model_textures(&source, None, std::slice::from_ref(&material), game_shaders).remove(0)
     };
@@ -295,14 +278,7 @@ fn detail_tiling_comes_from_the_shaders_animator() {
     let source = loose_source(root, "halo3_mcc");
     let resolved = resolve_model_textures(
         &source, None,
-        &[RenderModelPreviewMaterial {
-            shader_path: r"objects\characters\dervish\shaders\dervish_armor".to_owned(),
-            shader_group: u32::from_be_bytes(*b"rmsh"),
-            ce: Default::default(),
-            h2: Default::default(),
-            object: 0,
-            surface: String::new(),
-        }],
+        &[material(r"objects\characters\dervish\shaders\dervish_armor", *b"rmsh")],
         true,
     );
     let material = &resolved[0];
@@ -331,6 +307,15 @@ fn detail_tiling_comes_from_the_shaders_animator() {
 }
 
 /// One classic shader, resolved the way the preview resolves a material.
+/// A material of the shader at `path`, of `group`, as a render model names one.
+fn material(path: &str, group: [u8; 4]) -> RenderModelPreviewMaterial {
+    RenderModelPreviewMaterial {
+        shader_path: path.to_owned(),
+        shader_group: u32::from_be_bytes(group),
+        ..Default::default()
+    }
+}
+
 fn resolve_classic(source: &TagSource, path: &str, group: [u8; 4]) -> MaterialTextures {
     resolve_classic_in(source, None, path, group)
 }
@@ -339,14 +324,7 @@ fn resolve_classic(source: &TagSource, path: &str, group: [u8; 4]) -> MaterialTe
 fn resolve_classic_in(source: &TagSource, kit_root: Option<PathBuf>, path: &str, group: [u8; 4]) -> MaterialTextures {
     resolve_model_textures(
         source, kit_root,
-        &[RenderModelPreviewMaterial {
-            shader_path: path.to_owned(),
-            shader_group: u32::from_be_bytes(group),
-            ce: Default::default(),
-            h2: Default::default(),
-            object: 0,
-            surface: String::new(),
-        }],
+        &[material(path, group)],
         true,
     )
     .remove(0)
@@ -714,14 +692,7 @@ fn every_h2_shader_takes_the_global_active_camo() {
     let Some(source) = kit_source(GameId::Halo2) else {
         return;
     };
-    let material = |path: &str| RenderModelPreviewMaterial {
-        shader_path: path.to_owned(),
-        shader_group: u32::from_be_bytes(*b"shad"),
-        ce: Default::default(),
-        h2: Default::default(),
-        object: 0,
-        surface: String::new(),
-    };
+    let material = |path: &str| material(path, *b"shad");
     let camo = |path: &str| {
         let textures = resolve_model_textures(&source, None, &[material(path)], true);
         textures[0].dx9_layers[Dx9Layer::ActiveCamo as usize].clone()

@@ -95,13 +95,33 @@ pub(crate) struct H4Submit {
     lit_phases: u8,
     /// `alpha_blend_mode` as baked, the state its own pass draws under.
     alpha_blend_mode: u8,
-    /// For a hologram, the alpha its pass 0 clips below: 1 for a blended one.
-    hologram: Option<f32>,
+    /// For a hologram, which kind: the alpha its pass 0 clips below.
+    hologram: Option<HologramKind>,
     /// For a hologram, the screen materials its picture goes through.
     post: Option<Arc<H4HologramPost>>,
     /// Samplers whose image a frame-index function picks, by uniform: the
     /// function's queue index and the bitmap's image count.
     frames: Vec<(String, usize, usize)>,
+}
+
+/// Which hologram a material draws as (`shader_flags`' `IS_HOLOGRAM` and
+/// `IS_BLENDED_HOLOGRAM`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HologramKind {
+    /// Drawn through `RenderHolograms`, its pass 0 unclipped.
+    Plain,
+    /// Drawn again in the blend pass, and clipped below full alpha in pass 0.
+    Blended,
+}
+
+impl HologramKind {
+    /// The alpha `handle_object_part` has pass 0 clip below.
+    pub(crate) fn clip(self) -> f32 {
+        match self {
+            Self::Plain => 0.0,
+            Self::Blended => 1.0,
+        }
+    }
 }
 
 /// One of `rasterizer_globals`' explicit shaders that is a `material`: its
@@ -150,12 +170,12 @@ impl FunctionContext for DrawnObject<'_> {
 
 impl H4Submit {
     /// `albedo_entry` and `lit_entry` are the entry points the passes were
-    /// taken from; `hologram` the clip alpha of a hologram's pass 0.
+    /// taken from; `hologram` the kind of hologram it is, if one.
     pub(crate) fn new(
         baked: BakedMaterial,
         albedo_entry: usize,
         lit_entry: usize,
-        hologram: Option<f32>,
+        hologram: Option<HologramKind>,
     ) -> Self {
         Self {
             alpha_blend_mode: baked.alpha_blend_mode,
@@ -201,7 +221,7 @@ impl H4Submit {
     /// A blended hologram (`is_blended_hologram`): drawn again in the blend
     /// pass, and clipped below full alpha in the first.
     pub(crate) fn is_blended_hologram(&self) -> bool {
-        self.hologram == Some(1.0)
+        self.hologram == Some(HologramKind::Blended)
     }
 
     /// The blend a hologram's own baked `alpha_blend_mode` draws under in
@@ -353,7 +373,7 @@ impl H4Submit {
                 Gen3Value::FloatArray(xforms),
             );
         }
-        if let Some(clip) = self.hologram {
+        if let Some(clip) = self.hologram.map(HologramKind::clip) {
             // `handle_object_part` sets the threshold in pass 0 alone.
             let clip = if matches!(draw, H4Draw::HologramBlend | H4Draw::HologramPostBloom) {
                 0.0
@@ -536,10 +556,10 @@ mod tests {
     fn a_post_bloom_hologram_draws_by_its_own_blend() {
         use crate::app::model_preview::gen3::shaders::Gen3Blend;
         let mut baked = BakedMaterial::default();
-        let opaque = H4Submit::new(baked.clone(), 1, 23, Some(1.0));
+        let opaque = H4Submit::new(baked.clone(), 1, 23, Some(HologramKind::Blended));
         assert_eq!(opaque.hologram_blend(), None, "an opaque hologram skips passes 2 and 3");
         baked.alpha_blend_mode = 3;
-        let blended = H4Submit::new(baked, 1, 23, Some(1.0));
+        let blended = H4Submit::new(baked, 1, 23, Some(HologramKind::Blended));
         assert_eq!(blended.hologram_blend(), Some(Gen3Blend::AlphaBlend));
         let object = DrawnObject {
             values: None,
@@ -616,7 +636,7 @@ mod tests {
             root,
             "objects/characters/storm_cortana/materials/storm_cortana_default/storm_cortana_default_body.material",
         );
-        let submit = H4Submit::new(baked, 1, 23, Some(0.0));
+        let submit = H4Submit::new(baked, 1, 23, Some(HologramKind::Plain));
         let extra: Vec<String> = submit.inputs().map(str::to_owned).collect();
         let values = functions.values(&Default::default(), 0, &extra, 0.0, 0);
         for name in &extra {

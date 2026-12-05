@@ -8,6 +8,37 @@ use std::sync::Arc;
 
 use eframe::glow;
 
+/// Constants a pass of the frame sets over its material's, by uniform name:
+/// a handful at most, so a list one frame's passes reuse, read last first so
+/// a later name wins as a map's insert would.
+#[derive(Default)]
+pub(in crate::app::model_preview) struct PassValues(Vec<(&'static str, [f32; 4])>);
+
+impl PassValues {
+    /// Sets these `values` in place of the last pass's.
+    pub(in crate::app::model_preview) fn set(
+        &mut self,
+        values: impl IntoIterator<Item = (&'static str, [f32; 4])>,
+    ) {
+        self.0.clear();
+        self.0.extend(values);
+    }
+
+    /// Drops the values: the passes after read the material's own.
+    pub(in crate::app::model_preview) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The value set for uniform `name`, if any.
+    pub(in crate::app::model_preview) fn get(&self, name: &str) -> Option<&[f32; 4]> {
+        self.0
+            .iter()
+            .rev()
+            .find(|(held, _)| *held == name)
+            .map(|(_, value)| value)
+    }
+}
+
 /// A light a pass draws by, one at a time and additive.
 pub(in crate::app::model_preview) struct PassLight {
     /// `s_simple_light`, as `simple_lights` holds it.
@@ -45,12 +76,15 @@ pub(in crate::app::model_preview) struct Gen3State {
     /// Whether this frame's particles drew any distortion to apply.
     pub(in crate::app::model_preview) distorted: bool,
     /// `apply_distortions`' program.
-    pub(in crate::app::model_preview) distortion_program: Option<glow::NativeProgram>,
+    pub(in crate::app::model_preview) distortion_program: Option<crate::app::model_preview::gl::program::Linked>,
     /// This frame's copy of the H3 scene's depth, for soft particles; set
     /// only while an H3 picture draws its sprites.
     pub(in crate::app::model_preview) depth_copy: Option<glow::NativeTexture>,
     /// The screen effects' blur program.
-    pub(in crate::app::model_preview) blur_program: Option<glow::NativeProgram>,
+    pub(in crate::app::model_preview) blur_program: Option<crate::app::model_preview::gl::program::Linked>,
+    /// Where a decorator set's `a_position`, `a_texcoord` and `a_normal`
+    /// landed in the program they were last asked of.
+    pub(in crate::app::model_preview) decorator_attributes: Option<(glow::NativeProgram, [Option<u32>; 3])>,
     /// How much of its effect the `shader_screen` drawing now is.
     pub(in crate::app::model_preview) screen_alpha: Option<f32>,
     /// What a full-screen triangle draws from.
@@ -59,8 +93,7 @@ pub(in crate::app::model_preview) struct Gen3State {
     pub(in crate::app::model_preview) inline_lights: Vec<[[f32; 4]; 5]>,
     /// Constants a Reach or Halo 4 pass of the frame sets over the material's:
     /// the self shadow's, the shield's and the camo's.
-    pub(in crate::app::model_preview) pass_values:
-        Option<std::collections::HashMap<&'static str, [f32; 4]>>,
+    pub(in crate::app::model_preview) pass_values: PassValues,
     /// The self shadow mask the lit pass reads: Reach's or Halo 4's, made
     /// before it and dropped after.
     pub(in crate::app::model_preview) shadow_mask: Option<glow::NativeTexture>,
@@ -91,6 +124,7 @@ impl Default for Gen3State {
             distortion_program: Default::default(),
             depth_copy: Default::default(),
             blur_program: Default::default(),
+            decorator_attributes: Default::default(),
             screen_alpha: Default::default(),
             empty_vertex_array: Default::default(),
             inline_lights: Default::default(),
