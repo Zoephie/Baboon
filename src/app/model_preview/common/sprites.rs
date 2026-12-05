@@ -13,6 +13,7 @@ use super::super::gl::buffer::slice_bytes;
 
 use super::super::gl::target::copy_frame;
 
+use super::super::common::lazy::Tried;
 use super::super::common::sprite_gl::{SpriteGl, link_sprite_gl};
 
 use super::super::gl::pass_state::{PassState, TextureUnit};
@@ -25,44 +26,50 @@ use crate::app::model_preview::common;
 
 impl RenderCore {
     /// Link the sprite and particle programs on first use, bring the slot's
-    /// sprite maps up to date, and set the sprite program's state. Whether
-    /// the gen3 target is drawn to, or `None` with no sprite program.
-    pub(in crate::app::model_preview) unsafe fn begin_sprites(
-        &mut self,
+    /// sprite maps up to date, and set the sprite program's state for a
+    /// frame that does or doesn't draw to the gen3 target (`gen3`,
+    /// [`RenderCore::gen3_draws`]). The sprite program, or `None` with none.
+    ///
+    /// Borrows only the fields it sets up, so the caller keeps the program
+    /// while it draws through the slot and the rest of the core.
+    pub(in crate::app::model_preview) unsafe fn begin_sprites<'core>(
+        sprite_gl: &'core mut Tried<SpriteGl>,
+        particle_gl: &mut Tried<ParticleGl>,
+        uploaded: &mut ModelGpuSlot,
+        program: glow::NativeProgram,
+        gen3: bool,
         gl: &glow::Context,
         frame: &ModelGpuFrame,
-        slot: usize,
-    ) -> Option<bool> {
+    ) -> Option<&'core SpriteGl> {
         unsafe {
-            let program = self.program;
-            self.sprite_gl.get_or_try(|| link_sprite_gl(gl, program))?;
+            sprite_gl.get_or_try(|| link_sprite_gl(gl, program))?;
             if frame.preview.any_feature(|list| list.draws_particles()) {
-                self.particle_gl.get_or_try(|| gen3_particle_gl(gl, program));
+                particle_gl.get_or_try(|| gen3_particle_gl(gl, program));
             }
-            self.slots[slot].sync_sprite_textures(gl, frame);
-            self.sprite_state(gl, frame)
+            uploaded.sync_sprite_textures(gl, frame);
+            Self::sprite_state(sprite_gl, gen3, gl)
         }
     }
 
     /// The sprite program's state alone, for a pass that put other state in
     /// between (the particles) after `begin_sprites` already linked the
-    /// programs and synced the maps this frame. Whether the gen3 target is
-    /// drawn to, or `None` with no sprite program.
-    pub(in crate::app::model_preview) unsafe fn sprite_state(
-        &self,
+    /// programs and synced the maps this frame. `gen3` is whether the gen3
+    /// target is drawn to ([`RenderCore::gen3_draws`]). The sprite program,
+    /// or `None` with none linked.
+    pub(in crate::app::model_preview) unsafe fn sprite_state<'core>(
+        sprite_gl: &'core Tried<SpriteGl>,
+        gen3: bool,
         gl: &glow::Context,
-        frame: &ModelGpuFrame,
-    ) -> Option<bool> {
+    ) -> Option<&'core SpriteGl> {
         unsafe {
-            let gen3 = self.gen3_draws(frame);
-            let flares = self.sprite_gl.made()?;
+            let flares = sprite_gl.made()?;
             sprite_program_state(flares).apply(gl);
             gl.uniform_1_i32(flares.map.as_ref(), 0);
             sprite_blending_state(gen3).apply(gl);
             // Plain color times map, not what the last flare left set.
             gl.uniform_1_f32(flares.highlight.as_ref(), -1.0);
             gl.uniform_2_f32(flares.tint.as_ref(), 0.0, 0.0);
-            Some(gen3)
+            Some(flares)
         }
     }
 
