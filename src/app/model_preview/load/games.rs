@@ -124,9 +124,7 @@ pub(in crate::app::model_preview) fn read_attached_features<
     attached: &RenderModelPreview,
     preview: &mut RenderModelPreview,
 ) {
-    let center = || {
-        std::array::from_fn(|axis| (attached.bounds_min[axis] + attached.bounds_max[axis]) * 0.5)
-    };
+    let center = || crate::app::model_preview::preview_center(attached);
     match cx.reader.source.game() {
         Some(GameId::Halo4) => {
             super::super::h4::attached::read_h4_attached_features(cx, center(), preview);

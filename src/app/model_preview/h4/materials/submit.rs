@@ -305,14 +305,13 @@ impl H4Submit {
         object: &DrawnObject<'_>,
         node: [[f32; 4]; 3],
     ) -> Gen3Values {
-        /// `single_pass_single_probe`, the fringe's entry.
-        pub(super) const ENTRY_SINGLE_PASS_SINGLE_PROBE: usize = 23;
         let baked = &self.baked;
         let (phases, state) = match draw {
             H4Draw::Albedo => (self.albedo_phases, self.alpha_blend_mode),
             H4Draw::Lit => (self.lit_phases, self.alpha_blend_mode),
             H4Draw::Fringe => (
-                blam_tags::material::entry_point_phase_mask(ENTRY_SINGLE_PASS_SINGLE_PROBE),
+                // `single_pass_single_probe`, the fringe's entry.
+                blam_tags::material::entry_point_phase_mask(super::options::ENTRY_SINGLE_PASS_SINGLE_PROBE),
                 3,
             ),
             H4Draw::HologramOpaque => (self.lit_phases, 0),

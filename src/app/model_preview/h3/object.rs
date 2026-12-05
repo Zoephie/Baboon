@@ -104,8 +104,7 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
     {
         preview.h3.motion_blur = super::super::h3::vision::read_h3_motion_blur(reader);
     }
-    let middle =
-        std::array::from_fn(|axis| (preview.bounds_min[axis] + preview.bounds_max[axis]) * 0.5);
+    let middle = crate::app::model_preview::preview_center(preview);
     let leaves = super::super::h3::leaves::read_h3_leaves(reader, model_tag, &markers, middle);
     // Framed by a null model alone, the eye sits among the leaves and
     // one passing the lens fills the view.

@@ -33,8 +33,7 @@ pub(in crate::app::model_preview) fn read_reach_object_features(
     let markers = preview.markers.clone();
     let frame = |marker: &RenderModelPreviewMarker| own_marker_frame(marker);
     // `object_get_bounding_sphere`'s middle, as the leaves take it.
-    let center =
-        std::array::from_fn(|axis| (preview.bounds_min[axis] + preview.bounds_max[axis]) * 0.5);
+    let center = crate::app::model_preview::preview_center(preview);
     let cx = super::super::load::LoadCx {
         reader,
         object: model_tag,

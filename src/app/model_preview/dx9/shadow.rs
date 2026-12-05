@@ -96,8 +96,7 @@ pub(in crate::app::model_preview) fn shadow_matrix(
     preview: &RenderModelPreview,
     toward: [f32; 3],
 ) -> [f32; 16] {
-    let center: [f32; 3] =
-        std::array::from_fn(|axis| (preview.bounds_min[axis] + preview.bounds_max[axis]) * 0.5);
+    let center = crate::app::model_preview::preview_center(preview);
     let radius = (0..3)
         .map(|axis| (preview.bounds_max[axis] - preview.bounds_min[axis]).powi(2))
         .sum::<f32>()
