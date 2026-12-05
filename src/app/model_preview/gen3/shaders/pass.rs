@@ -272,3 +272,115 @@ mod varying_tests {
         );
     }
 }
+
+/// Each of [`pass_of`]'s text patches, fed a stage holding its anchor: a
+/// change to what the emitter writes there shows here, not as a silent miss.
+#[cfg(test)]
+mod patch_tests {
+    use super::{NODE_SLOTS, pass_of};
+    use crate::core::hlsl::emit::Translated;
+    use crate::core::hlsl::parse::{Scalar, Type};
+
+    fn stage(source: &str) -> Translated {
+        Translated {
+            source: source.to_owned(),
+            uniforms: Vec::new(),
+            textures: Vec::new(),
+            attributes: Vec::new(),
+        }
+    }
+
+    fn vertex_of(source: &str) -> String {
+        pass_of(stage(source), stage("#version 410\n")).vertex
+    }
+
+    fn pixel_of(source: &str) -> String {
+        pass_of(stage("#version 410\n"), stage(source)).pixel
+    }
+
+    #[test]
+    fn the_skinning_palette_grows_to_the_preview_s_node_slots() {
+        let mut vertex = stage("#version 410\nuniform vec4 Nodes[210];\nuniform vec4 vs_model_skinning_matrices[210];\n");
+        vertex.uniforms.push((
+            "Nodes".to_owned(),
+            Type::Array(Box::new(Type::Vector(Scalar::Float, 4)), Some(70)),
+        ));
+        let pass = pass_of(vertex, stage("#version 410\n"));
+        let rows = NODE_SLOTS * 3;
+        assert!(pass.vertex.contains(&format!("Nodes[{rows}]")), "{}", pass.vertex);
+        assert!(
+            pass.vertex.contains(&format!("vs_model_skinning_matrices[{rows}]")),
+            "{}",
+            pass.vertex
+        );
+        assert!(!pass.vertex.contains("[210]"), "{}", pass.vertex);
+        assert!(matches!(
+            &pass.uniforms[0].1,
+            Type::Array(_, Some(nodes)) if *nodes == NODE_SLOTS
+        ));
+    }
+
+    #[test]
+    fn a_weightless_vertex_rides_the_spare_node() {
+        let anchor = "hlsl_p0.node_weights = a_BLENDWEIGHT0;";
+        let mut vertex = stage(&format!("#version 410\nvoid main() {{\n    {anchor}\n}}\n"));
+        vertex.uniforms.push((
+            "Nodes".to_owned(),
+            Type::Array(Box::new(Type::Vector(Scalar::Float, 4)), Some(70)),
+        ));
+        let source = pass_of(vertex, stage("#version 410\n")).vertex;
+        assert!(source.contains(anchor), "{source}");
+        assert!(
+            source.contains(&format!("hlsl_p0.node_indices = uvec4({}u);", NODE_SLOTS - 1)),
+            "{source}"
+        );
+        assert!(!source.contains("STILL_NODE_SLOT"), "{source}");
+        // With no palette, the spare is node 0.
+        let source = vertex_of(&format!("#version 410\nvoid main() {{\n    {anchor}\n}}\n"));
+        assert!(source.contains("uvec4(0u)"), "{source}");
+    }
+
+    #[test]
+    fn a_vertex_s_occlusion_ratio_is_held_to_one() {
+        let source = vertex_of("#version 410\nvoid main() {\n    v_TEXCOORD7 = hlsl_result.prt_ravi_diff;\n}\n");
+        assert!(source.contains("v_TEXCOORD7.x = min(v_TEXCOORD7.x, 1.0);"), "{source}");
+    }
+
+    #[test]
+    fn reach_s_binormal_sign_comes_from_the_authored_binormal() {
+        let source = vertex_of(
+            "#version 410\nin vec3 a_NORMAL0;\nvoid main() {\n    float l_binormal_scale = ((l_vertex.position.w * 2.) - 1.);\n}\n",
+        );
+        assert!(source.contains("float l_binormal_scale = g_reach_binormal_sign;"), "{source}");
+        assert!(source.contains("float g_reach_binormal_sign = 1.0;"), "{source}");
+        assert!(source.contains("in vec3 a_BINORMAL0;"), "{source}");
+        assert!(source.contains("g_reach_binormal_sign = (dot(cross("), "{source}");
+    }
+
+    #[test]
+    fn halo_4_s_tangent_gains_its_handedness() {
+        let source = vertex_of(
+            "#version 410\nin vec4 a_NORMAL0;\nvoid main() {\n    hlsl_p0.tangent = a_TANGENT0;\n}\n",
+        );
+        assert!(!source.contains("hlsl_p0.tangent = a_TANGENT0;"), "{source}");
+        assert!(source.contains("hlsl_p0.tangent = vec4(a_TANGENT0.xyz,"), "{source}");
+        assert!(source.contains("in vec3 a_BINORMAL0;"), "{source}");
+    }
+
+    #[test]
+    fn the_shadow_mask_read_stays_inside_the_texture() {
+        let source = pixel_of(
+            "#version 410\nvoid main() {\n    x = texelFetch(l_shadowMask, l_screen_texcoord.xy, l_screen_texcoord.z);\n}\n",
+        );
+        assert!(
+            source.contains("texelFetch(l_shadowMask, min(l_screen_texcoord.xy, textureSize(l_shadowMask, 0) - 1), 0)"),
+            "{source}"
+        );
+    }
+
+    #[test]
+    fn camo_undoes_the_tone_curve_on_what_lies_behind() {
+        let source = pixel_of("#version 410\nvoid main() {\n    vec3 l_true_scene_color = l_ldr_color.xyz;\n}\n");
+        assert!(source.contains("2.0 * sin(asin(clamp(l_ldr_color.xyz, 0.0, 1.0)) / 3.0)"), "{source}");
+    }
+}
