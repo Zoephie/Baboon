@@ -245,7 +245,10 @@ fn match_count(item: &MenuItem, query: &str) -> usize {
             .map(|child| match_count(child, query))
             .sum()
     } else {
-        usize::from(item.text.to_lowercase().contains(query))
+        // Compared in place: lowercasing a copy of every leaf, on each of
+        // the several walks a frame makes over an open menu, allocated per
+        // item. Menu entries (markers, functions, materials) are ASCII names.
+        usize::from(crate::app::browser::contains_ignore_ascii_case(&item.text, query))
     }
 }
 
