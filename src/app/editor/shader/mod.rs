@@ -300,6 +300,20 @@ pub(in crate::app) struct ShaderEditorModel {
     /// grid keeps a strip for the mark. Worked out once when the model is
     /// built (the model is remembered per revision), not every frame.
     has_template_marks: bool,
+    /// The fixed rows above and between the sections, built with the model.
+    header: ShaderHeaderRows,
+}
+
+/// [`ShaderEditorModel`]'s fixed rows (see `shader_header_rows`).
+#[derive(Default)]
+pub(in crate::app) struct ShaderHeaderRows {
+    materials: Vec<ShaderGridRow>,
+    /// The `definition` row, without (index 0) and with (1) its expert-mode edit.
+    definition: [Option<ShaderGridRow>; 2],
+    /// The `shader template` row, likewise.
+    template: [Option<ShaderGridRow>; 2],
+    /// Each section's "selected option" row, by section index.
+    option_rows: Vec<Option<ShaderGridRow>>,
 }
 
 /// The 7 shader types that carry a `global material type` row (the first 8
@@ -313,9 +327,11 @@ pub(in crate::app) fn shader_type_has_material_row(group_tag: u32) -> bool {
 }
 
 impl ShaderEditorModel {
-    /// The finished model with [`Self::has_template_marks`] filled in.
+    /// The finished model with [`Self::has_template_marks`] and its fixed
+    /// header rows filled in.
     fn with_template_marks(mut self) -> Self {
         self.has_template_marks = self.any_template_marks();
+        self.header = widgets::shader_header_rows(&self);
         self
     }
 
@@ -691,6 +707,7 @@ pub(in crate::app) fn build_shader_editor_model(
         custom_fog_setting_index,
         sort_layer,
         has_template_marks: false,
+        header: ShaderHeaderRows::default(),
     }
     .with_template_marks())
 }

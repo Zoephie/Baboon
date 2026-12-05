@@ -229,6 +229,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
         custom_fog_setting_index: empty_shader_grid_row(),
         sort_layer: empty_shader_grid_row(),
         has_template_marks: false,
+        header: ShaderHeaderRows::default(),
     }
     .with_template_marks())
 }
