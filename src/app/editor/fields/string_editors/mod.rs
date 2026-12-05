@@ -271,17 +271,16 @@ fn menu_for(edit: &FieldEditContext<'_>, editors: &StringEditors, editor: &str, 
 /// menu entry writes it to the field.
 pub(in crate::app) fn draw_string_editor_row(
     ui: &mut Ui,
-    meta: &FieldDisplayMeta,
+    row: FieldRow<'_>,
     value: &str,
     suffix: &str,
-    depth: usize,
-    path: &str,
     edit: &mut FieldEditContext<'_>,
     editors: &StringEditors,
     editor: &str,
 ) {
+    let FieldRow { meta, depth, path } = row;
     if editors.is_string_reference(editor) {
-        string_references::draw_row(ui, meta, value, suffix, depth, path, edit, editors, editor);
+        string_references::draw_row(ui, row, value, suffix, edit, editors, editor);
         return;
     }
     let menu = menu_for(edit, editors, editor, path, false);
@@ -485,7 +484,7 @@ mod tests {
                 _ => String::new(),
             };
             let meta = field_display_meta(path.rsplit('/').next().unwrap());
-            draw_string_editor_row(ui, &meta, &value, "string id", 0, path, &mut edit, &editors, &editor);
+            draw_string_editor_row(ui, FieldRow { meta: &meta, depth: 0, path }, &value, "string id", &mut edit, &editors, &editor);
             menu = Some(menu_for(&edit, &editors, &editor, path, false));
             caption = string_picker::caption(&editor, editors.caption(&editor));
         });
@@ -632,8 +631,7 @@ mod tests {
                 edit.string_editor_tag = Some(EditedTag { tag: &tag, entry, stamp: (1, 0), source: &source });
                 filter_id.set(Some(edit.widget_id(("string editor", format!("{key}|{path}"))).with("filter")));
                 let field = tag.root().field_path(path).unwrap();
-                draw_foundation_value_row(ui, field, &field_display_meta("global material name"),
-                    "string id", &field.value().unwrap(), &source.names, 0, path, &mut edit, None, 300.0);
+                draw_foundation_value_row(ui, FieldValue { field, type_name: "string id", value: &field.value().unwrap() }, FieldRow { meta: &field_display_meta("global material name"), depth: 0, path }, &source.names, &mut edit, None, 300.0);
                 pending = std::mem::take(edit.pending);
             });
             (output, pending)
@@ -961,8 +959,7 @@ mod tests {
                 edit.string_editor_tag = Some(EditedTag { tag: &tag, entry, stamp: (1, 0), source: &source });
                 filter_id.set(Some(edit.widget_id(("string editor", format!("{key}|{path}"))).with("filter")));
                 let field = tag.root().field_path(path).unwrap();
-                draw_foundation_value_row(ui, field, &field_display_meta("default model variant"),
-                    "string id", &field.value().unwrap(), &source.names, 0, path, &mut edit, None, 300.0);
+                draw_foundation_value_row(ui, FieldValue { field, type_name: "string id", value: &field.value().unwrap() }, FieldRow { meta: &field_display_meta("default model variant"), depth: 0, path }, &source.names, &mut edit, None, 300.0);
                 pending = std::mem::take(edit.pending);
             });
             (output, pending)

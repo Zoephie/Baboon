@@ -318,18 +318,16 @@ fn value_preview(list: &StringReferenceList, id: &str) -> String {
         .unwrap_or_else(||"Choose a HUD message from the list.".to_owned())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_row(
     ui: &mut Ui,
-    meta: &FieldDisplayMeta,
+    row: FieldRow<'_>,
     value: &str,
     suffix: &str,
-    depth: usize,
-    path: &str,
     edit: &mut FieldEditContext<'_>,
     editors: &StringEditors,
     editor: &str,
 ) {
+    let FieldRow { meta, depth, path } = row;
     let list = snapshot(edit, editors, editor, path, false);
     let caption = editors.caption(editor);
     let enabled = edit.can_edit(meta);
@@ -693,13 +691,9 @@ mod tests {
                 let field = self.tag.root().field_path(self.field).unwrap();
                 draw_foundation_value_row(
                     ui,
-                    field,
-                    &field_display_meta("pickup message"),
-                    "string id",
-                    &field.value().unwrap(),
+                    FieldValue { field, type_name: "string id", value: &field.value().unwrap() },
+                    FieldRow { meta: &field_display_meta("pickup message"), depth: 0, path: self.field },
                     &self.source.names,
-                    0,
-                    self.field,
                     &mut edit,
                     None,
                     300.0,

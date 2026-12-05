@@ -616,13 +616,9 @@ pub(in crate::app) fn draw_field(
             let framed = egui::Frame::NONE.fill(fill).show(ui, |ui| {
                 draw_foundation_value_row(
                     ui,
-                    field,
-                    &meta,
-                    field.type_name(),
-                    &value,
+                    FieldValue { field, type_name: field.type_name(), value: &value },
+                    FieldRow { meta: &meta, depth, path: field_path },
                     names,
-                    depth,
-                    field_path,
                     edit,
                     block_index.as_ref(),
                     tag_reference_value_width,
@@ -636,13 +632,9 @@ pub(in crate::app) fn draw_field(
         } else {
             draw_foundation_value_row(
                 ui,
-                field,
-                &meta,
-                field.type_name(),
-                &value,
+                FieldValue { field, type_name: field.type_name(), value: &value },
+                FieldRow { meta: &meta, depth, path: field_path },
                 names,
-                depth,
-                field_path,
                 edit,
                 block_index.as_ref(),
                 tag_reference_value_width,

@@ -799,7 +799,7 @@ fn draw_shader_reference_row(
                         },
                     );
                     // Unlabelled, the row sizes its box to what it has.
-                    draw_foundation_tag_reference_row(ui, &meta, &value, reference.as_ref(), None, 0, &target.paths[0], &mut edit, 0.0);
+                    draw_foundation_tag_reference_row(ui, FieldRow { meta: &meta, depth: 0, path: &target.paths[0] }, &value, reference.as_ref(), None, &mut edit, 0.0);
                     // The row leaves a commit for its first slot alone; this
                     // box's own commit switches every slot naming the shader.
                     // Swept (the material changed while it had focus, or the

@@ -298,17 +298,16 @@ pub(super) fn bitmap_reference_hover_entry(
 
 pub(in crate::app) fn draw_foundation_tag_reference_row(
     ui: &mut Ui,
-    meta: &FieldDisplayMeta,
+    row: FieldRow<'_>,
     value: &str,
     target: Option<&(u32, String)>,
     // `Some(verb)` for references to a geometry tag (render/collision/physics
     // model or animation graph): shows an Import button that runs `tool <verb>`.
     import_verb: Option<&'static str>,
-    depth: usize,
-    path: &str,
     edit: &mut FieldEditContext<'_>,
     value_width: f32,
 ) {
+    let FieldRow { meta, depth, path } = row;
     let suffix = "tag reference";
     let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("tag_ref", &buffer_key));
@@ -960,7 +959,7 @@ mod tests {
             ..Default::default()
         }, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                draw_foundation_tag_reference_row(ui, &meta, "NONE", None, None, 0, "bitmap", &mut edit, 320.0);
+                draw_foundation_tag_reference_row(ui, FieldRow { meta: &meta, depth: 0, path: "bitmap" }, "NONE", None, None, &mut edit, 320.0);
             });
         });
         assert!(edit.pending.is_empty(), "a mismatched type must not enter the document");
@@ -990,7 +989,7 @@ mod tests {
                 draft.changed = true;
                 ctx.memory_mut(|memory| memory.request_focus(id));
                 let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-                    draw_foundation_tag_reference_row(ui, &meta, "NONE", None, None, 0, "reference", &mut edit, 320.0);
+                    draw_foundation_tag_reference_row(ui, FieldRow { meta: &meta, depth: 0, path: "reference" }, "NONE", None, None, &mut edit, 320.0);
                 });
                 assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
                     egui::Shape::Text(text) if text.galley.text() == "wrong tag type")), "{extension}, prefix length {length}");
@@ -1016,7 +1015,7 @@ mod tests {
                 events, ..Default::default()
             }, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    draw_foundation_tag_reference_row(ui, &meta, "NONE", None, None, 0, "bitmap", edit, 320.0);
+                    draw_foundation_tag_reference_row(ui, FieldRow { meta: &meta, depth: 0, path: "bitmap" }, "NONE", None, None, edit, 320.0);
                 });
             })
         };
@@ -1081,7 +1080,7 @@ mod tests {
                 ..Default::default()
             }, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    draw_foundation_tag_reference_row(ui, meta, "NONE", None, None, 0, "sky", edit, 320.0);
+                    draw_foundation_tag_reference_row(ui, FieldRow { meta, depth: 0, path: "sky" }, "NONE", None, None, edit, 320.0);
                 });
             })
         }
@@ -1510,9 +1509,7 @@ mod tests {
                     ..Default::default()
                 }, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        draw_foundation_tag_reference_row(ui, &field_display_meta("bitmap"),
-                            &format!("objects\\{name}.bitmap"), Some(&(u32::from_be_bytes(*b"bitm"), format!("objects\\{name}"))),
-                            None, 0, "bitmap", &mut edit, 320.0);
+                        draw_foundation_tag_reference_row(ui, FieldRow { meta: &field_display_meta("bitmap"), depth: 0, path: "bitmap" }, &format!("objects\\{name}.bitmap"), Some(&(u32::from_be_bytes(*b"bitm"), format!("objects\\{name}"))), None, &mut edit, 320.0);
                     });
                 });
                 let x = output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -1660,9 +1657,13 @@ mod tests {
                     }, |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
                             draw_foundation_tag_reference_row(
-                                ui, &field_display_meta(path), value,
+                                ui,
+                                FieldRow { meta: &field_display_meta(path), depth: 0, path },
+                                value,
                                 has_reference.then(|| (u32::from_be_bytes(*b"mode"), "objects/test".to_owned())).as_ref(),
-                                None, 0, path, edit, 300.0,
+                                None,
+                                edit,
+                                300.0,
                             );
                         });
                     })

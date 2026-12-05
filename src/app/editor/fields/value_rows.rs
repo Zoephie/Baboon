@@ -178,15 +178,29 @@ fn foundation_component_cell<R>(
     row.inner
 }
 
+/// Where a field's row sits: its display metadata, its nesting depth, and
+/// its field path, which keys its buffers and widget ids.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FieldRow<'a> {
+    pub(in crate::app) meta: &'a FieldDisplayMeta,
+    pub(in crate::app) depth: usize,
+    pub(in crate::app) path: &'a str,
+}
+
+/// The field a value row shows: the field, the type name its suffix is read
+/// from, and its value.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FieldValue<'a> {
+    pub(in crate::app) field: TagField<'a>,
+    pub(in crate::app) type_name: &'a str,
+    pub(in crate::app) value: &'a TagFieldData,
+}
+
 pub(in crate::app) fn draw_foundation_value_row(
     ui: &mut Ui,
-    field: TagField<'_>,
-    meta: &FieldDisplayMeta,
-    type_name: &str,
-    value: &TagFieldData,
+    shown: FieldValue<'_>,
+    row: FieldRow<'_>,
     names: &TagNameIndex,
-    depth: usize,
-    path: &str,
     edit: &mut FieldEditContext<'_>,
     // The target block of a block-index or block-flags field, when it could be
     // found among the struct's siblings or ancestors; `None` for other fields
@@ -194,6 +208,8 @@ pub(in crate::app) fn draw_foundation_value_row(
     block_index: Option<&BlockIndexTarget>,
     tag_reference_value_width: f32,
 ) {
+    let FieldValue { field, type_name, value } = shown;
+    let FieldRow { meta, depth, path } = row;
     if let (Some(target), Some(index)) = (block_index, block_index_value(value)) {
         draw_foundation_block_index_row(ui, meta, index, target, depth, path, edit);
         return;
@@ -216,12 +232,10 @@ pub(in crate::app) fn draw_foundation_value_row(
             .and_then(|(group, _)| geometry_import_verb(names, *group));
         draw_foundation_tag_reference_row(
             ui,
-            meta,
+            FieldRow { meta, depth, path },
             &formatted,
             target.as_ref(),
             import_verb,
-            depth,
-            path,
             edit,
             tag_reference_value_width,
         );
@@ -232,7 +246,7 @@ pub(in crate::app) fn draw_foundation_value_row(
         if let Some(target) = block_index.filter(|_| is_block_flags(value)) {
             flag_names = block_flags_names(edit, target, value);
         }
-        draw_foundation_flags_row(ui, meta, raw, &flag_names, field, depth, path, edit);
+        draw_foundation_flags_row(ui, FieldRow { meta, depth, path }, raw, &flag_names, field, edit);
         return;
     }
 
@@ -259,12 +273,10 @@ pub(in crate::app) fn draw_foundation_value_row(
     if let Some((lower, upper)) = foundation_bounds_values(value) {
         draw_foundation_bounds_row(
             ui,
-            meta,
+            FieldRow { meta, depth, path },
             &lower,
             &upper,
             field_suffix(meta, type_name).as_str(),
-            depth,
-            path,
             edit,
         );
         return;
@@ -273,11 +285,9 @@ pub(in crate::app) fn draw_foundation_value_row(
     if let Some(parts) = foundation_editable_component_parts(value) {
         draw_foundation_component_edit_row(
             ui,
-            meta,
+            FieldRow { meta, depth, path },
             &parts,
             field_suffix(meta, type_name).as_str(),
-            depth,
-            path,
             matches!(value, TagFieldData::Point2d(_)),
             edit,
         );
@@ -288,12 +298,10 @@ pub(in crate::app) fn draw_foundation_value_row(
     if let Some(range) = slider_range(meta, value) {
         draw_foundation_slider_row(
             ui,
-            meta,
+            FieldRow { meta, depth, path },
             &formatted,
             range,
             field_suffix(meta, type_name).as_str(),
-            depth,
-            path,
             edit,
         );
         return;
@@ -309,11 +317,9 @@ pub(in crate::app) fn draw_foundation_value_row(
     {
         string_editors::draw_string_editor_row(
             ui,
-            meta,
+            FieldRow { meta, depth, path },
             raw_string_id.unwrap_or(&formatted),
             field_suffix(meta, type_name).as_str(),
-            depth,
-            path,
             edit,
             &editors,
             &editor,
@@ -360,12 +366,10 @@ pub(in crate::app) fn draw_foundation_value_row(
     if edit.can_edit(meta) && is_text_editable_value(value) {
         draw_foundation_editable_text_row(
             ui,
-            meta,
+            FieldRow { meta, depth, path },
             &formatted,
             field_suffix(meta, type_name).as_str(),
-            depth,
             if matches!(value, TagFieldData::String(_) | TagFieldData::LongString(_)) { 300.0 } else { 140.0 },
-            path,
             edit,
         );
         return;
@@ -529,14 +533,13 @@ pub(in crate::app) fn components_input(texts: &[&str]) -> String {
 
 pub(in crate::app) fn draw_foundation_bounds_row(
     ui: &mut Ui,
-    meta: &FieldDisplayMeta,
+    row: FieldRow<'_>,
     lower_value: &str,
     upper_value: &str,
     suffix: &str,
-    depth: usize,
-    path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let FieldRow { meta, depth, path } = row;
     let buffer_key = format!("{}|{}", edit.tag_key, path);
     let lower_key = format!("{buffer_key}|lower");
     let upper_key = format!("{buffer_key}|upper");
@@ -588,14 +591,13 @@ pub(in crate::app) fn draw_foundation_bounds_row(
 
 pub(in crate::app) fn draw_foundation_component_edit_row(
     ui: &mut Ui,
-    meta: &FieldDisplayMeta,
+    row: FieldRow<'_>,
     parts: &[(String, String)],
     suffix: &str,
-    depth: usize,
-    path: &str,
     integer_coordinates: bool,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let FieldRow { meta, depth, path } = row;
     foundation_component_row(ui, meta, depth, parts, |ui| {
         let editable = edit.can_edit(meta);
         let width = foundation_component_width(ui, parts, 92.0, foundation_caption_space(ui, suffix));
@@ -738,14 +740,13 @@ pub(in crate::app) fn draw_foundation_meta_text_row(
 
 pub(in crate::app) fn draw_foundation_editable_text_row(
     ui: &mut Ui,
-    meta: &FieldDisplayMeta,
+    row: FieldRow<'_>,
     value: &str,
     suffix: &str,
-    depth: usize,
     minimum_width: f32,
-    path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let FieldRow { meta, depth, path } = row;
     let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("text", &buffer_key));
     let draft = edit.buffers.draft_mut(&buffer_key, value);
@@ -1123,17 +1124,15 @@ const SLIDER_VALUE_MIN_WIDTH: f32 = 50.0;
 /// A value edited with a slider over its recommended range and a box for
 /// typing any value, outside the range too. A drag changes the box as it
 /// goes and commits once, when it ends.
-#[allow(clippy::too_many_arguments)]
 fn draw_foundation_slider_row(
     ui: &mut Ui,
-    meta: &FieldDisplayMeta,
+    row: FieldRow<'_>,
     value: &str,
     range: SliderRange,
     suffix: &str,
-    depth: usize,
-    path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let FieldRow { meta, depth, path } = row;
     let editable = edit.can_edit(meta);
     let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("text", &buffer_key));
@@ -1425,15 +1424,13 @@ fn unnamed_flags_text(raw: u64) -> String {
 
 pub(in crate::app) fn draw_foundation_flags_row(
     ui: &mut Ui,
-    meta: &FieldDisplayMeta,
+    row: FieldRow<'_>,
     raw: u64,
     flag_names: &[(u32, String)],
     field: TagField<'_>,
-
-    _depth: usize,
-    path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let FieldRow { meta, path, .. } = row;
     let options = match field.options() {
         Some(blam_tags::TagOptions::Flags(options)) => options,
         _ => Vec::new(),
@@ -1668,10 +1665,10 @@ mod tests {
                             egui::CentralPanel::default().show(ui, |ui| {
                                 let right = ui.max_rect().right();
                                 super::with_test_edit_context(|edit| {
-                                    draw_foundation_editable_text_row(ui, &field_display_meta("single value"), "0", "", 1, 452.0, "single", edit);
+                                    draw_foundation_editable_text_row(ui, FieldRow { meta: &field_display_meta("single value"), depth: 1, path: "single" }, "0", "", 452.0, edit);
                                     scalar = ctx.read_response(edit.widget_id(("text", format!("{}|single", edit.tag_key)))).unwrap().rect;
                                     edit.editable = editable;
-                                    draw_foundation_component_edit_row(ui, &field_display_meta("components"), &parts, "vector", 1, "components", false, edit);
+                                    draw_foundation_component_edit_row(ui, FieldRow { meta: &field_display_meta("components"), depth: 1, path: "components" }, &parts, "vector", false, edit);
                                     boxes = labels.iter().map(|label| ctx.read_response(edit.widget_id(
                                         ("component", format!("{}|components", edit.tag_key), *label))).unwrap().rect).collect();
                                 });
@@ -1728,8 +1725,7 @@ mod tests {
                                 ("compact identifier", identifier, "string id", "identifier", "text"),
                                 ("wide reference", reference, "tag reference", "reference", "tag_ref"),
                             ] {
-                                draw_foundation_value_row(ui, field, &field_display_meta(label), type_name,
-                                    &field.value().unwrap(), &TagNameIndex::default(), 0, path, edit, None, 520.0);
+                                draw_foundation_value_row(ui, FieldValue { field, type_name, value: &field.value().unwrap() }, FieldRow { meta: &field_display_meta(label), depth: 0, path }, &TagNameIndex::default(), edit, None, 520.0);
                                 rects.push(ctx.read_response(edit.widget_id((widget, format!("{}|{path}", edit.tag_key)))).unwrap().rect);
                             }
                         });
@@ -1785,12 +1781,12 @@ mod tests {
                             let meta = field_display_meta("responsive field");
                             text_stacked = ui.available_width() < foundation_field_breakpoint(ui, 1, 300.0, "world units");
                             let id = edit.widget_id(("text", format!("{}|text", edit.tag_key)));
-                            draw_foundation_editable_text_row(ui, &meta, &"long value ".repeat(10), "world units", 1, 300.0, "text", edit);
+                            draw_foundation_editable_text_row(ui, FieldRow { meta: &meta, depth: 1, path: "text" }, &"long value ".repeat(10), "world units", 300.0, edit);
                             text_rect = ctx.read_response(id).unwrap().rect;
-                            draw_foundation_tag_reference_row(ui, &field_display_meta("reference"), "NONE", None, None, 1, "reference", edit, 520.0);
+                            draw_foundation_tag_reference_row(ui, FieldRow { meta: &field_display_meta("reference"), depth: 1, path: "reference" }, "NONE", None, None, edit, 520.0);
                             reference_rect = ctx.read_response(edit.widget_id(("tag_ref", format!("{}|reference", edit.tag_key)))).unwrap().rect;
                             draw_foundation_enum_row(ui, &field_display_meta("option"), &["one", "two"], Some(0), 1, "option", edit);
-                            draw_foundation_flags_row(ui, &field_display_meta("flags"), 0, &[], flags, 1, "flags", edit);
+                            draw_foundation_flags_row(ui, FieldRow { meta: &field_display_meta("flags"), depth: 1, path: "flags" }, 0, &[], flags, edit);
                         });
                         let top = ui.cursor().top();
                         header_top = top;
@@ -2024,13 +2020,9 @@ mod tests {
                         let meta = field_display_meta(field.name());
                         draw_foundation_value_row(
                             ui,
-                            field,
-                            &meta,
-                            field.type_name(),
-                            &value,
+                            FieldValue { field, type_name: field.type_name(), value: &value },
+                            FieldRow { meta: &meta, depth: 0, path: "control points[0]/position" },
                             &TagNameIndex::default(),
-                            0,
-                            "control points[0]/position",
                             edit,
                             None,
                             300.0,
@@ -2166,8 +2158,13 @@ mod tests {
                         let mut meta = field_display_meta(field.name());
                         meta.slider = Some(case.range);
                         draw_foundation_value_row(
-                            ui, field, &meta, field.type_name(), &value,
-                            &TagNameIndex::default(), 0, case.path, edit, None, 300.0,
+                            ui,
+                            FieldValue { field, type_name: field.type_name(), value: &value },
+                            FieldRow { meta: &meta, depth: 0, path: case.path },
+                            &TagNameIndex::default(),
+                            edit,
+                            None,
+                            300.0,
                         );
                     });
                 });
@@ -2290,8 +2287,13 @@ mod tests {
                         meta.unit = Some(std::sync::Arc::from("world units"));
                         meta.slider = Some(RADIUS.range);
                         draw_foundation_value_row(
-                            ui, field, &meta, field.type_name(), &value,
-                            &TagNameIndex::default(), 0, RADIUS.path, edit, None, 300.0,
+                            ui,
+                            FieldValue { field, type_name: field.type_name(), value: &value },
+                            FieldRow { meta: &meta, depth: 0, path: RADIUS.path },
+                            &TagNameIndex::default(),
+                            edit,
+                            None,
+                            300.0,
                         );
                     });
                 }));
@@ -2413,8 +2415,13 @@ mod tests {
                         let value = field.value().unwrap();
                         let meta = field_display_meta(field.name());
                         draw_foundation_value_row(
-                            ui, field, &meta, field.type_name(), &value,
-                            &TagNameIndex::default(), 0, "include file", edit, None, 300.0,
+                            ui,
+                            FieldValue { field, type_name: field.type_name(), value: &value },
+                            FieldRow { meta: &meta, depth: 0, path: "include file" },
+                            &TagNameIndex::default(),
+                            edit,
+                            None,
+                            300.0,
                         );
                     });
                 });
@@ -2554,9 +2561,7 @@ mod tests {
                         }, |ui| {
                             egui::CentralPanel::default().show(ui, |ui| {
                                 let field = tag.root().field_path(path).unwrap();
-                                draw_foundation_value_row(ui, field, &field_display_meta(field.name()),
-                                    field.type_name(), &field.value().unwrap(), &TagNameIndex::default(),
-                                    0, path, edit, None, 300.0);
+                                draw_foundation_value_row(ui, FieldValue { field, type_name: field.type_name(), value: &field.value().unwrap() }, FieldRow { meta: &field_display_meta(field.name()), depth: 0, path }, &TagNameIndex::default(), edit, None, 300.0);
                             });
                         })
                     };
@@ -2683,8 +2688,13 @@ mod tests {
                         let mut meta = field_display_meta(field.name());
                         meta.read_only = matches!(marked, Marked::ReadOnly | Marked::ReadOnlyInExpertMode);
                         draw_foundation_value_row(
-                            ui, field, &meta, field.type_name(), &value,
-                            &TagNameIndex::default(), 0, path, edit, None, 300.0,
+                            ui,
+                            FieldValue { field, type_name: field.type_name(), value: &value },
+                            FieldRow { meta: &meta, depth: 0, path },
+                            &TagNameIndex::default(),
+                            edit,
+                            None,
+                            300.0,
                         );
                     });
                 });
@@ -2771,7 +2781,7 @@ mod tests {
         crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
             super::with_test_edit_context(|edit| {
                 let before = ui.cursor().top();
-                draw_foundation_flags_row(ui, &meta, raw, &names, field, 0, "flags", edit);
+                draw_foundation_flags_row(ui, FieldRow { meta: &meta, depth: 0, path: "flags" }, raw, &names, field, edit);
                 moved = ui.cursor().top() - before;
             });
         });
@@ -2799,7 +2809,7 @@ mod tests {
                 value_left = ui.allocate_exact_size(Vec2::new(100.0, 24.0), Sense::hover()).0.left();
             });
             super::with_test_edit_context(|edit| {
-                draw_foundation_flags_row(ui, &meta, 0, &[], field, 1, "flags", edit);
+                draw_foundation_flags_row(ui, FieldRow { meta: &meta, depth: 1, path: "flags" }, 0, &[], field, edit);
             });
         });
         let mut text_x = std::collections::HashMap::new();
@@ -2840,7 +2850,7 @@ mod tests {
             let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
                 super::with_test_edit_context(|edit| {
                     edit.expert_mode = expert_mode;
-                    draw_foundation_flags_row(ui, &meta, 0, &[], field, 0, "flags", edit);
+                    draw_foundation_flags_row(ui, FieldRow { meta: &meta, depth: 0, path: "flags" }, 0, &[], field, edit);
                 });
             });
             output
