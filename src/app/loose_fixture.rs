@@ -235,7 +235,7 @@ impl LooseKit {
     pub(in crate::app) fn tag_source(&self) -> TagSource {
         TagSource::LooseFolder {
             root: self.root.clone(),
-            game: GameId::from_id(self.game),
+            game: Some(self.game_id()),
             definitions_root: locate_definitions_root(),
         }
     }
@@ -269,7 +269,7 @@ impl LooseKit {
             ..LoadedSourceData::for_entries(
                 "fixture",
                 self.tag_source(),
-                GameId::from_id(self.game),
+                Some(self.game_id()),
                 self.names(),
                 self.entries(),
             )

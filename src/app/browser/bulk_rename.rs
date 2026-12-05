@@ -1359,7 +1359,7 @@ mod tests {
             crate::app::tag_ops::refactor::RefactorSnapshot {
                 root: &kit.root.clone(),
                 names: &kit.names(),
-                game: GameId::from_id(kit.game),
+                game: Some(kit.game_id()),
                 all_entries: kit.entries().into(),
                 reverse_dependencies: Some(kit.index()),
             },
