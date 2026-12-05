@@ -4,7 +4,7 @@
 
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 
-use crate::app::editor::{clean_field_name, clean_field_name_basic};
+use crate::app::editor::clean_field_name;
 
 /// Every element of `holder`'s block `name`, none where it has no such block.
 pub(in crate::app::model_preview) fn elements<'a>(
@@ -293,7 +293,6 @@ pub(in crate::app::model_preview) fn nth_field<'a>(
 pub(in crate::app::model_preview) fn field_name_matches(actual: &str, expected: &str) -> bool {
     actual.eq_ignore_ascii_case(expected)
         || clean_field_name(actual).eq_ignore_ascii_case(expected)
-        || clean_field_name_basic(actual).eq_ignore_ascii_case(expected)
 }
 
 /// The elements of the block at the field path `name` under `holder`.
@@ -334,5 +333,14 @@ mod tests {
                 ("appearance flags".to_owned(), "random u mirorr".to_owned(), false),
             ]
         );
+    }
+
+    #[test]
+    fn a_field_name_matches_by_its_clean_name_not_its_markup_text() {
+        assert!(field_name_matches("Diffuse Map", "diffuse map"));
+        assert!(field_name_matches("diffuse map*", "diffuse map"));
+        assert!(field_name_matches("diffuse map#the base colour", "diffuse map"));
+        // The description after `#` is markup, not part of the name.
+        assert!(!field_name_matches("diffuse map#the base colour", "diffuse map the base colour"));
     }
 }

@@ -2914,7 +2914,7 @@ mod tests {
     }
 
     /// Unticking every tag leaves nothing to port, and Port says to tick
-    /// some.
+    /// some; another source starts with every tag ticked again.
     #[test]
     fn unticking_every_tag_leaves_nothing_to_port() {
         let (source, destination) = (source_kit(), destination_kit());
@@ -2932,6 +2932,18 @@ mod tests {
             Some("Tick the tags to port first"),
             "Port says why it is disabled"
         );
+
+        // Another source resolved in the same window starts afresh: the
+        // ticks were kept for the first one, so its tags are all ticked.
+        dialog_mut(&mut app).source_input = source.path("objects").display().to_string();
+        app.resolve_import_source(&ctx());
+        pump_until(&mut app, "the second source to resolve", |app| !dialog(app).resolving);
+        assert!(all.iter().all(|rel| dialog(&app).port_tag_ticked(rel)), "no tick carries over");
+        app.check_copy_import();
+        pump_until(&mut app, "the second review", |app| !dialog(app).copy.checking);
+        let review = dialog(&app).copy.review.as_ref().unwrap();
+        assert_eq!(review.items.len(), review.all.len(), "every tag of the new source is ported");
+        assert_eq!(review.items.len(), 3);
     }
 
     #[test]

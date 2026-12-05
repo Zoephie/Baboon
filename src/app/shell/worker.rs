@@ -405,6 +405,12 @@ pub(in crate::app) enum WorkerMessage {
         lease: ContainerLeaseId,
         result: ContainerRenameOutcome,
     },
+    /// Loose sound tags read on a worker for Extract Sounds: the request to
+    /// queue, or the status saying why there is nothing to extract.
+    SoundExtractBuilt {
+        stamp: KitStamp,
+        result: Result<crate::app::export::sound_extract::ExtractRequest, crate::app::Status>,
+    },
     /// A reviewed tag's field differences, computed on a worker.
     ModReviewDiffed {
         kit: KitId,

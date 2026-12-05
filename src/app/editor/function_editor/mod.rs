@@ -120,7 +120,9 @@ pub(in crate::app) fn draw_function_popup(
                 &mut popup.selected_point,
                 color_popup,
             );
-            popup.history.observe(&popup.view, ctx.input(|input| input.pointer.primary_down()));
+            if popup.history.observe(&popup.view, ctx.input(|input| input.pointer.primary_down())) {
+                popup.touch();
+            }
             ui.add_space(4.0);
             popup_footer(ui, |ui| {
             ui.horizontal(|ui| {
@@ -229,5 +231,48 @@ mod tests {
                     && paint.clip_rect.contains(window.rect.right_bottom() - Vec2::splat(1.0)),
             _ => false,
         }), "footer fill reaches both bottom corners without the content clip cutting it off");
+    }
+
+    /// The revision a live preview rebuilds its draft on moves when the view
+    /// or its tentative colour may have changed, and not on a quiet frame.
+    #[test]
+    fn the_popup_revision_moves_only_when_its_batch_may_have_changed() {
+        let ctx = egui::Context::default();
+        let mut popup = Some(FunctionPopup::new(
+            "test".to_owned(),
+            "test_field".to_owned(),
+            FunctionView::from_function(h2_tag_function(&h2_constant_scalar_function_data(1.0, None)).unwrap()),
+            true,
+        ));
+        let frame = |popup: &mut Option<FunctionPopup>| {
+            crate::app::run_ui_test(&ctx, egui::RawInput::default(), |_| {
+                draw_function_popup(&ctx, popup, &mut None);
+            });
+        };
+        frame(&mut popup);
+        let quiet = popup.as_ref().unwrap().revision();
+        frame(&mut popup);
+        frame(&mut popup);
+        assert_eq!(popup.as_ref().unwrap().revision(), quiet, "a quiet frame keeps the revision");
+
+        let open = popup.as_mut().unwrap();
+        open.set_tentative_color(Some((FunctionDraftColorTarget::Logical(0), 0xFF00_FF00)));
+        let tentative = open.revision();
+        assert_ne!(tentative, quiet, "a tentative colour moves it");
+        open.apply_draft_color(FunctionDraftColorTarget::Logical(0), 0xFF00_00FF);
+        assert_ne!(open.revision(), tentative, "a picked colour moves it");
+        open.view.input_name = "time".to_owned();
+        open.history.observe(&open.view, false);
+        let edited = open.revision();
+        open.step_history(false);
+        assert_ne!(open.revision(), edited, "an undo moves it");
+
+        let other = FunctionPopup::new(
+            "test".to_owned(),
+            "test_field".to_owned(),
+            FunctionView::from_function(h2_tag_function(&h2_constant_scalar_function_data(1.0, None)).unwrap()),
+            true,
+        );
+        assert_ne!(other.revision(), quiet, "a new popup never shares a revision");
     }
 }

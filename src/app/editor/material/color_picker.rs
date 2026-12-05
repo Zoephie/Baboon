@@ -566,16 +566,66 @@ impl MaterialColorPopup {
     }
 }
 
+/// What the color picker changed of its palette preferences this frame: the
+/// host writes it back. Each part is `None` when unchanged.
+#[derive(Debug, Default, PartialEq)]
+pub(in crate::app) struct PaletteChange {
+    /// The custom swatches, whole, when one was stored, loaded or cleared.
+    pub(in crate::app) swatches: Option<Vec<Option<ColorPaletteSwatch>>>,
+    /// The folder palettes load from and save to, when a load or save moved it.
+    pub(in crate::app) last_dir: Option<Option<PathBuf>>,
+}
+
+/// The palette preferences as the picker reads them, and what it has changed:
+/// they are copied only when something changes, not every frame.
+struct PaletteEdit<'a> {
+    swatches: &'a [Option<ColorPaletteSwatch>],
+    last_dir: &'a Option<PathBuf>,
+    change: PaletteChange,
+}
+
+impl PaletteEdit<'_> {
+    /// The swatches as they stand, with this frame's change.
+    fn swatches(&self) -> &[Option<ColorPaletteSwatch>] {
+        self.change.swatches.as_deref().unwrap_or(self.swatches)
+    }
+
+    /// The swatches to change, copied (padded to every slot) the first time.
+    fn swatches_mut(&mut self) -> &mut Vec<Option<ColorPaletteSwatch>> {
+        let current = self.swatches;
+        self.change.swatches.get_or_insert_with(|| {
+            let mut swatches = current.to_vec();
+            if swatches.len() < CUSTOM_COLOR_SWATCH_COUNT {
+                swatches.resize(CUSTOM_COLOR_SWATCH_COUNT, None);
+            }
+            swatches
+        })
+    }
+
+    /// The palette folder to change, copied the first time.
+    fn last_dir_mut(&mut self) -> &mut Option<PathBuf> {
+        let current = self.last_dir;
+        self.change.last_dir.get_or_insert_with(|| current.clone())
+    }
+
+    fn into_change(self) -> Option<PaletteChange> {
+        (self.change != PaletteChange::default()).then_some(self.change)
+    }
+}
+
 /// Draw the color inspector / editor popup.
 ///
-/// Returns a write result when the user clicks OK on an editable popup.
+/// Returns a write result when the user clicks OK on an editable popup, and
+/// what changed of the palette preferences (`custom_swatches`,
+/// `palette_last_dir`), which the host writes back.
 pub(in crate::app) fn draw_color_popup(
     ctx: &egui::Context,
     color_popup: &mut Option<MaterialColorPopup>,
-    custom_swatches: &mut Vec<Option<ColorPaletteSwatch>>,
-    palette_last_dir: &mut Option<PathBuf>,
-) -> Option<ColorPopupResult> {
-    let color = color_popup.as_mut()?;
+    custom_swatches: &[Option<ColorPaletteSwatch>],
+    palette_last_dir: &Option<PathBuf>,
+) -> (Option<ColorPopupResult>, Option<PaletteChange>) {
+    let mut palette = PaletteEdit { swatches: custom_swatches, last_dir: palette_last_dir, change: PaletteChange::default() };
+    let Some(color) = color_popup.as_mut() else { return (None, None) };
     let mut close = false;
     let editable = color.write_path.is_some()
         || color.write_color_field.is_some()
@@ -602,18 +652,20 @@ pub(in crate::app) fn draw_color_popup(
             );
             ui.add_space(8.0);
             if editable {
-                draw_color_picker_editor(ui, color, custom_swatches);
+                if let Some((slot, swatch)) = draw_color_picker_editor_over(ui, color, palette.swatches()) {
+                    palette.swatches_mut()[slot] = Some(swatch);
+                }
             } else {
                 draw_color_picker_preview(ui, color);
             }
-            if editable {
-                draw_palette_feedback(ui, color, custom_swatches);
+            if editable && draw_palette_feedback(ui, color) {
+                *palette.swatches_mut() = vec![None; CUSTOM_COLOR_SWATCH_COUNT];
             }
             ui.add_space(10.0);
             popup_footer(ui, |ui| {
             ui.horizontal(|ui| {
                 if editable {
-                    draw_palette_file_buttons(ui, color, custom_swatches, palette_last_dir);
+                    draw_palette_file_buttons(ui, color, &mut palette);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if editable && icon_text_button(ui, ButtonIcon::Clear, "Cancel", true).clicked()
@@ -632,19 +684,36 @@ pub(in crate::app) fn draw_color_popup(
             });
         });
     if editable && !close && color.show_save_palette_dialog {
-        draw_save_palette_format_dialog(ctx, color, custom_swatches, palette_last_dir);
+        draw_save_palette_format_dialog(ctx, color, &mut palette);
     }
     if close {
         *color_popup = None;
     }
-    result
+    (result, palette.into_change())
 }
 
+/// The picker's editor over a palette the caller owns: a swatch stored into
+/// it (right-click) is written there.
 pub(in crate::app) fn draw_color_picker_editor(
     ui: &mut Ui,
     color: &mut MaterialColorPopup,
     custom_swatches: &mut Vec<Option<ColorPaletteSwatch>>,
 ) {
+    if let Some((slot, swatch)) = draw_color_picker_editor_over(ui, color, custom_swatches) {
+        if custom_swatches.len() < CUSTOM_COLOR_SWATCH_COUNT {
+            custom_swatches.resize(CUSTOM_COLOR_SWATCH_COUNT, None);
+        }
+        custom_swatches[slot] = Some(swatch);
+    }
+}
+
+/// The picker's editor over `custom_swatches`, read only: the slot and swatch
+/// a right-click stores, for the caller to write.
+fn draw_color_picker_editor_over(
+    ui: &mut Ui,
+    color: &mut MaterialColorPopup,
+    custom_swatches: &[Option<ColorPaletteSwatch>],
+) -> Option<(usize, ColorPaletteSwatch)> {
     ui.add_space(10.0);
     let alpha_width = if color.alpha_available {
         COLOR_SLIDER_GAP + COLOR_SLIDER_WIDTH
@@ -679,8 +748,8 @@ pub(in crate::app) fn draw_color_picker_editor(
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        draw_custom_color_swatches(ui, color, custom_swatches);
+    let stored = ui.horizontal(|ui| {
+        let stored = draw_custom_color_swatches(ui, color, custom_swatches);
         ui.add_space(6.0);
         let (divider, _) =
             ui.allocate_exact_size(Vec2::new(1.0, color_palette_grid_size().y), Sense::hover());
@@ -691,9 +760,11 @@ pub(in crate::app) fn draw_color_picker_editor(
         );
         ui.add_space(6.0);
         draw_color_comparison(ui, color);
-    });
+        stored
+    }).inner;
     ui.add_space(6.0);
     ui.separator();
+    stored
 }
 
 fn draw_color_comparison(ui: &mut Ui, color: &MaterialColorPopup) {
@@ -1077,17 +1148,19 @@ fn color_palette_grid_size() -> Vec2 {
     )
 }
 
+/// The custom swatch grid; a slot short of the full count draws empty. The
+/// slot and swatch a right-click stores the current colour as, for the
+/// caller to write.
 pub(in crate::app) fn draw_custom_color_swatches(
     ui: &mut Ui,
     color: &mut MaterialColorPopup,
-    custom_swatches: &mut Vec<Option<ColorPaletteSwatch>>,
-) {
-    if custom_swatches.len() < CUSTOM_COLOR_SWATCH_COUNT {
-        custom_swatches.resize(CUSTOM_COLOR_SWATCH_COUNT, None);
-    }
+    custom_swatches: &[Option<ColorPaletteSwatch>],
+) -> Option<(usize, ColorPaletteSwatch)> {
     let size = color_palette_grid_size();
     let (palette_rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    for (index, swatch) in custom_swatches.iter_mut().enumerate().take(CUSTOM_COLOR_SWATCH_COUNT) {
+    let mut stored = None;
+    for index in 0..CUSTOM_COLOR_SWATCH_COUNT {
+        let swatch = custom_swatches.get(index).and_then(Option::as_ref);
         let column = index % COLOR_PALETTE_COLUMNS;
         let row = index / COLOR_PALETTE_COLUMNS;
         let min = palette_rect.min
@@ -1101,7 +1174,7 @@ pub(in crate::app) fn draw_custom_color_swatches(
             ui.scope_id().with(("material_color_palette_swatch", index)),
             Sense::click(),
         );
-        match swatch.as_ref() {
+        match swatch {
             Some(swatch) => {
                 let [r, g, b, a] = swatch.rgba;
                 ui.painter()
@@ -1118,39 +1191,35 @@ pub(in crate::app) fn draw_custom_color_swatches(
             Stroke::new(1.0_f32, material_editor_input_edge()),
             egui::StrokeKind::Middle,
         );
-        if response.secondary_clicked() {
-            *swatch = Some(ColorPaletteSwatch::unnamed([
-                float_channel_to_u8(color.red),
-                float_channel_to_u8(color.green),
-                float_channel_to_u8(color.blue),
-                float_channel_to_u8(color.alpha),
-            ]));
-        }
         let instructions = "Left-click to apply. Right-click to save the current colour here.";
-        if let Some(name) = swatch
-            .as_ref()
-            .and_then(|swatch| swatch.name.as_deref())
-        {
-            response.on_hover_text(format!("{name}\n{instructions}"));
+        let response = if let Some(name) = swatch.and_then(|swatch| swatch.name.as_deref()) {
+            response.on_hover_text(format!("{name}\n{instructions}"))
         } else {
-            response.on_hover_text(instructions);
+            response.on_hover_text(instructions)
+        };
+        if response.secondary_clicked() {
+            stored = Some((
+                index,
+                ColorPaletteSwatch::unnamed([
+                    float_channel_to_u8(color.red),
+                    float_channel_to_u8(color.green),
+                    float_channel_to_u8(color.blue),
+                    float_channel_to_u8(color.alpha),
+                ]),
+            ));
         }
     }
+    stored
 }
 
-pub(in crate::app) fn draw_palette_file_buttons(
-    ui: &mut Ui,
-    color: &mut MaterialColorPopup,
-    custom_swatches: &mut Vec<Option<ColorPaletteSwatch>>,
-    palette_last_dir: &mut Option<PathBuf>,
-) {
+fn draw_palette_file_buttons(ui: &mut Ui, color: &mut MaterialColorPopup, palette: &mut PaletteEdit<'_>) {
     if ui
         .add(egui::Button::new("Load Palette...").min_size(Vec2::new(0.0, BUTTON_HEIGHT)))
         .clicked()
     {
-        match load_custom_palette(palette_last_dir) {
+        match load_custom_palette(palette.last_dir_mut()) {
             Ok(Some(swatches)) => {
-                *custom_swatches = swatches;
+                *palette.swatches_mut() = swatches;
                 color.palette_status = Some("Loaded palette".to_owned());
                 color.confirm_clear_palette = false;
             }
@@ -1169,12 +1238,7 @@ pub(in crate::app) fn draw_palette_file_buttons(
     }
 }
 
-fn draw_save_palette_format_dialog(
-    ctx: &egui::Context,
-    color: &mut MaterialColorPopup,
-    custom_swatches: &[Option<ColorPaletteSwatch>],
-    palette_last_dir: &mut Option<PathBuf>,
-) {
+fn draw_save_palette_format_dialog(ctx: &egui::Context, color: &mut MaterialColorPopup, palette: &mut PaletteEdit<'_>) {
     let mut open = true;
     egui::Window::new("Save Palette Format")
         .id(egui::Id::unique("save_palette_format_dialog"))
@@ -1202,7 +1266,10 @@ fn draw_save_palette_format_dialog(
                     )
                     .clicked()
                 {
-                    match save_custom_palette(custom_swatches, palette_last_dir) {
+                    match {
+                        let swatches = palette.swatches().to_vec();
+                        save_custom_palette(&swatches, palette.last_dir_mut())
+                    } {
                         Ok(Some(path)) => {
                             color.palette_status =
                                 Some(format!("Saved palette: {}", path.display()));
@@ -1233,7 +1300,10 @@ fn draw_save_palette_format_dialog(
                     )
                     .clicked()
                 {
-                    match save_halo3_palette(custom_swatches, palette_last_dir) {
+                    match {
+                        let swatches = palette.swatches().to_vec();
+                        save_halo3_palette(&swatches, palette.last_dir_mut())
+                    } {
                         Ok(Some(path)) => {
                             color.palette_status = Some(format!(
                                 "Saved Halo 3 RGB palette: {}",
@@ -1271,16 +1341,15 @@ fn draw_save_palette_format_dialog(
     }
 }
 
-fn draw_palette_feedback(
-    ui: &mut Ui,
-    color: &mut MaterialColorPopup,
-    custom_swatches: &mut Vec<Option<ColorPaletteSwatch>>,
-) {
+/// The palette's confirm-clear row and status line; whether Clear was
+/// confirmed, for the caller to clear the swatches.
+fn draw_palette_feedback(ui: &mut Ui, color: &mut MaterialColorPopup) -> bool {
+    let mut cleared = false;
     if color.confirm_clear_palette {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Clear all custom swatches?").color(text_dark()));
             if ui.small_button("Clear").clicked() {
-                *custom_swatches = vec![None; CUSTOM_COLOR_SWATCH_COUNT];
+                cleared = true;
                 color.palette_status = Some("Cleared palette".to_owned());
                 color.confirm_clear_palette = false;
             }
@@ -1292,6 +1361,7 @@ fn draw_palette_feedback(
     if let Some(status) = color.palette_status.as_deref() {
         ui.small(RichText::new(status).color(subtle_dark()));
     }
+    cleared
 }
 
 pub(in crate::app) fn save_custom_palette(
@@ -1744,6 +1814,33 @@ pub(in crate::app) fn truncate_for_cell(text: &str, width: f32) -> String {
 mod tests {
     use super::*;
 
+    /// The picker reads the palette preferences in place: nothing is copied
+    /// or reported until a swatch is stored, and then the whole palette is,
+    /// padded to every slot.
+    #[test]
+    fn the_palette_is_copied_only_when_the_picker_changes_it() {
+        let stored = vec![Some(ColorPaletteSwatch::unnamed([1, 2, 3, 255]))];
+        let last_dir = Some(PathBuf::from("palettes"));
+        let untouched = PaletteEdit { swatches: &stored, last_dir: &last_dir, change: PaletteChange::default() };
+        assert_eq!(untouched.swatches(), stored.as_slice());
+        assert_eq!(untouched.into_change(), None, "a quiet frame changes nothing");
+
+        let mut edit = PaletteEdit { swatches: &stored, last_dir: &last_dir, change: PaletteChange::default() };
+        edit.swatches_mut()[5] = Some(ColorPaletteSwatch::unnamed([9, 9, 9, 255]));
+        assert_eq!(edit.swatches().len(), CUSTOM_COLOR_SWATCH_COUNT);
+        assert_eq!(edit.swatches()[0], stored[0], "the stored swatches carry over");
+        let change = edit.into_change().expect("a stored swatch is a change");
+        assert_eq!(change.swatches.as_ref().map(Vec::len), Some(CUSTOM_COLOR_SWATCH_COUNT));
+        assert_eq!(change.last_dir, None, "the folder did not move");
+
+        let mut moved = PaletteEdit { swatches: &stored, last_dir: &last_dir, change: PaletteChange::default() };
+        *moved.last_dir_mut() = Some(PathBuf::from("elsewhere"));
+        assert_eq!(
+            moved.into_change(),
+            Some(PaletteChange { swatches: None, last_dir: Some(Some(PathBuf::from("elsewhere"))) })
+        );
+    }
+
     #[test]
     fn default_color_viewer_reuses_picker_layout_without_editing_the_color() {
         let ctx = egui::Context::default();
@@ -1763,7 +1860,7 @@ mod tests {
                     ..Default::default()
                 },
                 |_| {
-                    assert!(draw_color_popup(&ctx, &mut popup, &mut Vec::new(), &mut None).is_none());
+                    assert!(draw_color_popup(&ctx, &mut popup, &[], &None).0.is_none());
                     if let Some(color) = &popup {
                         observed.set([color.red, color.green, color.blue, color.alpha]);
                     }

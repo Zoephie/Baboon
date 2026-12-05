@@ -1173,6 +1173,14 @@ mod tests {
                 .insert(key.to_owned(), ModelPreviewState::default());
             view.caches.bitmap_previews
                 .insert(key.to_owned(), BitmapPreviewState::default());
+            view.caches.shader_models.insert(
+                key.to_owned(),
+                crate::app::editor::ShaderModelMemo {
+                    revision: crate::app::editor::DrawRevision::default(),
+                    model: None,
+                    failure: None,
+                },
+            );
             kit.loading_tags.insert(key.to_owned());
             view.edit_buffers
                 .insert_clean(format!("{key}|name"), "x".to_owned());
@@ -1181,11 +1189,17 @@ mod tests {
         KitMut::new(&mut kit, &mut view).drop_document("closed");
         assert_eq!(view.caches.model_previews.keys().collect::<Vec<_>>(), ["kept"]);
         assert_eq!(view.caches.bitmap_previews.keys().collect::<Vec<_>>(), ["kept"]);
+        assert_eq!(
+            view.caches.shader_models.keys().collect::<Vec<_>>(),
+            ["kept"],
+            "a closed shader's grid goes with it"
+        );
         assert_eq!(kit.loading_tags.iter().collect::<Vec<_>>(), ["kept"]);
 
         KitMut::new(&mut kit, &mut view).drop_all_documents();
         assert!(view.caches.model_previews.is_empty());
         assert!(view.caches.bitmap_previews.is_empty());
+        assert!(view.caches.shader_models.is_empty());
         assert!(kit.loading_tags.is_empty());
     }
 }

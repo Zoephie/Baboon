@@ -192,15 +192,13 @@ fn source_text(body: &[u8]) -> &[u8] {
 /// File name for a source-file element. Falls back to the element index when the
 /// element has no name, so an unnamed file still round-trips instead of
 /// colliding on an empty name.
+///
+/// The name is made writable by the shared rule for one untrusted name
+/// ([`blam_tags::paths::safe_file_name`]): separators, characters Windows
+/// refuses and control characters become `_`, outer dots and spaces go, and a
+/// reserved device name gets a leading `_`.
 fn hsc_file_name(name: &str, index: usize) -> String {
-    let mut stem: String = name
-        .trim()
-        .chars()
-        .map(|c| if crate::core::tag_path::is_windows_invalid_file_char(c) { '_' } else { c })
-        .collect();
-    if stem.is_empty() {
-        stem = format!("source_{index}");
-    }
+    let stem = blam_tags::paths::safe_file_name(name, &format!("source_{index}"));
     format!("{stem}.{HSC_EXTENSION}")
 }
 
@@ -268,6 +266,43 @@ mod tests {
         }
     }
 
+    /// Import Scripts is one undo step: undoing it gives back the tag as it
+    /// was, old source files and all. It was applied with only the dirty
+    /// mark, so it could not be undone.
+    #[test]
+    fn importing_scripts_is_one_undo_step_back_to_the_old_source() {
+        const KEY: &str = "file:levels\\a10\\a10.scenario";
+        let old = scratch("undo-old", &[("old.hsc", b"(script old)".as_slice())]);
+        let new = scratch("undo-new", &[("new.hsc", b"(script new)".as_slice())]);
+        let mut tag = TagFile::new(test_definition_path("haloce_evolved/scenario.json")).unwrap();
+        replace_scenario_scripts(&mut tag, &old).expect("the old source goes in");
+        let group_tag = tag.group().tag;
+        let mut app = crate::app::Baboon::for_test();
+        app.model.kits[0].parsed_tags.insert(KEY.to_owned(), crate::core::document::TagDocument::clean(tag));
+
+        app.import_scenario_scripts_from(0, KEY, &new);
+
+        let doc = &app.model.kits[0].parsed_tags[KEY];
+        assert_eq!(read_source_files(&doc.tag).unwrap()[0].0, "new");
+        assert!(doc.dirty.is_set());
+        assert_eq!(doc.journal.stacks().0.len(), 1, "one step");
+        let before = doc.journal.peek_undo().expect("the import can be undone");
+        let restored = crate::core::source::read_tag_from_bytes(before, None, None, group_tag).unwrap();
+        assert_eq!(
+            read_source_files(&restored).unwrap(),
+            [("old".to_owned(), b"(script old)\0".to_vec())],
+            "undo gives back the old source"
+        );
+
+        // A folder with nothing to import changes nothing and records nothing.
+        let empty = scratch("undo-empty", &[]);
+        app.import_scenario_scripts_from(0, KEY, &empty);
+        assert_eq!(app.model.kits[0].parsed_tags[KEY].journal.stacks().0.len(), 1);
+        for dir in [old, new, empty] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
     /// A `.hsc` that already carries a terminator must not get a second one.
     #[test]
     fn import_does_not_double_the_terminator() {
@@ -304,6 +339,11 @@ mod tests {
         assert_eq!(hsc_file_name("solo/a30", 3), "solo_a30.hsc");
         assert_eq!(hsc_file_name("   ", 7), "source_7.hsc");
         assert_eq!(hsc_file_name("", 2), "source_2.hsc");
+        // The shared rule's cases: names Windows can't write as given.
+        assert_eq!(hsc_file_name("con", 0), "_con.hsc", "a reserved device name");
+        assert_eq!(hsc_file_name("a30. ", 0), "a30.hsc", "a trailing dot and space Windows drops");
+        assert_eq!(hsc_file_name("a30:b\u{1}", 0), "a30_b_.hsc", "a colon and a control character");
+        assert_eq!(hsc_file_name("..", 4), "source_4.hsc", "dots alone are no name");
     }
 
     #[test]

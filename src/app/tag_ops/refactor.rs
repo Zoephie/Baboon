@@ -2053,6 +2053,7 @@ impl Baboon {
         kit.tag_load_epoch = kit.tag_load_epoch.wrapping_add(1);
         view.caches.bitmap_previews.clear();
         view.caches.model_previews.clear();
+        view.caches.shader_models.clear();
         view.edit_buffers.clear();
         view.find_filter_applied.clear();
         kit.generation = kit.generation.wrapping_add(1);
