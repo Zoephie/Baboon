@@ -1,7 +1,6 @@
 //! Shared SVG artwork, theme palette and native-glyph suppression for selection controls.
 use super::*;
-use super::icon_cache::IconCache;
-use std::sync::Arc;
+use super::icon_cache::{IconId, paint_icon};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::app) enum SelectionState {
@@ -85,26 +84,6 @@ fn svg(palette: Palette) -> String {
     source
 }
 
-fn image(palette: Palette) -> egui::Image<'static> {
-    let (uri, bytes) = SELECTION_SVGS.with(|cache| {
-        cache.get_or_make(palette, || {
-            (
-                format!(
-                    "bytes://baboon_selection_controls/{:?}-{}-{}-{:08x}-{:08x}.svg",
-                    palette.state,
-                    u32::from_le_bytes(palette.well.to_array()),
-                    palette.hovered,
-                    u32::from_le_bytes(palette.foreground.to_array()),
-                    u32::from_le_bytes(palette.accent.to_array())
-                ),
-                svg(palette).into_bytes().into(),
-            )
-        })
-    });
-    egui::Image::from_bytes(uri, egui::load::Bytes::Shared(bytes))
-        .fit_to_exact_size(Vec2::splat(16.0))
-}
-
 /// Shared artwork for native-layout widgets and custom allocated checkbox rows.
 pub(in crate::app) fn paint_selection_control(
     ui: &Ui,
@@ -112,14 +91,25 @@ pub(in crate::app) fn paint_selection_control(
     state: SelectionState,
     hovered: bool,
 ) {
-    image(Palette {
+    let palette = Palette {
         state,
         well: control_well(),
         hovered,
         foreground: ui.ctx().global_style().visuals.text_color(),
         accent: ui.ctx().global_style().visuals.selection.bg_fill,
-    })
-    .paint_at(ui, rect);
+    };
+    paint_selection_art(ui, palette, rect);
+}
+
+/// `palette`'s artwork painted into `rect`, from the shared icon cache.
+fn paint_selection_art(ui: &Ui, palette: Palette, rect: egui::Rect) {
+    let id = IconId::Selection {
+        state: palette.state,
+        hovered: palette.hovered,
+        well: palette.well,
+        accent: palette.accent,
+    };
+    paint_icon(ui, id, palette.foreground, rect, Color32::WHITE, || svg(palette));
 }
 
 /// Preserve native input, text and accessibility while suppressing only its glyph paint.
@@ -149,19 +139,6 @@ pub(in crate::app) fn native_selection_response(
     let response = add_native(ui);
     ui.set_style(original);
     response
-}
-
-/// By palette, the selection art's SVG and its bytes.
-type SelectionSvgs = IconCache<Palette, (String, Arc<[u8]>)>;
-
-std::thread_local! {
-    static SELECTION_SVGS: SelectionSvgs = SelectionSvgs::default();
-}
-
-/// Empties the recoloured-icon cache, for a theme that changed colours,
-/// and gives back the image URIs it registered.
-pub(super) fn forget_selection_svgs() -> Vec<String> {
-    SELECTION_SVGS.with(|cache| cache.drain_values().into_iter().map(|(uri, _)| uri).collect())
 }
 
 #[cfg(test)]
@@ -223,30 +200,30 @@ mod tests {
         );
     }
 
+    /// Every state, hovered or not, in both themes, paints from a texture
+    /// of its own in the shared icon cache, rasterised at the glyph's size.
     #[test]
-    fn selection_images_load_through_the_apps_svg_loader() {
+    fn selection_art_paints_from_the_icon_cache() {
         let ctx = egui::Context::default();
-        egui_extras::install_image_loaders(&ctx);
-        for dark in [false, true] {
-            for hovered in [false, true] {
-                for state in [
-                    SelectionState::Unchecked,
-                    SelectionState::Checked,
-                    SelectionState::Indeterminate,
-                    SelectionState::RadioUnchecked,
-                    SelectionState::RadioChecked,
-                ] {
-                    let image = image(palette(state, dark, hovered));
-                    let loaded = image.load_for_size(&ctx, Vec2::splat(16.0));
-                    assert!(
-                        matches!(loaded, Ok(egui::load::TexturePoll::Ready { .. })),
-                        "checkbox image must load in the app: {:?}, URI={:?}",
-                        loaded.as_ref().err(),
-                        image.uri()
-                    );
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for dark in [false, true] {
+                for hovered in [false, true] {
+                    for state in [
+                        SelectionState::Unchecked,
+                        SelectionState::Checked,
+                        SelectionState::Indeterminate,
+                        SelectionState::RadioUnchecked,
+                        SelectionState::RadioChecked,
+                    ] {
+                        let rect = egui::Rect::from_min_size(egui::pos2(4.0, 4.0), Vec2::splat(16.0));
+                        paint_selection_art(ui, palette(state, dark, hovered), rect);
+                    }
                 }
             }
-        }
+        });
+        let cached = super::super::icon_cache::cached(&ctx);
+        assert_eq!(cached.len(), 20, "one texture per palette");
+        assert!(cached.iter().all(|(key, _)| key.pixels == [16, 16]));
     }
 
     #[test]
