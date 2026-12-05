@@ -641,16 +641,34 @@ pub(in crate::app) fn build_shader_editor_model(
     let mode_names = rmop_cache.values().flatten()
         .find(|option| !option.filter_mode_names.is_empty() || !option.address_mode_names.is_empty())
         .cloned();
-    let mut unused_parameters = if options_loaded { unused_render_method_parameters(tag, &render_method, &edit_prefix, &active_names, mode_names.as_deref()) } else { Vec::new() };
+    let mut unused_parameters = if options_loaded {
+        unused_render_method_parameters(tag, &render_method, &edit_prefix, &active_names, mode_names.as_deref())
+    } else {
+        Vec::new()
+    };
     place_unused_parameters_in_categories(source, &definition, rmop_cache, &mut unused_parameters);
     for (index, category) in definition.categories.iter().enumerate() {
         let title = category.category_name.to_ascii_uppercase();
         if unused_parameters.iter().any(|parameter| parameter.category.as_ref() == Some(&title)) && !sections.iter().any(|section| section.title == title) {
             let selected = categories[index].selected_option();
-            sections.push(ShaderEditorSection { title, option_name: category.options.get(selected).map(|option| option.option_name.clone()).unwrap_or_default(), rows: Vec::new(), expert_only: Vec::new() });
+            let option_name = category
+                .options
+                .get(selected)
+                .map(|option| option.option_name.clone())
+                .unwrap_or_default();
+            sections.push(ShaderEditorSection { title, option_name, rows: Vec::new(), expert_only: Vec::new() });
         }
     }
-    sections.sort_by_key(|section| definition.categories.iter().position(|category| category.category_name.to_ascii_uppercase() == section.title).unwrap_or(usize::MAX));
+    // Sections follow the definition's category order; the titles are
+    // upper-cased once here, not inside the comparator.
+    let category_titles: Vec<String> = definition
+        .categories
+        .iter()
+        .map(|category| category.category_name.to_ascii_uppercase())
+        .collect();
+    sections.sort_by_key(|section| {
+        category_titles.iter().position(|title| *title == section.title).unwrap_or(usize::MAX)
+    });
     Some(ShaderEditorModel {
         has_material_row: shader_type_has_material_row(group_tag),
         materials,
