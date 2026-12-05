@@ -459,8 +459,7 @@ pub(super) fn h2_template_value_input(field: &str, input: &str) -> String {
         && !input.eq_ignore_ascii_case("none")
         && !input.trim().is_empty()
         && !input.contains(':')
-        && !input
-            .rsplit_once('.')
+        && !crate::core::tag_path::split_extension(input)
             .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("bitmap"))
     {
         format!("bitm:{input}")

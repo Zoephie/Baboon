@@ -1189,7 +1189,7 @@ mod tests {
     fn tag_reference_picker_draws_only_the_rows_in_view() {
         let entry = |path: String, group: &[u8; 4]| TagEntry {
             key: format!("ce:{path}"),
-            group_name: path.rsplit_once('.').map(|(_, ext)| ext.to_owned()),
+            group_name: tag_path::split_extension(&path).map(|(_, ext)| ext.to_owned()),
             location: TagEntryLocation::LooseFile(path.clone().into()),
             display_path: path,
             group_tag: u32::from_be_bytes(*group),

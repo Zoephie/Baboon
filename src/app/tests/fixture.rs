@@ -47,8 +47,7 @@ pub(in crate::app) fn document_entry(display_path: &str, tag: &TagFile) -> TagEn
         key: entry_key(display_path),
         display_path: display_path.to_owned(),
         group_tag: tag.header.group_tag,
-        group_name: display_path
-            .rsplit_once('.')
+        group_name: tag_path::split_extension(display_path)
             .map(|(_, extension)| extension.to_owned()),
         location: TagEntryLocation::LooseFile(tag_path::to_relative(display_path)),
     }

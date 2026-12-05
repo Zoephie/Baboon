@@ -317,7 +317,7 @@ pub(in crate::app::tests) fn container_kit(h: &mut Harness) {
             } else {
                 u32::from_be_bytes(*b"hlmt")
             },
-            group_name: path.rsplit_once('.').map(|(_, ext)| ext.to_owned()),
+            group_name: tag_path::split_extension(path).map(|(_, ext)| ext.to_owned()),
             location: TagEntryLocation::LooseFile(path.into()),
         })
         .collect();

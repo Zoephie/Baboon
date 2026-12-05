@@ -705,7 +705,7 @@ pub(in crate::app) fn render_model_reference(render_model_path: &str) -> Option<
     if path.is_empty() {
         return None;
     }
-    Some(match path.rsplit_once('.') {
+    Some(match crate::core::tag_path::split_extension(&path) {
         Some((stem, "gbxmodel")) => (u32::from_be_bytes(*b"mod2"), stem.to_owned()),
         Some((stem, "render_model")) => (u32::from_be_bytes(*b"mode"), stem.to_owned()),
         _ => (u32::from_be_bytes(*b"mode"), path),
