@@ -97,7 +97,7 @@ impl Baboon {
             self.search.find.filter_results = false;
             self.search.find.filter_run = None;
             self.search.find.all_request_id += 1;
-            self.search.find.searching = false;
+            self.search.find.progress.stop();
             self.search.pending_find_jump = None;
         }
         if strings.is_some() { self.search.find.query.within = FindWithin::CurrentTag; }
@@ -123,13 +123,9 @@ impl Baboon {
                 self.search.find.all_request_id += 1;
                 self.search.find.all_signature = None;
                 self.search.find.all_closed_occurrences.clear();
-                self.search.find.searching = false;
-                self.search.find.progress = None;
+                self.search.find.progress.stop();
                 self.search.pending_find_jump = None;
                 self.search.find.occurrences.clear();
-                self.search.find.capped = false;
-                self.search.find.full_results = false;
-                self.search.find.step_when_complete = None;
                 self.search.find.matching_cells = Default::default();
                 self.search.find.replace_status = None;
                 self.search.find.set_query(query);
@@ -143,7 +139,7 @@ impl Baboon {
                 }
                 // A large tag's results come over the next frames: reveal
                 // the first when they do.
-                self.search.find.jump_on_results = self.search.find.run.is_some();
+                self.search.find.progress.jump_on_results = self.search.find.progress.run.is_some();
             }
             SearchCommand::FindFilter(filter) => self.search.find.filter_results = filter,
             SearchCommand::FindMode(replace) => self.set_find_mode(replace, ctx),
@@ -167,7 +163,7 @@ impl Baboon {
                     self.search.find.results_key = None;
                     self.refresh_find(ctx);
                     if let Some(hit) = self.search.find.active_occurrence().cloned() { self.activate_find_occurrence(ctx, hit); }
-                    self.search.find.jump_on_results = self.search.find.run.is_some();
+                    self.search.find.progress.jump_on_results = self.search.find.progress.run.is_some();
                 }
             }
             SearchCommand::FindClose => self.search.find.close(),

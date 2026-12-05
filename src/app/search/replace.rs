@@ -205,8 +205,8 @@ impl Baboon {
         // A capped list is the first matches typing kept, not every match: carried
         // into Replace, Replace All would quietly skip the rest. It waits for
         // Replace's own Find instead, which walks every match.
-        let has_results = replace && self.search.find.open && !self.search.find.searching
-            && !self.search.find.capped
+        let has_results = replace && self.search.find.open && !self.search.find.progress.searching
+            && !self.search.find.progress.capped
             && self.search.find.query.within != FindWithin::AllTags && !self.search.find.query.text.is_empty()
             && self.search.find.occurrences.iter().any(|hit| hit.kind.is_replaceable());
         // Validate the existing Find results before capturing them. Opening
@@ -244,7 +244,7 @@ impl Baboon {
         find.all_request_id += 1;
         find.all_signature = None;
         find.all_closed_occurrences.clear();
-        find.searching = false;
+        find.progress.stop();
         if carry_results {
             find.occurrences.retain(|hit| hit.kind.is_replaceable());
             if change_scope {
@@ -310,7 +310,7 @@ impl Baboon {
         let key = self.find_results_key();
         if key.as_ref() != Some(&pending) {
             self.search.find.replace_pending = None;
-            self.search.find.run = None;
+            self.search.find.progress.run = None;
             self.search.find.occurrences.clear();
             self.search.find.active = None;
             self.search.find.matching_cells = Default::default();
@@ -425,14 +425,14 @@ impl Baboon {
             || !find.replace_mode
             || find.query.text.is_empty()
             || find.query.within == FindWithin::AllTags
-            || find.searching
+            || find.progress.searching
         {
             return Err("Run Find in an editable scope before replacing.".to_owned());
         }
         if find.replace_needs_refresh() {
             return Err("Press Find to refresh the results before replacing.".to_owned());
         }
-        if find.capped {
+        if find.progress.capped {
             return Err("Press Find to search every match before replacing.".to_owned());
         }
         let mut hits = if all {
@@ -1848,7 +1848,7 @@ mod tests {
         let run = app.search.find.replace_run.as_ref().expect("captured once the walk finished");
         assert!(!run.matching_cells.is_empty());
         assert!(!app.search.find.occurrences.is_empty());
-        assert!(!app.search.find.capped, "a Replace pass holds every match");
+        assert!(!app.search.find.progress.capped, "a Replace pass holds every match");
         assert!(!app.search.find.replace_needs_refresh());
     }
 
@@ -2272,17 +2272,17 @@ mod tests {
         query.text = "stun".into();
         query.within = FindWithin::AllTags;
         app.apply_search_command(SearchCommand::FindChanged(query.clone()), &ctx);
-        assert!(!app.search.find.searching);
+        assert!(!app.search.find.progress.searching);
         assert!(!app.model.kits[0].scanning_entries);
         assert!(app.search.find.occurrences.is_empty());
         app.apply_search_command(SearchCommand::FindRunSelection, &ctx);
         assert!(app.search.find.all_requested);
-        assert!(app.search.find.searching);
+        assert!(app.search.find.progress.searching);
         let request = app.search.find.all_request_id;
         query.text = "checksum".into();
         app.apply_search_command(SearchCommand::FindChanged(query), &ctx);
         assert!(!app.search.find.all_requested);
-        assert!(!app.search.find.searching);
+        assert!(!app.search.find.progress.searching);
         assert!(app.search.find.all_request_id > request);
         assert!(app.search.find.occurrences.is_empty());
     }

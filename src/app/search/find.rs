@@ -835,13 +835,14 @@ fn recall_find_results(
 ) -> Option<(std::sync::Arc<Vec<FindOccurrence>>, bool)> {
     let (base, query) = (key.base, key.query.as_str());
     if let Some(index) = find
+        .progress
         .recent
         .iter()
         .position(|recent| recent.key == *key && (recent.complete || limit.is_some()))
     {
-        let recent = find.recent.remove(index);
+        let recent = find.progress.recent.remove(index);
         let found = (recent.occurrences.clone(), !recent.complete);
-        find.recent.push(recent);
+        find.progress.recent.push(recent);
         return Some(found);
     }
     if find.query.whole_word {
@@ -850,6 +851,7 @@ fn recall_find_results(
     let fold = |text: &str| if find.query.match_case { text.to_owned() } else { text.to_ascii_lowercase() };
     let folded = fold(query);
     let wider = find
+        .progress
         .recent
         .iter()
         .filter_map(|recent| {
@@ -878,18 +880,18 @@ fn remember_find_results(
     occurrences: &std::sync::Arc<Vec<FindOccurrence>>,
     complete: bool,
 ) {
-    find.recent.retain(|recent| recent.key != *key);
+    find.progress.recent.retain(|recent| recent.key != *key);
     if occurrences.len() > FIND_RECENT_MATCHES {
         return;
     }
-    if find.recent.len() >= FIND_RECENT_SEARCHES {
-        find.recent.remove(0);
+    if find.progress.recent.len() >= FIND_RECENT_SEARCHES {
+        find.progress.recent.remove(0);
     }
     // Held, not copied: the results shown share this list.
-    find.recent.push(FindRecent { key: key.clone(), occurrences: occurrences.clone(), complete });
-    let mut held: usize = find.recent.iter().map(|recent| recent.occurrences.len()).sum();
-    while held > FIND_RECENT_TOTAL_MATCHES && find.recent.len() > 1 {
-        held -= find.recent.remove(0).occurrences.len();
+    find.progress.recent.push(FindRecent { key: key.clone(), occurrences: occurrences.clone(), complete });
+    let mut held: usize = find.progress.recent.iter().map(|recent| recent.occurrences.len()).sum();
+    while held > FIND_RECENT_TOTAL_MATCHES && find.progress.recent.len() > 1 {
+        held -= find.progress.recent.remove(0).occurrences.len();
     }
 }
 
@@ -943,7 +945,7 @@ impl Baboon {
         total: usize,
     ) -> bool {
         if self.find_all_reply_is_current(stamp, request_id) {
-            self.search.find.progress = Some((processed, total));
+            self.search.find.progress.counts = Some((processed, total));
             self.model.info(format!("Find: searching all tags… {processed}/{total}"));
         }
         false
@@ -975,15 +977,15 @@ impl Baboon {
                 self.model.error(format!("Find stopped: {error}"));
             }
             self.search.find.all_closed_occurrences = occurrences;
-            self.search.find.searching = false;
-            self.search.find.progress = None;
+            self.search.find.progress.searching = false;
+            self.search.find.progress.counts = None;
         } else if request_id == self.search.find.all_request_id {
             // The search this Find is waiting on ended for a kit
             // that is no longer the active one. Left as it was, Find
             // stayed "in progress" for good and, back on that kit,
             // its unchanged signature never started a new search.
-            self.search.find.searching = false;
-            self.search.find.progress = None;
+            self.search.find.progress.searching = false;
+            self.search.find.progress.counts = None;
             self.search.find.all_signature = None;
         }
         false
@@ -1019,8 +1021,8 @@ impl Baboon {
         let steps_over_frames = (!find.replace_mode || find.replace_pending.is_some())
             && find.query.strings.is_none();
         if !steps_over_frames {
-            self.search.find.run = None;
-            self.search.find.jump_on_results = false;
+            self.search.find.progress.run = None;
+            self.search.find.progress.jump_on_results = false;
         }
         if let Some(context) = &self.search.find.string_context
             && let Some(latest) = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(context.kit, &context.tag_key))) {
@@ -1073,8 +1075,8 @@ impl Baboon {
         if self.search.find.query.within == FindWithin::AllTags && !self.search.find.all_requested {
             // All Tags searches only when asked; a run still waiting from the
             // scope before it would keep Find on "Searching…" for good.
-            self.search.find.run = None;
-            self.search.find.jump_on_results = false;
+            self.search.find.progress.run = None;
+            self.search.find.progress.jump_on_results = false;
             self.search.find.occurrences.clear();
             self.search.find.active = None;
             self.search.find.matching_cells = Default::default();
@@ -1083,9 +1085,9 @@ impl Baboon {
         }
         let nothing = self.search.find.query.strings.as_ref().map_or_else(|| self.search.find.query.look_in.is_empty(), |options| !options.ids && !options.text);
         if !self.search.find.open || self.search.find.query.text.is_empty() || nothing {
-            self.search.find.run = None;
+            self.search.find.progress.run = None;
             self.search.find.occurrences.clear();
-            self.search.find.capped = false;
+            self.search.find.progress.capped = false;
             self.search.find.active = None;
             self.search.find.results_key = None;
             self.search.find.matching_cells = Default::default();
@@ -1096,16 +1098,16 @@ impl Baboon {
         if key.is_some() && key == self.search.find.results_key {
             // Back to what the results already show: a search started since
             // is for something no longer asked.
-            self.search.find.run = None;
+            self.search.find.progress.run = None;
             self.publish_find_snapshot(ctx);
             return;
         }
         let old_active = self.search.find.active_occurrence().cloned();
         if self.search.find.query.strings.is_some() {
-            self.search.find.capped = false;
+            self.search.find.progress.capped = false;
             self.refresh_string_find();
         } else if self.search.find.query.within == FindWithin::AllTags {
-            self.search.find.capped = false;
+            self.search.find.progress.capped = false;
             if !self.refresh_all_tag_find(ctx) {
                 self.publish_find_snapshot(ctx);
                 return;
@@ -1118,7 +1120,7 @@ impl Baboon {
         // request id and `searching`, both part of the key.
         self.search.find.results_key = self.find_results_key();
         self.finish_find_refresh(ctx, old_active);
-        if std::mem::take(&mut self.search.find.jump_on_results)
+        if std::mem::take(&mut self.search.find.progress.jump_on_results)
             && let Some(hit) = self.search.find.active_occurrence().cloned()
         {
             self.activate_find_occurrence(ctx, hit);
@@ -1131,12 +1133,12 @@ impl Baboon {
     /// slice, the same frame.
     fn step_find_run(&mut self, ctx: &egui::Context, key: Option<FindResultsKey>) -> bool {
         let Some(key) = key else {
-            self.search.find.run = None;
+            self.search.find.progress.run = None;
             self.search.find.occurrences.clear();
-            self.search.find.capped = false;
+            self.search.find.progress.capped = false;
             return true;
         };
-        let limit = (!self.search.find.full_results)
+        let limit = (!self.search.find.progress.full_results)
             .then(|| self.search.find.typing_limit());
         let tags = self.find_run_tags();
         self.step_find_run_over(ctx, key, tags, limit)
@@ -1167,20 +1169,20 @@ impl Baboon {
         limit: Option<usize>,
     ) -> bool {
         let now = ctx.input(|input| input.time);
-        if self.search.find.run.as_ref().is_none_or(|run| run.key != key || run.limit != limit) {
+        if self.search.find.progress.run.as_ref().is_none_or(|run| run.key != key || run.limit != limit) {
             // Searched a moment ago, or narrowing what an earlier query
             // found: no walk needed.
             if let Some((occurrences, capped)) = recall_find_results(&mut self.search.find, &key, limit) {
-                self.search.find.run = None;
+                self.search.find.progress.run = None;
                 self.search.find.occurrences.set(Some(self.model.active_kit_id()), occurrences);
-                self.search.find.capped = capped;
+                self.search.find.progress.capped = capped;
                 return true;
             }
             // Typing in a tag too large to search within a frame: wait for a
             // pause, rather than walk it again for every letter.
-            let typing = limit.is_some() && self.search.find.slow_search;
+            let typing = limit.is_some() && self.search.find.progress.slow_search;
             let start_at = if typing { now + FIND_TYPING_PAUSE } else { now };
-            self.search.find.run = Some(FindRun {
+            self.search.find.progress.run = Some(FindRun {
                 key,
                 limit,
                 start_at,
@@ -1192,12 +1194,12 @@ impl Baboon {
                 occurrences: Vec::new(),
             });
         }
-        let Some(mut run) = self.search.find.run.take() else {
+        let Some(mut run) = self.search.find.progress.run.take() else {
             return false;
         };
         if now < run.start_at {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(run.start_at - now));
-            self.search.find.run = Some(run);
+            self.search.find.progress.run = Some(run);
             return false;
         }
         let deadline = std::time::Instant::now() + self.search.find.slice();
@@ -1244,7 +1246,7 @@ impl Baboon {
                 break;
             }
             if !finished {
-                self.search.find.run = Some(run);
+                self.search.find.progress.run = Some(run);
                 ctx.request_repaint();
                 return false;
             }
@@ -1253,11 +1255,11 @@ impl Baboon {
             // A plan is for one tag's definitions.
             run.plans.clear();
         }
-        self.search.find.slow_search = run.slices > 1;
+        self.search.find.progress.slow_search = run.slices > 1;
         let occurrences = std::sync::Arc::new(run.occurrences);
         remember_find_results(&mut self.search.find, &run.key, &occurrences, !capped);
         self.search.find.occurrences.set(Some(self.model.active_kit_id()), occurrences);
-        self.search.find.capped = capped;
+        self.search.find.progress.capped = capped;
         true
     }
 
@@ -1299,7 +1301,7 @@ impl Baboon {
         // Every edit of the query moves the All Tags request: only its own
         // searches depend on it, and others are remembered across queries.
         if find.query.within == FindWithin::AllTags && with_all_request {
-            (find.all_request_id, find.searching).hash(&mut hasher);
+            (find.all_request_id, find.progress.searching).hash(&mut hasher);
         }
         if let Some(options) = &find.query.strings {
             let context = find.string_context.as_ref()?;
@@ -1343,13 +1345,13 @@ impl Baboon {
         // A step that waited for every match takes them now, and shows where it
         // lands as the refresh's jump does.
         let len = self.search.find.occurrences.len() as isize;
-        if !self.search.find.capped
+        if !self.search.find.progress.capped
             && len > 0
-            && let Some(delta) = self.search.find.step_when_complete.take()
+            && let Some(delta) = self.search.find.progress.step_when_complete.take()
         {
             let current = self.search.find.active.unwrap_or(0) as isize;
             self.search.find.active = Some((current + delta).rem_euclid(len) as usize);
-            self.search.find.jump_on_results = true;
+            self.search.find.progress.jump_on_results = true;
         }
         let parsed_tags = &self.model.kits[self.model.active].parsed_tags;
         // A field's matches come together: copy its names once, not per match.
@@ -1441,8 +1443,8 @@ impl Baboon {
             && let Some(error) = kit.index_jobs.scan_failure_at(kit.generation)
         {
             self.model.error(format!("Find: could not index the tags: {error}"));
-            self.search.find.searching = false;
-            self.search.find.progress = None;
+            self.search.find.progress.searching = false;
+            self.search.find.progress.counts = None;
             self.search.find.occurrences.clear();
             return true;
         }
@@ -1450,13 +1452,13 @@ impl Baboon {
             if !self.model.kits[self.model.active].scanning_entries {
                 self.begin_scan_all_entries_with_label(&ctx.clone(), "Indexing tags for Find...");
             }
-            self.search.find.searching = true;
-            self.search.find.progress = self.model.kits[self.model.active]
+            self.search.find.progress.searching = true;
+            self.search.find.progress.counts = self.model.kits[self.model.active]
                 .index_jobs
                 .entry_progress
                 .as_ref()
                 .map(|progress| (progress.processed, progress.total));
-            self.model.info(self.search.find.progress.map_or_else(|| "Find: preparing all-tag search…".to_owned(),
+            self.model.info(self.search.find.progress.counts.map_or_else(|| "Find: preparing all-tag search…".to_owned(),
                 |(done, total)| format!("Find: indexing tags… {done}/{total}")));
             self.search.find.occurrences.clear();
             return true;
@@ -1569,8 +1571,8 @@ impl Baboon {
         let total = entries.len();
         let tx = self.tx.clone();
         self.search.find.all_closed_occurrences.clear();
-        self.search.find.searching = true;
-        self.search.find.progress = Some((0, total));
+        self.search.find.progress.searching = true;
+        self.search.find.progress.counts = Some((0, total));
         self.model.info(format!("Find: searching all tags… 0/{total}"));
         let worker_ctx = ctx.clone();
         let progress_tx = tx.clone();
@@ -1633,10 +1635,10 @@ impl Baboon {
 
     /// Move the active Find occurrence with wraparound and reveal its field.
     pub(in crate::app) fn step_find(&mut self, ctx: &egui::Context, delta: isize) {
-        if self.search.find.capped {
+        if self.search.find.progress.capped {
             // Stepping wants every match: search for the rest, keeping
             // this one active once they arrive.
-            self.search.find.full_results = true;
+            self.search.find.progress.full_results = true;
             self.search.find.results_key = None;
             ctx.request_repaint();
         }
@@ -1650,8 +1652,8 @@ impl Baboon {
         // wrapping there put Shift+Enter from the first match on the
         // 10,000th, and Enter from the 10,000th on the first. The step waits
         // for every match instead (`finish_find_refresh` takes it).
-        if self.search.find.capped && !(0..len as isize).contains(&(current + delta)) {
-            self.search.find.step_when_complete = Some(delta);
+        if self.search.find.progress.capped && !(0..len as isize).contains(&(current + delta)) {
+            self.search.find.progress.step_when_complete = Some(delta);
             return;
         }
         self.search.find.active = Some((current + delta).rem_euclid(len as isize) as usize);
@@ -1742,7 +1744,7 @@ mod tests {
         app.search.find.query.within = FindWithin::AllTags;
         app.search.find.query.text = "needle".into();
         app.search.find.all_requested = true;
-        app.search.find.searching = true;
+        app.search.find.progress.searching = true;
         let stamp = app.model.kit_stamp();
         let request_id = app.search.find.all_request_id;
         app.apply_worker_message(WorkerMessage::FindAllProgress { stamp, request_id, processed: 2, total: 3 }, &ctx);
@@ -1751,7 +1753,7 @@ mod tests {
             occurrences: vec![FindOccurrence { tag_key: "closed-tag".into(), field_path: "field".into(),
                 kind: FindTargetKind::Value, text: "needle".into(), range: 0..6 }] }, &ctx);
         assert_eq!(app.model.status, "Find: 1 match; 2 tags could not be read");
-        assert!(!app.search.find.searching);
+        assert!(!app.search.find.progress.searching);
         app.search.find.close();
         app.apply_worker_message(WorkerMessage::FindAllProgress { stamp, request_id, processed: 3, total: 3 }, &ctx);
         assert_eq!(app.model.status, "Find: 1 match; 2 tags could not be read", "late progress cannot overwrite status after Find closes");
@@ -1794,13 +1796,13 @@ mod tests {
         app.search.find.query.within = FindWithin::AllTags;
         app.search.find.query.text = "needle".into();
         app.search.find.all_requested = true;
-        app.search.find.searching = true;
+        app.search.find.progress.searching = true;
         let stamp = app.model.kit_stamp();
         let request_id = app.search.find.all_request_id;
         app.apply_worker_message(WorkerMessage::FindAllFinished { stamp, request_id, unreadable: 0,
             error: Some("index out of bounds".to_owned()), occurrences: Vec::new() }, &ctx);
         assert_eq!(app.model.status, "Find stopped: index out of bounds");
-        assert!(!app.search.find.searching);
+        assert!(!app.search.find.progress.searching);
     }
 
     /// An All Tags result that lands after a switch to another kit is not
@@ -1814,14 +1816,14 @@ mod tests {
         app.search.find.query.within = FindWithin::AllTags;
         app.search.find.query.text = "needle".into();
         app.search.find.all_requested = true;
-        app.search.find.searching = true;
+        app.search.find.progress.searching = true;
         app.search.find.all_signature = Some(1);
         let mut stamp = app.model.kit_stamp();
         stamp.generation = stamp.generation.wrapping_add(1);
         let request_id = app.search.find.all_request_id;
         app.apply_worker_message(WorkerMessage::FindAllFinished { stamp, request_id, unreadable: 0, error: None,
             occurrences: Vec::new() }, &ctx);
-        assert!(!app.search.find.searching);
+        assert!(!app.search.find.progress.searching);
         assert_eq!(app.search.find.all_signature, None, "the next refresh searches again");
     }
 
@@ -1919,7 +1921,7 @@ mod tests {
 
         assert!(!app.model.kits[0].scanning_entries, "no new scan");
         assert_eq!(app.model.kits[0].generation, generation);
-        assert!(!app.search.find.searching);
+        assert!(!app.search.find.progress.searching);
         assert!(app.model.status.text().contains("access denied"), "{}", app.model.status);
     }
 
@@ -2697,8 +2699,8 @@ mod tests {
         for index in 0..FIND_RECENT_SEARCHES {
             remember_find_results(&mut find, &key("c", &index.to_string()), &std::sync::Arc::new(Vec::new()), true);
         }
-        assert_eq!(find.recent.len(), FIND_RECENT_SEARCHES);
-        assert!(find.recent.iter().all(|recent| recent.key.base == key("c", "").base), "the oldest go first");
+        assert_eq!(find.progress.recent.len(), FIND_RECENT_SEARCHES);
+        assert!(find.progress.recent.iter().all(|recent| recent.key.base == key("c", "").base), "the oldest go first");
     }
 
     /// A remembered search holds the list it was given, not a copy, and its
@@ -2723,9 +2725,9 @@ mod tests {
         for name in ["x", "y", "z"] {
             remember_find_results(&mut find, &key(name), &std::sync::Arc::new(vec![hit.clone(); many]), true);
         }
-        let held: usize = find.recent.iter().map(|recent| recent.occurrences.len()).sum();
+        let held: usize = find.progress.recent.iter().map(|recent| recent.occurrences.len()).sum();
         assert!(held <= FIND_RECENT_TOTAL_MATCHES, "{held} matches held");
-        assert!(find.recent.iter().all(|recent| recent.key != key("r") && recent.key != key("x")), "the oldest go first");
+        assert!(find.progress.recent.iter().all(|recent| recent.key != key("r") && recent.key != key("x")), "the oldest go first");
     }
 
     #[test]

@@ -322,8 +322,8 @@ impl Dialog for FindWindow {
                     if manual {
                         let no_selection = query.strings.as_ref().is_some_and(|options| options.selected_rows)
                             && find.string_context.as_ref().is_none_or(|context| context.selected.is_empty());
-                        let enabled = !find.searching && !query.text.is_empty() && !no_selection;
-                        let hint = if find.searching { "A search is in progress; see the bottom status bar" }
+                        let enabled = !find.progress.searching && !query.text.is_empty() && !no_selection;
+                        let hint = if find.progress.searching { "A search is in progress; see the bottom status bar" }
                             else if no_selection { "Select rows in the Strings Editor to search" }
                             else if query.text.is_empty() { "Enter text to find" }
                             else if query.within == FindWithin::AllTags { "Search all tags using the current settings" }
@@ -350,7 +350,7 @@ impl Dialog for FindWindow {
                         filter_changed = true;
                     }
                     if replace_mode {
-                        let ready = !changed && !find.searching && !query.text.is_empty()
+                        let ready = !changed && !find.progress.searching && !query.text.is_empty()
                             && replace_mode == find.replace_mode && query.within != FindWithin::AllTags
                             && !cx.model.editing_kit_is_read_only(cx.model.active)
                             && !find.replace_needs_refresh();
@@ -361,11 +361,11 @@ impl Dialog for FindWindow {
                     // A large tag's search takes a few frames; until it
                     // finishes, the matches shown are the ones from before an
                     // edit, or none after a change of query.
-                    let counter = if find.run.is_some() {
+                    let counter = if find.progress.run.is_some() {
                         "Searching\u{2026}".to_owned()
                     } else {
                         // "10,000+" while the matches stop at the typing limit.
-                        let total = if find.capped {
+                        let total = if find.progress.capped {
                             format!("{}+", thousands(find.occurrences.len()))
                         } else {
                             find.occurrences.len().to_string()
