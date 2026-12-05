@@ -538,6 +538,39 @@ fn choosing_a_category_option_writes_its_index() {
     assert_eq!(grid.count("option_1"), 1 + 1, "{:?}", grid.texts());
 }
 
+/// A Halo 3 shader whose `options` block is shorter than its definition's
+/// categories is legal: tool grows it to the category count, zero-filled
+/// (`c_render_method::postprocess`, 0x140C53290). The missing slot shows
+/// option 0, stays pickable, and a pick grows the block and sets the slot in
+/// one block op (it used to read "missing option slot" with no way to pick).
+#[test]
+fn a_missing_option_slot_is_picked_by_growing_the_options_block() {
+    let mut grid = Grid::new(3);
+    {
+        let mut root = grid.doc.tag.root_mut();
+        let mut field = root.field_path_mut("render_method/options").unwrap();
+        let mut options = field.as_block_mut().unwrap();
+        options.delete_element(2).unwrap();
+        options.delete_element(1).unwrap();
+    }
+    grid.revision += 1;
+    grid.idle(2);
+    assert_eq!(grid.count("missing option slot"), 0, "{:?}", grid.texts());
+    let combo = rightmost_on_row(&grid, "grid_category_2", "option_0");
+    grid.click_at(combo.center());
+    grid.click("option_1", 0);
+    assert!(grid.ops.pending.is_empty(), "the slot is not there to edit");
+    assert_eq!(grid.ops.block_ops.len(), 1);
+    assert_eq!(grid.ops.block_ops[0].path, "render_method/options");
+    assert!(matches!(
+        &grid.ops.block_ops[0].kind,
+        BlockOpKind::GrowAndSet { len: 3, index: 2, field, input } if field == "short" && input == "1"
+    ));
+    grid.apply();
+    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    assert_eq!(render_method.options, vec![0, 0, 1], "new slots are 0, the picked one set");
+}
+
 /// "Override Default" on an inherited real creates the parameter at its
 /// default; the row then edits that value in place, and its × resets it.
 #[test]

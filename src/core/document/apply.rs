@@ -842,6 +842,11 @@ fn apply_block_op_reporting(
         Ok(message) => message,
         Err(error) => return (Err(error), true),
     };
+    if let BlockOpKind::GrowAndSet { index, field, input, .. } = &op.kind
+        && let Err(error) = apply_field_edit(tag, &format!("{}[{index}]/{field}", op.path), input)
+    {
+        return (Err(error), true);
+    }
 
     // Repair index-based links only after the structural operation succeeds.
     // The walker sees references inside moved, duplicated, or pasted elements
@@ -930,6 +935,15 @@ fn apply_one_block_structure_op(tag: &mut TagFile, op: &BlockOp) -> Result<Strin
                     elements.len()
                 ))
             }
+            BlockOpKind::GrowAndSet { len, index, .. } => {
+                if index >= len {
+                    return Err(format!("index {index} is past the grown length {len}"));
+                }
+                while block.len() < *len {
+                    block.add_element();
+                }
+                Ok(format!("Set {}[{index}]", op.path))
+            }
         };
     }
     // Arrays are fixed-count: insert/delete can't apply, but an element can be
@@ -978,6 +992,7 @@ fn block_element_remap(tag: &TagFile, op: &BlockOp) -> Result<Option<BlockElemen
         BlockOpKind::ReplaceElement { elements, .. } =>
             Some(len.saturating_sub(1).saturating_add(elements.len())),
         BlockOpKind::ReplaceBlock { elements } => Some(elements.len()),
+        BlockOpKind::GrowAndSet { len: grown, .. } => Some(len.max(*grown)),
         _ => None,
     };
     let max_count = block.definition().max_count();
@@ -1055,6 +1070,7 @@ fn block_element_remap(tag: &TagFile, op: &BlockOp) -> Result<Option<BlockElemen
         BlockOpKind::ReplaceBlock { elements } => {
             Some(BlockElementRemap::removed_all(len).excluding_new_elements(0..elements.len()))
         }
+        BlockOpKind::GrowAndSet { .. } => None,
     };
     Ok(remap)
 }
