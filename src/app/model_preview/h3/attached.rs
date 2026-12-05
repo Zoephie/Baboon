@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 /// What hangs on a Halo 3 or ODST object brought into the preview: its
 /// lights, flares, light volumes, particle systems and the strips they carry,
-/// strips, cloth and screen effects, at `markers` as `frame` places them.
+/// strips, cloth, antennas and screen effects, at `markers` as `frame`
+/// places them.
 pub(in crate::app::model_preview) fn read_h3_attached_features<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
@@ -30,6 +31,25 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
     if cloth_alone(cx, preview, ClothGame::Halo3, [0.0; 3]) {
         return;
     }
+
+    // Its own shield impact, by its own type and model (WP16-a-S3-03).
+    let model = crate::app::editor::object_reference(object, "model")
+        .and_then(|path| reader.load(&path, "model", *b"hlmt").ok());
+    let settings = model
+        .as_ref()
+        .and_then(|model| model.root().read_tag_ref_path("shield impact parameter override"))
+        .filter(|path| !path.is_empty())
+        .and_then(|path| super::super::gen3::materials::read_shield_settings(reader, &path));
+    preview
+        .h3
+        .object_shields
+        .push(super::super::gen3::shaders::Gen3ObjectShield::read(
+            owner,
+            object.header.group_tag.to_be_bytes(),
+            model.as_ref().map(|model| model.root()),
+            settings,
+        ));
+
     let lights = super::super::h3::lights::read_h3_lights(reader, object, owner, markers, frame);
     let flares =
         super::super::gen3::effects::flares::read_h3_flares(reader, object, owner, markers, frame);
@@ -39,6 +59,15 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
     preview.gen3.light_volumes.extend(named(volumes, name));
     read_gen3_particles_and_strips(cx, preview);
     super::super::cloth::read_cloth(cx, preview, ClothGame::Halo3, [0.0; 3]);
+    // `object_create_attachments` makes every object but a projectile its
+    // own widgets (`widgets_new`, Ares `widgets.cpp` 280), and
+    // `submit_object_attachments` draws them for every visible object, so an
+    // attached object's antennas hang on it.
+    if object.header.group_tag.to_be_bytes() != *b"proj" {
+        preview.antennas.extend(super::super::antennas::read_antennas(
+            reader, object, markers, frame, name,
+        ));
+    }
     read_gen3_screen_effects(cx, preview);
     // The suck draws from every live screen effect's sum, an attachment's
     // too, with the globals' settings alone (`screen_effect_sample`, ODST

@@ -401,8 +401,32 @@ struct H3LightPlacement {
     world_oriented: bool,
 }
 
-/// An object's attached `light`s, at the first marker of each name, and those
-/// its attached effects make, `light_new_unattached` at each of a location's.
+/// Where a light attached to an object hangs
+/// (`light_adjust_position_from_attachment`, Ares `objects/lights.cpp`
+/// 2359-2381): the game asks for one marker of the name, the first in tag
+/// order among the shown permutations, and an empty name is node 0. The
+/// preview cannot pick "the first shown" once for every permutation, so it
+/// places one light at each marker of the name, under that marker's region
+/// and permutation; this differs only where two shown markers share a name.
+/// A name no marker answers places none (the light is off), `root` included.
+fn light_attachment_markers(
+    markers: &[RenderModelPreviewMarker],
+    name: &str,
+) -> Vec<RenderModelPreviewMarker> {
+    if name.is_empty() {
+        return vec![RenderModelPreviewMarker {
+            node_index: 0,
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            scale: 1.0,
+            ..Default::default()
+        }];
+    }
+    markers_named(markers, name).cloned().collect()
+}
+
+/// An object's attached `light`s, at the marker of each name (see
+/// [`light_attachment_markers`]), and those its attached effects make,
+/// `light_new_unattached` at each of a location's.
 pub(in crate::app::model_preview) fn read_h3_lights(
     reader: &TagReader,
     object: &TagFile,
@@ -459,29 +483,26 @@ pub(in crate::app::model_preview) fn read_h3_lights(
             continue;
         };
         let name = marker_name(attachment, "marker");
-        let Some(marker) = markers_named(markers, &name)
-            .next()
-        else {
-            continue;
-        };
-        let (place, node) = frame(marker);
         let scale_by = attachment
             .read_string_id("primary scale")
             .unwrap_or_default();
         let change_color = function_slot_of(attachment, "change color");
-        lights.push(place_light(
-            tag,
-            H3LightPlacement {
-                place,
-                node,
-                only_under: None,
-                scale_by,
-                change_color,
-                by_effect: None,
-                event: None,
-                world_oriented: false,
-            },
-        ));
+        for marker in light_attachment_markers(markers, &name) {
+            let (place, node) = frame(&marker);
+            lights.push(place_light(
+                tag.clone(),
+                H3LightPlacement {
+                    place,
+                    node,
+                    only_under: marker.only_under,
+                    scale_by: scale_by.clone(),
+                    change_color,
+                    by_effect: None,
+                    event: None,
+                    world_oriented: false,
+                },
+            ));
+        }
     }
     for_each_attached_part(reader, object, |part| {
         if part.group != light_group {
@@ -562,6 +583,32 @@ pub(in crate::app::model_preview) fn light_flares(lights: &[H3Light]) -> Vec<Gen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WP16-a-S3-01: an attached light goes to each marker of its name with
+    /// that marker's permutation (not the first only, never shown always),
+    /// an empty name to node 0, and a name no marker answers nowhere.
+    #[test]
+    fn an_attached_light_keeps_each_markers_permutation() {
+        let marker = |permutation: &str, node: i16| RenderModelPreviewMarker {
+            name: "light".to_owned(),
+            node_index: node,
+            scale: 1.0,
+            only_under: Some(("lights".to_owned(), permutation.to_owned())),
+            ..Default::default()
+        };
+        let markers = [marker("on", 2), marker("broken", 5)];
+        let found = light_attachment_markers(&markers, "light");
+        assert_eq!(found.len(), 2);
+        assert_eq!(
+            found[0].only_under,
+            Some(("lights".to_owned(), "on".to_owned()))
+        );
+        assert_eq!(found[1].node_index, 5);
+        let root = light_attachment_markers(&markers, "");
+        assert_eq!(root.len(), 1);
+        assert_eq!((root[0].node_index, root[0].only_under.clone()), (0, None));
+        assert!(light_attachment_markers(&markers, "root").is_empty());
+    }
 
     fn falloff(
         size: f32,

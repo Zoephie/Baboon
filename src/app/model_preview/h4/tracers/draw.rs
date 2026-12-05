@@ -4,7 +4,7 @@ use super::definition::TracerPath;
 use super::profile::{H4TracerDraw, ProfileState, pack_profile, percentile_step, profile_count};
 use super::properties::{RANDOM_U_OFFSET, RANDOM_V_OFFSET, TracerState};
 use super::read::H4TracerAt;
-use super::{FunctionValues, length, posed_on};
+use super::{FunctionValues, length, posed_on, posed_part};
 
 /// The per-tracer part of a frame: its states, and the seconds its system
 /// has run.
@@ -39,7 +39,7 @@ impl H4TracerAt {
             TracerPath::Trailing { forward } => forward,
             TracerPath::PointToPoint { .. } => [1.0, 0.0, 0.0],
         };
-        posed_on(self.start.0, self.start.1, forward, bones)
+        posed_part(self.start.0, self.start.1, forward, bones, self.world_oriented)
     }
 
     /// Its sort position: `Tracer::Submit` hands over its location's.

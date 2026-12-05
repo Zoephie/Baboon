@@ -197,9 +197,30 @@ pub(in crate::app::model_preview) fn read_sprite_shader(
     let resolved = resolve_embedded_method(reader, shader);
     let resolved_real =
         |name: &str, default: f32| inline_real(resolved.as_ref(), name).unwrap_or(default);
+    // Reach reads `self_illum_color`, `distortion_scale` and the uv scales
+    // through the resolver like its other parameters, so an unauthored one
+    // takes its option tag's default (`specialized_rendering_distortion`'s
+    // `distortion_scale` is 2) and a reference shader's value applies;
+    // Halo 3 reads the shader's own parameters.
+    let at_rest_or_resolved = |name: &str, default: f32| {
+        if reach_method {
+            resolved_real(name, default)
+        } else {
+            parameter_at_rest(shader, name).unwrap_or(default)
+        }
+    };
     let add = (chosen("self_illumination") == "constant_color")
         .then_some(shader)
-        .and_then(|shader| color_at_rest(shader, "self_illum_color"))
+        .and_then(|shader| {
+            if reach_method {
+                match inline_value(resolved.as_ref(), "self_illum_color") {
+                    Some(ResolvedValue::Color([red, green, blue, _])) => Some([red, green, blue]),
+                    _ => None,
+                }
+            } else {
+                color_at_rest(shader, "self_illum_color")
+            }
+        })
         .unwrap_or([0.0; 3]);
     let ([base_map, alpha_map, palette_map, second_map], samplers) =
         read_maps(reader, shader, resolved.as_ref());
@@ -233,7 +254,7 @@ pub(in crate::app::model_preview) fn read_sprite_shader(
         sort_layer: gen3_sort_layer(shader),
         distortion: chosen("specialized_rendering")
             .starts_with("distortion")
-            .then(|| parameter_at_rest(shader, "distortion_scale").unwrap_or(1.0)),
+            .then(|| at_rest_or_resolved("distortion_scale", 1.0)),
         lighting: match chosen("lighting").as_str() {
             "per_vertex_ravi_order_0" => ParticleLighting::Ambient,
             "per_pixel_ravi_order_3" => ParticleLighting::Directional,
@@ -245,7 +266,7 @@ pub(in crate::app::model_preview) fn read_sprite_shader(
             _ => ParticleLighting::None,
         },
         uv_scale: ["starting_uv_scale", "ending_uv_scale"]
-            .map(|name| parameter_at_rest(shader, name).unwrap_or(1.0)),
+            .map(|name| at_rest_or_resolved(name, 1.0)),
         base_map,
         alpha_map,
         palette_map,

@@ -205,6 +205,44 @@ pub(crate) struct Gen3Shield {
     pub(crate) settings: Arc<Gen3ShieldSettings>,
 }
 
+/// What one Halo 3 or ODST object's render info gives its shield impact
+/// (Ares `visibility_render_objects.cpp` 485-509, `render_objects.cpp`
+/// 790-793, 919-922, 1848): whether it is a unit (`_object_mask_unit`:
+/// biped, vehicle or giant), whose shield readings alone are kept, whether its
+/// own model sets `has shield impact effect`, and its model's `shield impact
+/// parameter override`, if any.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Gen3ObjectShield {
+    pub(crate) object: u8,
+    pub(crate) unit: bool,
+    pub(crate) impact_effect: bool,
+    pub(crate) settings: Option<Arc<Gen3ShieldSettings>>,
+}
+
+impl Gen3ObjectShield {
+    /// `object`'s, from its tag and its `.model`: `group` is the object
+    /// tag's group, `override_settings` its model's override as read.
+    pub(crate) fn read(
+        object: u8,
+        group: [u8; 4],
+        model: Option<blam_tags::TagStruct<'_>>,
+        override_settings: Option<Arc<Gen3ShieldSettings>>,
+    ) -> Self {
+        Self {
+            object,
+            unit: matches!(&group, b"bipd" | b"vehi" | b"gint"),
+            impact_effect: model.is_some_and(|model| {
+                crate::app::model_preview::common::fields::has_flag(
+                    model,
+                    "flags",
+                    "has shield impact effect",
+                )
+            }),
+            settings: override_settings,
+        }
+    }
+}
+
 /// A `shield_impact` tag, as constants and its two noise maps by uniform suffix.
 #[derive(Debug)]
 pub(crate) struct Gen3ShieldSettings {

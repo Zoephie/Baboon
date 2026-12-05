@@ -17,6 +17,7 @@ pub(in crate::app::model_preview) mod glsl;
 #[cfg(test)]
 pub(in crate::app::model_preview) mod glslang;
 pub(in crate::app::model_preview) mod link;
+pub(in crate::app::model_preview) mod occlusion;
 pub(in crate::app::model_preview) mod pass_state;
 pub(in crate::app::model_preview) mod program;
 pub(in crate::app::model_preview) mod query;

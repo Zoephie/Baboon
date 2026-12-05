@@ -379,6 +379,7 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
         event: 0,
         lod: TracerLod::read(tag.root()),
         definition: Arc::new(tracer),
+        world_oriented: false,
     };
     let draw = at
         .draw(None, None, [10.0, 0.0, 0.0], 1.0, 0.0)

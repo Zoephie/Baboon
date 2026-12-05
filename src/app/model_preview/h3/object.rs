@@ -35,6 +35,12 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         .read_tag_ref_path("shield impact parameter override")
         .filter(|path| !path.is_empty())
         .and_then(|path| super::super::gen3::materials::read_shield_settings(reader, &path));
+    preview.h3.object_shields = vec![super::super::gen3::shaders::Gen3ObjectShield::read(
+        0,
+        model_tag.header.group_tag.to_be_bytes(),
+        Some(model.root()),
+        preview.h3.shield.clone(),
+    )];
     preview.h3.lights =
         super::super::h3::lights::read_h3_lights(reader, model_tag, 0, &preview.markers, frame);
     preview.gen3.flares = super::super::gen3::effects::flares::read_h3_flares(
@@ -76,7 +82,8 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         frame,
     );
     super::super::gen3::effects::screen::add_screen_shader_materials(preview);
-    preview.antennas = super::super::antennas::read_antennas(reader, model_tag, &preview.markers);
+    preview.antennas =
+        super::super::antennas::read_antennas(reader, model_tag, &preview.markers, &frame, None);
     super::super::cloth::read_cloth(&cx, preview, ClothGame::Halo3, [0.0; 3]);
     // Kept before the extension weapons and any later attachment, whose
     // screen effects read VISR with it.

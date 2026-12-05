@@ -12,7 +12,7 @@ use super::targets::Gen3Targets;
 use super::uniforms::{camera_to_world, set_value, view_matrix, view_projection};
 use super::{
     Gen3Animation, Gen3Batch, Gen3BatchRef, Gen3Blend, Gen3Cx, Gen3Dialect, Gen3Game, Gen3Material, Gen3Pass,
-    Gen3Shield, Gen3ShieldSettings, Gen3State, Gen3Value, SpriteStage, TextureKind,
+    Gen3ObjectShield, Gen3ShieldSettings, Gen3State, Gen3Value, SpriteStage, TextureKind,
     camera_view_frame, layered_distance, model_draw_range,
 };
 use crate::app::model_preview::decorators::{DecoratorBuffers, decorator_value};
@@ -30,10 +30,17 @@ pub(in crate::app::model_preview) const OVERSHIELD: &str = "object_overshield_am
 
 /// The shield damage and overshield bytes `render_object_get_object_values`
 /// (halo3.dll 0x1805757F0; Ares `visibility/visibility_render_objects.cpp`
-/// 491-500) keeps for a render: the damage clamped to a fraction, and
+/// 485-509) keeps for a render: the damage clamped to a fraction, and
 /// `compress_overshield_amount`'s fifth of the overshield (`render_interface.inl`
-/// 22-29), each times 255 and truncated.
-fn shield_bytes(values: Option<&functions::FunctionValues>) -> [u8; 2] {
+/// 22-29), each times 255 and truncated. Only a unit (`_object_mask_unit`:
+/// biped, vehicle, giant) keeps them; any other object's are 0.
+fn shield_bytes(
+    values: Option<&functions::FunctionValues>,
+    object: Option<&Gen3ObjectShield>,
+) -> [u8; 2] {
+    if object.is_some_and(|object| !object.unit) {
+        return [0, 0];
+    }
     let reading = |name| {
         values
             .and_then(|values| values.get(name))
@@ -44,12 +51,46 @@ fn shield_bytes(values: Option<&functions::FunctionValues>) -> [u8; 2] {
     [byte(reading(SHIELD_DAMAGE)), byte(reading(OVERSHIELD) / 5.0)]
 }
 
-/// Whether the shield is showing, whose plasma scrolls with game time: either
-/// byte above nothing, as `c_object_renderer` submits it.
+/// Whether the shield is showing, whose plasma scrolls with game time, as
+/// `submit_object_hierarchy_for_special_traits_recursive` (Ares
+/// `render_objects.cpp` 790-793, 919-922) submits it: damage on an object
+/// whose own model has `has shield impact effect`, or any overshield. With no
+/// `object` rule (a game that does not gate per object), either byte.
 pub(in crate::app::model_preview) fn gen3_shield_showing(
     values: Option<&functions::FunctionValues>,
+    object: Option<&Gen3ObjectShield>,
 ) -> bool {
-    shield_bytes(values) != [0, 0]
+    let [damage, overshield] = shield_bytes(values, object);
+    match object {
+        Some(object) => (object.impact_effect && damage > 0) || overshield > 0,
+        None => damage > 0 || overshield > 0,
+    }
+}
+
+/// Object `object`'s entry of `shields`; one the load kept none of is no
+/// unit, and shows no shield.
+pub(in crate::app::model_preview) fn object_shield_of(
+    shields: &[Gen3ObjectShield],
+    object: u8,
+) -> &Gen3ObjectShield {
+    static NO_SHIELD: Gen3ObjectShield = Gen3ObjectShield {
+        object: 0,
+        unit: false,
+        impact_effect: false,
+        settings: None,
+    };
+    shields
+        .iter()
+        .find(|shield| shield.object == object)
+        .unwrap_or(&NO_SHIELD)
+}
+
+/// A shield impact pass's draw: the settings that win, and the object's own
+/// shield rule where the game gates per object.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct ShieldImpactDraw<'a> {
+    pub(in crate::app::model_preview) settings: &'a Gen3ShieldSettings,
+    pub(in crate::app::model_preview) object: Option<&'a Gen3ObjectShield>,
 }
 
 /// `shield_dynamic_quantities`, as `render_shield_impact_mesh_part` (halo3.dll
@@ -59,8 +100,9 @@ pub(in crate::app::model_preview) fn gen3_shield_showing(
 pub(in crate::app::model_preview) fn gen3_shield_quantities(
     time: f32,
     values: Option<&functions::FunctionValues>,
+    object: Option<&Gen3ObjectShield>,
 ) -> [f32; 4] {
-    let [damage, overshield] = shield_bytes(values);
+    let [damage, overshield] = shield_bytes(values, object);
     [
         time,
         f32::from(damage) / 255.0,
@@ -164,7 +206,7 @@ impl Gen3State {
         batch: &RenderModelPreviewBatch,
         material: &Gen3Material,
         pass: &Arc<Gen3Pass>,
-        shield: Option<(&Gen3Shield, &Gen3ShieldSettings)>,
+        shield: Option<ShieldImpactDraw<'_>>,
     ) {
         let FrameSlot { gl, frame, slot } = at;
         let range = model_draw_range(
@@ -327,13 +369,14 @@ impl Gen3State {
                     if let Some(value) = state.pass_values.get(name.as_str()) {
                         set_value(gl, location.as_ref(), ty, &Gen3Value::Floats(*value));
                     }
-                    if let Some(value) = shield.and_then(|(_, settings)| settings.values.get(name))
+                    if let Some(value) = shield.and_then(|shield| shield.settings.values.get(name))
                     {
                         set_value(gl, location.as_ref(), ty, value);
                     }
                     if name == "shield_dynamic_quantities" {
                         // The batch's own object's shield, not the opened one's.
-                        let quantities = gen3_shield_quantities(frame.time, values);
+                        let object = shield.and_then(|shield| shield.object);
+                        let quantities = gen3_shield_quantities(frame.time, values, object);
                         gl.uniform_4_f32_slice(location.as_ref(), &quantities);
                     }
                     if name == "bound_sphere" {
@@ -396,7 +439,13 @@ impl Gen3State {
                             .copied()
                             .or_else(|| {
                                 let noise = other.strip_prefix("LocalTexture_").unwrap_or(other);
-                                this.slots[slot].gen3_textures.shield.get(noise).copied()
+                                let textures = &this.slots[slot].gen3_textures;
+                                // An object's own override binds its own noise.
+                                shield
+                                    .and_then(|shield| textures.shield_override(shield.settings))
+                                    .and_then(|maps| maps.get(noise))
+                                    .or_else(|| textures.shield.get(noise))
+                                    .copied()
                             }),
                     };
                     match kind {
@@ -1071,7 +1120,8 @@ impl Gen3State {
     /// object whose own shield shows: `c_object_renderer` chooses it per
     /// object from that object's render info (Ares
     /// `render/render_objects.cpp` 790-793, 919-922), so an attached object
-    /// takes none of the opened object's shield.
+    /// takes none of the opened object's shield, and only a unit whose own
+    /// model has a shield impact effect shows damage.
     ///
     /// # Safety
     ///
@@ -1085,8 +1135,21 @@ impl Gen3State {
         let Gen3Frame {
             gl, frame, slot, ..
         } = *drawing;
+        // Halo 3's and ODST's rule, per object; other games share one.
+        let shields = game.object_shields(frame);
+        let object_of = |batch: &RenderModelPreviewBatch| {
+            let owner = frame
+                .preview
+                .materials
+                .get(batch.material_index as usize)
+                .map_or(0, |material| material.object);
+            shields.map(|shields| object_shield_of(shields, owner))
+        };
         let showing = |batch: &RenderModelPreviewBatch| {
-            gen3_shield_showing(frame.function_values_of(batch.material_index as usize))
+            gen3_shield_showing(
+                frame.function_values_of(batch.material_index as usize),
+                object_of(batch),
+            )
         };
         let any_showing = drawing
             .batches
@@ -1102,25 +1165,32 @@ impl Gen3State {
                     continue;
                 }
                 if let Some(shield) = material.shield.as_ref() {
-                    // `render_object_shield_impact`: by the settings that win,
-                    // the object's own ahead of the material's. The game's
-                    // override is the opened object's alone; an attached
-                    // object's parts keep their material's.
-                    let opened = frame
-                        .preview
-                        .materials
-                        .get(batch.material_index as usize)
-                        .is_none_or(|owner| owner.object == 0);
-                    let settings = game
-                        .shield_settings(frame)
-                        .filter(|_| opened)
-                        .unwrap_or(&*shield.settings);
+                    // `render_object_shield_impact`: by the settings that win.
+                    // Where the game gates per object
+                    // (`get_shield_impact_parameters_override`, halo3.dll
+                    // 0x1806E52D0), each object's own model override, else
+                    // the global settings the material carries; otherwise
+                    // the opened object's override, which its parts alone
+                    // take.
+                    let object = object_of(batch);
+                    let settings = match object {
+                        Some(object) => object.settings.as_deref(),
+                        None => {
+                            let opened = frame
+                                .preview
+                                .materials
+                                .get(batch.material_index as usize)
+                                .is_none_or(|owner| owner.object == 0);
+                            game.shield_settings(frame).filter(|_| opened)
+                        }
+                    }
+                    .unwrap_or(&*shield.settings);
                     let pass = shield
                         .procedural
                         .as_ref()
                         .filter(|_| settings.procedural)
                         .unwrap_or(&shield.pass);
-                    let shield = Some((&**shield, settings));
+                    let shield = Some(ShieldImpactDraw { settings, object });
                     self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, shield);
                 }
             }

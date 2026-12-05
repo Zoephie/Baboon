@@ -89,7 +89,7 @@ impl ParticleField {
             for run in self.instances.get(index).into_iter().flatten() {
                 system.live_emitters_at(
                     &run.running,
-                    (run.origin, run.axes, run.start),
+                    (run.origin, run.axes, run.start, Some(run.terms())),
                     values,
                     view,
                     time,
@@ -104,7 +104,7 @@ impl ParticleField {
         let (origin, axes) = location(system, bones);
         system.live_emitters_at(
             running,
-            (origin, axes, onset),
+            (origin, axes, onset, None),
             values,
             view,
             time,
@@ -119,7 +119,7 @@ impl ParticleSystem {
     fn live_emitters_at(
         &self,
         running: &[RunningEmitter],
-        (origin, axes, onset): ([f32; 3], [[f32; 3]; 3], f32),
+        (origin, axes, onset, run): ([f32; 3], [[f32; 3]; 3], f32, Option<super::sim::RunTerms>),
         values: Option<&FunctionValues>,
         view: &ViewFrame,
         time: f32,
@@ -127,7 +127,7 @@ impl ParticleSystem {
     ) {
         let system = self;
         let look = &*system.look;
-        let location = system.location_state(origin, values, view.eye, time, onset);
+        let location = system.location_state((origin, run), values, view.eye, time, onset);
         for (emitter, running) in system.emitters.iter().zip(running) {
             let (base, offset, turned) = system.emitter_space(emitter, running, (origin, axes), location);
             // `random u/v mirror` reads bit 0 of `256·random`.

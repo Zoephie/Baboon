@@ -21,6 +21,7 @@ fn times(events: &[([f32; 2], [f32; 2])], loop_start: usize, parallel: bool) -> 
         loop_start,
         parallel,
         once: false,
+        offset: 0.0,
     }
 }
 
@@ -313,6 +314,7 @@ fn attachment(vectors: bool) -> ObjectEffect {
         change_color: None,
         once: false,
         vectors,
+        offset: 0.0,
     }
 }
 
@@ -578,4 +580,49 @@ fn yaw_turns_toward_left_and_pitch_toward_up() {
     let [forward, _, up] = part_rotation(0.0, quarter);
     assert!((forward[2] - 1.0).abs() < 1e-6 && forward[0].abs() < 1e-6);
     assert!((up[0] + 1.0).abs() < 1e-6);
+}
+
+/// WP19-a-S4-01: a nested effect begins when the outer event that names it
+/// does (after the events before it and its own delay; parallel events
+/// after their own delay alone), and nothing of it runs before.
+#[test]
+fn a_nested_effect_waits_for_the_event_that_makes_it() {
+    let outer = times(
+        &[([0.0, 0.0], [1.0, 1.0]), ([0.5, 0.5], [1.0, 1.0]), ([2.0, 2.0], [1.0, 1.0])],
+        0,
+        false,
+    );
+    assert_eq!(outer.begins_at(0), Some(0.0));
+    assert_eq!(outer.begins_at(1), Some(1.5));
+    assert_eq!(outer.begins_at(2), Some(4.5), "1 + 1.5 before it, then its 2 s delay");
+    let parallel = times(
+        &[([0.0, 0.0], [1.0, 1.0]), ([0.5, 0.5], [1.0, 1.0]), ([2.0, 2.0], [1.0, 1.0])],
+        0,
+        true,
+    );
+    assert_eq!(parallel.begins_at(2), Some(2.0));
+    let nested = EffectTimes {
+        once: true,
+        offset: outer.begins_at(2).unwrap(),
+        ..times(&[([0.0, 0.0], [1.0, 1.0])], 0, false)
+    };
+    assert_eq!(nested.age(0, 0.0), None, "not with the outer effect's first event");
+    assert_eq!(nested.age(0, 4.0), None);
+    assert_eq!(nested.age(0, 5.0), Some(0.5));
+    assert!(!nested.is_over(5.0) && nested.is_over(5.5));
+    assert_eq!(nested.since_begun(0, 4.0), None);
+    let found = nested.begins_within(0, 4.0, 4.6).unwrap();
+    assert!((found - (4.5 + ONE_TICK * 0.5)).abs() < 1e-6, "{found}");
+    assert_eq!(nested.begins_within(0, 0.0, 0.1), None);
+    // Nested twice: the offsets add.
+    let inner = nested_effect(
+        &ObjectEffect {
+            offset: 4.5,
+            ..attachment(false)
+        },
+        "inner".to_owned(),
+        String::new(),
+        1.5,
+    );
+    assert_eq!((inner.offset, inner.once), (6.0, true));
 }

@@ -6,7 +6,7 @@ use super::super::common::features::{Feature, attached_feature, features};
 features!(super::H3Features {
     lights => "h3.lights",
     leaves => "h3.leaves";
-    skip shield, vision, motion_blur, vision_class
+    skip shield, object_shields, vision, motion_blur, vision_class
 });
 
 attached_feature!(super::lights::H3Light, moves: |at| at.animates(), inputs: |at| at.inputs().collect());

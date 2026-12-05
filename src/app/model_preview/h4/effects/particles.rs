@@ -10,7 +10,7 @@ use crate::app::model_preview::load::TagReader;
 use blam_tags::TagStruct;
 use blam_tags::bitmap::BitmapDefinition;
 
-use super::super::super::common::fields::elements;
+use super::super::super::common::fields::{elements, has_flag};
 use super::super::super::common::named_function::tag_function_at;
 use super::super::super::h4::materials::{H4EffectMaterial, resolve_h4_effect_material};
 
@@ -33,13 +33,6 @@ const NEW_SCHOOL_FRAMES: u32 = 0x400000;
 const NO_ATTACHMENTS: u32 = 0x40;
 /// Animation flag 4: the sprite sequence is not animated.
 const STATIC_FRAME: u32 = 4;
-
-/// A tag's `random u mirror` and `random v mirror`.
-const RANDOM_MIRRORS: u32 = 0x3;
-
-/// Bitmap flags: `generate tight bounds`, `generate black-point tight bounds`.
-const TIGHT_BOUNDS: i128 = 0x200;
-const BLACK_POINT_TIGHT_BOUNDS: i128 = 0x4000;
 
 /// The default corners of every custom-vertex set.
 const UNIT_QUAD: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -269,7 +262,7 @@ pub(crate) fn read_h4_particle_render(
         appearance |= NEW_SCHOOL_FRAMES;
     }
     let mut animation = int("animation flags");
-    let one_shot = animation & 1 != 0;
+    let one_shot = has_flag(root, "animation flags", "frame animation one shot");
     let function = |name: &str| {
         root.descend(name)
             .and_then(|holder| tag_function_at(&holder, "Mapping"))
@@ -306,7 +299,8 @@ pub(crate) fn read_h4_particle_render(
     if !placement.animated {
         animation |= STATIC_FRAME;
     }
-    let tags_mirror = int("appearance flags") & RANDOM_MIRRORS != 0;
+    let tags_mirror = has_flag(root, "appearance flags", "random u mirror")
+        || has_flag(root, "appearance flags", "random v mirror");
     let bounded = matches!(
         material.blend_mode,
         BLEND_ADDITIVE | BLEND_ALPHA | BLEND_ADD_SRC_TIMES_SRCALPHA
@@ -417,10 +411,10 @@ pub(in crate::app::model_preview) fn sprite_placement(
 /// `SetMaterialRenderState`'s custom-vertex sets from the bitmap's tight
 /// bounds: twenty points across the five sets, or one set of four for all.
 fn custom_verts(bitmap: TagStruct<'_>) -> [[[f32; 2]; 4]; 5] {
-    let flags = bitmap
-        .read_int_any("Flags")
-        .or_else(|| bitmap.read_int_any("flags"))
-        .unwrap_or(0);
+    let flag =
+        |option: &str| has_flag(bitmap, "Flags", option) || has_flag(bitmap, "flags", option);
+    let tight = flag("generate tight bounds");
+    let black_point = flag("generate black-point tight bounds");
     let points: Vec<[f32; 2]> = elements(bitmap, "tight bounds")
         .into_iter()
         .map(|point| {
@@ -428,10 +422,10 @@ fn custom_verts(bitmap: TagStruct<'_>) -> [[[f32; 2]; 4]; 5] {
             [uv.x, uv.y]
         })
         .collect();
-    if flags & BLACK_POINT_TIGHT_BOUNDS != 0 && points.len() == 20 {
+    if black_point && points.len() == 20 {
         return std::array::from_fn(|set| std::array::from_fn(|corner| points[set * 4 + corner]));
     }
-    if flags & BLACK_POINT_TIGHT_BOUNDS == 0 && flags & TIGHT_BOUNDS != 0 && points.len() == 4 {
+    if !black_point && tight && points.len() == 4 {
         return [std::array::from_fn(|corner| points[corner]); 5];
     }
     [UNIT_QUAD; 5]

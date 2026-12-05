@@ -1364,6 +1364,23 @@ fn kit_reach_particles_read_their_own_options_and_seeds() {
     );
 }
 
+/// With `BLAM_TEST_HREK`: a Reach distortion that authors no
+/// `distortion_scale` takes `specialized_rendering_distortion`'s default of
+/// 2 through the resolver, as the built shader does, not a hard-coded 1
+/// (WP19-b-S4-03).
+#[test]
+fn kit_reach_unauthored_distortion_scale_takes_its_option_default() {
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let ring = read_look(
+        &crate::app::model_preview::load::TagReader::new(&source),
+        "fx\\particles\\distortion\\distortion_ring",
+    )
+    .unwrap();
+    assert_eq!(ring.shader.distortion, Some(2.0));
+}
+
 /// With `BLAM_TEST_HREK`: `fly_swarm` emits from a plane flattened by its
 /// axis scale, with turbulence, on the card.
 #[test]
@@ -1478,4 +1495,90 @@ fn a_killed_particle_of_a_persistent_emitter_stays_dead() {
     assert_eq!(particles[0].id, 1);
     assert!(particles[0].age < 0.1, "the living one wraps: {}", particles[0].age);
     assert_eq!(ended.len(), 1);
+}
+
+/// WP19-b-S3-02: once a system stops emitting, the state its live particles
+/// step by and are drawn by is one and the same, and keeps the location's
+/// seed, its LOD and the effect's B scale (none of them drop to 0).
+#[test]
+fn a_resting_location_keeps_its_seed_lod_and_effect_b() {
+    let mut system = ParticleSystem::for_test(0, "power", vec![]);
+    system.location_seed = 0.75;
+    system.secondary_by = "heat".to_owned();
+    let values = FunctionValues::from([("power".to_owned(), 0.0), ("heat".to_owned(), 0.5)]);
+    let origin = [3.0, 0.0, 0.0];
+    // Effect A is off, so the system does not emit at all.
+    assert!(system_state(&system, Some(&values), 1.0, 1.0).is_none());
+    let rest = resting_state(&system, Some(&values), None, (origin, [0.0; 3]), 1.0, 1.0);
+    assert_eq!(rest.location_seed, 0.75);
+    assert_eq!(rest.effect_b, 0.5);
+    assert_eq!(rest.effect_a, 0.0);
+    assert_eq!(rest.lod, 1.0, "no LOD block reads whole");
+    assert_eq!(
+        format!("{:?}", system.location_state((origin, None), Some(&values), [0.0; 3], 1.0, 0.0)),
+        format!("{rest:?}"),
+        "the draw reads what the update steps by"
+    );
+}
+
+/// WP19b-S1-03: a child run is drawn by the effect A it was made with and,
+/// carried, by its age over the particle's lifespan, as it is stepped.
+#[test]
+fn a_child_run_is_drawn_by_its_own_effect_a_and_age() {
+    let mut system = ParticleSystem::for_test(0, "", vec![]);
+    system.child = true;
+    let slow = RunTerms {
+        effect_a: 0.25,
+        lifetime: None,
+    };
+    let drawn = system.location_state(([0.0; 3], Some(slow)), None, [0.0; 3], 3.0, 1.0);
+    assert_eq!(drawn.effect_a, 0.25, "a slow death's spark, not full");
+    let own = system.location_state(([0.0; 3], None), None, [0.0; 3], 3.0, 1.0);
+    assert_eq!(own.effect_a, 1.0);
+    let carried = RunTerms {
+        effect_a: 0.5,
+        lifetime: Some(4.0),
+    };
+    let drawn = system.location_state(([0.0; 3], Some(carried)), None, [0.0; 3], 3.0, 1.0);
+    assert_eq!((drawn.effect_a, drawn.system_age), (0.5, 0.5));
+    let late = system.location_state(([0.0; 3], Some(carried)), None, [0.0; 3], 9.0, 1.0);
+    assert_eq!(late.system_age, 1.0, "held at the end of its lifespan");
+}
+
+/// WP19-b-S5-01 (Halo 3, ODST, Reach): a system's four seeds are four
+/// consecutive draws of one stream seeded by its system seed, each location's
+/// seed the next draw as a byte over 255, and the system seed is drawn from
+/// the effect's stream in block order.
+#[test]
+fn a_systems_seeds_are_consecutive_draws_of_its_own_stream() {
+    let mut expected = Random(12_345);
+    let draws: Vec<f32> = (0..7).map(|_| expected.next()).collect();
+    let (seeds, location_seed, mut stream) = system_stream(12_345, 0);
+    assert_eq!(seeds, [draws[0], draws[1], draws[2], draws[3]]);
+    let byte = |draw: f32| f32::from((draw * 65_535.0) as i64 as u8) / 255.0;
+    assert_eq!(location_seed, byte(draws[4]));
+    assert_eq!(stream.next(), draws[5], "the particles draw on from there");
+    let (_, second, _) = system_stream(12_345, 1);
+    assert_eq!(second, byte(draws[5]), "the second location's is the draw after");
+    let mut effect = Random(7);
+    let mut check = Random(7);
+    let first = system_seed_from(&mut effect);
+    assert_eq!(first, (check.next() * 4_294_967_295.0) as u32);
+    assert_ne!(system_seed_from(&mut effect), first, "the next system draws on");
+    // The field hands a streamed system's emitters those four seeds.
+    let mut system = ParticleSystem::for_test(0, "", vec![Arc::new(test_emitter(EmissionShape::Sprayer))]);
+    system.seeding = SystemSeeding::Stream {
+        system_seed: 12_345,
+        location: 0,
+    };
+    let mut field = ParticleField::default();
+    let mut onsets = EffectOnsets::default();
+    field.advance(
+        &[Arc::new(system)],
+        |_| None,
+        &mut onsets,
+        SimFrame { bones: None, eye: [0.0; 3], time: 0.5 },
+        -1.0,
+    );
+    assert_eq!(field.running[0][0].system_seeds, seeds);
 }

@@ -612,6 +612,18 @@ const OPTION_ROWS: &[OptionRow] = &[
     row(REACH, "model_animation_graph", "animations/user flags", Old::Bit(0x8), "disable weapon ik"),
     row(H4, "model_animation_graph", "skeleton nodes/model flags", Old::Bit(0x20), "left arm member"),
     row(H4, "model_animation_graph", "animations/user flags", Old::Bit(0x8), "disable weapon ik"),
+    // h4::ik and h4 particles/materials: single bits once tested by number (WP17a-30)
+    row(H4, "model_animation_graph", "animations/user flags", Old::Bit(0x400), "disable ik sets"),
+    row(H4, "model_animation_graph", "ik sets/ik points/flags", Old::Bit(0x1), "disable"),
+    row(H4, "model_animation_graph", "ik data/attach to", Old::Value(0), "parent"),
+    row(H4, "model_animation_graph", "ik data/attach to", Old::Value(2), "primary weapon"),
+    row(H4, "model_animation_graph", "ik data/attach to", Old::Value(3), "secondary weapon"),
+    row(H4, "particle", "animation flags", Old::Bit(0x1), "frame animation one shot"),
+    row(H4, "particle", "appearance flags", Old::Bit(0x1), "random u mirror"),
+    row(H4, "particle", "appearance flags", Old::Bit(0x2), "random v mirror"),
+    row(H4, "bitmap", "Flags", Old::Bit(0x200), "generate tight bounds"),
+    row(H4, "bitmap", "Flags", Old::Bit(0x4000), "generate black-point tight bounds"),
+    row(H4, "material", "flags", Old::Bit(0x2), "decal post lighting"),
     // h3::lights: Halo 3, ODST and Reach
     labelled(H3, "light", "flags", Old::Bit(0x1), "allow shadows and gels", &["allow shadows", "expensive light"]),
     row(H3, "light", "flags", Old::Bit(0x4), "render first person only"),

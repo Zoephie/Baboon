@@ -13,21 +13,9 @@ use blam_tags::{TagFile, TagStruct};
 
 use super::super::RenderModelPreviewNode;
 use super::super::animation::ik::solve::{IkHolder, IkMarker, PoseSolver, two_bone_ik};
-use super::super::common::fields::elements;
+use super::super::common::fields::{elements, has_flag};
 use crate::app::model_preview::common::fields::holder_of;
 use crate::app::model_preview::common::math::rigid_inverse;
-
-/// `disable ik sets`, of an animation's `user flags`
-/// (`unit_animation_find_user_flag(unit, 10)`).
-const DISABLE_IK_SETS: i128 = 1 << 10;
-
-/// `animation_ik_target_enum_definition`.
-const ATTACH_TO_PARENT: i128 = 0;
-const ATTACH_TO_PRIMARY_WEAPON: i128 = 2;
-const ATTACH_TO_SECONDARY_WEAPON: i128 = 3;
-
-/// `animation_ik_set_item_flags` bit 0: the point is off.
-const POINT_DISABLED: i128 = 1;
 
 /// One point of an IK set: the `ik data` entry it names.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,10 +81,8 @@ pub(crate) fn read_h4_ik_set(graph: &TagFile, index: usize) -> Vec<H4IkPoint> {
         return Vec::new();
     };
     let clip = elements(definitions, "animations").get(index).copied();
-    if clip
-        .and_then(|clip| clip.read_int_any("user flags"))
-        .is_some_and(|flags| flags & DISABLE_IK_SETS != 0)
-    {
+    // `disable ik sets` (`unit_animation_find_user_flag(unit, 10)`).
+    if clip.is_some_and(|clip| has_flag(clip, "user flags", "disable ik sets")) {
         return Vec::new();
     }
     let Some(set) = clip_ik_set(graph, index)
@@ -108,14 +94,19 @@ pub(crate) fn read_h4_ik_set(graph: &TagFile, index: usize) -> Vec<H4IkPoint> {
     let name = |entry: TagStruct<'_>, field: &str| entry.read_string_id(field).unwrap_or_default();
     elements(set, "ik points")
         .into_iter()
-        .filter(|point| point.read_int_any("flags").unwrap_or(0) & POINT_DISABLED == 0)
+        .filter(|point| !has_flag(*point, "flags", "disable"))
         .filter_map(|point| {
             let entry = *data.get(usize::try_from(point.read_int_any("ik point")?).ok()?)?;
-            let holder = match entry.read_int_any("attach to")? {
-                ATTACH_TO_PARENT => IkHolder::Parent,
-                ATTACH_TO_PRIMARY_WEAPON => IkHolder::Weapon(1),
-                ATTACH_TO_SECONDARY_WEAPON => IkHolder::Weapon(2),
-                _ => return None,
+            // `animation_ik_target_enum_definition`; "NYI any child" is dropped.
+            let attach = entry.field("attach to")?;
+            let holder = if attach.enum_is("parent") {
+                IkHolder::Parent
+            } else if attach.enum_is("primary weapon") {
+                IkHolder::Weapon(1)
+            } else if attach.enum_is("secondary weapon") {
+                IkHolder::Weapon(2)
+            } else {
+                return None;
             };
             let pole = match entry.field("pole marker").and_then(|field| field.value()) {
                 Some(blam_tags::TagFieldData::RealPoint3d(point)) => {

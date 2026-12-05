@@ -7,7 +7,7 @@
 
 use super::super::common::fields::{elements, has_flag};
 use super::super::common::named_function::tag_function_at;
-use super::super::common::view::{ViewFrame, posed_on};
+use super::super::common::view::ViewFrame;
 use super::super::effects::{
     CHEAP_PARTICLE_EMITTER, EffectOnsets, EffectTimes, for_each_attached_part, part_frame,
     read_part_placement,

@@ -34,6 +34,7 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
 pub(in crate::app::model_preview) const REACH_PARTICLES: ParticleRules = ParticleRules {
     later_render_method: true,
     only_facing_still_particles_move: true,
+    system_streams: true,
     ..SIMULATION
 };
 

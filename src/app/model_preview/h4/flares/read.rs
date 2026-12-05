@@ -7,7 +7,9 @@ use super::{
 };
 use blam_tags::{TagFile, TagFunction, TagStruct};
 use crate::app::model_preview::common::attached::{Placement, placed_at_markers};
-use crate::app::model_preview::common::flares::{CoronaRotation, bitmap_aspect, block_function};
+use crate::app::model_preview::common::flares::{
+    CoronaRotation, FlareColorCurve, bitmap_aspect, block_function,
+};
 use crate::app::model_preview::common::view::ViewFrame;
 use std::sync::Arc;
 
@@ -78,27 +80,6 @@ impl H4ReflectionFlags {
     }
 }
 
-/// A curve driven by game time or the flare's age, with the object function
-/// that drives it instead when it names one (`s_editing_function`).
-#[derive(Debug, Clone)]
-pub(super) struct H4FlareCurve {
-    pub(super) input: String,
-    pub(super) function: Arc<TagFunction>,
-}
-
-impl H4FlareCurve {
-    fn read(root: TagStruct<'_>, block: &str) -> Option<Self> {
-        let first = elements(root, block).into_iter().next()?;
-        Some(Self {
-            input: first
-                .read_string_id("input name")
-                .or_else(|| first.read_string_id("Input Variable"))
-                .unwrap_or_default(),
-            function: Arc::new(tag_function_at(&first, "function")?),
-        })
-    }
-}
-
 /// One of a flare's `reflections` (148 bytes at run time).
 #[derive(Debug, Clone)]
 pub(super) struct H4Reflection {
@@ -149,8 +130,8 @@ pub(crate) struct H4LensFlare {
     pub(super) age_brightness: Option<Arc<TagFunction>>,
     pub(super) time_rotation: Option<Arc<TagFunction>>,
     pub(super) age_rotation: Option<Arc<TagFunction>>,
-    pub(super) time_color: Option<H4FlareCurve>,
-    pub(super) age_color: Option<H4FlareCurve>,
+    pub(super) time_color: Option<FlareColorCurve>,
+    pub(super) age_color: Option<FlareColorCurve>,
     pub(super) reflections: Vec<H4Reflection>,
     /// Each reflection's bitmap image, by `image`.
     pub(crate) images: Vec<Gen3Bitmap>,
@@ -276,8 +257,8 @@ pub(crate) fn read_h4_lens_flare(reader: &TagReader, path: &str) -> Option<H4Len
         age_brightness: block_function(root, "age brightness"),
         time_rotation: block_function(root, "time rotation"),
         age_rotation: block_function(root, "age rotation"),
-        time_color: H4FlareCurve::read(root, "time color"),
-        age_color: H4FlareCurve::read(root, "age color"),
+        time_color: FlareColorCurve::read(root, "time color"),
+        age_color: FlareColorCurve::read(root, "age color"),
         reflections,
         images: images.into_iter().map(|(_, _, image)| image).collect(),
     })

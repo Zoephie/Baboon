@@ -53,7 +53,11 @@ pub(in crate::app::model_preview) fn prepare_gen3_material(
         fringe: None,
         decorator: false,
     };
-    if compiled.blend == Gen3Blend::Opaque {
+    if takes_shield_impact(
+        compiled.blend,
+        compiled.decal,
+        reader.rules().gen3.dialect == RenderMethodDialect::Halo3,
+    ) {
         material.shield = gen3_shield(reader, caches);
     }
     let passes = material_passes(&material);
@@ -67,6 +71,18 @@ pub(in crate::app::model_preview) fn prepare_gen3_material(
         }
     }
     Ok(material)
+}
+
+/// Whether a material's parts take the shield impact pass. Halo 3's and
+/// ODST's `submit_object_mesh_parts` (Ares `render_objects.cpp` 540-562)
+/// adds every lit part, opaque or transparent, decals left out, at
+/// `_transparent_sort_layer_post`; elsewhere only an opaque one.
+fn takes_shield_impact(blend: Gen3Blend, decal: bool, halo3: bool) -> bool {
+    if halo3 {
+        !decal
+    } else {
+        blend == Gen3Blend::Opaque
+    }
 }
 
 /// What a render method's definition compiles to for its options: its
@@ -388,5 +404,23 @@ fn bind_pass_textures(
             sampler,
             frames,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WP16-a-S3-03: Halo 3 gives the shield impact to a transparent part
+    /// as well as an opaque one, never to a decal; the other games keep it
+    /// to opaque parts.
+    #[test]
+    fn halo_3_shields_every_lit_part_but_a_decal() {
+        assert!(takes_shield_impact(Gen3Blend::AlphaBlend, false, true));
+        assert!(takes_shield_impact(Gen3Blend::Additive, false, true));
+        assert!(takes_shield_impact(Gen3Blend::Opaque, false, true));
+        assert!(!takes_shield_impact(Gen3Blend::Opaque, true, true));
+        assert!(!takes_shield_impact(Gen3Blend::AlphaBlend, false, false));
+        assert!(takes_shield_impact(Gen3Blend::Opaque, false, false));
     }
 }

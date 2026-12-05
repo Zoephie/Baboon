@@ -1,5 +1,6 @@
 //! A Halo 4 material resolved for draw, with the screen and hologram materials.
 
+use super::super::super::common::fields::has_flag;
 use super::super::super::gen3::materials::read_gen3_bitmap;
 use super::super::super::materials::{SlotBitmap, cached_bitmap};
 use super::super::super::{
@@ -367,7 +368,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                 screen_maps: Vec::new(),
                 decal,
                 decal_modulates_specular: false,
-                after_lighting: decal && material.flags & 0x2 != 0,
+                after_lighting: decal && has_flag(tag.root(), "flags", "decal post lighting"),
                 sort_layer: i32::from(baked.sort_layer),
                 prt: [None, None, None],
                 camo: shader.pass("active_camo"),

@@ -206,6 +206,23 @@ fn kit_reach_scorpion_brings_its_cannons_antennas() {
     );
 }
 
+/// With `BLAM_TEST_H3EK`: Halo 3's scorpion names no antenna itself; both
+/// hang on its cannon, a child object, whose own widgets the game makes
+/// and draws (`object_create_attachments`, WP16b-33).
+#[test]
+fn kit_h3_scorpion_brings_its_cannons_antennas() {
+    let Some(root) = kit_root(GameId::Halo3) else {
+        return;
+    };
+    let path = "objects\\vehicles\\scorpion\\scorpion";
+    let data = kit_preview(&root, GameId::Halo3, path, "vehicle", *b"vehi");
+    let antennas = &data.preview.antennas;
+    assert!(
+        !antennas.is_empty(),
+        "scorpion_antenna_short and scorpion_antenna_long, through the cannon"
+    );
+}
+
 /// With `BLAM_TEST_HREK`: the marine's radio antenna hangs on a marker of
 /// its `trooper_radio` backpack alone, and goes with it.
 #[test]

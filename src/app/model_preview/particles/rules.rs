@@ -67,6 +67,9 @@ pub(in crate::app::model_preview) struct ParticleRules {
     /// are empty loops (the 360's 0x830844C8 and 0x831F68A8), so their
     /// durations roll as authored. Halo 2's is kept baked, untraced.
     pub(in crate::app::model_preview) bakes_event_durations: bool,
+    /// Halo 3, ODST and Reach: a system's seeds come from one stream of its
+    /// own, seeded from its effect's (`SystemSeeding::Stream`).
+    pub(in crate::app::model_preview) system_streams: bool,
 }
 
 impl ParticleRules {
@@ -87,6 +90,7 @@ impl ParticleRules {
         cheap_turbulence_types: false,
         cheap_type_offset: 0,
         bakes_event_durations: true,
+        system_streams: false,
     };
 
     /// The kit's game's, by its rules.

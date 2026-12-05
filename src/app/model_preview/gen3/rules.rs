@@ -57,6 +57,11 @@ pub(crate) struct Gen3Rules {
     /// A light volume's definition read the game's own way: Halo 4's, through
     /// its `actual material`.
     pub(crate) light_volume_reader: Option<LightVolumeReader>,
+    /// Halo 3's and ODST's `submit_object_attachments` (Ares
+    /// `render_objects.cpp` 1793-1801): a lens flare attachment whose marker
+    /// is empty or `root` hangs once on node 0, whatever markers are named
+    /// `root`. Reach's keeps its markers named `root` first.
+    pub(crate) root_flare_on_node_zero: bool,
 }
 
 /// A light volume system's definition read from its element.
@@ -80,5 +85,6 @@ impl Gen3Rules {
         strip_terms: false,
         light_volume_terms: false,
         light_volume_reader: None,
+        root_flare_on_node_zero: false,
     };
 }

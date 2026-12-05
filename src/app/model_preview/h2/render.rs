@@ -197,7 +197,8 @@ impl Dx9Game for H2Game {
                 };
                 gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
                 gen3_set_blend(gl, at.blend());
-                for quad in h2.contrails.quads(index, at, view) {
+                let colors = frame.change_colors_of_object(at.object);
+                for quad in h2.contrails.quads(index, at, view, &colors) {
                     draw_sprite_quad(gl, flares, camera, quad.corners, quad.color);
                 }
             }

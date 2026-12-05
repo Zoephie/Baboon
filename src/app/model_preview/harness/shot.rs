@@ -671,7 +671,21 @@ fn paint_shot(
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
         }
+        // Flares' occlusion comes back a frame late (`gl::occlusion`): paint
+        // again, at the same time, while a result is owed, as the viewport
+        // does, so the shot shows them settled. The call log is the last
+        // paint's.
+        super::super::gl::occlusion::take_owed();
         renderer.paint(gl, frame);
+        for _ in 0..4 {
+            if !super::super::gl::occlusion::take_owed() {
+                break;
+            }
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            take_gl_log();
+            renderer.paint(gl, frame);
+        }
         assert_eq!(gl.get_error(), 0, "GL error during the frame");
         // The probe's own calls (a glActiveTexture per unit) are the
         // harness's, not the shot's, so they stay out of its call log.

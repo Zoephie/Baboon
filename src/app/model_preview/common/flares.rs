@@ -6,8 +6,71 @@ use super::math::{cross, dot};
 use super::view::ViewFrame;
 use super::fields::elements;
 use super::named_function::tag_function_at;
+use super::super::functions::{FunctionValues, object_value};
 use blam_tags::{TagFunction, TagStruct};
 use std::sync::Arc;
+
+/// A flare's `time color` or `age color` (`s_editing_function`): a colour
+/// curve run by the clock or the flare's age, or by the object function it
+/// names. Halo 3, ODST, Reach and Halo 4 evaluate it alike
+/// (`lens_flare_evaluate_parameters`: Ares `render_lens_flares.cpp`
+/// 776-810, Reach 0x826a9978, Halo 4 0x83ae9730).
+#[derive(Debug, Clone)]
+pub(in crate::app::model_preview) struct FlareColorCurve {
+    pub(in crate::app::model_preview) function: Arc<TagFunction>,
+    pub(in crate::app::model_preview) input: String,
+}
+
+impl FlareColorCurve {
+    /// The first element of `root`'s block `block`, none where it is empty.
+    pub(in crate::app::model_preview) fn read(root: TagStruct<'_>, block: &str) -> Option<Self> {
+        let first = elements(root, block).into_iter().next()?;
+        Some(Self {
+            function: Arc::new(tag_function_at(&first, "function")?),
+            input: first
+                .read_string_id("input name")
+                .or_else(|| first.read_string_id("Input Variable"))
+                .unwrap_or_default(),
+        })
+    }
+
+    /// The curve's input: the function at `clock` (game time or age), but
+    /// for a flare attached to an object (`attachment_type == 2`) whose
+    /// curve names an input, that object function's value instead, 0 when
+    /// the object lacks it or it is off (`object_get_function_value_simple`).
+    /// A light's or an effect's flare never reads the object.
+    pub(in crate::app::model_preview) fn input(
+        &self,
+        clock: f32,
+        object_attached: bool,
+        values: Option<&FunctionValues>,
+    ) -> f32 {
+        if object_attached && !self.input.is_empty() {
+            object_value(values, &self.input)
+        } else {
+            self.function.evaluate(clock, 0.0)
+        }
+    }
+
+    /// The colour at [`Self::input`], as `evaluate_color(input, 1)`.
+    pub(in crate::app::model_preview) fn at(
+        &self,
+        clock: f32,
+        object_attached: bool,
+        values: Option<&FunctionValues>,
+    ) -> [f32; 3] {
+        let color = self
+            .function
+            .evaluate_color(self.input(clock, object_attached, values), 1.0);
+        [color.red, color.green, color.blue]
+    }
+
+    /// Whether the clock alone changes it: a varying curve not run by an
+    /// object function.
+    pub(in crate::app::model_preview) fn runs_on_the_clock(&self, object_attached: bool) -> bool {
+        (self.input.is_empty() || !object_attached) && self.function.as_constant().is_none()
+    }
+}
 
 /// The `function` of the first element of a flare's curve block `block`
 /// (`time brightness`, `age rotation` …), none where the block is empty.
@@ -208,5 +271,40 @@ mod tests {
             &view,
         );
         assert!((turned - (1.0f32).atan2(-1.0)).abs() < 1e-5, "{turned}");
+    }
+
+    /// WP17a-S2-06: an object attachment's curve that names an input reads
+    /// the object's function, 0 when the object lacks it (not the clock); a
+    /// light's or effect's flare runs on the clock whatever it names.
+    #[test]
+    fn a_flare_color_curve_reads_its_objects_function_only_as_an_attachment() {
+        use blam_tags::TagFunction;
+        use blam_tags::tag_function::{FunctionEncoding, FunctionType, H2Function};
+        let mut identity = H2Function::new(FunctionType::Identity);
+        identity.set_clamp_range(0.0, 1.0).unwrap();
+        let function =
+            TagFunction::parse_encoded(FunctionEncoding::H2, &identity.to_bytes()).unwrap();
+        let curve = FlareColorCurve {
+            function: Arc::new(function),
+            input: "throttle".to_owned(),
+        };
+        let clock = 0.25;
+        let clocked = curve.function.evaluate(clock, 0.0);
+        let none = FunctionValues::default();
+        let some = FunctionValues::from([("throttle".to_owned(), 0.75)]);
+        assert_eq!(curve.input(clock, true, Some(&none)), 0.0, "missing reads 0");
+        assert_eq!(curve.input(clock, true, None), 0.0);
+        assert_eq!(curve.input(clock, true, Some(&some)), 0.75);
+        assert_eq!(curve.input(clock, false, Some(&some)), clocked, "a light's flare");
+        let unnamed = FlareColorCurve {
+            input: String::new(),
+            ..curve.clone()
+        };
+        assert_eq!(unnamed.input(clock, true, Some(&some)), clocked);
+        assert!(!curve.runs_on_the_clock(true) || curve.function.as_constant().is_some());
+        assert_eq!(
+            curve.runs_on_the_clock(false),
+            curve.function.as_constant().is_none()
+        );
     }
 }

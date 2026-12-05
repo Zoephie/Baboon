@@ -155,6 +155,10 @@ pub(in crate::app::model_preview) struct ModelGpuSlot {
     pub(in crate::app::model_preview) flare_textures: Vec<Vec<Option<glow::NativeTexture>>>,
     pub(in crate::app::model_preview) gen3_textures: gen3::pipeline::Gen3SlotTextures,
     pub(in crate::app::model_preview) flare_geometry: Option<u64>,
+    /// Halo 3's, ODST's, Reach's and Halo 4's flares' occlusion queries, by
+    /// flare, read a frame or more late as the games read them.
+    pub(in crate::app::model_preview) flare_occlusion:
+        super::super::gl::occlusion::OcclusionQueries<glow::NativeQuery>,
     pub(in crate::app::model_preview) antenna_textures: Vec<Option<glow::NativeTexture>>,
     pub(in crate::app::model_preview) volume_textures: Vec<Option<glow::NativeTexture>>,
     /// The cheap particles' library's render texture array.
@@ -253,6 +257,7 @@ impl ModelGpuSlot {
                 flare_textures: Vec::new(),
                 gen3_textures: Default::default(),
                 flare_geometry: None,
+                flare_occlusion: Default::default(),
                 simulations: SlotSimulations::default(),
                 antenna_textures: Vec::new(),
                 volume_textures: Vec::new(),
@@ -382,6 +387,9 @@ impl ModelGpuSlot {
             for texture in self.flare_textures.drain(..).flatten().flatten() {
                 gl.delete_texture(texture);
             }
+            // Another geometry's flares are other flares.
+            self.flare_occlusion
+                .clear(&mut super::super::gl::occlusion::GlQueries::new(gl));
             self.flare_textures = frame
                 .preview
                 .gen3

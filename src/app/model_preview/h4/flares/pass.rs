@@ -81,8 +81,9 @@ pub(in crate::app::model_preview) unsafe fn h4_flare_images(
 impl H4Game {
     /// `lens_flares_submit_occlusions` and `lens_flares_render` for the
     /// object's flares, into the bound light target, which holds the
-    /// object's depth. A pane paints on demand, so each patch's count is
-    /// waited for rather than read a frame late.
+    /// object's depth. Each patch's count is read a frame or more late, as
+    /// the game reads it (`gl::occlusion`); the viewport paints again while a
+    /// result is owed.
     ///
     /// # Safety
     ///
@@ -142,6 +143,9 @@ impl H4Game {
             gl.disable(glow::CULL_FACE);
             gl.color_mask(false, false, false, false);
             let mut drawn: Vec<(usize, Vec<H4FlareDraw>)> = Vec::new();
+            let occlusion = &mut core.slots[slot].flare_occlusion;
+            let mut backend = super::super::super::gl::occlusion::GlQueries::new(gl);
+            occlusion.begin_frame(&mut backend);
             for (index, at) in frame.preview.h4.flares.iter().enumerate() {
                 if !shown(index) {
                     continue;
@@ -156,15 +160,19 @@ impl H4Game {
                             [x, y, z, w, 0.0, 0.0]
                         });
                         let strip = [a, d, b, c];
-                        gl.buffer_data_u8_slice(
-                            glow::ARRAY_BUFFER,
-                            slice_bytes(&strip),
-                            glow::STREAM_DRAW,
-                        );
-                        gl.begin_query(glow::SAMPLES_PASSED, flares.queries[0]);
-                        gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
-                        gl.end_query(glow::SAMPLES_PASSED);
-                        let samples = super::super::super::gl::query::samples_passed(gl, flares.queries[0]);
+                        // The last count that came back, 0 before the first.
+                        let samples = occlusion
+                            .sample(&mut backend, index, 1, |queries| {
+                                gl.buffer_data_u8_slice(
+                                    glow::ARRAY_BUFFER,
+                                    slice_bytes(&strip),
+                                    glow::STREAM_DRAW,
+                                );
+                                gl.begin_query(glow::SAMPLES_PASSED, queries[0]);
+                                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                                gl.end_query(glow::SAMPLES_PASSED);
+                            })
+                            .map_or(0, |counts| counts[0]);
                         (samples as f32, patch.expected)
                     });
                 let visibility = at.visibility(passed);

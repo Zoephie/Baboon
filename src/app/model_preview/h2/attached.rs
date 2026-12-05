@@ -36,7 +36,8 @@ pub(in crate::app::model_preview) fn read_h2_features<
     // `object_attach_antennas` runs for the object itself; what it holds
     // brings none.
     if name.is_none() {
-        preview.antennas = super::super::antennas::read_antennas(reader, object, markers);
+        preview.antennas =
+            super::super::antennas::read_antennas(reader, object, markers, frame, None);
     }
     // Particle systems carry the held object's event effects (`firing
     // effect` and the rest), which its owner's panel plays by name.

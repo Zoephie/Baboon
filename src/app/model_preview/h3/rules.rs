@@ -8,6 +8,14 @@ use super::super::particles::ParticleRules;
 pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
     unit_weapons: true,
     textures: true,
+    gen3: Gen3Rules {
+        root_flare_on_node_zero: true,
+        ..Gen3Rules::DEFAULT
+    },
+    particles: ParticleRules {
+        system_streams: true,
+        ..ParticleRules::DEFAULT
+    },
     ..GameRules::DEFAULT
 };
 

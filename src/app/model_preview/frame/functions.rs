@@ -218,7 +218,17 @@ pub(in crate::app::model_preview) fn object_moves(
                             .extension()
                             .is_some_and(|extension| extension.moves())
                         || (material.shield.is_some()
-                            && gen3::pipeline::gen3_shield_showing(function_values))
+                            && gen3::pipeline::gen3_shield_showing(
+                                function_values,
+                                // The opened object's own rule, where its game
+                                // gates per object (Halo 3's and ODST's).
+                                (!data.preview.h3.object_shields.is_empty()).then(|| {
+                                    gen3::pipeline::object_shield_of(
+                                        &data.preview.h3.object_shields,
+                                        0,
+                                    )
+                                }),
+                            ))
                         || (material.decorator
                             && data.preview.decorators.as_ref().is_some_and(|set| set.moves()))
                 })

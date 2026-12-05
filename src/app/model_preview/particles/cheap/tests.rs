@@ -92,6 +92,7 @@ fn emitter(definition: CheapEmitterDefinition, times: Arc<EffectTimes>) -> Cheap
         times,
         event: 0,
         definition: Arc::new(definition),
+        world_oriented: false,
     }
 }
 
@@ -631,6 +632,33 @@ fn only_an_event_with_a_duration_submits_and_scales_as_asked() {
         far.is_none(),
         "150 away by Manhattan distance, past the fade"
     );
+}
+
+/// WP19-a-S4-03: on a node turned a quarter about z and moved up, an
+/// emitter follows the node's place either way, but a `use parent position
+/// but world orientation` one keeps its forward and up unturned.
+#[test]
+fn a_world_oriented_emitter_does_not_turn_with_its_node() {
+    let bones: [[f32; 4]; 3] = [
+        [0.0, -1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 2.0],
+    ];
+    let mut at = emitter(
+        definition(library(vec![kind(0.0, 0.0, 0.0)], [0.0; 4])),
+        times(0.0, 1.0),
+    );
+    let turned = at
+        .submission(None, Some(&bones), [0.0; 3], 0.5, 0.0)
+        .unwrap();
+    assert_eq!(turned.forward, [0.0, 1.0, 0.0]);
+    at.world_oriented = true;
+    let kept = at
+        .submission(None, Some(&bones), [0.0; 3], 0.5, 0.0)
+        .unwrap();
+    assert_eq!((kept.forward, kept.up), ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]));
+    assert_eq!(kept.position, turned.position);
+    assert_eq!(kept.position, [0.0, 0.0, 2.0]);
 }
 
 /// The preview's steps read a tag's function values through the frame that owns them. They

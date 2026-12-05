@@ -193,6 +193,9 @@ pub(crate) struct ParticleField {
     systems: Vec<Arc<ParticleSystem>>,
     /// Per system, per emitter.
     pub(super) running: Vec<Vec<RunningEmitter>>,
+    /// Per system, the system's own random stream its particles' seeds come
+    /// from (see [`SystemSeeding`]).
+    streams: Vec<Random>,
     /// Per system, what particles have started of it.
     pub(super) instances: Vec<Vec<ChildInstance>>,
     /// Per system, where the particles something follows are.
@@ -222,25 +225,101 @@ pub(super) struct ChildInstance {
     /// Halo 2's carried systems: the lifespan of the particle that made it,
     /// over which its age runs to 1, and then it emits no more.
     lifetime: Option<f32>,
+    /// The run's own system stream (see [`SystemSeeding`]).
+    stream: Random,
+}
+
+impl ChildInstance {
+    /// What the run reads in place of its system's effect A and age.
+    pub(super) fn terms(&self) -> RunTerms {
+        RunTerms {
+            effect_a: self.effect_a,
+            lifetime: self.lifetime,
+        }
+    }
 }
 
 /// `particle_block.h`'s limit on systems.
 const MOST_INSTANCES: usize = 320;
 
-fn fresh_emitters(system: &ParticleSystem, seed: u32) -> Vec<RunningEmitter> {
-    let system_seeds = std::array::from_fn(|at| Random(at as u32 + 1 + seed / 7).next());
+/// How a system's random seeds are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::model_preview) enum SystemSeeding {
+    /// Halo 2's and Halo 4's, untraced: the preview's own, each emitter on a
+    /// stream of its own.
+    Indexed,
+    /// Halo 3's, ODST's and Reach's (`c_particle_system::create`, Ares
+    /// `particle_system.cpp` 381-386; Reach 0x82ece4d0): one stream per
+    /// system from `system_seed`, which `event_create_particle_systems` draws
+    /// from the effect's own stream ([`system_seed_from`]). The system's four
+    /// seeds are its first four draws, each location's seed the next draw
+    /// (`add_particle_location`; this is its `location`th), and every
+    /// particle's seeds come after, in emission order across all its
+    /// emitters (`particle_emitter.cpp` 633-635).
+    Stream { system_seed: u32, location: u32 },
+    /// A child system's [`Self::Stream`], seeded anew by each run that makes
+    /// it from the run's own play.
+    StreamPerRun,
+}
+
+/// `(u32)(effect_real_random_range(effect seed, 0, 1) * 4294967295.0f)`:
+/// a system's seed, drawn from its effect's stream.
+pub(in crate::app::model_preview) fn system_seed_from(effect: &mut Random) -> u32 {
+    (effect.range(0.0, 1.0) * 4_294_967_295.0) as u32
+}
+
+/// A system stream's four system seeds, the `location`th location's seed (a
+/// byte, `(u8)(long)(draw * 65535)`, read over 255), and the stream after
+/// them, from which the particles draw.
+pub(in crate::app::model_preview) fn system_stream(
+    system_seed: u32,
+    location: u32,
+) -> ([f32; SYSTEM_SEEDS], f32, Random) {
+    let mut stream = Random(system_seed);
+    let seeds = std::array::from_fn(|_| stream.next());
+    let mut location_seed = 0.0;
+    for _ in 0..=location {
+        location_seed = f32::from((stream.next() * 65_535.0) as i64 as u8) / 255.0;
+    }
+    (seeds, location_seed, stream)
+}
+
+/// A location's emitters fresh, and the system stream they share. `seed`
+/// is the preview's own play of it: a system's index, or a child run's.
+fn fresh_emitters(system: &ParticleSystem, seed: u32) -> (Vec<RunningEmitter>, Random) {
+    let (system_seeds, stream) = match system.seeding {
+        SystemSeeding::Indexed => (
+            std::array::from_fn(|at| Random(at as u32 + 1 + seed / 7).next()),
+            Random(seed),
+        ),
+        SystemSeeding::Stream {
+            system_seed,
+            location,
+        } => {
+            let (seeds, _, stream) = system_stream(system_seed, location);
+            (seeds, stream)
+        }
+        SystemSeeding::StreamPerRun => {
+            let system_seed = system_seed_from(&mut Random(seed));
+            let (seeds, _, stream) = system_stream(system_seed, 0);
+            (seeds, stream)
+        }
+    };
     let emitters = system.emitters.iter().enumerate();
-    emitters
+    let emitters = emitters
         .map(|(index, _)| RunningEmitter {
             particles: Vec::new(),
             made: 0,
             accumulator: 0.0,
             started: false,
             previous: None,
+            // What `initialize_particle` draws from the local generator
+            // (shapes, mirrors, axes) stays each emitter's.
             random: Random(seed.wrapping_mul(977) ^ (index as u32).wrapping_mul(131)),
             system_seeds,
         })
-        .collect()
+        .collect();
+    (emitters, stream)
 }
 
 /// A location's axes, looking along what a particle was doing.
@@ -262,11 +341,10 @@ pub(super) fn axes_along(forward: [f32; 3]) -> [[f32; 3]; 3] {
 /// A particle's birth, death or hit: its id, place and velocity.
 type ParticleEvent = (u64, [f32; 3], [f32; 3]);
 
-/// One step of a location: when it ends (`now`), how long it is (`dt`), and
-/// the height of the ground its particles land on.
+/// One step of a location: how long it is (`dt`), and the height of the
+/// ground its particles land on.
 #[derive(Clone, Copy)]
 struct LocationStep {
-    now: f32,
     dt: f32,
     ground: f32,
 }
@@ -275,8 +353,8 @@ struct LocationStep {
 /// started and ended.
 fn step_location(
     system: &ParticleSystem,
-    emitters: &mut [RunningEmitter],
-    state: Option<ParticleState>,
+    (emitters, stream): (&mut [RunningEmitter], &mut Random),
+    (state, rest): (Option<ParticleState>, ParticleState),
     (origin, axes): ([f32; 3], [[f32; 3]; 3]),
     step: LocationStep,
     (births, deaths, hits): (
@@ -286,15 +364,9 @@ fn step_location(
     ),
     tracks: &mut Vec<ParticleTrack>,
 ) {
-    let LocationStep { now, dt, ground } = step;
+    let LocationStep { dt, ground } = step;
     tracks.clear();
     for (at, (emitter, running)) in system.emitters.iter().zip(emitters).enumerate() {
-        // What was made outlives its event, and goes on falling and landing.
-        let rest = ParticleState {
-            system_age: 1.0,
-            game_time: particle_game_time(system.look.later_look, now),
-            ..Default::default()
-        };
         // The system's seeds are known before its frame is placed, so a
         // `relative direction` or `translational offset` that reads them
         // sees them, as the births and steps below do.
@@ -302,6 +374,12 @@ fn step_location(
             system_seeds: running.system_seeds,
             ..state
         });
+        // What was made outlives its event, and goes on falling and landing,
+        // by the location's `rest` (`resting_state`), with the same seeds.
+        let rest = ParticleState {
+            system_seeds: running.system_seeds,
+            ..rest
+        };
         let frame = emitter_frame(emitter, origin, axes, state.as_ref().unwrap_or(&rest));
         let home = if system.world { origin } else { [0.0; 3] };
         // Deaths and hits are reported where the particle lived: for a local
@@ -321,7 +399,7 @@ fn step_location(
             emitter.pulse(
                 system,
                 state,
-                running,
+                (running, &mut *stream),
                 dt,
                 frame,
                 Births {
@@ -417,6 +495,54 @@ pub(super) fn system_state(
     })
 }
 
+/// What a child run reads in place of its system's own effect A and age: the
+/// effect A it was made with (a death's or hit's `(speed - 0.5)` under
+/// `death_scaled_by_speed`, or the parent's for a carried run), and for a
+/// carried run the lifespan of the particle that made it, over which its age
+/// runs to 1. Halo 2's one evaluator (`sub_5DE890`) reads these off the run's
+/// own effect for the update and the draw alike.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct RunTerms {
+    pub(super) effect_a: f32,
+    pub(super) lifetime: Option<f32>,
+}
+
+impl RunTerms {
+    /// The run's age `since` it began: by its lifetime where it has one,
+    /// held at 1 once that is over, or `otherwise` (its event's).
+    fn system_age(self, since: f32, otherwise: f32) -> f32 {
+        self.lifetime
+            .map_or(otherwise, |lifetime| (since / lifetime).min(1.0))
+    }
+}
+
+/// The state a location reads whether or not it emits, the one the update
+/// steps live particles by once emission stops and the draw reads: Halo 2's
+/// evaluator (`sub_5DE890`) reads `location random` and `system lod` off the
+/// location and the effect scales off the owning effect whatever the
+/// emission does, so nothing here drops to 0 when the event ends. `since` is
+/// the time since the location's onset; `run` is a child run's own terms.
+pub(super) fn resting_state(
+    system: &ParticleSystem,
+    values: Option<&FunctionValues>,
+    run: Option<RunTerms>,
+    (origin, eye): ([f32; 3], [f32; 3]),
+    time: f32,
+    since: f32,
+) -> ParticleState {
+    let event_age = system.times.age(system.event, since).unwrap_or(1.0);
+    let away = minus(origin, eye);
+    ParticleState {
+        system_age: run.map_or(event_age, |run| run.system_age(since, event_age)),
+        game_time: particle_game_time(system.look.later_look, time),
+        effect_a: run.map_or_else(|| object_value(values, &system.scale_by), |run| run.effect_a),
+        effect_b: object_value(values, &system.secondary_by),
+        location_seed: system.location_seed,
+        lod: lod_amount(system.lod, dot(away, away).sqrt()),
+        ..Default::default()
+    }
+}
+
 /// `calc_lod_amount` from the camera. Nothing pulses at none.
 fn with_lod(
     system: &ParticleSystem,
@@ -484,7 +610,7 @@ impl Emitter {
         &self,
         system: &ParticleSystem,
         state: ParticleState,
-        running: &mut RunningEmitter,
+        (running, stream): (&mut RunningEmitter, &mut Random),
         dt: f32,
         frame: ([f32; 3], [[f32; 3]; 3]),
         births: Births<'_>,
@@ -528,7 +654,13 @@ impl Emitter {
                 birth as f32 * between
             };
             let random = &mut running.random;
-            let seeds: [f32; SEEDS] = std::array::from_fn(|_| random.next());
+            // A particle's eight seeds: from the system's stream where the
+            // game keeps one, else the emitter's own.
+            let seeds: [f32; SEEDS] = if system.seeding == SystemSeeding::Indexed {
+                std::array::from_fn(|_| random.next())
+            } else {
+                std::array::from_fn(|_| stream.next())
+            };
             let particle_state = ParticleState {
                 seeds,
                 emission_time: state.system_age,
@@ -874,11 +1006,11 @@ impl ParticleField {
             || self.clock.needs_reset(time)
         {
             self.systems = systems.to_vec();
-            self.running = systems
+            (self.running, self.streams) = systems
                 .iter()
                 .enumerate()
                 .map(|(at, system)| fresh_emitters(system, at as u32))
-                .collect();
+                .unzip();
             self.instances = vec![Vec::new(); systems.len()];
             self.tracks = vec![Vec::new(); systems.len()];
             self.clock.start(time - PRE_ROLL);
@@ -943,24 +1075,25 @@ impl ParticleField {
                         let state = alive
                             .then(|| system_state_stepped(system, None, now, dt, run.start))
                             .flatten();
+                        let terms = run.terms();
                         let state = state.map(|state| ParticleState {
-                            effect_a: run.effect_a,
-                            system_age: run
-                                .lifetime
-                                .map_or(state.system_age, |lifetime| age / lifetime),
+                            effect_a: terms.effect_a,
+                            system_age: terms.system_age(age, state.system_age),
                             ..state
                         });
                         let state = with_lod(system, state, run.origin, eye);
+                        let rest =
+                            resting_state(system, None, Some(terms), (run.origin, eye), now, age);
                         let (place, events) = (
                             (run.origin, run.axes),
                             (&mut births, &mut deaths, &mut hits),
                         );
                         step_location(
                             system,
-                            &mut run.running,
-                            state,
+                            (&mut run.running, &mut run.stream),
+                            (state, rest),
                             place,
-                            LocationStep { now, dt, ground },
+                            LocationStep { dt, ground },
                             events,
                             &mut no_tracks,
                         );
@@ -978,14 +1111,16 @@ impl ParticleField {
                 let state = system_state_stepped(system, scope, now, dt, onset);
                 let (origin, axes) = location(system, bones);
                 let state = with_lod(system, state, origin, eye);
+                let rest = resting_state(system, scope, None, (origin, eye), now, now - onset);
                 let (running, tracks) = (&mut self.running[index], &mut self.tracks[index]);
+                let stream = &mut self.streams[index];
                 let events = (&mut births, &mut deaths, &mut hits);
                 step_location(
                     system,
-                    running,
-                    state,
+                    (running, stream),
+                    (state, rest),
                     (origin, axes),
-                    LocationStep { now, dt, ground },
+                    LocationStep { dt, ground },
                     events,
                     tracks,
                 );
@@ -1039,15 +1174,17 @@ impl ParticleField {
                 let seed = (runs.len() as u32 + 1)
                     .wrapping_mul(index as u32 + 1)
                     .wrapping_add((now * 30.0) as u32);
+                let (running, stream) = fresh_emitters(system, seed);
                 runs.push(ChildInstance {
                     follows,
                     parent,
                     origin: place,
                     axes: axes_along(velocity),
                     start: now,
-                    running: fresh_emitters(system, seed),
+                    running,
                     effect_a,
                     lifetime,
+                    stream,
                 });
             }
         }
@@ -1082,7 +1219,12 @@ impl ParticleField {
         if system.child {
             for run in self.instances.get(index).into_iter().flatten() {
                 let draw = ParticleDraw { onset: run.start, ..draw };
-                system.vertices_at(&run.running, (run.origin, run.axes), draw, &mut vertices);
+                system.vertices_at(
+                    &run.running,
+                    (run.origin, run.axes, Some(run.terms())),
+                    draw,
+                    &mut vertices,
+                );
             }
             return vertices;
         }
@@ -1090,7 +1232,7 @@ impl ParticleField {
             return vertices;
         };
         let (origin, axes) = location(system, draw.bones);
-        system.vertices_at(running, (origin, axes), draw, &mut vertices);
+        system.vertices_at(running, (origin, axes, None), draw, &mut vertices);
         vertices
     }
 
