@@ -1015,7 +1015,7 @@ fn a_looping_clock_wraps_to_the_loop_frame() {
         playing: true,
         pose: Some(std::sync::Arc::new(PreviewAnimationPose {
             loop_frame: 4,
-            ..PreviewAnimationPose::new(0, frames)
+            ..PreviewAnimationPose::new(0, frames, &[])
         })),
         ..Default::default()
     };
