@@ -217,6 +217,51 @@ pub(crate) struct Gen3ObjectShield {
     pub(crate) unit: bool,
     pub(crate) impact_effect: bool,
     pub(crate) settings: Option<Arc<Gen3ShieldSettings>>,
+    /// Its bounding sphere, which the shield impact reads as `bound_sphere`;
+    /// none for what is no object tag (a `.model` opened alone).
+    pub(crate) bound: Option<Gen3BoundSphere>,
+}
+
+/// An object's bounding sphere at rest, as
+/// `object_compute_bounding_sphere_recursive` (halo3.dll 0x1807E47B0; Ares
+/// `objects/objects.cpp` 9663-9713) makes it: the definition's `bounding
+/// offset` through node 0's matrix, and its `bounding radius` (the preview's
+/// objects are unscaled). `center` is in the preview's rest space, carried by
+/// `node`, which the pose moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Gen3BoundSphere {
+    pub(crate) center: [f32; 3],
+    pub(crate) node: usize,
+    pub(crate) radius: f32,
+}
+
+impl Gen3BoundSphere {
+    /// `object`'s sphere, its node 0 placed by `frame` (the object's own
+    /// rest space for the opened object, where attaching puts it for an
+    /// attached one).
+    pub(in crate::app::model_preview) fn read(
+        object: &blam_tags::TagFile,
+        frame: &dyn Fn(
+            &crate::app::model_preview::RenderModelPreviewMarker,
+        ) -> (crate::app::model_preview::common::marker::MarkerFrame, usize),
+    ) -> Option<Self> {
+        let fields = crate::app::editor::object_struct(object)?;
+        let offset = fields.read_point3d("bounding offset");
+        let origin = crate::app::model_preview::RenderModelPreviewMarker {
+            name: String::new(),
+            node_index: 0,
+            position: [offset.x, offset.y, offset.z],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            scale: 1.0,
+            only_under: None,
+        };
+        let (place, node) = frame(&origin);
+        Some(Self {
+            center: place.position,
+            node,
+            radius: fields.read_real("bounding radius").unwrap_or(0.0),
+        })
+    }
 }
 
 impl Gen3ObjectShield {
@@ -227,6 +272,7 @@ impl Gen3ObjectShield {
         group: [u8; 4],
         model: Option<blam_tags::TagStruct<'_>>,
         override_settings: Option<Arc<Gen3ShieldSettings>>,
+        bound: Option<Gen3BoundSphere>,
     ) -> Self {
         Self {
             object,
@@ -239,6 +285,7 @@ impl Gen3ObjectShield {
                 )
             }),
             settings: override_settings,
+            bound,
         }
     }
 }

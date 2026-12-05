@@ -293,7 +293,7 @@ fn hue_matrix(hue: f32) -> Matrix {
 }
 
 /// `s_single_screen_effect_definition`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Gen3ScreenDefinition {
     settings: Gen3ScreenSettings,
     radius: f32,
@@ -312,8 +312,19 @@ struct Gen3ScreenDefinition {
     /// Its tag was last saved before `object falloff` existed.
     predates_object_falloff: bool,
     /// ODST's `shader effect`, with its `render layer` and `sort order`.
-    /// The path is shared with each frame's [`Gen3ScreenShader`].
-    shader: Option<(Arc<str>, ScreenLayer, i32)>,
+    shader: Option<Gen3ScreenShaderRef>,
+}
+
+/// A definition's `shader effect`, as each frame's [`Gen3ScreenShader`] takes
+/// it: the path, shared with it, its `render layer` and `sort order`, and the
+/// preview material it draws with, which [`add_screen_shader_materials`]
+/// records, so a frame never looks the material up by path.
+#[derive(Debug, Clone)]
+struct Gen3ScreenShaderRef {
+    path: Arc<str>,
+    layer: ScreenLayer,
+    order: i32,
+    material: Option<usize>,
 }
 
 /// `render layer`: where `render_screen_shaders` draws a `shader_screen`.
@@ -344,6 +355,8 @@ impl ScreenLayer {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Gen3ScreenShader {
     pub(crate) path: Arc<str>,
+    /// The preview material it draws with ([`add_screen_shader_materials`]).
+    pub(crate) material: Option<usize>,
     pub(crate) alpha: f32,
     layer: ScreenLayer,
     order: i32,
@@ -372,7 +385,7 @@ fn insert_shader(shaders: &mut Vec<Gen3ScreenShader>, shader: Gen3ScreenShader) 
 }
 
 /// ODST's `screen_effect_scalar_object_function_struct`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Gen3ObjectFalloff {
     input: String,
     range: String,
@@ -470,7 +483,7 @@ fn shows_to_no_unit(flagged: impl Fn(&[&str]) -> bool) -> bool {
 fn read_screen_shader(
     reader: &TagReader,
     element: TagStruct<'_>,
-) -> Option<(Arc<str>, ScreenLayer, i32)> {
+) -> Option<Gen3ScreenShaderRef> {
     let path = element
         .read_tag_ref_path("shader effect")
         .filter(|path| !path.is_empty())?;
@@ -478,7 +491,12 @@ fn read_screen_shader(
     let root = tag.root();
     let layer = ScreenLayer::read(root);
     let order = i32::try_from(root.read_int_any("sort order").unwrap_or(0)).unwrap_or(0);
-    Some((path.into(), layer, order))
+    Some(Gen3ScreenShaderRef {
+        path: path.into(),
+        layer,
+        order,
+        material: None,
+    })
 }
 
 fn read_definition(
@@ -683,27 +701,48 @@ pub(in crate::app::model_preview) fn read_h3_screen_effects(
 }
 
 /// Every `shader_screen` these can draw, as materials of no batch, which gives
-/// them the textures and passes of any other.
+/// them the textures and passes of any other; each definition keeps the index
+/// of the one it draws with. The preview's materials only ever grow, so the
+/// index stays the one a frame would find by path (WP16a-36).
 pub(in crate::app::model_preview) fn add_screen_shader_materials(preview: &mut RenderModelPreview) {
     let group = u32::from_be_bytes(*b"rmss");
-    let wanted: Vec<String> = preview
-        .gen3
-        .screen_effects
-        .iter()
-        .flat_map(|effect| effect.definitions.iter())
-        .filter_map(|definition| definition.shader.as_ref().map(|(path, ..)| path.to_string()))
-        .collect();
-    for shader_path in wanted {
-        let present = |material: &RenderModelPreviewMaterial| {
-            material.shader_group == group && material.shader_path == shader_path
+    let materials = &mut preview.materials;
+    // Effects at several markers share their definitions; each shared list is
+    // rebuilt once and shared again.
+    let mut rebuilt: Vec<(*const Vec<Gen3ScreenDefinition>, Arc<Vec<Gen3ScreenDefinition>>)> =
+        Vec::new();
+    for effect in &mut preview.gen3.screen_effects {
+        let unrecorded = |definition: &Gen3ScreenDefinition| {
+            definition
+                .shader
+                .as_ref()
+                .is_some_and(|shader| shader.material.is_none())
         };
-        if !preview.materials.iter().any(present) {
-            preview.materials.push(RenderModelPreviewMaterial {
-                shader_path,
-                shader_group: group,
-                ..Default::default()
-            });
+        if !effect.definitions.iter().any(unrecorded) {
+            continue;
         }
+        let key = Arc::as_ptr(&effect.definitions);
+        if let Some((_, done)) = rebuilt.iter().find(|(known, _)| *known == key) {
+            effect.definitions = Arc::clone(done);
+            continue;
+        }
+        let mut definitions = (*effect.definitions).clone();
+        for shader in definitions.iter_mut().filter_map(|definition| definition.shader.as_mut()) {
+            let present = |material: &RenderModelPreviewMaterial| {
+                material.shader_group == group && *material.shader_path == *shader.path
+            };
+            let at = materials.iter().position(present).unwrap_or_else(|| {
+                materials.push(RenderModelPreviewMaterial {
+                    shader_path: shader.path.to_string(),
+                    shader_group: group,
+                    ..Default::default()
+                });
+                materials.len() - 1
+            });
+            shader.material = Some(at);
+        }
+        effect.definitions = Arc::new(definitions);
+        rebuilt.push((key, Arc::clone(&effect.definitions)));
     }
 }
 
@@ -748,12 +787,13 @@ pub(crate) fn gen3_screen_settings<'a>(
                 let falloff = definition.falloff(distance, angle, age, scope);
                 if falloff > 0.0 {
                     settings.accumulate(&definition.settings, falloff, to_effect);
-                    if let Some((path, layer, order)) = &definition.shader {
+                    if let Some(shader) = &definition.shader {
                         let shader = Gen3ScreenShader {
-                            path: Arc::clone(path),
+                            path: Arc::clone(&shader.path),
+                            material: shader.material,
                             alpha: falloff,
-                            layer: *layer,
-                            order: *order,
+                            layer: shader.layer,
+                            order: shader.order,
                         };
                         insert_shader(&mut shaders, shader);
                     }
@@ -881,6 +921,7 @@ mod tests {
     fn screen_shaders_sort_by_layer_then_order_and_stop_at_the_limit() {
         let shader = |name: &str, layer, order| Gen3ScreenShader {
             path: name.into(),
+            material: None,
             alpha: 1.0,
             layer,
             order,
@@ -1048,6 +1089,7 @@ mod tests {
             assert_eq!(ScreenLayer::read(tag.root()), layer, "{path}");
             let shader = Gen3ScreenShader {
                 path: (*path).into(),
+                material: None,
                 alpha: 1.0,
                 layer,
                 order: 0,
@@ -1163,6 +1205,83 @@ mod tests {
             .gamma(),
             10.0
         );
+    }
+
+    /// WP16a-36: the frame end used to find each screen shader's material by
+    /// scanning the preview's materials for its path every frame. The index
+    /// is recorded once, as the material is added, and is the one that scan
+    /// found: a material already there is reused, a new one is appended, and
+    /// effects sharing definitions keep sharing them.
+    #[test]
+    fn a_screen_shader_carries_the_material_it_draws_with() {
+        let rmss = u32::from_be_bytes(*b"rmss");
+        let screen = |path: &str| Gen3ScreenDefinition {
+            shader: Some(Gen3ScreenShaderRef {
+                path: path.into(),
+                layer: ScreenLayer::PreUi,
+                order: 0,
+                material: None,
+            }),
+            ..timed(0.0, 10.0)
+        };
+        let definitions = Arc::new(vec![screen("fx\\old"), timed(0.0, 10.0), screen("fx\\new")]);
+        let effect = Gen3ScreenEffectAt {
+            object: 0,
+            node: 0,
+            position: [0.0; 3],
+            scale_by: String::new(),
+            times: Arc::new(EffectTimes::of_events(&[([0.0; 2], [10.0; 2])], true)),
+            event: 0,
+            definitions: Arc::clone(&definitions),
+        };
+        let mut preview = RenderModelPreview::default();
+        preview.materials.push(RenderModelPreviewMaterial {
+            shader_path: "shaders\\body".to_owned(),
+            ..Default::default()
+        });
+        preview.materials.push(RenderModelPreviewMaterial {
+            shader_path: "fx\\old".to_owned(),
+            shader_group: rmss,
+            ..Default::default()
+        });
+        preview.gen3.screen_effects = vec![effect.clone(), effect];
+        add_screen_shader_materials(&mut preview);
+        assert_eq!(preview.materials.len(), 3, "fx\\new is added, fx\\old reused");
+        assert_eq!(preview.materials[2].shader_path, "fx\\new");
+        let [first, second] = &preview.gen3.screen_effects[..] else {
+            panic!("two effects");
+        };
+        assert!(
+            Arc::ptr_eq(&first.definitions, &second.definitions),
+            "effects that shared their definitions no longer do"
+        );
+        let found: Vec<_> = first
+            .definitions
+            .iter()
+            .map(|definition| definition.shader.as_ref().map(|shader| shader.material))
+            .collect();
+        assert_eq!(found, [Some(Some(1)), None, Some(Some(2))]);
+        // A second call, as each attached object's read makes, adds nothing.
+        add_screen_shader_materials(&mut preview);
+        assert_eq!(preview.materials.len(), 3);
+        // And each frame's shader carries it.
+        let view = ViewFrame {
+            eye: [0.0, -0.5, 0.0],
+            forward: [0.0, 1.0, 0.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+        };
+        let (_, shaders) = gen3_screen_settings(
+            &preview.gen3.screen_effects[..1],
+            |_| None,
+            &mut EffectOnsets::default(),
+            None,
+            &view,
+            1.0,
+        );
+        let mut materials: Vec<_> = shaders.iter().map(|shader| (&*shader.path, shader.material)).collect();
+        materials.sort_by(|a, b| a.0.cmp(b.0));
+        assert_eq!(materials, [("fx\\new", Some(2)), ("fx\\old", Some(1))]);
     }
 
     #[test]

@@ -110,7 +110,9 @@ impl Gen3State {
                     gen3,
                 );
             }
-            gl.color_mask(true, true, true, false);
+            // The sprites add light and leave the picture's alpha, its
+            // coverage of the background, as the scene left it.
+            PassState::new().color_mask([true, true, true, false]).apply(gl);
             pass.advance(game, uploaded, &mut core.sprites_advanced);
             // Sorted once a frame, the first time its sprites draw: the
             // simulations have stepped by then, and drawing moves nothing a

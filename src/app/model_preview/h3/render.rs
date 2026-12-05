@@ -14,7 +14,7 @@ use super::super::frame::ModelGpuFrame;
 use super::super::gen3::effects::screen::Gen3ScreenSettings;
 use super::super::gen3::pipeline::PictureCopies;
 use super::super::gen3::pipeline::gen3_lighting_constants;
-use super::super::gen3::pipeline::gen3_set_cull;
+use super::super::gl::pass_state::PassState;
 use super::super::gen3::render::Gen3Cx;
 use super::super::gen3::render::{Gen3Batch, Gen3Game};
 use super::super::gen3::sprites::{Gen3Sprite, Gen3Sprites, OwnSortPlace};
@@ -238,10 +238,7 @@ impl Gen3Game for H3Game {
                 None,
                 &NoOwnBinds,
             );
-            gl.bind_vertex_array(Some(cx.core.slots[slot].vertex_array));
-            gl.enable(glow::DEPTH_TEST);
-            gl.depth_func(glow::LEQUAL);
-            gen3_set_cull(gl, frame);
+            back_to_scene_state(cx.core.slots[slot].vertex_array, frame.show_backfaces).apply(gl);
         }
     }
 
@@ -281,5 +278,35 @@ impl Gen3Game for H3Game {
         _size: [i32; 2],
     ) {
         unsafe { self.draw_composite(cx, accumulation, bloom, screen) }
+    }
+}
+
+/// What the self shadow's apply hands the passes after it: the model's
+/// vertices, the depth tested as the scene tests it, and faces culled as the
+/// model shows them (`gen3_set_cull`'s rule).
+fn back_to_scene_state(vertex_array: glow::NativeVertexArray, show_backfaces: bool) -> PassState {
+    PassState::new()
+        .bind_vertex_array(vertex_array)
+        .enable(glow::DEPTH_TEST)
+        .depth_func(glow::LEQUAL)
+        .cull_back_unless(show_backfaces)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WP16b-28: the hand-back after the self shadow, as raw calls and
+    /// `gen3_set_cull` made it, now one named `PassState`: the same calls, in
+    /// the same order.
+    #[test]
+    fn the_self_shadow_hands_back_the_scene_state() {
+        use crate::app::model_preview::gl::pass_state::StateCall::*;
+        let array = glow::NativeVertexArray(std::num::NonZeroU32::new(3).unwrap());
+        let start = [BindVertexArray(Some(array)), Enable(glow::DEPTH_TEST), DepthFunc(glow::LEQUAL)];
+        let culled: Vec<_> = start.into_iter().chain([Enable(glow::CULL_FACE), CullFace(glow::BACK)]).collect();
+        assert_eq!(back_to_scene_state(array, false).calls(), culled);
+        let shown: Vec<_> = start.into_iter().chain([Disable(glow::CULL_FACE)]).collect();
+        assert_eq!(back_to_scene_state(array, true).calls(), shown);
     }
 }

@@ -90,10 +90,10 @@ impl Gen3State {
         size: [i32; 2],
     ) {
         unsafe {
-            if self.distortion_program.is_none() {
-                self.distortion_program = screen_program(gl, DISTORTION_FRAGMENT).map(Linked::new);
-            }
-            let (Some(linked), Some(targets)) = (self.distortion_program.as_ref(), self.targets.as_ref())
+            let linked = self
+                .distortion_program
+                .get_or_insert_with(|| screen_program(gl, DISTORTION_FRAGMENT).map(Linked::new));
+            let (Some(linked), Some(targets)) = (linked.as_ref(), self.targets.as_ref())
             else {
                 return;
             };
@@ -204,12 +204,10 @@ impl Gen3State {
                 &copies,
             );
             for shader in shaders.iter().filter(|shader| shader.at_frame_end()) {
-                let screen = u32::from_be_bytes(*b"rmss");
-                let found = frame.preview.materials.iter().position(|material| {
-                    material.shader_group == screen && material.shader_path == *shader.path
-                });
+                // Recorded as the material was added (WP16a-36), not looked
+                // up by path each frame.
                 let textures = frame.textures.as_ref();
-                let material = found.and_then(|at| {
+                let material = shader.material.and_then(|at| {
                     textures?
                         .get(at)?
                         .gen3
@@ -238,10 +236,10 @@ impl Gen3State {
                 gl.color_mask(true, true, true, false);
             }
             if let Some((spread, cover)) = blur {
-                if self.blur_program.is_none() {
-                    self.blur_program = screen_program(gl, BLUR_FRAGMENT).map(Linked::new);
-                }
-                if let Some(linked) = self.blur_program.as_ref() {
+                let linked = self
+                    .blur_program
+                    .get_or_insert_with(|| screen_program(gl, BLUR_FRAGMENT).map(Linked::new));
+                if let Some(linked) = linked.as_ref() {
                     let program = linked.program;
                     let picture = linked.location(gl, "picture");
                     let spread_at = linked.location(gl, "spread");

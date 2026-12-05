@@ -61,7 +61,7 @@ fn a_halo_3_shield_shows_by_its_own_objects_type_and_model() {
     let over = values(OVERSHIELD, 2.5);
     let object = |group: &[u8; 4], impact_effect: bool| Gen3ObjectShield {
         impact_effect,
-        ..Gen3ObjectShield::read(1, *group, None, None)
+        ..Gen3ObjectShield::read(1, *group, None, None, None)
     };
     let biped = object(b"bipd", true);
     assert!(gen3_shield_showing(Some(&damaged), Some(&biped)));
@@ -137,15 +137,35 @@ fn a_turn_moves_the_bright_side_and_keeps_the_sky_and_the_energy() {
     assert!((turned[0][4] - DEFAULT_PROBE[0][4]).abs() > 0.01);
 }
 
-/// A screen shader's `alpha` overlay used to be rebuilt inside the uniform loop: every
-/// name the pass carried paid a whole-map clone and a re-keyed `"alpha"` (the audit's
-/// WP16a-03). `draw_pass` now builds it once, before that loop, through `screen_overlay`.
-/// What this test pins is the overlay itself: the map it returns is exactly the one the
-/// loop used to make, its `alpha` reaches the animations, and the copy is skipped when
-/// no animation could read it. The hoist is structural (the call sits outside the
-/// uniform loop); `draw_pass` needs a GL context, so no headless test watches it.
+/// The row comes from the uniform's name in the kit's shader, so one past
+/// the ten lighting constants is left unset rather than panicking.
 #[test]
-fn a_screen_shader_overlay_is_the_old_map_and_copies_only_for_an_animation() {
+fn a_lighting_constant_past_the_tenth_row_is_unset() {
+    use super::super::super::{
+        ModelPreviewState, RenderModelPreview, frame::build_frame, model_preview_data,
+    };
+    let preview = RenderModelPreview {
+        game: Some(crate::core::game::GameId::Halo3),
+        ..Default::default()
+    };
+    let data = model_preview_data(String::new(), String::new(), preview, Vec::new());
+    let rect = eframe::egui::Rect::from_min_size(
+        eframe::egui::Pos2::ZERO,
+        eframe::egui::vec2(64.0, 64.0),
+    );
+    let frame = build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
+    assert!(frame_value(&frame, "p_lighting_constant_9", [64, 64]).is_some());
+    assert!(frame_value(&frame, "p_lighting_constant_10", [64, 64]).is_none());
+}
+
+/// A screen shader's `alpha` overlay used to be rebuilt inside the uniform loop: every
+/// name the pass carried paid a whole-map clone and a re-keyed `"alpha"` — twelve frames
+/// of a nine-uniform pass copied the object's function values 108 times (the audit's
+/// WP16a-03). The hoist: one build per pass; the map it returns is exactly the one the
+/// loop used to make, its `alpha` reaches the animations, and the copy is gated on there
+/// being an animation to read it.
+#[test]
+fn a_screen_shader_overlays_its_alpha_once_a_pass() {
     use super::super::super::{
         frame::build_frame, functions::copied_function_values, functions::function_value_copies,
         functions::FunctionValues, model_preview_data, ModelGpuFrame, ModelPreviewState,
@@ -224,6 +244,27 @@ fn a_screen_shader_overlay_is_the_old_map_and_copies_only_for_an_animation() {
     assert_eq!(read(Some(&overlay))[0], 0.5, "the overlaid alpha never reaches the animation");
     assert_eq!(read(frame.function_values_of(0))[0], 1.0, "and without the overlay the frame's own alpha is what reads");
 
+    // Twelve frames of one pass, hoisted, against the same twelve frames run the way
+    // the loop used to: one map per pass, where a nine-uniform pass used to pay nine.
+    let before = function_value_copies();
+    for _ in 0..12 {
+        let overlay = screen_overlay(&frame, 0, &animated, Some(0.5));
+        let _values = overlay.as_ref().or_else(|| frame.function_values_of(0));
+    }
+    let per_pass = function_value_copies() - before;
+    let before = function_value_copies();
+    for _ in 0..12 {
+        for _ in 0..9 {
+            let _values = screen_overlay(&frame, 0, &animated, Some(0.5));
+        }
+    }
+    let per_uniform = function_value_copies() - before;
+    assert_eq!(
+        (per_pass, per_uniform),
+        (12, 108),
+        "twelve frames of a nine-uniform screen pass copied the object's values {per_uniform} times; once a pass is twelve"
+    );
+
     // The gate: the copy is the overlay's, and the overlay is the animations'.
     let before = function_value_copies();
     assert!(
@@ -234,23 +275,50 @@ fn a_screen_shader_overlay_is_the_old_map_and_copies_only_for_an_animation() {
     assert_eq!(function_value_copies(), before, "a skipped overlay still copied the map");
 }
 
-/// The row comes from the uniform's name in the kit's shader, so one past
-/// the ten lighting constants is left unset rather than panicking.
+/// WP16a-22: a frame whose targets cannot be made tried again the next frame,
+/// allocating and freeing them sixty times a second. A failure is remembered
+/// for what it was made for; a new size (or depth renderbuffer) tries again,
+/// and a success forgets the failure.
 #[test]
-fn a_lighting_constant_past_the_tenth_row_is_unset() {
-    use super::super::super::{
-        ModelPreviewState, RenderModelPreview, frame::build_frame, model_preview_data,
+fn a_failed_make_is_not_retried_until_its_key_changes() {
+    use crate::app::model_preview::gl::target::FailedAt;
+    let mut failed = FailedAt::default();
+    let mut tries = 0;
+    let mut attempt = |failed: &mut FailedAt<[i32; 2]>, size, works: bool| {
+        failed.make(size, || {
+            tries += 1;
+            works.then_some(())
+        })
     };
-    let preview = RenderModelPreview {
-        game: Some(crate::core::game::GameId::Halo3),
-        ..Default::default()
+    assert_eq!(attempt(&mut failed, [64, 64], false), None);
+    assert_eq!(attempt(&mut failed, [64, 64], true), None, "retried at the size that failed");
+    assert_eq!(attempt(&mut failed, [128, 64], true), Some(()), "a new size is not tried");
+    assert_eq!(attempt(&mut failed, [64, 64], true), Some(()), "the success did not forget the failure");
+    drop(attempt);
+    assert_eq!(tries, 3);
+}
+
+/// WP16-a-S4-03: `bound_sphere` was the merged preview's bounds for every
+/// object. Each object takes its own definition's sphere, posed by the node
+/// that carries it, and the opened object's grows to hold what is attached
+/// under it, as `object_compute_bounding_sphere_recursive` grows an ultimate
+/// parent's.
+#[test]
+fn each_object_bounds_its_shield_with_its_own_sphere() {
+    use super::super::shaders::Gen3BoundSphere;
+    let object = |object: u8, center: [f32; 3], node: usize, radius: f32| Gen3ObjectShield {
+        bound: Some(Gen3BoundSphere { center, node, radius }),
+        ..Gen3ObjectShield::read(object, *b"bipd", None, None, None)
     };
-    let data = model_preview_data(String::new(), String::new(), preview, Vec::new());
-    let rect = eframe::egui::Rect::from_min_size(
-        eframe::egui::Pos2::ZERO,
-        eframe::egui::vec2(64.0, 64.0),
-    );
-    let frame = build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
-    assert!(frame_value(&frame, "p_lighting_constant_9", [64, 64]).is_some());
-    assert!(frame_value(&frame, "p_lighting_constant_10", [64, 64]).is_none());
+    let shields = [object(0, [0.0, 0.0, 1.0], 0, 1.0), object(1, [3.0, 0.0, 1.0], 2, 0.5)];
+    assert_eq!(gen3_bound_sphere(&shields, 1, None), Some([3.0, 0.0, 1.0, 0.5]), "an attached object's own");
+    assert_eq!(gen3_bound_sphere(&shields, 0, None), Some([0.0, 0.0, 1.0, 3.5]), "the opened one holds the attached one");
+    assert_eq!(gen3_bound_sphere(&shields, 2, None), None, "an object the load kept no sphere for");
+    // Node 2 moved 4 along y: the attached sphere follows, and the opened
+    // one grows to reach it.
+    let rest = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    let moved = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 4.0], [0.0, 0.0, 1.0, 0.0]];
+    let bones: Vec<[f32; 4]> = [rest, rest, moved].into_iter().flatten().collect();
+    assert_eq!(gen3_bound_sphere(&shields, 1, Some(&bones)), Some([3.0, 4.0, 1.0, 0.5]));
+    assert_eq!(gen3_bound_sphere(&shields, 0, Some(&bones)), Some([0.0, 0.0, 1.0, 5.5]));
 }

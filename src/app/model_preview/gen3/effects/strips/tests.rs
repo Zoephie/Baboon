@@ -566,3 +566,36 @@ fn profiles_age_out() {
     running.update(&contrail, &state, 0.25);
     assert!(running.profiles.is_empty());
 }
+
+/// WP16-a-S4-04: a beam's end was the first marker of its name wherever it
+/// hung. It is the one under the start's region and permutation, else one
+/// under any, else the first; and `root` on a model without a `root` marker
+/// still lands, on the object's origin, as a start's does.
+#[test]
+fn a_beam_ends_at_the_marker_under_its_starts_permutation() {
+    use crate::app::model_preview::RenderModelPreviewMarker;
+    let marker = |name: &str, x: f32, under: Option<(&str, &str)>| RenderModelPreviewMarker {
+        name: name.to_owned(),
+        node_index: 0,
+        position: [x, 0.0, 0.0],
+        axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        scale: 1.0,
+        only_under: under.map(|(region, permutation)| (region.to_owned(), permutation.to_owned())),
+    };
+    let ends = [
+        marker("tip", 1.0, Some(("barrel", "short"))),
+        marker("tip", 2.0, None),
+        marker("tip", 3.0, Some(("barrel", "long"))),
+    ];
+    let x = |start: &RenderModelPreviewMarker| beam_end(&ends, start).map(|end| end.position[0]);
+    assert_eq!(x(&marker("muzzle", 0.0, Some(("barrel", "long")))), Some(3.0), "the start's own permutation");
+    assert_eq!(x(&marker("muzzle", 0.0, Some(("barrel", "other")))), Some(2.0), "one under any");
+    assert_eq!(x(&marker("muzzle", 0.0, None)), Some(2.0), "a start under any takes one under any");
+    assert_eq!(beam_end(&ends[..1], &marker("muzzle", 0.0, None)).map(|end| end.position[0]), Some(1.0), "else the first");
+    assert!(beam_end(&[], &marker("muzzle", 0.0, None)).is_none());
+
+    // `root` answers on a model with no `root` marker, through `part_markers`.
+    let roots = crate::app::model_preview::effects::part_markers(&ends, "root", false);
+    let end = beam_end(&roots, &marker("muzzle", 0.0, None)).expect("root always lands");
+    assert_eq!(end.position, [0.0; 3]);
+}

@@ -26,8 +26,14 @@ pub(in crate::app::model_preview) fn cloth_alone<
     true
 }
 
-/// An attached object's particle systems, renamed after it, then the strips
-/// they carry, then its own strips, as Halo 3, ODST and Reach add them.
+/// An object's particle systems, renamed after it when it is attached, then
+/// its own strips, then the strips its particles carry, as Halo 3, ODST and
+/// Reach add them. The game keeps no list order between the two kinds -- the
+/// transparency renderer sorts contrails by layer and depth (Ares
+/// `render_transparents.cpp` 582-680), and `gen3::sprites` sorts them by
+/// layered distance, stably -- so the order here only settles exact ties, and
+/// it is creation order: an object's own contrails are made with its
+/// attachments, a carried one only once a particle has spawned (WP16b-06).
 pub(in crate::app::model_preview) fn read_gen3_particles_and_strips<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
@@ -46,12 +52,12 @@ pub(in crate::app::model_preview) fn read_gen3_particles_and_strips<
     let particles: Vec<_> = named(particles, name).map(Arc::new).collect();
     let carried = super::super::particles::carried_strips(&particles);
     preview.particles.extend(particles);
-    preview.gen3.strips.extend(carried);
     let strips = super::effects::strips::read_h3_strips(reader, object, owner, markers, frame);
     preview
         .gen3
         .strips
         .extend(named(strips, name).map(Arc::new));
+    preview.gen3.strips.extend(carried);
 }
 
 /// An attached object's screen effects, and the materials their shaders

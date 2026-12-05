@@ -1,4 +1,5 @@
-//! What hangs on a Halo 3 or ODST object attached to another.
+//! What hangs on a Halo 3 or ODST object attached to another, or on the one
+//! opened (`name` none; `h3::object` adds what is only its own).
 
 use super::super::cloth::ClothGame;
 use super::super::gen3::attached::{
@@ -48,6 +49,7 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
             object.header.group_tag.to_be_bytes(),
             model.as_ref().map(|model| model.root()),
             settings,
+            super::super::gen3::shaders::Gen3BoundSphere::read(object, frame),
         ));
 
     let lights = super::super::h3::lights::read_h3_lights(reader, object, owner, markers, frame);

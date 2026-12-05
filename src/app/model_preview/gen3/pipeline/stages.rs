@@ -78,6 +78,7 @@ pub(in crate::app::model_preview) fn object_shield_of(
         unit: false,
         impact_effect: false,
         settings: None,
+        bound: None,
     };
     shields
         .iter()
@@ -91,6 +92,51 @@ pub(in crate::app::model_preview) fn object_shield_of(
 pub(in crate::app::model_preview) struct ShieldImpactDraw<'a> {
     pub(in crate::app::model_preview) settings: &'a Gen3ShieldSettings,
     pub(in crate::app::model_preview) object: Option<&'a Gen3ObjectShield>,
+    /// The object's `bound_sphere`, posed ([`gen3_bound_sphere`]).
+    pub(in crate::app::model_preview) bound: Option<[f32; 4]>,
+}
+
+/// Object `object`'s `bound_sphere` (center and radius) where `bones` pose
+/// it, as `render_shield_impact_mesh_part` hands the shield impact its own
+/// object's sphere (Ares `render/render_objects.cpp` 1320,
+/// `visibility_render_objects.cpp` 513-516). An object's sphere grows to hold
+/// every object attached under it (`object_compute_bounding_sphere_recursive`,
+/// Ares `objects/objects.cpp` 9696-9712); the preview's attached objects all
+/// hang under the opened one, object 0. None when the object has no sphere.
+pub(in crate::app::model_preview) fn gen3_bound_sphere(
+    shields: &[Gen3ObjectShield],
+    object: u8,
+    bones: Option<&[[f32; 4]]>,
+) -> Option<[f32; 4]> {
+    let posed = |shield: &Gen3ObjectShield| {
+        let bound = shield.bound?;
+        let center = super::super::super::common::view::posed_on(
+            bound.node,
+            bound.center,
+            [1.0, 0.0, 0.0],
+            bones,
+        )
+        .0;
+        Some((center, bound.radius))
+    };
+    let (center, mut radius) = shields
+        .iter()
+        .find(|shield| shield.object == object)
+        .and_then(posed)?;
+    if object == 0 {
+        for (child, child_radius) in shields
+            .iter()
+            .filter(|shield| shield.object != 0)
+            .filter_map(posed)
+        {
+            let distance = (0..3)
+                .map(|axis| (child[axis] - center[axis]).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            radius = radius.max(distance + child_radius);
+        }
+    }
+    Some([center[0], center[1], center[2], radius])
 }
 
 /// `shield_dynamic_quantities`, as `render_shield_impact_mesh_part` (halo3.dll
@@ -379,7 +425,14 @@ impl Gen3State {
                         let quantities = gen3_shield_quantities(frame.time, values, object);
                         gl.uniform_4_f32_slice(location.as_ref(), &quantities);
                     }
-                    if name == "bound_sphere" {
+                    if name == "bound_sphere"
+                        && let Some(sphere) = shield.and_then(|shield| shield.bound)
+                    {
+                        gl.uniform_4_f32_slice(location.as_ref(), &sphere);
+                    } else if name == "bound_sphere" {
+                        // No object sphere (a game that keeps none per
+                        // object, or a `.model` opened alone): the preview's
+                        // own bounds.
                         let (low, high) = (frame.preview.bounds_min, frame.preview.bounds_max);
                         let center: [f32; 3] =
                             std::array::from_fn(|axis| (low[axis] + high[axis]) * 0.5);
@@ -659,8 +712,10 @@ impl Gen3State {
                 {
                     evicted.delete(gl);
                 }
-                self.targets = take_sized(&mut core.gen3_targets, fits)
-                    .or_else(|| Gen3Targets::new(gl, size, depth));
+                let failed = &mut self.targets_failed;
+                self.targets = take_sized(&mut core.gen3_targets, fits).or_else(|| {
+                    failed.make((size, depth), || Gen3Targets::new(gl, size, depth))
+                });
             }
             let Some(targets) = self.targets.as_ref() else {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
@@ -1190,7 +1245,11 @@ impl Gen3State {
                         .as_ref()
                         .filter(|_| settings.procedural)
                         .unwrap_or(&shield.pass);
-                    let shield = Some(ShieldImpactDraw { settings, object });
+                    let bound = shields.and_then(|shields| {
+                        let owner = object.map_or(0, |object| object.object);
+                        gen3_bound_sphere(shields, owner, frame.bones.as_deref().map(Vec::as_slice))
+                    });
+                    let shield = Some(ShieldImpactDraw { settings, object, bound });
                     self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, shield);
                 }
             }

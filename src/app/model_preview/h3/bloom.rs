@@ -4,7 +4,7 @@
 //! ahead of its tone curve.
 
 use super::super::gl::chain::{ScreenChain, SurfaceSet};
-use super::super::gl::target::ColorTarget;
+use super::super::gl::target::{ColorTarget, FailedAt};
 use eframe::glow::{self, HasContext};
 
 /// `globals\default.camera_fx_settings`.
@@ -33,6 +33,9 @@ fn level_sizes(frame: [i32; 2]) -> [[i32; 2]; 6] {
 pub(in crate::app::model_preview) struct H3Bloom {
     chain: ScreenChain,
     levels: Option<Levels>,
+    /// The frame size the levels last failed at, not asked for again every
+    /// frame, as Reach's are not.
+    failed: FailedAt<[i32; 2]>,
 }
 
 impl H3Bloom {
@@ -47,6 +50,7 @@ impl H3Bloom {
             Some(Self {
                 chain: ScreenChain::with_fragment(gl, FRAGMENT, nothing)?,
                 levels: None,
+                failed: FailedAt::default(),
             })
         }
     }
@@ -111,7 +115,7 @@ impl H3Bloom {
         frame: [i32; 2],
     ) -> Option<glow::NativeTexture> {
         unsafe {
-            Levels::ensure(&mut self.levels, gl, frame, level_sizes);
+            Levels::ensure_once(&mut self.levels, &mut self.failed, gl, frame, level_sizes);
             let levels = self.levels.as_ref()?;
             let run = self.chain.begin(gl, vertex_array, accumulation);
             let point = BLOOM_POINT_EXPOSURE * BLOOM_POINT;

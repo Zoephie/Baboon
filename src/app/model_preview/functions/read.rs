@@ -113,9 +113,10 @@ pub(crate) fn function_value_copies() -> usize {
 /// `Option::cloned`, counted under `cfg(test)` — the shape a step used to take on every
 /// frame: once per particle system, per emitter list, per strip field, keys allocated each
 /// time. Nothing on a draw path should call it; a caller that truly has to hold a map past
-/// the frame it read it in can. There is exactly one such caller in production — the
-/// screen shader's `alpha` overlay in `gen3::pipeline`, which owns its copy — so the
-/// function is no longer test-only, and the one allowed copy is the one the tests count.
+/// the frame it read it in can, and there is exactly one such caller in production — the
+/// screen shader's `alpha` overlay in `gen3::pipeline` — which is why the counting lives
+/// here rather than behind `cfg(test)`: the tests that keep the frame paths quiet have to
+/// be able to watch the one copy that is allowed.
 pub(crate) fn copied_function_values(values: Option<&FunctionValues>) -> Option<FunctionValues> {
     #[cfg(test)]
     FUNCTION_VALUE_COPIES.with(|copies| copies.set(copies.get() + 1));

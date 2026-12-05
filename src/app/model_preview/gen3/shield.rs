@@ -21,6 +21,7 @@ use super::shaders::Gen3Pass;
 use super::state::Gen3State;
 use crate::app::model_preview::common::named_function::NamedFunction;
 use crate::app::model_preview::gl::blit::blit_depth;
+use crate::app::model_preview::gl::pass_state::PassState;
 use crate::core::shader_translate::SamplerKind;
 use eframe::glow::{self, HasContext as _};
 
@@ -486,15 +487,7 @@ impl Gen3State {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(targets.accumulation_framebuffer));
                 self.depth_copy = Some(targets.depth_copy);
             }
-            gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
-            gl.enable(glow::DEPTH_TEST);
-            gl.depth_func(glow::LEQUAL);
-            gl.depth_mask(false);
-            gl.disable(glow::CULL_FACE);
-            gl.enable(glow::BLEND);
-            gl.blend_equation(glow::FUNC_ADD);
-            gl.blend_func(glow::ONE, glow::ONE);
-            gl.color_mask(true, true, true, true);
+            shield_pass_state(core.slots[slot].vertex_array).apply(gl);
             self.pass_values.set(
                 values
                     .iter()
@@ -510,9 +503,47 @@ impl Gen3State {
     }
 }
 
+/// What the shield impact draws with: the model's vertices, tested against
+/// the depth drawn so far without writing it, both faces, added in every
+/// channel (`_alpha_blend_additive`, Ares `render_objects.cpp` 1310).
+fn shield_pass_state(vertex_array: glow::NativeVertexArray) -> PassState {
+    PassState::new()
+        .bind_vertex_array(vertex_array)
+        .enable(glow::DEPTH_TEST)
+        .depth_func(glow::LEQUAL)
+        .depth_mask(false)
+        .disable(glow::CULL_FACE)
+        .enable(glow::BLEND)
+        .blend_equation(glow::FUNC_ADD)
+        .blend_func(glow::ONE, glow::ONE)
+        .color_mask([true, true, true, true])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WP16b-28: the shield pass's state, as raw calls made it, now a named
+    /// `PassState`: the same calls, in the same order.
+    #[test]
+    fn the_shield_pass_adds_over_the_depth_without_writing_it() {
+        use crate::app::model_preview::gl::pass_state::StateCall::*;
+        let array = glow::NativeVertexArray(std::num::NonZeroU32::new(7).unwrap());
+        assert_eq!(
+            shield_pass_state(array).calls(),
+            [
+                BindVertexArray(Some(array)),
+                Enable(glow::DEPTH_TEST),
+                DepthFunc(glow::LEQUAL),
+                DepthMask(false),
+                Disable(glow::CULL_FACE),
+                Enable(glow::BLEND),
+                BlendEquation(glow::FUNC_ADD),
+                BlendFunc(glow::ONE, glow::ONE),
+                ColorMask([true, true, true, true]),
+            ]
+        );
+    }
     use crate::app::export::geometry::load_referenced_tag_from_source;
     use crate::core::source::TagSource;
 

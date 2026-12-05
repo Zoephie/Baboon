@@ -75,13 +75,18 @@ pub(in crate::app::model_preview) struct Gen3State {
     pub(in crate::app::model_preview) light: Option<PassLight>,
     /// Whether this frame's particles drew any distortion to apply.
     pub(in crate::app::model_preview) distorted: bool,
-    /// `apply_distortions`' program.
-    pub(in crate::app::model_preview) distortion_program: Option<crate::app::model_preview::gl::program::Linked>,
+    /// `apply_distortions`' program: `None` until first asked for, then what
+    /// building it came to, a failure too, so it is not asked again.
+    pub(in crate::app::model_preview) distortion_program: Option<Option<crate::app::model_preview::gl::program::Linked>>,
+    /// The scene size and depth renderbuffer `Gen3Targets::new` last failed
+    /// at, not retried each frame.
+    pub(in crate::app::model_preview) targets_failed:
+        crate::app::model_preview::gl::target::FailedAt<([i32; 2], eframe::glow::NativeRenderbuffer)>,
     /// This frame's copy of the H3 scene's depth, for soft particles; set
     /// only while an H3 picture draws its sprites.
     pub(in crate::app::model_preview) depth_copy: Option<glow::NativeTexture>,
-    /// The screen effects' blur program.
-    pub(in crate::app::model_preview) blur_program: Option<crate::app::model_preview::gl::program::Linked>,
+    /// The screen effects' blur program, kept as `distortion_program` is.
+    pub(in crate::app::model_preview) blur_program: Option<Option<crate::app::model_preview::gl::program::Linked>>,
     /// Where a decorator set's `a_position`, `a_texcoord` and `a_normal`
     /// landed in the program they were last asked of.
     pub(in crate::app::model_preview) decorator_attributes: Option<(glow::NativeProgram, [Option<u32>; 3])>,
@@ -122,6 +127,7 @@ impl Default for Gen3State {
             light: Default::default(),
             distorted: Default::default(),
             distortion_program: Default::default(),
+            targets_failed: Default::default(),
             depth_copy: Default::default(),
             blur_program: Default::default(),
             decorator_attributes: Default::default(),
