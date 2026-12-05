@@ -180,32 +180,41 @@ impl Baboon {
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn ensure_tag_loading(&mut self, key: String, ctx: &egui::Context) {
-        self.load_tag_in(self.model.active, key, ctx, false);
+        let _ = self.load_tag_in(self.model.active, key, ctx, false);
     }
 
     /// Reload without dropping the displayed document: pane height and scroll
     /// stay stable while the fresh bytes are read in the background.
-    pub(in crate::app) fn load_tag_in(&mut self, kit_index: usize, key: String, ctx: &egui::Context, reload: bool) {
+    ///
+    /// The entry is the kit's ([`Kit::entry_for_key`](crate::app::kits::Kit::entry_for_key)):
+    /// the source's lists, then favorites, then an open tag whose file went.
+    /// Returns whether a read started, so a caller that records why it asked
+    /// (a changed-on-disk reload) records it only for a read that will land.
+    pub(in crate::app) fn load_tag_in(&mut self, kit_index: usize, key: String, ctx: &egui::Context, reload: bool) -> bool {
+        let Some(entry) = self.model.kits[kit_index].entry_for_key(&key).cloned() else {
+            return false;
+        };
+        self.load_entry_in(kit_index, key, entry, ctx, reload)
+    }
+
+    /// [`Self::load_tag_in`] for an entry the caller already resolved: one
+    /// whose only record was a notice the caller has just cleared (a deleted
+    /// file put back after the index forgot it).
+    pub(in crate::app) fn load_entry_in(
+        &mut self,
+        kit_index: usize,
+        key: String,
+        entry: TagEntry,
+        ctx: &egui::Context,
+        reload: bool,
+    ) -> bool {
         if (!reload && self.model.kits[kit_index].parsed_tags.contains_key(&key))
             || self.model.kits[kit_index].loading_tags.contains(&key)
         {
-            return;
+            return false;
         }
         let Some(source) = self.model.kits[kit_index].source.as_ref() else {
-            return;
-        };
-        // Check both the lazily-loaded entries and the full scan set (all_entries).
-        // Flat search results reference all_entries, which may not overlap with entries.
-        let Some(entry) = source
-            .entry_for_key(&key)
-            .or_else(|| {
-                self.model.kits[kit_index].active_favorite_entries
-                    .iter()
-                    .find(|e| e.key == key)
-            })
-            .cloned()
-        else {
-            return;
+            return false;
         };
         // A new tag reaching here has lost its document and its project overlay
         // (`select_entry` tries the overlay first), so there is nothing left to
@@ -215,7 +224,7 @@ impl Baboon {
             let kit = kit_index;
             self.forget_new_container_entry(kit, &key);
             self.model.info(format!("The unsaved new tag {} was discarded", entry.display_path));
-            return;
+            return false;
         }
         let source_kind = source.source.clone();
         let kit = self.model.kits[kit_index].id;
@@ -237,6 +246,7 @@ impl Baboon {
                 result: Err(error),
             },
         );
+        true
     }
 
     /// Take a tag a tool has just rewritten on disk (a reimport) into the
