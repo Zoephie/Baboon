@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 
-use super::super::common::fields::{elements, has_flag};
+use super::super::common::fields::{elements, function_slot_of, has_flag};
 use super::super::common::image::Image;
 use super::super::common::view::{ViewFrame, posed_on};
 use super::super::effects::marker_name;
@@ -115,6 +115,10 @@ pub(crate) struct H2ContrailAt {
     blend: Gen3Blend,
     states: Arc<Vec<PointState>>,
     bitmap: Option<Arc<Image>>,
+    /// The attachment's `change color` channel, which tints every point's
+    /// colour; none when it names none or the contrail sets `dont't inherit
+    /// object change color`.
+    change_color: Option<usize>,
 }
 
 /// Which way a contrail's ribbon lies across its points.
@@ -216,6 +220,11 @@ pub(in crate::app::model_preview) fn read_h2_contrails(
             .map(Arc::new);
         let states = Arc::new(states);
         let name = marker_name(attachment, "marker");
+        // `contrail_vertex_builder` (halo2_tag_test sub_6D15E0) takes the
+        // attachment's change colour unless the contrail opts out.
+        let change_color = (!flagged("dont't inherit object change color"))
+            .then(|| function_slot_of(attachment, "change color"))
+            .flatten();
         for marker in markers_named(markers, &name)
         {
             let (place, node) = frame(marker);
@@ -246,6 +255,7 @@ pub(in crate::app::model_preview) fn read_h2_contrails(
                 ),
                 states: Arc::clone(&states),
                 bitmap: bitmap.clone(),
+                change_color,
             });
         }
     }
@@ -482,12 +492,15 @@ impl H2ContrailField {
         self.clock.record(time);
     }
 
-    /// `contrail_vertex_builder`, a quad between each two points.
+    /// `contrail_vertex_builder`, a quad between each two points, each
+    /// point's colour tinted by its object's `change_colors` channel the
+    /// contrail takes, if any (white otherwise).
     pub(crate) fn quads(
         &self,
         index: usize,
         contrail: &H2ContrailAt,
         view: &ViewFrame,
+        change_colors: &[[f32; 3]; 4],
     ) -> Vec<AntennaQuad> {
         let Some(running) = self
             .running
@@ -516,8 +529,16 @@ impl H2ContrailField {
                 ContrailShape::ViewerFacing => checked_unit(cross(along, to_eye)),
             }
         };
+        // After the point's colour lerp, before the alpha fade: red, green
+        // and blue by the change colour, alpha untouched.
+        let tint = contrail
+            .change_color
+            .and_then(|channel| change_colors.get(channel))
+            .copied()
+            .unwrap_or([1.0; 3]);
         let vertex = |at: usize| {
             let (width, [alpha, red, green, blue]) = point_look(&points[at], &contrail.states);
+            let [red, green, blue] = [red * tint[0], green * tint[1], blue * tint[2]];
             let ends = (at == 0 && contrail.fade_first && points.len() > 2)
                 || (at == last && contrail.fade_last);
             let alpha = if ends { 0.0 } else { alpha.clamp(0.0, 1.0) };
@@ -740,7 +761,8 @@ mod tests {
         field.advance(&contrails, |_| None, None, 0.5);
         let count = field.running[0].points.len();
         assert!(count > 2);
-        let quads = field.quads(0, &contrails[0], &view);
+        let white = [[1.0; 3]; 4];
+        let quads = field.quads(0, &contrails[0], &view, &white);
         assert_eq!(quads.len(), count - 1);
         // Each end's colour is the mean of a clear end and its neighbour.
         let first_alpha = quads[0].color[3];
@@ -750,7 +772,20 @@ mod tests {
             shape: None,
             ..contrails[0].clone()
         };
-        assert!(field.quads(0, &unsupported, &view).is_empty());
+        assert!(field.quads(0, &unsupported, &view, &white).is_empty());
+        // WP15-a-S4-01: a contrail that takes change colour B is tinted by
+        // it in red, green and blue, its alpha untouched; one that takes
+        // none stays as its states colour it.
+        let colors = [[1.0; 3], [0.5, 0.25, 0.0], [1.0; 3], [1.0; 3]];
+        let tinted = H2ContrailAt {
+            change_color: Some(1),
+            ..contrails[0].clone()
+        };
+        let by_b = field.quads(0, &tinted, &view, &colors);
+        let middle = count / 2;
+        let [red, green, blue, alpha] = quads[middle].color;
+        assert_eq!(by_b[middle].color, [red * 0.5, green * 0.25, blue * 0.0, alpha]);
+        assert_eq!(field.quads(0, &contrails[0], &view, &colors), quads);
     }
 
     /// A contrail at `object`, scaled by `scale_by` if it has one.
@@ -774,6 +809,7 @@ mod tests {
             blend: blend_named(""),
             states,
             bitmap: None,
+            change_color: None,
         }
     }
 
