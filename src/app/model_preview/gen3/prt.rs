@@ -9,7 +9,7 @@
 use super::super::RenderModelPreview;
 use super::super::common::streams::{VertexStream, VertexStreamKind};
 use super::super::gl::buffer::slice_bytes;
-use blam_tags::TagFile;
+use blam_tags::{TagFile, TagStruct};
 use eframe::glow::{self, HasContext as _};
 
 use super::super::common::fields::elements;
@@ -31,11 +31,13 @@ pub(crate) enum Gen3PrtKind {
 }
 
 impl Gen3PrtKind {
-    fn from_tag(value: i128) -> Self {
-        match value {
-            1 => Self::Ambient,
-            2 => Self::Linear,
-            3 => Self::Quadratic,
+    /// A mesh's `PRT vertex type`, by option name; none for `No PRT`, an
+    /// unnamed value or no field.
+    fn from_tag(mesh: TagStruct<'_>) -> Self {
+        match mesh.read_enum_option("PRT vertex type").as_deref() {
+            Some("PRT Ambient") => Self::Ambient,
+            Some("PRT Linear") => Self::Linear,
+            Some("PRT Quadratic") => Self::Quadratic,
             _ => Self::None,
         }
     }
@@ -101,7 +103,7 @@ pub(in crate::app) fn read_gen3_prt(
         .is_some_and(|mesh| mesh.field("lighting policy").is_some());
     let mut per_mesh = Vec::with_capacity(meshes.len());
     for ((mesh, tag_mesh), element) in meshes.iter().zip(&tag_meshes).zip(&data) {
-        let kind = Gen3PrtKind::from_tag(tag_mesh.read_int_any("PRT vertex type").unwrap_or(0));
+        let kind = Gen3PrtKind::from_tag(*tag_mesh);
         let kind = if has_policy && kind != Gen3PrtKind::Ambient {
             Gen3PrtKind::None
         } else {

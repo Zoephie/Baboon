@@ -115,6 +115,20 @@ impl MaterialTextures {
         self.slots[slot as usize].as_ref()
     }
 
+    /// Puts `image` in `slot`, or empties it.
+    pub(crate) fn set(&mut self, slot: TextureSlot, image: Option<TextureImage>) {
+        self.slots[slot as usize] = image;
+    }
+
+    /// Gives an empty alpha-test slot the base map's image, for a material
+    /// that cuts out on its base map's alpha.
+    pub(crate) fn alpha_test_from_base(&mut self) {
+        if self.get(TextureSlot::AlphaTest).is_none() {
+            let base = self.get(TextureSlot::Base).cloned();
+            self.set(TextureSlot::AlphaTest, base);
+        }
+    }
+
     /// Whether the game's own passes draw this material with no face culled:
     /// its translated gen3 material's rule ([`Gen3Material::draws_both_sides`]),
     /// or a dx9 pass that culls nothing or draws the far side (Halo CE's

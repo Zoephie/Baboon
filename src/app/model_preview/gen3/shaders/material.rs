@@ -192,7 +192,7 @@ pub(crate) struct Gen3ShieldSettings {
 #[cfg(test)]
 mod texel_tests {
     use super::super::*;
-    use blam_tags::bitmap::BitmapFormat;
+    use blam_tags::bitmap::{BitmapCurve, BitmapFormat};
 
     fn animation(input: &str, range: &str) -> Gen3Animation {
         Gen3Animation {
@@ -329,35 +329,35 @@ mod texel_tests {
     #[test]
     fn halo4_reads_srgb_only_through_formats_with_an_srgb_twin() {
         assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::Dxt1, 5),
+            ImageTexels::of_halo4(BitmapFormat::Dxt1, BitmapCurve::Srgb),
             ImageTexels::Srgb
         );
         assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::A8r8g8b8, 0),
+            ImageTexels::of_halo4(BitmapFormat::A8r8g8b8, BitmapCurve::Unknown),
             ImageTexels::Srgb,
             "unknown curve, colour format"
         );
         // Halo 3's rule would read these sRGB; Halo 4 has no sRGB view for them.
         assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::Dxt5a, 5),
+            ImageTexels::of_halo4(BitmapFormat::Dxt5a, BitmapCurve::Srgb),
             ImageTexels::Linear
         );
         assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::A4r4g4b4, 1),
+            ImageTexels::of_halo4(BitmapFormat::A4r4g4b4, BitmapCurve::XrgbGamma2),
             ImageTexels::Linear
         );
         assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::Dxt5, 2),
+            ImageTexels::of_halo4(BitmapFormat::Dxt5, BitmapCurve::Gamma2),
             ImageTexels::Linear,
             "gamma 2.0 is never sRGB"
         );
         assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::Dxt5, 3),
+            ImageTexels::of_halo4(BitmapFormat::Dxt5, BitmapCurve::Linear),
             ImageTexels::Linear,
             "nor linear"
         );
         assert_eq!(
-            ImageTexels::of_halo4(BitmapFormat::Dxn, 0),
+            ImageTexels::of_halo4(BitmapFormat::Dxn, BitmapCurve::Unknown),
             ImageTexels::Signed,
             "dxn is BC5_SNORM"
         );

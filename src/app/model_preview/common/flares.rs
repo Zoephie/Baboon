@@ -17,6 +17,22 @@ pub(in crate::app::model_preview) enum OcclusionOffset {
     None,
 }
 
+/// Halo 2 and Halo 3's `occlusion inner radius scale`, an enum (`none`,
+/// `1/2` … `1/64`), by option name: the share of the flare's radius its
+/// occlusion patch covers, none for `none`, an unnamed value or no field.
+pub(in crate::app::model_preview) fn occlusion_inner_scale(root: TagStruct<'_>) -> Option<f32> {
+    let scale = match root.read_enum_option("occlusion inner radius scale")?.as_str() {
+        "1/2" => 0.5,
+        "1/4" => 0.25,
+        "1/8" => 0.125,
+        "1/16" => 0.0625,
+        "1/32" => 0.031_25,
+        "1/64" => 0.015_625,
+        _ => return None,
+    };
+    Some(scale)
+}
+
 impl OcclusionOffset {
     /// The option by name; one with no name, or none, is `unnamed`: Halo CE
     /// and Halo 2 test from the marker ([`Self::None`]), the gen3 games
@@ -53,12 +69,36 @@ pub(crate) struct FlareSprite {
     pub(crate) depth_tested: bool,
 }
 
+/// A gen3 flare's `rotation function`: how its corona turns against the view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::model_preview) enum CoronaRotation {
+    None,
+    RotationA,
+    RotationB,
+    RotationTranslation,
+    Translation,
+}
+
+impl CoronaRotation {
+    /// `root`'s `rotation function`, by option name; [`Self::None`] for
+    /// `none`, an unnamed value or no field.
+    pub(in crate::app::model_preview) fn read(root: TagStruct<'_>) -> Self {
+        match root.read_enum_option("rotation function").as_deref() {
+            Some("rotation A") => Self::RotationA,
+            Some("rotation B") => Self::RotationB,
+            Some("rotation-translation") => Self::RotationTranslation,
+            Some("translation") => Self::Translation,
+            _ => Self::None,
+        }
+    }
+}
+
 /// `lens_flares_evaluate_corona_rotation_function` (Halo 3's, and Halo 4's
 /// X360 0x83AEA388, which agree): a corona's turn for how the flare at
 /// `position`, facing `forward`, sits against the view, in units of
 /// `atan2 * scale / pi`; none for `none`. Halo 2's and Halo CE's are their own.
 pub(in crate::app::model_preview) fn corona_rotation(
-    function: i128,
+    function: CoronaRotation,
     scale: f32,
     position: [f32; 3],
     forward: [f32; 3],
@@ -68,11 +108,11 @@ pub(in crate::app::model_preview) fn corona_rotation(
     let to_flare: [f32; 3] = std::array::from_fn(|axis| position[axis] - view.eye[axis]);
     let back = forward.map(|axis| -axis);
     let (x, y) = match function {
-        1 => (dot(view.forward, across), -dot(view.forward, forward)),
-        2 => (dot(back, view.forward), -dot(back, view.up)),
-        3 => (dot(to_flare, across), -dot(to_flare, forward)),
-        4 => (dot(to_flare, view.forward), -dot(to_flare, view.up)),
-        _ => return 0.0,
+        CoronaRotation::RotationA => (dot(view.forward, across), -dot(view.forward, forward)),
+        CoronaRotation::RotationB => (dot(back, view.forward), -dot(back, view.up)),
+        CoronaRotation::RotationTranslation => (dot(to_flare, across), -dot(to_flare, forward)),
+        CoronaRotation::Translation => (dot(to_flare, view.forward), -dot(to_flare, view.up)),
+        CoronaRotation::None => return 0.0,
     };
     if x == 0.0 {
         0.0
@@ -111,11 +151,11 @@ mod tests {
             up: [0.0, 0.0, 1.0],
         };
         assert_eq!(
-            corona_rotation(0, 1.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &view),
+            corona_rotation(CoronaRotation::None, 1.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &view),
             0.0
         );
         let turned = corona_rotation(
-            4,
+            CoronaRotation::Translation,
             std::f32::consts::PI,
             [1.0, 0.0, 1.0],
             [0.0, 1.0, 0.0],

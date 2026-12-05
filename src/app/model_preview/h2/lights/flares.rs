@@ -2,7 +2,8 @@
 
 use super::super::super::TagReader;
 use super::light::H2Light;
-use super::place::{INNER_SCALES, attachment_value, scale_function};
+use super::place::{attachment_value, scale_function};
+use crate::app::model_preview::common::flares::occlusion_inner_scale;
 use super::{
     FlareSprite, FunctionValues, H2EffectLight, H2EffectPart, Image, OcclusionOffset, SamplerKind,
     ViewFrame, cross, decode_image, dot, elements, has_flag, has_flag_in_any, lcg_step, lerp,
@@ -177,10 +178,6 @@ pub(super) fn read_h2_flare(reader: &TagReader, path: &str) -> Option<H2Flare> {
     }
     let angle = |name: &str| root.read_real(name).unwrap_or(0.0).cos();
     let corona = root.read_vec2("corona scale");
-    let inner = root
-        .read_int_any("occlusion inner radius scale")
-        .unwrap_or(0)
-        .clamp(0, 6) as usize;
     let unset_as_one = |scale: f32| if scale == 0.0 { 1.0 } else { scale };
     Some(H2Flare {
         flags: FlareFlags {
@@ -195,7 +192,7 @@ pub(super) fn read_h2_flare(reader: &TagReader, path: &str) -> Option<H2Flare> {
         ],
         occlusion_radius: root.read_real("occlusion radius").unwrap_or(0.0),
         occlusion_offset: OcclusionOffset::read(root, OcclusionOffset::None),
-        inner_scale: (inner != 0).then_some(INNER_SCALES[inner]),
+        inner_scale: occlusion_inner_scale(root),
         corona_scale: [unset_as_one(corona.i), unset_as_one(corona.j)],
         rotation_function: root.read_int_any("rotation function").unwrap_or(0),
         rotation_scale: root.read_real("rotation function scale").unwrap_or(0.0),

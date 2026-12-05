@@ -2,6 +2,7 @@
 
 use super::super::super::{TagFile, TagReader, TextureImage, decode_image};
 use super::{Image, ImageTexels, SamplerKind, elements};
+use blam_tags::bitmap::BitmapCurve;
 use std::sync::Arc;
 
 /// One image of a bitmap, what its texels mean, and its stored mips: none
@@ -122,27 +123,21 @@ fn decode_gen3_bitmap(
     let image = decode_image(reader, path, kind, index as usize);
     image.map(|mut image| {
         // `c_rasterizer_texture_ref::allocate`: xRGB and sRGB curves.
-        let curve = tag.as_ref().and_then(|tag| {
-            elements(tag.root(), "bitmaps*")
-                .get(index.max(0) as usize)?
-                .read_int_any("curve")
+        let stored = tag.as_ref().and_then(|tag| {
+            let bitmap = blam_tags::bitmap::Bitmap::new(tag).ok()?;
+            let image = bitmap.image(index.max(0) as usize)?;
+            Some((image.curve(), image.format().ok()))
         });
-        let format = tag.as_ref().and_then(|tag| {
-            blam_tags::bitmap::Bitmap::new(tag)
-                .ok()?
-                .image(index.max(0) as usize)?
-                .format()
-                .ok()
-        });
+        let curve = stored.map_or(BitmapCurve::Unknown, |(curve, _)| curve);
+        let format = stored.and_then(|(_, format)| format);
         let own_texels = reader.rules().gen3.texels;
         let texels = format.map_or(ImageTexels::Linear, |format| {
             if let Some(texels) = own_texels {
-                return texels(format, curve.unwrap_or(0));
+                return texels(format, curve);
             }
-            let srgb = if matches!(curve, None | Some(0)) {
-                format.is_default_srgb()
-            } else {
-                matches!(curve, Some(1 | 5))
+            let srgb = match curve {
+                BitmapCurve::Unknown => format.is_default_srgb(),
+                curve => matches!(curve, BitmapCurve::XrgbGamma2 | BitmapCurve::Srgb),
             };
             ImageTexels::of(format, srgb)
         });
