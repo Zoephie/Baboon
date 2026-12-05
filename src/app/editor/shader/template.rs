@@ -201,30 +201,13 @@ pub(in crate::app) enum RowTemplateContext<'a> {
 }
 
 /// The part of `parameter` a row shows, as a template locks it: `Some(None)`
-/// for the parameter's own row, `Some(Some(part))` for one of its parts, and
-/// `None` for a row no lock covers.
-fn locked_part(parameter: &str, label: &str) -> Option<Option<LockedPart>> {
-    use blam_tags::render_method::RenderMethodAnimatedParameterType as Animated;
-    if label == parameter {
-        return Some(None);
+/// for the parameter's own row, `Some(Some(part))` for one of its parts (the
+/// part its builder marked), and `None` for a row no lock covers.
+fn locked_part(parameter: &str, row: &ShaderGridRow) -> Option<Option<LockedPart>> {
+    match row.part {
+        Some(part) => Some(Some(part)),
+        None => (row.label == parameter).then_some(None),
     }
-    let part = match label.strip_prefix(parameter)?.strip_prefix('_')? {
-        "filter_mode" => LockedPart::FilterMode,
-        "wrap_mode" => LockedPart::AddressMode,
-        "wrap_mode_x" => LockedPart::AddressModeX,
-        "wrap_mode_y" => LockedPart::AddressModeY,
-        "sharpen_mode" => LockedPart::SharpenMode,
-        "extern_mode" => LockedPart::ExternMode,
-        "scale_uniform" => LockedPart::Animated(Animated::ScaleUniform),
-        "scale_x" => LockedPart::Animated(Animated::ScaleX),
-        "scale_y" => LockedPart::Animated(Animated::ScaleY),
-        "translation_x" => LockedPart::Animated(Animated::TranslationX),
-        "translation_y" => LockedPart::Animated(Animated::TranslationY),
-        "frame_index" => LockedPart::Animated(Animated::FrameIndex),
-        "alpha" => LockedPart::Animated(Animated::Alpha),
-        _ => return None,
-    };
-    Some(Some(part))
 }
 
 /// The animated parameter type a part's row writes, for the parts a shader
@@ -352,8 +335,8 @@ pub(super) fn merge_template_rows(
 ) -> Vec<ShaderGridRow> {
     let name = &cx.parameter.parameter_name;
     let kind = cx.parameter.parameter_type.map(|kind| kind.get());
-    let locked = |label: &str| {
-        locked_part(name, label)
+    let locked = |row: &ShaderGridRow| {
+        locked_part(name, row)
             .is_some_and(|part| cx.template.method().parameter_locked(cx.category, name, kind, part))
     };
     use blam_tags::render_method::RenderMethodParameterType as ParameterType;
@@ -374,14 +357,14 @@ pub(super) fn merge_template_rows(
         .then(|| {
             template_rows.iter().find(|template_row| {
                 template_row.is_overridden
-                    && locked_part(name, &template_row.label) == Some(Some(LockedPart::AddressModeY))
+                    && template_row.part == Some(LockedPart::AddressModeY)
             })
         })
         .flatten()
         .map(|template_row| {
             (template_row.value_cell.clone(), template_row.edit.as_ref().map(|edit| edit.current.clone()))
         });
-    let is_x_wrap = |label: &str| locked_part(name, label) == Some(Some(LockedPart::AddressModeX));
+    let is_x_wrap = |row: &ShaderGridRow| row.part == Some(LockedPart::AddressModeX);
     let mut rows = Vec::with_capacity(own.len().max(template_rows.len()));
     for mut row in own {
         let from_template = template_rows
@@ -391,7 +374,7 @@ pub(super) fn merge_template_rows(
             .filter(|template_row| template_row.is_overridden);
         let supplies = from_template.is_some();
         if let Some(mut template_row) = from_template {
-            if is_x_wrap(&row.label)
+            if is_x_wrap(&row)
                 && let Some((cell, current)) = template_y_wrap.clone()
             {
                 template_row.value_cell = cell;
@@ -409,7 +392,7 @@ pub(super) fn merge_template_rows(
                     own_edit.current = value;
                 }
                 row.value_cell = template_row.value_cell.clone();
-            } else if own_bitmap_empty && locked_part(name, &row.label) == Some(None) {
+            } else if own_bitmap_empty && locked_part(name, &row) == Some(None) {
                 // The shader's element names no bitmap, so tool takes the
                 // template's: show that, not the option's default.
                 if let (Some(own_edit), Some(value)) = (row.edit.as_mut(), template_value) {
@@ -420,15 +403,15 @@ pub(super) fn merge_template_rows(
             row.default_cell = Some(template_row.value_cell);
         }
         row.template = Some(RowTemplate { supplies, ..RowTemplate::default() });
-        if locked(&row.label) {
-            let whole = locked_part(name, &row.label) == Some(None);
+        if locked(&row) {
+            let whole = locked_part(name, &row) == Some(None);
             lock_row(&mut row, whole);
         }
         rows.push(row);
     }
     // Parts only the template sets, which tool copies onto the shader.
     for mut template_row in template_rows.into_iter().filter(|row| row.is_overridden) {
-        if is_x_wrap(&template_row.label)
+        if is_x_wrap(&template_row)
             && let Some((cell, current)) = template_y_wrap.clone()
         {
             template_row.value_cell = cell;
@@ -441,7 +424,7 @@ pub(super) fn merge_template_rows(
         strip_edits(&mut row);
         row.default_cell = Some(row.value_cell.clone());
         row.is_overridden = false;
-        let part = locked_part(name, &row.label).flatten();
+        let part = row.part;
         let sampler = part.and_then(bitmap_sampler_override);
         let output = part.and_then(animated_output);
         if let (Some(sampler), Some(value)) = (sampler, value.as_deref().and_then(|value| value.parse::<i16>().ok())) {
@@ -476,8 +459,8 @@ pub(super) fn merge_template_rows(
             });
         }
         row.template = Some(RowTemplate { supplies: true, ..RowTemplate::default() });
-        if locked(&row.label) {
-            let whole = locked_part(name, &row.label) == Some(None);
+        if locked(&row) {
+            let whole = locked_part(name, &row) == Some(None);
             lock_row(&mut row, whole);
         }
         rows.push(row);
@@ -516,7 +499,7 @@ pub(super) fn add_lock_toggles(
         })
     };
     for row in rows {
-        let Some(part) = locked_part(name, &row.label) else {
+        let Some(part) = locked_part(name, row) else {
             continue;
         };
         let toggle = match (part, element) {
@@ -690,6 +673,7 @@ mod tests {
             template: None,
             field_reset: None,
             range_control: Default::default(),
+            part: None,
         }
     }
 
@@ -768,8 +752,8 @@ mod tests {
             vec![grid_row("base_map", "option_default.bitmap", true)],
             vec![
                 grid_row("base_map", "template.bitmap", true),
-                grid_row("base_map_wrap_mode_x", "clamp", true),
-                grid_row("base_map_wrap_mode_y", "mirror", true),
+                ShaderGridRow { part: Some(LockedPart::AddressModeX), ..grid_row("base_map_wrap_mode_x", "clamp", true) },
+                ShaderGridRow { part: Some(LockedPart::AddressModeY), ..grid_row("base_map_wrap_mode_y", "mirror", true) },
             ],
         );
         let value = |label: &str| rows.iter().find(|row| row.label == label).unwrap().value_cell.text.clone();
@@ -929,7 +913,9 @@ mod tests {
             assert!(row.edit.is_none() && row.context_menu.is_none(), "{} is read-only", row.label);
             let name = row.label.as_str();
             assert!(
-                template.locked_parameters.iter().any(|locked| locked_part(&locked.parameter_name, name).is_some()),
+                template.locked_parameters.iter().any(|locked| {
+                    name.starts_with(locked.parameter_name.as_str()) && locked_part(&locked.parameter_name, row).is_some()
+                }),
                 "{name} is in the template's locked parameters"
             );
         }
@@ -973,18 +959,24 @@ mod tests {
         assert!(plain.sections.iter().flat_map(|section| &section.rows).all(|row| row.template.is_none()));
     }
 
+    /// A row's lock is the part its builder marked, or the parameter's own
+    /// row by name; another parameter's row or an unmarked one is none.
     #[test]
     fn rows_map_to_the_parts_a_template_locks() {
-        use blam_tags::render_method::RenderMethodAnimatedParameterType as Animated;
-        assert_eq!(locked_part("base_map", "base_map"), Some(None));
-        assert_eq!(locked_part("base_map", "base_map_filter_mode"), Some(Some(LockedPart::FilterMode)));
-        assert_eq!(locked_part("base_map", "base_map_wrap_mode_x"), Some(Some(LockedPart::AddressModeX)));
-        assert_eq!(locked_part("base_map", "base_map_sharpen_mode"), Some(Some(LockedPart::SharpenMode)));
+        assert_eq!(locked_part("base_map", &grid_row("base_map", "", true)), Some(None));
+        let marked = ShaderGridRow { part: Some(LockedPart::FilterMode), ..grid_row("base_map_filter_mode", "", true) };
+        assert_eq!(locked_part("base_map", &marked), Some(Some(LockedPart::FilterMode)));
+        assert_eq!(locked_part("base_map", &grid_row("detail_map", "", true)), None, "another parameter");
+        assert_eq!(locked_part("base_map", &grid_row("base_map_image_index", "", true)), None, "not a lockable part");
+        for (field, part) in [
+            ("bitmap filter mode", LockedPart::FilterMode),
+            ("bitmap address mode x", LockedPart::AddressModeX),
+            ("bitmap sharpen mode", LockedPart::SharpenMode),
+            ("bitmap extern RTT mode", LockedPart::ExternMode),
+        ] {
+            assert_eq!(sampler_field_part(field), Some(part), "{field}");
+        }
+        assert_eq!(sampler_field_part("bitmap comparison function"), None);
         assert!(bitmap_sampler_override(LockedPart::SharpenMode).is_some(), "a shader can take the template's sharpen mode");
-        assert_eq!(locked_part("base_map", "base_map_scale_y"), Some(Some(LockedPart::Animated(Animated::ScaleY))));
-        assert_eq!(locked_part("albedo_color", "albedo_color_alpha"), Some(Some(LockedPart::Animated(Animated::Alpha))));
-        assert_eq!(locked_part("base_map", "detail_map"), None, "another parameter");
-        assert_eq!(locked_part("base_map", "base_mapx"), None, "not a part");
-        assert_eq!(locked_part("base_map", "base_map_unknown"), None);
     }
 }

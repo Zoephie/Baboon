@@ -467,6 +467,7 @@ pub(in crate::app) fn draw_material_template_summary(
             template: None,
             field_reset: None,
             range_control: Default::default(),
+            part: None,
         };
         draw_shader_grid_row_readonly(ui, &row, 0, color_popup, &mut no_function_popup);
     }
@@ -552,6 +553,7 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                     .then(|| RowTemplate { supplies: true, ..RowTemplate::default() }),
                     field_reset: None,
                     range_control: Default::default(),
+                    part: None,
             }
         })
         .collect();
@@ -569,6 +571,7 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
         template: None,
         field_reset: None,
         range_control: Default::default(),
+        part: None,
     };
     let definition = [false, true].map(|expert_mode| {
         (!model.definition_path.is_empty()).then(|| {
@@ -622,6 +625,7 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                 template: None,
                 field_reset: None,
                 range_control: Default::default(),
+                part: None,
             })
         })
         .collect();

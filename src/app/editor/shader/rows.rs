@@ -553,6 +553,20 @@ pub(in crate::app) fn sampler_override_action(
     })
 }
 
+/// The part a template locks for a bitmap parameter's sampler `field`.
+pub(in crate::app) fn sampler_field_part(field: &str) -> Option<blam_tags::render_method::LockedPart> {
+    use blam_tags::render_method::LockedPart;
+    Some(match field {
+        "bitmap filter mode" => LockedPart::FilterMode,
+        "bitmap address mode" => LockedPart::AddressMode,
+        "bitmap address mode x" => LockedPart::AddressModeX,
+        "bitmap address mode y" => LockedPart::AddressModeY,
+        "bitmap sharpen mode" => LockedPart::SharpenMode,
+        "bitmap extern RTT mode" => LockedPart::ExternMode,
+        _ => return None,
+    })
+}
+
 /// The sampler field a template locks as `part`, for the four a shader can
 /// override through `bitmap flags`.
 pub(in crate::app) fn bitmap_sampler_override(part: blam_tags::render_method::LockedPart) -> Option<&'static BitmapSamplerOverride> {
@@ -785,6 +799,7 @@ pub(in crate::app) fn shader_bitmap_row(
         template: None,
         field_reset: None,
         range_control: Default::default(),
+        part: None,
     }
 }
 
@@ -889,6 +904,7 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
             let current = shader_sampler_raw_index(tag, edit_prefix, param_index, "bitmap sharpen mode")
                 .unwrap_or(instance.bitmap_sharpen_mode);
             let mut row = shader_plain_value_row(format!("{name}_sharpen_mode"), "0".to_owned(), current.to_string(), None);
+            row.part = sampler_field_part("bitmap sharpen mode");
             row.is_overridden = param_index.is_some();
             row.edit = shader_param_field_path(edit_prefix, param_index, "bitmap sharpen mode").map(|path| ShaderRowEdit {
                 path,
@@ -946,16 +962,19 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
             if let Some(const_val) = function.as_constant() {
                 // The FunctionView is kept so the user can open the full
                 // graph editor via the "f()" button in draw_shader_grid_row.
-                rows.push(constant_function_scalar_row(
+                let mut row = constant_function_scalar_row(
                     format!("{name}_{suffix}"),
                     bitmap_transform_default(kind, instance.real_parameter),
                     "animated scalar",
                     view,
                     const_val,
-                ));
+                );
+                row.part = kind.map(blam_tags::render_method::LockedPart::Animated);
+                rows.push(row);
             } else {
                 let mut row = shader_function_grid_row(format!("{name}_{suffix}"), view);
                 row.default_cell = Some(shader_default_number_cell(bitmap_transform_default(kind, instance.real_parameter)));
+                row.part = kind.map(blam_tags::render_method::LockedPart::Animated);
                 rows.push(row);
             }
         }
@@ -1044,6 +1063,7 @@ pub(in crate::app) fn shader_scalar_row(
             template: None,
             field_reset: None,
             range_control: Default::default(),
+            part: None,
         };
     }
 
@@ -1078,6 +1098,7 @@ pub(in crate::app) fn shader_scalar_row(
         template: None,
         field_reset: None,
         range_control: Default::default(),
+        part: None,
     }
 }
 
@@ -1276,6 +1297,7 @@ pub(in crate::app) fn shader_color_row(
                     template: None,
                     field_reset: None,
                     range_control: Default::default(),
+                    part: None,
                 };
                 row.constant_function_view = Some(view);
                 return row;
@@ -1323,6 +1345,7 @@ pub(in crate::app) fn shader_color_row(
         template: None,
         field_reset: None,
         range_control: Default::default(),
+        part: None,
     }
 }
 
@@ -1360,17 +1383,20 @@ pub(in crate::app) fn shader_alpha_row(
                 view = view.with_edit(animated_param_paths(edit_prefix, i, j));
             }
             if let Some(const_val) = function.as_constant() {
-                return constant_function_scalar_row(
+                let mut row = constant_function_scalar_row(
                     format!("{}_alpha", parameter.parameter_name),
                     default_alpha,
                     "alpha",
                     view,
                     const_val,
                 );
+                row.part = Some(ALPHA_PART);
+                return row;
             }
             let mut row =
                 shader_function_grid_row(format!("{}_alpha", parameter.parameter_name), view);
             row.default_cell = Some(shader_default_number_cell(default_alpha));
+            row.part = Some(ALPHA_PART);
             return row;
         }
     }
@@ -1410,8 +1436,13 @@ pub(in crate::app) fn shader_alpha_row(
         template: None,
         field_reset: None,
         range_control: Default::default(),
+        part: Some(ALPHA_PART),
     }
 }
+
+/// The part a template locks for a colour's alpha row.
+const ALPHA_PART: blam_tags::render_method::LockedPart =
+    blam_tags::render_method::LockedPart::Animated(RenderMethodAnimatedParameterType::Alpha);
 
 pub(in crate::app) fn shader_option_value_row(
     label: String,
@@ -1584,6 +1615,7 @@ pub(in crate::app) fn shader_sampler_enum_row(
         .cloned()
         .unwrap_or_else(|| current_index.to_string());
     let mut row = shader_option_value_row(label, default_label, current_label);
+    row.part = sampler_field_part(field);
     row.is_overridden = param_index.is_some();
     row.edit = shader_param_field_path(edit_prefix, param_index, field).map(|path| ShaderRowEdit {
         path,
@@ -1621,6 +1653,7 @@ pub(in crate::app) fn shader_plain_value_row(
         template: None,
         field_reset: None,
         range_control: Default::default(),
+        part: None,
     }
 }
 
@@ -1650,6 +1683,7 @@ pub(in crate::app) fn shader_function_grid_row(
         template: None,
         field_reset: None,
         range_control: Default::default(),
+        part: None,
     }
 }
 
@@ -1704,6 +1738,7 @@ fn constant_function_scalar_row(
         template: None,
         field_reset: None,
         range_control: Default::default(),
+        part: None,
     }
 }
 

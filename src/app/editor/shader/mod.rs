@@ -78,6 +78,10 @@ pub(in crate::app) struct ShaderGridRow {
     /// and kept while the model is (a create row's starts by parsing its
     /// default function). Rows are not changed once drawn.
     range_control: std::sync::OnceLock<Option<ShaderRangeControl>>,
+    /// The part of its parameter the row shows, as a template locks it, set
+    /// by the builder that knows it; `None` for the parameter's own row and
+    /// for rows no lock covers.
+    part: Option<blam_tags::render_method::LockedPart>,
 }
 
 impl ShaderGridRow {
@@ -687,6 +691,7 @@ pub(in crate::app) fn build_shader_editor_model(
             template: None,
             field_reset: None,
             range_control: Default::default(),
+            part: None,
         });
         let reference_path = append_field_path(&edit_prefix, "reference");
         if let Some(extension) = blam_tags::paths::group_tag_to_extension(group_tag)
@@ -718,6 +723,7 @@ pub(in crate::app) fn build_shader_editor_model(
                 template: None,
                 field_reset: None,
                 range_control: Default::default(),
+                part: None,
             });
         }
     }

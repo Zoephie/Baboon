@@ -418,6 +418,7 @@ mod tests {
             template: None,
             field_reset: None,
             range_control: Default::default(),
+            part: None,
         };
         let plain = row(None);
         let clipboard = RowFunctionClipboard::for_row(&plain, None, true, true);

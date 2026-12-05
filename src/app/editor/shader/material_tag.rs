@@ -261,6 +261,7 @@ fn material_shader_row(shader_path: &str) -> ShaderGridRow {
         template: None,
         field_reset: None,
         range_control: Default::default(),
+        part: None,
     }
 }
 
@@ -710,6 +711,7 @@ fn value_row(
                 template: None,
                 field_reset: None,
                 range_control: Default::default(),
+                part: None,
             }
         }
     }
@@ -761,6 +763,7 @@ fn function_value_row(
             template: None,
             field_reset: None,
             range_control: Default::default(),
+            part: None,
         };
         row.constant_function_view = Some(view);
         return row;

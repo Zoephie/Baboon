@@ -182,5 +182,6 @@ pub(super) fn empty_shader_grid_row() -> ShaderGridRow {
         template: None,
         field_reset: None,
         range_control: Default::default(),
+        part: None,
     }
 }

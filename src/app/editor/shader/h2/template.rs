@@ -369,6 +369,7 @@ pub(super) fn h2_template_base_parameter_row(
         }),
         field_reset: None,
         range_control: Default::default(),
+        part: None,
     })
 }
 
@@ -581,6 +582,7 @@ pub(super) fn h2_function_template_row(
                 template: None,
                 field_reset: None,
                 range_control: Default::default(),
+                part: None,
             };
             row.constant_function_view = Some(function);
             return row;
@@ -636,6 +638,7 @@ pub(super) fn h2_function_template_row(
             template: None,
             field_reset: None,
             range_control: Default::default(),
+            part: None,
         };
         row.constant_function_view = Some(function);
         return row;
@@ -661,6 +664,7 @@ pub(super) fn h2_function_template_row(
             template: None,
             field_reset: None,
             range_control: Default::default(),
+            part: None,
         }
     } else {
         shader_function_grid_row(label, function)
@@ -710,6 +714,7 @@ pub(super) fn h2_missing_function_row(
             template: None,
             field_reset: None,
             range_control: Default::default(),
+            part: None,
         };
     }
     ShaderGridRow {
@@ -736,6 +741,7 @@ pub(super) fn h2_missing_function_row(
         template: None,
         field_reset: None,
         range_control: Default::default(),
+        part: None,
     }
 }
 
