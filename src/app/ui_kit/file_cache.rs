@@ -28,5 +28,5 @@ pub(in crate::app) fn recheck_cached<T: Clone + Send + Sync + 'static>(
 
 /// Whether `path` is a file, re-checked at most once a second.
 pub(in crate::app) fn is_file_cached(ctx: &egui::Context, path: &std::path::Path) -> bool {
-    recheck_cached(ctx, ("is_file", path), || path.is_file())
+    recheck_cached(ctx, ("is_file", path), || crate::core::fs_probe::is_file(path))
 }

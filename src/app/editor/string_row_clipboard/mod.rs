@@ -13,6 +13,9 @@ const ROW_MODE_ID: &str = "string row clipboard mode";
 const DISMISSED_ID: &str = "dismissed string row clipboard";
 const CURRENT_ID: &str = "current string row clipboard";
 const CONSUMED_ID: &str = "consumed string row clipboard";
+/// Where a test build keeps text "copied in another application".
+#[cfg(test)]
+const TEST_CLIPBOARD_ID: &str = "test string row clipboard";
 const MARKER: &str = "<!--BABOON_STRING_ROWS_V1:";
 const MAX_CLIPBOARD: usize = 16 * 1024 * 1024;
 
@@ -217,30 +220,81 @@ fn list_visible(ctx: &egui::Context) -> bool {
         .is_some_and(|drawn| drawn + 1 >= pass)
 }
 
+const CUT_CHECK_ID: &str = "string cut clipboard check";
+
+/// The clipboard's change counter as this build sees it: the system's
+/// ([`clipboard_generation`]), or in a test build a stand-in that moves
+/// whenever the test clipboard's contents do, which is when the system's would.
+///
+/// [`clipboard_generation`]: crate::app::ui_kit::clipboard::clipboard_generation
+fn generation(_ctx: &egui::Context) -> Option<u64> {
+    #[cfg(test)]
+    {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        _ctx.data(|data| {
+            (
+                data.get_temp::<String>(egui::Id::unique(TEST_CLIPBOARD_ID)),
+                data.get_temp::<(String, String)>(egui::Id::unique(CLIPBOARD_ID)),
+            )
+        })
+        .hash(&mut hasher);
+        Some(hasher.finish())
+    }
+    #[cfg(not(test))]
+    {
+        crate::app::ui_kit::clipboard::clipboard_generation()
+    }
+}
+
+/// Note that the clipboard has been checked at `generation`, so the cut check
+/// does not read it again until something changes it.
+fn mark_checked(ctx: &egui::Context, generation: Option<u64>) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(CUT_CHECK_ID), generation));
+}
+
+/// Once a frame, before the panes draw: end a cut whose source changed, and end
+/// the copy mode once the clipboard no longer holds its rows. Returns whether a
+/// cut was cancelled, for the status line.
+///
+/// The clipboard is read only when it may have changed: when the system's change
+/// counter moved, when the window regains focus (another program can only have
+/// copied while Baboon was in the background), and on the frame after a Copy or
+/// Cut shortcut (whose text reaches the clipboard after the frame that saw it).
+/// Where the platform keeps no counter, the last two are all there is. Nothing
+/// here schedules a repaint of its own, so copy mode no longer keeps the app
+/// awake four times a second.
 pub(in crate::app) fn refresh_cut(model: &Model, ctx: &egui::Context) -> bool {
-    if let Some(active) = active(ctx) {
-        let valid = model.kit_index(active.source.kit)
-            .and_then(|index| model.kits[index].parsed_tags.get(&active.source.key))
-            .is_some_and(|doc| doc.id == active.source.id && doc.dirty.revision() == active.revision);
-        if !valid && active.cutting { cancel_cut(ctx); return true; }
-        if !list_visible(ctx) { return false; }
-        let now = ctx.input(|input| input.time);
-        let check_id = egui::Id::unique("string cut clipboard check");
-        // Coming back to the window is when another program is most likely to
-        // have replaced the clipboard, so check then without waiting.
-        let refocused = ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(true))));
-        let next = ctx.data(|data| data.get_temp::<f64>(check_id)).unwrap_or_default();
-        if now >= next || refocused {
-            ctx.data_mut(|data| data.insert_temp(check_id, now + 0.25));
-            if let Some((text, html)) = read(ctx) {
-                let same = html.as_deref().and_then(decode).is_some_and(|(data, visible)| visible == text && data == active.data);
-                if !same { cancel_mode(ctx); }
-            }
-        }
-        // Without focus nothing here can change the clipboard but another
-        // program, and regaining focus checks at once.
-        if ctx.input(|input| input.focused) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    let Some(active) = active(ctx) else { return false };
+    let valid = model.kit_index(active.source.kit)
+        .and_then(|index| model.kits[index].parsed_tags.get(&active.source.key))
+        .is_some_and(|doc| doc.id == active.source.id && doc.dirty.revision() == active.revision);
+    if !valid && active.cutting { cancel_cut(ctx); return true; }
+    if !list_visible(ctx) { return false; }
+    let check_id = egui::Id::unique(CUT_CHECK_ID);
+    let (refocused, shortcut) = ctx.input(|input| {
+        (
+            input.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(true))),
+            input.events.iter().any(|event| matches!(event, egui::Event::Copy | egui::Event::Cut)),
+        )
+    });
+    if shortcut {
+        // What the shortcut copies reaches the clipboard after this frame:
+        // check on the next one.
+        ctx.data_mut(|data| data.remove::<Option<u64>>(check_id));
+        ctx.request_repaint();
+        return false;
+    }
+    let generation = generation(ctx);
+    let changed = match ctx.data(|data| data.get_temp::<Option<u64>>(check_id)) {
+        None => true,
+        Some(checked) => generation.is_some() && checked != generation,
+    };
+    if refocused || changed {
+        mark_checked(ctx, generation);
+        if let Some((text, html)) = read(ctx) {
+            let same = html.as_deref().and_then(decode).is_some_and(|(data, visible)| visible == text && data == active.data);
+            if !same { cancel_mode(ctx); }
         }
     }
     false
@@ -306,15 +360,27 @@ pub(in crate::app) fn write(ctx: &egui::Context, data: &RowData, syntax: &TextSy
     ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique(CLIPBOARD_ID), (text.clone(), html)));
     ctx.data_mut(|memory| memory.remove::<[u8; 32]>(egui::Id::unique(DISMISSED_ID)));
     invalidate_paste_memo(ctx);
+    // The clipboard now holds exactly these rows: the copy mode they start has
+    // nothing to check until it changes again.
+    mark_checked(ctx, generation(ctx));
     #[cfg(test)]
     ctx.copy_text(text);
     Ok(())
 }
 
+// How many times the OS clipboard was read, per thread, under `cfg(test)` only: the
+// frame harness's `clipboard_reads` column. Each read is two OS calls (text, then HTML),
+// and the payload behind them can be 16 MiB.
+#[cfg(test)]
+thread_local! {
+    pub(in crate::app) static CLIPBOARD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn read(_ctx: &egui::Context) -> Option<(String, Option<String>)> {
     #[cfg(test)]
     {
-        if let Some(text) = _ctx.data(|data| data.get_temp::<String>(egui::Id::unique("test string row clipboard"))) {
+        CLIPBOARD_READS.with(|reads| reads.set(reads.get() + 1));
+        if let Some(text) = _ctx.data(|data| data.get_temp::<String>(egui::Id::unique(TEST_CLIPBOARD_ID))) {
             return Some((text, None));
         }
         _ctx.data(|data| data.get_temp::<(String, String)>(egui::Id::unique(CLIPBOARD_ID))).map(|(text, html)| (text, Some(html)))
@@ -337,14 +403,17 @@ fn read(_ctx: &egui::Context) -> Option<(String, Option<String>)> {
 /// payload, or a `delimited_rows` parse of whatever arbitrary text was there (the audit's
 /// WP07d-01, the last row in theme 7's disk cluster).
 ///
-/// 250 ms is the window the cut check already keeps (`refresh_cut`), so a menu and the
-/// cut state refresh on one clock. The memo is one slot rather than one per list: egui
+/// The memo holds until the system's clipboard change counter moves, so an open menu
+/// reads the clipboard once, however long it stays open. Where the platform keeps no
+/// counter, it holds for 250 ms instead. The memo is one slot rather than one per list: egui
 /// has a single open popup at a time, and a slot that is replaced whenever the scope
 /// changes cannot accumulate stale 16 MiB payloads the way a keyed map would.
 #[derive(Clone)]
 struct PasteMemo {
     scope: PasteScope,
     read_at: f64,
+    /// The clipboard's change counter when it was read, where there is one.
+    generation: Option<u64>,
     /// Shared, not copied: a menu asks once per frame and the payload can hold every
     /// language of every selected row, so handing back an owned `RowData` made the memo
     /// clone the thing it exists to avoid recomputing (the follow-on `12d2d30e` recorded).
@@ -383,34 +452,51 @@ fn paste_scope(list: &StringList, language: usize, syntax: &TextSyntax) -> Paste
     )
 }
 
-/// The parsed paste payload, re-read from the clipboard at most once per
-/// [`PASTE_RECHECK_SECONDS`] for the list currently drawing.
+/// How long a memo of the paste payload stands where the clipboard keeps no change
+/// counter.
+const PASTE_RECHECK_SECONDS: f64 = 0.25;
+
+/// Whether a memo read at `read_at` and `then` (the change counter, if any) still
+/// answers for the clipboard at `now`: until the counter moves where there is one, and
+/// for [`PASTE_RECHECK_SECONDS`] where there is not.
+fn memo_is_current(read_at: f64, then: Option<u64>, now: f64, generation: Option<u64>) -> bool {
+    match (then, generation) {
+        (Some(then), Some(generation)) => then == generation,
+        _ => now < read_at + PASTE_RECHECK_SECONDS,
+    }
+}
+
+/// The parsed paste payload for the list currently drawing, re-read from the clipboard
+/// only when it may have changed ([`memo_is_current`]).
 pub(in crate::app) fn clipboard(
     ctx: &egui::Context,
     list: &StringList,
     language: usize,
     syntax: &TextSyntax,
 ) -> Option<std::sync::Arc<RowData>> {
-    const PASTE_RECHECK_SECONDS: f64 = 0.25;
     let scope = paste_scope(list, language, syntax);
     let now = ctx.input(|input| input.time);
+    let generation = generation(ctx);
     let key = egui::Id::unique(PASTE_MEMO_ID);
     if let Some(memo) = ctx.data(|data| data.get_temp::<PasteMemo>(key))
         && memo.scope == scope
-        && now < memo.read_at + PASTE_RECHECK_SECONDS
+        && memo_is_current(memo.read_at, memo.generation, now, generation)
     {
-        // A menu that is open and idle does not repaint on its own; ask to be woken when
-        // the window is next up, so a copy made in another application reaches the menu
-        // that is already on screen.
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-            read_at_remaining(memo.read_at, now, PASTE_RECHECK_SECONDS),
-        ));
+        // Without a counter, a menu that is open and idle does not repaint on its own;
+        // ask to be woken when the window is next up, so a copy made in another
+        // application reaches the menu that is already on screen. With one, that copy
+        // took the focus away, and getting it back repaints.
+        if generation.is_none() {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                read_at_remaining(memo.read_at, now, PASTE_RECHECK_SECONDS),
+            ));
+        }
         return memo.parsed;
     }
     note_paste_parse();
     let parsed = read_paste_payload(ctx, list, language, syntax);
     ctx.data_mut(|data| {
-        data.insert_temp(key, PasteMemo { scope, read_at: now, parsed: parsed.clone() })
+        data.insert_temp(key, PasteMemo { scope, read_at: now, generation, parsed: parsed.clone() })
     });
     parsed
 }
@@ -465,7 +551,7 @@ fn read_paste_payload(
     if let Some((data, _)) = html.as_deref().and_then(decode).filter(|(_, visible)| *visible == text) {
         // External apps can preserve HTML while changing plain text. Do not use
         // stale hidden rows when their visible counterpart no longer matches. The check
-        // is `refresh_cut`'s -- it runs from the pane draw on the same 250 ms window and
+        // is `refresh_cut`'s -- it runs once a frame, before the panes draw, and
         // cancels when the clipboard no longer holds the mode's rows. It used to be here
         // as well, which meant a menu opening could quietly end the app's copy mode from
         // inside a draw (WP07d-01).
@@ -833,8 +919,10 @@ mod tests {
         assert!(paste_event_rows(&ctx, &text, &list, 0, &syntax).is_none());
     }
 
+    /// An open menu reads the clipboard once and then only when its change counter
+    /// moves: not once a frame, and not on a clock either.
     #[test]
-    fn the_paste_payload_is_read_on_a_clock_not_once_a_frame() {
+    fn the_paste_payload_is_read_again_only_when_the_clipboard_changes() {
         let list = list(false, &["A", "B"]);
         let source = data(&list, &[0]);
         let syntax = super::super::string_list::text_syntax(None, Some(GameId::Halo3));
@@ -857,26 +945,26 @@ mod tests {
             paste_payload_parses() - before
         );
 
-        // Past the window the question is asked again -- one frame at t=5s, which is how
-        // the memo learns of a copy made in another application.
+        // Five seconds on, with nothing copied, the memo still answers.
         crate::app::run_ui_test(
             &ctx,
             crate::app::loose_fixture::screen(Vec::new(), 5.0),
             |ui| {
-                assert_eq!(
-                    clipboard(ui.ctx(), &list, 0, &syntax).as_deref(),
-                    Some(&source),
-                    "the frame at five seconds did not get the payload"
-                );
+                assert_eq!(clipboard(ui.ctx(), &list, 0, &syntax).as_deref(), Some(&source));
             },
         );
-        assert_eq!(
-            paste_payload_parses(),
-            before + 2,
-            "the window never expires, so a copy made elsewhere never reaches the menu"
-        );
+        assert_eq!(paste_payload_parses(), before + 1, "an unchanged clipboard was read again on a clock");
 
-        // And a copy Baboon makes is not made to wait out the window.
+        // A copy made in another application moves the counter, and the menu sees it.
+        ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique(TEST_CLIPBOARD_ID), "other_id\tother text".to_owned()));
+        assert!(
+            clipboard(&ctx, &list, 0, &syntax).is_some_and(|rows| rows.rows[0].id.as_deref() == Some("other_id")),
+            "the menu kept the payload from before the copy made elsewhere"
+        );
+        assert_eq!(paste_payload_parses(), before + 2);
+        ctx.data_mut(|memory| memory.remove::<String>(egui::Id::unique(TEST_CLIPBOARD_ID)));
+
+        // And a copy Baboon makes is seen at once.
         write(&ctx, &data(&list, &[1]), &syntax).unwrap();
         assert!(
             clipboard(&ctx, &list, 0, &syntax).is_some_and(|rows| rows.rows[0].id.as_deref() == Some("B")),
@@ -885,9 +973,21 @@ mod tests {
         assert_eq!(paste_payload_parses(), before + 3);
     }
 
+    /// Where the platform keeps no change counter, the memo falls back to a 250 ms
+    /// clock; where it does, the clock plays no part.
+    #[test]
+    fn a_memo_stands_until_the_counter_moves_or_else_for_a_quarter_second() {
+        assert!(memo_is_current(0.0, Some(7), 100.0, Some(7)));
+        assert!(!memo_is_current(0.0, Some(7), 0.0, Some(8)));
+        assert!(memo_is_current(1.0, None, 1.2, None));
+        assert!(!memo_is_current(1.0, None, 1.3, None));
+        // A counter that appears or vanishes cannot be compared: the clock decides.
+        assert!(!memo_is_current(1.0, Some(7), 1.3, None));
+    }
+
     /// Reading the clipboard is a question, not an edit: asking it from a menu draw no
-    /// longer ends the app's copy mode (WP07d-01). `refresh_cut`, which the pane calls
-    /// once per window, owns that check -- and the application-level tests that depend on
+    /// longer ends the app's copy mode (WP07d-01). `refresh_cut`, which the frame calls
+    /// once, owns that check -- and the application-level tests that depend on
     /// a stale cut being dropped still pass.
     #[test]
     fn escape_ends_only_an_active_row_mode_and_leaves_a_foreign_copy_insertable() {

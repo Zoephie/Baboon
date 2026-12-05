@@ -73,8 +73,10 @@ struct Scenario {
     step: fn(&mut Harness, usize) -> Vec<egui::Event>,
     /// Evidence the scenario showed what it claims, from the last frame.
     /// A scenario whose setup silently drew nothing would otherwise time an
-    /// empty window and report it as a baseline.
-    check: fn(&Harness, &Measured) -> Result<(), String>,
+    /// empty window and report it as a baseline. Runs after the measurement,
+    /// so it may first run untimed frames to let background work land, as a
+    /// search does.
+    check: fn(&mut Harness, &Measured) -> Result<(), String>,
 }
 
 const MIDDLE_TAG: &str = "folder_20\\sub_05\\tag_075.biped";
@@ -164,7 +166,7 @@ fn setup_real_tag_expanded(h: &mut Harness) {
 }
 
 /// The real tag's pane drew its fields.
-fn real_tag_shown(h: &Harness, _: &Measured) -> Result<(), String> {
+fn real_tag_shown(h: &mut Harness, _: &Measured) -> Result<(), String> {
     let open = h.app.model.kits[h.app.model.active].open_tabs.len();
     (open == 1 && h.painted.len() > 20)
         .then_some(())
@@ -305,6 +307,25 @@ const FILTER_KEYSTROKES: [&str; 16] = [
     "tag", "tag_", "tag_1", "tag_14",
 ];
 
+/// The last query typed filtered the tree. Typing a key a frame never lets
+/// the search run: it waits out a 120 ms debounce, then runs on a worker. So
+/// the check lets the last query's results land, untimed, and looks for a
+/// row matching it besides the search field's own text, and for no empty
+/// state.
+fn filtered_tree_shows_matches(h: &mut Harness, _: &Measured) -> Result<(), String> {
+    let query = h.app.views[h.app.model.kits[h.app.model.active].id].browser.filter.clone();
+    let deadline = Instant::now() + WORKER_WAIT;
+    while h.painted_contains("Searching…") && Instant::now() < deadline {
+        h.frame(Vec::new());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.idle(2);
+    let matching = h.painted.iter().filter(|text| text.contains(query.as_str())).count();
+    (matching >= 2 && !h.painted_contains("No matching results"))
+        .then_some(())
+        .ok_or_else(|| format!("the tree showed no match for {query:?}: {:?}", h.painted))
+}
+
 fn scenarios() -> Vec<Scenario> {
     vec![
         Scenario {
@@ -379,11 +400,7 @@ fn scenarios() -> Vec<Scenario> {
                 );
                 Vec::new()
             },
-            check: |h, _| {
-                (!h.painted_contains("No matching tags") && h.painted_contains("folder_"))
-                    .then_some(())
-                    .ok_or_else(|| "the filtered tree showed no matches".to_owned())
-            },
+            check: filtered_tree_shows_matches,
         },
         Scenario {
             name: "tag_pane_scenario_static",
@@ -458,9 +475,50 @@ fn scenarios() -> Vec<Scenario> {
             check: |h, _| {
                 // The clip's length is read from its inline samples: proof the
                 // player found 10 s of PCM, not an empty tag.
-                (h.painted_contains("24 permutations") && h.painted_contains("0:10.000"))
+                // The permutation picker counts the 24 beside the first.
+                (h.painted.iter().any(|text| text == "(24)") && h.painted_contains("/ 0:10.000"))
                     .then_some(())
                     .ok_or_else(|| "the sound player did not find the inline samples".to_owned())
+            },
+        },
+        Scenario {
+            name: "loose_kit_browser",
+            what: "a small loose kit on disk, browser shown, no input (its tool and launch checks stat once a second)",
+            setup: |h| {
+                loose_kit(h);
+                h.idle(3);
+            },
+            step: no_events,
+            check: |h, _| {
+                h.painted_contains("objects")
+                    .then_some(())
+                    .ok_or_else(|| "the loose kit's browser did not draw".to_owned())
+            },
+        },
+        Scenario {
+            name: "string_list_row_copied",
+            what: "H3 string list open with a row copied (copy mode on), no input",
+            setup: setup_string_row_copied,
+            step: no_events,
+            check: |h, _| {
+                (crate::app::editor::string_row_clipboard::active(&h.ctx).is_some()
+                    && h.painted_contains("Smoke string"))
+                .then_some(())
+                .ok_or_else(|| "the copied row is not on screen in copy mode".to_owned())
+            },
+        },
+        Scenario {
+            name: "string_list_menu_open",
+            what: "H3 string list with a row copied and its row menu held open, no input",
+            setup: |h| {
+                setup_string_row_copied(h);
+                right_click(h, "Smoke string");
+            },
+            step: no_events,
+            check: |h, _| {
+                h.painted_contains("Paste")
+                    .then_some(())
+                    .ok_or_else(|| "the row menu is not open".to_owned())
             },
         },
         Scenario {
@@ -600,7 +658,7 @@ fn run_scenario(scenario: &Scenario, warmup: usize, frames: usize) -> (Measured,
             harness.painted
         );
     }
-    if let Err(problem) = (scenario.check)(&harness, &measured) {
+    if let Err(problem) = (scenario.check)(&mut harness, &measured) {
         panic!("{}: {problem}", scenario.name);
     }
     (measured, setup)
@@ -669,7 +727,7 @@ fn perf_baseline() {
         }
     );
     eprintln!(
-        "{:<34} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} | {:>8} {:>7} {:>7} {:>7} {:>6} | {:>8}",
+        "{:<34} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} | {:>8} {:>7} {:>7} {:>7} {:>6} {:>6} {:>6} {:>8} | {:>8}",
         "scenario",
         "frames",
         "mean",
@@ -683,6 +741,9 @@ fn perf_baseline() {
         "ddLbl",
         "termLn",
         "shader",
+        "disk",
+        "clip",
+        "allocs",
         "setup s"
     );
     let csv_path = std::env::var("BABOON_PERF_CSV").ok();
@@ -692,7 +753,7 @@ fn perf_baseline() {
         let run = measured.millis(|sample| sample.run);
         let tess = measured.millis(|sample| sample.tessellate);
         let line = format!(
-            "{:<34} {:>6} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3} | {:>8.1} {:>7.1} {:>7.1} {:>7.1} {:>6.2} | {:>8.1}",
+            "{:<34} {:>6} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3} | {:>8.1} {:>7.1} {:>7.1} {:>7.1} {:>6.2} {:>6.2} {:>6.2} {:>8.1} | {:>8.1}",
             name,
             measured.samples.len(),
             mean(&total),
@@ -706,10 +767,13 @@ fn perf_baseline() {
             measured.mean_counter(|c| c.dropdown_labels),
             measured.mean_counter(|c| c.terminal_lines),
             measured.mean_counter(|c| c.shader_models),
+            measured.mean_counter(|c| c.disk_probes),
+            measured.mean_counter(|c| c.clipboard_reads),
+            measured.mean_counter(|c| c.allocations),
             setup.as_secs_f64(),
         );
         eprintln!("{line}");
-        let _ = writeln!(csv, "{label},{profile},{ppp},{name},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.2},{:.2},{:.2},{:.2},{:.3}",
+        let _ = writeln!(csv, "{label},{profile},{ppp},{name},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3},{:.1}",
             measured.samples.len(),
             mean(&total),
             percentile(&total, 50.0),
@@ -721,7 +785,10 @@ fn perf_baseline() {
             measured.mean_counter(|c| c.function_previews),
             measured.mean_counter(|c| c.dropdown_labels),
             measured.mean_counter(|c| c.terminal_lines),
-            measured.mean_counter(|c| c.shader_models),);
+            measured.mean_counter(|c| c.shader_models),
+            measured.mean_counter(|c| c.disk_probes),
+            measured.mean_counter(|c| c.clipboard_reads),
+            measured.mean_counter(|c| c.allocations),);
     }
     eprintln!(
         "(ms per frame; run = ctx.run around Baboon::run_frame, tess = ctx.tessellate; counters are per-frame means)"
@@ -738,7 +805,8 @@ fn perf_baseline() {
             writeln!(
                 file,
                 "label,profile,ppp,scenario,frames,mean_ms,median_ms,p95_ms,max_ms,run_ms,tess_ms,\
-             tree_rows,function_previews,dropdown_labels,terminal_lines,shader_models"
+             tree_rows,function_previews,dropdown_labels,terminal_lines,shader_models,\
+             disk_probes,clipboard_reads,allocations"
             )
             .unwrap();
         }
@@ -746,4 +814,176 @@ fn perf_baseline() {
         eprintln!("appended to {path}");
     }
     assert!(failures.is_empty(), "scenarios failed: {failures:#?}");
+}
+
+// ---------------------------------------------------------------------------
+// The counters' disagreeing cases
+// ---------------------------------------------------------------------------
+//
+// A column that can only ever read 0 proves nothing, so each work counter the
+// harness reports is shown here to count a frame that does the work.
+
+/// The `disk` column sees a draw that touches the disk: a loose kit's browser
+/// re-asks whether its tools and launch targets exist once a second (through
+/// `is_file_cached`), so a second and a half of frames probes on some and not
+/// on the frames in between.
+#[test]
+fn the_disk_counter_sees_a_loose_kit_recheck_its_files_once_a_second() {
+    let mut h = Harness::new();
+    loose_kit(&mut h);
+    h.idle(3);
+    let probes: Vec<usize> = (0..90).map(|_| h.frame(Vec::new()).counters.disk_probes).collect();
+    let probing = probes.iter().filter(|&&count| count > 0).count();
+    assert!(probing > 0, "90 frames of a loose kit's browser counted no probe");
+    assert!(
+        probing <= 3,
+        "the browser's file checks are cached for a second, yet {probing} of 90 frames probed: {probes:?}"
+    );
+}
+
+/// The other side: an in-memory kit has no file to ask about.
+#[test]
+fn an_in_memory_kit_frame_counts_no_disk_probe() {
+    let mut h = Harness::new();
+    setup_kit_60k(&mut h);
+    let probes: usize = (0..90).map(|_| h.frame(Vec::new()).counters.disk_probes).sum();
+    assert_eq!(probes, 0);
+}
+
+/// The `allocs` column counts the UI thread's allocations during the frame,
+/// which any drawn frame makes some of (egui's shapes, if nothing else).
+#[test]
+fn the_allocation_counter_sees_a_frame_allocate() {
+    let mut h = Harness::new();
+    setup_kit_60k(&mut h);
+    let sample = h.frame(Vec::new());
+    assert!(sample.counters.allocations > 0, "a whole frame allocated nothing");
+}
+
+/// Copy the open string list's first row, as its context menu's Copy does.
+fn copy_first_string_row(h: &mut Harness) {
+    use crate::app::editor::string_row_clipboard::{RowAction, RowCommand, RowDocument, RowRequest};
+    let key = fixture::entry_key(STRING_TAG);
+    let doc = &h.app.model.kits[h.app.model.active].parsed_tags[&key];
+    let command = RowCommand {
+        document: RowDocument { kit: active_id(h), key, id: doc.id },
+        revision: None,
+        confirmed: false,
+        cut_token: None,
+        request: RowRequest {
+            action: RowAction::Copy { cut: false },
+            selected: [0].into_iter().collect(),
+            language: 0,
+            scope: "perf".to_owned(),
+        },
+    };
+    h.app.apply_string_row_command(command, &h.ctx);
+}
+
+/// What another application's copy looks like to the string-row clipboard in
+/// a test build.
+fn copy_elsewhere(h: &Harness, text: &str) {
+    h.ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique("test string row clipboard"), text.to_owned());
+    });
+}
+
+/// The `clip` column sees a frame read the clipboard: with rows copied and the
+/// list on screen, a copy made in another application is noticed, which takes
+/// a read, and it ends the copy mode.
+#[test]
+fn the_clipboard_counter_sees_a_copy_made_elsewhere_get_read() {
+    let mut h = Harness::new();
+    string_kit(&mut h);
+    h.idle(3);
+    copy_first_string_row(&mut h);
+    h.idle(3);
+    assert!(
+        crate::app::editor::string_row_clipboard::active(&h.ctx).is_some(),
+        "the copy did not start the copy mode"
+    );
+    copy_elsewhere(&h, "something else");
+    let reads: usize = (0..30).map(|_| h.frame(Vec::new()).counters.clipboard_reads).sum();
+    assert!(reads > 0, "half a second of frames never read the changed clipboard");
+    assert!(
+        crate::app::editor::string_row_clipboard::active(&h.ctx).is_none(),
+        "the copy mode outlived a clipboard that no longer holds its rows"
+    );
+}
+
+/// Right-click the first painting of `text`, sliding onto it first, and let
+/// the menu open.
+fn right_click(h: &mut Harness, text: &str) {
+    let target = h
+        .painted_rects
+        .iter()
+        .find(|(painted, _)| painted == text)
+        .map(|(_, rect)| rect.center())
+        .unwrap_or_else(|| panic!("{text:?} is not painted: {:?}", h.painted));
+    let button = |pressed| egui::Event::PointerButton {
+        pos: target,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for step in 1..=3 {
+        h.frame(vec![pointer_at(target - egui::vec2(30.0, 30.0) * (3 - step) as f32 / 3.0)]);
+    }
+    h.frame(vec![button(true)]);
+    h.frame(vec![button(false)]);
+    h.idle(2);
+}
+
+/// The string list open with its first row copied, settled.
+fn setup_string_row_copied(h: &mut Harness) {
+    string_kit(h);
+    h.idle(3);
+    copy_first_string_row(h);
+    h.idle(3);
+}
+
+/// Copy mode lets the app idle: after a row Copy, with the list on screen,
+/// idle frames read no clipboard and schedule no repaint of their own (it used
+/// to read the clipboard and wake four times a second until Escape).
+#[test]
+fn copied_string_rows_leave_the_app_idle() {
+    use crate::app::editor::string_row_clipboard as row_clipboard;
+    let mut h = Harness::new();
+    setup_string_row_copied(&mut h);
+    // The copied row's marching border repaints at 30 Hz while it is on
+    // screen, on purpose; with the row out of view (no rows held here, as
+    // when they are scrolled away) nothing in copy mode should.
+    let mut active = (*row_clipboard::active(&h.ctx).expect("the copy started copy mode")).clone();
+    active.indices.clear();
+    row_clipboard::set_active(&h.ctx, active);
+    h.idle(3);
+    let reads: usize = (0..60).map(|_| h.frame(Vec::new()).counters.clipboard_reads).sum();
+    assert_eq!(reads, 0, "60 idle frames in copy mode read the clipboard");
+    assert!(
+        h.repaint_delay > Duration::from_millis(250),
+        "copy mode keeps the app awake: the frame asked to repaint in {:?}",
+        h.repaint_delay
+    );
+    assert!(row_clipboard::active(&h.ctx).is_some());
+
+    // Coming back to the window is when another program may have copied: one read.
+    let sample = h.frame(vec![egui::Event::WindowFocused(true)]);
+    assert_eq!(sample.counters.clipboard_reads, 1, "regaining focus should check the clipboard once");
+    assert!(row_clipboard::active(&h.ctx).is_some(), "our rows are still there");
+}
+
+/// An open row menu reads the clipboard once, however long it stays open.
+#[test]
+fn an_open_string_row_menu_reads_the_clipboard_once() {
+    let mut h = Harness::new();
+    setup_string_row_copied(&mut h);
+    right_click(&mut h, "Smoke string");
+    assert!(h.painted_contains("Paste"), "the row menu did not open: {:?}", h.painted);
+    let reads: usize = (0..30).map(|_| h.frame(Vec::new()).counters.clipboard_reads).sum();
+    assert!(h.painted_contains("Paste"), "the row menu closed while idle");
+    assert_eq!(reads, 0, "30 frames of an open menu re-read the clipboard");
+    // And a copy made elsewhere reaches the open menu.
+    copy_elsewhere(&h, "other_id\tother text");
+    let reads: usize = (0..5).map(|_| h.frame(Vec::new()).counters.clipboard_reads).sum();
+    assert!(reads >= 1, "the menu never read the changed clipboard");
 }

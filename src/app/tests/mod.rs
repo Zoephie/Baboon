@@ -53,13 +53,14 @@ use crate::core::source::{LoadedSourceData, TagEntry, TagEntryLocation, TagSourc
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+mod counting_alloc;
 mod harness;
 use harness::*;
 mod perf;
 mod smoke;
 use smoke::bases::{
-    SCENARIO, active_id, loose_kit, loose_path, many_field_losses, memory_kit, pane_kit,
-    seed_port_conversion, seed_port_review, temp_dir,
+    SCENARIO, STRING_TAG, active_id, loose_kit, loose_path, many_field_losses, memory_kit,
+    pane_kit, seed_port_conversion, seed_port_review, string_kit, temp_dir,
 };
 mod widgets;
 mod links;

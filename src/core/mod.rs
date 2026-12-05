@@ -9,6 +9,7 @@ pub(crate) mod created_tags;
 pub(crate) mod document;
 pub(crate) mod format;
 pub(crate) mod folder_merge;
+pub(crate) mod fs_probe;
 pub(crate) mod game;
 pub(crate) mod group_definitions;
 pub(crate) mod group_hierarchy;
