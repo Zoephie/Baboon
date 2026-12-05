@@ -91,7 +91,7 @@ impl Baboon {
                 Err(error) => { self.model.error(format!("Could not read strings: {error:#}")); return; }
             }
         }
-        let Some(list) = strings::read_string_list(&self.model.kits[kit].parsed_tags[key].tag) else { return; };
+        let Some(list) = strings::read_string_list(self.model.kits[kit].parsed_tags[key].tag()) else { return; };
         let stamp = self.model.kit_stamp();
         let language = string_find_context(ctx, stamp.kit, key)
             .map_or(0, |context| context.language).min(list.languages.len().saturating_sub(1));
@@ -141,7 +141,7 @@ impl Baboon {
         let entry = self.model.kits[index].source.as_ref().and_then(|source| source.full_entry_set().iter().find(|entry| entry.key == key))
             .cloned().ok_or("That string list is no longer in the source")?;
         let document = self.model.kits[index].parsed_tags.get(key).ok_or("The string list is no longer open")?;
-        let list = strings::read_string_list(&document.tag).ok_or("The tag is not a supported string tag")?;
+        let list = strings::read_string_list(document.tag()).ok_or("The tag is not a supported string tag")?;
         let source = self.model.kits[index].source.as_ref();
         let game = source.and_then(|source| source.game);
         let definitions = source.and_then(|source| source.source.definitions_root());
@@ -164,7 +164,7 @@ impl Baboon {
         if !plan.edits.is_empty() {
             // Preflight the complete import, including engine limits and Reach's pairs,
             // before any change reaches the actual document or its undo journal.
-            let mut candidate = document.tag.clone();
+            let mut candidate = document.tag().clone();
             strings::apply_string_list_edits(&mut candidate, game, &plan.edits)?;
             if list.storage == Storage::HudMessages {
                 let after = strings::read_string_list(&candidate).ok_or("Could not read imported HUD messages")?;
@@ -203,7 +203,7 @@ impl Baboon {
             let relative = PathBuf::from(entry.display_path.replace('\\', "/")).with_extension("");
             let command = tool_string_command(source.game, import, &relative)?;
             let documents = if import {
-                kit.parsed_tags.iter().filter(|(_, document)| strings::read_string_list(&document.tag).is_some())
+                kit.parsed_tags.iter().filter(|(_, document)| strings::read_string_list(document.tag()).is_some())
                     .map(|(key, document)| (key.clone(), document.id, document.dirty.revision())).collect()
             } else { Vec::new() };
             let source_session = kit.source_session;
@@ -248,7 +248,7 @@ impl Baboon {
             let Some(entry) = source.full_entry_set().iter().find(|entry| entry.key == key) else { continue; };
             match read_entry(&source.source, entry) {
                 Ok(tag) => {
-                    if tag.write_to_bytes().ok() != document.tag.write_to_bytes().ok() {
+                    if tag.write_to_bytes().ok() != document.tag().write_to_bytes().ok() {
                         // As any clean document the file changed under: stamped
                         // anew, its banner cleared, its previews dropped.
                         self.adopt_rewritten_tag(index, &key, tag);
@@ -326,11 +326,11 @@ mod tests {
                     StringTransferOptions { format, mode: Some(ImportMode::Replace), destination: StringDestination::Custom }).unwrap();
                 assert!(result.contains("updated 1"), "{profile} {format:?}: {result}");
                 let doc = &app.model.kits[0].parsed_tags[&key];
-                assert_eq!(strings::read_string_list(&doc.tag).unwrap().entries[0].texts[0].as_deref(), Some(if group == "hud_message_text" { "Edited 日本語 %{18}" } else { "Edited 日本語" }));
-                assert!(ClassicHeader::parse(&doc.tag.write_to_bytes().unwrap()).is_some());
+                assert_eq!(strings::read_string_list(doc.tag()).unwrap().entries[0].texts[0].as_deref(), Some(if group == "hud_message_text" { "Edited 日本語 %{18}" } else { "Edited 日本語" }));
+                assert!(ClassicHeader::parse(&doc.tag().write_to_bytes().unwrap()).is_some());
                 assert_eq!(fs::read(&path).unwrap(), before, "import leaves the on-disk tag untouched");
                 app.undo_current_tag();
-                assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
+                assert_eq!(app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap(), before);
             }
         }
     }
@@ -349,10 +349,10 @@ mod tests {
         fs::create_dir_all(&directory).unwrap();
         let export = directory.join("export.txt");
         app.run_string_transfer(stamp, &key, false, Some(0), &export).unwrap();
-        let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
+        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
         let syntax = crate::app::strings_syntax::text_syntax(None, Some(GameId::Halo3));
         assert!(crate::app::export::string_transfer::plan_text_import(&list, &[(0, export.clone())], crate::app::export::string_transfer::ImportMode::Amend, &syntax).unwrap().edits.is_empty());
-        let before = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+        let before = app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap();
         let disk_path = kit.path("ui\\messages.multilingual_unicode_string_list");
         let disk_before = fs::read(&disk_path).unwrap();
         let import = directory.join("import.txt");
@@ -360,11 +360,11 @@ mod tests {
         let message = app.run_string_transfer(stamp, &key, true, Some(1), &import).unwrap();
         assert!(message.contains("updated 1, added 1, removed 0"));
         let doc = &mut app.model.kits[0].parsed_tags.get_mut(&key).unwrap();
-        let list = strings::read_string_list(&doc.tag).unwrap();
+        let list = strings::read_string_list(doc.tag()).unwrap();
         assert_eq!(list.entries[0].texts[0].as_deref(), Some("Unsaved text"));
         assert_eq!(list.entries[0].texts[1].as_deref(), Some("Edited translation"));
         assert_eq!(fs::read(&disk_path).unwrap(), disk_before, "import never saves the tag behind the user's back");
-        assert_eq!(*doc.journal.undo(&doc.tag).unwrap().0, before);
+        assert_eq!(*doc.journal_undo().unwrap().0, before);
         fs::remove_dir_all(directory).unwrap();
         // Opening options requires no native picker and preserves the selected language.
         crate::app::search::publish_string_find_context(&ctx, &key, crate::app::search::StringFindContext {
@@ -379,16 +379,16 @@ mod tests {
     #[test]
     fn string_transfer_rejects_bad_files_and_stale_workspaces_without_changes() {
         let (mut app, _kit, key) = fixture();
-        let before = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+        let before = app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap();
         let path = std::env::temp_dir().join(format!("baboon-invalid-strings-{}.txt", uuid::Uuid::new_v4()));
         fs::write(&path, "s0 = \"Valid first line\"\ninvalid second line").unwrap();
         let stamp = app.model.kit_stamp();
         assert!(app.run_string_transfer(stamp, &key, true, Some(0), &path).is_err());
-        assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap(), before);
         assert!(!app.model.kits[0].parsed_tags[&key].journal.can_undo());
         let stale = KitStamp { generation: stamp.generation + 1, ..stamp };
         assert!(app.run_string_transfer(stale, &key, true, Some(0), &path).is_err());
-        assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap(), before);
         fs::remove_file(path).unwrap();
     }
 
@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn string_csv_replace_is_one_unsaved_undo_and_requires_explicit_mode() {
         let (mut app, kit, key) = fixture();
-        let before = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+        let before = app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap();
         let disk_before = fs::read(kit.path("ui\\messages.multilingual_unicode_string_list")).unwrap();
         let path = std::env::temp_dir().join(format!("string-replace-{}.csv", uuid::Uuid::new_v4()));
         fs::write(&path, "String ID,English Text\nnew_id,新しい\ns0,Updated\n").unwrap();
@@ -498,10 +498,10 @@ mod tests {
         options.mode = Some(ImportMode::Replace);
         app.run_string_transfer_options(stamp, &key, true, None, &path, options).unwrap();
         let doc = app.model.kits[0].parsed_tags.get_mut(&key).unwrap();
-        let list = strings::read_string_list(&doc.tag).unwrap();
+        let list = strings::read_string_list(doc.tag()).unwrap();
         assert_eq!(list.entries[0].id.as_deref(), Some("new_id"));
         assert_eq!(list.entries[1].texts[1].as_deref(), Some("日本語"));
-        assert_eq!(*doc.journal.undo(&doc.tag).unwrap().0, before);
+        assert_eq!(*doc.journal_undo().unwrap().0, before);
         assert!(!doc.journal.can_undo());
         assert_eq!(fs::read(kit.path("ui\\messages.multilingual_unicode_string_list")).unwrap(), disk_before);
         fs::remove_file(path).unwrap();
@@ -519,18 +519,18 @@ mod tests {
             });
         };
         queue_reload(&mut app, 1);
-        let bytes = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+        let bytes = app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap();
         let mut tag = TagFile::read_from_bytes(&bytes).unwrap();
         strings::apply_string_list_edits(&mut tag, Some(GameId::Halo3), &[StringListEdit::SetText { index: 0, language: 0, text: "From tool".to_owned() }]).unwrap();
         tag.write_atomic(kit.path("ui\\messages.multilingual_unicode_string_list")).unwrap();
         app.model.kits[0].generation += 1;
         app.finish_tool_string_reload(1);
-        assert_eq!(strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap().entries[0].texts[0].as_deref(), Some("From tool"));
+        assert_eq!(strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap().entries[0].texts[0].as_deref(), Some("From tool"));
         queue_reload(&mut app, 2);
         app.apply_doc_ops(0, &key, "Edit", DeferredOps {
             string_list_ops: vec![StringListOp { game: Some(GameId::Halo3), edit: StringListEdit::SetText { index: 0, language: 0, text: "Newer edit".to_owned() } }], ..Default::default()
         }, UndoStep::Own);
         app.finish_tool_string_reload(2);
-        assert_eq!(strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap().entries[0].texts[0].as_deref(), Some("Newer edit"));
+        assert_eq!(strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap().entries[0].texts[0].as_deref(), Some("Newer edit"));
     }
 }

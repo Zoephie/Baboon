@@ -734,7 +734,7 @@ impl Baboon {
             .get(key)
             .filter(|document| document.dirty.is_set())
         {
-            Some(document) => match document.tag.write_to_bytes() {
+            Some(document) => match document.tag().write_to_bytes() {
                 Ok(bytes) => (Some(bytes), Some(document.content_stamp())),
                 Err(error) => {
                     self.model.error(format!("Could not serialize unsaved edits: {error}"));
@@ -814,7 +814,7 @@ impl Baboon {
             return;
         };
         let bytes = match self.model.kits[kit_index].parsed_tags.get(&result.entry.key) {
-            Some(document) => document.tag.write_to_bytes().map_err(|error| error.to_string()),
+            Some(document) => document.tag().write_to_bytes().map_err(|error| error.to_string()),
             None => result
                 .archive
                 .read(&result.new_ubulk_path)
@@ -1024,7 +1024,7 @@ impl Baboon {
             .get(&result.old_key)
             .map(|document| {
                 let mut refs = Vec::new();
-                collect_tag_dependency_refs(document.tag.root(), &mut refs);
+                collect_tag_dependency_refs(document.tag().root(), &mut refs);
                 refs
             })
             .or_else(|| {

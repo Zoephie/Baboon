@@ -244,7 +244,7 @@ fn switching_the_cards_shader_rewrites_the_render_models_slot() {
     let document = &h.app.model.kits[0].parsed_tags[&model];
     assert!(document.dirty.is_set(), "the render model has unsaved edits");
     let switched = document
-        .tag
+        .tag()
         .root()
         .field("materials")
         .and_then(|field| field.as_block())
@@ -368,7 +368,7 @@ fn an_edit_in_the_material_editor_lands_in_the_shaders_document() {
     type_into_row(&mut h, "Diffuse Intensity", "1.0", "0.5");
     let document = &h.app.model.kits[0].parsed_tags[&material_key];
     assert!(document.dirty.is_set(), "the material has unsaved edits");
-    let names = parameter_names(&document.tag);
+    let names = parameter_names(document.tag());
     assert!(names.contains(&"diffuse_intensity".to_owned()), "{names:?}");
     assert!(!h.app.model.kits[0].open_tabs.contains(&material_key), "still no tab");
 }
@@ -630,7 +630,7 @@ fn the_cards_reset_asks_then_puts_the_material_back() {
         h.app.model.kits[0].parsed_tags.get(&material).is_some_and(|document| !document.dirty.is_set())
     });
     let document = &h.app.model.kits[0].parsed_tags[&material];
-    assert!(!parameter_names(&document.tag).contains(&"diffuse_intensity".to_owned()), "back to its file");
+    assert!(!parameter_names(document.tag()).contains(&"diffuse_intensity".to_owned()), "back to its file");
     let stamp = document.content_stamp();
     frames_until(&mut h, "the preview drawn from it", |h| {
         live(h, &model).drawn.get(&material).is_some_and(|drawn| drawn.stamp.is_none() || drawn.stamp == Some(stamp))
@@ -674,7 +674,7 @@ fn a_halo_4_materials_own_tab_overrides_a_default() {
     h.idle(4);
     type_into_row(&mut h, "Diffuse Intensity", "1.0", "0.5");
     frames_until(&mut h, "the edit", |h| h.app.model.kits[0].parsed_tags[&key].dirty.is_set());
-    assert!(parameter_names(&h.app.model.kits[0].parsed_tags[&key].tag).contains(&"diffuse_intensity".to_owned()));
+    assert!(parameter_names(h.app.model.kits[0].parsed_tags[&key].tag()).contains(&"diffuse_intensity".to_owned()));
 }
 
 /// A material that can't be saved says why, in the window and on its
@@ -684,7 +684,7 @@ fn an_unsaveable_material_says_why_and_its_save_writes_nothing() {
     let mut h = Harness::new();
     let Some((kit, _model, material)) = material_editor_on_darth(&mut h, "material_editor_unsaveable") else { return };
     // As a big-endian (Xbox 360) tag is: the MCC writer has no round trip.
-    h.app.model.kits[0].parsed_tags.get_mut(&material).unwrap().tag.endian = blam_tags::Endian::Be;
+    h.app.model.kits[0].parsed_tags.get_mut(&material).unwrap().tag_mut().endian = blam_tags::Endian::Be;
     // Drawn so, with the note above its grid, before the click.
     h.idle(4);
     override_diffuse_intensity(&mut h, &material);
@@ -711,7 +711,7 @@ fn ok_on_a_live_picker_writes_what_it_drew() {
     h.app.dialogs.get_mut::<ColorPopupWindow>().unwrap().popup.as_mut().unwrap().pick_for_test(1.0, 0.5, 0.0);
     frames_until(&mut h, "the draft", |h| live(h, &model).draft.is_some());
     let drafted = live(&h, &model).draft.as_ref().unwrap().ops.clone();
-    let before = h.app.model.kits[0].parsed_tags[&material].tag.write_to_bytes().unwrap();
+    let before = h.app.model.kits[0].parsed_tags[&material].tag().write_to_bytes().unwrap();
     frames_until(&mut h, "the picker's OK", |h| h.painted.iter().any(|text| text == "OK"));
     h.click("OK", 0);
     frames_until(&mut h, "the edit to land", |h| h.app.model.kits[0].parsed_tags[&material].dirty.is_set());
@@ -731,10 +731,10 @@ fn ok_on_a_live_picker_writes_what_it_drew() {
             .as_ref()
             .and_then(|source| source.game),
     );
-    let document = &h.app.model.kits[0].parsed_tags[&material].tag;
+    let document = h.app.model.kits[0].parsed_tags[&material].tag();
     for path in &paths {
         let value = |tag: &TagFile| format!("{:?}", tag.root().field_path(path).and_then(|field| field.value()));
-        assert_eq!(value(document), value(&copy.tag), "{path}: OK wrote what the draft drew");
+        assert_eq!(value(document), value(copy.tag()), "{path}: OK wrote what the draft drew");
         assert_ne!(value(document), value(&TagFile::read_from_bytes(&before).unwrap()), "{path} changed");
     }
     frames_until(&mut h, "the draft to go", |h| live(h, &model).draft.is_none());

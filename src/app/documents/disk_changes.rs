@@ -458,7 +458,7 @@ mod tests {
 
         let doc = &app.model.kits[0].parsed_tags[&key];
         assert_ne!(doc.id, first, "the tag was read again");
-        assert_eq!(real_of(&doc.tag, DISTANCE), Some(7.5));
+        assert_eq!(real_of(doc.tag(), DISTANCE), Some(7.5));
         assert!(doc.journal.top_id().is_none(), "undo cannot bring back the old version");
         assert_eq!(app.model.status, "Reloaded warthog.model: changed on disk");
     }
@@ -485,7 +485,7 @@ mod tests {
 
         frame(&mut app, true, 2.0);
         pump_until(&mut app, "the reload", |app| {
-            real_of(&app.model.kits[0].parsed_tags[&key].tag, DISTANCE) == Some(7.5)
+            real_of(app.model.kits[0].parsed_tags[&key].tag(), DISTANCE) == Some(7.5)
         });
     }
 
@@ -546,7 +546,7 @@ mod tests {
                 app.process_worker_messages(&ctx);
             }
             let doc = &app.model.kits[0].parsed_tags[&key];
-            if real_of(&doc.tag, DISTANCE) == Some(7.5) {
+            if real_of(doc.tag(), DISTANCE) == Some(7.5) {
                 break;
             }
             assert!(std::time::Instant::now() < deadline, "timed out; status: {}", app.model.status);
@@ -584,7 +584,7 @@ mod tests {
         assert!(!app.model.kits[0].disk.check_due);
         assert_eq!(DISK_CHECKS_STARTED.with(std::cell::Cell::get), started + 1, "the put-off check runs");
         pump_until(&mut app, "the reload", |app| {
-            real_of(&app.model.kits[0].parsed_tags[&key].tag, DISTANCE) == Some(7.5)
+            real_of(app.model.kits[0].parsed_tags[&key].tag(), DISTANCE) == Some(7.5)
         });
     }
 
@@ -891,7 +891,7 @@ mod tests {
 
         let doc = &app.model.kits[0].parsed_tags[&key];
         assert!(doc.dirty.is_set());
-        assert_eq!(real_of(&doc.tag, DISTANCE), Some(3.0));
+        assert_eq!(real_of(doc.tag(), DISTANCE), Some(3.0));
         assert!(matches!(app.model.kits[0].disk.notices.get(&key), Some(DiskNotice::Changed(_))));
     }
 
@@ -903,7 +903,7 @@ mod tests {
 
         let doc = &app.model.kits[0].parsed_tags[&key];
         assert!(!doc.dirty.is_set());
-        assert_eq!(real_of(&doc.tag, DISTANCE), Some(7.5));
+        assert_eq!(real_of(doc.tag(), DISTANCE), Some(7.5));
         assert!(app.model.kits[0].disk.notices.is_empty());
         assert_eq!(app.model.status, "Reloaded warthog.model from disk; unsaved edits discarded");
     }
@@ -921,7 +921,7 @@ mod tests {
 
         let doc = &app.model.kits[0].parsed_tags[&key];
         assert!(doc.dirty.is_set());
-        assert_eq!(real_of(&doc.tag, DISTANCE), Some(3.0));
+        assert_eq!(real_of(doc.tag(), DISTANCE), Some(3.0));
         assert!(app.model.kits[0].disk.notices.is_empty(), "the same file is not asked about twice");
     }
 
@@ -1057,7 +1057,7 @@ mod tests {
 
         let kit = &app.model.kits[0];
         assert!(kit.open_tabs.contains(&key));
-        assert_eq!(real_of(&kit.parsed_tags[&key].tag, DISTANCE), Some(4.0));
+        assert_eq!(real_of(kit.parsed_tags[&key].tag(), DISTANCE), Some(4.0));
         assert!(kit.disk.missing_entry(&key).is_some());
     }
 
@@ -1112,7 +1112,7 @@ mod tests {
         check_and_wait(&mut app, kit);
 
         assert!(app.model.kits[0].disk.notices.is_empty());
-        assert_eq!(real_of(&app.model.kits[0].parsed_tags[&key].tag, DISTANCE), Some(6.0));
+        assert_eq!(real_of(app.model.kits[0].parsed_tags[&key].tag(), DISTANCE), Some(6.0));
     }
 
     /// Put back after a refresh forgot it, the Missing notice held the tag's
@@ -1134,7 +1134,7 @@ mod tests {
         let kit = &app.model.kits[0];
         assert!(kit.disk.notices.is_empty());
         assert!(kit.disk.reloads.is_empty());
-        assert_eq!(real_of(&kit.parsed_tags[&key].tag, DISTANCE), Some(6.0));
+        assert_eq!(real_of(kit.parsed_tags[&key].tag(), DISTANCE), Some(6.0));
     }
 
     #[test]

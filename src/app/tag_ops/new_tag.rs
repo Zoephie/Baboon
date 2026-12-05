@@ -346,7 +346,7 @@ impl Baboon {
         let original_clean = !document.dirty.is_set();
         // A clone keeps everything Save would write; it equals the tag's own
         // bytes read back.
-        let copy = document.tag.clone();
+        let copy = document.tag().clone();
         let copy_key = copy_entry.key.clone();
         let display = copy_entry.display_path.clone();
         self.register_in_memory_tag(copy_entry, copy);
@@ -390,7 +390,7 @@ impl Baboon {
                 .parsed_tags
                 .get(key)
                 .ok_or("Load the tag before copying it")?
-                .tag
+                .tag()
                 .clone();
             // A copy of a Save As copy wears the same shipped tag's wrapper; a
             // fresh donor would drop the bindings it was made to keep.
@@ -457,7 +457,7 @@ impl Baboon {
         }
         let references = self.model.kits[kit].parsed_tags.get(key).map(|document| {
             let mut refs = Vec::new();
-            collect_tag_dependency_refs(document.tag.root(), &mut refs);
+            collect_tag_dependency_refs(document.tag().root(), &mut refs);
             refs
         });
         self.model.kits[kit].set_tag_references(key, None);

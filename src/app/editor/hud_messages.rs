@@ -81,10 +81,10 @@ pub(in crate::app) fn usage(
     let mut mission = false;
     // Include loaded documents even before the background catalog scan finishes.
     for doc in open.values() {
-        if doc.tag.group().tag == hudg && refers(&doc.tag) {
+        if doc.tag().group().tag == hudg && refers(doc.tag()) {
             return HudMessageUsage::Global;
         }
-        if doc.tag.group().tag == scnr && refers(&doc.tag) {
+        if doc.tag().group().tag == scnr && refers(doc.tag()) {
             mission = true;
         }
     }
@@ -99,14 +99,14 @@ pub(in crate::app) fn usage(
     } else {
         None
     };
-    if let Some(globals) = open_globals.map(|doc| &doc.tag).or(disk_globals.as_deref())
+    if let Some(globals) = open_globals.map(|doc| doc.tag()).or(disk_globals.as_deref())
         && let Some(path) = reference(globals, "interface bitmaps[0]/hud globals", hudg) {
             let hud_globals_path = format!("{}.hud_globals", normalized(&path));
             let open_hud = source.full_entry_set().iter()
                 .find(|e| e.group_tag == hudg && normalized(&e.display_path) == hud_globals_path)
                 .and_then(|e| open.get(&e.key));
             let matches = match open_hud {
-                Some(doc) => refers(&doc.tag),
+                Some(doc) => refers(doc.tag()),
                 None => read(hudg, &path).is_some_and(|tag| refers(&tag)),
             };
             if matches {
@@ -117,7 +117,7 @@ pub(in crate::app) fn usage(
         .filter(|entry| entry.group_tag == hudg)
     {
         if let Some(doc) = open.get(&entry.key) {
-            if refers(&doc.tag) {
+            if refers(doc.tag()) {
                 return HudMessageUsage::Global;
             }
         } else {
@@ -158,7 +158,7 @@ pub(in crate::app) fn usage(
             .strip_suffix(".scenario")
             .unwrap_or(&entry.display_path);
         let matches = match open.get(&entry.key) {
-            Some(doc) => refers(&doc.tag),
+            Some(doc) => refers(doc.tag()),
             None => read(scnr, path).is_some_and(|tag| refers(&tag)),
         };
         mission |= matches;
@@ -286,7 +286,7 @@ impl Baboon {
         let Some(mut list) = self.model.kits[index]
             .parsed_tags
             .get(key)
-            .and_then(|doc| strings::read_string_list(&doc.tag))
+            .and_then(|doc| strings::read_string_list(doc.tag()))
         else {
             return Ok(());
         };
@@ -402,7 +402,7 @@ mod tests {
         (kit, app, global, mission)
     }
     fn rows(app: &Baboon, key: &str) -> Vec<StringEntry> {
-        strings::read_string_list(&app.model.kits[0].parsed_tags[key].tag)
+        strings::read_string_list(app.model.kits[0].parsed_tags[key].tag())
             .unwrap()
             .entries
     }
@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(app.hud_message_usage(0, &mission), HudMessageUsage::Mission);
         let hudg = kit.open(&mut app, "ui/custom.hud_globals");
         set_reference(
-            &mut app.model.kits[0].parsed_tags.get_mut(&hudg).unwrap().tag,
+            app.model.kits[0].parsed_tags.get_mut(&hudg).unwrap().tag_mut(),
             "hud messages",
             strings::HUD_GROUP,
             "levels\\a10\\prompts",

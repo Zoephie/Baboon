@@ -9,7 +9,7 @@ fn steps(h: &mut Harness, key: &str) -> usize {
     let kit = h.app.model.active;
     let doc = h.app.model.kits[kit].parsed_tags.get_mut(key).expect("the tag is open");
     let mut count = 0;
-    while doc.journal.undo(&doc.tag).is_some() {
+    while doc.journal_undo().is_some() {
         count += 1;
     }
     count
@@ -29,10 +29,10 @@ fn a_drawn_frame_with_no_edits_ends_the_undo_step() {
     // Two edits a frame apart, as typing makes them.
     let kit = h.app.model.active;
     let doc = h.app.model.kits[kit].parsed_tags.get_mut(&key).unwrap();
-    doc.journal.begin_edit(&doc.tag, "first");
+    doc.journal_begin_edit("first");
     h.frame(Vec::new());
     let doc = h.app.model.kits[kit].parsed_tags.get_mut(&key).unwrap();
-    doc.journal.begin_edit(&doc.tag, "second");
+    doc.journal_begin_edit("second");
     assert_eq!(steps(&mut h, &key), 2, "the frame between them ended the first");
 }
 
@@ -51,8 +51,8 @@ fn edits_with_no_frame_between_them_are_one_step() {
 
     let kit = h.app.model.active;
     let doc = h.app.model.kits[kit].parsed_tags.get_mut(&key).unwrap();
-    doc.journal.begin_edit(&doc.tag, "first");
-    doc.journal.begin_edit(&doc.tag, "second");
+    doc.journal_begin_edit("first");
+    doc.journal_begin_edit("second");
     assert_eq!(steps(&mut h, &key), 1);
 }
 
@@ -123,7 +123,7 @@ fn ce_collision_material_type_dropdown_stays_open() {
     assert!(h.painted.iter().any(|text| text == "metal (thin)"), "search filters the material options");
     click(&mut h, "metal (thin)", 0);
     h.idle(4);
-    let tag = &h.app.model.kits[h.app.model.active].parsed_tags[&key].tag;
+    let tag = h.app.model.kits[h.app.model.active].parsed_tags[&key].tag();
     assert_eq!(
         tag.root().descend("materials[0]").unwrap().read_enum_option("material type").as_deref(),
         Some("metal (thin)")
@@ -254,7 +254,7 @@ fn block_index_pick(nested: bool) {
     h.idle(12);
     let value = |h: &Harness| {
         let doc = &h.app.model.kits[h.app.model.active].parsed_tags[&key];
-        doc.tag.root().field_path(field).and_then(|field| field.value()).map(|value| format!("{value:?}"))
+        doc.tag().root().field_path(field).and_then(|field| field.value()).map(|value| format!("{value:?}"))
     };
     let before = value(&h);
     // The field's row: its label, and the dropdown showing Bravo beside it.
@@ -367,11 +367,11 @@ fn a_pasted_reference_takes_its_group_from_the_kits_game() {
     let active = h.app.model.active;
     let block = "item/object/attachments";
     crate::core::document::apply::add_block_element(
-        &mut h.app.model.kits[active]
+        h.app.model.kits[active]
             .parsed_tags
             .get_mut(&key)
             .unwrap()
-            .tag,
+            .tag_mut(),
         block,
     )
     .unwrap();
@@ -388,7 +388,7 @@ fn a_pasted_reference_takes_its_group_from_the_kits_game() {
     h.app.apply_tsv_paste();
     let doc = &h.app.model.kits[active].parsed_tags[&key];
     let value = doc
-        .tag
+        .tag()
         .root()
         .field_path(&format!("{block}[0]/type"))
         .and_then(|field| field.value());

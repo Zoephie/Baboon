@@ -92,7 +92,7 @@ impl OpenTags for OpenDocuments<'_> {
         }
         // Keyed as the scan spells the file, as a tab opened by reference is.
         let file = crate::core::source::path_spelled_on_disk(self.root, &file);
-        self.documents.get(&file_entry_key(&file)).map(|document| &document.tag)
+        self.documents.get(&file_entry_key(&file)).map(|document| document.tag())
     }
 }
 

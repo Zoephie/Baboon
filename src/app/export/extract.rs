@@ -670,7 +670,7 @@ impl Baboon {
             self.model.warning("Load the tag before importing scripts");
             return;
         };
-        match replace_scenario_scripts(&mut document.tag, &folder) {
+        match replace_scenario_scripts(document.tag_mut(), &folder) {
             Ok(message) => {
                 document.dirty.touch();
                 self.kit_and_view(self.model.active).open_tag_pane(key);

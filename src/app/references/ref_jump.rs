@@ -84,7 +84,7 @@ impl Baboon {
             return; // still loading — retry next frame
         };
         let mut refs = Vec::new();
-        collect_tag_references(doc.tag.root(), "", &mut refs);
+        collect_tag_references(doc.tag().root(), "", &mut refs);
         let target = normalize_ref(&jump.rel_path);
         let hit = refs.into_iter().find(|reference| {
             reference.group_tag == jump.group_tag && normalize_ref(&reference.rel_path) == target
@@ -192,7 +192,7 @@ impl Baboon {
                 return;
             };
             if let Some(doc) = self.model.kits[kit_index].parsed_tags.get(&key) {
-                let occurrences = ref_occurrences_in(&doc.tag, group_tag, &target);
+                let occurrences = ref_occurrences_in(doc.tag(), group_tag, &target);
                 window.occurrences.insert(index, occurrences);
                 continue;
             }

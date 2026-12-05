@@ -37,7 +37,7 @@ impl Baboon {
             .get(&key)
             .ok_or_else(|| "Load the selected tag before poking".to_owned())?;
         let edited_bytes = document
-            .tag
+            .tag()
             .write_to_bytes()
             .map_err(|error| format!("Could not snapshot edited tag: {error}"))?;
         Ok(PokeRequest {

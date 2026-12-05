@@ -2715,7 +2715,7 @@ mod tests {
         assert!(app.model.kits[0].parsed_tags.contains_key(&new_key));
         assert!(app.model.kits[0].parsed_tags.contains_key(&model_key));
         pump_until(&mut app, "open referrers to reload", |app| app.model.kits[0].loading_tags.is_empty());
-        assert_eq!(reference_of(&app.model.kits[0].parsed_tags[&model_key].tag, "render model").as_deref(), Some("objects\\props\\crate_renamed"));
+        assert_eq!(reference_of(app.model.kits[0].parsed_tags[&model_key].tag(), "render model").as_deref(), Some("objects\\props\\crate_renamed"));
         assert_ne!(app.model.kits[0].generation, generation);
         // Favorites follow it too.
         assert_eq!(

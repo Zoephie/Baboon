@@ -57,7 +57,7 @@ impl Baboon {
             let kit = &self.model.kits[kit_index];
             let source = kit.source.as_ref();
             let root = source.and_then(|source| source.source.definitions_root());
-            let halo5 = kit.parsed_tags.get(tag_key)?.tag.is_halo5();
+            let halo5 = kit.parsed_tags.get(tag_key)?.tag().is_halo5();
             ops.index_targets = Some(crate::core::index_targets::load(root, source.and_then(|source| source.game), halo5));
         }
         // Only retain operation data when an explicit string search needs its
@@ -126,7 +126,7 @@ mod tests {
 
     fn value(app: &Baboon) -> String {
         let doc = &app.model.kits[0].parsed_tags[KEY];
-        doc.tag
+        doc.tag()
             .root()
             .field_path(FIELD)
             .and_then(|field| field.value())
@@ -140,7 +140,7 @@ mod tests {
     fn undo_steps(app: &mut Baboon) -> usize {
         let doc = app.model.kits[0].parsed_tags.get_mut(KEY).unwrap();
         let mut steps = 0;
-        while doc.journal.undo(&doc.tag).is_some() {
+        while doc.journal_undo().is_some() {
             steps += 1;
         }
         steps
@@ -272,7 +272,7 @@ mod tests {
             ..DeferredOps::default()
         };
         let regions = |app: &Baboon| {
-            app.model.kits[0].parsed_tags[KEY].tag.root().field_path("regions").and_then(|field| field.as_block()).map_or(0, |block| block.len())
+            app.model.kits[0].parsed_tags[KEY].tag().root().field_path("regions").and_then(|field| field.as_block()).map_or(0, |block| block.len())
         };
         let ask = |app: &mut Baboon| {
             let opened_at = Some(app.model.kits[0].parsed_tags[KEY].layout_stamp());

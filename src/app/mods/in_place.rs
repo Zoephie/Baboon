@@ -75,7 +75,7 @@ impl Baboon {
         // Tag content: current edited bytes if the tag is loaded, else the
         // original `.ubulk`.
         let tag_bytes = if let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(key) {
-            doc.tag
+            doc.tag()
                 .write_to_bytes()
                 .map_err(|e| format!("serialize tag: {e}"))?
         } else {
@@ -211,7 +211,7 @@ impl Baboon {
             return None;
         };
         let dirty_revision = doc.dirty.revision();
-        let bytes = match doc.tag.write_to_bytes() {
+        let bytes = match doc.tag().write_to_bytes() {
             Ok(b) => b,
             Err(e) => {
                 self.model.error(format!("Failed to serialize tag: {e}"));
@@ -349,7 +349,7 @@ impl Baboon {
             self.model.warning("Load the tag before saving");
             return;
         };
-        let bytes = match doc.tag.write_to_bytes() {
+        let bytes = match doc.tag().write_to_bytes() {
             Ok(b) => b,
             Err(e) => {
                 self.model.error(format!("Failed to serialize tag: {e}"));

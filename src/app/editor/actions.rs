@@ -387,7 +387,7 @@ impl Baboon {
             return;
         }
         let Some(block) = doc
-            .tag
+            .tag()
             .root()
             .field_path(&block_path)
             .and_then(|field| field.as_block())
@@ -554,7 +554,7 @@ impl Baboon {
                 && self.model.kits[self.model.active]
                     .parsed_tags
                     .get(&confirm.tag_key)
-                    .is_some_and(|doc| doc.tag.header.group_tag.to_be_bytes() == *b"hlmt");
+                    .is_some_and(|doc| doc.tag().header.group_tag.to_be_bytes() == *b"hlmt");
             let ops = DeferredOps {
                 block_ops: vec![BlockOp {
                     path: confirm.path,

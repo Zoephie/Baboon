@@ -853,7 +853,7 @@ pub(in crate::app::model_preview) fn snapshot_edits(
     let document = document.filter(|document| document.dirty.is_set())?;
     Some(
         document
-            .tag
+            .tag()
             .write_to_bytes()
             .map_err(|error| format!("Could not snapshot edited model: {error}")),
     )
@@ -902,7 +902,7 @@ fn tag_edits(
             // One that cannot be written out is still noted at its stamp, or
             // the preview would see edits it never drew and load again
             // forever.
-            let bytes = document.tag.write_to_bytes().ok().map(std::sync::Arc::new);
+            let bytes = document.tag().write_to_bytes().ok().map(std::sync::Arc::new);
             Some((file, Edited { stamp: document.content_stamp(), bytes }))
         })
         .collect()

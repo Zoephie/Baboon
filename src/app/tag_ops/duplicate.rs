@@ -402,7 +402,7 @@ fn select_duplicate_bytes(
 ) -> Result<Vec<u8>, String> {
     if let Some(document) = document.filter(|document| document.dirty.is_set()) {
         document
-            .tag
+            .tag()
             .write_to_bytes()
             .map_err(|error| format!("Could not serialize current edits: {error}"))
     } else {
@@ -1590,13 +1590,13 @@ mod tests {
 
         let dirty_tag = test_tag();
         let dirty_document = TagDocument::modified(dirty_tag);
-        let before = dirty_document.tag.write_to_bytes().unwrap();
+        let before = dirty_document.tag().write_to_bytes().unwrap();
         let revision = dirty_document.dirty.revision();
         let copied = select_duplicate_bytes(&[], Some(&dirty_document)).unwrap();
         assert_eq!(copied, before);
         assert!(dirty_document.dirty.is_set());
         assert_eq!(dirty_document.dirty.revision(), revision);
-        assert_eq!(dirty_document.tag.write_to_bytes().unwrap(), before);
+        assert_eq!(dirty_document.tag().write_to_bytes().unwrap(), before);
     }
 
     #[test]
@@ -1785,7 +1785,7 @@ mod tests {
         let mut kit = Kit::empty(KitId(41), TagNameIndex::default());
         let source_tag = test_tag();
         let source_document = TagDocument::modified(source_tag);
-        let source_before = source_document.tag.write_to_bytes().unwrap();
+        let source_before = source_document.tag().write_to_bytes().unwrap();
         let source_revision = source_document.dirty.revision();
         kit.parsed_tags
             .insert(source_entry.key.clone(), source_document);
@@ -1822,7 +1822,7 @@ mod tests {
         let source_document = kit.parsed_tags.get(&source_entry.key).unwrap();
         assert!(source_document.dirty.is_set());
         assert_eq!(source_document.dirty.revision(), source_revision);
-        assert_eq!(source_document.tag.write_to_bytes().unwrap(), source_before);
+        assert_eq!(source_document.tag().write_to_bytes().unwrap(), source_before);
         let destination_document = kit.parsed_tags.get(&destination_entry.key).unwrap();
         assert!(!destination_document.dirty.is_set());
         assert!(kit.open_tabs.contains(&destination_entry.key));

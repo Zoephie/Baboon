@@ -489,13 +489,13 @@ mod tests {
         let mut doc = crate::core::document::TagDocument::clean(fresh_model());
         doc.journal.limit = 2;
         for _ in 0..3 {
-            doc.journal.begin_edit(&doc.tag, "Add variant");
-            add_variant(&mut doc.tag);
+            doc.journal_begin_edit("Add variant");
+            add_variant(doc.tag_mut());
             doc.dirty.touch();
             doc.journal.end_edit_window();
         }
-        while let Some((bytes, _)) = doc.journal.undo(&doc.tag) {
-            doc.tag = TagFile::read_from_bytes(&bytes).unwrap();
+        while let Some((bytes, _)) = doc.journal_undo() {
+            doc.replace(TagFile::read_from_bytes(&bytes).unwrap());
             doc.dirty.touch();
             doc.settle_after_step();
         }
@@ -648,21 +648,21 @@ mod tests {
     #[test]
     fn undo_then_redo_back_to_the_saved_state_leaves_the_tag_unmodified() {
         let mut doc = crate::core::document::TagDocument::clean(fresh_model());
-        doc.journal.begin_edit(&doc.tag, "Add variant");
-        add_variant(&mut doc.tag);
+        doc.journal_begin_edit("Add variant");
+        add_variant(doc.tag_mut());
         doc.dirty.touch();
         doc.journal.end_edit_window();
         doc.mark_saved();
         assert!(!doc.dirty.is_set());
 
-        let (bytes, _) = doc.journal.undo(&doc.tag).expect("an undo step");
-        doc.tag = TagFile::read_from_bytes(&bytes).unwrap();
+        let (bytes, _) = doc.journal_undo().expect("an undo step");
+        doc.replace(TagFile::read_from_bytes(&bytes).unwrap());
         doc.dirty.touch();
         doc.settle_after_step();
         assert!(doc.dirty.is_set(), "undone past the save");
 
-        let (bytes, _) = doc.journal.redo(&doc.tag).expect("a redo step");
-        doc.tag = TagFile::read_from_bytes(&bytes).unwrap();
+        let (bytes, _) = doc.journal_redo().expect("a redo step");
+        doc.replace(TagFile::read_from_bytes(&bytes).unwrap());
         doc.dirty.touch();
         doc.settle_after_step();
         assert!(!doc.dirty.is_set(), "redone back to exactly what was saved");

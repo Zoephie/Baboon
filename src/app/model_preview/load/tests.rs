@@ -1375,7 +1375,7 @@ fn a_gbxmodel_preview_loads_on_a_worker() {
             // not the file.
             let mut document = TagDocument::clean(gbxmodel());
             set(
-                &mut document.tag,
+                document.tag_mut(),
                 "geometries[0]/parts[0]/uncompressed vertices[2]/position",
                 "0, 4, 5",
             );

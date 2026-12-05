@@ -543,7 +543,7 @@ impl Baboon {
         let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(key) else {
             return Err("Load the selected tag before saving".to_owned());
         };
-        if let Some(reason) = unsaveable_reason(&entry, &doc.tag) {
+        if let Some(reason) = unsaveable_reason(&entry, doc.tag()) {
             return Err(reason.to_owned());
         }
         let TagEntryLocation::LooseFile(path) = &entry.location else {
@@ -590,13 +590,13 @@ impl Baboon {
         {
             std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
         }
-        doc.tag
+        doc.tag()
             .write_atomic(&output)
             .map_err(|error| error.to_string())?;
         // What the tag now points at, from the document just written.
         let dependencies = {
             let mut refs = Vec::new();
-            collect_tag_dependency_refs(doc.tag.root(), &mut refs);
+            collect_tag_dependency_refs(doc.tag().root(), &mut refs);
             refs
         };
         if let Some(doc) = self.model.kits[self.model.active].parsed_tags.get_mut(key) {
@@ -681,7 +681,7 @@ impl Baboon {
         let kit = &mut self.model.kits[self.model.active];
         let blob = kit.parsed_tags.get(&entry.key).map(|doc| {
             let mut blob = String::new();
-            crate::app::search::collect_searchable_text(&doc.tag.root(), &mut blob);
+            crate::app::search::collect_searchable_text(&doc.tag().root(), &mut blob);
             blob
         });
         match blob {
@@ -714,7 +714,7 @@ impl Baboon {
             self.model.warning("Load the selected tag before saving");
             return;
         };
-        if let Some(reason) = unsaveable_reason(&entry, &doc.tag) {
+        if let Some(reason) = unsaveable_reason(&entry, doc.tag()) {
             self.model.warning(reason.to_owned());
             return;
         }
@@ -754,13 +754,13 @@ impl Baboon {
             self.model.warning("Load the selected tag before saving");
             return;
         };
-        if let Err(error) = doc.tag.write_atomic(output) {
+        if let Err(error) = doc.tag().write_atomic(output) {
             self.model.error(format!("Save As failed: {error}"));
             return;
         }
         let dependencies = {
             let mut refs = Vec::new();
-            collect_tag_dependency_refs(doc.tag.root(), &mut refs);
+            collect_tag_dependency_refs(doc.tag().root(), &mut refs);
             refs
         };
         self.model.kits[self.model.active].disk.note_own_write(output);

@@ -221,7 +221,7 @@ impl Baboon {
         if !selected_rows && !find.replace_mode { return; }
         let Some(context) = find.string_context.clone().filter(|context| (!selected_rows || !context.selected.is_empty()) && context.kit == self.model.active_kit_id()) else { return; };
         let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(&context.tag_key) else { return; };
-        let Some(list) = strings::read_string_list(&doc.tag) else { return; };
+        let Some(list) = strings::read_string_list(doc.tag()) else { return; };
         self.search.find.selection_run = Some(StringSelectionRun {
             query: find.query(), context, document_stamp: doc.content_stamp(),
             document_id: doc.id, rows: list.entries, changed: false,
@@ -241,7 +241,7 @@ impl Baboon {
         let Some(index) = self.model.kit_index(kit) else { return; };
         let Some(doc) = self.model.kits[index].parsed_tags.get(key) else { return; };
         if doc.id != run.document_id || doc.content_stamp() == run.document_stamp { return; }
-        let Some(list) = strings::read_string_list(&doc.tag) else { return; };
+        let Some(list) = strings::read_string_list(doc.tag()) else { return; };
         let mapping = edited_row_mapping(&run.rows, &list.entries, ops);
         let hud_messages = list.storage == strings::Storage::HudMessages;
         self.rebase_selected_string_find(list.entries, hud_messages, mapping, doc.content_stamp());
@@ -323,7 +323,7 @@ impl Baboon {
             self.search.find.occurrences.clear();
             return;
         };
-        let Some(list) = strings::read_string_list(&doc.tag) else {
+        let Some(list) = strings::read_string_list(doc.tag()) else {
             self.search.find.occurrences.clear();
             return;
         };
@@ -580,7 +580,7 @@ mod tests {
         app.undo_current_tag();
         app.refresh_find(&ctx);
         assert!(app.search.find.occurrences.iter().all(|hit| hit.kind.string_row() == Some(0)), "undo retains the same ID");
-        let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
+        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
         let mut inserted = list.new_entry();
         inserted.id = Some("find_new".to_owned());
         inserted.texts[0] = Some("Find new".to_owned());

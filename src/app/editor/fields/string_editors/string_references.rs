@@ -1284,7 +1284,7 @@ mod tests {
                 .all(|outcome| outcome.result.is_ok())
         );
         let bytes = document
-            .tag
+            .tag()
             .write_to_bytes()
             .expect("unmatched IDs still serialize");
         let reopened = crate::core::source::read_tag_from_bytes(
@@ -1304,7 +1304,7 @@ mod tests {
             Some("manual_id")
         );
         assert!(
-            document.journal.undo(&document.tag).is_some(),
+            document.journal_undo().is_some(),
             "manual input remains undoable"
         );
     }

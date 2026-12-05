@@ -167,7 +167,7 @@ pub(crate) fn apply_deferred_ops(
     let mut unchanged = Vec::new();
     for edit in std::mem::take(&mut ops.pending) {
         let current_and_parsed = (edits_per_path.get(&edit.path) == Some(&1))
-            .then(|| parse_against_current(&doc.tag, &edit, game))
+            .then(|| parse_against_current(doc.tag(), &edit, game))
             .flatten();
         let value = match current_and_parsed {
             Some((current, value)) => {
@@ -204,15 +204,16 @@ pub(crate) fn apply_deferred_ops(
     if let Err(error) = block_edit_targets(&ops) {
         return refused_batch(ops, unchanged, &error);
     }
-    if doc.tag.is_halo5() {
+    if doc.tag().is_halo5() {
         return apply_halo5_ops(doc, ops, parsed, label, unchanged, game);
     }
     let revision = doc.dirty.revision();
-    let undoable = doc.journal.begin_pending_edit(&doc.tag, label);
+    let undoable = doc.journal.begin_pending_edit(&*doc.tag, label);
     if ops.change_layout() {
         doc.note_layout_change();
     }
-    let mut applied = apply_ops_to(&mut doc.tag, &mut doc.dirty, ops, parsed, game);
+    let (tag, dirty) = doc.edit_parts();
+    let mut applied = apply_ops_to(tag, dirty, ops, parsed, game);
     if doc.dirty.revision() == revision {
         doc.journal.discard_pending_edit();
     } else {
@@ -248,7 +249,7 @@ fn apply_halo5_ops(
     game: Option<crate::core::game::GameId>,
 ) -> AppliedDeferredOps {
     let change_layout = ops.change_layout();
-    let mut trial = doc.tag.clone();
+    let mut trial = doc.tag().clone();
     let mut trial_dirty = Dirty::default();
     let mut applied = apply_ops_to(&mut trial, &mut trial_dirty, ops, parsed, game);
     if let Err(error) = trial.write_to_bytes() {
@@ -259,13 +260,13 @@ fn apply_halo5_ops(
         applied.status = Some(format!("Edit refused: {reason}"));
         applied.model_variants_changed = false;
     } else if trial_dirty.is_set() {
-        if !doc.journal.begin_edit(&doc.tag, label) {
+        if !doc.journal_begin_edit(label) {
             note_not_undoable(&mut applied);
         }
         if change_layout {
             doc.note_layout_change();
         }
-        doc.tag = trial;
+        doc.replace(trial);
         doc.dirty.touch();
     }
     applied.outcomes.extend(unchanged);
@@ -2089,7 +2090,7 @@ mod tests {
     }
 
     fn halo5_scalar_path(doc: &TagDocument) -> String {
-        let root = doc.tag.root();
+        let root = doc.tag().root();
         let array = root.fields().find(|f| f.as_array().is_some()).unwrap();
         let element = array.as_array().unwrap().iter().nth(1).unwrap();
         let scalar = element.fields().find(|f| f.type_name() == "short integer").unwrap();
@@ -2101,7 +2102,7 @@ mod tests {
     }
 
     fn halo5_block_path(doc: &TagDocument) -> String {
-        let root = doc.tag.root();
+        let root = doc.tag().root();
         let block = root.fields().find(|f| f.as_block().is_some()).unwrap();
         blam_tags::TagFieldPath::default().with_field(&block).to_string()
     }
@@ -2122,7 +2123,7 @@ mod tests {
     }
 
     fn halo5_scalar(doc: &TagDocument, path: &str) -> String {
-        format!("{:?}", doc.tag.root().field_path(path).unwrap().value().unwrap())
+        format!("{:?}", doc.tag().root().field_path(path).unwrap().value().unwrap())
     }
 
     #[test]
@@ -2133,10 +2134,10 @@ mod tests {
         let applied = apply_deferred_ops(&mut doc, field_edit(&scalar, "7"), "edit", None);
 
         assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_ok()));
-        assert!(doc.tag.is_halo5());
+        assert!(doc.tag().is_halo5());
         assert!(doc.dirty.is_set());
         assert!(halo5_scalar(&doc, &scalar).contains('7'));
-        assert!(doc.tag.write_to_bytes().is_ok());
+        assert!(doc.tag().write_to_bytes().is_ok());
         assert!(doc.journal.can_undo());
     }
 
@@ -2149,14 +2150,14 @@ mod tests {
         let block = halo5_block_path(&doc);
         apply_deferred_ops(&mut doc, field_edit(&scalar, "7"), "first", None);
         doc.journal.end_edit_window();
-        let before = doc.tag.write_to_bytes().unwrap();
+        let before = doc.tag().write_to_bytes().unwrap();
         let revision = doc.dirty.revision();
         let undo_steps = doc.journal.top_id();
 
         let applied = apply_deferred_ops(&mut doc, block_add(&block), "add", None);
 
         assert!(applied.status.unwrap().starts_with("Edit refused"));
-        assert_eq!(doc.tag.write_to_bytes().unwrap(), before);
+        assert_eq!(doc.tag().write_to_bytes().unwrap(), before);
         assert_eq!(doc.dirty.revision(), revision);
         assert_eq!(doc.journal.top_id(), undo_steps);
 
@@ -2184,14 +2185,14 @@ mod tests {
     fn unavailable_index_metadata_refuses_fields_and_structure_before_mutation() {
         for metadata in [None, Some(Err("invalid index_target in custom definitions".to_owned()))] {
             let mut doc = document();
-            let before = doc.tag.write_to_bytes().unwrap();
+            let before = doc.tag().write_to_bytes().unwrap();
             let mut ops = field_edit("node list checksum", "42");
             ops.block_ops.push(BlockOp { path: "nodes".into(), kind: BlockOpKind::Add });
             ops.index_targets = metadata;
             let applied = apply_deferred_ops(&mut doc, ops, "refused structural edit", None);
             assert!(applied.status.is_some());
             assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_err()));
-            assert_eq!(doc.tag.write_to_bytes().unwrap(), before);
+            assert_eq!(doc.tag().write_to_bytes().unwrap(), before);
             assert!(!doc.dirty.is_set());
             assert!(!doc.journal.can_undo());
         }
@@ -2232,11 +2233,11 @@ mod tests {
     fn a_later_edit_to_the_same_path_in_a_batch_still_applies() {
         let mut doc = document();
         let path = {
-            let root = doc.tag.root();
+            let root = doc.tag().root();
             let field = root.fields().find(|f| f.type_name() == "long integer").expect("a long integer at the root");
             blam_tags::TagFieldPath::default().with_field(&field).to_string()
         };
-        let before = format!("{:?}", doc.tag.root().field_path(&path).unwrap().value().unwrap());
+        let before = format!("{:?}", doc.tag().root().field_path(&path).unwrap().value().unwrap());
         let ops = DeferredOps {
             pending: vec![
                 PendingFieldEdit { path: path.clone(), input: "5".to_owned() },
@@ -2245,7 +2246,7 @@ mod tests {
             ..Default::default()
         };
         apply_deferred_ops(&mut doc, ops, "Edit", None);
-        let after = format!("{:?}", doc.tag.root().field_path(&path).unwrap().value().unwrap());
+        let after = format!("{:?}", doc.tag().root().field_path(&path).unwrap().value().unwrap());
         assert_eq!(after, before, "the second edit puts the value back");
     }
 
@@ -2260,10 +2261,10 @@ mod tests {
         // A document with a redo step to lose.
         let with_redo = || {
             let mut doc = document();
-            doc.journal.begin_edit(&doc.tag, "earlier");
+            doc.journal_begin_edit("earlier");
             doc.journal.end_edit_window();
-            let (bytes, _) = doc.journal.undo(&doc.tag).unwrap();
-            doc.tag = TagFile::read_from_bytes(&bytes).unwrap();
+            let (bytes, _) = doc.journal_undo().unwrap();
+            doc.replace(TagFile::read_from_bytes(&bytes).unwrap());
             assert!(doc.journal.can_redo());
             doc
         };
@@ -2343,14 +2344,14 @@ mod tests {
             }).collect();
             apply_string_list_edits(&mut tag, Some(game), &[StringListEdit::Insert { at: 0, entries: entries.clone() }]).unwrap();
             let mut doc = TagDocument::clean(tag);
-            let before = doc.tag.write_to_bytes().unwrap();
+            let before = doc.tag().write_to_bytes().unwrap();
             apply_deferred_ops(&mut doc, DeferredOps {
                 string_list_ops: vec![StringListOp { game: Some(game), edit: StringListEdit::SetText { index: 2, language: 0, text: "Edited before dropping".to_owned() } }],
                 index_targets: Some(Ok(std::sync::Arc::new(Default::default()))),
                 block_ops: vec![BlockOp { path: "string references".to_owned(), kind: BlockOpKind::Reorder { order: vec![2, 0, 1] } }],
                 ..DeferredOps::default()
             }, "Reorder strings", None);
-            let bytes = doc.tag.write_to_bytes().unwrap();
+            let bytes = doc.tag().write_to_bytes().unwrap();
             let reopened = TagFile::read_from_bytes(&bytes).unwrap();
             let list = read_string_list(&reopened).unwrap();
             let mut expected = vec![entries[2].clone(), entries[0].clone(), entries[1].clone()];
@@ -2358,7 +2359,7 @@ mod tests {
             assert_eq!(list.entries, expected, "{game:?}");
             assert_eq!(list.damaged_offsets, 0, "{game:?}");
             doc.journal.end_edit_window();
-            let (snapshot, _) = doc.journal.undo(&doc.tag).unwrap();
+            let (snapshot, _) = doc.journal_undo().unwrap();
             assert_eq!(*snapshot, before, "{game:?}");
         }
     }
@@ -2369,21 +2370,21 @@ mod tests {
         let mut tag=TagFile::new_classic(locate_definitions_root().join("haloce_mcc/hud_message_text.json"),blam_tags::classic::ClassicEngine::HaloCe).unwrap();
         let entries=vec![StringEntry {id:Some("pickup".into()),texts:vec![Some("Hold %{18} %{32}".into())]},StringEntry {id:Some("exit".into()),texts:vec![Some("%{13}".into())]}];
         strings::apply_string_list_edits(&mut tag,Some(GameId::HaloCe),&[StringListEdit::Insert {at:0,entries:entries.clone()}]).unwrap();
-        let mut doc=TagDocument::clean(tag); let before=doc.tag.write_to_bytes().unwrap();
+        let mut doc=TagDocument::clean(tag); let before=doc.tag().write_to_bytes().unwrap();
         apply_deferred_ops(&mut doc,DeferredOps {index_targets: Some(Ok(std::sync::Arc::new(Default::default()))), block_ops:vec![BlockOp {path:"messages".into(),kind:BlockOpKind::Reorder {order:vec![1,0]}}],..Default::default()},"Reorder HUD messages", None);
-        assert_eq!(strings::read_string_list(&doc.tag).unwrap().entries,vec![entries[1].clone(),entries[0].clone()]);
-        strings::apply_string_list_edits(&mut doc.tag,Some(GameId::HaloCe),&[StringListEdit::SetText {index:0,language:0,text:"Changed %{26}".into()}]).unwrap();
-        let bytes=doc.tag.write_to_bytes().unwrap();
+        assert_eq!(strings::read_string_list(doc.tag()).unwrap().entries,vec![entries[1].clone(),entries[0].clone()]);
+        strings::apply_string_list_edits(doc.tag_mut(),Some(GameId::HaloCe),&[StringListEdit::SetText {index:0,language:0,text:"Changed %{26}".into()}]).unwrap();
+        let bytes=doc.tag().write_to_bytes().unwrap();
         let reopened=blam_tags::classic::read_classic_tag_file(&bytes,blam_tags::layout::TagLayout::from_json(locate_definitions_root().join("haloce_mcc/hud_message_text.json")).unwrap()).unwrap();
         assert_eq!(strings::read_string_list(&reopened).unwrap().entries[1],entries[0]);
-        doc.journal.end_edit_window(); let (snapshot,_)=doc.journal.undo(&doc.tag).unwrap(); assert_eq!(*snapshot,before);
+        doc.journal.end_edit_window(); let (snapshot,_)=doc.journal_undo().unwrap(); assert_eq!(*snapshot,before);
     }
 
     #[test]
     fn string_list_ops_apply_and_undo() {
         let schema = locate_definitions_root().join("halo3_mcc/multilingual_unicode_string_list.json");
         let mut doc = TagDocument::clean(TagFile::new(schema).unwrap());
-        let before = doc.tag.write_to_bytes().unwrap();
+        let before = doc.tag().write_to_bytes().unwrap();
         let mut texts = vec![None; 12];
         texts[0] = Some("Press \u{E100}".to_owned());
         let entry = blam_tags::string_list::StringEntry { id: Some("press".to_owned()), texts };
@@ -2403,10 +2404,10 @@ mod tests {
         // A batch reports how many edits it made, not just its last one.
         assert_eq!(applied.status.as_deref(), Some("2 edits"));
         assert!(doc.dirty.revision() > 0, "marked modified");
-        let list = blam_tags::string_list::read_string_list(&doc.tag).unwrap();
+        let list = blam_tags::string_list::read_string_list(doc.tag()).unwrap();
         assert_eq!(list.entries[0].texts[1].as_deref(), Some("押す"));
         doc.journal.end_edit_window();
-        let (snapshot, _) = doc.journal.undo(&doc.tag).expect("one undo step");
+        let (snapshot, _) = doc.journal_undo().expect("one undo step");
         assert_eq!(*snapshot, before);
     }
 

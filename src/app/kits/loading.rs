@@ -2545,7 +2545,7 @@ mod tests {
             let document = &app.model.kits[0].parsed_tags[key];
             assert_eq!(document.content_stamp(), stamp, "refresh must not reload unsaved edits");
             assert!(document.dirty.is_set());
-            assert_eq!(document.tag.write_to_bytes().unwrap(), bytes);
+            assert_eq!(document.tag().write_to_bytes().unwrap(), bytes);
         }
     }
 
@@ -2587,7 +2587,7 @@ mod tests {
         assert!(!kit.parsed_tags.contains_key(&old_key));
         let document = &kit.parsed_tags[&new_key];
         assert!(document.dirty.is_set(), "the unsaved edit came along");
-        assert_eq!(document.tag.write_to_bytes().unwrap(), bytes);
+        assert_eq!(document.tag().write_to_bytes().unwrap(), bytes);
     }
 
     /// Expanding a folder: its node path is held with '/', and its children

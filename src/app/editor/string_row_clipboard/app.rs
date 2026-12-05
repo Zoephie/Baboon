@@ -124,7 +124,7 @@ impl Baboon {
         if self.views[command.document.kit].edit_buffers.has_changed_prefix(&format!("{}|", command.document.key)) {
             return Err("Finish or cancel the current edit in this tag before copying or pasting rows.".to_owned());
         }
-        let list = strings::read_string_list(&document.tag).ok_or("This tag has no readable string list.")?;
+        let list = strings::read_string_list(document.tag()).ok_or("This tag has no readable string list.")?;
         let game = self.model.kits[index].source.as_ref().and_then(|source| source.game);
         let syntax = list.storage.text_syntax(self.row_syntax(index));
         match command.request.action.clone() {
@@ -165,7 +165,7 @@ impl Baboon {
                         return Err("The other tag is reloading; try again in a moment.".to_owned());
                     }
                     let source_doc = &self.model.kits[source_index].parsed_tags[&active.source.key];
-                    let source_list = strings::read_string_list(&source_doc.tag).ok_or("The cut source is not a readable string list.")?;
+                    let source_list = strings::read_string_list(source_doc.tag()).ok_or("The cut source is not a readable string list.")?;
                     if source_list.storage != list.storage { return Err("Cut cannot move between CE and multilingual lists. Copy the rows instead.".to_owned()); }
                     if active.source == command.document { local_cut.clone_from(&active.indices); }
                     else { source = Some((active.source.clone(), source_index, source_list)); }
@@ -195,9 +195,9 @@ impl Baboon {
                 for (address, kit_index, candidate) in candidates {
                     let doc = self.model.kits[kit_index].parsed_tags.get_mut(&address.key).unwrap();
                     doc.journal.end_edit_window();
-                    doc.journal.begin_edit(&doc.tag, if active.is_some() { "Move String Rows" } else { "Paste String Rows" });
+                    doc.journal_begin_edit(if active.is_some() { "Move String Rows" } else { "Paste String Rows" });
                     doc.journal.end_edit_window();
-                    doc.tag = candidate;
+                    doc.replace(candidate);
                     doc.dirty.touch();
                     doc.note_layout_change();
                     // The cut rows left the source, so its selection now names
@@ -246,12 +246,12 @@ impl Baboon {
         let kit = &self.model.kits[index];
         let source = kit.source.as_ref();
         let definitions = source.and_then(|source| source.source.definitions_root());
-        crate::core::source::read_tag_from_bytes(bytes, source.and_then(|source| source.game), definitions, kit.parsed_tags[key].tag.group().tag).map_err(|error| error.to_string())
+        crate::core::source::read_tag_from_bytes(bytes, source.and_then(|source| source.game), definitions, kit.parsed_tags[key].tag().group().tag).map_err(|error| error.to_string())
     }
 
     fn row_candidate(&self, index: usize, key: &str, list: &StringList, rows: Vec<StringEntry>, game: Option<GameId>) -> Result<TagFile, String> {
         if list.storage == Storage::HudMessages { self.check_hud_rows(index, key, &list.entries, &rows)?; }
-        let mut candidate = self.model.kits[index].parsed_tags[key].tag.clone();
+        let mut candidate = self.model.kits[index].parsed_tags[key].tag().clone();
         let edits = replace_ops(list, rows, game).string_list_ops.into_iter().map(|op| op.edit).collect::<Vec<_>>();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| strings::apply_string_list_edits(&mut candidate, game, &edits)))
             .map_err(|_| "The engine could not rebuild the pasted string rows.".to_owned())??;
@@ -303,7 +303,7 @@ impl Baboon {
                 self.model.warning("One of the tags is reloading; try again in a moment.");
                 return true;
             }
-            if doc.tag.check_writable().is_err() {
+            if doc.tag().check_writable().is_err() {
                 self.model.warning("Finish correcting the tag before undoing this linked move.");
                 return true;
             }
@@ -316,8 +316,8 @@ impl Baboon {
         for (i, tag) in tags.into_iter().enumerate() {
             let address = &link.documents[i];
             let doc = self.model.kits[indices[i]].parsed_tags.get_mut(&address.key).unwrap();
-            if redo { doc.journal.redo(&doc.tag); } else { doc.journal.undo(&doc.tag); }
-            doc.tag = tag;
+            if redo { doc.journal_redo(); } else { doc.journal_undo(); }
+            doc.replace(tag);
             doc.dirty.touch();
             doc.note_layout_change();
             doc.settle_after_step();
@@ -384,7 +384,7 @@ mod tests {
         (app, kit, egui::Context::default(), a, b)
     }
 
-    fn list(app: &Baboon, key: &str) -> StringList { strings::read_string_list(&app.model.kits[0].parsed_tags[key].tag).unwrap() }
+    fn list(app: &Baboon, key: &str) -> StringList { strings::read_string_list(app.model.kits[0].parsed_tags[key].tag()).unwrap() }
 
     fn command(app: &Baboon, key: &str, selected: &[usize], action: RowAction) -> RowCommand {
         RowCommand { document: RowDocument { kit: app.model.kits[0].id, key: key.to_owned(), id: app.model.kits[0].parsed_tags[key].id },
@@ -412,12 +412,12 @@ mod tests {
         }
         let mut app=Baboon::for_test(); kit.install(&mut app);
         let a=kit.open(&mut app,"a.hud_message_text"); let b=kit.open(&mut app,"b.hud_message_text"); let ctx=egui::Context::default();
-        let before_a=app.model.kits[0].parsed_tags[&a].tag.write_to_bytes().unwrap(); let before_b=app.model.kits[0].parsed_tags[&b].tag.write_to_bytes().unwrap();
+        let before_a=app.model.kits[0].parsed_tags[&a].tag().write_to_bytes().unwrap(); let before_b=app.model.kits[0].parsed_tags[&b].tag().write_to_bytes().unwrap();
         copy(&mut app,&ctx,&a,&[0],true); paste(&mut app,&ctx,&b,&[0],PasteMode::Below);
         assert!(list(&app,&a).entries.is_empty()); assert_eq!(list(&app,&b).entries[1].texts[0].as_deref(),Some("Hold %{18} %{32}"));
         assert_eq!(list(&app,&b).entries[1].id.as_deref(),Some("pickup"));
         app.undo_current_tag();
-        assert_eq!(app.model.kits[0].parsed_tags[&a].tag.write_to_bytes().unwrap(),before_a); assert_eq!(app.model.kits[0].parsed_tags[&b].tag.write_to_bytes().unwrap(),before_b);
+        assert_eq!(app.model.kits[0].parsed_tags[&a].tag().write_to_bytes().unwrap(),before_a); assert_eq!(app.model.kits[0].parsed_tags[&b].tag().write_to_bytes().unwrap(),before_b);
     }
 
     #[test]
@@ -465,7 +465,7 @@ mod tests {
     #[test]
     fn row_copy_overwrites_ids_and_all_languages_and_undo_restores_exact_bytes() {
         let (mut app, _kit, ctx, a, _) = fixture();
-        let bytes = app.model.kits[0].parsed_tags[&a].tag.write_to_bytes().unwrap();
+        let bytes = app.model.kits[0].parsed_tags[&a].tag().write_to_bytes().unwrap();
         copy(&mut app, &ctx, &a, &[0, 2], false);
         paste(&mut app, &ctx, &a, &[1], PasteMode::Overwrite);
         let result = list(&app, &a);
@@ -474,7 +474,7 @@ mod tests {
         assert_eq!(result.damaged_offsets, 0);
         app.model.kits[0].selected_key = Some(a.clone());
         app.undo_current_tag();
-        assert_eq!(app.model.kits[0].parsed_tags[&a].tag.write_to_bytes().unwrap(), bytes);
+        assert_eq!(app.model.kits[0].parsed_tags[&a].tag().write_to_bytes().unwrap(), bytes);
     }
 
     #[test]
@@ -633,7 +633,7 @@ mod tests {
         let target_kit = app.add_kit();
         other.install(&mut app);
         let b = other.open(&mut app, "ui\\target.multilingual_unicode_string_list");
-        let target = strings::read_string_list(&app.model.kits[1].parsed_tags[&b].tag).unwrap();
+        let target = strings::read_string_list(app.model.kits[1].parsed_tags[&b].tag()).unwrap();
         let data = std::sync::Arc::unwrap_or_clone(clipboard(&ctx, &target, 0, &app.row_syntax(1)).unwrap());
         let command = RowCommand { document: RowDocument { kit: target_kit, key: b.clone(), id: app.model.kits[1].parsed_tags[&b].id }, revision: None,
             request: RowRequest { selected: BTreeSet::new(), language: 0, scope: "row-h2".to_owned(), action: RowAction::Paste { mode: PasteMode::Above, data } }, confirmed: false, cut_token: None };
@@ -645,11 +645,11 @@ mod tests {
         command.confirmed = true;
         app.apply_string_row_command(command, &ctx);
         assert_eq!(list(&app, &a).entries.len(), 2);
-        assert_eq!(strings::read_string_list(&app.model.kits[1].parsed_tags[&b].tag).unwrap().entries.len(), 1, "{}", app.model.status);
+        assert_eq!(strings::read_string_list(app.model.kits[1].parsed_tags[&b].tag()).unwrap().entries.len(), 1, "{}", app.model.status);
         app.model.kits[1].selected_key = Some(b.clone());
         app.undo_current_tag();
         assert_eq!(list(&app, &a), source_before);
-        assert!(strings::read_string_list(&app.model.kits[1].parsed_tags[&b].tag).unwrap().entries.is_empty());
+        assert!(strings::read_string_list(app.model.kits[1].parsed_tags[&b].tag()).unwrap().entries.is_empty());
         app.model.active = 0;
         app.model.kits[0].selected_key = Some(a.clone());
         app.redo_current_tag();
@@ -665,15 +665,15 @@ mod tests {
         let target_kit = app.add_kit();
         other.install(&mut app);
         let b = other.open(&mut app, "ui\\target.unicode_string_list");
-        let target = strings::read_string_list(&app.model.kits[1].parsed_tags[&b].tag).unwrap();
+        let target = strings::read_string_list(app.model.kits[1].parsed_tags[&b].tag()).unwrap();
         let data = std::sync::Arc::unwrap_or_clone(clipboard(&ctx, &target, 0, &app.row_syntax(1)).unwrap());
         let command = RowCommand { document: RowDocument { kit: target_kit, key: b.clone(), id: app.model.kits[1].parsed_tags[&b].id }, revision: None,
             request: RowRequest { selected: BTreeSet::new(), language: 0, scope: "row-ce".to_owned(), action: RowAction::Paste { mode: PasteMode::Overwrite, data } }, confirmed: false, cut_token: None };
         app.apply_string_row_command(command, &ctx);
-        assert_eq!(strings::read_string_list(&app.model.kits[1].parsed_tags[&b].tag).unwrap().entries[0].texts[0].as_deref(), Some("A"), "{}", app.model.status);
+        assert_eq!(strings::read_string_list(app.model.kits[1].parsed_tags[&b].tag()).unwrap().entries[0].texts[0].as_deref(), Some("A"), "{}", app.model.status);
         app.model.kits[1].selected_key = Some(b.clone());
         app.undo_current_tag();
-        assert!(strings::read_string_list(&app.model.kits[1].parsed_tags[&b].tag).unwrap().entries.is_empty());
+        assert!(strings::read_string_list(app.model.kits[1].parsed_tags[&b].tag()).unwrap().entries.is_empty());
     }
 
     #[test]

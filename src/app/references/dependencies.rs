@@ -39,7 +39,7 @@ impl Baboon {
                 self.model.warning("Load the selected tag before fixing dependencies");
                 return;
             }
-            Some(doc) if doc.tag.endian != Endian::Le => {
+            Some(doc) if doc.tag().endian != Endian::Le => {
                 self.model.warning("Only little-endian loose tags can be edited");
                 return;
             }
@@ -59,7 +59,7 @@ impl Baboon {
             self.model.warning("Load the selected tag before fixing dependencies");
             return;
         };
-        if doc.tag.endian != Endian::Le {
+        if doc.tag().endian != Endian::Le {
             self.model.warning("Only little-endian loose tags can be edited");
             return;
         }
@@ -67,8 +67,8 @@ impl Baboon {
         // The tag as it was, so the fix is an undo step of its own like any
         // other edit; without it Undo either took the fix back together with
         // the edit before it, or could not take it back at all.
-        let before = doc.tag.write_to_bytes().ok();
-        let report = fix_tag_dependencies_in_tag(&mut doc.tag, &root, &names, &index);
+        let before = doc.tag().write_to_bytes().ok();
+        let report = fix_tag_dependencies_in_tag(doc.tag_mut(), &root, &names, &index);
         if report.fixed > 0 {
             doc.journal.record_step(before, "Fix Tag Dependencies");
             doc.dirty.touch();
@@ -1146,12 +1146,12 @@ pub(in crate::app) mod tests {
 
         let doc = app.model.kits[0].parsed_tags.get_mut(&key).expect("still open");
         assert_eq!(
-            reference_of(&doc.tag, "render model").as_deref(),
+            reference_of(doc.tag(), "render model").as_deref(),
             Some("objects\\moved\\crate"),
             "{}",
             app.model.status
         );
-        let (_, label) = doc.journal.undo(&doc.tag).expect("the fix can be undone");
+        let (_, label) = doc.journal_undo().expect("the fix can be undone");
         assert_eq!(label, "Fix Tag Dependencies");
         assert!(!doc.journal.can_undo(), "the fix was not folded into another step");
     }
@@ -1202,7 +1202,7 @@ pub(in crate::app) mod tests {
         app.fix_current_tag_dependencies();
 
         let doc = &app.model.kits[0].parsed_tags[&key];
-        assert_eq!(reference_of(&doc.tag, "render model").as_deref(), Some("objects\\props\\crate"));
+        assert_eq!(reference_of(doc.tag(), "render model").as_deref(), Some("objects\\props\\crate"));
         assert!(!doc.dirty.is_set());
         assert!(app.model.status.text().contains("reloading"), "{}", app.model.status);
     }

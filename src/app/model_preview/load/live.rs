@@ -93,7 +93,7 @@ impl Baboon {
             .parsed_tags
             .get(&document)
             .filter(|document| document.dirty.is_set() || draft.is_some())
-            .map(|document| document.tag.write_to_bytes().map_err(|error| error.to_string()));
+            .map(|document| document.tag().write_to_bytes().map_err(|error| error.to_string()));
         let group = material.group;
         let preview = Arc::clone(&data.preview);
         let textures_id = data.textures_id;
@@ -300,7 +300,7 @@ fn edited_shader(
     if !refused.is_empty() {
         return Err(format!("its edits were refused ({})", refused.join("; ")));
     }
-    Ok(Some(Arc::new(copy.tag)))
+    Ok(Some(copy.into_shared()))
 }
 
 /// What the editor's caches belong to: the load the drawn textures came

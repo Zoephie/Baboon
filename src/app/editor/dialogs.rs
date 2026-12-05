@@ -705,7 +705,7 @@ mod tests {
                 ops: set_text("<color argb=#FFFF0000>go!"),
             }, &ctx);
         };
-        let text_now = |app: &Baboon, key: &str| read_string_list(&app.model.kits[0].parsed_tags[key].tag).unwrap().entries[0].texts[0].clone();
+        let text_now = |app: &Baboon, key: &str| read_string_list(app.model.kits[0].parsed_tags[key].tag()).unwrap().entries[0].texts[0].clone();
         for adjusted in [false, true] {
             let mut app = app();
             kit.install(&mut app);

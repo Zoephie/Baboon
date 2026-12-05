@@ -328,7 +328,7 @@ pub(in crate::app) fn draw_tag_body(
         let kit = &cx.model.kits[kit_index];
         if let Some(definitions_root) = layout_definitions_root(kit) {
             let preview = FieldPreview {
-                tag: &doc.tag,
+                tag: doc.tag(),
                 names: &kit.names,
                 group_tag: entry.group_tag,
                 definitions_root,
@@ -383,7 +383,7 @@ pub(in crate::app) fn draw_tag_body(
             let filter = std::sync::Arc::new(if let Some(cells) = &captured_cells {
                 captured_find_field_filter(cells, &key)
             } else { compute_find_field_filter(
-                &doc.tag,
+                doc.tag(),
                 // This pane's kit's names, not the active kit's: a reference
                 // reads with its own game's group extensions.
                 &cx.model.kits[kit_index].names,
@@ -510,9 +510,9 @@ pub(in crate::app) fn draw_tag_body(
     let (index_targets, structure_locked) = match crate::core::index_targets::load(
         source.and_then(|source| source.source.definitions_root()),
         source.and_then(|source| source.game),
-        doc.tag.is_halo5(),
+        doc.tag().is_halo5(),
     ) {
-        Ok(targets) => (Some(targets), doc.tag.is_halo5()),
+        Ok(targets) => (Some(targets), doc.tag().is_halo5()),
         Err(error) => {
             status = Status::error(error);
             (None, true)
@@ -524,7 +524,7 @@ pub(in crate::app) fn draw_tag_body(
         tag_key: &key,
         document_revision: (doc.id, doc.dirty.revision()),
         group_tag: entry.group_tag,
-        root: Some(doc.tag.root()),
+        root: Some(doc.tag().root()),
         game: source.and_then(|source| source.game),
         definitions_root: source.and_then(|source| match &source.source {
             TagSource::LooseFolder {
@@ -608,7 +608,7 @@ pub(in crate::app) fn draw_tag_body(
             }),
         hud_message_usage,
         string_editor_tag: source.map(|source| crate::app::editor::fields::string_editors::EditedTag {
-            tag: &doc.tag,
+            tag: doc.tag(),
             entry,
             stamp: (doc.id, doc.dirty.revision()),
             source,
@@ -623,7 +623,7 @@ pub(in crate::app) fn draw_tag_body(
         draw_bitmap_tag(
             ui,
             ctx,
-            BitmapPage { tag: &doc.tag, entry, names, stamp: (doc.id, doc.dirty.revision()) },
+            BitmapPage { tag: doc.tag(), entry, names, stamp: (doc.id, doc.dirty.revision()) },
             preview,
             cx.model.prefs.expert_mode,
             &mut edit_context,
@@ -668,7 +668,7 @@ pub(in crate::app) fn draw_tag_body(
         let open_render_methods = cx.model.kits[kit_index]
             .parsed_tags
             .values()
-            .filter(|open| crate::app::kits::is_shader_grid_template_group(open.tag.header.group_tag, game))
+            .filter(|open| crate::app::kits::is_shader_grid_template_group(open.tag().header.group_tag, game))
             .fold(0u64, |sum, open| {
                 sum.wrapping_add(open.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ open.dirty.revision())
             });
@@ -688,7 +688,7 @@ pub(in crate::app) fn draw_tag_body(
         draw_tag(
             ui,
             DrawnTag {
-                tag: &doc.tag,
+                tag: doc.tag(),
                 revision: document_revision,
                 entry,
                 names,
@@ -930,7 +930,7 @@ fn tag_layout_diff(
     let game = kit.source.as_ref()?.game?;
     let definitions_root = layout_definitions_root(kit)?;
     let group_name = kit.names.name_for(entry.group_tag)?;
-    document_layout_diff(doc.layout_stamp().document, &doc.tag, definitions_root, game, group_name)
+    document_layout_diff(doc.layout_stamp().document, doc.tag(), definitions_root, game, group_name)
         .map(|diff| (diff, game))
 }
 
