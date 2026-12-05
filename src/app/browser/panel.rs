@@ -128,10 +128,7 @@ impl Baboon {
         let source_len = kit
             .source
             .as_ref()
-            .map(|source| match source.source {
-                TagSource::LooseFolder { .. } => 0,
-                _ => source.full_entry_set().len(),
-            })
+            .map(|source| if source.source.is_loose_folder() { 0 } else { source.full_entry_set().len() })
             .unwrap_or(0);
         let generation = kit.generation;
         if pane.cached_generation != generation || pane.cached_source_len != source_len {
@@ -1197,12 +1194,12 @@ fn draw_kit_browser_inner(
                         let shortcut_area = ui.scope_id();
                         let shortcut_kit = crate::app::shell::shortcuts::shortcut_kit_key(cx.model, kit_index);
                         use crate::app::shell::shortcuts::{
-                            shortcut_keys, shortcut_interactions, ShortcutKit,
+                            shortcut_keys, shortcut_interactions, Builtin, ShortcutKit,
                         };
                         for key in shortcut_keys(&cx.model.prefs, &shortcut_kit) {
                             ui.push_id(&key, |ui| {
-                                let response = match key.as_str() {
-                                    "builtin:git_review" if git_review_enabled => {
+                                let response = match Builtin::from_key(&key) {
+                                    Some(Builtin::GitReview) if git_review_enabled => {
                                         let app = crate::app::shell::shortcuts::builtin_shortcut(
                                             &cx.model.prefs,
                                             &shortcut_kit,
@@ -1215,8 +1212,8 @@ fn draw_kit_browser_inner(
                                         if browser_shortcut_open_requested(&response, double_click_to_open) { shortcut = Some(KitShortcut::GitReview); }
                                         response
                                     }
-                                    "builtin:tag_test" | "builtin:sapien" => {
-                                        let tag_test = key == "builtin:tag_test";
+                                    Some(builtin @ (Builtin::TagTest | Builtin::Sapien)) => {
+                                        let tag_test = builtin == Builtin::TagTest;
                                         let (exe, uri, bytes, kit_ready) = if tag_test {
                                             (cx.model.tag_test_executable_for(kit_index),
                                              "bytes://baboon_app_icons/tag-test.png", include_root_bytes!("assets/App Icons/Tag Test.png").as_slice(), tag_test_ready)
@@ -1284,9 +1281,19 @@ fn draw_kit_browser_inner(
                 if add_shortcut {
                     cx.open_dialog(crate::app::shell::shortcuts::AddShortcutDialog::for_kit(cx.model, kit_index));
                 }
-                let recent_action = draw_recents(ui, &view.browser.recent_entries, selected.as_deref(),
-                    &filter, show_prefixes, double_click_to_open, &favorite_keys,
-                    view.browser.search_scope, &search_keywords, game);
+                let recents = TreeDrawCx {
+                    entries: &view.browser.recent_entries,
+                    selected: selected.as_deref(),
+                    show_prefixes,
+                    double_click_to_open,
+                    sort,
+                    folders_before_tags,
+                    favorite_keys: Some(&favorite_keys),
+                    game,
+                    is_container: false,
+                    groups_mode: false,
+                };
+                let recent_action = draw_recents(ui, recents, &filter, view.browser.search_scope, &search_keywords);
                 browser_favorites_divider(ui, true);
 
                 let open_all = view.browser.open_all.take();
@@ -1349,7 +1356,7 @@ fn draw_kit_browser_inner(
                 } else {
                     match mode {
                         BrowserMode::Flat | BrowserMode::Folders => {
-                            if let TagSource::LooseFolder { .. } = &source.source {
+                            if source.source.is_loose_folder() {
                                 let cx = TreeDrawCx {
                                     entries: &source.entries,
                                     selected: selected.as_deref(),

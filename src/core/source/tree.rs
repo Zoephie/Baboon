@@ -472,10 +472,7 @@ where
 
     let worker_count = std::thread::available_parallelism()
         .map(|count| count.get())
-        .unwrap_or(1)
-        .clamp(1, paths.len().max(1));
-    let chunk_size = paths.len().div_ceil(worker_count).max(1);
-    let mut probed = Vec::new();
+        .unwrap_or(1);
     let processed = AtomicUsize::new(0);
     let matched = AtomicUsize::new(0);
     // The count last reported. Workers report under this lock, and only a
@@ -483,49 +480,27 @@ where
     // interleave. It's taken once every 256 files.
     let reported = std::sync::Mutex::new(0usize);
 
-    std::thread::scope(|scope| -> Result<()> {
-        let mut handles = Vec::new();
-        for chunk in paths.chunks(chunk_size) {
-            let progress = &progress;
-            let processed = &processed;
-            let matched = &matched;
-            let reported = &reported;
-            handles.push(scope.spawn(move || -> Result<Vec<(PathBuf, u32)>> {
-                let mut chunk_entries = Vec::new();
-                for path in chunk {
-                    let probed = match probe_tag_group(path) {
-                        Ok(probed) => probed,
-                        Err(error) if skippable_file_error(&error) => None,
-                        Err(error) => return Err(error),
-                    };
-                    if let Some(group_tag) = probed {
-                        matched.fetch_add(1, Ordering::Relaxed);
-                        chunk_entries.push((path.clone(), group_tag));
-                    }
-                    let processed_now = processed.fetch_add(1, Ordering::Relaxed) + 1;
-                    if processed_now == total || processed_now.is_multiple_of(256) {
-                        let mut last = reported.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if processed_now > *last {
-                            *last = processed_now;
-                            progress(EntryIndexScanProgress {
-                                processed: processed_now,
-                                total,
-                                matched: matched.load(Ordering::Relaxed),
-                            })?;
-                        }
-                    }
+    let probed = parallel_file_pass(&paths, worker_count, "tag index", |chunk| -> Result<Vec<(PathBuf, u32)>> {
+        let mut chunk_entries = Vec::new();
+        for path in chunk {
+            if let Some(group_tag) = probe_listed_file(path)? {
+                matched.fetch_add(1, Ordering::Relaxed);
+                chunk_entries.push((path.clone(), group_tag));
+            }
+            let processed_now = processed.fetch_add(1, Ordering::Relaxed) + 1;
+            if processed_now == total || processed_now.is_multiple_of(256) {
+                let mut last = reported.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if processed_now > *last {
+                    *last = processed_now;
+                    progress(EntryIndexScanProgress {
+                        processed: processed_now,
+                        total,
+                        matched: matched.load(Ordering::Relaxed),
+                    })?;
                 }
-                Ok(chunk_entries)
-            }));
+            }
         }
-
-        for handle in handles {
-            let chunk_entries = handle
-                .join()
-                .map_err(|_| anyhow!("tag index worker panicked"))??;
-            probed.extend(chunk_entries);
-        }
-        Ok(())
+        Ok(chunk_entries)
     })?;
     progress(EntryIndexScanProgress {
         processed: total,
@@ -535,10 +510,48 @@ where
 
     let mut entries: Vec<TagEntry> = probed
         .into_iter()
+        .flatten()
         .map(|(path, group_tag)| walked_entry(root, path, group_tag, names))
         .collect();
     entries.sort_by_cached_key(|a| natural_key(&a.display_path));
     Ok(entries)
+}
+
+/// Runs `per_chunk` over `paths` split into one contiguous chunk per
+/// worker, at most `workers` scoped threads, and returns each chunk's result
+/// in path order, so what is merged from them does not depend on which
+/// thread finished first. A chunk's error ends the pass; a panicking worker
+/// becomes "`what` worker panicked".
+pub(super) fn parallel_file_pass<R: Send>(
+    paths: &[PathBuf],
+    workers: usize,
+    what: &str,
+    per_chunk: impl Fn(&[PathBuf]) -> Result<R> + Sync,
+) -> Result<Vec<R>> {
+    let workers = workers.clamp(1, paths.len().max(1));
+    let chunk_size = paths.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        let per_chunk = &per_chunk;
+        let handles: Vec<_> = paths
+            .chunks(chunk_size)
+            .map(|chunk| scope.spawn(move || per_chunk(chunk)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().map_err(|_| anyhow!("{what} worker panicked"))?)
+            .collect()
+    })
+}
+
+/// The group of a file a listing found, or `None` when it is not a tag or
+/// can no longer be read as one: a file that vanished since it was listed, or
+/// is locked, is skipped rather than failing the listing.
+fn probe_listed_file(path: &Path) -> Result<Option<u32>> {
+    match probe_tag_group(path) {
+        Ok(probed) => Ok(probed),
+        Err(error) if skippable_file_error(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// The entry of a tag file at `path`, spelled as a walk of `root` spells it,
@@ -818,11 +831,8 @@ fn scan_folder_direct_entries(
             Err(error) => return Err(error.into()),
         }
         let path = item.path();
-        let group_tag = match probe_tag_group(&path) {
-            Ok(Some(group_tag)) => group_tag,
-            Ok(None) => continue,
-            Err(error) if skippable_file_error(&error) => continue,
-            Err(error) => return Err(error),
+        let Some(group_tag) = probe_listed_file(&path)? else {
+            continue;
         };
         entries.push(walked_entry(root, path, group_tag, names));
     }

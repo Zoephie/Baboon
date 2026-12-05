@@ -500,10 +500,7 @@ impl Baboon {
 
     pub(in crate::app) fn open_git_review(&mut self, ctx: &egui::Context) {
         let kit = self.model.active;
-        if !matches!(
-            self.model.kits[kit].source.as_ref().map(|source| &source.source),
-            Some(TagSource::LooseFolder { .. })
-        ) {
+        if !self.model.kits[kit].source.as_ref().is_some_and(|source| source.source.is_loose_folder()) {
             self.model.status = "Git Review is available for folder-based editing kits".to_owned();
             return;
         }
@@ -532,13 +529,10 @@ impl Baboon {
         let Some((source_root, definitions_root, game)) = self.model.kits[kit_index]
             .source
             .as_ref()
-            .and_then(|source| match &source.source {
-                TagSource::LooseFolder {
-                    root,
-                    definitions_root,
-                    ..
-                } => Some((root.clone(), definitions_root.clone(), source.game)),
-                _ => None,
+            .and_then(|source| {
+                let root = source.source.loose_root()?;
+                let definitions_root = source.source.definitions_root()?;
+                Some((root.to_path_buf(), definitions_root.to_path_buf(), source.game))
             })
         else {
             self.views[self.model.kits[kit_index].id].git_review.error =
@@ -649,9 +643,7 @@ impl Baboon {
         if state.repo_root.is_none() {
             return;
         }
-        let Some(TagSource::LooseFolder { root, .. }) =
-            self.model.kits[kit].source.as_ref().map(|source| &source.source)
-        else {
+        let Some(root) = self.model.kits[kit].source.as_ref().and_then(|source| source.source.loose_root()) else {
             return;
         };
         // Spelled from the kit's tags folder, not the repository's top as Git

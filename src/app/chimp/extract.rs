@@ -1633,12 +1633,12 @@ fn write_chimp_mesh(
             .map_err(|error| format!("Could not decode {package}: {error:#}"))?,
         ),
         ChimpMeshKind::Static => {
-            let bulk = read_chimp_bulk(world, &document.provider, 0).ok();
             DecodedMesh::Static(
-                StaticMesh::from_package_preferring_nanite(
+                read_chimp_static_mesh(
+                    world,
+                    &document.provider,
                     &document.bytes,
                     document.header.summary.header_size as usize,
-                    bulk.as_deref(),
                 )
                 .map_err(|error| format!("Could not decode {package}: {error:#}"))?,
             )

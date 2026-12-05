@@ -76,12 +76,7 @@ fn decode_mesh_raw(
         MeshDetail::Nanite => {
             // Nanite geometry is streamed from the package's bulk data, so the
             // decoder needs it alongside the package itself.
-            let bulk = super::read_chimp_bulk(world, &document.provider, 0).ok();
-            StaticMesh::from_package_preferring_nanite(
-                &document.bytes,
-                header_size,
-                bulk.as_deref(),
-            )
+            super::read_chimp_static_mesh(world, &document.provider, &document.bytes, header_size)
         }
     }
     .map_err(|error| format!("{error:#}"))

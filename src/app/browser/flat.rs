@@ -405,13 +405,12 @@ pub(super) fn draw(
                         ui,
                         &entries[*i],
                         path.as_deref(),
-                        None,
-                        false,
-                        double_click,
-                        None,
-                        Some(favorites),
-                        false,
-                        source.game,
+                        EntryRow {
+                            double_click_to_open: double_click,
+                            favorite_keys: Some(favorites),
+                            game: source.game,
+                            ..EntryRow::default()
+                        },
                     ) {
                         *action = Some(request);
                     }

@@ -63,20 +63,19 @@ impl Baboon {
     }
 }
 
+/// The Recents section: `cx.entries` are the recent tags, each drawn as a
+/// starred row of the tree's draw.
 pub(super) fn draw_recents(
-    ui: &mut Ui, entries: &[TagEntry], selected: Option<&str>, filter: &str,
-    show_prefixes: bool, double_click_to_open: bool, favorite_keys: &HashSet<String>,
+    ui: &mut Ui, cx: TreeDrawCx, filter: &str,
     search_scope: BrowserSearchScope, keywords: &std::collections::BTreeMap<String, Vec<String>>,
-    game: Option<GameId>,
 ) -> Option<BrowserAction> {
-    let entries: Vec<_> = entries.iter().filter(|entry| scoped_entry_matches(entry, filter, search_scope,
+    let entries: Vec<_> = cx.entries.iter().filter(|entry| scoped_entry_matches(entry, filter, search_scope,
         crate::core::keywords::keywords_in(keywords, &entry.key))).collect();
     if entries.is_empty() { return None; }
     let mut action = None;
     show_browser_navigation_section(ui, "browser_recents", "Recents", ButtonIcon::Recent, text_dark(), |ui| {
         for entry in entries {
-            let row_action = draw_entry(ui, entry, selected, show_prefixes, double_click_to_open,
-                None, Some(favorite_keys), true, game);
+            let row_action = draw_entry_row(ui, entry, cx.entry_row(None, true));
             if action.is_none() { action = row_action; }
         }
     });

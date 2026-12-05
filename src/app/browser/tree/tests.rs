@@ -1216,7 +1216,7 @@ fn browser_click_selects_without_opening_and_keeps_the_active_tag_distinct() {
                 egui::CentralPanel::default().show(ui, |ui| {
                     set_browser_selected_tag(ui, selection.clone());
                     row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ui.spacing().interact_size.y));
-                    action = draw_entry(ui, &entry, Some("another-active-tag"), false, double_click, None, None, false, None);
+                    action = draw_entry_row(ui, &entry, EntryRow { selected: Some("another-active-tag"), double_click_to_open: double_click, ..EntryRow::default() });
                     selection = browser_selected_tag(ui);
                 });
             });
@@ -1261,7 +1261,7 @@ fn browser_long_names_elide_inside_the_row_and_active_fill_is_half_opacity() {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.set_max_width(150.0);
             set_browser_selected_tag(ui, None);
-            draw_entry(ui, &entry, Some(&entry.key), false, true, None, None, false, None);
+            draw_entry_row(ui, &entry, EntryRow { selected: Some(&entry.key), double_click_to_open: true, ..EntryRow::default() });
         });
     });
     let text = output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -1673,7 +1673,7 @@ fn a_dragged_row_delivers_its_payload_to_a_reference_cell() {
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let row_top = ui.cursor().min;
-                    draw_entry(ui, &bitm, None, false, false, None, None, true, None);
+                    draw_entry_row(ui, &bitm, EntryRow { reserve_disclosure: true, ..EntryRow::default() });
                     *row_rect = egui::Rect::from_min_size(
                         row_top,
                         Vec2::new(240.0, ui.spacing().interact_size.y),

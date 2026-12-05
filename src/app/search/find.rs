@@ -1327,15 +1327,9 @@ impl Baboon {
         let stamp = self.model.kit_stamp();
         let tag_source = source.source.clone();
         let groups = bundled_group_hierarchy(source.game);
-        let documentation_source = match (&source.source, source.game) {
-            (
-                TagSource::LooseFolder {
-                    definitions_root, ..
-                },
-                Some(game),
-            ) => Some((definitions_root.clone(), game)),
-            _ => None,
-        };
+        let documentation_source = source.source.definitions_root()
+            .zip(source.game)
+            .map(|(definitions_root, game)| (definitions_root.to_path_buf(), game));
         let names = self.model.names().clone();
         let query = self.search.find.query.clone();
         let look_in = self.search.find.look_in;

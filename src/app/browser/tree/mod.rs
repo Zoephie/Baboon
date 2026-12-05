@@ -513,6 +513,40 @@ pub(in crate::app) struct TreeDrawCx<'a> {
     pub(in crate::app) groups_mode: bool,
 }
 
+impl<'a> TreeDrawCx<'a> {
+    /// What a tag row of this draw reads: this draw's selection, prefixes,
+    /// opening, favourites and game, with the row's own reveal and gutter.
+    pub(in crate::app) fn entry_row(self, reveal_key: Option<&'a str>, reserve_disclosure: bool) -> EntryRow<'a> {
+        EntryRow {
+            selected: self.selected,
+            show_prefixes: self.show_prefixes,
+            double_click_to_open: self.double_click_to_open,
+            reveal_key,
+            favorite_keys: self.favorite_keys,
+            reserve_disclosure,
+            game: self.game,
+        }
+    }
+}
+
+/// What one tag row reads: [`draw_entry_row`] takes it whole rather than as
+/// nine arguments. The default is an unselected row with no star, no reveal,
+/// no gutter and a single click to open.
+#[derive(Clone, Copy, Default)]
+pub(in crate::app) struct EntryRow<'a> {
+    pub(in crate::app) selected: Option<&'a str>,
+    pub(in crate::app) show_prefixes: bool,
+    pub(in crate::app) double_click_to_open: bool,
+    /// The tag a reveal scrolls to and flashes.
+    pub(in crate::app) reveal_key: Option<&'a str>,
+    /// The favourites the row's star reads; `None` where rows have no star.
+    pub(in crate::app) favorite_keys: Option<&'a HashSet<String>>,
+    /// Leave the disclosure column empty, so the row's icon lines up with
+    /// folder rows beside it.
+    pub(in crate::app) reserve_disclosure: bool,
+    pub(in crate::app) game: Option<GameId>,
+}
+
 /// Draw a tree already narrowed to what it should show: a search draws its
 /// own pruned tree, with its own opening.
 pub(in crate::app) fn draw_tree(
@@ -1259,7 +1293,7 @@ pub(in crate::app) fn draw_entry_list(
     cx: TreeDrawCx,
     reveal_key: Option<&str>,
 ) -> Option<BrowserAction> {
-    let TreeDrawCx { entries, selected, show_prefixes, double_click_to_open, sort, favorite_keys, game, .. } = cx;
+    let TreeDrawCx { entries, sort, .. } = cx;
     let ordered = ordered_indices(ui, entry_indices, entries, sort);
     let matching = ordered;
     // Every row is one fixed height, so the rows the clip rect can show
@@ -1306,17 +1340,7 @@ pub(in crate::app) fn draw_entry_list(
     }
     let mut clicked = None;
     for &entry_index in &matching[first..last] {
-        let action = draw_entry(
-            ui,
-            &entries[entry_index],
-            selected,
-            show_prefixes,
-            double_click_to_open,
-            reveal_key,
-            favorite_keys,
-            true,
-            game,
-        );
+        let action = draw_entry_row(ui, &entries[entry_index], cx.entry_row(reveal_key, true));
         clicked = clicked.or(action);
     }
     if last < count {
@@ -1333,6 +1357,14 @@ fn browser_disclosure_reservation(ui: &Ui) -> f32 {
     ui.spacing().indent + ui.spacing().item_spacing.x
 }
 
+pub(in crate::app) fn draw_entry_row(ui: &mut Ui, entry: &TagEntry, row: EntryRow) -> Option<BrowserAction> {
+    draw_entry_in(ui, entry, None, row)
+}
+
+/// The nine-argument form editor/shader/editing/tests.rs still calls; goes
+/// once that test passes an [`EntryRow`] to [`draw_entry_row`].
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_entry(
     ui: &mut Ui,
     entry: &TagEntry,
@@ -1344,18 +1376,9 @@ pub(in crate::app) fn draw_entry(
     reserve_disclosure: bool,
     game: Option<GameId>,
 ) -> Option<BrowserAction> {
-    draw_entry_in(
-        ui,
-        entry,
-        None,
-        selected,
-        show_prefixes,
-        double_click_to_open,
-        reveal_key,
-        favorite_keys,
-        reserve_disclosure,
-        game,
-    )
+    draw_entry_row(ui, entry, EntryRow {
+        selected, show_prefixes, double_click_to_open, reveal_key, favorite_keys, reserve_disclosure, game,
+    })
 }
 
 /// A row's name, after its folder path in muted text when it has one. A
@@ -1442,21 +1465,15 @@ pub(in crate::app) fn path_and_name_job(
     job
 }
 
-/// [`draw_entry`] for a search result listed away from its folder: `path`
-/// leads its name, and its menu can open that folder.
-#[allow(clippy::too_many_arguments)]
+/// [`draw_entry_row`] for a search result listed away from its folder:
+/// `path` leads its name, and its menu can open that folder.
 pub(in crate::app) fn draw_entry_in(
     ui: &mut Ui,
     entry: &TagEntry,
     path: Option<&str>,
-    selected: Option<&str>,
-    show_prefixes: bool,
-    double_click_to_open: bool,
-    reveal_key: Option<&str>,
-    favorite_keys: Option<&HashSet<String>>,
-    reserve_disclosure: bool,
-    game: Option<GameId>,
+    row: EntryRow,
 ) -> Option<BrowserAction> {
+    let EntryRow { selected, show_prefixes, double_click_to_open, reveal_key, favorite_keys, reserve_disclosure, game } = row;
     let leaf_label = tag_path::name(&entry.display_path);
     // Every visible row runs this each frame (the list draws only the rows on
     // screen), so what a row allocates waits until it is needed: the payload

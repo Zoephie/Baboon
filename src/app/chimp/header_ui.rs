@@ -798,14 +798,12 @@ fn draw_chimp_identity_panel(
     });
 }
 
-/// The five `EObjectFlags` this crate names, as `(bit, label)`.
-const CHIMP_OBJECT_FLAG_BITS: [(u32, &str); 5] = [
-    (0x0000_0001, "Public"),
-    (0x0000_0002, "Standalone"),
-    (0x0000_0008, "Transactional"),
-    (0x0000_0010, "ClassDefaultObject"),
-    (0x0000_0020, "ArchetypeObject"),
-];
+/// The `EObjectFlags` the engine names, as `(bit, label)`.
+fn chimp_object_flag_bits() -> impl Iterator<Item = (u32, &'static str)> {
+    blam_tags::iostore::package::zen::EObjectFlags::NAMED
+        .into_iter()
+        .map(|(flag, label)| (flag.bits(), label))
+}
 
 /// The draft panel for one export-map entry.
 fn draw_chimp_export_edit_panel(
@@ -884,7 +882,7 @@ fn draw_chimp_export_edit_panel(
         ui.add_space(4.0);
         ui.label(RichText::new("Object flags").color(subtle_dark()).small());
         ui.horizontal_wrapped(|ui| {
-            for (bit, label) in CHIMP_OBJECT_FLAG_BITS {
+            for (bit, label) in chimp_object_flag_bits() {
                 let mut set = edit.object_flags & bit != 0;
                 if ui.baboon_checkbox(&mut set, label).changed() {
                     if set {
@@ -895,7 +893,7 @@ fn draw_chimp_export_edit_panel(
                 }
             }
         });
-        let named: u32 = CHIMP_OBJECT_FLAG_BITS.iter().map(|(bit, _)| bit).sum();
+        let named: u32 = chimp_object_flag_bits().map(|(bit, _)| bit).sum();
         let remainder = edit.object_flags & !named;
         ui.label(
             RichText::new(format!(
@@ -1193,7 +1191,7 @@ mod tests {
     /// bits have to be the ones the engine uses.
     #[test]
     fn the_named_object_flag_bits_match_the_engine_values() {
-        let named: Vec<(u32, &str)> = CHIMP_OBJECT_FLAG_BITS.to_vec();
+        let named: Vec<(u32, &str)> = chimp_object_flag_bits().collect();
         assert_eq!(named[0], (0x0000_0001, "Public"));
         assert_eq!(named[1], (0x0000_0002, "Standalone"));
         assert_eq!(named[2], (0x0000_0008, "Transactional"));
@@ -1203,7 +1201,7 @@ mod tests {
 
         // Campaign Evolved's measured tag flags decompose into these, with
         // nothing unnamed left over: 0xb is Public + Standalone + Transactional.
-        let all: u32 = CHIMP_OBJECT_FLAG_BITS.iter().map(|(bit, _)| bit).sum();
+        let all: u32 = chimp_object_flag_bits().map(|(bit, _)| bit).sum();
         assert_eq!(0xb_u32 & !all, 0, "0xb is fully named");
         assert_eq!(
             0x1_u32 & !all,

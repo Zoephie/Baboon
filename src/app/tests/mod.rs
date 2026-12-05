@@ -13,8 +13,10 @@ use crate::app::tests::tabs::three_tabs;
 use crate::app::tests::links::click;
 use crate::app::shell::*;
 use crate::app::browser::{
-    BrowserAction, BrowserCommand, BrowserMode, KeywordManager, TagQueryResults,
+    BrowserAction, BrowserCommand, BrowserMode, KeywordManager,
 };
+use crate::app::references::ContentExplorer;
+use crate::app::search::TagQueryResults;
 use crate::app::chimp::KitSurface;
 use crate::app::compare::{GIT_REVIEW_KEY, TagCompareSource, TagDiffState};
 use crate::app::documents::PendingCloseAction;
@@ -24,7 +26,7 @@ use crate::app::mods::ClearStashConfirm;
 use crate::app::search::FieldValueSearchWindow;
 use std::fmt::Write as _;
 use crate::app::browser::{
-    ContainerFolderDialog, ContentExplorer, ExtractKind, ExtractTargetPrompt,
+    ContainerFolderDialog, ExtractKind, ExtractTargetPrompt,
     LooseFolderRenameState, RenameTagState, TagNameOperation,
 };
 use crate::app::chimp::{ChimpLevelExportPrompt, ChimpMeshTexturePrompt, ChimpTextureExportPrompt};

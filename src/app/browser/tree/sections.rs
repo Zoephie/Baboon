@@ -137,17 +137,15 @@ pub(in crate::app) fn draw_favorites(
             if !entry_matches(entry) {
                 continue;
             }
-            let row_action = draw_entry(
-                ui,
-                entry,
+            let row_action = draw_entry_row(ui, entry, EntryRow {
                 selected,
                 show_prefixes,
                 double_click_to_open,
-                None,
-                Some(favorite_keys),
-                true,
+                favorite_keys: Some(favorite_keys),
+                reserve_disclosure: true,
                 game,
-            );
+                ..EntryRow::default()
+            });
             if action.is_none() {
                 action = row_action;
             }
