@@ -1418,87 +1418,243 @@ mod tests {
 
     impl Panel {
         fn collection(game: GameId) -> Self {
-            let kit=LooseKit::new("multi-list-hud-picker",game.as_str());
-            let new=|group:&str| TagFile::new(locate_definitions_root().join(game.as_str()).join(format!("{group}.json"))).unwrap();
-            let add=|tag:&mut TagFile,path:&str| {tag.root_mut().field_path_mut(path).unwrap().as_block_mut().unwrap().add_element();};
-            let mut globals=new("globals");add(&mut globals,"interface tags");
-            set_ref(&mut globals,"interface tags[0]/multiplayer ui globals",*b"wgtz","ui\\multiplayer");
-            write(&kit,"globals/globals.globals",&globals);
-            let mut ui=new("user_interface_globals_definition");set_ref(&mut ui,"HUD globals",*b"uihg","ui\\hud");
-            write(&kit,"ui/multiplayer.user_interface_globals_definition",&ui);
-            let mut hud=new("user_interface_hud_globals_definition");
-            for(index,name,rows)in [
-                (0,"ingame",vec![("vehicle_enter","Enter vehicle"),("vehicle_flip","Flip vehicle"),("shared","First shared prompt")]),
-                (1,"ingame_interact",vec![("device_use","Use device"),("shared","Second shared prompt")]),
-            ]{
-                add(&mut hud,"string references");set_ref(&mut hud,&format!("string references[{index}]/string list"),*b"unic",&format!("ui\\strings\\{name}"));
-                let mut tag=new("multilingual_unicode_string_list");let list=strings::read_string_list(&tag).unwrap();
-                let entries=rows.into_iter().map(|(id,text)|{let mut row=list.new_entry();row.id=Some(id.into());row.texts[0]=Some(text.into());row}).collect();
-                strings::apply_string_list_edits(&mut tag,Some(game),&[StringListEdit::Insert{at:0,entries}]).unwrap();
-                write(&kit,&format!("ui/strings/{name}.multilingual_unicode_string_list"),&tag);
+            let kit = LooseKit::new("multi-list-hud-picker", game.as_str());
+            let new = |group: &str| {
+                TagFile::new(
+                    locate_definitions_root()
+                        .join(game.as_str())
+                        .join(format!("{group}.json")),
+                )
+                .unwrap()
+            };
+            let add = |tag: &mut TagFile, path: &str| {
+                tag.root_mut()
+                    .field_path_mut(path)
+                    .unwrap()
+                    .as_block_mut()
+                    .unwrap()
+                    .add_element();
+            };
+            let mut globals = new("globals");
+            add(&mut globals, "interface tags");
+            set_ref(
+                &mut globals,
+                "interface tags[0]/multiplayer ui globals",
+                *b"wgtz",
+                "ui\\multiplayer",
+            );
+            write(&kit, "globals/globals.globals", &globals);
+            let mut ui = new("user_interface_globals_definition");
+            set_ref(&mut ui, "HUD globals", *b"uihg", "ui\\hud");
+            write(
+                &kit,
+                "ui/multiplayer.user_interface_globals_definition",
+                &ui,
+            );
+            let mut hud = new("user_interface_hud_globals_definition");
+            for (index, name, rows) in [
+                (
+                    0,
+                    "ingame",
+                    vec![
+                        ("vehicle_enter", "Enter vehicle"),
+                        ("vehicle_flip", "Flip vehicle"),
+                        ("shared", "First shared prompt"),
+                    ],
+                ),
+                (
+                    1,
+                    "ingame_interact",
+                    vec![
+                        ("device_use", "Use device"),
+                        ("shared", "Second shared prompt"),
+                    ],
+                ),
+            ] {
+                add(&mut hud, "string references");
+                set_ref(
+                    &mut hud,
+                    &format!("string references[{index}]/string list"),
+                    *b"unic",
+                    &format!("ui\\strings\\{name}"),
+                );
+                let mut tag = new("multilingual_unicode_string_list");
+                let list = strings::read_string_list(&tag).unwrap();
+                let entries = rows
+                    .into_iter()
+                    .map(|(id, text)| {
+                        let mut row = list.new_entry();
+                        row.id = Some(id.into());
+                        row.texts[0] = Some(text.into());
+                        row
+                    })
+                    .collect();
+                strings::apply_string_list_edits(
+                    &mut tag,
+                    Some(game),
+                    &[StringListEdit::Insert { at: 0, entries }],
+                )
+                .unwrap();
+                write(
+                    &kit,
+                    &format!("ui/strings/{name}.multilingual_unicode_string_list"),
+                    &tag,
+                );
             }
-            write(&kit,"ui/hud.user_interface_hud_globals_definition",&hud);
-            let tag=new("vehicle");write(&kit,"objects/test.vehicle",&tag);let source=kit.source();
-            let entry=source.entry_for_key(&kit.key("objects/test.vehicle")).unwrap().clone();
-            Self{kit,source,tag,entry,game,field:"flip message",ctx:egui::Context::default(),sinks:EditSinks::default(),time:0.0,enabled:true,filter_id:None,field_id:None}
+            write(&kit, "ui/hud.user_interface_hud_globals_definition", &hud);
+            let tag = new("vehicle");
+            write(&kit, "objects/test.vehicle", &tag);
+            let source = kit.source();
+            let entry = source
+                .entry_for_key(&kit.key("objects/test.vehicle"))
+                .unwrap()
+                .clone();
+            Self {
+                kit,
+                source,
+                tag,
+                entry,
+                game,
+                field: "flip message",
+                ctx: egui::Context::default(),
+                sinks: EditSinks::default(),
+                time: 0.0,
+                enabled: true,
+                filter_id: None,
+                field_id: None,
+            }
         }
     }
     #[test]
     fn string_references_source_groups_precede_prefix_groups_and_pick_exact_id() {
-        for game in [GameId::Halo2Amp,GameId::Halo4] {
-            let mut panel=Panel::collection(game);let frame=panel.frame(vec![]);panel.click(frame.at("HUD Messages"));
-            panel.frame(vec![]);let frame=panel.frame(vec![]);
-            assert!(frame.has("ingame (3)"));assert!(frame.has("ingame_interact (2)"));assert!(!frame.has("vehicle (2)"));
-            panel.click(frame.at("ingame (3)"));let frame=panel.frame(vec![]);
-            assert!(frame.has("vehicle (2)"));assert!(!frame.has("vehicle_flip"));
-            panel.click(frame.at("vehicle (2)"));let frame=panel.frame(vec![]);
+        for game in [GameId::Halo2Amp, GameId::Halo4] {
+            let mut panel = Panel::collection(game);
+            let frame = panel.frame(vec![]);
+            panel.click(frame.at("HUD Messages"));
+            panel.frame(vec![]);
+            let frame = panel.frame(vec![]);
+            assert!(frame.has("ingame (3)"));
+            assert!(frame.has("ingame_interact (2)"));
+            assert!(!frame.has("vehicle (2)"));
+            panel.click(frame.at("ingame (3)"));
+            let frame = panel.frame(vec![]);
+            assert!(frame.has("vehicle (2)"));
+            assert!(!frame.has("vehicle_flip"));
+            panel.click(frame.at("vehicle (2)"));
+            let frame = panel.frame(vec![]);
             assert!(frame.has("vehicle_flip"));
-            let frame=panel.click(frame.at("vehicle_flip"));
-            assert!(frame.pending.iter().any(|edit|edit.path=="flip message"&&edit.input=="vehicle_flip"));
+            let frame = panel.click(frame.at("vehicle_flip"));
+            assert!(
+                frame
+                    .pending
+                    .iter()
+                    .any(|edit| edit.path == "flip message" && edit.input == "vehicle_flip")
+            );
         }
     }
     #[test]
     fn string_references_searches_all_sources_and_retains_duplicate_previews() {
-        let mut panel=Panel::collection(GameId::Halo2Amp);let list=panel.resolve(true);
-        let preview=value_preview(&list,"shared");assert!(preview.contains("First shared prompt"));assert!(preview.contains("Second shared prompt"));
-        let frame=panel.frame(vec![]);panel.click(frame.at("HUD Messages"));panel.frame(vec![]);
-        panel.ctx.memory_mut(|memory|memory.request_focus(panel.filter_id.unwrap()));
-        let frame=panel.frame(vec![egui::Event::Text("shared prompt".into())]);
-        assert!(frame.has("ingame (1)"));assert!(frame.has("ingame_interact (1)"));
-        let shared:Vec<_>=frame.texts.iter().filter(|(text,_)|text=="shared").collect();assert_eq!(shared.len(),2);
-        assert!(!frame.has("device_use"));let frame=panel.click(shared[1].1.center());
-        assert!(frame.pending.iter().any(|edit|edit.input=="shared"));
+        let mut panel = Panel::collection(GameId::Halo2Amp);
+        let list = panel.resolve(true);
+        let preview = value_preview(&list, "shared");
+        assert!(preview.contains("First shared prompt"));
+        assert!(preview.contains("Second shared prompt"));
+        let frame = panel.frame(vec![]);
+        panel.click(frame.at("HUD Messages"));
+        panel.frame(vec![]);
+        panel
+            .ctx
+            .memory_mut(|memory| memory.request_focus(panel.filter_id.unwrap()));
+        let frame = panel.frame(vec![egui::Event::Text("shared prompt".into())]);
+        assert!(frame.has("ingame (1)"));
+        assert!(frame.has("ingame_interact (1)"));
+        let shared: Vec<_> = frame
+            .texts
+            .iter()
+            .filter(|(text, _)| text == "shared")
+            .collect();
+        assert_eq!(shared.len(), 2);
+        assert!(!frame.has("device_use"));
+        let frame = panel.click(shared[1].1.center());
+        assert!(frame.pending.iter().any(|edit| edit.input == "shared"));
     }
     #[test]
     fn string_references_multi_source_open_menu_navigates_to_selected_list() {
-        let mut panel=Panel::collection(GameId::Halo2Amp);panel.enabled=false;
-        let frame=panel.frame(vec![]);panel.click(frame.at("Open"));let frame=panel.frame(vec![]);
-        let frame=panel.click(frame.at("ingame_interact"));
-        assert_eq!(frame.open.unwrap().rel_path,"ui\\strings\\ingame_interact");
+        let mut panel = Panel::collection(GameId::Halo2Amp);
+        panel.enabled = false;
+        let frame = panel.frame(vec![]);
+        panel.click(frame.at("Open"));
+        let frame = panel.frame(vec![]);
+        let frame = panel.click(frame.at("ingame_interact"));
+        assert_eq!(frame.open.unwrap().rel_path, "ui\\strings\\ingame_interact");
         assert!(frame.pending.is_empty());
     }
 
     #[test]
     fn string_references_h2a_and_h4_verified_fields_share_the_multi_list_lookup() {
-        let cases=[("biped","assassination chud text"),("vehicle","flip message"),
-            ("device_control","action string"),("device_control","action denied string"),("device_control","MP team use denied string"),
-            ("vehicle","unit/seats[0]/enter seat string"),("vehicle","unit/seats[0]/boarding grenade string"),
-            ("vehicle","unit/seats[0]/boarding melee string"),("vehicle","unit/seats[0]/in-seat string"),("vehicle","unit/seats[0]/Seat Selection String"),
-            ("weapon","item/pickup message"),("weapon","item/swap message"),("weapon","item/pickup message (dual)"),("weapon","item/swap message (dual)"),
-            ("weapon","item/switch-to msg"),("weapon","item/switch-to from ai msg"),("weapon","item/notify empty msg")];
-        for game in [GameId::Halo2Amp,GameId::Halo4]{
-            let mut panel=Panel::collection(game);let list=panel.resolve(true);
-            assert_eq!(list.validate("vehicle_flip"),StringReferenceValidation::Valid);
-            assert_eq!(list.validate("device_use"),StringReferenceValidation::Valid);
-            let editors=StringEditors::load(locate_definitions_root().join(game.as_str())).unwrap();
-            for(group,path)in cases{
-                let mut tag=TagFile::new(locate_definitions_root().join(game.as_str()).join(format!("{group}.json"))).unwrap();
-                if path.contains("/seats["){tag.root_mut().field_path_mut("unit/seats").unwrap().as_block_mut().unwrap().add_element();}
-                assert_eq!(editors.editor_at(tag.root(),path),Some("hud_message"),"{game:?}/{group}/{path}");
+        let cases = [
+            ("biped", "assassination chud text"),
+            ("vehicle", "flip message"),
+            ("device_control", "action string"),
+            ("device_control", "action denied string"),
+            ("device_control", "MP team use denied string"),
+            ("vehicle", "unit/seats[0]/enter seat string"),
+            ("vehicle", "unit/seats[0]/boarding grenade string"),
+            ("vehicle", "unit/seats[0]/boarding melee string"),
+            ("vehicle", "unit/seats[0]/in-seat string"),
+            ("vehicle", "unit/seats[0]/Seat Selection String"),
+            ("weapon", "item/pickup message"),
+            ("weapon", "item/swap message"),
+            ("weapon", "item/pickup message (dual)"),
+            ("weapon", "item/swap message (dual)"),
+            ("weapon", "item/switch-to msg"),
+            ("weapon", "item/switch-to from ai msg"),
+            ("weapon", "item/notify empty msg"),
+        ];
+        for game in [GameId::Halo2Amp, GameId::Halo4] {
+            let mut panel = Panel::collection(game);
+            let list = panel.resolve(true);
+            assert_eq!(
+                list.validate("vehicle_flip"),
+                StringReferenceValidation::Valid
+            );
+            assert_eq!(
+                list.validate("device_use"),
+                StringReferenceValidation::Valid
+            );
+            let editors = StringEditors::load(locate_definitions_root().join(game.as_str())).unwrap();
+            for (group, path) in cases {
+                let mut tag = TagFile::new(
+                    locate_definitions_root()
+                        .join(game.as_str())
+                        .join(format!("{group}.json")),
+                )
+                .unwrap();
+                if path.contains("/seats[") {
+                    tag.root_mut()
+                        .field_path_mut("unit/seats")
+                        .unwrap()
+                        .as_block_mut()
+                        .unwrap()
+                        .add_element();
+                }
+                assert_eq!(
+                    editors.editor_at(tag.root(), path),
+                    Some("hud_message"),
+                    "{game:?}/{group}/{path}"
+                );
             }
             // Do not turn unrelated item/icon or terminal-page strings into HUD IDs.
-            let weapon=TagFile::new(locate_definitions_root().join(game.as_str()).join("weapon.json")).unwrap();
-            assert_ne!(editors.editor_at(weapon.root(),"item/picked up msg"),Some("hud_message"));
+            let weapon = TagFile::new(
+                locate_definitions_root()
+                    .join(game.as_str())
+                    .join("weapon.json"),
+            )
+            .unwrap();
+            assert_ne!(
+                editors.editor_at(weapon.root(), "item/picked up msg"),
+                Some("hud_message")
+            );
         }
     }
 }
