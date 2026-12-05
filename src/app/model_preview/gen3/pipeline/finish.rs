@@ -204,12 +204,10 @@ impl Gen3State {
                 &copies,
             );
             for shader in shaders.iter().filter(|shader| shader.at_frame_end()) {
-                let screen = u32::from_be_bytes(*b"rmss");
-                let found = frame.preview.materials.iter().position(|material| {
-                    material.shader_group == screen && material.shader_path == *shader.path
-                });
+                // Recorded as the material was added (WP16a-36), not looked
+                // up by path each frame.
                 let textures = frame.textures.as_ref();
-                let material = found.and_then(|at| {
+                let material = shader.material.and_then(|at| {
                     textures?
                         .get(at)?
                         .gen3
