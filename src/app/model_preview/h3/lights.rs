@@ -32,6 +32,9 @@ use crate::core::h2_pixel_shader::SamplerKind;
 /// What `add_simple_light_to_draw_list` falls back on.
 const FALLBACK_DISTANCE: f32 = 5.0;
 const FALLBACK_CONE: f32 = 0.5;
+/// The cone angle a sphere passes: a full turn, lit every way. Not
+/// [`FALLBACK_CONE`], which only a cone of zero or less falls back on.
+const SPHERE_CONE: f32 = std::f32::consts::TAU;
 /// `light_update`'s range until something names one.
 const DEFAULT_RANGE: f32 = 0.5;
 
@@ -281,12 +284,8 @@ impl H3Light {
         } else {
             (0.0, 0.0)
         };
-        // A sphere has no cone: `cone_angle_radians` reads as the fallback.
-        let cone_angle = if self.frustum {
-            cone
-        } else {
-            std::f32::consts::TAU
-        };
+        // A sphere has no cone: it passes a full turn as `cone_angle_radians`.
+        let cone_angle = if self.frustum { cone } else { SPHERE_CONE };
         let tangent = (cone.max(SMALLEST) * 0.5).tan();
         let behind = if self.frustum {
             near * 0.5 / tangent

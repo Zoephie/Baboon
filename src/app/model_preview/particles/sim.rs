@@ -529,12 +529,11 @@ impl Emitter {
             };
             let random = &mut running.random;
             let seeds: [f32; SEEDS] = std::array::from_fn(|_| random.next());
-            let mut particle_state = ParticleState {
+            let particle_state = ParticleState {
                 seeds,
                 emission_time: state.system_age,
                 ..state
             };
-            particle_state.system_seeds = state.system_seeds;
             let (radius, angle) = (
                 self.radius.scalar(&particle_state),
                 self.angle.scalar(&particle_state),

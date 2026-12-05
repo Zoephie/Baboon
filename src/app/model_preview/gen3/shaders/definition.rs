@@ -258,17 +258,12 @@ impl Gen3Definition {
                 Gen3Blend::Opaque
             };
         };
-        let index = match self.dialect {
-            RenderMethodDialect::Halo3 => BlendDialect::Halo3.mode_index(name),
-            // Reach's entries past `motion_blur_inhibit` (the first 13) are
-            // its own; no Reach definition offers them as options, so none
-            // reach here, and one that did would draw opaque.
-            RenderMethodDialect::Reach => match BlendDialect::Reach.mode_index(name) {
-                index if index < 13 => index,
-                _ => 0,
-            },
-        };
-        Gen3Blend::ALL[index]
+        match self.dialect {
+            RenderMethodDialect::Halo3 => Gen3Blend::ALL[BlendDialect::Halo3.mode_index(name)],
+            RenderMethodDialect::Reach => {
+                Gen3Blend::from_reach_index(BlendDialect::Reach.mode_index(name))
+            }
+        }
     }
 }
 
