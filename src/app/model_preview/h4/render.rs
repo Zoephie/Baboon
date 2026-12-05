@@ -14,7 +14,7 @@ use super::super::gen3::render::{Gen3Batch, Gen3Game};
 use super::super::gen3::shaders::Gen3Value;
 use super::super::gen3::sprites::{Gen3Sprite, Gen3Sprites, OwnSortPlace};
 use super::camo::H4CamoDraw;
-use super::effects::gl::H4EffectCx;
+use super::effects::gl::H4EffectFrame;
 use super::holograms::{HologramPicture, draws_as_hologram};
 use crate::app::model_preview::common::sprites::layered_distance;
 use crate::app::model_preview::particles::{LiveFrame, SimFrame};
@@ -341,7 +341,13 @@ impl Gen3Game for H4Game {
             return true;
         }
         let h4 = self.slots.of(cx.slot, cx.uploads);
-        let (depth, size, placeholder) = (cx.depth_copy, cx.size, cx.placeholder);
+        let shared = H4EffectFrame {
+            gl,
+            frame,
+            depth: cx.depth_copy,
+            size: cx.size,
+            placeholder: cx.placeholder,
+        };
         let drew = unsafe {
             match sprite {
                 Gen3Sprite::Tracer(index) => {
@@ -360,16 +366,7 @@ impl Gen3Game for H4Game {
                     };
                     if let Some(draw) = draw {
                         let material = &at.definition.material;
-                        let effects = &mut h4.effects;
-                        let mut fx = H4EffectCx {
-                            gl,
-                            state: effects,
-                            frame,
-                            depth,
-                            size,
-                            placeholder,
-                            object: at.object,
-                        };
+                        let mut fx = shared.cx(&mut h4.effects, at.object);
                         super::effects::tracer_pass::draw_h4_tracer(&mut fx, material, &draw);
                         true
                     } else {
@@ -386,16 +383,7 @@ impl Gen3Game for H4Game {
                     let onset = cx.onsets.of(at.object, at.scale_name(), values, frame.time);
                     match at.h4_draw(values, bones, view, frame.time, onset) {
                         Some(draw) => {
-                            let effects = &mut h4.effects;
-                            let mut fx = H4EffectCx {
-                                gl,
-                                state: effects,
-                                frame,
-                                depth,
-                                size,
-                                placeholder,
-                                object: at.object,
-                            };
+                            let mut fx = shared.cx(&mut h4.effects, at.object);
                             super::effects::light_volume_pass::draw_h4_light_volume(
                                 &mut fx, material, &draw,
                             );
@@ -433,16 +421,7 @@ impl Gen3Game for H4Game {
                     if draws.is_empty() {
                         false
                     } else {
-                        let effects = &mut h4.effects;
-                        let mut fx = H4EffectCx {
-                            gl,
-                            state: effects,
-                            frame,
-                            depth,
-                            size,
-                            placeholder,
-                            object: system.object,
-                        };
+                        let mut fx = shared.cx(&mut h4.effects, system.object);
                         super::effects::particle_pass::draw_h4_particles(&mut fx, render, &draws);
                         true
                     }

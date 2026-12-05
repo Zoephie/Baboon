@@ -34,6 +34,39 @@ pub(in crate::app::model_preview) struct H4EffectCx<'a> {
     pub(in crate::app::model_preview) object: u8,
 }
 
+/// What every effect draw of one sprite shares: an [`H4EffectCx`] but its
+/// slot's effect GL and its object.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct H4EffectFrame<'a> {
+    pub(in crate::app::model_preview) gl: &'a glow::Context,
+    pub(in crate::app::model_preview) frame: &'a ModelGpuFrame,
+    pub(in crate::app::model_preview) depth: Option<glow::NativeTexture>,
+    pub(in crate::app::model_preview) size: [i32; 2],
+    pub(in crate::app::model_preview) placeholder: Option<glow::NativeTexture>,
+}
+
+impl<'a> H4EffectFrame<'a> {
+    /// The draw of an effect on `object`, through `state`.
+    pub(in crate::app::model_preview) fn cx<'s>(
+        self,
+        state: &'s mut H4EffectGl,
+        object: u8,
+    ) -> H4EffectCx<'s>
+    where
+        'a: 's,
+    {
+        H4EffectCx {
+            gl: self.gl,
+            state,
+            frame: self.frame,
+            depth: self.depth,
+            size: self.size,
+            placeholder: self.placeholder,
+            object,
+        }
+    }
+}
+
 /// An effect draw's packed states and the buffer sampler they go through.
 #[derive(Clone, Copy)]
 pub(in crate::app::model_preview) struct EffectStates<'a, const WORDS: usize> {
