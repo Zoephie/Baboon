@@ -24,7 +24,7 @@ use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{clamped_unit, cross, length};
 use crate::app::model_preview::common::random::{high16_over_65535, lcg_step};
 use crate::app::model_preview::common::sprites::AntennaQuad;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 mod property;
 pub(in crate::app::model_preview) use property::*;

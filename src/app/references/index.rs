@@ -119,14 +119,10 @@ impl Baboon {
     /// Applies `WorkerMessage::FolderRefactorProgress` to the visible refactor state.
     pub(in crate::app) fn handle_folder_refactor_progress(
         &mut self,
-        progress: &FolderRefactorProgress,
+        progress: FolderRefactorProgress,
     ) -> bool {
-        self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
-            label: progress.label.clone(),
-            phase: progress.phase.clone(),
-            progress: progress.progress,
-        });
         self.model.info(format!("{}: {}", progress.label, progress.phase));
+        self.tag_ops.folder_refactor = Some(progress);
         false
     }
 

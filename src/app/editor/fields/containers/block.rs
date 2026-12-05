@@ -113,31 +113,12 @@ pub(in crate::app) fn draw_foundation_block(
     }
 
     // Copy the selected element, or the whole block, onto the clipboard.
-    let copy_indices: Option<Vec<usize>> = if actions.copy {
-        Some(vec![sel])
-    } else if actions.copy_block {
-        Some((0..count).collect())
-    } else {
-        None
-    };
-    if let Some(indices) = copy_indices {
-        let elements: Vec<_> = indices
-            .iter()
-            .filter_map(|&i| block.element_snapshot(i))
-            .collect();
-        if !elements.is_empty() {
-            *edit.block_clip_request = Some(BlockClipboard {
-                game: edit.game,
-                group_tag: edit.group_tag,
-                block_path: path_prefix.to_owned(),
-                label: clean_field_name(name),
-                element_size: Some(block.element_size()),
-                whole_block: actions.copy_block,
-                elements,
-                id: BlockClipboard::next_id(),
-            });
-        }
-    }
+    request_copy(
+        edit,
+        CopyTarget { path: path_prefix, name, element_size: Some(block.element_size()) },
+        CopyAsked { entry: actions.copy, whole: actions.copy_block, selected: sel, count },
+        |index| block.element_snapshot(index),
+    );
 
     // Copy the whole block as TSV (plaintext, Excel-friendly).
     if actions.copy_block_tsv && count > 0 {

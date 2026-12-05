@@ -7,7 +7,7 @@ use blam_tags::{TagFile, TagStruct};
 use super::super::TagReader;
 use super::super::common::named_function::tag_function_at;
 use super::super::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 /// `global_z_near` and `global_z_far`, which the outline's depth is measured by.
 pub(crate) const GAME_NEAR: f32 = 0.0078125;

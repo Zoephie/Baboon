@@ -28,11 +28,15 @@ impl Dialog for StringTransferWindow {
         let action_icon = if self.import { ButtonIcon::Import } else { ButtonIcon::Export };
         let mut open = true;
         if document.is_none() {
-            egui::Window::new(title).id(egui::Id::unique("string_list_transfer")).title_bar(false).default_width(window_width(cx.egui, 420.0)).show(cx.egui, |ui| {
-                crate::app::search::draw_icon_window_header(ui, title, ButtonIcon::UnicodeStringList, &mut open);
-                ui.add_space(8.0);
-                ui.label("The source or tag is no longer available. Close this window and reopen it from the intended tag.");
-            });
+            egui::Window::new(title)
+                .id(egui::Id::unique("string_list_transfer"))
+                .title_bar(false)
+                .default_width(window_width(cx.egui, 420.0))
+                .show(cx.egui, |ui| {
+                    crate::app::search::draw_icon_window_header(ui, title, ButtonIcon::UnicodeStringList, &mut open);
+                    ui.add_space(8.0);
+                    ui.label("The source or tag is no longer available. Close this window and reopen it from the intended tag.");
+                });
             return open;
         }
         // Followed rather than kept from open: a periodic refresh bumps the

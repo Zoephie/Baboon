@@ -93,39 +93,12 @@ impl ShaderBitmapJob {
         let data = build_bitmap_preview(&tag, 0, 0).ok()?;
         // Cap at 256px: drawn small inline (GPU downscales) and at native size in the
         // hover preview popup, matching Foundation's 256px help-popup image.
-        let (rgba, w, h) = downscale_rgba(&data.rgba, data.width, data.height, 256);
+        let (rgba, w, h) = crate::app::editor::downscale_rgba(&data.rgba, data.width, data.height, 256);
         if w == 0 || h == 0 {
             return None;
         }
         Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
     }
-}
-
-/// Nearest-neighbour downscale of an RGBA8 image to fit within `max` px.
-pub(in crate::app) fn downscale_rgba(
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    max: u32,
-) -> (Vec<u8>, usize, usize) {
-    let (w, h) = (width as usize, height as usize);
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
-        return (Vec::new(), 0, 0);
-    }
-    let scale = (max as f32 / w.max(h) as f32).min(1.0);
-    let nw = ((w as f32 * scale).round() as usize).max(1);
-    let nh = ((h as f32 * scale).round() as usize).max(1);
-    let mut out = vec![0u8; nw * nh * 4];
-    for y in 0..nh {
-        let sy = (y * h / nh).min(h - 1);
-        for x in 0..nw {
-            let sx = (x * w / nw).min(w - 1);
-            let si = (sy * w + sx) * 4;
-            let di = (y * nw + x) * 4;
-            out[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
-        }
-    }
-    (out, nw, nh)
 }
 
 /// How opaque a Simplified grid draws a control showing a default.
@@ -134,29 +107,79 @@ pub(in crate::app::editor::shader) const SHADER_DEFAULT_OPACITY: f32 = 0.5;
 /// Room beside a Simplified value for the template's T.
 pub(in crate::app::editor::shader) const SHADER_VALUE_MARK_WIDTH: f32 = 20.0;
 
-/// Whether `kind` edits a value the shader doesn't have yet, creating it:
-/// the rows Classic shows Override Default on, and Simplified dims.
-pub(super) fn creates_its_value(kind: &ShaderRowEditKind) -> bool {
-    matches!(
-        kind,
-        ShaderRowEditKind::BitmapRef { create: Some(_), .. } | ShaderRowEditKind::Bool { create: Some(_) }
-    ) || creates_its_element(kind)
-}
+impl ShaderRowEditKind {
+    /// Whether this kind edits a value the shader doesn't have yet, creating it:
+    /// the rows Classic shows Override Default on, and Simplified dims.
+    pub(in crate::app::editor::shader) fn creates_value(&self) -> bool {
+        matches!(
+            self,
+            ShaderRowEditKind::BitmapRef { create: Some(_), .. } | ShaderRowEditKind::Bool { create: Some(_) }
+        ) || self.creates_element()
+    }
 
-/// Whether an edit of this kind adds the parameter or function element its
-/// value lives in, so the row has no element of its own to reset.
-pub(super) fn creates_its_element(kind: &ShaderRowEditKind) -> bool {
-    matches!(
-        kind,
-        ShaderRowEditKind::CreateScalarParam { .. }
-            | ShaderRowEditKind::CreateFunctionColor { .. }
-            | ShaderRowEditKind::CreateFunctionScalar { .. }
-            | ShaderRowEditKind::H2CreateFunctionScalar { .. }
-            | ShaderRowEditKind::H2CreateFunctionColor { .. }
-            | ShaderRowEditKind::H2CreateTemplateValue { .. }
-            | ShaderRowEditKind::H2CreateTemplateColor { .. }
-            | ShaderRowEditKind::CreateFromAction(_)
-    )
+    /// Whether an edit of this kind adds the parameter or function element its
+    /// value lives in, so the row has no element of its own to reset.
+    pub(in crate::app::editor::shader) fn creates_element(&self) -> bool {
+        matches!(
+            self,
+            ShaderRowEditKind::CreateScalarParam { .. }
+                | ShaderRowEditKind::CreateFunctionColor { .. }
+                | ShaderRowEditKind::CreateFunctionScalar { .. }
+                | ShaderRowEditKind::H2CreateFunctionScalar { .. }
+                | ShaderRowEditKind::H2CreateFunctionColor { .. }
+                | ShaderRowEditKind::H2CreateTemplateValue { .. }
+                | ShaderRowEditKind::H2CreateTemplateColor { .. }
+                | ShaderRowEditKind::CreateFromAction(_)
+        )
+    }
+
+    /// Whether a row's control is a text box, which shows a default as hint
+    /// text, rather than a control drawn dimmed.
+    pub(in crate::app::editor::shader) fn is_text(&self) -> bool {
+        matches!(
+            self,
+            ShaderRowEditKind::Scalar
+                | ShaderRowEditKind::Int
+                | ShaderRowEditKind::StringId
+                | ShaderRowEditKind::FunctionScalar { .. }
+                | ShaderRowEditKind::CreateFunctionScalar { .. }
+                | ShaderRowEditKind::H2FunctionScalar { .. }
+                | ShaderRowEditKind::H2CreateFunctionScalar { .. }
+                | ShaderRowEditKind::CreateScalarParam { .. }
+                | ShaderRowEditKind::H2CreateTemplateValue { .. }
+                | ShaderRowEditKind::BitmapRef { .. }
+                | ShaderRowEditKind::ShaderTemplateRef
+                | ShaderRowEditKind::StructuralRef { .. }
+        )
+    }
+
+    /// Whether this kind writes a value where it stands: a number, a flag, a
+    /// colour, an option. The rest add or remove elements, or rewrite a
+    /// reference, a string_id or a function's bytes, which a tag whose structure
+    /// is locked ([`FieldEditContext::structure_locked`], Halo 5's) can't take.
+    pub(in crate::app::editor::shader) fn edits_in_place(&self) -> bool {
+        matches!(
+            self,
+            ShaderRowEditKind::Scalar
+                | ShaderRowEditKind::Int
+                | ShaderRowEditKind::Bool { create: None }
+                | ShaderRowEditKind::ColorField { .. }
+                | ShaderRowEditKind::Enum(_)
+                | ShaderRowEditKind::Flags(_)
+        )
+    }
+
+    /// Whether an edit of this kind adds a function element, so a row
+    /// without a function of its own can still take a pasted one.
+    pub(in crate::app::editor::shader) fn creates_function(&self) -> bool {
+        matches!(
+            self,
+            ShaderRowEditKind::CreateFunctionScalar { .. }
+                | ShaderRowEditKind::CreateFunctionColor { .. }
+                | ShaderRowEditKind::H2CreateFunctionScalar { .. }
+                | ShaderRowEditKind::H2CreateFunctionColor { .. }
+        )
+    }
 }
 
 /// What hovering a value of a row's own says: its default, and whether the
@@ -172,26 +195,6 @@ pub(super) fn shader_default_hover(row: &ShaderGridRow) -> Option<String> {
     } else {
         format!("Default: {text}")
     })
-}
-
-/// Whether a row's control is a text box, which shows a default as hint
-/// text, rather than a control drawn dimmed.
-pub(super) fn shader_edit_is_text(kind: &ShaderRowEditKind) -> bool {
-    matches!(
-        kind,
-        ShaderRowEditKind::Scalar
-            | ShaderRowEditKind::Int
-            | ShaderRowEditKind::StringId
-            | ShaderRowEditKind::FunctionScalar { .. }
-            | ShaderRowEditKind::CreateFunctionScalar { .. }
-            | ShaderRowEditKind::H2FunctionScalar { .. }
-            | ShaderRowEditKind::H2CreateFunctionScalar { .. }
-            | ShaderRowEditKind::CreateScalarParam { .. }
-            | ShaderRowEditKind::H2CreateTemplateValue { .. }
-            | ShaderRowEditKind::BitmapRef { .. }
-            | ShaderRowEditKind::ShaderTemplateRef
-            | ShaderRowEditKind::StructuralRef { .. }
-    )
 }
 
 /// The state of a Simplified grid's value cell: whether the row is at its
@@ -219,7 +222,7 @@ pub(super) fn draw_simplified_value(
     color_popup: &mut Option<MaterialColorPopup>,
 ) -> bool {
     let SimplifiedValueState { at_default, resets, editable, color_preview } = state;
-    let text = shader_edit_is_text(&row_edit.kind);
+    let text = row_edit.kind.is_text();
     let mut cell_ui = ui.new_child(egui::UiBuilder::new()
         .id_salt(("shader_value_cell", &row.label)).max_rect(ui.max_rect()));
     if at_default && !(text && editable) {

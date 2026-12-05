@@ -212,6 +212,9 @@ impl ScriptImpact {
 pub(crate) struct ScriptReport {
     pub kind: ChangeKind,
     pub scripts: Vec<ScriptImpact>,
+    /// Script files and scenario or script tags that could not be read, and
+    /// why: nothing in them was checked, so their paths may still break.
+    pub unreadable: Vec<(PathBuf, String)>,
 }
 
 /// What fixing scripts changed.
@@ -269,13 +272,15 @@ pub(crate) fn check_scripts(
     if changes.is_empty() || script_support(Some(kit.game)) != Some(ScriptSupport::Checked) {
         return Ok(ScriptReport {
             kind: changes.kind,
-            scripts: Vec::new(),
+            ..ScriptReport::default()
         });
     }
-    let copies = collect(kit, changes, &|path| path.to_path_buf(), cancelled)?;
+    let mut unreadable = Vec::new();
+    let copies = collect(kit, changes, &|path| path.to_path_buf(), cancelled, &mut unreadable)?;
     Ok(ScriptReport {
         kind: changes.kind,
         scripts: impacts(&copies),
+        unreadable,
     })
 }
 
@@ -296,7 +301,9 @@ pub(crate) fn fix_scripts(
     {
         return Ok(ScriptFixSummary::default());
     }
-    let copies = collect(kit, changes, relocate, &|| false)?;
+    // What the check could not read it reported already; the fix can do no
+    // more with those files than skip them.
+    let copies = collect(kit, changes, relocate, &|| false, &mut Vec::new())?;
     let mut summary = ScriptFixSummary::default();
     for impact in impacts(&copies) {
         let fixed = impact.count(Outcome::Fixed);
@@ -395,11 +402,14 @@ struct ScannedCopy {
     edits: Vec<(usize, usize, String)>,
 }
 
+/// Every copy of every script that mentions a path `changes` names. A file
+/// or tag that can't be read is skipped and recorded in `unreadable`.
 fn collect(
     kit: &ScriptKit,
     changes: &ScriptChanges,
     relocate: &dyn Fn(&Path) -> PathBuf,
     cancelled: &dyn Fn() -> bool,
+    unreadable: &mut Vec<(PathBuf, String)>,
 ) -> Result<Vec<ScannedCopy>, String> {
     let cancel = || -> Result<(), String> {
         if cancelled() {
@@ -454,7 +464,13 @@ fn collect(
     if let Some(data) = data {
         for path in hsc_files(&data) {
             cancel()?;
-            let Ok(text) = fs::read(&path) else { continue };
+            let text = match fs::read(&path) {
+                Ok(text) => text,
+                Err(error) => {
+                    unreadable.push((path, error.to_string()));
+                    continue;
+                }
+            };
             if !contains_any(&text, &needles) {
                 continue;
             }
@@ -490,14 +506,24 @@ fn collect(
         }
         cancel()?;
         let path = relocate(original);
-        let Ok(bytes) = fs::read(&path) else { continue };
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                unreadable.push((path, error.to_string()));
+                continue;
+            }
+        };
         if !contains_any(&bytes, &needles) {
             continue;
         }
         let mut current = entry.clone();
         current.location = TagEntryLocation::LooseFile(path.clone());
-        let Ok(tag) = read_entry(kit.source, &current) else {
-            continue;
+        let tag = match read_entry(kit.source, &current) {
+            Ok(tag) => tag,
+            Err(error) => {
+                unreadable.push((path, error.to_string()));
+                continue;
+            }
         };
         let parent = tag_path::parent(&entry.display_path).unwrap_or("");
         if scenario {

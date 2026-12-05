@@ -233,19 +233,37 @@ impl ScriptRows {
             .iter()
             .map(|script| script_row(script, kind))
             .collect();
-        let notes = if rows.is_empty() {
+        let mut notes = if rows.is_empty() {
             Vec::new()
         } else if kind == ChangeKind::Delete {
             vec!["These scripts won't compile until the paths are fixed, so their missions load without scripts.".to_owned()]
         } else {
             vec!["Scripts are updated in their .hsc file in data\\ and in the copy saved in their scenario.".to_owned()]
         };
+        if let Some(note) = unreadable_scripts_note(&report.unreadable) {
+            notes.push(note);
+        }
         Self {
             rows,
             notes,
             checking: false,
         }
     }
+}
+
+/// The note for script files and tags the check could not read, naming the
+/// first: nothing in them was checked, so their paths may still break.
+fn unreadable_scripts_note(unreadable: &[(std::path::PathBuf, String)]) -> Option<String> {
+    let ((first, error), rest) = unreadable.split_first()?;
+    let more = match rest.len() {
+        0 => String::new(),
+        1 => " and 1 more".to_owned(),
+        count => format!(" and {count} more"),
+    };
+    Some(format!(
+        "Not checked, could not be read: {}{more} ({error}). Their paths may still break.",
+        first.display()
+    ))
 }
 
 fn plural_paths(count: usize) -> String {

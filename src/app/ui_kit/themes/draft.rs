@@ -3,7 +3,7 @@
 //! one. Holds no UI; the window is `shell::theme_editor`.
 
 use super::export::straight_hex;
-use super::file::{Report, ThemeFile, parse_theme};
+use super::file::{Report, THEME_FILE_HEADER, ThemeFile, json_quote as quote, parse_theme};
 use super::library::{Fingerprint, Resolved, ThemeLibrary};
 use super::rules::Rule;
 use super::{BuiltIn, ThemeColors, Token};
@@ -404,8 +404,7 @@ pub(in crate::app) fn theme_id_for(name: &str) -> Option<String> {
 
 /// `file` written out whole.
 pub(in crate::app) fn file_text(file: &ThemeFile) -> String {
-    let quote = |text: &str| serde_json::to_string(text).unwrap_or_default();
-    let mut out = String::from("{\n  \"$schema\": \"./baboon-theme.schema.json\",\n");
+    let mut out = String::from(THEME_FILE_HEADER);
     let _ = write!(out, "  \"name\": {}", quote(&file.name));
     if let Some(appearance) = file.appearance {
         let _ = write!(out, ",\n  \"appearance\": \"{}\"", appearance.key());

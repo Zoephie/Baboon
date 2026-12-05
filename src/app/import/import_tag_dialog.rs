@@ -18,7 +18,8 @@ impl Dialog for PendingImport {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false).default_width(window_width(ctx, 420.0))
+            .title_bar(false)
+            .default_width(window_width(ctx, 420.0))
             .show(ctx, |ui| {
                 crate::app::search::draw_icon_window_header_without_close(ui, "Discard unsaved changes?", ButtonIcon::Warning);
                 ui.add_space(8.0);

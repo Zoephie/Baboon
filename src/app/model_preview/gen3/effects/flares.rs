@@ -28,7 +28,7 @@ use super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::super::pipeline::H3_RENDER_EXPOSURE;
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::math::{SMALLEST, dot, unit_by_reciprocal};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 /// A `lens_flare`'s first reflection, the only one H3 draws.
 #[derive(Debug, Clone)]

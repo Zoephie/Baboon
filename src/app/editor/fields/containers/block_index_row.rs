@@ -64,7 +64,6 @@ pub(in crate::app) fn draw_foundation_block_index_row(
     meta: &FieldDisplayMeta,
     current: i64,
     target: &BlockIndexTarget,
-    depth: usize,
     path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
@@ -94,7 +93,7 @@ pub(in crate::app) fn draw_foundation_block_index_row(
     };
 
     let breakpoint = foundation_field_breakpoint(ui, 180.0 + 32.0, "");
-    foundation_field_row_at(ui, meta, depth, breakpoint, |ui| {
+    foundation_field_row_at(ui, meta, breakpoint, |ui| {
         let value_width = 300.0_f32.min((ui.available_size_before_wrap().x - 32.0).max(1.0));
 
         if editable {

@@ -269,7 +269,8 @@ impl Dialog for CopyToKitDialog {
             .id(egui::Id::unique("copy_to_another_kit"))
             .resizable(false)
             .collapsible(false)
-            .title_bar(false).default_width(window_width(cx.egui, 420.0))
+            .title_bar(false)
+            .default_width(window_width(cx.egui, 420.0))
             .show(cx.egui, |ui| {
                 crate::app::search::draw_icon_window_header(ui, &format!("Port {} to Another Kit", self.label), ButtonIcon::Port, &mut open);
                 ui.add_space(8.0);

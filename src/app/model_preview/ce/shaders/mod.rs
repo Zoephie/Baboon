@@ -18,8 +18,8 @@ use super::super::dx9::passes::{
 use super::super::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
 use crate::app::model_preview::ce::blend::{FADE_MODES, FramebufferBlend};
 use crate::app::model_preview::common::random::{high16_times_inverse_65535, lcg_step};
-use crate::core::ce_pixel_shader::{TranslatedFxShader, translate_fx};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx};
+use crate::core::shader_translate::SamplerKind;
 
 mod base;
 pub(in crate::app::model_preview) mod resolve;

@@ -201,10 +201,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
         .source
         .as_ref()
         .is_some_and(|source| source.source.is_container_set());
-    let favorite_keys: HashSet<String> = cx.model.kits[kit_index].active_favorite_entries
-        .iter()
-        .map(|entry| entry.key.clone())
-        .collect();
+    let favorite_keys = std::sync::Arc::clone(&cx.model.kits[kit_index].favorite_keys);
     let pane_favorite_folders =
         std::sync::Arc::clone(&cx.model.kits[kit_index].active_favorite_folders);
     let selected = current_browser_item(&cx.model.kits[kit_index], view);
@@ -969,10 +966,7 @@ fn draw_kit_browser_inner(
     let active_favorite_entries = &cx.model.kits[kit_index].active_favorite_entries;
     let active_favorite_folders =
         std::sync::Arc::clone(&cx.model.kits[kit_index].active_favorite_folders);
-    let favorite_keys: HashSet<String> = active_favorite_entries
-        .iter()
-        .map(|entry| entry.key.clone())
-        .collect();
+    let favorite_keys = std::sync::Arc::clone(&cx.model.kits[kit_index].favorite_keys);
     let kit_id = cx.model.kits[kit_index].id;
     // Published into egui memory so the row and folder painters can reach
     // it without threading it through every drawing function. The browsers
@@ -1125,7 +1119,7 @@ fn draw_kit_browser_inner(
         let is_container_source =
             source.source.is_container_set();
         let favorite_context =
-            source.source.is_loose_folder().then_some(&favorite_keys);
+            source.source.is_loose_folder().then_some(&*favorite_keys);
         // One-shot "reveal in tree" request (force-open ancestors +
         // scroll). Borrowed into the Copy `Reveal` for the draw.
         //

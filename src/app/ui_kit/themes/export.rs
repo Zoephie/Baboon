@@ -2,7 +2,7 @@
 //! schema an editor completes theme files from, and the authoring guide's
 //! token reference. All three come from the token table.
 
-use super::file::Report;
+use super::file::{Report, THEME_FILE_HEADER, json_quote as quote};
 use super::library::{Resolved, ThemeLibrary};
 use super::{Appearance, BuiltIn, Token};
 use eframe::egui::Color32;
@@ -52,10 +52,7 @@ pub(in crate::app) fn export_theme(library: &ThemeLibrary, id: &str) -> Result<S
 }
 
 fn theme_file_text(resolved: &Resolved, built_in: bool) -> String {
-    let quote = |text: &str| serde_json::to_string(text).unwrap_or_default();
-    let mut out = String::new();
-    out.push_str("{\n");
-    out.push_str("  \"$schema\": \"./baboon-theme.schema.json\",\n");
+    let mut out = String::from(THEME_FILE_HEADER);
     let name = if built_in {
         format!("{} (exported)", resolved.name)
     } else {

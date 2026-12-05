@@ -742,11 +742,76 @@ fn narrow_find_occurrences(wider: &[FindOccurrence], query: &str, match_case: bo
 }
 
 /// How long a frame spends on a Current Tag or Open Tags search.
-const FIND_SLICE: std::time::Duration = std::time::Duration::from_millis(8);
+pub(super) const FIND_SLICE: std::time::Duration = std::time::Duration::from_millis(8);
 
 /// How long typing must pause, in a tag whose last search took more than a
 /// slice, before the next search starts (seconds).
 const FIND_TYPING_PAUSE: f64 = 0.2;
+
+impl Baboon {
+    /// Whether a reply from the all-tag Find scan answers the search Find is
+    /// showing: for the active kit, with Find open on All Tags and this
+    /// request the latest one asked for.
+    fn find_all_reply_is_current(&self, stamp: KitStamp, request_id: u64) -> bool {
+        self.model.resolve_stamp(stamp) == Some(self.model.active)
+            && self.search.find.open && self.search.find.all_requested
+            && self.search.find.within == FindWithin::AllTags && request_id == self.search.find.all_request_id
+    }
+
+    pub(in crate::app) fn handle_find_all_progress(
+        &mut self,
+        stamp: KitStamp,
+        request_id: u64,
+        processed: usize,
+        total: usize,
+    ) -> bool {
+        if self.find_all_reply_is_current(stamp, request_id) {
+            self.search.find.progress = Some((processed, total));
+            self.model.info(format!("Find: searching all tags… {processed}/{total}"));
+        }
+        false
+    }
+
+    pub(in crate::app) fn handle_find_all_finished(
+        &mut self,
+        stamp: KitStamp,
+        request_id: u64,
+        occurrences: Vec<FindOccurrence>,
+        unreadable: usize,
+        error: Option<String>,
+    ) -> bool {
+        if self.find_all_reply_is_current(stamp, request_id) {
+            // The worker read open tags too; theirs are counted
+            // from their documents, as they are shown.
+            let parsed_tags = &self.model.kits[self.model.active].parsed_tags;
+            let open_hits = self.search.find.occurrences.iter().filter(|hit|
+                parsed_tags.contains_key(&hit.tag_key)).count();
+            let closed_hits = occurrences.iter().filter(|hit|
+                !parsed_tags.contains_key(&hit.tag_key)).count();
+            let matches = open_hits + closed_hits;
+            self.model.info(format!("Find: {matches} {}", if matches == 1 { "match" } else { "matches" }));
+            if unreadable > 0 {
+                let _ = write!(self.model.status, "; {unreadable} {} could not be read", if unreadable == 1 { "tag" } else { "tags" });
+                self.model.status.escalate(StatusKind::Warning);
+            }
+            if let Some(error) = error {
+                self.model.error(format!("Find stopped: {error}"));
+            }
+            self.search.find.all_closed_occurrences = occurrences;
+            self.search.find.searching = false;
+            self.search.find.progress = None;
+        } else if request_id == self.search.find.all_request_id {
+            // The search this Find is waiting on ended for a kit
+            // that is no longer the active one. Left as it was, Find
+            // stayed "in progress" for good and, back on that kit,
+            // its unchanged signature never started a new search.
+            self.search.find.searching = false;
+            self.search.find.progress = None;
+            self.search.find.all_signature = None;
+        }
+        false
+    }
+}
 
 impl Baboon {
     /// Refresh synchronous Current/Open Tag results and publish render highlights.
@@ -895,7 +960,7 @@ impl Baboon {
             return true;
         };
         let limit = (!self.search.find.full_results)
-            .then(|| self.search.find.typing_limit.unwrap_or(FIND_TYPING_LIMIT));
+            .then(|| self.search.find.typing_limit());
         let tags = self.find_run_tags();
         self.step_find_run_over(ctx, key, tags, limit)
     }
@@ -958,7 +1023,7 @@ impl Baboon {
             self.search.find.run = Some(run);
             return false;
         }
-        let deadline = std::time::Instant::now() + self.search.find.slice.unwrap_or(FIND_SLICE);
+        let deadline = std::time::Instant::now() + self.search.find.slice();
         run.slices += 1;
         let groups = self.active_group_hierarchy();
         let query = self.search.find.query.clone();

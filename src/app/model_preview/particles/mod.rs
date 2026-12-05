@@ -33,7 +33,7 @@ use crate::app::model_preview::common::image::Sampler;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{clamped_unit, cross, dot, minus};
 use crate::core::game::GameId;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 mod rules;
 pub(in crate::app::model_preview) use rules::*;

@@ -145,7 +145,7 @@ impl Baboon {
                         show_fallback: false,
                         enabled: true,
                         read_only: false,
-                        tooltip: format!("Load {} from {}", shortcut.label, configured_path.display()),
+                        tooltip: format!("Load {} from {}", shortcut.label(), configured_path.display()),
                         kit: EditingKitMenuEntry::BuiltIn(shortcut),
                     })
                 }

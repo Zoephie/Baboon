@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::model_preview::harness::kit::kit_root;
 use crate::core::game::GameId;
-use crate::core::h2_pixel_shader::{PixelShaderOptions, translate};
+use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
 
 const STAGES: [Dx9VertexStage; 47] = [
     Dx9VertexStage::CeActiveCamo,

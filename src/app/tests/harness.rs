@@ -123,7 +123,6 @@ impl Harness {
             &ctx,
             crate::app::shell::window_state::WindowStateTracker::for_test(),
             &prefs,
-            HashSet::new(),
             None,
             names,
             None,

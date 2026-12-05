@@ -281,9 +281,6 @@ pub(in crate::app) struct FindDialogState {
     /// Reveal the first match once the search under way finishes, as typing
     /// a query does when its results come at once.
     pub(in crate::app) jump_on_results: bool,
-    /// How long a frame spends on such a search, when not the usual: tests
-    /// set none at all, so a search stops at every chance on any machine.
-    pub(in crate::app) slice: Option<std::time::Duration>,
     /// The latest Current Tag and Open Tags results, oldest first, so going
     /// back over typed letters, or typing more, needs no new walk.
     pub(in crate::app) recent: Vec<FindRecent>,
@@ -297,7 +294,19 @@ pub(in crate::app) struct FindDialogState {
     /// for every match: only then is the last match (or the one after the
     /// cap) known.
     pub(in crate::app) step_when_complete: Option<isize>,
-    /// The typing limit, when not [`super::FIND_TYPING_LIMIT`] (tests).
+    /// The slice and typing limit, shortened by tests; production always
+    /// uses the defaults, so there are no knobs here outside tests.
+    #[cfg(test)]
+    pub(in crate::app) tuning: FindTuning,
+}
+
+/// Find's knobs that tests turn: how long a frame spends on a slow search
+/// (none at all, so a search stops at every chance on any machine), and the
+/// typing limit, when not [`super::FIND_TYPING_LIMIT`].
+#[cfg(test)]
+#[derive(Default)]
+pub(in crate::app) struct FindTuning {
+    pub(in crate::app) slice: Option<std::time::Duration>,
     pub(in crate::app) typing_limit: Option<usize>,
 }
 
@@ -484,6 +493,24 @@ pub(in crate::app) struct ReplaceRun {
 }
 
 impl FindDialogState {
+    /// How long a frame spends on a search that takes more than one.
+    pub(in crate::app) fn slice(&self) -> std::time::Duration {
+        #[cfg(test)]
+        if let Some(slice) = self.tuning.slice {
+            return slice;
+        }
+        super::find::FIND_SLICE
+    }
+
+    /// How many matches a search while typing stops at.
+    pub(in crate::app) fn typing_limit(&self) -> usize {
+        #[cfg(test)]
+        if let Some(limit) = self.tuning.typing_limit {
+            return limit;
+        }
+        super::FIND_TYPING_LIMIT
+    }
+
     /// Whether a search is still on its way to `occurrences`.
     pub(in crate::app) fn busy(&self) -> bool {
         self.searching || self.run.is_some()

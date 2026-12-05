@@ -16,7 +16,7 @@ use super::super::particles::{ParticleCorner, SpriteShader};
 use super::super::{RenderModelPreviewMarker, SimClock, TagReader, frame_steps};
 use crate::app::model_preview::common::math::{cross, dot, unit_or_unchanged};
 use crate::app::model_preview::common::random::{high16_over_65536, lcg_step};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 /// `k_maximum_leaves_per_system`.
 const MOST_LEAVES: usize = 64;

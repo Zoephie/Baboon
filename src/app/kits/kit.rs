@@ -96,6 +96,10 @@ pub(in crate::app) struct Kit {
     /// The favourites the browser lists, resolved against this kit's source:
     /// tags as entries, folders as paths.
     pub(in crate::app) active_favorite_entries: Vec<TagEntry>,
+    /// The keys of `active_favorite_entries`, which the browsers mark rows by:
+    /// shared, and rebuilt by [`Kit::note_favorite_entries_changed`] when the
+    /// entries change, rather than collected per browser per frame.
+    pub(in crate::app) favorite_keys: std::sync::Arc<std::collections::HashSet<String>>,
     /// Shared, so each browser drawing them takes a handle each frame
     /// rather than a copy; changed through `Arc::make_mut`.
     pub(in crate::app) active_favorite_folders: std::sync::Arc<Vec<PathBuf>>,
@@ -157,6 +161,7 @@ impl Kit {
             field_index: FieldValueIndex::default(),
             keywords: KeywordStore::default(),
             active_favorite_entries: Vec::new(),
+            favorite_keys: std::sync::Arc::default(),
             active_favorite_folders: std::sync::Arc::default(),
             scanning_entries: false,
             requested_path: None,
@@ -642,6 +647,13 @@ pub(in crate::app) fn tag_tree_id(id: KitId) -> egui::Id {
 }
 
 impl Kit {
+    /// Rebuild [`Kit::favorite_keys`] after `active_favorite_entries` changed.
+    pub(in crate::app) fn note_favorite_entries_changed(&mut self) {
+        self.favorite_keys = std::sync::Arc::new(
+            self.active_favorite_entries.iter().map(|entry| entry.key.clone()).collect(),
+        );
+    }
+
     /// This kit's browser entry for `key`, wherever it is listed: the visible
     /// entries, the full set a filtered browser hides, or a favorite pulled in
     /// from elsewhere.

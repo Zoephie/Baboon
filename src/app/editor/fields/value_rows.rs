@@ -15,21 +15,21 @@ pub(super) fn stacked_field_row(ui: &Ui) -> bool {
 /// Keep the label beside its controls when there is room; in narrow panes
 /// give the controls their own wrapping row instead of a minimum-width canvas.
 pub(super) fn foundation_field_row<R>(
-    ui: &mut Ui, meta: &FieldDisplayMeta, depth: usize,
+    ui: &mut Ui, meta: &FieldDisplayMeta,
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    foundation_field_row_at(ui, meta, depth, FIELD_ROW_BREAKPOINT, controls)
+    foundation_field_row_at(ui, meta, FIELD_ROW_BREAKPOINT, controls)
 }
 
 pub(super) fn foundation_field_row_at<R>(
-    ui: &mut Ui, meta: &FieldDisplayMeta, depth: usize, breakpoint: f32,
+    ui: &mut Ui, meta: &FieldDisplayMeta, breakpoint: f32,
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    foundation_field_row_inner(ui, meta, depth, breakpoint, 0.0, controls)
+    foundation_field_row_inner(ui, meta, breakpoint, 0.0, controls)
 }
 
 fn foundation_field_row_inner<R>(
-    ui: &mut Ui, meta: &FieldDisplayMeta, _depth: usize, breakpoint: f32, leading_label_space: f32,
+    ui: &mut Ui, meta: &FieldDisplayMeta, breakpoint: f32, leading_label_space: f32,
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     // Container bodies already position nested fields; row padding is local.
@@ -143,11 +143,11 @@ fn component_label_width(ui: &Ui, label: &str) -> f32 {
 }
 
 fn foundation_component_row<R>(
-    ui: &mut Ui, meta: &FieldDisplayMeta, depth: usize, parts: &[(String, String)],
+    ui: &mut Ui, meta: &FieldDisplayMeta, parts: &[(String, String)],
     controls: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     let prefix = parts.first().map_or(0.0, |(label, _)| component_label_width(ui, label) + COMPONENT_LABEL_GAP);
-    foundation_field_row_inner(ui, meta, depth, FIELD_ROW_BREAKPOINT, prefix, controls)
+    foundation_field_row_inner(ui, meta, FIELD_ROW_BREAKPOINT, prefix, controls)
 }
 
 fn foundation_component_width(ui: &Ui, parts: &[(String, String)], preferred: f32, reserve: f32) -> f32 {
@@ -214,11 +214,11 @@ pub(in crate::app) fn draw_foundation_value_row(
     let FieldValue { field, type_name, value } = shown;
     let FieldRow { meta, depth, path } = row;
     if let (Some(target), Some(index)) = (block_index, block_index_value(value)) {
-        draw_foundation_block_index_row(ui, meta, index, target, depth, path, edit);
+        draw_foundation_block_index_row(ui, meta, index, target, path, edit);
         return;
     }
     if let TagFieldData::Data(bytes) = value {
-        draw_foundation_data_row(ui, field, meta, bytes, depth, path, edit);
+        draw_foundation_data_row(ui, field, meta, bytes, path, edit);
         return;
     }
     if let TagFieldData::TagReference(reference) = value {
@@ -259,7 +259,7 @@ pub(in crate::app) fn draw_foundation_value_row(
         current,
     }) = field.options()
     {
-        draw_foundation_enum_row(ui, meta, &options, current, depth, path, edit);
+        draw_foundation_enum_row(ui, meta, &options, current, path, edit);
         return;
     }
 
@@ -270,7 +270,7 @@ pub(in crate::app) fn draw_foundation_value_row(
             | TagFieldData::RgbColor(_)
             | TagFieldData::ArgbColor(_)
     ) {
-        draw_foundation_color_row(ui, meta, value, depth, path, edit);
+        draw_foundation_color_row(ui, meta, value, path, edit);
         return;
     }
 
@@ -348,7 +348,7 @@ pub(in crate::app) fn draw_foundation_value_row(
         let function_menu_id = edit.widget_id(("function choices", &buffer_key));
         let draft = edit.buffers.draft_mut(&buffer_key, value);
         let menu_width = if function_lookup { 48.0 + ui.spacing().item_spacing.x } else { 0.0 };
-        draw_foundation_cell_row_with_min_width(ui, meta, &field_suffix(meta, type_name), depth, 150.0 + menu_width, |ui, available_width| {
+        draw_foundation_cell_row_with_min_width(ui, meta, &field_suffix(meta, type_name), 150.0 + menu_width, |ui, available_width| {
             let width = foundation_value_width(ui, &draft.text, available_width - menu_width);
             let response = foundation_string_id_value_cell(ui, &mut draft.text, width, id, enabled, false);
             draft.note_response(&response);
@@ -385,7 +385,6 @@ pub(in crate::app) fn draw_foundation_value_row(
             meta,
             &parts,
             field_suffix(meta, type_name).as_str(),
-            depth,
         );
         return;
     }
@@ -395,7 +394,6 @@ pub(in crate::app) fn draw_foundation_value_row(
         meta,
         &formatted,
         field_suffix(meta, type_name).as_str(),
-        depth,
         if matches!(value, TagFieldData::String(_) | TagFieldData::LongString(_)) { 300.0 } else { 140.0 },
     );
 }
@@ -444,7 +442,6 @@ pub(in crate::app) fn draw_foundation_color_row(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
     value: &TagFieldData,
-    depth: usize,
     path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
@@ -459,7 +456,7 @@ pub(in crate::app) fn draw_foundation_color_row(
     );
     let editable = edit.can_edit(meta);
 
-    foundation_component_row(ui, meta, depth, &parts, |ui| {
+    foundation_component_row(ui, meta, &parts, |ui| {
         const SWATCH_WIDTH: f32 = 48.0;
         let width = foundation_component_width(ui, &parts, 76.0, SWATCH_WIDTH + ui.spacing().item_spacing.x);
         draw_foundation_component_cells(ui, &parts, width, path, editable, false, edit);
@@ -489,9 +486,8 @@ pub(in crate::app) fn draw_foundation_multi_value_row(
     meta: &FieldDisplayMeta,
     parts: &[(String, String)],
     suffix: &str,
-    depth: usize,
 ) {
-    foundation_component_row(ui, meta, depth, parts, |ui| {
+    foundation_component_row(ui, meta, parts, |ui| {
         let width = foundation_component_width(ui, parts, 92.0, foundation_caption_space(ui, suffix));
         for (index, (label, value)) in parts.iter().enumerate() {
             foundation_component_cell(ui, index, label, width, |ui| foundation_input_cell(ui, value, width));
@@ -543,7 +539,7 @@ pub(in crate::app) fn draw_foundation_bounds_row(
     suffix: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let FieldRow { meta, depth, path } = row;
+    let FieldRow { meta, depth: _, path } = row;
     let buffer_key = edit.buffer_key(path);
     let lower_key = format!("{buffer_key}|lower");
     let upper_key = format!("{buffer_key}|upper");
@@ -554,7 +550,7 @@ pub(in crate::app) fn draw_foundation_bounds_row(
 
     let controls_width = 184.0 + foundation_caption_space(ui, "to") + 2.0 * ui.spacing().item_spacing.x;
     let breakpoint = foundation_field_breakpoint(ui, controls_width, suffix);
-    foundation_field_row_at(ui, meta, depth, breakpoint, |ui| {
+    foundation_field_row_at(ui, meta, breakpoint, |ui| {
         let editable = edit.can_edit(meta);
         let width = ((ui.available_size_before_wrap().x - foundation_caption_space(ui, suffix)
             - foundation_caption_space(ui, "to") - 2.0 * ui.spacing().item_spacing.x) * 0.5).clamp(1.0, 92.0);
@@ -601,8 +597,8 @@ pub(in crate::app) fn draw_foundation_component_edit_row(
     integer_coordinates: bool,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let FieldRow { meta, depth, path } = row;
-    foundation_component_row(ui, meta, depth, parts, |ui| {
+    let FieldRow { meta, depth: _, path } = row;
+    foundation_component_row(ui, meta, parts, |ui| {
         let editable = edit.can_edit(meta);
         let width = foundation_component_width(ui, parts, 92.0, foundation_caption_space(ui, suffix));
         draw_foundation_component_cells(ui, parts, width, path, editable, integer_coordinates, edit);
@@ -723,10 +719,9 @@ pub(in crate::app) fn draw_foundation_text_row(
     name: &str,
     value: &str,
     suffix: &str,
-    depth: usize,
 ) {
     let meta = field_display_meta(name);
-    draw_foundation_meta_text_row(ui, &meta, value, suffix, depth, 300.0);
+    draw_foundation_meta_text_row(ui, &meta, value, suffix, 300.0);
 }
 
 pub(in crate::app) fn draw_foundation_meta_text_row(
@@ -734,10 +729,9 @@ pub(in crate::app) fn draw_foundation_meta_text_row(
     meta: &FieldDisplayMeta,
     value: &str,
     suffix: &str,
-    depth: usize,
     minimum_width: f32,
 ) {
-    draw_foundation_cell_row_with_min_width(ui, meta, suffix, depth, minimum_width, |ui, available_width| {
+    draw_foundation_cell_row_with_min_width(ui, meta, suffix, minimum_width, |ui, available_width| {
         foundation_input_cell(ui, value, foundation_value_width(ui, value, available_width));
     });
 }
@@ -750,11 +744,11 @@ pub(in crate::app) fn draw_foundation_editable_text_row(
     minimum_width: f32,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let FieldRow { meta, depth, path } = row;
+    let FieldRow { meta, depth: _, path } = row;
     let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("text", &buffer_key));
     let draft = edit.buffers.draft_mut(&buffer_key, value);
-    draw_foundation_cell_row_with_min_width(ui, meta, suffix, depth, minimum_width, |ui, available_width| {
+    draw_foundation_cell_row_with_min_width(ui, meta, suffix, minimum_width, |ui, available_width| {
         let width = foundation_value_width(ui, &draft.text, available_width);
         let response = foundation_value_cell(ui, &mut draft.text, width, id, true);
         draft.note_response(&response);
@@ -908,11 +902,10 @@ fn draw_foundation_data_row(
     field: TagField<'_>,
     meta: &FieldDisplayMeta,
     bytes: &[u8],
-    depth: usize,
     path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
-    foundation_field_row(ui, meta, depth, |ui| {
+    foundation_field_row(ui, meta, |ui| {
         ui.label(RichText::new(data_size_text(bytes.len())).color(text_dark()));
     });
     let Some(definition) = data_definitions(edit.definitions_root, edit.game)
@@ -1136,12 +1129,12 @@ fn draw_foundation_slider_row(
     suffix: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let FieldRow { meta, depth, path } = row;
+    let FieldRow { meta, depth: _, path } = row;
     let editable = edit.can_edit(meta);
     let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("text", &buffer_key));
     let draft = edit.buffers.draft_mut(&buffer_key, value);
-    draw_foundation_labelled_cell_row(ui, meta, suffix, depth, |ui, _| {
+    draw_foundation_labelled_cell_row(ui, meta, suffix, |ui, _| {
         let limit = |value: f32| RichText::new(fmt_real(value)).color(subtle_dark()).small();
         // The slider takes what the rest of the row leaves, up to 180: in a
         // narrow pane a fixed width pushed the value box and unit past the
@@ -1210,22 +1203,21 @@ pub(super) fn draw_foundation_labelled_cell_row(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
     suffix: &str,
-    depth: usize,
     cell: impl FnOnce(&mut Ui, f32),
 ) {
-    draw_foundation_cell_row_at(ui, meta, suffix, depth, FIELD_ROW_BREAKPOINT, cell);
+    draw_foundation_cell_row_at(ui, meta, suffix, FIELD_ROW_BREAKPOINT, cell);
 }
 
 pub(super) fn draw_foundation_cell_row_with_min_width(
-    ui: &mut Ui, meta: &FieldDisplayMeta, suffix: &str, depth: usize, minimum_width: f32,
+    ui: &mut Ui, meta: &FieldDisplayMeta, suffix: &str, minimum_width: f32,
     cell: impl FnOnce(&mut Ui, f32),
 ) {
     let breakpoint = foundation_field_breakpoint(ui, minimum_width, suffix);
-    draw_foundation_cell_row_at(ui, meta, suffix, depth, breakpoint, cell);
+    draw_foundation_cell_row_at(ui, meta, suffix, breakpoint, cell);
 }
 
 fn draw_foundation_cell_row_at(
-    ui: &mut Ui, meta: &FieldDisplayMeta, suffix: &str, depth: usize, breakpoint: f32,
+    ui: &mut Ui, meta: &FieldDisplayMeta, suffix: &str, breakpoint: f32,
     cell: impl FnOnce(&mut Ui, f32),
 ) {
     let stacked = ui.available_width() < breakpoint;
@@ -1235,7 +1227,7 @@ fn draw_foundation_cell_row_at(
     } else {
         (ui.available_width() - FOUNDATION_LABEL_WIDTH - suffix_reserve - 28.0).clamp(1.0, 920.0)
     };
-    foundation_field_row_at(ui, meta, depth, breakpoint, |ui| {
+    foundation_field_row_at(ui, meta, breakpoint, |ui| {
         cell(ui, available_value_width);
         if !suffix.is_empty() {
             ui.label(RichText::new(suffix).color(subtle_dark()).small());
@@ -1370,12 +1362,11 @@ pub(in crate::app) fn draw_foundation_enum_row(
     meta: &FieldDisplayMeta,
     options: &[&str],
     current: Option<i64>,
-    depth: usize,
     path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
     let breakpoint = foundation_field_breakpoint(ui, 180.0, "");
-    foundation_field_row_at(ui, meta, depth, breakpoint, |ui| {
+    foundation_field_row_at(ui, meta, breakpoint, |ui| {
         let selected_label = enum_option_label(options, current.unwrap_or(-1));
         let picked = ui
             .add_enabled_ui(edit.can_edit(meta), |ui| {
@@ -1592,11 +1583,11 @@ mod tests {
                 let meta = field_display_meta("error angle");
                 if draw_first {
                     with_row_path(ui, "error angle", |ui| {
-                        foundation_field_row(ui, &meta, 0, |_| {});
+                        foundation_field_row(ui, &meta, |_| {});
                     });
                 }
                 with_row_path(ui, "error angle#1", |ui| {
-                    foundation_field_row(ui, &meta, 0, |ui| {
+                    foundation_field_row(ui, &meta, |ui| {
                         ids.push(ui.make_persistent_id("enum_dropdown"));
                     });
                 });
@@ -1614,7 +1605,7 @@ mod tests {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 200.0))),
                 ..Default::default()
             }, |ui| {
-                foundation_field_row(ui, &field_display_meta("enum"), 0, |ui| {
+                foundation_field_row(ui, &field_display_meta("enum"), |ui| {
                     ids.push(ui.make_persistent_id("enum_dropdown"));
                 });
             });
@@ -1788,7 +1779,7 @@ mod tests {
                             text_rect = ctx.read_response(id).unwrap().rect;
                             draw_foundation_tag_reference_row(ui, FieldRow { meta: &field_display_meta("reference"), depth: 1, path: "reference" }, "NONE", None, None, edit, 520.0);
                             reference_rect = ctx.read_response(edit.widget_id(("tag_ref", format!("{}|reference", edit.tag_key)))).unwrap().rect;
-                            draw_foundation_enum_row(ui, &field_display_meta("option"), &["one", "two"], Some(0), 1, "option", edit);
+                            draw_foundation_enum_row(ui, &field_display_meta("option"), &["one", "two"], Some(0), "option", edit);
                             draw_foundation_flags_row(ui, FieldRow { meta: &field_display_meta("flags"), depth: 1, path: "flags" }, 0, &[], flags, edit);
                         });
                         let top = ui.cursor().top();

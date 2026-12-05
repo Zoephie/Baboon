@@ -606,7 +606,7 @@ pub(in crate::app) fn apply_container_rename_source_state(
         let packages = Arc::make_mut(packages);
         packages.remove(request.old_package, request.container);
         packages.insert(
-            request.new_package.to_ascii_lowercase(),
+            request.new_package.to_owned(),
             request.container,
             request.new_uasset_path.to_owned(),
         );
@@ -1475,6 +1475,7 @@ mod tests {
             // Re-derived by the caller once the source entries have moved, because
             // it needs the tag's new `display_path` and this function only has keys.
             active_favorite_entries: _,
+            favorite_keys: _,
             active_favorite_folders: _,
 
             // Not addressed by a tag key at all.

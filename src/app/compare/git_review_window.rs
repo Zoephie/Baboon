@@ -405,7 +405,7 @@ fn truncate_end_to_width(
     color: Color32,
     max_width: f32,
 ) -> String {
-    super::tag_compare::truncate_end(text, max_width, |candidate| {
+    crate::app::ui_kit::text_fit::truncate_end(text, max_width, |candidate| {
         text_width(ui, candidate, font, color)
     })
 }
@@ -417,7 +417,7 @@ fn truncate_start_to_width(
     color: Color32,
     max_width: f32,
 ) -> String {
-    super::tag_compare::truncate_start(text, max_width, |candidate| {
+    crate::app::ui_kit::text_fit::truncate_start(text, max_width, |candidate| {
         text_width(ui, candidate, font, color)
     })
 }

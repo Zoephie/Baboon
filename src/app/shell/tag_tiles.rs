@@ -162,26 +162,29 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
         let view = &mut parts.views[self.kit];
         // The panes that are not tags. Handled before the entry lookup,
         // because nothing in the source answers to their keys by design.
-        if is_folder_pane_key(&key) {
-            let language = parts.audio.language.as_deref();
-            draw_folder_browser_pane(cx, ui, kit_index, &key, view, language);
-            return egui_tiles::UiResponse::None;
-        }
-        if key == BITMAP_LIBRARY_KEY {
-            draw_thumbnail_library::<Bitmaps>(cx, ui, kit_index, &mut view.bitmap_browser);
-            return egui_tiles::UiResponse::None;
-        }
-        if key == MODEL_LIBRARY_KEY {
-            draw_thumbnail_library::<Models>(cx, ui, kit_index, &mut view.model_browser);
-            return egui_tiles::UiResponse::None;
-        }
-        if key == GIT_REVIEW_KEY {
-            draw_git_review(cx, ui, self.kit, &mut view.git_review);
-            return egui_tiles::UiResponse::None;
-        }
-        if key == BLAM_KEY {
-            draw_blam_pane(cx, ui, kit_index, &mut view.blam);
-            return egui_tiles::UiResponse::None;
+        match PaneKind::of(&key) {
+            PaneKind::Folder => {
+                let language = parts.audio.language.as_deref();
+                draw_folder_browser_pane(cx, ui, kit_index, &key, view, language);
+                return egui_tiles::UiResponse::None;
+            }
+            PaneKind::BitmapLibrary => {
+                draw_thumbnail_library::<Bitmaps>(cx, ui, kit_index, &mut view.bitmap_browser);
+                return egui_tiles::UiResponse::None;
+            }
+            PaneKind::ModelLibrary => {
+                draw_thumbnail_library::<Models>(cx, ui, kit_index, &mut view.model_browser);
+                return egui_tiles::UiResponse::None;
+            }
+            PaneKind::GitReview => {
+                draw_git_review(cx, ui, self.kit, &mut view.git_review);
+                return egui_tiles::UiResponse::None;
+            }
+            PaneKind::Blam => {
+                draw_blam_pane(cx, ui, kit_index, &mut view.blam);
+                return egui_tiles::UiResponse::None;
+            }
+            PaneKind::Tag => {}
         }
         // Borrowed from the model for the frame: cloning the entry here copied
         // its strings once per open pane per frame.
@@ -236,21 +239,11 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
     }
 
     fn tab_title_for_pane(&mut self, pane: &String) -> egui::WidgetText {
-        if pane == BITMAP_LIBRARY_KEY {
-            return RichText::new(BITMAP_LIBRARY_TITLE)
-                .color(text_dark())
-                .into();
+        let kind = PaneKind::of(pane);
+        if let Some(title) = kind.tool_title() {
+            return RichText::new(title).color(text_dark()).into();
         }
-        if pane == MODEL_LIBRARY_KEY {
-            return RichText::new(MODEL_LIBRARY_TITLE).color(text_dark()).into();
-        }
-        if pane == GIT_REVIEW_KEY {
-            return RichText::new(GIT_REVIEW_TITLE).color(text_dark()).into();
-        }
-        if pane == BLAM_KEY {
-            return RichText::new(BLAM_TITLE).color(text_dark()).into();
-        }
-        if is_folder_pane_key(pane) {
+        if kind == PaneKind::Folder {
             let label = self.parts.views[self.kit]
                 .browser
                 .folder_browsers
@@ -342,7 +335,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
         }
         // Panes that are not tags take only the folder items and Close: the
         // tag menu's Reveal, Discard and Expand items have no tag to act on.
-        if is_folder_pane_key(&key) || is_tool_pane_key(&key) {
+        if PaneKind::of(&key) != PaneKind::Tag {
             let tiles = &*tiles;
             context_menu(&button_response, |ui| {
                 crate::app::browser::style_tag_context_menu(ui);
@@ -430,8 +423,9 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             Some(key) => self.group_tag_for_key(key),
             _ => None,
         };
-        let folder_icon = pane_key.is_some_and(|key| is_folder_pane_key(key));
-        let git_icon = pane_key.is_some_and(|key| key == GIT_REVIEW_KEY);
+        let pane_kind = pane_key.map(|key| PaneKind::of(key));
+        let folder_icon = pane_kind == Some(PaneKind::Folder);
+        let git_icon = pane_kind == Some(PaneKind::GitReview);
         let dirty = pane_key.is_some_and(|key| self.cx.model.kits[self.kit_index]
             .parsed_tags.get(key).is_some_and(|document| document.dirty.is_set()));
         // A tag whose file was deleted: its dot shows, in red, edited or not.
@@ -603,7 +597,7 @@ impl TagPaneBehavior<'_, '_, '_> {
         // The Bitmap Library, Model Library, and Blam! are not tags and have no
         // group icon; `Some(0)` here would reserve icon space and paint
         // whatever group zero resolves to.
-        if is_tool_pane_key(key) {
+        if PaneKind::of(key).is_tool() {
             return None;
         }
         self.tab_labels
@@ -612,10 +606,45 @@ impl TagPaneBehavior<'_, '_, '_> {
     }
 }
 
-/// The panes that are tools rather than tags or folders: the Bitmap Library,
-/// Model Library, Git Review and Blam!.
-fn is_tool_pane_key(key: &str) -> bool {
-    key == BITMAP_LIBRARY_KEY || key == MODEL_LIBRARY_KEY || key == GIT_REVIEW_KEY || key == BLAM_KEY
+/// What a pane key opens: a folder, one of the tool panes, or a tag.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PaneKind {
+    Folder,
+    BitmapLibrary,
+    ModelLibrary,
+    GitReview,
+    Blam,
+    Tag,
+}
+
+impl PaneKind {
+    fn of(key: &str) -> Self {
+        match key {
+            BITMAP_LIBRARY_KEY => Self::BitmapLibrary,
+            MODEL_LIBRARY_KEY => Self::ModelLibrary,
+            GIT_REVIEW_KEY => Self::GitReview,
+            BLAM_KEY => Self::Blam,
+            _ if is_folder_pane_key(key) => Self::Folder,
+            _ => Self::Tag,
+        }
+    }
+
+    /// The panes that are tools rather than tags or folders: the Bitmap
+    /// Library, Model Library, Git Review and Blam!.
+    fn is_tool(self) -> bool {
+        self.tool_title().is_some()
+    }
+
+    /// A tool pane's fixed tab title; `None` for folders and tags.
+    fn tool_title(self) -> Option<&'static str> {
+        match self {
+            Self::BitmapLibrary => Some(BITMAP_LIBRARY_TITLE),
+            Self::ModelLibrary => Some(MODEL_LIBRARY_TITLE),
+            Self::GitReview => Some(GIT_REVIEW_TITLE),
+            Self::Blam => Some(BLAM_TITLE),
+            Self::Folder | Self::Tag => None,
+        }
+    }
 }
 
 /// The keys of a tab group's panes, in tab order. Only the group's Tabs
@@ -649,25 +678,14 @@ fn tab_labels_for_open_panes(
         if labels.contains_key(key) {
             continue;
         }
-        if key == BITMAP_LIBRARY_KEY {
+        let kind = PaneKind::of(key);
+        if let Some(title) = kind.tool_title() {
             // No group, so no icon: `group_tag_for_key` reads this map, and
             // the bitmap group's icon would claim this is a bitmap tag.
-            labels.insert(key.clone(), (BITMAP_LIBRARY_TITLE.to_owned(), None));
+            labels.insert(key.clone(), (title.to_owned(), None));
             continue;
         }
-        if key == MODEL_LIBRARY_KEY {
-            labels.insert(key.clone(), (MODEL_LIBRARY_TITLE.to_owned(), None));
-            continue;
-        }
-        if key == GIT_REVIEW_KEY {
-            labels.insert(key.clone(), (GIT_REVIEW_TITLE.to_owned(), None));
-            continue;
-        }
-        if key == BLAM_KEY {
-            labels.insert(key.clone(), (BLAM_TITLE.to_owned(), None));
-            continue;
-        }
-        if is_folder_pane_key(key) {
+        if kind == PaneKind::Folder {
             let label = view
                 .browser
                 .folder_browsers
@@ -732,23 +750,25 @@ impl Baboon {
                 })
                 .collect();
             for key in keys {
-                if is_folder_pane_key(&key) {
-                    self.refresh_folder_browser_pane(kit_index, &key, ctx);
-                } else if key == BITMAP_LIBRARY_KEY {
-                    self.refresh_thumbnail_library::<Bitmaps>(kit_index, ctx);
-                } else if key == MODEL_LIBRARY_KEY {
-                    self.refresh_thumbnail_library::<Models>(kit_index, ctx);
-                } else if key == GIT_REVIEW_KEY || key == BLAM_KEY {
-                } else if let Some(group_tag) =
-                    tag_pane_entry(&self.model.kits[kit_index], &key).map(|entry| entry.group_tag)
-                {
-                    // Borrowed, not copied out per pane per frame: what the
-                    // caches need is read from the kit's entry in place.
-                    let def_docs = self.def_docs_for_group(kit_index, group_tag);
-                    let ce_sound = self.ce_sound_binding_for_key(kit_index, &key);
-                    inputs
-                        .tags
-                        .insert((kit_id, key), TagPaneCaches { def_docs, ce_sound });
+                match PaneKind::of(&key) {
+                    PaneKind::Folder => self.refresh_folder_browser_pane(kit_index, &key, ctx),
+                    PaneKind::BitmapLibrary => self.refresh_thumbnail_library::<Bitmaps>(kit_index, ctx),
+                    PaneKind::ModelLibrary => self.refresh_thumbnail_library::<Models>(kit_index, ctx),
+                    PaneKind::GitReview | PaneKind::Blam => {}
+                    PaneKind::Tag => {
+                        let Some(group_tag) =
+                            tag_pane_entry(&self.model.kits[kit_index], &key).map(|entry| entry.group_tag)
+                        else {
+                            continue;
+                        };
+                        // Borrowed, not copied out per pane per frame: what the
+                        // caches need is read from the kit's entry in place.
+                        let def_docs = self.def_docs_for_group(kit_index, group_tag);
+                        let ce_sound = self.ce_sound_binding_for_key(kit_index, &key);
+                        inputs
+                            .tags
+                            .insert((kit_id, key), TagPaneCaches { def_docs, ce_sound });
+                    }
                 }
             }
         }
@@ -872,9 +892,9 @@ mod tests {
     #[test]
     fn the_tool_panes_are_told_apart_from_tags_and_folders() {
         for key in [BITMAP_LIBRARY_KEY, MODEL_LIBRARY_KEY, GIT_REVIEW_KEY, BLAM_KEY] {
-            assert!(is_tool_pane_key(key), "{key} should take the close-only tab menu");
+            assert!(PaneKind::of(key).is_tool(), "{key} should take the close-only tab menu");
         }
-        assert!(!is_tool_pane_key("objects\\weapons\\rifle\\assault_rifle.weapon"));
+        assert_eq!(PaneKind::of("objects\\weapons\\rifle\\assault_rifle.weapon"), PaneKind::Tag);
     }
 
     #[test]

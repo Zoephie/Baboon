@@ -47,7 +47,7 @@ pub(in crate::app) fn add_standard_editing_kit_profiles(
             read_only: false,
             git_tracked: false,
             id,
-            name: shortcut.label.to_owned(),
+            name: shortcut.label().to_owned(),
             game: shortcut.game.as_str().to_owned(),
             root,
             icon: None,
@@ -86,7 +86,7 @@ where
             if detected.contains_key(shortcut.game.as_str()) {
                 continue;
             }
-            let candidate = common_root.join(shortcut.label);
+            let candidate = common_root.join(shortcut.label());
             if candidate.is_dir() && candidate.join("tags").is_dir() {
                 detected.insert(shortcut.game.as_str().to_owned(), candidate);
             }
@@ -212,7 +212,7 @@ mod tests {
             if shortcut.game.is_campaign_evolved() {
                 continue;
             }
-            std::fs::create_dir_all(common.join(shortcut.label).join("tags")).unwrap();
+            std::fs::create_dir_all(common.join(shortcut.label()).join("tags")).unwrap();
         }
         let campaign_evolved_paks = common
             .join("Halo Campaign Evolved")
@@ -228,7 +228,7 @@ mod tests {
             let expected = if shortcut.game.is_campaign_evolved() {
                 common.join("Halo Campaign Evolved")
             } else {
-                common.join(shortcut.label)
+                common.join(shortcut.label())
             };
             assert_eq!(detected.get(shortcut.game.as_str()), Some(&expected));
         }

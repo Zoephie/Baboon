@@ -4,6 +4,16 @@
 use super::*;
 use crate::app::editor::field_display_meta;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum HelpPanelTab {
+    About,
+    Doc,
+    Tutorials,
+    ScriptDoc,
+    TagCompat,
+    MapNames,
+}
+
 pub(in crate::app) mod docs;
 pub(in crate::app) use docs::*;
 mod markdown;

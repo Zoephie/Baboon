@@ -278,7 +278,7 @@ pub(in crate::app) fn draw_string_editor_row(
     editors: &StringEditors,
     editor: &str,
 ) {
-    let FieldRow { meta, depth, path } = row;
+    let FieldRow { meta, depth: _, path } = row;
     if editors.is_string_reference(editor) {
         string_references::draw_row(ui, row, value, suffix, edit, editors, editor);
         return;
@@ -301,7 +301,7 @@ pub(in crate::app) fn draw_string_editor_row(
     let mut grouped = can_group && ui.data(|data| data.get_temp::<bool>(grouping_id)).unwrap_or(false);
     let mut filter = ui.data(|data| data.get_temp::<String>(filter_id)).unwrap_or_default();
     let controls_width = foundation_picker_controls_width(ui, &caption, suffix, 0.0);
-    draw_foundation_cell_row_with_min_width(ui, meta, "", depth, controls_width, |ui, available_width| {
+    draw_foundation_cell_row_with_min_width(ui, meta, "", controls_width, |ui, available_width| {
         let width = foundation_picker_value_width(ui, &draft.text, available_width, &caption, suffix, 0.0);
         let response = foundation_string_id_value_cell(ui, &mut draft.text, width, id, enabled, !valid);
         draft.note_response(&response);

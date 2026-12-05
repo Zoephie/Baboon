@@ -71,8 +71,6 @@ pub(in crate::app) struct KitsFeature {
     pub(in crate::app) terminal: TerminalState,
     /// Game ids (`halo3_mcc`, saved as written) for which the user has chosen to
     /// keep the terminal open. Persisted in prefs.json and restored per kit.
-    pub(in crate::app) terminal_open_games: HashSet<String>,
-    pub(in crate::app) saved_terminal_open_games: HashSet<String>,
     /// Pending "import geometry via tool" request from an Import button.
     pub(in crate::app) pending_tool_import: Option<ToolImportRequest>,
 }

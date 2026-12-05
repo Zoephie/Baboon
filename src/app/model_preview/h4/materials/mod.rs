@@ -11,7 +11,7 @@ use super::super::gen3::shaders::{
     Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3Pass, Gen3Texture,
 };
 use crate::app::model_preview::common::image::Sampler;
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 use crate::core::hlsl::parse::TextureKind;
 
 use crate::app::model_preview::h4::materials::shaders::{

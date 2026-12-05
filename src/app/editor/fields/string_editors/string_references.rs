@@ -345,7 +345,7 @@ pub(super) fn draw_row(
     editors: &StringEditors,
     editor: &str,
 ) {
-    let FieldRow { meta, depth, path } = row;
+    let FieldRow { meta, depth: _, path } = row;
     let list = snapshot(edit, editors, editor, path, false);
     let caption = editors.caption(editor);
     let enabled = edit.can_edit(meta);
@@ -376,7 +376,7 @@ pub(super) fn draw_row(
         foundation_caption_space(ui, "Could not validate")
     } else { 0.0 };
     let controls_width = foundation_picker_controls_width(ui, caption, suffix, trailing_width);
-    draw_foundation_cell_row_with_min_width(ui, meta, "", depth, controls_width, |ui, available_width| {
+    draw_foundation_cell_row_with_min_width(ui, meta, "", controls_width, |ui, available_width| {
         let width = foundation_picker_value_width(ui, &draft.text, available_width, caption, suffix, trailing_width);
         let response = foundation_string_id_value_cell(
             ui,

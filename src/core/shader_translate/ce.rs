@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::h2_pixel_shader::{
+use super::{
     HELPERS, SamplerBinding, SamplerKind, convert_assignments, float_literal, promoting_helpers,
     strip_block_comments, translate_statement, word_end,
 };

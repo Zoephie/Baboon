@@ -189,7 +189,7 @@ pub(in crate::app) fn decode_thumbnail(
         rgba.truncate(texels);
         (rgba, width, height)
     } else {
-        crate::app::editor::shader::downscale_rgba(
+        crate::app::editor::downscale_rgba(
             &data.rgba,
             data.width,
             data.height,

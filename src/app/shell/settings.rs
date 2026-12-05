@@ -5,6 +5,13 @@ use crate::app::shell::frame::kit_banner::draw_kit_banner_tile;
 use crate::app::shell::frame::kit_banner::editing_kit_title_text;
 use crate::app::ui_kit::file_cache::recheck_cached;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum SettingsTab {
+    General,
+    Interface,
+    EditingKits,
+}
+
 #[derive(Clone)]
 struct EditingKitDrag(String);
 
@@ -2340,7 +2347,8 @@ impl Dialog for CustomEditingKitRemoval {
             .id(egui::Id::unique("remove_custom_editing_kit"))
             .collapsible(false)
             .resizable(false)
-            .title_bar(false).default_width(window_width(ctx, 420.0))
+            .title_bar(false)
+            .default_width(window_width(ctx, 420.0))
             .show(ctx, |ui| {
                 crate::app::search::draw_icon_window_header(ui, "Remove Editing Kit?", ButtonIcon::Garbage, &mut open);
                 ui.add_space(8.0);

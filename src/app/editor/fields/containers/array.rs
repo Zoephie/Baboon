@@ -71,33 +71,14 @@ pub(in crate::app) fn draw_foundation_array(
     if let Some(new_sel) = actions.new_selection {
         set_block_selected_index(ui, edit, path_prefix, new_sel);
     }
-    let copy_indices: Option<Vec<usize>> = if actions.copy {
-        Some(vec![sel])
-    } else if actions.copy_block {
-        Some((0..count).collect())
-    } else {
-        None
-    };
-    if let Some(indices) = copy_indices {
-        let elements: Vec<_> = indices
-            .iter()
-            .filter_map(|&i| array.element_snapshot(i))
-            .collect();
-        if !elements.is_empty() {
-            *edit.block_clip_request = Some(BlockClipboard {
-                game: edit.game,
-                group_tag: edit.group_tag,
-                block_path: path_prefix.to_owned(),
-                label: clean_field_name(name),
-                // Inline arrays aren't FieldSet-versioned and expose no element-
-                // size accessor — no version dimension to gate on.
-                element_size: None,
-                whole_block: actions.copy_block,
-                elements,
-                id: BlockClipboard::next_id(),
-            });
-        }
-    }
+    request_copy(
+        edit,
+        // Inline arrays aren't FieldSet-versioned and expose no element-
+        // size accessor — no version dimension to gate on.
+        CopyTarget { path: path_prefix, name, element_size: None },
+        CopyAsked { entry: actions.copy, whole: actions.copy_block, selected: sel, count },
+        |index| array.element_snapshot(index),
+    );
     if actions.replace_element && count > 0
         && let Some(elements) = edit.block_clipboard.map(|clip| clip.elements.clone()) {
             edit.block_ops.push(BlockOp {

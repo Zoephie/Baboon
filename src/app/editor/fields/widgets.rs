@@ -1148,7 +1148,6 @@ pub(in crate::app) fn draw_resource(
                 "inline bytes",
                 &crate::core::format::hex_bytes(resource.inline_bytes()),
                 "bytes",
-                depth + 1,
             );
             if let Some(payload) = resource.exploded_payload() {
                 draw_foundation_text_row(
@@ -1156,7 +1155,6 @@ pub(in crate::app) fn draw_resource(
                     "exploded payload",
                     &format!("{} bytes", payload.len()),
                     "bytes",
-                    depth + 1,
                 );
             }
             if let Some(payload) = resource.xsync_payload() {
@@ -1165,7 +1163,6 @@ pub(in crate::app) fn draw_resource(
                     "xsync payload",
                     &format!("{} bytes", payload.len()),
                     "bytes",
-                    depth + 1,
                 );
             }
             if resource.xsync_state().is_some() {
@@ -1174,7 +1171,6 @@ pub(in crate::app) fn draw_resource(
                     "hydration",
                     "hydrated from XSync state",
                     "xsync",
-                    depth + 1,
                 );
             }
             if let Some(nested) = resource.as_struct() {

@@ -190,6 +190,23 @@ pub(crate) fn guarded_temp_dir(name: &str) -> TempDirGuard {
     TempDirGuard(unique_temp_dir(name))
 }
 
+/// A loose-file [`TagEntry`](crate::core::source::TagEntry) for a test:
+/// `key`, shown as `display_path`, its file at the path `key` names.
+pub(crate) fn loose_entry(
+    key: &str,
+    display_path: &str,
+    group_tag: u32,
+    group_name: Option<&str>,
+) -> crate::core::source::TagEntry {
+    crate::core::source::TagEntry {
+        key: key.to_owned(),
+        display_path: display_path.to_owned(),
+        group_tag,
+        group_name: group_name.map(str::to_owned),
+        location: crate::core::source::TagEntryLocation::LooseFile(PathBuf::from(key)),
+    }
+}
+
 /// The synthetic saved-format samples in `testdata/compat/samples` (see its
 /// README; regenerate with `gen_samples.py`).
 pub(crate) fn compat_samples() -> PathBuf {

@@ -385,27 +385,15 @@ pub(in crate::app) fn color_popup_for_value(
             color.alpha,
         )),
         TagFieldData::RgbColor(color) => {
-            let raw = color.0;
+            let [red, green, blue, _] = argb_unit_channels(color.0);
             Some(
-                MaterialColorPopup::new(
-                    title,
-                    byte_to_float(((raw >> 16) & 0xFF) as u8),
-                    byte_to_float(((raw >> 8) & 0xFF) as u8),
-                    byte_to_float((raw & 0xFF) as u8),
-                    1.0,
-                )
-                .with_alpha_available(false),
+                MaterialColorPopup::new(title, red, green, blue, 1.0)
+                    .with_alpha_available(false),
             )
         }
         TagFieldData::ArgbColor(color) => {
-            let raw = color.0;
-            Some(MaterialColorPopup::new(
-                title,
-                byte_to_float(((raw >> 16) & 0xFF) as u8),
-                byte_to_float(((raw >> 8) & 0xFF) as u8),
-                byte_to_float((raw & 0xFF) as u8),
-                byte_to_float(((raw >> 24) & 0xFF) as u8),
-            ))
+            let [red, green, blue, alpha] = argb_unit_channels(color.0);
+            Some(MaterialColorPopup::new(title, red, green, blue, alpha))
         }
         _ if formatted.starts_with("sc#") => parse_sc_color(title, formatted),
         _ => None,

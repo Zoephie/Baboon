@@ -27,7 +27,7 @@ use super::super::gen3::lights::SHADOWS_AND_GELS;
 use super::super::{RenderModelPreviewMarker, TagReader, decode_image};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::math::{SMALLEST, cross, dot, unit_unless_under_micro};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 /// What `add_simple_light_to_draw_list` falls back on.
 const FALLBACK_DISTANCE: f32 = 5.0;

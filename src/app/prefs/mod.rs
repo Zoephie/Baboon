@@ -49,7 +49,6 @@ pub(super) struct StoredPrefs {
     /// are in use instead: without it, the only sign that every setting had
     /// reset was the settings themselves.
     pub(super) notice: Option<String>,
-    pub(super) terminal_open_games: HashSet<String>,
     pub(super) first_run_complete: bool,
     /// The file exists but could not be read. Automatic saves are held back
     /// for the session, so defaults are never written over a file that may
@@ -65,7 +64,6 @@ fn stored_prefs_from_text(read: PrefsRead) -> StoredPrefs {
     let defaults = |notice: Option<String>, first_run_complete: bool, writes_blocked: bool| StoredPrefs {
         prefs: GuiPrefs::default(),
         notice,
-        terminal_open_games: HashSet::new(),
         first_run_complete,
         writes_blocked,
     };
@@ -95,7 +93,6 @@ fn stored_prefs_from_text(read: PrefsRead) -> StoredPrefs {
         eprintln!("Could not save editing-kit migration: {error}");
     }
     StoredPrefs {
-        terminal_open_games: terminal_open_games_from_value(&value),
         prefs,
         notice: None,
         first_run_complete,
@@ -469,6 +466,7 @@ fn prefs_from_value(value: &Value) -> GuiPrefs {
             .and_then(Value::as_str)
             .filter(|path| !path.trim().is_empty())
             .map(PathBuf::from),
+        terminal_open_games: terminal_open_games_from_value(value),
         unusable_kit_entries: UnusableKitEntries {
             profiles: entries_for_unsupported_games(
                 value
@@ -511,7 +509,7 @@ fn unknown_top_level_keys(value: &Value) -> serde_json::Map<String, Value> {
     };
     // What the writer produces is what this build knows, so a new preference
     // needs no second list kept in step with it.
-    let written = prefs_to_value(&GuiPrefs::default(), &HashSet::new(), true);
+    let written = prefs_to_value(&GuiPrefs::default(), true);
     let known = written.as_object();
     stored
         .iter()
@@ -1014,13 +1012,9 @@ fn load_unified_editing_kit_profiles(value: &Value) -> Vec<CustomEditingKitProfi
     profiles
 }
 
-pub(super) fn save_gui_prefs(
-    prefs: &GuiPrefs,
-    terminal_open_games: &HashSet<String>,
-    first_run_complete: bool,
-) -> Result<(), String> {
+pub(super) fn save_gui_prefs(prefs: &GuiPrefs, first_run_complete: bool) -> Result<(), String> {
     let path = prefs_path();
-    let value = prefs_to_value(prefs, terminal_open_games, first_run_complete);
+    let value = prefs_to_value(prefs, first_run_complete);
     let text = serde_json::to_string_pretty(&value)
         .map_err(|error| format!("Could not encode preferences: {error}"))?;
     crate::core::fs_atomic::write_atomic(&path, text.as_bytes())
@@ -1030,13 +1024,7 @@ pub(super) fn save_gui_prefs(
 /// Encodes preferences as the JSON stored in `prefs.json`.
 /// Split out from [`save_gui_prefs`] so the encoding can be exercised against
 /// [`prefs_from_value`] without touching the filesystem.
-fn prefs_to_value(
-    prefs: &GuiPrefs,
-    terminal_open_games: &HashSet<String>,
-    first_run_complete: bool,
-) -> Value {
-    let mut games: Vec<&String> = terminal_open_games.iter().collect();
-    games.sort();
+fn prefs_to_value(prefs: &GuiPrefs, first_run_complete: bool) -> Value {
     let mut collapsed_tool_categories: Vec<&String> =
         prefs.tool_commands_collapsed_categories.iter().collect();
     collapsed_tool_categories.sort();
@@ -1101,7 +1089,7 @@ fn prefs_to_value(
         }).collect::<Vec<_>>(),
         "palette_last_dir": prefs.palette_last_dir.as_ref().map(|path| path.display().to_string()),
         "first_run_complete": first_run_complete,
-        "terminal_open_games": games,
+        "terminal_open_games": prefs.terminal_open_games,
     });
     value["model_preview_background"] = json!(prefs.model_preview_background.as_str());
     value["model_preview_snapshot_scale"] = json!(prefs.model_preview_snapshot_scale);
@@ -1149,7 +1137,7 @@ fn prefs_to_value(
 }
 
 /// The game identifiers for which the terminal should auto-open.
-fn terminal_open_games_from_value(value: &Value) -> HashSet<String> {
+fn terminal_open_games_from_value(value: &Value) -> std::collections::BTreeSet<String> {
     value
         .get("terminal_open_games")
         .and_then(Value::as_array)
@@ -1226,6 +1214,7 @@ impl Baboon {
     }
 
     pub(in crate::app) fn persist_prefs_if_changed(&mut self) {
+        // A failed write is already on the status line.
         let _ = self.try_persist_prefs();
     }
 
@@ -1233,36 +1222,36 @@ impl Baboon {
     /// mirrors), for a caller that has just changed them.
     pub(in crate::app) fn write_prefs(&mut self, first_run_complete: bool) -> Result<(), String> {
         let prefs = self.current_prefs();
-        save_gui_prefs(&prefs, &self.kit_tools.terminal_open_games, first_run_complete)?;
+        save_gui_prefs(&prefs, first_run_complete)?;
         self.saved_prefs = prefs;
-        self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
         Ok(())
     }
 
-    /// Write prefs if they changed; whether a write failed.
-    pub(in crate::app) fn try_persist_prefs(&mut self) -> bool {
+    /// Write prefs if they changed. `Ok` when they were written or nothing
+    /// needed writing; `Err` carries a failed write, already reported on the
+    /// status line.
+    pub(in crate::app) fn try_persist_prefs(&mut self) -> Result<(), String> {
         if self.shell.prefs_writes_blocked {
-            return false;
+            return Ok(());
         }
         let Some(first_run_complete) = automatic_prefs_write(
             self.shell.first_run_pending,
             crate::core::storage::active_mode(),
         ) else {
-            return false;
+            return Ok(());
         };
         let prefs = self.current_prefs();
-        if prefs == self.saved_prefs && self.kit_tools.terminal_open_games == self.kit_tools.saved_terminal_open_games {
-            return false;
+        if prefs == self.saved_prefs {
+            return Ok(());
         }
-        match save_gui_prefs(&prefs, &self.kit_tools.terminal_open_games, first_run_complete) {
+        match save_gui_prefs(&prefs, first_run_complete) {
             Ok(()) => {
                 self.saved_prefs = prefs;
-                self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
-                false
+                Ok(())
             }
             Err(error) => {
-                self.model.error(error);
-                true
+                self.model.error(error.clone());
+                Err(error)
             }
         }
     }
@@ -1281,12 +1270,10 @@ impl Baboon {
         if now < self.shell.prefs_next_check_at {
             return;
         }
-        let failed = self.try_persist_prefs();
         self.shell.prefs_next_check_at = now
-            + if failed {
-                RETRY_AFTER_FAILURE
-            } else {
-                CHECK_INTERVAL
+            + match self.try_persist_prefs() {
+                Ok(()) => CHECK_INTERVAL,
+                Err(_) => RETRY_AFTER_FAILURE,
             };
     }
 }
@@ -1488,7 +1475,7 @@ mod tests {
         let profile = prefs.custom_editing_kit_profiles.iter_mut().find(|p| p.id == id).unwrap();
         assert_eq!(profile.recovery.folder.as_deref(), Some(Path::new("deleted-tags")));
         profile.name = "Renamed".into();
-        let serialized = prefs_to_value(&prefs, &HashSet::new(), true);
+        let serialized = prefs_to_value(&prefs, true);
         let reloaded = prefs_from_value(&serialized);
         let profile = reloaded.custom_editing_kit_profiles.iter().find(|p| p.id == id).unwrap();
         assert_eq!(profile.recovery.name, "stable_assigned_name");
@@ -1600,7 +1587,7 @@ mod tests {
         assert_eq!(narrow.model_setup_width, MIN_MODEL_SETUP_WIDTH);
         let wide = prefs_from_value(&json!({ "model_setup_width": 1.0e9 }));
         assert_eq!(wide.model_setup_width, MAX_MODEL_SETUP_WIDTH);
-        let written = prefs_to_value(&saved, &HashSet::new(), true);
+        let written = prefs_to_value(&saved, true);
         assert_eq!(written["model_setup_width"], json!(500.0));
         assert!(written.get("model_preview_size").is_none());
     }
@@ -1617,7 +1604,7 @@ mod tests {
         assert_eq!(prefs.browser_section_states["profile:second"], BrowserSectionState {
             favorites: false, shortcuts: true, recents: false,
         });
-        let restored = prefs_from_value(&prefs_to_value(&prefs, &HashSet::new(), true));
+        let restored = prefs_from_value(&prefs_to_value(&prefs, true));
         assert_eq!(restored.browser_section_states, prefs.browser_section_states);
         assert!(prefs_from_value(&json!({})).browser_section_states.is_empty());
         assert_eq!(BrowserSectionState::default(), BrowserSectionState {
@@ -1632,7 +1619,7 @@ mod tests {
                 "objects/c.model", "objects/d.model", "objects/e.model", "objects/f.model"] }
         ], "recents_handled_session": "snapshot-token" }));
         assert_eq!(prefs.editing_kit_recents[0].tags, ["b", "a", "c", "d", "e"].map(|name| PathBuf::from(format!("objects/{name}.model"))));
-        let decoded = prefs_from_value(&prefs_to_value(&prefs, &HashSet::new(), true));
+        let decoded = prefs_from_value(&prefs_to_value(&prefs, true));
         assert_eq!(decoded.editing_kit_recents, prefs.editing_kit_recents);
         assert_eq!(decoded.recents_handled_session.as_deref(), Some("snapshot-token"));
         assert!(prefs_from_value(&json!({})).editing_kit_recents.is_empty());
@@ -1664,7 +1651,7 @@ mod tests {
                 browser_search_scope: scope,
                 ..GuiPrefs::default()
             };
-            let saved = prefs_to_value(&prefs, &HashSet::new(), false);
+            let saved = prefs_to_value(&prefs, false);
             assert_eq!(prefs_from_value(&saved).browser_search_scope, scope);
         }
         assert_eq!(
@@ -1682,7 +1669,7 @@ mod tests {
         assert!(!prefs_from_value(&json!({})).string_list_checkboxes);
         for shown in [false, true] {
             let prefs = GuiPrefs { string_list_checkboxes: shown, ..GuiPrefs::default() };
-            let saved = prefs_to_value(&prefs, &HashSet::new(), false);
+            let saved = prefs_to_value(&prefs, false);
             assert_eq!(prefs_from_value(&saved).string_list_checkboxes, shown);
         }
     }
@@ -1693,7 +1680,7 @@ mod tests {
         assert!(!prefs_from_value(&json!({})).string_list_wrap_text);
         for wrap in [false, true] {
             let prefs = GuiPrefs { string_list_wrap_text: wrap, ..GuiPrefs::default() };
-            let saved = prefs_to_value(&prefs, &HashSet::new(), false);
+            let saved = prefs_to_value(&prefs, false);
             assert_eq!(prefs_from_value(&saved).string_list_wrap_text, wrap);
         }
     }
@@ -1704,7 +1691,7 @@ mod tests {
         assert!(!prefs_from_value(&json!({})).shader_grid_classic);
         for classic in [false, true] {
             let prefs = GuiPrefs { shader_grid_classic: classic, ..GuiPrefs::default() };
-            let saved = prefs_to_value(&prefs, &HashSet::new(), false);
+            let saved = prefs_to_value(&prefs, false);
             assert_eq!(prefs_from_value(&saved).shader_grid_classic, classic);
         }
     }
@@ -1760,7 +1747,7 @@ mod tests {
         assert_eq!(prefs.ek_folder_aliases.len(), 2);
         assert_eq!(prefs.editing_kit_favorites.len(), 2);
 
-        let encoded = prefs_to_value(&prefs, &HashSet::from(["halo3_mcc".to_owned()]), true);
+        let encoded = prefs_to_value(&GuiPrefs { terminal_open_games: ["halo3_mcc".to_owned()].into(), ..prefs.clone() }, true);
         let decoded = prefs_from_value(&encoded);
         let ids = |prefs: &GuiPrefs| {
             prefs
@@ -1784,7 +1771,7 @@ mod tests {
             )]
         );
         assert!(unknown.ek_folder_aliases.is_empty());
-        let resaved = prefs_to_value(&unknown, &HashSet::new(), true);
+        let resaved = prefs_to_value(&unknown, true);
         let profiles = resaved["editing_kit_profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 3, "{profiles:#?}");
         for kept in [
@@ -1894,14 +1881,14 @@ mod tests {
             }]
         });
         let prefs = prefs_from_value(&stored);
-        let written = prefs_to_value(&prefs, &HashSet::new(), true);
+        let written = prefs_to_value(&prefs, true);
         assert_eq!(written["future_pref"], json!(1));
         assert_eq!(written["editing_kit_profiles"][0]["future_field"], json!(2));
         assert!(written.get("storage_mode").is_none(), "never read, so not written");
         assert!(written.get("auto_restore_last_session").is_none());
         assert_eq!(prefs_from_value(&written), prefs, "stable once written");
         // A file without them writes none.
-        let plain = prefs_to_value(&GuiPrefs::default(), &HashSet::new(), true);
+        let plain = prefs_to_value(&GuiPrefs::default(), true);
         assert!(plain.get("future_pref").is_none() && plain.get("storage_mode").is_none());
     }
 
@@ -1948,7 +1935,7 @@ mod tests {
             kit_shortcut_layouts: keys.iter().map(|key| (key.clone(), layout.clone())).collect(),
             ..GuiPrefs::default()
         };
-        let written = prefs_to_value(&prefs, &HashSet::new(), true);
+        let written = prefs_to_value(&prefs, true);
         let strings = |value: &Value| value.as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>();
         let object_keys = |value: &Value| value.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
         assert_eq!(strings(&written["hidden_shortcuts"]), keys);
@@ -1965,7 +1952,7 @@ mod tests {
         app.saved_prefs = app.current_prefs();
         app.shell.prefs_writes_blocked = true;
         app.model.prefs.expert_mode = true;
-        assert!(!app.try_persist_prefs(), "nothing was attempted, so nothing failed");
+        assert_eq!(app.try_persist_prefs(), Ok(()), "nothing was attempted, so nothing failed");
         assert!(!app.saved_prefs.expert_mode, "nothing was written");
     }
 
@@ -1978,7 +1965,7 @@ mod tests {
             r#"{"expert_mode": true, "terminal_open_games": ["halo3_mcc"], "first_run_complete": false, "editing_kit_profiles": []}"#.to_owned(),
         ))));
         assert!(stored.prefs.expert_mode);
-        assert_eq!(stored.terminal_open_games, HashSet::from(["halo3_mcc".to_owned()]));
+        assert_eq!(stored.prefs.terminal_open_games, ["halo3_mcc".to_owned()].into());
         assert!(!stored.first_run_complete);
         assert!(!stored.writes_blocked && stored.notice.is_none());
         let none = stored_prefs_from_text(Ok(None));
@@ -2011,7 +1998,7 @@ mod tests {
     }
 
     fn stored(prefs: &GuiPrefs) -> GuiPrefs {
-        prefs_from_value(&prefs_to_value(prefs, &HashSet::new(), true))
+        prefs_from_value(&prefs_to_value(prefs, true))
     }
 
     #[test]
@@ -2317,7 +2304,7 @@ mod tests {
         );
         assert_eq!(prefs.custom_editing_kit_profiles[0].name, "My mod");
         assert!(prefs.custom_editing_kit_profiles[0].icon.is_some());
-        let saved = prefs_to_value(&prefs, &HashSet::new(), true);
+        let saved = prefs_to_value(&prefs, true);
         assert!(saved.get("editing_kit_paths").is_none());
         assert!(saved.get("custom_editing_kit_profiles").is_none());
         assert_eq!(
@@ -2394,7 +2381,7 @@ mod tests {
         assert_eq!(offered, ["halo3_mcc"], "only a supported game is a kit");
         assert_eq!(prefs.ek_folder_aliases.len(), 1);
 
-        let written = prefs_to_value(&prefs, &HashSet::new(), true);
+        let written = prefs_to_value(&prefs, true);
         let profiles = written["editing_kit_profiles"].as_array().unwrap();
         assert!(profiles.contains(&future), "{profiles:#?}");
         assert!(profiles.contains(&gameless), "{profiles:#?}");
@@ -2442,7 +2429,7 @@ mod tests {
             chimp_usmap_path: Some(PathBuf::from("D:/Mappings/Meteorite.usmap")),
             ..GuiPrefs::default()
         };
-        let value = prefs_to_value(&prefs, &HashSet::new(), true);
+        let value = prefs_to_value(&prefs, true);
         let restored = prefs_from_value(&value);
         assert!(!restored.enable_chimp);
         assert_eq!(
@@ -2464,7 +2451,6 @@ mod tests {
             &egui::Context::default(),
             crate::app::shell::window_state::WindowStateTracker::for_test(),
             prefs,
-            HashSet::new(),
             None,
             TagNameIndex::default(),
             None,

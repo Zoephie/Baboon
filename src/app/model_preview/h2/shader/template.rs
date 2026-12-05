@@ -3,7 +3,7 @@
 //! a `Dx9DrawPass`.
 
 use super::super::super::dx9::passes::{Dx9Animation, Dx9Blend, Dx9Depth};
-use crate::core::h2_pixel_shader::AlphaTest;
+use crate::core::shader_translate::AlphaTest;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::app) enum Dx9ParameterValue {

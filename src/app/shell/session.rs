@@ -1240,7 +1240,13 @@ fn parse_session_kit(value: &Value) -> Option<LastSessionKit> {
         let label = trimmed_str(item, "label")
             .unwrap_or(key)
             .to_owned();
-        let group_tag = item.get("group_tag").and_then(Value::as_u64).unwrap_or(0) as u32;
+        // An out-of-range group reads as absent (0), as a missing one does,
+        // rather than truncated to some other group's tag.
+        let group_tag = item
+            .get("group_tag")
+            .and_then(Value::as_u64)
+            .and_then(|tag| u32::try_from(tag).ok())
+            .unwrap_or(0);
         let path = trimmed_str(item, "path").map(PathBuf::from);
         tags.push(LastSessionTag {
             key: key.to_owned(),
@@ -1475,6 +1481,22 @@ mod tests {
     use crate::core::test_kits::compat_json;
     use std::path::PathBuf;
     use std::path::Path;
+
+    /// A group tag too large for a `u32` reads as absent, not as the low 32
+    /// bits of the number on disk.
+    #[test]
+    fn an_out_of_range_group_tag_reads_as_absent() {
+        let value = serde_json::json!({
+            "source": { "kind": "loose_folder", "path": "/tags", "game": "halo3_mcc" },
+            "tags": [
+                { "key": "a", "group_tag": 0x1_6d6f_6465_u64 },
+                { "key": "b", "group_tag": 0x6d6f_6465_u64 },
+            ],
+        });
+        let kit = parse_session_kit(&value).expect("a kit");
+        assert_eq!(kit.tags[0].group_tag, 0);
+        assert_eq!(kit.tags[1].group_tag, 0x6d6f_6465);
+    }
 
     /// A restored source that is already open starts no load, so it must not
     /// be waited for: the kit the session named takes the focus at once.

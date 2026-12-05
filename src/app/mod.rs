@@ -81,6 +81,11 @@ use crate::core::document::Dirty;
 use crate::core::keywords::*;
 mod prefs;
 use prefs::*;
+use shell::first_run::FirstRunWizardState;
+use shell::settings::SettingsTab;
+use kits::profiles::{
+    CustomEditingKitDraft, CustomEditingKitIconDraft, CustomEditingKitInput, CustomEditingKitRemoval, EditingKitFormTab,
+};
 pub(in crate::app) mod browser;
 use browser::KitBrowser;
 use kits::KitToolDragState;
@@ -107,7 +112,7 @@ mod tests;
 use crate::core::created_tags::{CreatedTagLedger, CreatedTagRecord};
 use mods::container_write::ContainerLeaseId;
 mod help;
-use help::{HelpDocsState, HelpFeature, TutorialsState};
+use help::{HelpDocsState, HelpFeature, HelpPanelTab, TutorialsState};
 mod compare;
 mod search;
 use search::{FindDialogState, SearchFeature};
@@ -274,7 +279,6 @@ impl Baboon {
         let StoredPrefs {
             prefs,
             notice: prefs_notice,
-            terminal_open_games,
             first_run_complete,
             writes_blocked: prefs_writes_blocked,
         } = load_stored_prefs();
@@ -315,7 +319,6 @@ impl Baboon {
             &cc.egui_ctx,
             window_state,
             &prefs,
-            terminal_open_games,
             first_run_wizard,
             names,
             last_opened_windows,
@@ -403,7 +406,6 @@ impl Baboon {
         ctx: &egui::Context,
         window_state: crate::app::shell::window_state::WindowStateTracker,
         prefs: &GuiPrefs,
-        terminal_open_games: HashSet<String>,
         first_run_wizard: Option<FirstRunWizardState>,
         names: TagNameIndex,
         last_opened_windows: Option<LastOpenedWindowsPrompt>,
@@ -512,8 +514,6 @@ impl Baboon {
                     process: None,
                     scroll_to_bottom: false,
                 },
-                saved_terminal_open_games: terminal_open_games.clone(),
-                terminal_open_games,
                 pending_tool_import: None,
             },
             editor: EditorFeature {
@@ -580,7 +580,6 @@ impl Baboon {
             &egui::Context::default(),
             crate::app::shell::window_state::WindowStateTracker::for_test(),
             &GuiPrefs::default(),
-            HashSet::new(),
             None,
             TagNameIndex::default(),
             None,

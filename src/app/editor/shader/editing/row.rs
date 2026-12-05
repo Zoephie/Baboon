@@ -24,22 +24,6 @@ pub(in crate::app::editor::shader) fn draw_unused_shader_grid_row(
     draw_shader_grid_row_inner(ui, row, 0, color_popup, function_popup, edit, Some(delete));
 }
 
-/// Whether `kind` writes a value where it stands: a number, a flag, a
-/// colour, an option. The rest add or remove elements, or rewrite a
-/// reference, a string_id or a function's bytes, which a tag whose structure
-/// is locked ([`FieldEditContext::structure_locked`], Halo 5's) can't take.
-pub(super) fn edits_in_place(kind: &ShaderRowEditKind) -> bool {
-    matches!(
-        kind,
-        ShaderRowEditKind::Scalar
-            | ShaderRowEditKind::Int
-            | ShaderRowEditKind::Bool { create: None }
-            | ShaderRowEditKind::ColorField { .. }
-            | ShaderRowEditKind::Enum(_)
-            | ShaderRowEditKind::Flags(_)
-    )
-}
-
 pub(super) fn draw_shader_grid_row_inner(
     ui: &mut Ui,
     row: &ShaderGridRow,
@@ -52,7 +36,7 @@ pub(super) fn draw_shader_grid_row_inner(
     // A locked tag keeps only the edits that write a value in place; the
     // row draws read-only otherwise, and nothing below adds or deletes.
     let editable = edit.editable;
-    if edit.structure_locked && !row.edit.as_ref().is_some_and(|row_edit| edits_in_place(&row_edit.kind)) {
+    if edit.structure_locked && !row.edit.as_ref().is_some_and(|row_edit| row_edit.kind.edits_in_place()) {
         edit.editable = false;
     }
     draw_shader_grid_row_body(ui, row, depth, color_popup, function_popup, edit, unused_delete);
@@ -125,12 +109,12 @@ impl<'r> ShaderRowPlan<'r> {
         let at_default = restored_default
             || (!row.is_overridden
                 && match row.edit.as_ref() {
-                    Some(row_edit) => creates_its_value(&row_edit.kind),
+                    Some(row_edit) => row_edit.kind.creates_value(),
                     None => row.default_cell.is_some(),
                 });
         // Classic asks for Override Default first; Simplified edits straight away.
         let show_override = !simplified && editable && (restored_default || (!row.is_overridden
-            && row.edit.as_ref().is_some_and(|row_edit| creates_its_value(&row_edit.kind))));
+            && row.edit.as_ref().is_some_and(|row_edit| row_edit.kind.creates_value())));
         let range_control = shader_range_control(row);
         let create_function = row.create_anim_op.clone().or_else(|| {
             let row_edit = row.edit.as_ref()?;
@@ -153,15 +137,7 @@ impl<'r> ShaderRowPlan<'r> {
             || row.constant_function_view.is_some()
             || range_control.is_some()
             || row.create_anim_op.is_some()
-            || row.edit.as_ref().is_some_and(|edit| {
-                matches!(
-                    edit.kind,
-                    ShaderRowEditKind::CreateFunctionScalar { .. }
-                        | ShaderRowEditKind::CreateFunctionColor { .. }
-                        | ShaderRowEditKind::H2CreateFunctionScalar { .. }
-                        | ShaderRowEditKind::H2CreateFunctionColor { .. }
-                )
-            });
+            || row.edit.as_ref().is_some_and(|edit| edit.kind.creates_function());
         let paste_create = shader_function_create_action(row, range_control.as_ref(), create_function.as_ref());
         let has_range_input = !show_override && function_capable;
         let ranged = !show_override

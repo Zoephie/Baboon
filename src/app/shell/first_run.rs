@@ -2,6 +2,45 @@
 
 use super::*;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::app) enum FirstRunPage {
+    Storage,
+    Interface,
+    EditingKits,
+}
+
+pub(in crate::app) struct FirstRunWizardState {
+    pub(in crate::app) page: FirstRunPage,
+    pub(in crate::app) selected_storage: Option<crate::core::storage::StorageMode>,
+    pub(in crate::app) committed_storage: Option<crate::core::storage::StorageMode>,
+    pub(in crate::app) editing_kit_detection_ran: bool,
+    pub(in crate::app) validation_error: Option<String>,
+    /// The UI scale while its slider is dragged, applied on release.
+    pub(in crate::app) pending_ui_scale: f32,
+}
+
+impl FirstRunWizardState {
+    /// Setup from the start, or from the interface page when a storage mode
+    /// was already chosen; its inputs start from `prefs`.
+    pub(in crate::app) fn new(
+        existing_mode: Option<crate::core::storage::StorageMode>,
+        prefs: &GuiPrefs,
+    ) -> Self {
+        Self {
+            page: if existing_mode.is_some() {
+                FirstRunPage::Interface
+            } else {
+                FirstRunPage::Storage
+            },
+            selected_storage: existing_mode,
+            committed_storage: existing_mode,
+            editing_kit_detection_ran: false,
+            validation_error: None,
+            pending_ui_scale: prefs.ui_scale,
+        }
+    }
+}
+
 /// Whether the scale the slider is showing should be applied to the window yet.
 ///
 /// The value this slider edits is the zoom factor of the window the slider is
@@ -156,10 +195,10 @@ impl Dialog for FirstRunWizardState {
                 crate::app::search::draw_icon_window_header_without_close(ui, "Welcome to Baboon", ButtonIcon::Home);
                 ui.add_space(8.0);
                 match page {
-                FirstRunPage::Storage => draw_first_run_storage(ui, &mut s),
-                FirstRunPage::Interface => draw_first_run_interface(ui, &mut s),
-                FirstRunPage::EditingKits => draw_first_run_editing_kits(ui, &mut s),
-            }
+                    FirstRunPage::Storage => draw_first_run_storage(ui, &mut s),
+                    FirstRunPage::Interface => draw_first_run_interface(ui, &mut s),
+                    FirstRunPage::EditingKits => draw_first_run_editing_kits(ui, &mut s),
+                }
             });
         let FirstRunDraw { prefs, effects, .. } = s;
         if prefs != crate::app::shell::settings::PrefsDraft::of(&cx.model.prefs) {
@@ -294,7 +333,7 @@ fn draw_first_run_editing_kits(ui: &mut Ui, s: &mut FirstRunDraw) {
                     .cloned()
                     .unwrap_or_default();
                 ui.horizontal(|ui| {
-                    ui.add_sized([130.0, 20.0], egui::Label::new(shortcut.label));
+                    ui.add_sized([130.0, 20.0], egui::Label::new(shortcut.label()));
                     if ui
                         .add(crate::app::ui_kit::singleline_text_edit(&mut input).desired_width(382.0))
                         .changed()

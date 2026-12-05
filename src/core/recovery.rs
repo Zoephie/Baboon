@@ -383,10 +383,10 @@ fn migrate_legacy_filtered(root: &Path, game: Option<&str>) -> Result<(), String
 mod tests {
     use super::*;
 
-    struct Fixture(PathBuf);
+    struct Fixture(crate::core::test_kits::TempDirGuard);
     impl Fixture {
         fn new() -> Self {
-            let root = crate::core::test_kits::unique_temp_path("recovery");
+            let root = crate::core::test_kits::guarded_temp_dir("recovery");
             fs::create_dir_all(root.join("kit/tags")).unwrap();
             Self(root)
         }
@@ -398,11 +398,6 @@ mod tests {
                 kit_id: Some("profile-1".into()),
                 kit_name: Some("Rebalance".into()),
             }
-        }
-    }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 

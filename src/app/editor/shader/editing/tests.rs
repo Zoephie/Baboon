@@ -1268,27 +1268,6 @@ fn differs_compares_value_vs_default() {
     assert!(!row_differs_from_default(&row));
 }
 
-#[test]
-fn downscale_rgba_caps_dimensions_and_preserves_corners() {
-    // 4×2 image, two colors per row; downscale to fit within 2px.
-    let red = [255u8, 0, 0, 255];
-    let blue = [0u8, 0, 255, 255];
-    let mut rgba = Vec::new();
-    for _ in 0..2 {
-        for x in 0..4 {
-            rgba.extend_from_slice(if x < 2 { &red } else { &blue });
-        }
-    }
-    let (out, w, h) = downscale_rgba(&rgba, 4, 2, 2);
-    assert_eq!((w, h), (2, 1), "scaled to fit within 2px, aspect kept");
-    assert_eq!(out.len(), w * h * 4);
-    // left sample is red, right sample is blue.
-    assert_eq!(&out[0..4], &red);
-    assert_eq!(&out[4..8], &blue);
-    // malformed input yields an empty image.
-    assert_eq!(downscale_rgba(&[], 4, 2, 2).1, 0);
-}
-
 /// A MATERIAL row the shader sets clears by emptying its material name,
 /// handing it back to the template; one it leaves unset has nothing to
 /// clear.

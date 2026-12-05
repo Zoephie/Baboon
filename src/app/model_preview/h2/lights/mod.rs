@@ -23,7 +23,7 @@ use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{UNSET, cross, dot, lerp};
 use crate::app::model_preview::common::random::lcg_step;
 use crate::app::model_preview::h2::effect_part::{H2EffectLight, H2EffectPart};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 mod place;
 pub(in crate::app::model_preview) use place::*;

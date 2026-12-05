@@ -16,7 +16,7 @@ use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::attached::{ObjectAttachment, object_attachments};
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{dot, unit_unless_under_micro};
-use crate::core::h2_pixel_shader::SamplerKind;
+use crate::core::shader_translate::SamplerKind;
 
 mod read;
 pub(in crate::app::model_preview) use read::*;

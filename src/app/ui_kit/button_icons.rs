@@ -880,16 +880,7 @@ pub(in crate::app) fn icon_dropdown_button<R>(
 ) -> egui::InnerResponse<Option<R>> {
     let button = egui::Button::new("").min_size(Vec2::new(44.0, BUTTON_HEIGHT));
     let (response, inner) = dropdown_menu_button(ui, icon, button, add_contents);
-    for (icon, center_x) in [
-        (icon, response.rect.left() + 13.0),
-        (ButtonIcon::Down, response.rect.right() - 12.0),
-    ] {
-        let rect = egui::Rect::from_center_size(
-            egui::pos2(center_x, response.rect.center().y),
-            Vec2::splat(BUTTON_ICON_SIZE),
-        );
-        paint_button_icon_at(ui, icon, rect, text_dark());
-    }
+    paint_icon_and_chevron(ui, response.rect, Some(icon));
     let response = response.on_hover_text(tooltip);
     egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
 }
@@ -907,11 +898,7 @@ pub(in crate::app) fn text_dropdown_button<R>(
     }.right_text("    ")
         .min_size(Vec2::new(0.0, BUTTON_HEIGHT));
     let (response, inner) = dropdown_menu_button(ui, "text dropdown", button, add_contents);
-    let chevron = egui::Rect::from_center_size(
-        egui::pos2(response.rect.right() - 12.0, response.rect.center().y),
-        Vec2::splat(BUTTON_ICON_SIZE),
-    );
-    paint_button_icon_at(ui, ButtonIcon::Down, chevron, text_dark());
+    paint_icon_and_chevron(ui, response.rect, None);
     egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
 }
 
@@ -989,27 +976,27 @@ fn icon_text_dropdown_button_sized<R>(
         let (response, inner) = dropdown_menu_button(ui, icon, button, add_contents);
         egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
     };
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(
-            menu.response.rect.left() + 13.0,
-            menu.response.rect.center().y,
-        ),
-        Vec2::splat(BUTTON_ICON_SIZE),
-    );
-    let chevron_rect = egui::Rect::from_center_size(
-        egui::pos2(
-            menu.response.rect.right() - DROPDOWN_CHEVRON_INSET,
-            menu.response.rect.center().y,
-        ),
-        Vec2::splat(BUTTON_ICON_SIZE),
-    );
-    paint_button_icon_at(ui, icon, icon_rect, text_dark());
-    paint_button_icon_at(ui, ButtonIcon::Down, chevron_rect, text_dark());
+    paint_icon_and_chevron(ui, menu.response.rect, Some(icon));
     menu
 }
 
 /// How far in from a dropdown trigger's right edge its chevron is centred.
 const DROPDOWN_CHEVRON_INSET: f32 = 12.0;
+
+/// How far in from a dropdown trigger's left edge its leading icon is centred.
+const DROPDOWN_ICON_INSET: f32 = 13.0;
+
+/// Paint a dropdown trigger's leading icon, if it has one, and its chevron
+/// over the trigger's `rect`, both vertically centred.
+fn paint_icon_and_chevron(ui: &Ui, rect: egui::Rect, icon: Option<ButtonIcon>) {
+    let at = |center_x: f32| {
+        egui::Rect::from_center_size(egui::pos2(center_x, rect.center().y), Vec2::splat(BUTTON_ICON_SIZE))
+    };
+    if let Some(icon) = icon {
+        paint_button_icon_at(ui, icon, at(rect.left() + DROPDOWN_ICON_INSET), text_dark());
+    }
+    paint_button_icon_at(ui, ButtonIcon::Down, at(rect.right() - DROPDOWN_CHEVRON_INSET), text_dark());
+}
 
 /// A blank atom `width` wide at a trigger's right, keeping the room for an
 /// arrow painted over the button afterwards, so a truncated label stops short
@@ -1039,22 +1026,7 @@ pub(in crate::app) fn right_aligned_icon_text_dropdown_button<R>(
         Some(popup_outer_width),
         add_contents,
     );
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(
-            menu.response.rect.left() + 13.0,
-            menu.response.rect.center().y,
-        ),
-        Vec2::splat(BUTTON_ICON_SIZE),
-    );
-    let chevron_rect = egui::Rect::from_center_size(
-        egui::pos2(
-            menu.response.rect.right() - DROPDOWN_CHEVRON_INSET,
-            menu.response.rect.center().y,
-        ),
-        Vec2::splat(BUTTON_ICON_SIZE),
-    );
-    paint_button_icon_at(ui, icon, icon_rect, text_dark());
-    paint_button_icon_at(ui, ButtonIcon::Down, chevron_rect, text_dark());
+    paint_icon_and_chevron(ui, menu.response.rect, Some(icon));
     menu
 }
 
