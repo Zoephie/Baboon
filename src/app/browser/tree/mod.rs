@@ -436,7 +436,14 @@ impl<'a> HeaderOpening<'a> {
             self.default_open,
         );
         if let Some(folders) = self.search {
-            state.set_open(folders.is_open(self.path));
+            // An arrow key on this header goes to the search's own state;
+            // `after_toggle` sees no change, as the state is set here.
+            if let Some(open) = take_keyboard_search_toggle(ui.ctx(), id) {
+                folders.toggle(self.path, open, false);
+                state.set_open(open);
+            } else {
+                state.set_open(folders.is_open(self.path));
+            }
         } else if let Some(request) = open_request_for(ui, self.path) {
             let applied = id.with("open_request");
             if ui.data(|data| data.get_temp::<u64>(applied)) != Some(request.serial) {
@@ -1172,7 +1179,12 @@ fn show_folder_tree_header<R>(
         tops.borrow_mut()
             .push((id_source.to_owned(), response.rect.top()))
     });
-    register_browser_folder(ui, response.id, Some(id), folder_path, id_source, state.is_open());
+    let toggle = if opening.search.is_some() {
+        FolderToggle::Search(id)
+    } else {
+        FolderToggle::Collapsing(id)
+    };
+    register_browser_folder(ui, response.id, Some(toggle), folder_path, id_source, state.is_open());
     // The bare folder name, not the displayed label: with prefixes shown
     // the label starts with the group prefix, and type-ahead matches the
     // start of the name.

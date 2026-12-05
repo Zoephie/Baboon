@@ -166,6 +166,28 @@ fn test_opening(default_open: bool, force_open: bool) -> HeaderOpening<'static> 
     HeaderOpening { default_open, force_open, path: Path::new(""), search: None }
 }
 
+/// A search result header opened by the arrow keys opens on its next draw
+/// and hands the change to its `SearchFolders`, once; with nothing queued it
+/// shows what the search says.
+#[test]
+fn a_search_header_applies_a_queued_keyboard_toggle_once() {
+    let ctx = egui::Context::default();
+    let folders = SearchFolders::default();
+    let opening = HeaderOpening {
+        default_open: false,
+        force_open: false,
+        path: Path::new("objects"),
+        search: Some(&folders),
+    };
+    let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+        let id = opening.state_id(ui, "objects");
+        assert!(!opening.load(ui, id).is_open(), "the search has it closed");
+        queue_keyboard_search_toggle(ui.ctx(), id, true);
+        assert!(opening.load(ui, id).is_open(), "the arrow key opened it");
+        assert!(take_keyboard_search_toggle(ui.ctx(), id).is_none(), "the toggle was taken");
+    });
+}
+
 
 fn extract_labels(
     complete: bool,

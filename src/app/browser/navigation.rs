@@ -5,13 +5,27 @@ use super::*;
 pub(super) struct NavigationFolder {
     pub path: PathBuf,
     pub label: String,
-    collapse_id: Option<egui::Id>,
+    toggle: Option<FolderToggle>,
     open: bool,
+}
+
+/// Who owns a folder header's open state, so the arrow keys open and close it
+/// through that owner. A search result's header takes its state from the
+/// search's [`SearchFolders`] every frame; writing egui's `CollapsingState`
+/// for it was overwritten on the next frame, and Right or Left on a search
+/// result folder never opened or closed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FolderToggle {
+    /// egui's `CollapsingState` at this id.
+    Collapsing(egui::Id),
+    /// A search result header with this state id: the header hands the
+    /// toggle to its `SearchFolders` when it is next drawn.
+    Search(egui::Id),
 }
 
 enum NavigationAction {
     Select(String, egui::Id),
-    Toggle(String, egui::Id, egui::Id, bool),
+    Toggle(String, egui::Id, FolderToggle, bool),
 }
 
 #[derive(Clone, Default)]
@@ -94,13 +108,13 @@ pub(super) fn register_browser_navigation(ui: &Ui, key: &str, id: egui::Id) {
 /// Only while rows are being collected, or for the row that owns the
 /// selection (which Enter and the arrows read): recorded for every folder
 /// drawn, every frame, the map grew with each folder ever shown.
-pub(super) fn register_browser_folder(ui: &Ui, id: egui::Id, collapse_id: Option<egui::Id>, path: &Path, label: &str, open: bool) {
+pub(super) fn register_browser_folder(ui: &Ui, id: egui::Id, toggle: Option<FolderToggle>, path: &Path, label: &str, open: bool) {
     state(ui.ctx(), |nav| {
         if !nav.collecting && nav.owner != Some(id) {
             return;
         }
         nav.folders.insert(id, NavigationFolder {
-            path: path.to_owned(), label: label.to_owned(), collapse_id, open,
+            path: path.to_owned(), label: label.to_owned(), toggle, open,
         });
     });
 }
@@ -176,7 +190,7 @@ fn move_selection(nav: &mut Navigation, key: egui::Key) -> Option<NavigationActi
         egui::Key::ArrowRight => {
             let folder = folder?;
             if !folder.open {
-                return Some(NavigationAction::Toggle(current_key, current_id, folder.collapse_id?, true));
+                return Some(NavigationAction::Toggle(current_key, current_id, folder.toggle?, true));
             }
             let next = index + 1;
             let (_, child_id) = nav.rows.get(next)?;
@@ -185,9 +199,9 @@ fn move_selection(nav: &mut Navigation, key: egui::Key) -> Option<NavigationActi
         }
         egui::Key::ArrowLeft => {
             if let Some(folder) = folder.filter(|folder| folder.open)
-                && let Some(collapse_id) = folder.collapse_id
+                && let Some(toggle) = folder.toggle
             {
-                return Some(NavigationAction::Toggle(current_key, current_id, collapse_id, false));
+                return Some(NavigationAction::Toggle(current_key, current_id, toggle, false));
             }
             let parent = nav.parents.get(&current_id).copied().flatten()?;
             nav.rows.iter().position(|(_, id)| *id == parent)?
@@ -209,10 +223,15 @@ fn move_selection(nav: &mut Navigation, key: egui::Key) -> Option<NavigationActi
 fn apply_navigation(ctx: &egui::Context, action: NavigationAction) -> (String, egui::Id) {
     match action {
         NavigationAction::Select(key, id) => (key, id),
-        NavigationAction::Toggle(key, id, collapse_id, open) => {
-            let mut collapse = egui::collapsing_header::CollapsingState::load_with_default_open(ctx, collapse_id, !open);
-            collapse.set_open(open);
-            collapse.store(ctx);
+        NavigationAction::Toggle(key, id, toggle, open) => {
+            match toggle {
+                FolderToggle::Collapsing(collapse_id) => {
+                    let mut collapse = egui::collapsing_header::CollapsingState::load_with_default_open(ctx, collapse_id, !open);
+                    collapse.set_open(open);
+                    collapse.store(ctx);
+                }
+                FolderToggle::Search(header_id) => queue_keyboard_search_toggle(ctx, header_id, open),
+            }
             state(ctx, |nav| {
                 nav.ready = false;
                 nav.target = Some((key.clone(), id));
@@ -221,6 +240,22 @@ fn apply_navigation(ctx: &egui::Context, action: NavigationAction) -> (String, e
             (key, id)
         }
     }
+}
+
+fn keyboard_search_toggle_id(header_id: egui::Id) -> egui::Id {
+    header_id.with("keyboard_search_toggle")
+}
+
+/// Ask the search result header with state id `header_id` to open (or
+/// close) on its next draw, as a click on its arrow would.
+pub(super) fn queue_keyboard_search_toggle(ctx: &egui::Context, header_id: egui::Id, open: bool) {
+    ctx.data_mut(|data| data.insert_temp(keyboard_search_toggle_id(header_id), open));
+}
+
+/// The open state the arrow keys asked of this search result header, taken
+/// so it applies once.
+pub(super) fn take_keyboard_search_toggle(ctx: &egui::Context, header_id: egui::Id) -> Option<bool> {
+    ctx.data_mut(|data| data.remove_temp::<bool>(keyboard_search_toggle_id(header_id)))
 }
 
 /// The first arrow press collects the expanded tree once. Subsequent presses
@@ -326,6 +361,38 @@ mod tests {
         match action? {
             NavigationAction::Select(key, _) => Some(key),
             NavigationAction::Toggle(..) => panic!("a grid cell is not a folder"),
+        }
+    }
+
+    /// Right on a closed search result folder, and Left on an open one, go to
+    /// the header's search state, not to an egui `CollapsingState` the
+    /// header overwrites from its `SearchFolders` every frame.
+    #[test]
+    fn arrows_toggle_a_search_result_folder_through_its_search_state() {
+        let header_id = egui::Id::unique("search_header");
+        let row_id = egui::Id::unique("search_row");
+        for (open, key, wanted) in [(false, egui::Key::ArrowRight, true), (true, egui::Key::ArrowLeft, false)] {
+            let ctx = egui::Context::default();
+            let mut nav = Navigation {
+                owner: Some(row_id),
+                rows: vec![("objects".to_owned(), row_id)],
+                ..Default::default()
+            };
+            nav.folders.insert(row_id, NavigationFolder {
+                path: PathBuf::from("objects"),
+                label: "objects".to_owned(),
+                toggle: Some(FolderToggle::Search(header_id)),
+                open,
+            });
+            let action = move_selection(&mut nav, key).expect("the arrow toggles the folder");
+            assert!(matches!(action, NavigationAction::Toggle(_, _, FolderToggle::Search(id), now) if id == header_id && now == wanted));
+            apply_navigation(&ctx, action);
+            assert!(
+                egui::collapsing_header::CollapsingState::load(&ctx, header_id).is_none(),
+                "no CollapsingState written for a search header"
+            );
+            assert_eq!(take_keyboard_search_toggle(&ctx, header_id), Some(wanted));
+            assert_eq!(take_keyboard_search_toggle(&ctx, header_id), None, "applied once");
         }
     }
 
