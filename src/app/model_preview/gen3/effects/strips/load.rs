@@ -1,6 +1,5 @@
 //! Reading beams and contrails: their properties, shapes, looks and definitions, and the strips on an object.
 
-use crate::app::model_preview::common::marker::markers_named;
 use super::super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::{
     EffectTimes, MarkerFrame, SpriteShader, elements, for_each_attached_part, has_flag,
@@ -543,9 +542,8 @@ pub(in crate::app::model_preview) fn read_h3_strips(
                 let (place, node) = part.placed(place, node);
                 let place = part_frame(&place, offset, yaw, pitch);
                 let end = part.secondary_marker.as_ref().and_then(|name| {
-                    let far = markers_named(markers, name)
-                        .next()?;
-                    let (far, node) = frame(far);
+                    let ends = part.effect.locations(markers, name, &frame);
+                    let (far, node) = frame(beam_end(&ends, marker)?);
                     Some((node, far.position))
                 });
                 strips.push(Gen3StripAt {
@@ -569,6 +567,27 @@ pub(in crate::app::model_preview) fn read_h3_strips(
         }
     });
     strips
+}
+
+/// Where a beam that starts at `start` runs to, of the markers its
+/// `secondary location (beams)` lands on (`locations`, so `root` and the named
+/// vectors answer as they do for a start): the one under the same region and
+/// permutation as the start, else one under any, else the first. A first
+/// marker by name alone could be under a permutation that is hidden while the
+/// start's shows (WP16-a-S4-04).
+pub(super) fn beam_end<'a>(
+    ends: &'a [RenderModelPreviewMarker],
+    start: &RenderModelPreviewMarker,
+) -> Option<&'a RenderModelPreviewMarker> {
+    let under = |wanted: Option<&(String, String)>| {
+        ends.iter().find(move |end| end.only_under.as_ref() == wanted)
+    };
+    start
+        .only_under
+        .as_ref()
+        .and_then(|start| under(Some(start)))
+        .or_else(|| under(None))
+        .or_else(|| ends.first())
 }
 
 /// The contrails an effect holds, as a particle starts them.
