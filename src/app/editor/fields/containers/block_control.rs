@@ -208,79 +208,91 @@ pub(in crate::app) fn draw_foundation_block_control(
     header_ui.spacing_mut().item_spacing = Vec2::new(4.0, if narrow { HEADER_ROW_GAP } else { 0.0 });
     header_ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(narrow), |ui| {
         let mut title_row = |ui: &mut Ui| {
-        // The containing block body already supplies the nesting indent.
-        let toggle = foundation_header_toggle_cell(ui, state.is_open(), count > 0);
-        if toggle.clicked() && count > 0 {
-            state.toggle(ui);
-        }
-        ui.add_space(HEADER_TITLE_GAP - ui.spacing().item_spacing.x);
-        let block_title = foundation_block_title(name);
-        let (name_rect, name_label) =
-            ui.allocate_exact_size(Vec2::new(if narrow { (ui.available_width() - if show_search_jump { ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x } else { 0.0 } - if size_label_width > 0.0 { size_label_width + ui.spacing().item_spacing.x } else { 0.0 }).max(1.0) } else { 190.0 }, 24.0), Sense::click());
-        let block_title_font = bold_font(12.5);
-        if jump_highlight_strength > 0.0 {
-            let galley = ui.painter().layout_no_wrap(
-                block_title.clone(),
-                block_title_font.clone(),
-                foundation_block_text(),
-            );
-            let highlight_rect = egui::Rect::from_center_size(
-                egui::pos2(
-                    name_rect.left() + galley.size().x * 0.5,
-                    name_rect.center().y,
-                ),
-                galley.size() + Vec2::new(7.0, 4.0),
-            );
-            ui.painter().rect_filled(
-                highlight_rect,
-                2.0,
-                Color32::from_rgba_unmultiplied(
-                    255,
-                    220,
-                    70,
-                    (180.0 * jump_highlight_strength) as u8,
-                ),
-            );
-        }
-        paint_findable_text(
-            ui,
-            name_rect.left_center(),
-            Align2::LEFT_CENTER,
-            &truncate_for_cell(&block_title, name_rect.width()),
-            block_title_font,
-            foundation_block_text(),
-            FindTargetKind::Block,
-        );
-        // Right-click the block name → copy / paste menu. Copy actions are
-        // read-only and available for any element collection (including
-        // fixed-size arrays); the size/content-changing paste & replace
-        // actions are gated behind `allow_structural`.
-        let name_label = name_label.on_hover_text(format!("{block_title}\nRight-click for block options"));
-        context_menu(&name_label, |ui| {
-            draw_block_header_menu(ui, count, max_count, allow_structural, editable, paste_gate, &mut actions);
-        });
-        if show_search_jump
-            && icon_button(
+            // The containing block body already supplies the nesting indent.
+            let toggle = foundation_header_toggle_cell(ui, state.is_open(), count > 0);
+            if toggle.clicked() && count > 0 {
+                state.toggle(ui);
+            }
+            ui.add_space(HEADER_TITLE_GAP - ui.spacing().item_spacing.x);
+            let block_title = foundation_block_title(name);
+            let name_width = if narrow {
+                let gap = ui.spacing().item_spacing.x;
+                let jump_room = if show_search_jump { ICON_BUTTON_SIZE.x + gap } else { 0.0 };
+                let size_room = if size_label_width > 0.0 { size_label_width + gap } else { 0.0 };
+                (ui.available_width() - jump_room - size_room).max(1.0)
+            } else {
+                190.0
+            };
+            let (name_rect, name_label) =
+                ui.allocate_exact_size(Vec2::new(name_width, 24.0), Sense::click());
+            let block_title_font = bold_font(12.5);
+            if jump_highlight_strength > 0.0 {
+                let galley = ui.painter().layout_no_wrap(
+                    block_title.clone(),
+                    block_title_font.clone(),
+                    foundation_block_text(),
+                );
+                let highlight_rect = egui::Rect::from_center_size(
+                    egui::pos2(
+                        name_rect.left() + galley.size().x * 0.5,
+                        name_rect.center().y,
+                    ),
+                    galley.size() + Vec2::new(7.0, 4.0),
+                );
+                ui.painter().rect_filled(
+                    highlight_rect,
+                    2.0,
+                    Color32::from_rgba_unmultiplied(
+                        255,
+                        220,
+                        70,
+                        (180.0 * jump_highlight_strength) as u8,
+                    ),
+                );
+            }
+            paint_findable_text(
                 ui,
-                ButtonIcon::JumpTo,
-                "Clear search and jump to this block",
-                true,
-                foundation_jump_cyan(),
-            )
-            .clicked()
-        {
-            ui.data_mut(|data| {
-                data.insert_temp(
-                    find_filter_block_jump_id(view_scope, tag_key),
-                    path_salt.to_owned(),
-                )
+                name_rect.left_center(),
+                Align2::LEFT_CENTER,
+                &truncate_for_cell(&block_title, name_rect.width()),
+                block_title_font,
+                foundation_block_text(),
+                FindTargetKind::Block,
+            );
+            // Right-click the block name → copy / paste menu. Copy actions are
+            // read-only and available for any element collection (including
+            // fixed-size arrays); the size/content-changing paste & replace
+            // actions are gated behind `allow_structural`.
+            let name_label = name_label.on_hover_ui(|ui| {
+                ui.label(format!("{block_title}\nRight-click for block options"));
             });
-        }
-        if narrow && let Some(size_label) = block_size_label {
-            ui.add_sized(Vec2::new(size_label_width, 24.0),
-                egui::Label::new(RichText::new(size_label).color(subtle_dark()).monospace().small()).truncate())
-                .on_hover_text(format!("Block memory usage: elements × element byte size\n{size_label}"));
-        }
+            context_menu(&name_label, |ui| {
+                draw_block_header_menu(ui, count, max_count, allow_structural, editable, paste_gate, &mut actions);
+            });
+            if show_search_jump
+                && icon_button(
+                    ui,
+                    ButtonIcon::JumpTo,
+                    "Clear search and jump to this block",
+                    true,
+                    foundation_jump_cyan(),
+                )
+                .clicked()
+            {
+                ui.data_mut(|data| {
+                    data.insert_temp(
+                        find_filter_block_jump_id(view_scope, tag_key),
+                        path_salt.to_owned(),
+                    )
+                });
+            }
+            if narrow && let Some(size_label) = block_size_label {
+                ui.add_sized(Vec2::new(size_label_width, 24.0),
+                    egui::Label::new(RichText::new(size_label).color(subtle_dark()).monospace().small()).truncate())
+                    .on_hover_ui(|ui| {
+                        ui.label(format!("Block memory usage: elements × element byte size\n{size_label}"));
+                    });
+            }
         };
         if narrow {
             // Keep disclosure and title together in a non-wrapping
@@ -291,109 +303,109 @@ pub(in crate::app) fn draw_foundation_block_control(
             title_row(ui);
         }
         let mut toolbar_row = |ui: &mut Ui| {
-        // Keep the previous arrow directly beside the selected
-        // reference, with the next arrow following it.
-        if foundation_header_stepper_clicked(ui, "<", has_sel && selected_index > 0) {
-            actions.new_selection = Some(selected_index.saturating_sub(1));
-        }
-
-        // Instance selector dropdown — built lazily (only when open).
-        let combo_width = if narrow {
-            let button_count = 3 + if inline_structural { 4 } else { 0 };
-            (toolbar_width - button_count as f32 * (ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x)
-                - ui.spacing().item_spacing.x).max(1.0)
-        }
-            else { foundation_selected_width(row_width) };
-        {
-            // Include the count so changed blocks retire the popup's old sizing.
-            let popup_id = ui.make_persistent_id((
-                "block_instance",
-                view_scope,
-                tag_key,
-                path_salt,
-                depth,
-                count,
-            ));
-            let (response, selection, popup_open) = searchable_block_selector(
-                ui,
-                popup_id,
-                BlockSelection { label: selected_label, index: selected_index, count },
-                combo_width,
-                &element_label,
-            );
-            if let Some(index) = selection {
-                actions.new_selection = Some(index);
+            // Keep the previous arrow directly beside the selected
+            // reference, with the next arrow following it.
+            if foundation_header_stepper_clicked(ui, "<", has_sel && selected_index > 0) {
+                actions.new_selection = Some(selected_index.saturating_sub(1));
             }
-            // Search owns keyboard input while the popup is open.
-            selector_active |= !popup_open
-                && selector_takes_arrow_keys(
-                    response.hovered(),
-                    response.has_focus(),
-                    ui.memory(|memory| memory.focused().is_some()),
+
+            // Instance selector dropdown — built lazily (only when open).
+            let combo_width = if narrow {
+                let button_count = 3 + if inline_structural { 4 } else { 0 };
+                (toolbar_width - button_count as f32 * (ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x)
+                    - ui.spacing().item_spacing.x).max(1.0)
+            }
+                else { foundation_selected_width(row_width) };
+            {
+                // Include the count so changed blocks retire the popup's old sizing.
+                let popup_id = ui.make_persistent_id((
+                    "block_instance",
+                    view_scope,
+                    tag_key,
+                    path_salt,
+                    depth,
+                    count,
+                ));
+                let (response, selection, popup_open) = searchable_block_selector(
+                    ui,
+                    popup_id,
+                    BlockSelection { label: selected_label, index: selected_index, count },
+                    combo_width,
+                    &element_label,
                 );
-            let wheel_delta = dropdown_wheel_delta(ui, &response, popup_open);
-            if let Some(delta) = wheel_delta
-                && let Some(next) = combo_scroll_next_index(selected_index, count, delta) {
-                    actions.new_selection = Some(next);
+                if let Some(index) = selection {
+                    actions.new_selection = Some(index);
                 }
-        }
+                // Search owns keyboard input while the popup is open.
+                selector_active |= !popup_open
+                    && selector_takes_arrow_keys(
+                        response.hovered(),
+                        response.has_focus(),
+                        ui.memory(|memory| memory.focused().is_some()),
+                    );
+                let wheel_delta = dropdown_wheel_delta(ui, &response, popup_open);
+                if let Some(delta) = wheel_delta
+                    && let Some(next) = combo_scroll_next_index(selected_index, count, delta) {
+                        actions.new_selection = Some(next);
+                    }
+            }
 
-        // Next stepper follows the selected reference string.
-        if foundation_header_stepper_clicked(ui, ">", has_sel && selected_index + 1 < count) {
-            actions.new_selection = Some(selected_index + 1);
-        }
+            // Next stepper follows the selected reference string.
+            if foundation_header_stepper_clicked(ui, ">", has_sel && selected_index + 1 < count) {
+                actions.new_selection = Some(selected_index + 1);
+            }
 
-        if !narrow && let Some(size_label) = block_size_label {
-            ui.label(
-                RichText::new(size_label)
-                    .color(subtle_dark())
-                    .monospace()
-                    .small(),
-            )
-            .on_hover_text("Block memory usage: elements × element byte size");
-        }
+            if !narrow && let Some(size_label) = block_size_label {
+                ui.label(
+                    RichText::new(size_label)
+                        .color(subtle_dark())
+                        .monospace()
+                        .small(),
+                )
+                .on_hover_text("Block memory usage: elements × element byte size");
+            }
 
-        // Double the normal gap between entry navigation and block actions.
-        ui.add_space(ui.spacing().item_spacing.x);
+            // Double the normal gap between entry navigation and block actions.
+            ui.add_space(ui.spacing().item_spacing.x);
 
-        // Structural edit buttons — only for variable-count blocks. Arrays
-        // are fixed-size, so the count-changing actions don't apply and the
-        // buttons are omitted entirely. The grow actions (Add / Insert /
-        // Duplicate) are disabled once the block hits its schema cap.
-        if inline_structural {
-            let hint = capacity_hint.as_deref();
-            if foundation_header_button_clicked_hint(ui, "Add", can_edit && !at_capacity, hint) {
-                actions.add = true;
+            // Structural edit buttons — only for variable-count blocks. Arrays
+            // are fixed-size, so the count-changing actions don't apply and the
+            // buttons are omitted entirely. The grow actions (Add / Insert /
+            // Duplicate) are disabled once the block hits its schema cap.
+            if inline_structural {
+                let hint = capacity_hint.as_deref();
+                if foundation_header_button_clicked_hint(ui, "Add", can_edit && !at_capacity, hint) {
+                    actions.add = true;
+                }
+                if foundation_header_button_clicked_hint(
+                    ui,
+                    "Insert",
+                    can_edit && has_sel && !at_capacity,
+                    hint,
+                ) {
+                    actions.insert = true;
+                }
+                if foundation_header_button_clicked_hint(
+                    ui,
+                    "Duplicate",
+                    can_edit && has_sel && !at_capacity,
+                    hint,
+                ) {
+                    actions.duplicate = true;
+                }
+                if foundation_header_button_clicked(ui, "Delete", can_edit && has_sel) {
+                    actions.delete = true;
+                }
             }
-            if foundation_header_button_clicked_hint(
-                ui,
-                "Insert",
-                can_edit && has_sel && !at_capacity,
-                hint,
-            ) {
-                actions.insert = true;
-            }
-            if foundation_header_button_clicked_hint(
-                ui,
-                "Duplicate",
-                can_edit && has_sel && !at_capacity,
-                hint,
-            ) {
-                actions.duplicate = true;
-            }
-            if foundation_header_button_clicked(ui, "Delete", can_edit && has_sel) {
-                actions.delete = true;
-            }
-        }
-        icon_menu_button(ui, ButtonIcon::Other, "Other block options", |ui| {
-            if allow_structural && !inline_structural {
-                draw_block_compact_actions(ui, can_edit, has_sel, at_capacity, capacity_hint.as_deref(), &mut actions);
-                ui.separator();
-            }
-            draw_block_header_menu(
-                ui, count, max_count, allow_structural, editable, paste_gate, &mut actions,
-            );
-        });
+            icon_menu_button(ui, ButtonIcon::Other, "Other block options", |ui| {
+                if allow_structural && !inline_structural {
+                    draw_block_compact_actions(ui, can_edit, has_sel, at_capacity, capacity_hint.as_deref(), &mut actions);
+                    ui.separator();
+                }
+                draw_block_header_menu(
+                    ui, count, max_count, allow_structural, editable, paste_gate, &mut actions,
+                );
+            });
         };
         if narrow {
             ui.allocate_ui_with_layout(Vec2::new(toolbar_width, 24.0),
@@ -411,7 +423,9 @@ pub(in crate::app) fn draw_foundation_block_control(
             .max_rect(jump_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let jump = icon_button(
             &mut jump_ui, ButtonIcon::JumpUp, "Jump to parent block", true, foundation_block_text(),
-        ).on_hover_text(format!("Jump to parent block\n{}", breadcrumb_for_path(path_salt)));
+        ).on_hover_ui(|ui| {
+            ui.label(format!("Jump to parent block\n{}", breadcrumb_for_path(path_salt)));
+        });
         if jump.clicked() {
             ui.data_mut(|d| d.insert_temp(parent_jump_id, parent));
             ui.ctx().request_repaint();

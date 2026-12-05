@@ -46,13 +46,38 @@ fn explanations_wrap_to_the_pane_and_keep_explicit_line_breaks() {
     assert_eq!(row_counts[0], row_counts[2], "resizing back restores the same layout");
 }
 
+/// The fallback is the definitions' own `screen flash` explanation, word for
+/// word, in every game that has one.
 #[test]
-fn screen_flash_explanation_fallback_present() {
-    let text = known_explanation_text("screen flash").unwrap();
-    assert!(text.contains("There are seven screen flash types"));
-    assert!(text.contains("LIGHTEN"));
-
-    assert!(text.contains("DST'"));
+fn screen_flash_explanation_fallback_matches_the_definitions() {
+    let fallback = known_explanation_text("screen flash").unwrap();
+    for game in ["haloce_mcc", "halo2_mcc", "halo3_mcc", "halo3odst_mcc"] {
+        let path = locate_definitions_root().join(game).join("damage_effect.json");
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut found = Vec::new();
+        let mut stack = vec![&json];
+        while let Some(value) = stack.pop() {
+            match value {
+                serde_json::Value::Object(map) => {
+                    if map.get("type").and_then(|kind| kind.as_str()) == Some("explanation")
+                        && map.get("name").and_then(|name| name.as_str()) == Some("screen flash")
+                        && let Some(text) = map.get("definition").and_then(|text| text.as_str())
+                    {
+                        found.push(text.to_owned());
+                    }
+                    stack.extend(map.values());
+                }
+                serde_json::Value::Array(items) => stack.extend(items),
+                _ => {}
+            }
+        }
+        assert!(!found.is_empty(), "{game}: damage_effect has a screen flash explanation");
+        for text in found {
+            assert_eq!(text, fallback, "{game}: the fallback is the definition's text");
+        }
+    }
+    assert!(known_explanation_text("screen flash type").is_none());
 }
 
 #[test]

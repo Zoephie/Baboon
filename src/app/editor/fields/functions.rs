@@ -110,57 +110,57 @@ fn draw_foundation_function_row_contents(
     foundation_function_row(ui, meta, depth, |ui| {
         crate::app::ScrollArea::horizontal().id_salt(("function_surface", path))
             .auto_shrink([false, true]).show(ui, |ui| {
-        Frame::NONE
-            .fill(foundation_group_bg())
-            .stroke(Stroke::new(1.0_f32, foundation_group_edge()))
-            // A 6-point inset: egui counts the stroke as padding.
-            .inner_margin(egui::Margin::same(5))
-            .show(ui, |ui| {
-                // `Frame::show` inherits the parent layout, and this row is
-                // built inside a `horizontal_top`. Force a vertical layout so
-                // the function editor stacks its controls / graph / time-period
-                // top-to-bottom (Guerilla-style) instead of sprawling to the
-                // right.
-                ui.vertical(|ui| {
-                    ui.set_min_width(640.0);
-                    ui.horizontal(|ui| {
-                        foundation_input_cell(ui, &shader_function_grid_text(function), 520.0);
-                        let can_edit = edit.can_edit(meta);
-                        let function_button = foundation_header_button_clicked_hint(
-                            ui,
-                            "f()",
-                            can_edit,
-                            Some("Function is read-only"),
-                        );
-                        if function_button {
-                            *edit.function_request = Some(FunctionPopup::new(
-                                edit.tag_key.to_owned(),
-                                canonical_field_path(path),
-                                FunctionView::from_function(function.clone()).with_edit(
-                                    foundation_function_edit_paths(path, function.encoding()),
-                                ),
-                                true,
-                            ));
-                        }
+            Frame::NONE
+                .fill(foundation_group_bg())
+                .stroke(Stroke::new(1.0_f32, foundation_group_edge()))
+                // A 6-point inset: egui counts the stroke as padding.
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    // `Frame::show` inherits the parent layout, and this row is
+                    // built inside a `horizontal_top`. Force a vertical layout so
+                    // the function editor stacks its controls / graph / time-period
+                    // top-to-bottom (Guerilla-style) instead of sprawling to the
+                    // right.
+                    ui.vertical(|ui| {
+                        ui.set_min_width(640.0);
+                        ui.horizontal(|ui| {
+                            foundation_input_cell(ui, &shader_function_grid_text(function), 520.0);
+                            let can_edit = edit.can_edit(meta);
+                            let function_button = foundation_header_button_clicked_hint(
+                                ui,
+                                "f()",
+                                can_edit,
+                                Some("Function is read-only"),
+                            );
+                            if function_button {
+                                *edit.function_request = Some(FunctionPopup::new(
+                                    edit.tag_key.to_owned(),
+                                    canonical_field_path(path),
+                                    FunctionView::from_function(function.clone()).with_edit(
+                                        foundation_function_edit_paths(path, function.encoding()),
+                                    ),
+                                    true,
+                                ));
+                            }
+                        });
+                        ui.add_space(4.0);
+                        #[cfg(test)]
+                        FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
+                        ui.push_id(("function", path), |ui| {
+                            // Inline preview is always read-only; the editable
+                            // editor lives in the f() popup.
+                            let mut view = FunctionView::from_function(function.clone());
+                            let (mut graph, mut point, mut no_popup) = (0usize, 0usize, None);
+                            draw_function_editor(
+                                ui,
+                                &mut view,
+                                false,
+                                &mut graph,
+                                &mut point,
+                                &mut no_popup,
+                            );
+                        });
                     });
-                    ui.add_space(4.0);
-                    #[cfg(test)]
-                    FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
-                    ui.push_id(("function", path), |ui| {
-                        // Inline preview is always read-only; the editable
-                        // editor lives in the f() popup.
-                        let mut view = FunctionView::from_function(function.clone());
-                        let (mut graph, mut point, mut no_popup) = (0usize, 0usize, None);
-                        draw_function_editor(
-                            ui,
-                            &mut view,
-                            false,
-                            &mut graph,
-                            &mut point,
-                            &mut no_popup,
-                        );
-                    });
-                });
             });
         });
     });
@@ -290,52 +290,52 @@ fn draw_foundation_wrapped_function_row_contents(
     foundation_function_row(ui, &meta, depth, |ui| {
         crate::app::ScrollArea::horizontal().id_salt(("wrapped_function_surface", data_path_id(&view)))
             .auto_shrink([false, true]).show(ui, |ui| {
-        Frame::NONE
-            .fill(foundation_group_bg())
-            .stroke(Stroke::new(1.0_f32, foundation_group_edge()))
-            // A 6-point inset: egui counts the stroke as padding.
-            .inner_margin(egui::Margin::same(5))
-            .show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_min_width(640.0);
-                    ui.horizontal(|ui| {
-                        foundation_input_cell(
-                            ui,
-                            &shader_function_grid_text(&view.function),
-                            520.0,
-                        );
-                        let function_button = foundation_header_button_clicked_hint(
-                            ui,
-                            "f()",
-                            edit.editable,
-                            Some("Function is read-only"),
-                        );
-                        if function_button {
-                            *edit.function_request = Some(FunctionPopup::new(
-                                edit.tag_key.to_owned(),
-                                label.to_owned(),
-                                view.clone(),
-                                true,
-                            ));
-                        }
-                    });
-                    ui.add_space(4.0);
-                    #[cfg(test)]
-                    FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
-                    ui.push_id(("wrapped_function", data_path_id(&view)), |ui| {
-                        let mut preview = view.clone();
-                        let (mut graph, mut point, mut no_popup) = (0usize, 0usize, None);
-                        draw_function_editor(
-                            ui,
-                            &mut preview,
-                            false,
-                            &mut graph,
-                            &mut point,
-                            &mut no_popup,
-                        );
+            Frame::NONE
+                .fill(foundation_group_bg())
+                .stroke(Stroke::new(1.0_f32, foundation_group_edge()))
+                // A 6-point inset: egui counts the stroke as padding.
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_min_width(640.0);
+                        ui.horizontal(|ui| {
+                            foundation_input_cell(
+                                ui,
+                                &shader_function_grid_text(&view.function),
+                                520.0,
+                            );
+                            let function_button = foundation_header_button_clicked_hint(
+                                ui,
+                                "f()",
+                                edit.editable,
+                                Some("Function is read-only"),
+                            );
+                            if function_button {
+                                *edit.function_request = Some(FunctionPopup::new(
+                                    edit.tag_key.to_owned(),
+                                    label.to_owned(),
+                                    view.clone(),
+                                    true,
+                                ));
+                            }
+                        });
+                        ui.add_space(4.0);
+                        #[cfg(test)]
+                        FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
+                        ui.push_id(("wrapped_function", data_path_id(&view)), |ui| {
+                            let mut preview = view.clone();
+                            let (mut graph, mut point, mut no_popup) = (0usize, 0usize, None);
+                            draw_function_editor(
+                                ui,
+                                &mut preview,
+                                false,
+                                &mut graph,
+                                &mut point,
+                                &mut no_popup,
+                            );
+                        });
                     });
                 });
-            });
         });
     });
 }
@@ -859,20 +859,20 @@ mod tests {
         }
     }
 
-        fn functions_path(st: TagStruct<'_>, prefix: &str) -> Option<String> {
-            for field in st.fields() {
-                let path = append_field_path_for(prefix, &field);
-                if field.clean_name() == "functions" && field.as_block().is_some() {
-                    return Some(path);
-                }
-                if let Some(nested) = field.as_struct()
-                    && let Some(path) = functions_path(nested, &path)
-                {
-                    return Some(path);
-                }
+    fn functions_path(st: TagStruct<'_>, prefix: &str) -> Option<String> {
+        for field in st.fields() {
+            let path = append_field_path_for(prefix, &field);
+            if field.clean_name() == "functions" && field.as_block().is_some() {
+                return Some(path);
             }
-            None
+            if let Some(nested) = field.as_struct()
+                && let Some(path) = functions_path(nested, &path)
+            {
+                return Some(path);
+            }
         }
+        None
+    }
 
     #[test]
     fn inherited_h2_object_functions_use_the_inline_editor_with_positional_paths() {

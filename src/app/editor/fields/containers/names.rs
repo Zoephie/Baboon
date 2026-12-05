@@ -19,10 +19,7 @@ pub(in crate::app) fn draw_foundation_explanation_row(
     // Section titles use an underline; explanations add a subtly tinted,
     // wrapped body beneath the same collapsible heading.
     let title = clean_field_name(name);
-    let body = body
-        .map(str::to_owned)
-        .or_else(|| known_explanation_text(name))
-        .unwrap_or_default();
+    let body = body.or_else(|| known_explanation_text(name)).unwrap_or_default();
     let has_body = !body.trim().is_empty();
     if title.is_empty() && !has_body {
         return;
@@ -113,10 +110,23 @@ pub(in crate::app::editor::fields) fn draw_injected_explanation_row(
     );
 }
 
-pub(in crate::app::editor::fields) fn known_explanation_text(name: &str) -> Option<String> {
-    (clean_field_key(name) == "screen flash").then(|| {
-        "There are seven screen flash types:\n\nNONE: DST'= DST\nLIGHTEN: DST'= DST(1 - A) + C\nDARKEN: DST'= DST(1 - A) - C\nMAX: DST'= MAX[DST(1 - C), (C - A)(1-DST)]\nMIN: DST'= MIN[DST(1 - C), (C + A)(1-DST)]\nTINT: DST'= DST(1 - C) + (A*PIN[2C - 1, 0, 1] + A)(1-DST)\nINVERT: DST'= DST(1 - C) + A)\n\nIn the above equations C and A represent the color and alpha of the screen flash, DST represents the color in the framebuffer before the screen flash is applied, and DST' represents the color after the screen flash is applied.".to_owned()
-    })
+/// The `screen flash` explanation, word for word as the definitions spell it
+/// (unbalanced `+ A)` on the INVERT line included), for layouts that dropped the
+/// explanation field.
+const SCREEN_FLASH_EXPLANATION: &str = "There are seven screen flash types:\n\n\
+    NONE: DST'= DST\n\
+    LIGHTEN: DST'= DST(1 - A) + C\n\
+    DARKEN: DST'= DST(1 - A) - C\n\
+    MAX: DST'= MAX[DST(1 - C), (C - A)(1-DST)]\n\
+    MIN: DST'= MIN[DST(1 - C), (C + A)(1-DST)]\n\
+    TINT: DST'= DST(1 - C) + (A*PIN[2C - 1, 0, 1] + A)(1-DST)\n\
+    INVERT: DST'= DST(1 - C) + A)\n\n\
+    In the above equations C and A represent the color and alpha of the screen flash, \
+    DST represents the color in the framebuffer before the screen flash is applied, \
+    and DST' represents the color after the screen flash is applied.";
+
+pub(in crate::app::editor::fields) fn known_explanation_text(name: &str) -> Option<&'static str> {
+    (clean_field_key(name) == "screen flash").then_some(SCREEN_FLASH_EXPLANATION)
 }
 
 pub(in crate::app::editor::fields) fn visible_container_title(name: &str, path_prefix: &str) -> String {
@@ -136,14 +146,17 @@ pub(in crate::app::editor::fields) fn visible_container_title(name: &str, path_p
 pub(in crate::app) fn foundation_block_title(name: &str) -> String {
     display_field_name(name)
         .split_whitespace()
-        .map(|word| {
+        .fold(String::new(), |mut title, word| {
+            if !title.is_empty() {
+                title.push(' ');
+            }
             let mut chars = word.chars();
-            chars.next().map_or_else(String::new, |first| {
-                first.to_uppercase().chain(chars).collect()
-            })
+            if let Some(first) = chars.next() {
+                title.extend(first.to_uppercase());
+                title.push_str(chars.as_str());
+            }
+            title
         })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 pub(in crate::app::editor::fields) fn inline_function_label(name: &str, path_prefix: &str) -> String {
