@@ -9,7 +9,7 @@
 //! names the same tag in the source and in the kit.
 
 use crate::core::folder_merge::{self as disk, Choice, Fingerprint, Plan, PlannedFile};
-use crate::core::tag_key::{key_identity, path_relative_to};
+use crate::core::tag_key::{key_identity, rel_within};
 use crate::core::tag_path;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -35,9 +35,7 @@ impl SourceLayout {
     /// Letter case aside, as [`source_layout`] matched the two: a failed
     /// exact comparison would otherwise read as the whole folder.
     pub fn picked_rel(&self) -> String {
-        path_relative_to(&self.picked, &self.tags_root)
-            .map(|rel| tag_path::relative_tag_path(&rel))
-            .unwrap_or_default()
+        rel_within(&self.picked, &self.tags_root).unwrap_or_default()
     }
 }
 

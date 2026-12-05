@@ -61,6 +61,16 @@ pub(crate) fn path_relative_to(path: &Path, root: &Path) -> Option<std::path::Pa
     Some(rest.as_path().to_path_buf())
 }
 
+/// `path` below `root` as a tag path (`\`-separated, empty for `root`
+/// itself), or `None` when it is not `root` or inside it.
+///
+/// Compared segment by segment as [`path_relative_to`] compares, never by
+/// slicing `path` at the root's byte length, which panicked on a root
+/// spelled in other letter case outside ASCII.
+pub(crate) fn rel_within(path: &Path, root: &Path) -> Option<String> {
+    path_relative_to(path, root).map(|rel| crate::core::tag_path::relative_tag_path(&rel))
+}
+
 /// Whether `path` is `root` or inside it, letter case aside; see
 /// [`path_relative_to`].
 pub(crate) fn path_within(path: &Path, root: &Path) -> bool {
@@ -122,6 +132,17 @@ mod tests {
             Some(Path::new("objects/sky").to_path_buf())
         );
         assert!(path_within(root, root));
+    }
+
+    #[test]
+    fn a_relative_tag_path_within_a_root_is_backslashed_in_any_case() {
+        let root = Path::new("/Kits/Hálo/Tags");
+        assert_eq!(
+            rel_within(Path::new("/kits/Hálo/tags/objects/sky.scenery"), root).as_deref(),
+            Some("objects\\sky.scenery")
+        );
+        assert_eq!(rel_within(root, root).as_deref(), Some(""));
+        assert_eq!(rel_within(Path::new("/Kits/Hálo/Tags_old/a"), root), None);
     }
 
     #[test]

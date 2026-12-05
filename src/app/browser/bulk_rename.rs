@@ -1037,10 +1037,8 @@ fn draw_band(ui: &mut Ui, path: &str, paint_icon: impl FnOnce(&Ui, egui::Rect)) 
 
 /// `folder` as a display path under the tags root, or the root's own name.
 pub(in crate::app) fn folder_display(folder: &Path, root: &Path) -> String {
-    match folder.strip_prefix(root) {
-        Ok(relative) if !relative.as_os_str().is_empty() => {
-            relative.to_string_lossy().replace('/', "\\")
-        }
+    match crate::core::tag_key::rel_within(folder, root) {
+        Some(relative) if !relative.is_empty() => relative,
         _ => root
             .file_name()
             .unwrap_or(root.as_os_str())
