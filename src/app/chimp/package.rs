@@ -157,7 +157,7 @@ pub(super) fn decode_chimp_exports(
     provider: &PackageProvider,
     bytes: &[u8],
 ) -> Result<DecodedPackage, String> {
-    let header = FZenPackageHeader::from_ce_bytes(&bytes)
+    let header = FZenPackageHeader::from_ce_bytes(bytes)
         .map_err(|error| format!("Could not parse {}: {error:#}", provider.entry_path))?;
     let payloads = read_payloads(&header, bytes)
         .map_err(|error| format!("Could not split {}: {error:#}", provider.entry_path))?;
