@@ -221,28 +221,10 @@ pub(in crate::app) fn shader_param_field_path(
     ))
 }
 
-/// 32-byte `mapping_function` blob for a Constant function with value 1.0.
-/// Used as the default for scale transform animated parameters.
-pub(in crate::app) const CONSTANT_FUNCTION_1_HEX: &str =
-    "012000000000803f0000803f0000000000000000000000000000000000000000";
-
-/// 32-byte `mapping_function` blob for a Constant function with value 0.0.
-/// Used as the default for translation/frame-index animated parameters.
-pub(in crate::app) const CONSTANT_FUNCTION_0_HEX: &str =
-    "0120000000000000000000000000000000000000000000000000000000000000";
-
-/// Build a 32-byte `mapping_function` hex blob for `Constant(v)`.
-///
-/// Layout: byte 0 = 1 (Constant), byte 1 = the GPU flag, bytes 2-3 = 0,
-/// bytes 4-7 = v (f32 LE),
-/// bytes 8-11 = v (f32 LE, clamp_range_max mirrors min for unranged), rest 0.
+/// The `mapping_function` blob, as hex, of a new `Constant(v)`
+/// (blam-tags `BlobFunction::new_constant`).
 pub(in crate::app) fn constant_function_hex(v: f32) -> String {
-    let mut blob = [0u8; 32];
-    blob[0] = 1; // FunctionType::Constant
-    blob[1] = FunctionFlags::GPU;
-    blob[4..8].copy_from_slice(&v.to_le_bytes());
-    blob[8..12].copy_from_slice(&v.to_le_bytes());
-    crate::core::document::value::encode_hex(&blob)
+    crate::core::document::value::encode_hex(&blam_tags::tag_function::BlobFunction::new_constant(v).to_bytes())
 }
 
 /// Halo 2 constant-scalar bytes for `value`. An existing scalar constant is
@@ -325,57 +307,53 @@ pub(in crate::app) fn extract_constant_color(f: &TagFunction) -> Option<[f32; 4]
     Some(crate::core::color::unpack_argb(argb, crate::core::color::AlphaRule::ZeroIsOpaque))
 }
 
-/// Build a 32-byte `mapping_function` hex blob for a Constant 1-color function.
-/// Layout: byte 0 = 1 (Constant), byte 2 = 1 (OneColor), bytes 4-7 = ARGB u32 LE.
+/// The `mapping_function` blob, as hex, of a new constant one-colour
+/// function (blam-tags `BlobFunction::new_constant_color`).
 pub(in crate::app) fn constant_color_function_hex(r: f32, g: f32, b: f32, a: f32) -> String {
-    let mut blob = [0u8; 32];
-    blob[0] = 1; // FunctionType::Constant
-    blob[1] = FunctionFlags::GPU;
-    blob[2] = 1; // ColorGraphType::OneColor
     let a8 = crate::app::editor::material::float_channel_to_u8(a);
     let r8 = crate::app::editor::material::float_channel_to_u8(r);
     let g8 = crate::app::editor::material::float_channel_to_u8(g);
     let b8 = crate::app::editor::material::float_channel_to_u8(b);
     let argb = ((a8 as u32) << 24) | ((r8 as u32) << 16) | ((g8 as u32) << 8) | (b8 as u32);
-    blob[4..8].copy_from_slice(&argb.to_le_bytes());
-    crate::core::document::value::encode_hex(&blob)
+    crate::core::document::value::encode_hex(&blam_tags::tag_function::BlobFunction::new_constant_color(argb).to_bytes())
 }
 
-/// The optional bitmap-transform output types, in Guerilla `sub_140651C30` order.
+/// The optional bitmap-transform output types, in Guerilla `sub_140651C30`
+/// order, with the constant a new one starts at.
 pub(in crate::app) const BITMAP_TRANSFORM_TYPES: &[(
     RenderMethodAnimatedParameterType,
     &str,
-    &str,
+    f32,
 )] = &[
     (
         RenderMethodAnimatedParameterType::ScaleUniform,
         "scale_uniform",
-        CONSTANT_FUNCTION_1_HEX,
+        1.0,
     ),
     (
         RenderMethodAnimatedParameterType::ScaleX,
         "scale_x",
-        CONSTANT_FUNCTION_1_HEX,
+        1.0,
     ),
     (
         RenderMethodAnimatedParameterType::ScaleY,
         "scale_y",
-        CONSTANT_FUNCTION_1_HEX,
+        1.0,
     ),
     (
         RenderMethodAnimatedParameterType::TranslationX,
         "translation_x",
-        CONSTANT_FUNCTION_0_HEX,
+        0.0,
     ),
     (
         RenderMethodAnimatedParameterType::TranslationY,
         "translation_y",
-        CONSTANT_FUNCTION_0_HEX,
+        0.0,
     ),
     (
         RenderMethodAnimatedParameterType::FrameIndex,
         "frame_index",
-        CONSTANT_FUNCTION_0_HEX,
+        0.0,
     ),
 ];
 
@@ -620,12 +598,13 @@ pub(in crate::app) fn shader_bitmap_row(
                 edit_prefix,
                 &format!("parameters[{pidx}]/animated parameters"),
             );
-            for (kind, suffix, hex) in BITMAP_TRANSFORM_TYPES {
+            for &(kind, suffix, start) in BITMAP_TRANSFORM_TYPES {
+                let hex = constant_function_hex(start);
                 let existing: Vec<_> = instance.iter()
                     .flat_map(|inst| inst.animated_parameters.iter().enumerate())
-                    .filter(|(_, animated)| animated.parameter_type.map(|ty| ty.get()) == Some(*kind))
+                    .filter(|(_, animated)| animated.parameter_type.map(|ty| ty.get()) == Some(kind))
                     .collect();
-                let default_bytes = decode_hex(hex).expect("built-in default function hex");
+                let default_bytes = blam_tags::tag_function::BlobFunction::new_constant(start).to_bytes();
                 let confirm_disable = existing.iter().any(|(_, animated)| {
                     !animated.input_name.is_empty() || !animated.range_name.is_empty()
                         || animated.time_period_in_seconds != 0.0
@@ -642,15 +621,15 @@ pub(in crate::app) fn shader_bitmap_row(
                     confirm_disable,
                     action: ShaderContextAction::AnimatedParameter(ShaderOp {
                         animated_block_path: animated_block_path.clone(),
-                        output_type_index: *kind as i32,
-                        initial_function_hex: hex.to_string(),
+                        output_type_index: kind as i32,
+                        initial_function_hex: hex,
                         wrapper_fields: Vec::new(),
                     }),
                 });
             }
         } else {
             let parameters_block_path = append_field_path(edit_prefix, "parameters");
-            for (kind, suffix, hex) in BITMAP_TRANSFORM_TYPES {
+            for &(kind, suffix, start) in BITMAP_TRANSFORM_TYPES {
                 items.push(ShaderContextItem {
                     label: suffix.replace('_', " "),
                     disable: None,
@@ -660,8 +639,8 @@ pub(in crate::app) fn shader_bitmap_row(
                         parameter_name: parameter.parameter_name.clone(),
                         initial_fields: vec![shader_parameter_type_initial_field(parameter_type_index)],
                         animated_parameters: vec![ShaderParamInitialAnimated {
-                            output_type_index: *kind as i32,
-                            initial_function_hex: hex.to_string(),
+                            output_type_index: kind as i32,
+                            initial_function_hex: constant_function_hex(start),
                             wrapper_fields: Vec::new(),
                         }],
                     }),
