@@ -543,7 +543,7 @@ impl Baboon {
         let key = entry.key.clone();
         let folder_seeds = self.model.kits[self.model.active].folder_seeds();
         if let Some(source) = self.source_mut() {
-            register_created_tag_in_source(source, entry, &folder_seeds);
+            source.upsert_entry(entry, &folder_seeds);
         }
         self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
         // Keyed by entry, so a stale index would answer searches without the
@@ -674,41 +674,6 @@ pub(in crate::app) fn container_wrapper_path(
         return Some((resolved.container, resolved.rel_path));
     }
     Some((container, swapped))
-}
-
-/// Walk up from a resolved `Paks` directory to the folder a user would have
-/// picked to open it.
-///
-/// Sessions written before the chosen folder was recorded hold the inner path,
-/// and restoring from it remembers *that* as a recent folder -- so "Paks"
-/// reappeared after every restart however often it was removed. Walking up
-/// while the parent still resolves to the same directory undoes that without
-/// assuming a particular layout.
-pub(in crate::app) fn install_root_for_paks(paks_dir: &Path) -> PathBuf {
-    // The two layouts `find_paks_dir` looks for directly, in its own order.
-    // Probing it instead would walk too far: it also *searches* four levels
-    // down, so distant ancestors resolve to this same directory and the walk
-    // would climb out of the install entirely.
-    for suffix in [
-        ["Meteorite", "Content", "Paks"].as_slice(),
-        ["Content", "Paks"].as_slice(),
-    ] {
-        let mut candidate = paks_dir;
-        let matched = suffix.iter().rev().all(|expected| {
-            let hit = candidate
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case(expected));
-            if hit && let Some(parent) = candidate.parent() {
-                candidate = parent;
-            }
-            hit
-        });
-        if matched {
-            return candidate.to_path_buf();
-        }
-    }
-    paks_dir.to_path_buf()
 }
 
 /// Normalize a user-entered container tag path into its container-relative
@@ -863,14 +828,6 @@ pub(in crate::app) fn strip_content_root(rel: &str) -> &str {
         .into_iter()
         .find_map(|prefix| crate::core::tag_path::strip_prefix_ignore_ascii_case(rel, prefix))
         .unwrap_or(rel)
-}
-
-pub(in crate::app) fn register_created_tag_in_source(
-    source: &mut LoadedSourceData,
-    entry: TagEntry,
-    pending_folders: &[String],
-) {
-    source.upsert_entry(entry, pending_folders);
 }
 
 impl NewTagDialog {
@@ -1465,32 +1422,6 @@ mod tests {
             pick_container_template(entries.iter(), group_tag_of("collision_model")).is_none(),
             "an unsaved tag has no .uasset to donate"
         );
-    }
-
-    /// A session written before the chosen folder was recorded holds the
-    /// resolved `Paks` directory. Restoring from it put that directory back
-    /// into the recents list on every launch, which is how "Paks" kept
-    /// reappearing however often it was removed.
-    #[test]
-    fn a_paks_directory_walks_back_up_to_the_opened_folder() {
-        let root = crate::core::test_kits::unique_temp_path("paks");
-        let paks = root.join("Meteorite").join("Content").join("Paks");
-        std::fs::create_dir_all(&paks).unwrap();
-        // `find_paks_dir` needs a container present to recognise the folder.
-        std::fs::write(paks.join("pakchunk0-WinGDK.utoc"), []).unwrap();
-
-        assert_eq!(super::install_root_for_paks(&paks), root);
-        // Already the opened folder: nothing to strip.
-        assert_eq!(super::install_root_for_paks(&root), root);
-        // The shorter layout the resolver also accepts.
-        assert_eq!(
-            super::install_root_for_paks(&root.join("Content").join("Paks")),
-            root
-        );
-        // An unfamiliar layout is left exactly as it is rather than guessed at.
-        let odd = root.join("somewhere").join("Paks");
-        assert_eq!(super::install_root_for_paks(&odd), odd);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

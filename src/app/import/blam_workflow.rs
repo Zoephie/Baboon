@@ -6,7 +6,6 @@
 //! in `blam-tags`.
 
 use super::*;
-use crate::app::tag_ops::new_tag::register_created_tag_in_source;
 
 /// Everything the worker needs, snapshotted on the UI thread so the job never
 /// reads `Baboon` state.
@@ -199,7 +198,7 @@ impl Baboon {
         for (entry, tag) in created {
             let key = entry.key.clone();
             if let Some(source) = self.model.kits[kit_index].source.as_mut() {
-                register_created_tag_in_source(source, entry, &folder_seeds);
+                source.upsert_entry(entry, &folder_seeds);
             }
             // An open re-imported tag would keep showing -- and could save --
             // the bytes from before the import. A clean one takes the new file;

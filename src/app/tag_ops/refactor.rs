@@ -323,9 +323,7 @@ impl Baboon {
         else {
             return;
         };
-        if duplicate::name_operation_route(operation)
-            == duplicate::NameOperationRoute::InPlaceDuplicateConfirmation
-        {
+        if matches!(operation, TagNameOperation::Duplicate) {
             self.begin_duplicate_tag();
             return;
         }

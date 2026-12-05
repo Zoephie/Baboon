@@ -559,11 +559,6 @@ pub(in crate::app) struct ContainerRenameMove<'a> {
     /// Whether the container this landed in is a mod rather than one of the
     /// game's own packs, which is what the shipped index records.
     pub(in crate::app) is_mod: bool,
-    /// Whether the write left an old→new redirect in the container header. When
-    /// it did, the old logical path stays *resolvable* even though it stops
-    /// being *browsable*, and Baboon's own reference index has to say the same
-    /// thing or in-app navigation breaks where the game still works.
-    pub(in crate::app) redirect: bool,
 }
 
 /// Move a renamed tag through the mounted source: its indices, its entry, the
@@ -596,19 +591,9 @@ pub(in crate::app) fn apply_container_rename_source_state(
             container_duplicate_index_key(request.group_tag, request.new_ubulk_path)
                 .ok_or("Rename completed with an invalid container destination path")?;
         let index = Arc::make_mut(index);
-        if request.redirect {
-            // Mirrors what the container header now says: a reference to the
-            // old path still resolves, and it resolves to the tag's new home.
-            // The browser draws from `entries`, not from this, so the old path
-            // stays resolvable without becoming visible again.
-            index.insert(
-                old_index_key,
-                request.container,
-                request.new_ubulk_path.to_owned(),
-            );
-        } else {
-            index.remove(&old_index_key);
-        }
+        // No redirect is written (see `run_container_rename`), so nothing
+        // claims the old path still resolves.
+        index.remove(&old_index_key);
         index.insert(
             new_index_key,
             request.container,
@@ -1015,9 +1000,6 @@ impl Baboon {
                 old_ubulk_path: &result.old_ubulk_path,
                 new_ubulk_path: &result.new_ubulk_path,
                 is_mod: result.is_mod,
-                // No redirect was written, so nothing should claim the old
-                // path still resolves. See `run_container_rename`.
-                redirect: false,
             };
             if let Err(error) = apply_container_rename_source_state(
                 source,
@@ -1878,7 +1860,7 @@ mod tests {
         }
     }
 
-    fn move_request(redirect: bool) -> ContainerRenameMove<'static> {
+    fn move_request() -> ContainerRenameMove<'static> {
         ContainerRenameMove {
             container: 0,
             group_tag: GROUP,
@@ -1888,7 +1870,6 @@ mod tests {
             old_ubulk_path: OLD_UBULK,
             new_ubulk_path: NEW_UBULK,
             is_mod: false,
-            redirect,
         }
     }
 
@@ -1911,12 +1892,12 @@ mod tests {
         (index, packages, shipped)
     }
 
-    fn apply(source: &mut LoadedSourceData, redirect: bool) {
+    fn apply(source: &mut LoadedSourceData) {
         apply_container_rename_source_state(
             source,
             OLD_KEY,
             &entry(NEW_KEY, "objects\\vehicles\\scorpion", NEW_UBULK),
-            &move_request(redirect),
+            &move_request(),
             &[],
         )
         .expect("the fixture is a container source");
@@ -1925,7 +1906,7 @@ mod tests {
     #[test]
     fn the_tag_leaves_its_old_path_and_arrives_at_the_new_one() {
         let mut source = source_with_one_tag();
-        apply(&mut source, false);
+        apply(&mut source);
 
         let (index, packages, shipped) = indices(&source);
         assert_eq!(
@@ -1955,7 +1936,7 @@ mod tests {
             };
             Arc::make_mut(packages).insert(NEW_PACKAGE.to_ascii_lowercase(), 0, OLD_UASSET.to_owned());
         }
-        apply(&mut source, false);
+        apply(&mut source);
         let (_, packages, _) = indices(&source);
         assert_eq!(
             packages.lookup(NEW_PACKAGE),
@@ -1964,35 +1945,13 @@ mod tests {
         );
     }
 
-    /// A redirect makes the old path still *resolve*; it does not make it
-    /// *browsable*. Mirroring that in Baboon's own index is what keeps in-app
-    /// reference navigation agreeing with what the game will do.
-    #[test]
-    fn a_redirect_leaves_the_old_reference_resolving_to_the_new_home() {
-        let mut source = source_with_one_tag();
-        apply(&mut source, true);
-
-        let (index, _, _) = indices(&source);
-        assert_eq!(
-            index.lookup(GROUP, "objects\\vehicles\\warthog"),
-            Some((0, NEW_UBULK)),
-            "a reference to the old path follows the tag"
-        );
-        assert_eq!(
-            index.lookup(GROUP, "objects\\vehicles\\scorpion"),
-            Some((0, NEW_UBULK))
-        );
-        // Resolvable, but gone from the browser, which draws from `entries`.
-        assert!(source.entries.iter().all(|entry| entry.key != OLD_KEY));
-    }
-
     /// The browser draws a folder in entry-vector order, so an entry pushed onto
     /// the end lands at the bottom of its folder rather than where the user will
     /// look for it.
     #[test]
     fn the_renamed_entry_is_filed_in_order_rather_than_appended() {
         let mut source = source_with_one_tag();
-        apply(&mut source, false);
+        apply(&mut source);
         let paths: Vec<&str> = source
             .entries
             .iter()
@@ -2020,7 +1979,7 @@ mod tests {
         };
         index.set_tag_dependencies(OLD_KEY.to_owned(), [target.clone()]);
         source.reverse_dependencies = Some(index);
-        apply(&mut source, false);
+        apply(&mut source);
         let index = source.reverse_dependencies.as_ref().expect("the index is kept");
         assert!(!index.contains_tag(OLD_KEY));
         assert_eq!(index.dependencies_of(NEW_KEY), std::slice::from_ref(&target));
@@ -2036,7 +1995,7 @@ mod tests {
     #[test]
     fn renaming_inside_a_mod_leaves_the_shipped_index_alone() {
         let mut source = source_with_one_tag();
-        let mut request = move_request(false);
+        let mut request = move_request();
         request.is_mod = true;
         apply_container_rename_source_state(
             &mut source,
