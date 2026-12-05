@@ -42,9 +42,9 @@ pub(super) fn find_snapshot(
     Arc::new(FindRenderSnapshot {
         query: query.to_owned(), match_case: false, whole_word: false, active,
         matching_cells: Arc::new([(tag_key.to_owned(), String::new(), kind)].into_iter().collect()),
-        string_context: Some(StringFindContext { selected: BTreeSet::new(), kit: KitId(1), tag_key: tag_key.to_owned(),
+        string_context: Some(std::sync::Arc::new(StringFindContext { selected: BTreeSet::new(), kit: KitId(1), tag_key: tag_key.to_owned(),
             scope: "test".to_owned(), game: Some(GameId::Halo3), definitions_root: None, language: 0,
-            languages: languages.iter().map(|language| (*language).to_owned()).collect(), has_ids: true, editor_active: true }),
+            languages: languages.iter().map(|language| (*language).to_owned()).collect(), has_ids: true, editor_active: true })),
         filter_results: true,
     })
 }

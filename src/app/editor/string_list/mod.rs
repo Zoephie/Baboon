@@ -17,7 +17,7 @@ use blam_tags::string_list::{
 
 use crate::core::document::ops::StringListOp;
 use crate::app::export::string_lists::StringStoragePresentation;
-use crate::app::search::{StringFindContext, FindOccurrence, FindMatchingCells, string_find_context_id, string_find_jump_id, string_find_ranges};
+use crate::app::search::{StringFindContext, FindOccurrence, FindMatchingCells, publish_string_find_context, string_find_context, string_find_jump_id, string_find_ranges};
 
 use egui_extras::{Column, TableBuilder};
 use crate::app::ui_kit::autoscroll::AutoscrollTable;
@@ -510,12 +510,11 @@ pub(in crate::app) fn publish_find_context(ui: &Ui, kit: KitId, edit: &FieldEdit
         definitions_root: edit.definitions_root.map(Path::to_path_buf), language,
         languages: cache.list.languages.iter().map(|language| language.name.clone()).collect(),
         has_ids: cache.list.storage.has_ids(), editor_active };
-    let id = string_find_context_id(kit, edit.tag_key);
-    let other_pane = ui.data(|data| data.get_temp::<StringFindContext>(id)).is_some_and(|previous| previous.scope != context.scope);
+    let other_pane = string_find_context(ui.ctx(), kit, edit.tag_key).is_some_and(|previous| previous.scope != context.scope);
     // In split views retain the last interacted pane instead of whichever
     // duplicate happened to render last.
     if !other_pane || ui.rect_contains_pointer(ui.max_rect()) {
-        ui.data_mut(|data| data.insert_temp(id, context));
+        publish_string_find_context(ui.ctx(), edit.tag_key, context);
     }
 }
 

@@ -1025,7 +1025,7 @@ impl Baboon {
             self.search.find.progress.jump_on_results = false;
         }
         if let Some(context) = &self.search.find.string_context
-            && let Some(latest) = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(context.kit, &context.tag_key))) {
+            && let Some(latest) = string_find_context(ctx, context.kit, &context.tag_key) {
                 self.search.find.string_context = Some(latest);
             }
         if self.search.find.open && self.search.find.replace_mode {

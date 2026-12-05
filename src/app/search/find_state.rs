@@ -251,7 +251,7 @@ pub(in crate::app) struct FindDialogState {
     /// What Find searches for, as the window edits it: held whole, so a
     /// run, capture or filter compares against it in place.
     pub(in crate::app) query: FindQuery,
-    pub(in crate::app) string_context: Option<StringFindContext>,
+    pub(in crate::app) string_context: Option<std::sync::Arc<StringFindContext>>,
     pub(in crate::app) filter_results: bool,
     pub(in crate::app) filter_run: Option<FindFilterRun>,
     pub(in crate::app) occurrences: FindHits,
@@ -472,7 +472,7 @@ pub(in crate::app) struct FindFilterRun {
     pub(in crate::app) kit: crate::app::kits::KitId,
     pub(in crate::app) selected_tag: Option<String>,
     pub(in crate::app) cells: std::sync::Arc<FindMatchingCells>,
-    pub(in crate::app) context: Option<StringFindContext>,
+    pub(in crate::app) context: Option<std::sync::Arc<StringFindContext>>,
 }
 
 /// What Find searches for, as the Find window edits it.
@@ -499,7 +499,7 @@ impl FindQuery {
 
 pub(in crate::app) struct StringSelectionRun {
     pub(in crate::app) query: FindQuery,
-    pub(in crate::app) context: StringFindContext,
+    pub(in crate::app) context: std::sync::Arc<StringFindContext>,
     /// The document's content stamp when the rows were read.
     pub(in crate::app) document_stamp: crate::core::document::ContentStamp,
     pub(in crate::app) document_id: u64,
@@ -621,7 +621,7 @@ pub(in crate::app) struct FindRenderSnapshot {
     pub(in crate::app) whole_word: bool,
     pub(in crate::app) active: Option<FindOccurrence>,
     pub(in crate::app) matching_cells: std::sync::Arc<FindMatchingCells>,
-    pub(in crate::app) string_context: Option<StringFindContext>,
+    pub(in crate::app) string_context: Option<std::sync::Arc<StringFindContext>>,
     pub(in crate::app) filter_results: bool,
 }
 

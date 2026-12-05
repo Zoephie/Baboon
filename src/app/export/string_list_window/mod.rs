@@ -5,7 +5,7 @@ use super::string_lists::*;
 use blam_tags::string_list::{self as strings, Storage, StringList};
 use crate::app::editor::UndoStep;
 use crate::core::document::apply::DeferredOps;
-use crate::app::search::{StringFindContext, string_find_context_id};
+use crate::app::search::string_find_context;
 use super::string_transfer::*;
 
 mod transfer_ui;
@@ -93,7 +93,7 @@ impl Baboon {
         }
         let Some(list) = strings::read_string_list(&self.model.kits[kit].parsed_tags[key].tag) else { return; };
         let stamp = self.model.kit_stamp();
-        let language = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(stamp.kit, key)))
+        let language = string_find_context(ctx, stamp.kit, key)
             .map_or(0, |context| context.language).min(list.languages.len().saturating_sub(1));
         let directory = self.model.kit_layout_for(kit).map(|layout| layout.data);
         self.dialogs.open(StringTransferWindow {
@@ -370,11 +370,11 @@ mod tests {
         assert_eq!(*doc.journal.undo(&doc.tag).unwrap().0, before);
         fs::remove_dir_all(directory).unwrap();
         // Opening options requires no native picker and preserves the selected language.
-        ctx.data_mut(|data| data.insert_temp(string_find_context_id(stamp.kit, &key), StringFindContext {
+        crate::app::search::publish_string_find_context(&ctx, &key, crate::app::search::StringFindContext {
             selected: Default::default(),
             kit: stamp.kit, tag_key: key.clone(), scope: "test".to_owned(), game: Some(GameId::Halo3),
             definitions_root: None, language: 1, languages: Vec::new(), has_ids: true, editor_active: true,
-        }));
+        });
         app.open_string_transfer(&key, false, &ctx);
         assert_eq!(app.dialogs.get::<StringTransferWindow>().unwrap().language, Some(1));
     }

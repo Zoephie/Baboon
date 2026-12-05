@@ -194,7 +194,7 @@ impl Baboon {
     pub(in crate::app) fn set_find_mode(&mut self, replace: bool, ctx: &egui::Context) {
         if replace
             && let Some(context) = &self.search.find.string_context
-                && let Some(latest) = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(context.kit, &context.tag_key))) {
+                && let Some(latest) = string_find_context(ctx, context.kit, &context.tag_key) {
                     self.search.find.string_context = Some(latest);
                 }
         let default_selection = replace && self.search.find.query.strings.is_some()
@@ -1031,11 +1031,11 @@ mod tests {
             let key = fixture.open(&mut app, "hud_messages.multilingual_unicode_string_list");
             let ctx = egui::Context::default();
             let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
-            app.search.find.string_context = Some(StringFindContext {
+            app.search.find.string_context = Some(std::sync::Arc::new(StringFindContext {
                 selected: Default::default(), kit: app.model.active_kit_id(), tag_key: key.clone(), scope: "h2-repro".into(),
                 game: Some(GameId::Halo2), definitions_root: None, language: 0,
                 languages: list.languages.iter().map(|language| language.name.clone()).collect(), has_ids: true, editor_active: true,
-            });
+            }));
             app.search.find.query.strings = Some(StringFindOptions { ids: false, ..Default::default() });
             app.search.find.query.text = "&plasma_sword".into();
             app.open_find();
@@ -1194,7 +1194,7 @@ mod tests {
         strings::apply_string_list_edits(&mut tag,Some(GameId::HaloCe),&[strings::StringListEdit::Insert {at:0,entries:vec![strings::StringEntry {id:Some("pickup".into()),texts:vec![Some("Hold %{18} %{32}".into())]}]}]).unwrap();
         std::fs::write(fixture.path("messages.hud_message_text"),tag.write_to_bytes().unwrap()).unwrap();
         let mut app=Baboon::for_test(); fixture.install(&mut app); let key=fixture.open(&mut app,"messages.hud_message_text"); let ctx=egui::Context::default();
-        app.search.find.string_context=Some(StringFindContext {selected:Default::default(),kit:app.model.active_kit_id(),tag_key:key.clone(),scope:"hud-test".into(),game:Some(GameId::HaloCe),definitions_root:None,language:0,languages:vec!["Text".into()],has_ids:true,editor_active:true});
+        app.search.find.string_context=Some(std::sync::Arc::new(StringFindContext {selected:Default::default(),kit:app.model.active_kit_id(),tag_key:key.clone(),scope:"hud-test".into(),game:Some(GameId::HaloCe),definitions_root:None,language:0,languages:vec!["Text".into()],has_ids:true,editor_active:true}));
         app.search.find.query.strings=Some(StringFindOptions {ids:false,..Default::default()}); app.search.find.query.text="%action".into(); app.search.find.replacement="%jump".into();
         app.open_find(); app.set_find_mode(true,&ctx);
         let before=app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
@@ -1610,7 +1610,7 @@ mod tests {
         fixture.install(&mut app);
         let key = fixture.open(&mut app, "ui/strings.multilingual_unicode_string_list");
         let ctx = egui::Context::default();
-        app.search.find.string_context = Some(StringFindContext {
+        app.search.find.string_context = Some(std::sync::Arc::new(StringFindContext {
             selected: [0].into_iter().collect(),
             kit: app.model.active_kit_id(),
             tag_key: key.clone(),
@@ -1621,7 +1621,7 @@ mod tests {
             languages: vec!["English".into(), "French".into()],
             has_ids: true,
             editor_active: true,
-        });
+        }));
         app.search.find.query.strings = Some(StringFindOptions {
             ids: false,
             ..Default::default()
@@ -1705,9 +1705,9 @@ mod tests {
     fn opening_replace_defaults_to_multiple_selected_string_rows() {
         for count in [0, 1, 2] {
             let (mut app, _fixture, ctx, key) = strings_fixture("replace-selection-default");
-            let mut context = app.search.find.string_context.clone().unwrap();
+            let mut context = StringFindContext::clone(app.search.find.string_context.as_ref().unwrap());
             context.selected = (0..count).collect();
-            ctx.data_mut(|data| data.insert_temp(string_find_context_id(context.kit, &key), context));
+            publish_string_find_context(&ctx, &key, context);
             app.search.find.close();
             app.search.find.query.strings = None;
             app.search.find.string_context = None;
@@ -1724,9 +1724,9 @@ mod tests {
         app.run_replace_find(&ctx);
         app.search.find.filter_results = true;
         let look_in = app.search.find.find_look_in;
-        let mut context = app.search.find.string_context.clone().unwrap();
+        let mut context = StringFindContext::clone(app.search.find.string_context.as_ref().unwrap());
         context.selected = [0, 1].into_iter().collect();
-        ctx.data_mut(|data| data.insert_temp(string_find_context_id(context.kit, &key), context));
+        publish_string_find_context(&ctx, &key, context);
         app.apply_app_action(crate::app::shell::AppAction::OpenReplace, &ctx);
         assert!(app.search.find.query.strings.as_ref().unwrap().selected_rows);
         assert!(app.search.find.filter_results && !app.search.find.replace_needs_refresh());
@@ -1745,9 +1745,9 @@ mod tests {
                 }] } }], ..Default::default()
         }, UndoStep::Own);
         app.set_find_mode(false, &ctx);
-        let mut context = app.search.find.string_context.clone().unwrap();
+        let mut context = StringFindContext::clone(app.search.find.string_context.as_ref().unwrap());
         context.selected = [0, 1].into_iter().collect();
-        ctx.data_mut(|data| data.insert_temp(string_find_context_id(context.kit, &key), context));
+        publish_string_find_context(&ctx, &key, context);
         app.refresh_find(&ctx);
         assert_eq!(app.search.find.occurrences.len(), 4);
         app.search.find.active = Some(3);

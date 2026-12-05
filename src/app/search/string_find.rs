@@ -3,8 +3,33 @@
 use super::*;
 use blam_tags::string_list::{self as strings, StringList, TextSyntax};
 
-pub(in crate::app) fn string_find_context_id(kit: KitId, key: &str) -> egui::Id {
+/// Where a Strings Editor pane publishes its string context for Find. Only
+/// [`string_find_context`] and [`publish_string_find_context`] use it, so the
+/// one type stored there is the one every reader asks for: a reader asking for
+/// another would find nothing, and say nothing.
+fn string_find_context_id(kit: KitId, key: &str) -> egui::Id {
     egui::Id::unique(("string find context", kit, key))
+}
+
+/// The string context the Strings Editor last published for `key` in `kit`,
+/// shared: Find reads it every frame, and a copy of its selection and
+/// language names each time cost a set and a list.
+pub(in crate::app) fn string_find_context(
+    ctx: &egui::Context,
+    kit: KitId,
+    key: &str,
+) -> Option<std::sync::Arc<StringFindContext>> {
+    ctx.data(|data| data.get_temp::<std::sync::Arc<StringFindContext>>(string_find_context_id(kit, key)))
+}
+
+/// Publish `context` as the string context for `key` in its kit.
+pub(in crate::app) fn publish_string_find_context(
+    ctx: &egui::Context,
+    key: &str,
+    context: impl Into<std::sync::Arc<StringFindContext>>,
+) {
+    let context = context.into();
+    ctx.data_mut(|data| data.insert_temp(string_find_context_id(context.kit, key), context));
 }
 
 pub(in crate::app) fn string_find_jump_id(scope: &str, key: &str) -> egui::Id {
@@ -188,7 +213,7 @@ impl Baboon {
     pub(in crate::app) fn run_selected_string_find(&mut self, ctx: &egui::Context) {
         // Include selected rows hidden by the current results filter.
         if let Some(context) = &self.search.find.string_context
-            && let Some(latest) = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(context.kit, &context.tag_key))) {
+            && let Some(latest) = string_find_context(ctx, context.kit, &context.tag_key) {
             self.search.find.string_context = Some(latest);
         }
         let find = &self.search.find;
@@ -273,7 +298,7 @@ impl Baboon {
             kept += 1;
             true
         });
-        run.context.selected = run.context.selected.iter().filter_map(|&old| mapping.get(old).copied().flatten()).collect();
+        std::sync::Arc::make_mut(&mut run.context).selected = run.context.selected.iter().filter_map(|&old| mapping.get(old).copied().flatten()).collect();
         run.rows = rows;
         run.document_stamp = stamp;
         run.changed = true;
@@ -324,6 +349,19 @@ mod tests {
     use crate::app::loose_fixture::{LooseKit, PromptDriver};
     use crate::core::bundled::locate_definitions_root;
     use blam_tags::string_list::{StringEntry, StringListEdit};
+
+    /// A published string context is read back shared, not copied, and
+    /// only under its own kit and tag.
+    #[test]
+    fn a_published_string_context_is_read_back_shared() {
+        let ctx = egui::Context::default();
+        let published = std::sync::Arc::new(context("strings", KitId(1)));
+        publish_string_find_context(&ctx, "strings", published.clone());
+        let read = string_find_context(&ctx, KitId(1), "strings").expect("the published context");
+        assert!(std::sync::Arc::ptr_eq(&read, &published));
+        assert!(string_find_context(&ctx, KitId(2), "strings").is_none());
+        assert!(string_find_context(&ctx, KitId(1), "other").is_none());
+    }
 
     fn context(key: &str, kit: KitId) -> StringFindContext {
         StringFindContext {
@@ -442,7 +480,7 @@ mod tests {
         let key = fixture.open(&mut app, "ui/strings.multilingual_unicode_string_list");
         let ctx = egui::Context::default();
         let mut cx = context(&key, app.model.active_kit_id());
-        ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx.clone()));
+        publish_string_find_context(&ctx, &key, cx.clone());
         app.search.find.query.within = FindWithin::OpenTags;
         app.search.find.query.text = "Find".to_owned();
         app.open_find_in_context(&ctx);
@@ -457,7 +495,7 @@ mod tests {
         );
         app.search.find.query.strings.as_mut().unwrap().ids = false;
         cx.language = 1;
-        ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx.clone()));
+        publish_string_find_context(&ctx, &key, cx.clone());
         app.refresh_find(&ctx);
         assert_eq!(app.search.find.occurrences.len(), 1);
         assert_eq!(
@@ -492,7 +530,7 @@ mod tests {
             "document edits invalidate results"
         );
         cx.editor_active = false;
-        ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx));
+        publish_string_find_context(&ctx, &key, cx);
         app.open_find_in_context(&ctx);
         assert!(
             app.search.find.query.strings.is_none(),
@@ -520,7 +558,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut cx = context(&key, app.model.active_kit_id());
         cx.selected.insert(0);
-        ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx));
+        publish_string_find_context(&ctx, &key, cx);
         app.search.find.query.text = "Find".to_owned();
         app.open_find_in_context(&ctx);
         app.search.find.query.strings.as_mut().unwrap().selected_rows = true;
@@ -570,7 +608,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut cx = context(&key, app.model.active_kit_id());
         cx.selected.insert(0);
-        ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx));
+        publish_string_find_context(&ctx, &key, cx);
         app.search.find.query.text = "Find".to_owned();
         app.open_find_in_context(&ctx);
         app.search.find.query.strings.as_mut().unwrap().selected_rows = true;
@@ -615,7 +653,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut cx = context(&key, app.model.active_kit_id());
         cx.selected.insert(0);
-        let publish = |cx: &StringFindContext| ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx.clone()));
+        let publish = |cx: &StringFindContext| publish_string_find_context(&ctx, &key, cx.clone());
         publish(&cx);
         app.search.find.query.text = "Find".to_owned();
         app.open_find_in_context(&ctx);
@@ -662,7 +700,7 @@ mod tests {
     fn familiar_find_window_exposes_only_string_options_in_string_mode() {
         let mut app = Baboon::for_test();
         app.search.find.query.strings = Some(StringFindOptions::default());
-        app.search.find.string_context = Some(context("strings", app.model.active_kit_id()));
+        app.search.find.string_context = Some(context("strings", app.model.active_kit_id()).into());
         app.open_find();
         let mut driver = PromptDriver::new();
         driver.frame(&mut app, Vec::new());

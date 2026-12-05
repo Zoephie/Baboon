@@ -79,7 +79,7 @@ impl Baboon {
     pub(in crate::app) fn open_find_in_context(&mut self, ctx: &egui::Context) {
         let kit = &self.model.kits[self.model.active];
         let context = kit.selected_key.as_ref().and_then(|key| {
-            ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(kit.id, key)))
+            string_find_context(ctx, kit.id, key)
         }).filter(|context| context.editor_active);
         let strings = context.as_ref().map(|context| {
             let same_tag = self.search.find.string_context.as_ref().is_some_and(|previous| previous.kit == context.kit && previous.tag_key == context.tag_key);
