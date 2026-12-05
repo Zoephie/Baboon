@@ -476,41 +476,13 @@ pub(in crate::app) fn collect_tag_references(
     path_prefix: &str,
     refs: &mut Vec<TagReferenceUse>,
 ) {
-    for field in tag_struct.fields() {
-        let field_path = append_field_path_for(path_prefix, &field);
-        match field.value() {
-            Some(TagFieldData::TagReference(reference)) => {
-                let Some((group_tag, rel_path)) = reference.group_tag_and_name else {
-                    continue;
-                };
-                let rel_path = sanitize_ref_path(&rel_path);
-                if rel_path.is_empty() || rel_path.eq_ignore_ascii_case("none") {
-                    continue;
-                }
-                refs.push(TagReferenceUse {
-                    field_path,
-                    group_tag,
-                    rel_path,
-                });
-                continue;
-            }
-            Some(_) => continue,
-            None => {}
-        }
-        if let Some(nested) = struct_or_resource(&field) {
-            collect_tag_references(nested, &field_path, refs);
-        } else if let Some(block) = field.as_block() {
-            for (index, element) in block.iter().enumerate() {
-                let element_path = format!("{field_path}[{index}]");
-                collect_tag_references(element, &element_path, refs);
-            }
-        } else if let Some(array) = field.as_array() {
-            for (index, element) in array.iter().enumerate() {
-                let element_path = format!("{field_path}[{index}]");
-                collect_tag_references(element, &element_path, refs);
-            }
-        }
-    }
+    visit_tag_references(tag_struct, Some(path_prefix), &mut |field_path, group_tag, rel_path| {
+        refs.push(TagReferenceUse {
+            field_path: field_path.unwrap_or_default(),
+            group_tag,
+            rel_path,
+        });
+    });
 }
 
 /// Collect just the reference *targets* in a tag, without the field-path
@@ -522,7 +494,25 @@ pub(in crate::app) fn collect_tag_dependency_refs(
     tag_struct: TagStruct<'_>,
     refs: &mut Vec<DependencyRef>,
 ) {
+    visit_tag_references(tag_struct, None, &mut |_, group_tag, rel_path| {
+        refs.push(DependencyRef {
+            group_tag,
+            rel_path,
+        });
+    });
+}
+
+/// Every set reference under `tag_struct`, with its sanitized path and, when
+/// `path_prefix` is given, the field path it sits at below that prefix.
+/// Without a prefix no path is built: the dependency index walks every tag
+/// and has no use for them.
+fn visit_tag_references(
+    tag_struct: TagStruct<'_>,
+    path_prefix: Option<&str>,
+    visit: &mut impl FnMut(Option<String>, u32, String),
+) {
     for field in tag_struct.fields() {
+        let field_path = path_prefix.map(|prefix| append_field_path_for(prefix, &field));
         match field.value() {
             Some(TagFieldData::TagReference(reference)) => {
                 let Some((group_tag, rel_path)) = reference.group_tag_and_name else {
@@ -532,24 +522,23 @@ pub(in crate::app) fn collect_tag_dependency_refs(
                 if rel_path.is_empty() || rel_path.eq_ignore_ascii_case("none") {
                     continue;
                 }
-                refs.push(DependencyRef {
-                    group_tag,
-                    rel_path,
-                });
+                visit(field_path, group_tag, rel_path);
                 continue;
             }
             Some(_) => continue,
             None => {}
         }
         if let Some(nested) = struct_or_resource(&field) {
-            collect_tag_dependency_refs(nested, refs);
+            visit_tag_references(nested, field_path.as_deref(), visit);
         } else if let Some(block) = field.as_block() {
-            for element in block.iter() {
-                collect_tag_dependency_refs(element, refs);
+            for (index, element) in block.iter().enumerate() {
+                let element_path = field_path.as_ref().map(|path| format!("{path}[{index}]"));
+                visit_tag_references(element, element_path.as_deref(), visit);
             }
         } else if let Some(array) = field.as_array() {
-            for element in array.iter() {
-                collect_tag_dependency_refs(element, refs);
+            for (index, element) in array.iter().enumerate() {
+                let element_path = field_path.as_ref().map(|path| format!("{path}[{index}]"));
+                visit_tag_references(element, element_path.as_deref(), visit);
             }
         }
     }
