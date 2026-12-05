@@ -156,7 +156,7 @@ fn bare_flare_at() -> H4FlareAt {
         offset_direction: OcclusionOffset::None,
         inner_scale: 0.0,
         falloff_function: 0,
-        rotation_function: 0,
+        rotation_function: crate::app::model_preview::common::flares::CoronaRotation::None,
         rotation_scale: 0.0,
         time_brightness: None,
         age_brightness: None,
