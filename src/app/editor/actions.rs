@@ -18,20 +18,56 @@ impl Baboon {
         tag_key: &str,
         entry: &TagEntry,
     ) -> Option<std::sync::Arc<crate::core::source::ce_audio::CeSoundBinding>> {
+        match self.ce_sound_package(kit_index, tag_key, entry) {
+            std::ops::ControlFlow::Break(answer) => answer,
+            std::ops::ControlFlow::Continue(package) => self.ce_binding_for_package(kit_index, tag_key, &package),
+        }
+    }
+
+    /// [`Self::ce_sound_binding`] for the kit's own entry with `tag_key`,
+    /// borrowed rather than copied out of the kit first (a tag pane asks every
+    /// frame). `None` when the kit has no such entry.
+    pub(in crate::app) fn ce_sound_binding_for_key(
+        &mut self,
+        kit_index: usize,
+        tag_key: &str,
+    ) -> Option<std::sync::Arc<crate::core::source::ce_audio::CeSoundBinding>> {
+        let flow = {
+            let entry = self.model.kits[kit_index].entry_for_key(tag_key)?;
+            self.ce_sound_package(kit_index, tag_key, entry)
+        };
+        match flow {
+            std::ops::ControlFlow::Break(answer) => answer,
+            std::ops::ControlFlow::Continue(package) => self.ce_binding_for_package(kit_index, tag_key, &package),
+        }
+    }
+
+    /// What [`Self::ce_sound_binding`] can answer without walking anything:
+    /// `Break` with the answer (not a sound, a cached binding, not in a
+    /// container), or `Continue` with the cooked package to walk.
+    fn ce_sound_package(
+        &self,
+        kit_index: usize,
+        tag_key: &str,
+        entry: &TagEntry,
+    ) -> std::ops::ControlFlow<Option<std::sync::Arc<crate::core::source::ce_audio::CeSoundBinding>>, String> {
         use crate::core::source::ce_audio;
+        use std::ops::ControlFlow;
 
         if !crate::app::editor::is_sound_group(entry.group_tag) {
-            return None;
+            return ControlFlow::Break(None);
         }
         if let Some(hit) = self.views[self.model.kits[kit_index].id].caches.ce_sound_bindings.get(tag_key) {
-            return Some(hit.clone());
+            return ControlFlow::Break(Some(hit.clone()));
         }
 
         let TagEntryLocation::Container { rel_path, .. } = &entry.location else {
-            return None;
+            return ControlFlow::Break(None);
         };
-        let package = ce_audio::tag_package_for_rel_path(rel_path)?;
-        self.ce_binding_for_package(kit_index, tag_key, &package)
+        match ce_audio::tag_package_for_rel_path(rel_path) {
+            Some(package) => ControlFlow::Continue(package),
+            None => ControlFlow::Break(None),
+        }
     }
 
     /// The Wwise binding of a `sound` tag reached by *reference* rather than by
@@ -445,6 +481,16 @@ impl Baboon {
         kit_index: usize,
         entry: &TagEntry,
     ) -> Option<std::sync::Arc<DefDocs>> {
+        self.def_docs_for_group(kit_index, entry.group_tag)
+    }
+
+    /// [`Self::def_docs_for_entry`] by the entry's group alone, for a caller
+    /// that holds the entry by borrow from the kit.
+    pub(in crate::app) fn def_docs_for_group(
+        &mut self,
+        kit_index: usize,
+        group_tag: u32,
+    ) -> Option<std::sync::Arc<DefDocs>> {
         let source = self.model.kits[kit_index].source.as_ref()?;
         let root = match &source.source {
             TagSource::LooseFolder {
@@ -455,8 +501,8 @@ impl Baboon {
         let game = source.game?;
         let group = self.model.kits[kit_index]
             .names
-            .name_for(entry.group_tag)
-            .or_else(|| group_tag_to_extension(entry.group_tag))?
+            .name_for(group_tag)
+            .or_else(|| group_tag_to_extension(group_tag))?
             .to_owned();
         // Cache key is the group's own JSON path; the docs themselves merge the
         // whole `parent_tag` inheritance chain (object-family fields live in

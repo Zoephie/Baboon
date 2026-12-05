@@ -128,7 +128,8 @@ struct PokeRequest {
     kit: KitId,
     key: String,
     source: TagSource,
-    entries: Vec<TagEntry>,
+    /// Shared with the source, not copied.
+    entries: Arc<Vec<TagEntry>>,
     entry: TagEntry,
     edited_bytes: Vec<u8>,
     prior: Option<LastPoke>,

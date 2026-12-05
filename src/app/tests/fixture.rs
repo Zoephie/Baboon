@@ -75,7 +75,7 @@ pub(in crate::app) fn install_kit_for_game(
         game: GameId::from_id(game),
         tree: crate::core::source::build_tree(&entries),
         group_tree: crate::core::source::build_group_tree(&entries),
-        all_entries: entries.clone(),
+        all_entries: entries.clone().into(),
         entries: entries.into(),
         reverse_dependencies: None,
         initial_tag: None,

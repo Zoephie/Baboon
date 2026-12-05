@@ -256,7 +256,7 @@ mod tests {
             .into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -266,7 +266,7 @@ mod tests {
         assert_eq!(shipped_count_of_group(&source, 0x6269_7064), 2);
 
         // Once a scan fills `all_entries`, that becomes the whole set.
-        source.all_entries = source.entries.to_vec();
+        source.all_entries = source.entries.to_vec().into();
         source.all_entries.push(TagEntry {
             key: "c".to_owned(),
             display_path: "c.weapon".to_owned(),

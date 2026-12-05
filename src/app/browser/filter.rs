@@ -464,7 +464,7 @@ impl FilterCache {
     pub(in crate::app) fn refresh_scoped_async(
         &mut self,
         generation: u64,
-        entries: &[TagEntry],
+        entries: &Arc<Vec<TagEntry>>,
         search: ScopedSearch<'_>,
         keywords: &Arc<std::collections::BTreeMap<String, Vec<String>>>,
         ctx: &egui::Context,
@@ -538,9 +538,10 @@ impl FilterCache {
             return;
         }
         self.pending_since = None;
-        // Clone the source once per revision, then share it across keystrokes.
+        // Share the source's list (not a copy) once per revision, and keep it
+        // across keystrokes.
         if self.snapshot_for != Some(snapshot_for) {
-            self.snapshot = Arc::new(entries.to_vec());
+            self.snapshot = Arc::clone(entries);
             self.snapshot_for = Some(snapshot_for);
         }
         let known_folders = root.and_then(|root| {
@@ -1335,11 +1336,12 @@ mod tests {
         let entries = vec![TagEntry { key: "tag".to_owned(), display_path: "tag.bitmap".to_owned(),
             group_tag: u32::from_be_bytes(*b"bitm"), group_name: None,
             location: crate::core::source::TagEntryLocation::LooseFile("tag.bitmap".into()) }];
+        let entries = Arc::new(entries);
         let ctx = egui::Context::default();
         let keywords = Arc::new(std::collections::BTreeMap::new());
         let mut cache = FilterCache::default();
         cache.refresh_scoped_async(1, &entries, ScopedSearch { query: "tag", groups: false, folder: Path::new(""), root: None, scope: BrowserSearchScope::default() }, &keywords, &ctx);
-        cache.entries = entries.clone();
+        cache.entries = entries.to_vec();
         cache.tree = crate::core::source::build_tree(&cache.entries);
         cache.refresh_scoped_async(2, &entries, ScopedSearch { query: "tag", groups: false, folder: Path::new(""), root: None, scope: BrowserSearchScope::default() }, &keywords, &ctx);
         assert!(cache.is_searching());
@@ -1361,6 +1363,7 @@ mod tests {
                 location: crate::core::source::TagEntryLocation::LooseFile(format!("tag{index}").into()),
             })
             .collect();
+        let entries = Arc::new(entries);
         let keywords = Arc::new(std::collections::BTreeMap::new());
         let ctx = egui::Context::default();
         let mut cache = FilterCache::default();

@@ -439,7 +439,7 @@ mod tests {
             entries: entries.clone().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: entries,
+            all_entries: entries.into(),
             reverse_dependencies: Some(ReverseDependencyIndex::default()),
             initial_tag: None,
             key_hints: Default::default(),

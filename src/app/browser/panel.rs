@@ -271,7 +271,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
             };
 
             set_operation_entries(
-                ui, kit_id, generation, source.full_entry_set(),
+                ui, kit_id, generation, source.shared_full_entry_set(),
                 cx.model.editing_kit_is_read_only(kit_index), !is_loose || source.complete_scan,
             );
             let header_entries = if is_loose {
@@ -404,7 +404,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
                 }
                 pane.filter_cache.refresh_scoped_async(
                     generation,
-                    source.full_entry_set(),
+                    &source.shared_full_entry_set(),
                     ScopedSearch {
                         query: &pane.search_query(),
                         groups: false,
@@ -815,7 +815,7 @@ fn draw_folder_pane_tree(
     } else {
         pane.filter_cache.refresh_scoped_async(
             pane.cached_generation,
-            entries,
+            &source.shared_full_entry_set(),
             ScopedSearch {
                 query: &filter,
                 groups: groups_mode,
@@ -1051,7 +1051,7 @@ fn draw_kit_browser_inner(
     let search_keywords = kit.keywords.snapshot();
     if let Some(source) = kit.source.as_ref() {
         set_operation_entries(
-            ui, kit_id, kit.generation, source.full_entry_set(),
+            ui, kit_id, kit.generation, source.shared_full_entry_set(),
             cx.model.editing_kit_is_read_only(kit_index),
             !source.source.is_loose_folder() || source.complete_scan,
         );
@@ -1304,18 +1304,15 @@ fn draw_kit_browser_inner(
                 let tree_action = if !filter.is_empty() {
                     // Active search renders a memoized, pruned tree. A loose
                     // source waits for its complete background index first.
-                    let entries: &[TagEntry] = if has_all {
-                        &source.all_entries
-                    } else {
-                        &source.entries
-                    };
+                    // The full set when there is one, as `has_all` says.
+                    let entries = source.shared_full_entry_set();
                     if scanning && !has_all {
                         ui.label(RichText::new("Indexing tags…").color(subtle_dark()).small());
                         None
                     } else {
                         view.browser.filter_cache.refresh_scoped_async(
                             kit.generation,
-                            entries,
+                            &entries,
                             ScopedSearch {
                                 query: &filter,
                                 groups: groups_mode,

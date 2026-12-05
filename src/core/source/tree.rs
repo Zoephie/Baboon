@@ -1688,7 +1688,7 @@ mod tests {
             entries: entries.into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: all,
+            all_entries: all.into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),

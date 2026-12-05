@@ -365,8 +365,8 @@ impl Baboon {
         }
         // A loose folder mid-scan lists only the folders browsed so far:
         // searching those would report "none found" for the rest.
-        let base_entries: Vec<TagEntry> = match self.model.listing_entries() {
-            Ok(entries) => entries.to_vec(),
+        let base_entries = match self.model.shared_listing_entries() {
+            Ok(entries) => entries,
             Err(note) => {
                 self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
                     kit: self.model.active_kit_id(),
@@ -379,13 +379,16 @@ impl Baboon {
                 return;
             }
         };
-        let entries: Vec<TagEntry> = if group_filter.is_empty() {
+        let entries: Arc<Vec<TagEntry>> = if group_filter.is_empty() {
             base_entries
         } else {
-            base_entries
-                .into_iter()
-                .filter(|entry| self.model.group_label_matches(entry.group_tag, &group_filter))
-                .collect()
+            Arc::new(
+                base_entries
+                    .iter()
+                    .filter(|entry| self.model.group_label_matches(entry.group_tag, &group_filter))
+                    .cloned()
+                    .collect(),
+            )
         };
         let tag_source = self.model.source().expect("checked").source.clone();
         self.search.field_value_searching = true;
@@ -431,7 +434,7 @@ impl Baboon {
         let tag_source = source.source.clone();
         // An index of a part-scanned loose folder would be marked ready and
         // answer for the whole kit; wait for the full entry set.
-        let Ok(entries) = self.model.listing_entries().map(<[TagEntry]>::to_vec) else {
+        let Ok(entries) = self.model.shared_listing_entries() else {
             return;
         };
         self.model.kits[self.model.active].field_index.mark_building(stamp.generation);

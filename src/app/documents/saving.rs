@@ -916,7 +916,7 @@ mod tests {
             entries: entries.clone().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: entries,
+            all_entries: entries.into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -1229,7 +1229,7 @@ mod tests {
             crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             ..loose_source(&root, Some(game), names, entries.clone())
         });
         let key_of = |group: &[u8; 4]| {
@@ -1300,7 +1300,7 @@ mod tests {
             entries: entries.clone().into(),
             tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
             group_tree: crate::core::source::build_group_tree(&entries),
-            all_entries: entries,
+            all_entries: entries.into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),

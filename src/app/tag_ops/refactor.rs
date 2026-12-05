@@ -99,7 +99,7 @@ impl Baboon {
         let names = self.model.names().clone();
         let existing_all_entries = self
             .model.source()
-            .map(|source| source.all_entries.clone())
+            .map(|source| source.all_entries.shared())
             .unwrap_or_default();
         let existing_reverse_dependencies = self
             .model.source()
@@ -521,7 +521,7 @@ impl Baboon {
         let game = self.model.source().and_then(|source| source.game);
         let all_entries = self
             .model.source()
-            .map(|source| source.all_entries.clone())
+            .map(|source| source.all_entries.shared())
             .unwrap_or_default();
         let reverse_dependencies = self
             .model.source()
@@ -602,7 +602,9 @@ pub(in crate::app) struct RefactorSnapshot<'a> {
     pub(in crate::app) root: &'a Path,
     pub(in crate::app) names: &'a TagNameIndex,
     pub(in crate::app) game: Option<GameId>,
-    pub(in crate::app) all_entries: Vec<TagEntry>,
+    /// Shared with the source it was taken from, not copied; a worker that
+    /// changes it takes its own copy then (see [`merge_refactored_entries`]).
+    pub(in crate::app) all_entries: Arc<Vec<TagEntry>>,
     pub(in crate::app) reverse_dependencies: Option<ReverseDependencyIndex>,
 }
 
@@ -1549,11 +1551,14 @@ pub(in crate::app) fn transform_folder_entries(
 }
 
 pub(in crate::app) fn merge_refactored_entries(
-    mut all_entries: Vec<TagEntry>,
+    all_entries: Arc<Vec<TagEntry>>,
     old_entries: &[TagEntry],
     new_entries: &[TagEntry],
     moved: bool,
 ) -> Vec<TagEntry> {
+    // The source's own list while the source still holds it: copied here, on
+    // the worker, rather than on the UI thread when the job started.
+    let mut all_entries = Arc::unwrap_or_clone(all_entries);
     // Borrowed keys: the sets only answer membership, and cloning every key
     // in the kit into them cost two copies per entry.
     if moved {
@@ -1914,7 +1919,7 @@ mod tests {
             root: &kit.root,
             names: &names,
             game: Some(GameId::Halo3),
-            all_entries: kit.entries(),
+            all_entries: kit.entries().into(),
             reverse_dependencies: None,
         };
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -1968,7 +1973,7 @@ mod tests {
             location: crate::core::source::TagEntryLocation::LooseFile(PathBuf::from(path)),
         };
         let merged = merge_refactored_entries(
-            vec![entry("objects\\Zeta"), entry("objects\\alpha")],
+            vec![entry("objects\\Zeta"), entry("objects\\alpha")].into(),
             &[],
             &[entry("objects\\a\\crate"), entry("objects\\a_b")],
             false,
@@ -2250,7 +2255,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo2),
-                all_entries: kit.entries(),
+                all_entries: kit.entries().into(),
                 reverse_dependencies: Some(kit.index()),
             },
             None,
@@ -2514,7 +2519,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.source().names,
                 game: GameId::from_id(kit.game),
-                all_entries: entries,
+                all_entries: entries.into(),
                 reverse_dependencies: Some(index),
             },
             None,
@@ -2574,7 +2579,7 @@ mod tests {
                             root: &kit.root.clone(),
                             names: &kit.names(),
                             game: Some(GameId::Halo3),
-                            all_entries: entries,
+                            all_entries: entries.into(),
                             reverse_dependencies: Some(index),
                         },
                         None,
@@ -2630,7 +2635,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo3),
-                all_entries: entries,
+                all_entries: entries.into(),
                 reverse_dependencies: Some(index),
             },
             None,
@@ -2792,7 +2797,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo3),
-                all_entries: entries.clone(),
+                all_entries: entries.clone().into(),
                 reverse_dependencies: Some(kit.index()),
             },
             None,
@@ -2843,7 +2848,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo3),
-                all_entries: entries,
+                all_entries: entries.into(),
                 reverse_dependencies: Some(kit.index()),
             },
             None,
@@ -2897,7 +2902,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo3),
-                all_entries: entries,
+                all_entries: entries.into(),
                 reverse_dependencies: Some(index),
             },
             None,
@@ -2948,7 +2953,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo3),
-                all_entries: entries,
+                all_entries: entries.into(),
                 reverse_dependencies: Some(index),
             },
             None,
@@ -2996,7 +3001,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo3),
-                all_entries: entries,
+                all_entries: entries.into(),
                 reverse_dependencies: Some(index),
             },
             None,
@@ -3049,7 +3054,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo3),
-                all_entries: entries,
+                all_entries: entries.into(),
                 reverse_dependencies: Some(index),
             },
             None,
@@ -3166,7 +3171,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo3),
-                all_entries: kit.entries(),
+                all_entries: kit.entries().into(),
                 reverse_dependencies: Some(kit.index()),
             },
             FolderMove { rel_path: &PathBuf::from("objects/props"), destination_parent: &kit.path("levels"), new_name: None, move_folder: true },
@@ -3216,7 +3221,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo3),
-                all_entries: kit.entries(),
+                all_entries: kit.entries().into(),
                 reverse_dependencies: Some(kit.index()),
             },
             FolderMove { rel_path: &PathBuf::from("objects/props"), destination_parent: &picked, new_name: None, move_folder: true },
@@ -3245,7 +3250,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo3),
-                all_entries: entries,
+                all_entries: entries.into(),
                 reverse_dependencies: Some(index),
             },
             FolderMove { rel_path: &PathBuf::from("objects/props"), destination_parent: &kit.path("levels"), new_name: None, move_folder: true },
@@ -3272,7 +3277,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo3),
-                all_entries: kit.entries(),
+                all_entries: kit.entries().into(),
                 reverse_dependencies: Some(kit.index()),
             },
             FolderMove { rel_path: &PathBuf::from("objects/props"), destination_parent: &kit.path("levels"), new_name: None, move_folder: false },

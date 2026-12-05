@@ -297,7 +297,7 @@ pub(in crate::app::tests) fn halo2_bitmap_kit(h: &mut Harness) {
     *source.entries = crate::core::source::scan_folder_subtree_entries(
         &root, std::path::Path::new(""), &source.names,
     ).unwrap();
-    source.all_entries = source.entries.to_vec();
+    source.all_entries = source.entries.to_vec().into();
     source.complete_scan = true;
     h.app.install_loaded_source(source);
 }
@@ -335,7 +335,7 @@ pub(in crate::app::tests) fn container_kit(h: &mut Harness) {
         game: Some(GameId::CampaignEvolved),
         tree: crate::core::source::build_tree(&entries),
         group_tree: crate::core::source::build_group_tree(&entries),
-        all_entries: entries.clone(),
+        all_entries: entries.clone().into(),
         entries: entries.into(),
         reverse_dependencies: None,
         initial_tag: None,

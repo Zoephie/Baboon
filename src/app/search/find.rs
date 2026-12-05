@@ -1240,11 +1240,7 @@ impl Baboon {
         let (signature, fresh) = {
             let kit = &self.model.kits[self.model.active];
             let source = kit.source.as_ref().expect("checked above");
-            let entries = if source.all_entries.is_empty() {
-                &source.entries
-            } else {
-                &source.all_entries
-            };
+            let entries = source.shared_full_entry_set();
             // The kit's id as well as its generation: generations count per
             // kit, so two kits of matching shape could otherwise share a
             // signature and one would show the other's closed-tag hits.
@@ -1269,7 +1265,7 @@ impl Baboon {
             let fresh =
                 (self.search.find.all_signature != Some(signature)).then(|| {
                     let order = entries.iter().map(|entry| entry.key.clone()).collect();
-                    (entries.to_vec(), order)
+                    (entries, order)
                 });
             (signature, fresh)
         };
@@ -1314,7 +1310,7 @@ impl Baboon {
         bundled_group_hierarchy(game)
     }
 
-    fn begin_all_tag_find(&mut self, ctx: egui::Context, entries: Vec<TagEntry>) {
+    fn begin_all_tag_find(&mut self, ctx: egui::Context, entries: std::sync::Arc<Vec<TagEntry>>) {
         let Some(source) = self.model.kits[self.model.active].source.as_ref() else {
             return;
         };
@@ -1348,8 +1344,8 @@ impl Baboon {
                 let mut occurrences = Vec::new();
                 let mut unreadable = 0;
                 let mut docs_by_group = HashMap::new();
-                for (index, entry) in entries.into_iter().enumerate() {
-                    if supports_field_search(&entry, &groups) {
+                for (index, entry) in entries.iter().enumerate() {
+                    if supports_field_search(entry, &groups) {
                         let docs = documentation_source.as_ref().and_then(|(root, game)| {
                             let group = names
                                 .name_for(entry.group_tag)
@@ -1360,7 +1356,7 @@ impl Baboon {
                                     .or_insert_with(|| build_def_docs(root, *game, group)),
                             )
                         });
-                        match crate::core::source::read_entry(&tag_source, &entry) {
+                        match crate::core::source::read_entry(&tag_source, entry) {
                             Ok(tag) => occurrences.extend(collect_find_occurrences(
                                 FindSource { tag: &tag, tag_key: &entry.key, names: &names, docs: docs.map(|docs| &*docs) },
                                 &FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit: None },
@@ -1611,7 +1607,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -1656,7 +1652,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),

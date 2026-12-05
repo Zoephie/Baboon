@@ -149,15 +149,17 @@ pub(super) fn set_operation_entries(
     ui: &Ui,
     kit: KitId,
     generation: u64,
-    entries: &[TagEntry],
+    entries: Arc<Vec<TagEntry>>,
     readonly: bool,
     complete: bool,
 ) {
     let id = egui::Id::unique(("browser_operation_entries", kit));
     let snapshot = ui.data_mut(|data| {
         let value = data.get_temp_mut_or_default::<(u64, Arc<Vec<TagEntry>>)>(id);
+        // Shared with the source, not copied; still kept until the
+        // generation or the count moves, as when it was a copy.
         if value.0 != generation || value.1.len() != entries.len() {
-            *value = (generation, Arc::new(entries.to_vec()));
+            *value = (generation, entries);
         }
         value.1.clone()
     });

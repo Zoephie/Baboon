@@ -2087,7 +2087,7 @@ mod tests {
             tree: crate::core::source::build_tree(&entries),
             group_tree: crate::core::source::build_group_tree(&entries),
             entries: entries.into(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),

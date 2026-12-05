@@ -163,8 +163,8 @@ pub(in crate::app) enum FolderConversionScope {
         /// Every tag in the cache, not just the ones being converted. The rest
         /// is the index a reference resolves through, so working out what the
         /// run left behind does not mean going back to the kit from a worker
-        /// thread.
-        entries: Vec<TagEntry>,
+        /// thread. Shared with the kit, not copied.
+        entries: Arc<Vec<TagEntry>>,
         /// Which of `entries` this run converts.
         seed: CacheSeed,
         /// Where the tags land.
@@ -1447,7 +1447,7 @@ mod tests {
         let destination_root = PathBuf::from("D:/HCEEK/tags");
         let scope = FolderConversionScope::CacheSubtree {
             prefix: String::new(),
-            entries: Vec::new(),
+            entries: Arc::default(),
             seed: CacheSeed::Folder,
             destination: CacheDestination::OwnPath,
         };
@@ -1515,7 +1515,7 @@ mod tests {
         assert_eq!(normalize_conversion_path(&own), expected);
         let scope = FolderConversionScope::CacheSubtree {
             prefix: r"objects\sky".to_owned(),
-            entries: Vec::new(),
+            entries: Arc::default(),
             seed: CacheSeed::Folder,
             destination: CacheDestination::OwnPath,
         };
@@ -1554,7 +1554,7 @@ mod tests {
         let destination_root = PathBuf::from("D:/HREK/tags");
         let scope = |destination: CacheDestination| FolderConversionScope::CacheSubtree {
             prefix: String::new(),
-            entries: Vec::new(),
+            entries: Arc::default(),
             seed: CacheSeed::Folder,
             destination,
         };
@@ -2127,7 +2127,7 @@ mod tests {
                     scope: FolderConversionScope::CacheSubtree {
                         destination: CacheDestination::OwnPath,
                         prefix: prefix.clone(),
-                        entries: loaded.entries.to_vec(),
+                        entries: loaded.entries.shared(),
                         seed,
                     },
                     // The pair the byte order makes real. See

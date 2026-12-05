@@ -182,7 +182,7 @@ pub(in crate::app) fn container_test_source(root: &str, entries: Vec<TagEntry>) 
     LoadedSourceData {
         tree,
         group_tree,
-        all_entries: Vec::new(),
+        all_entries: Vec::new().into(),
         complete_scan: false,
         ..LoadedSourceData::for_test(
             TagSource::IoStoreContainerSet {

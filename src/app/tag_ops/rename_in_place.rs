@@ -1869,7 +1869,7 @@ mod tests {
             entries: entries.into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),

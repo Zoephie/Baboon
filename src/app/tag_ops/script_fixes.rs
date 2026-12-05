@@ -168,7 +168,7 @@ impl ScriptCheck {
         root: PathBuf,
         data: Option<PathBuf>,
         game: Option<GameId>,
-        entries: Vec<TagEntry>,
+        entries: Arc<Vec<TagEntry>>,
         changes: ScriptChanges,
     ) -> Self {
         let kind = changes.kind();
@@ -232,11 +232,7 @@ impl ScriptCheck {
             let TagSource::LooseFolder { root, game, .. } = &source.source else {
                 return ScriptRows::default();
             };
-            let entries = if source.all_entries.is_empty() {
-                source.entries.to_vec()
-            } else {
-                source.all_entries.clone()
-            };
+            let entries = source.shared_full_entry_set();
             let changes = changes(&entries);
             let data = source.kit_layout().map(|layout| layout.data);
             *slot = Some(Self::start(cx.egui, root.clone(), data, *game, entries, changes));
@@ -379,7 +375,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo2),
-                all_entries: kit.entries(),
+                all_entries: kit.entries().into(),
                 reverse_dependencies: Some(kit.index()),
             },
             FolderMove { rel_path: &PathBuf::from("objects/characters/grunt"), destination_parent: &kit.path("objects/characters"), new_name: Some("grunt_v2"), move_folder: true },
@@ -398,7 +394,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo2),
-                all_entries: kit.entries(),
+                all_entries: kit.entries().into(),
                 reverse_dependencies: Some(kit.index()),
             },
             None,
@@ -486,7 +482,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo2),
-                all_entries: kit.entries(),
+                all_entries: kit.entries().into(),
                 reverse_dependencies: Some(kit.index()),
             },
             &[( kit.path("objects/characters/grunt"), kit.path("objects/characters/grunt_v2"), )],

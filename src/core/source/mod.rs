@@ -475,13 +475,72 @@ impl TagSource {
 /// write can forget to.
 #[derive(Clone, Default)]
 pub struct RevisedEntries {
-    list: Vec<TagEntry>,
+    list: SharedEntries,
     revision: u64,
 }
 
 impl RevisedEntries {
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The list itself, shared: a snapshot for a worker or a cache that costs
+    /// one reference count, not a copy. See [`SharedEntries`].
+    pub fn shared(&self) -> Arc<Vec<TagEntry>> {
+        self.list.shared()
+    }
+}
+
+/// An entry list shared by reference count, copied only when written while
+/// something else still holds it.
+///
+/// Snapshots of a source's lists (the browser's filter caches, the refactor,
+/// search and reference workers) were deep copies, four heap strings per tag,
+/// made on the UI thread per generation and per job; on a 60,000-tag kit that
+/// was about 240,000 allocations each time. A snapshot is now
+/// [`Self::shared`], and a write goes through [`Arc::make_mut`]: the source
+/// gets its own copy only if a snapshot is still alive, so a snapshot never
+/// sees a later edit, the same as when it was a copy.
+#[derive(Clone, Default)]
+pub struct SharedEntries(Arc<Vec<TagEntry>>);
+
+impl SharedEntries {
+    /// The list, shared with whoever holds this one.
+    pub fn shared(&self) -> Arc<Vec<TagEntry>> {
+        Arc::clone(&self.0)
+    }
+}
+
+impl From<Vec<TagEntry>> for SharedEntries {
+    fn from(list: Vec<TagEntry>) -> Self {
+        Self(Arc::new(list))
+    }
+}
+
+impl From<Arc<Vec<TagEntry>>> for SharedEntries {
+    fn from(list: Arc<Vec<TagEntry>>) -> Self {
+        Self(list)
+    }
+}
+
+impl<'a> IntoIterator for &'a SharedEntries {
+    type Item = &'a TagEntry;
+    type IntoIter = std::slice::Iter<'a, TagEntry>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl std::ops::Deref for SharedEntries {
+    type Target = Vec<TagEntry>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedEntries {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
     }
 }
 
@@ -512,7 +571,7 @@ impl std::ops::DerefMut for RevisedEntries {
     fn deref_mut(&mut self) -> &mut Self::Target {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.revision = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        &mut self.list
+        &mut *self.list
     }
 }
 
@@ -532,7 +591,7 @@ pub struct LoadedSourceData {
     pub group_tree: TagTree,
     /// Full entry set from a completed background scan (or a loaded cache).
     /// Empty until populated. Groups mode and filtered search read from this.
-    pub all_entries: Vec<TagEntry>,
+    pub all_entries: SharedEntries,
     /// Reverse dependency cache for loose-folder sources. Built lazily by
     /// folder moves so future refactors can touch only dependent tags.
     pub reverse_dependencies: Option<ReverseDependencyIndex>,
@@ -655,7 +714,7 @@ impl LoadedSourceData {
             entries: entries.clone().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: entries,
+            all_entries: entries.into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -824,8 +883,8 @@ impl LoadedSourceData {
     /// The entry with `key`, from `entries` first and then `all_entries`.
     pub fn entry_for_key(&self, key: &str) -> Option<&TagEntry> {
         let list = |which: EntryList| match which {
-            EntryList::Lazy => &self.entries,
-            EntryList::All => &self.all_entries,
+            EntryList::Lazy => &**self.entries,
+            EntryList::All => &**self.all_entries,
         };
         let hint = self
             .key_hints
@@ -876,6 +935,16 @@ impl LoadedSourceData {
             &self.entries
         } else {
             &self.all_entries
+        }
+    }
+
+    /// [`Self::full_entry_set`], shared rather than borrowed, for a snapshot
+    /// that outlives the borrow (a worker, a cache). See [`SharedEntries`].
+    pub fn shared_full_entry_set(&self) -> Arc<Vec<TagEntry>> {
+        if self.all_entries.is_empty() {
+            self.entries.shared()
+        } else {
+            self.all_entries.shared()
         }
     }
 }
@@ -1147,7 +1216,7 @@ mod tests {
             entries: entries.into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries,
+            all_entries: all_entries.into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -1187,6 +1256,29 @@ mod tests {
         source.all_entries.clear();
         assert_eq!(found(&source, "c"), None);
         assert_eq!(found(&source, "missing"), None);
+    }
+
+    /// The lists are shared with snapshots rather than copied into them, and
+    /// a write copies them only then: a snapshot taken before an upsert keeps
+    /// the lists as they were, as it did when it was a copy, and the source
+    /// sees the upsert.
+    #[test]
+    fn a_snapshot_taken_before_an_upsert_does_not_see_it() {
+        let mut source = source(vec![entry("a"), entry("c")], vec![entry("a"), entry("c")]);
+        let lazy = source.entries.shared();
+        let all = source.all_entries.shared();
+        let full = source.shared_full_entry_set();
+        assert!(Arc::ptr_eq(&all, &full), "a snapshot shares the list, not a copy of it");
+
+        source.upsert_entry(entry("b"), &[]);
+
+        let keys = |list: &[TagEntry]| list.iter().map(|entry| entry.key.clone()).collect::<Vec<_>>();
+        assert_eq!(keys(&lazy), ["a", "c"]);
+        assert_eq!(keys(&all), ["a", "c"]);
+        assert_eq!(keys(&full), ["a", "c"]);
+        assert_eq!(keys(&source.entries), ["a", "b", "c"]);
+        assert_eq!(keys(&source.all_entries), ["a", "b", "c"]);
+        assert!(!Arc::ptr_eq(&all, &source.all_entries.shared()));
     }
 
     /// A key found once is found again without scanning, which is the point.
@@ -1277,7 +1369,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),

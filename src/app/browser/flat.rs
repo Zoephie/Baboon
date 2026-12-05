@@ -126,7 +126,7 @@ pub(super) fn draw(
     if searching {
         pane.filter_cache.refresh_scoped_async(
             generation,
-            entries,
+            &source.shared_full_entry_set(),
             ScopedSearch {
                 query: &query,
                 groups: false,
@@ -681,7 +681,7 @@ mod tests {
                             ui,
                             kit,
                             1,
-                            self.source.full_entry_set(),
+                            self.source.shared_full_entry_set(),
                             false,
                             true,
                         );

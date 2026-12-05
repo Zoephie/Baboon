@@ -933,7 +933,7 @@ impl Baboon {
             };
             let root = root.clone();
             let game = *game;
-            let entries = source.full_entry_set().to_vec();
+            let entries = source.shared_full_entry_set();
             let names = self.model.names().clone();
             let dependencies = source.reverse_dependencies.clone();
             let context = self.new_merge_context();
@@ -1364,7 +1364,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: GameId::from_id(kit.game),
-                all_entries: kit.entries(),
+                all_entries: kit.entries().into(),
                 reverse_dependencies: Some(kit.index()),
             },
             roots,
