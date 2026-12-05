@@ -198,3 +198,73 @@ fn a_spawned_effect_hands_on_its_velocity_per_second() {
     let [x, y, z] = spawn.velocity_per_second();
     assert!((x - 3.0).abs() < 1e-4 && y == 0.0 && (z + 6.0).abs() < 1e-4);
 }
+
+/// With `BLAM_TEST_HCEEK`: drawing is no step of the simulation. A tiled
+/// snapshot draws one frame once per tile on the same slot, so drawing a
+/// frame twice and then stepping on must leave the effects' particles and
+/// systems, and the object's particle systems, where drawing it once does:
+/// a system particle's first sprite is picked from a draw seed of its own,
+/// and a particle's undrawn frames count once per clock time.
+#[test]
+fn drawing_a_frame_twice_leaves_the_simulation_where_drawing_it_once_does() {
+    use super::super::particle_systems::CeParticleSystemField;
+    use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
+    use crate::core::game::GameId;
+    let Some(root) = kit_root(GameId::HaloCe) else {
+        return;
+    };
+    let data = kit_preview(
+        &root,
+        GameId::HaloCe,
+        "vehicles\\pelican\\pelican_crashing",
+        "vehicle",
+        *b"vehi",
+    );
+    let effects = &data.preview.ce.effects;
+    let systems = &data.preview.ce.particle_systems;
+    let view = ViewFrame {
+        eye: [-20.0, 0.0, 2.0],
+        forward: [1.0, 0.0, 0.0],
+        right: [0.0, -1.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+    };
+    let inputs = |_| CeObjectInputs {
+        outputs: [1.0; 4],
+        active: [true; 4],
+        change_colors: [[1.0; 3]; 4],
+    };
+    let system_inputs = |_| ([1.0; 4], [true; 4], [[1.0; 3]; 4]);
+    let plays = CeEventPlays::default();
+    // Sprites drawn, and the fields' Debug text after the next frame.
+    let run = |draws: usize, size: f32| {
+        let mut field = CeParticleField::default();
+        let mut pctl = CeParticleSystemField::default();
+        let to = |time| CeAdvanceTo {
+            bones: None,
+            ground: -1000.0,
+            time,
+        };
+        let mut drawn = 0;
+        for frame in 0..40 {
+            let time = 10.0 + frame as f32 / 30.0;
+            field.advance(effects, &plays, inputs, to(time), 0);
+            pctl.advance(systems, system_inputs, None, -1000.0, time, 0);
+            for _ in 0..draws {
+                drawn += field.quads(effects, None, &view, |_, radius| radius * size).len();
+                drawn += field.system_quads(effects, &view, |_| 0.001).len();
+                drawn += pctl.quads(systems, &view, |_| 0.001).len();
+            }
+        }
+        (drawn, format!("{field:?}\n{pctl:?}"))
+    };
+    // Large on screen, and too small to draw, which counts undrawn frames.
+    for size in [1000.0, 0.0] {
+        let (once_drawn, once) = run(1, size);
+        let (twice_drawn, twice) = run(2, size);
+        if size > 0.0 {
+            assert!(once_drawn > 0, "the crashing pelican draws nothing to test with");
+        }
+        assert_eq!(twice_drawn, 2 * once_drawn, "at size {size}");
+        assert!(once == twice, "drawing twice moved the simulation on, at size {size}");
+    }
+}

@@ -137,6 +137,10 @@ pub(crate) struct CeParticleSystemField {
     systems: Vec<CeRunningSystem>,
     /// Seeded at each restart.
     random: CeRandom,
+    /// What drawing picks at random (a particle's first sprite), apart from
+    /// `random`, so that drawing a frame more than once (a tiled snapshot)
+    /// leaves the simulation's draws where they were.
+    draw_random: CeRandom,
 }
 
 /// `randomize_particle_variables`: scale, rates and alpha at random, the
@@ -212,6 +216,7 @@ impl CeParticleSystemField {
     ) {
         if self.systems.len() != systems.len() || self.clock.needs_reset(time) {
             self.random = CeRandom(0x5eed_1234);
+            self.draw_random = CeRandom(0x5eed_d4a4);
             self.systems = systems
                 .iter()
                 .map(|system| new_system(&system.def, true, &mut self.random))
@@ -257,7 +262,7 @@ impl CeParticleSystemField {
         pixel: impl Fn([f32; 3]) -> f32,
     ) -> Vec<CePctlQuad> {
         let mut quads = Vec::new();
-        let mut random = self.random;
+        let mut random = self.draw_random;
         let time = self.clock.last().unwrap_or(0.0);
         for (index, (system, running)) in systems.iter().zip(&mut self.systems).enumerate() {
             let seen = SeenAt {
@@ -267,7 +272,7 @@ impl CeParticleSystemField {
             };
             system_quads(&system.def, running, index, seen, &mut random, &mut quads);
         }
-        self.random = random;
+        self.draw_random = random;
         quads
     }
 }

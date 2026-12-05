@@ -109,6 +109,14 @@ pub(crate) struct CeParticleField {
     random: CeRandom,
     /// The particle systems' draws, seeded at each restart.
     system_random: CeRandom,
+    /// What drawing picks at random (a system particle's first sprite),
+    /// apart from the simulation's seeds, so that how many times a frame is
+    /// drawn (a tiled snapshot draws it once per tile) leaves the
+    /// simulation's draws where they were.
+    draw_random: CeRandom,
+    /// The clock time the particles' undrawn frames were last counted at:
+    /// a frame drawn again at the same time counts once.
+    counted_at: Option<f32>,
 }
 
 /// The object's effects followed by those particles and plays have made,
@@ -225,6 +233,8 @@ impl CeParticleField {
             // Plays made before the restart are not made again.
             self.played.clone_from(&plays.counts);
             self.system_random = CeRandom::seeded(0x5eed_4321);
+            self.draw_random = CeRandom::seeded(0x5eed_d4a3);
+            self.counted_at = None;
             self.tick = 0;
             self.owed = CeTicks::default();
             self.random = CeRandom(0x1234_5678);
@@ -491,7 +501,7 @@ impl CeParticleField {
         let effects = EffectList::new(effects, &self.spawned);
         let mut quads = Vec::new();
         let time = self.tick as f32 * STEP;
-        let random = &mut self.system_random;
+        let random = &mut self.draw_random;
         for (effect, def, running) in &mut self.systems {
             let Some(at) = effects.get(*effect) else {
                 continue;
@@ -533,7 +543,8 @@ impl CeParticleField {
 
     /// `render_particles` and `build_sprite`: each particle's quad, with
     /// what `pixels` says a sphere of a radius at a point covers on screen,
-    /// counting the frames each goes undrawn.
+    /// counting the frames each goes undrawn, once per clock time however
+    /// many times it is drawn there.
     pub(crate) fn quads(
         &mut self,
         effects: &[CeEffectAt],
@@ -551,6 +562,9 @@ impl CeParticleField {
         // its kind drawn with it: sum and count, by effect and kind.
         let mut radii: std::collections::HashMap<(usize, usize), (f32, f32)> =
             std::collections::HashMap::new();
+        let now = self.clock.last();
+        let counting = self.counted_at != now;
+        self.counted_at = now;
         for particle in &mut self.particles {
             let Some(effect) = effects.get(particle.effect) else {
                 continue;
@@ -563,7 +577,9 @@ impl CeParticleField {
             let radius = def.radius_scale(particle.age, particle.lifespan) * particle.radius;
             let diameter = pixels(center, radius);
             if diameter <= def.fade_end_size {
-                particle.undrawn = particle.undrawn.saturating_add(1);
+                if counting {
+                    particle.undrawn = particle.undrawn.saturating_add(1);
+                }
                 continue;
             }
             particle.undrawn = 0;
