@@ -344,7 +344,7 @@ impl Baboon {
         // Index refreshes change the kit generation without replacing its
         // open documents. Captures belong to those documents, not the index.
         let valid = self.search.find.replace_run.as_ref().is_some_and(|run|
-            run.query == self.search.find.query() && run.kit == kit.id
+            self.search.find.query_is(&run.query) && run.kit == kit.id
             && run.selected_tag.as_ref().is_none_or(|key| kit.selected_key.as_ref() == Some(key))
             && run.documents.iter().all(|captured| kit.parsed_tags.get(&captured.key).is_some_and(|doc|
                 doc.id == captured.id && (strings || doc.layout_stamp() == captured.layout))));

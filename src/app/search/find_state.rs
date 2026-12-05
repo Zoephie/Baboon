@@ -495,7 +495,7 @@ impl FindDialogState {
     }
 
     pub(in crate::app) fn replace_needs_refresh(&self) -> bool {
-        self.replace_run.as_ref().is_none_or(|run| run.changed || run.query != self.query())
+        self.replace_run.as_ref().is_none_or(|run| run.changed || !self.query_is(&run.query))
             || self.strings.as_ref().is_some_and(|options| {
                 self.selection_run.as_ref().is_none_or(|run| self.string_context.as_ref().is_none_or(|context|
                     context.kit != run.context.kit || context.tag_key != run.context.tag_key || context.scope != run.context.scope
@@ -505,13 +505,24 @@ impl FindDialogState {
     }
     pub(in crate::app) fn selection_needs_refresh(&self) -> bool {
         self.selection_run.as_ref().is_none_or(|run| {
-            run.changed || run.query != self.query() || self.string_context.as_ref().is_none_or(|context|
+            run.changed || !self.query_is(&run.query) || self.string_context.as_ref().is_none_or(|context|
                 context.kit != run.context.kit || context.tag_key != run.context.tag_key
                 || context.scope != run.context.scope || context.selected != run.context.selected
                 || (run.query.strings.as_ref().is_some_and(|options| options.language == StringFindLanguage::Current)
                     && context.language != run.context.language))
         })
     }
+    /// Whether `query` is the query as it stands, compared in place rather
+    /// than through a fresh [`Self::query`].
+    pub(in crate::app) fn query_is(&self, query: &FindQuery) -> bool {
+        query.text == self.query
+            && query.within == self.within
+            && query.look_in == self.look_in
+            && query.match_case == self.match_case
+            && query.whole_word == self.whole_word
+            && query.strings == self.strings
+    }
+
     /// The query as it stands.
     pub(in crate::app) fn query(&self) -> FindQuery {
         FindQuery {
