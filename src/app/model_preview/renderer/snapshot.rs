@@ -495,7 +495,7 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
                 return Err(format!("the snapshot's matte vertex array was not made: {error}"));
             }
         };
-        let release = || {
+        let release = |target: ColorTarget| {
             gl.bind_vertex_array(None);
             gl.delete_vertex_array(array);
             target.delete(gl);
@@ -519,7 +519,7 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
         let bytes = width as usize * height as usize * 4;
         let mut rgba = Vec::new();
         if rgba.try_reserve_exact(bytes).is_err() {
-            release();
+            release(target);
             return Err(format!("there is not the memory for a {width} × {height} snapshot"));
         }
         rgba.resize(bytes, 0u8);
@@ -532,7 +532,7 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
             glow::UNSIGNED_BYTE,
             glow::PixelPackData::Slice(Some(&mut rgba)),
         );
-        release();
+        release(target);
         Ok(SnapshotImage { width: width as usize, height: height as usize, rgba })
     }
 }

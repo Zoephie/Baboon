@@ -76,8 +76,8 @@ impl<const N: usize> SurfaceSet<N> {
     /// # Safety
     ///
     /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
-        for target in &self.targets {
+    pub(in crate::app::model_preview) unsafe fn delete(self, gl: &glow::Context) {
+        for target in self.targets {
             unsafe { target.delete(gl) };
         }
     }

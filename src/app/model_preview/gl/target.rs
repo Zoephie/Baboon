@@ -300,7 +300,7 @@ impl ColorTarget {
     /// # Safety
     ///
     /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
+    pub(in crate::app::model_preview) unsafe fn delete(self, gl: &glow::Context) {
         unsafe {
             gl.delete_framebuffer(self.framebuffer);
             gl.delete_texture(self.texture);
@@ -405,11 +405,11 @@ impl<const N: usize> ShadowTargets<N> {
     /// # Safety
     ///
     /// The context must be current on this thread.
-    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
+    pub(in crate::app::model_preview) unsafe fn delete(self, gl: &glow::Context) {
         unsafe {
             gl.delete_framebuffer(self.map.framebuffer);
             gl.delete_texture(self.map.texture);
-            for target in &self.extra {
+            for target in self.extra {
                 target.delete(gl);
             }
             self.mask.delete(gl);
@@ -477,7 +477,7 @@ impl SceneTarget {
     /// # Safety
     ///
     /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
-    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
+    pub(in crate::app::model_preview) unsafe fn delete(self, gl: &glow::Context) {
         unsafe {
             gl.delete_framebuffer(self.framebuffer);
             gl.delete_texture(self.color);

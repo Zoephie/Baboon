@@ -134,7 +134,7 @@ impl H2Bloom {
                     .is_none_or(|(_, current)| *current != small)
             {
                 if let Some((old, _)) = self.surfaces.take() {
-                    old.iter().for_each(|surface| surface.delete(gl));
+                    old.into_iter().for_each(|surface| surface.delete(gl));
                 }
                 let mut made = Made::new(gl);
                 let both =
