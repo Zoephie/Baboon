@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use crate::app::model_preview::common::math::{Rows, rows4_scaling, rows_product};
+
 use blam_tags::{TagFile, TagFunction, TagStruct};
 
 use super::super::super::common::fields::{elements, has_flag, has_flag_labelled};
@@ -33,7 +35,7 @@ const MOST_SCREEN_SHADERS: usize = 8;
 /// What `evaluate_falloff` gives a function for its range.
 const FALLOFF_RANGE: f32 = 0.5;
 
-type Matrix = [[f32; 4]; 4];
+type Matrix = Rows<4>;
 
 /// `s_screen_effect_settings`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -187,15 +189,15 @@ impl Gen3ScreenSettings {
         let contrast = self.contrast_enhance * self.contrast_enhance;
         let [red, green, blue] = self.color_filter;
         let gain = 1.0 + CONTRAST_SCALE * contrast;
-        let mut filters = scaling([red * gain, green * gain, blue * gain]);
+        let mut filters = rows4_scaling([red * gain, green * gain, blue * gain]);
         filters[3] = [
             -self.color_floor[0] - contrast,
             -self.color_floor[1] - contrast,
             -self.color_floor[2] - contrast,
             1.0,
         ];
-        product(
-            product(saturation_matrix(saturation), filters),
+        rows_product(
+            rows_product(saturation_matrix(saturation), filters),
             hue_matrix(hue),
         )
     }
@@ -223,22 +225,7 @@ impl Gen3ScreenSettings {
 }
 
 fn identity() -> Matrix {
-    scaling([1.0; 3])
-}
-
-fn scaling([x, y, z]: [f32; 3]) -> Matrix {
-    [
-        [x, 0.0, 0.0, 0.0],
-        [0.0, y, 0.0, 0.0],
-        [0.0, 0.0, z, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]
-}
-
-fn product(a: Matrix, b: Matrix) -> Matrix {
-    std::array::from_fn(|row| {
-        std::array::from_fn(|column| (0..4).map(|at| a[row][at] * b[at][column]).sum())
-    })
+    rows4_scaling([1.0; 3])
 }
 
 /// `build_saturation_matrix`.
@@ -293,16 +280,16 @@ fn z_shear(x: f32, y: f32) -> Matrix {
 fn hue_matrix(hue: f32) -> Matrix {
     let root = 2f32.sqrt().recip();
     let (y_sin, y_cos) = (-(3f32.sqrt().recip()), 2f32.sqrt() / 3f32.sqrt());
-    let tilted = product(x_rotation(root, root), y_rotation(y_sin, y_cos));
+    let tilted = rows_product(x_rotation(root, root), y_rotation(y_sin, y_cos));
     let [x, y, z]: [f32; 3] =
         std::array::from_fn(|axis| (0..3).map(|at| LUMINANCE[at] * tilted[at][axis]).sum());
     let (shear_x, shear_y) = (x / z, y / z);
     let (sin, cos) = hue.to_radians().sin_cos();
-    let mut result = product(tilted, z_shear(shear_x, shear_y));
-    result = product(result, z_rotation(sin, cos));
-    result = product(result, z_shear(-shear_x, -shear_y));
-    result = product(result, y_rotation(-y_sin, y_cos));
-    product(result, x_rotation(-root, root))
+    let mut result = rows_product(tilted, z_shear(shear_x, shear_y));
+    result = rows_product(result, z_rotation(sin, cos));
+    result = rows_product(result, z_shear(-shear_x, -shear_y));
+    result = rows_product(result, y_rotation(-y_sin, y_cos));
+    rows_product(result, x_rotation(-root, root))
 }
 
 /// `s_single_screen_effect_definition`.

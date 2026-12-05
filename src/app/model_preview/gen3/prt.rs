@@ -13,6 +13,7 @@ use blam_tags::{TagFile, TagStruct};
 use eframe::glow::{self, HasContext as _};
 
 use super::super::common::fields::elements;
+use super::super::common::math::rows_product;
 use super::super::{RenderModel, preview_mesh_order};
 use blam_tags::render_model::RenderMesh;
 
@@ -188,17 +189,12 @@ fn second_order_basis() -> [[[f32; 3]; 3]; 5] {
 pub(in crate::app::model_preview) fn second_order_rotation(
     rotation: [[f32; 3]; 3],
 ) -> [[f32; 5]; 5] {
-    let product = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| -> [[f32; 3]; 3] {
-        std::array::from_fn(|row| {
-            std::array::from_fn(|column| (0..3).map(|at| a[row][at] * b[at][column]).sum())
-        })
-    };
     let transpose = std::array::from_fn(|row| std::array::from_fn(|column| rotation[column][row]));
     let basis = second_order_basis();
     std::array::from_fn(|row| {
         std::array::from_fn(|column| {
-            let turned = product(product(rotation, basis[column]), transpose);
-            let both = product(basis[row], turned);
+            let turned = rows_product(rows_product(rotation, basis[column]), transpose);
+            let both = rows_product(basis[row], turned);
             (both[0][0] + both[1][1] + both[2][2]) / 2.0
         })
     })
