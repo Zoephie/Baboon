@@ -5,7 +5,7 @@ use super::dialect::RenderMethodDialect;
 use super::pass::Gen3Blend;
 use super::{Stage, elements, has_flag, has_flag_labelled};
 use blam_tags::TagStruct;
-use blam_tags::render_method::{BLEND_MODES, REACH_BLEND_MODES};
+use blam_tags::render_method::BlendDialect;
 
 /// Indices into [`VERTEX_TYPES`].
 #[cfg(all(test, target_os = "macos"))]
@@ -259,17 +259,16 @@ impl Gen3Definition {
             };
         };
         let index = match self.dialect {
-            RenderMethodDialect::Halo3 => {
-                let name = name.to_ascii_lowercase();
-                BLEND_MODES.iter().position(|mode| name.starts_with(mode))
-            }
-            // Reach's entries past `motion_blur_inhibit` are its own; no
-            // Reach definition offers them as options, so none reach here.
-            RenderMethodDialect::Reach => REACH_BLEND_MODES[..13]
-                .iter()
-                .position(|mode| name.starts_with(mode)),
+            RenderMethodDialect::Halo3 => BlendDialect::Halo3.mode_index(name),
+            // Reach's entries past `motion_blur_inhibit` (the first 13) are
+            // its own; no Reach definition offers them as options, so none
+            // reach here, and one that did would draw opaque.
+            RenderMethodDialect::Reach => match BlendDialect::Reach.mode_index(name) {
+                index if index < 13 => index,
+                _ => 0,
+            },
         };
-        Gen3Blend::ALL[index.unwrap_or(0)]
+        Gen3Blend::ALL[index]
     }
 }
 
