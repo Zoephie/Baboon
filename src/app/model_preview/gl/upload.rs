@@ -56,9 +56,48 @@ impl<K, V> ArcKeyed<K, V> {
     }
 }
 
+/// What `upload` makes of each distinct item of `items`, once, and which
+/// of those each item takes. Items are the same where `key` gives them the
+/// same address: an `Arc` they share, which `items` holds for the call, so
+/// no address is another's.
+pub(in crate::app::model_preview) fn upload_distinct<T, V>(
+    items: &[T],
+    key: impl Fn(&T) -> usize,
+    mut upload: impl FnMut(&T) -> V,
+) -> (Vec<V>, Vec<usize>) {
+    let mut uploads = Vec::new();
+    let mut seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let taken = items
+        .iter()
+        .map(|item| {
+            *seen.entry(key(item)).or_insert_with(|| {
+                uploads.push(upload(item));
+                uploads.len() - 1
+            })
+        })
+        .collect();
+    (uploads, taken)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One flare on three markers uploads its images once, and every marker
+    /// draws that one upload (WP17a-S2-04).
+    #[test]
+    fn items_sharing_an_arc_upload_once() {
+        let (a, b) = (Arc::new('a'), Arc::new('b'));
+        let items = [Arc::clone(&a), Arc::clone(&b), Arc::clone(&a), Arc::clone(&a)];
+        let mut calls = 0;
+        let (uploads, taken) = upload_distinct(&items, |item| Arc::as_ptr(item) as usize, |item| {
+            calls += 1;
+            **item
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(uploads, ['a', 'b']);
+        assert_eq!(taken, [0, 1, 0, 0]);
+    }
 
     /// An upload is kept for the same `Arc`, not for an equal value in a
     /// new one (a later load's), and goes when the value does.

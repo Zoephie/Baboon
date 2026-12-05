@@ -131,11 +131,11 @@ impl GameRenders {
 pub(super) unsafe fn game_flare_images(
     gl: &glow::Context,
     frame: &ModelGpuFrame,
-) -> Vec<Vec<Option<glow::NativeTexture>>> {
+) -> (Vec<Vec<Option<glow::NativeTexture>>>, Vec<usize>) {
     match Route::of(&frame.preview) {
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         Route::Halo4 => unsafe { h4::flares::pass::h4_flare_images(gl, frame) },
-        _ => Vec::new(),
+        _ => (Vec::new(), Vec::new()),
     }
 }
 

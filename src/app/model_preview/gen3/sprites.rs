@@ -668,7 +668,7 @@ impl SpritePass<'_> {
                 continue;
             };
             if let Some(sprite) = at.sprite(flare_at, occlusion, 0)
-                && let Some(textures) = uploaded.flare_textures.get(index)
+                && let Some(textures) = uploaded.flare_images(index)
             {
                 unsafe { draw_flare_sprites(gl, flares, camera, view, &[sprite], textures) };
             }

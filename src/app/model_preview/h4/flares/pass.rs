@@ -41,7 +41,9 @@ fn project(
     Some(([clip[0] / clip[3], clip[1] / clip[3]], focal))
 }
 
-/// Each flare's images, after Halo 3's and Reach's in the slot's.
+/// Each distinct flare's images, uploaded once however many markers it is
+/// on, and which of those each flare instance draws; after Halo 3's and
+/// Reach's in the slot's.
 ///
 /// # Safety
 ///
@@ -49,18 +51,16 @@ fn project(
 pub(in crate::app::model_preview) unsafe fn h4_flare_images(
     gl: &glow::Context,
     frame: &ModelGpuFrame,
-) -> Vec<Vec<Option<glow::NativeTexture>>> {
+) -> (Vec<Vec<Option<glow::NativeTexture>>>, Vec<usize>) {
     // `rasterizer_draw_screen_facing_lens_flare`: clamped, bilinear.
     let sampler = Sampler {
         address: [BitmapAddressMode::Clamp; 2],
         filter: BitmapFilterMode::Bilinear,
     };
-    frame
-        .preview
-        .h4
-        .flares
-        .iter()
-        .map(|at| {
+    crate::app::model_preview::gl::upload::upload_distinct(
+        &frame.preview.h4.flares,
+        |at| std::sync::Arc::as_ptr(&at.flare) as usize,
+        |at| {
             at.flare
                 .images
                 .iter()
@@ -74,8 +74,8 @@ pub(in crate::app::model_preview) unsafe fn h4_flare_images(
                     )
                 })
                 .collect()
-        })
-        .collect()
+        },
+    )
 }
 
 impl H4Game {
@@ -229,10 +229,9 @@ impl H4Game {
                     .targets
                     .as_ref()
                     .map_or([1, 1], |targets| targets.size);
-                let textures = &this.slots[slot].flare_textures;
                 let first = frame.preview.gen3.flares.len();
                 for (index, draws) in drawn {
-                    let images = textures.get(first + index);
+                    let images = this.slots[slot].flare_images(first + index);
                     for draw in draws {
                         let Some(texture) = images
                             .and_then(|images| images.get(draw.image))
