@@ -144,7 +144,7 @@ impl Baboon {
             }
             self.prompt_for_editing_kit_path(
                 shortcut,
-                format!("Set the {} path in Settings first", shortcut.label),
+                format!("Set the {} path in Settings first", shortcut.label()),
             );
             return false;
         };
@@ -440,7 +440,7 @@ impl Baboon {
         let title = if shortcut.game.is_campaign_evolved() {
             "Select Campaign Evolved Install or Paks Folder".to_owned()
         } else {
-            format!("Select {} Editing Kit Folder", shortcut.label)
+            format!("Select {} Editing Kit Folder", shortcut.label())
         };
         let mut dialog = rfd::FileDialog::new().set_title(title);
         if let Some(path) = self.model.prefs.editing_kit_paths.get(shortcut.game.as_str()) {
@@ -456,7 +456,7 @@ impl Baboon {
                 .insert(shortcut.game.as_str().to_owned(), path.clone());
             self.kit_tools.editing_kit_path_inputs
                 .insert(shortcut.game.as_str().to_owned(), path.display().to_string());
-            self.model.info(format!("{} path set to {}", shortcut.label, path.display()));
+            self.model.info(format!("{} path set to {}", shortcut.label(), path.display()));
             self.refresh_builtin_editing_kit_validation(shortcut);
         }
     }

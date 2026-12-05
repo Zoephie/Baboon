@@ -79,9 +79,17 @@ pub(in crate::app) struct BrowserSectionState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::app) struct EditingKitShortcut {
-    pub(in crate::app) label: &'static str,
     pub(in crate::app) game: GameId,
     pub(in crate::app) fallback: &'static str,
+}
+
+impl EditingKitShortcut {
+    /// The kit's name: its folder name for the games that have a standalone
+    /// kit, and the game's own name for Campaign Evolved.
+    pub(in crate::app) fn label(&self) -> &'static str {
+        use crate::core::game::GameFacts as _;
+        self.game.kit_name().unwrap_or("Campaign Evolved")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,42 +181,34 @@ pub(in crate::app) struct EditingKitProfileIdentity {
 
 pub(in crate::app) const EDITING_KIT_SHORTCUTS: [EditingKitShortcut; 8] = [
     EditingKitShortcut {
-        label: "HCEEK",
         game: GameId::HaloCe,
         fallback: "CE",
     },
     EditingKitShortcut {
-        label: "H2EK",
         game: GameId::Halo2,
         fallback: "H2",
     },
     EditingKitShortcut {
-        label: "H3EK",
         game: GameId::Halo3,
         fallback: "H3",
     },
     EditingKitShortcut {
-        label: "H3ODSTEK",
         game: GameId::Halo3Odst,
         fallback: "ODST",
     },
     EditingKitShortcut {
-        label: "HREK",
         game: GameId::HaloReach,
         fallback: "R",
     },
     EditingKitShortcut {
-        label: "H4EK",
         game: GameId::Halo4,
         fallback: "H4",
     },
     EditingKitShortcut {
-        label: "H2AMPEK",
         game: GameId::Halo2Amp,
         fallback: "H2A",
     },
     EditingKitShortcut {
-        label: "Campaign Evolved",
         game: GameId::CampaignEvolved,
         fallback: "HCE",
     },
@@ -656,7 +656,7 @@ mod tests {
     fn editing_kit_shortcuts_include_expected_profiles() {
         let pairs: Vec<(&str, &str)> = EDITING_KIT_SHORTCUTS
             .iter()
-            .map(|shortcut| (shortcut.label, shortcut.game.as_str()))
+            .map(|shortcut| (shortcut.label(), shortcut.game.as_str()))
             .collect();
 
         assert_eq!(

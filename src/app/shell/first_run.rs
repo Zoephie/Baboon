@@ -333,7 +333,7 @@ fn draw_first_run_editing_kits(ui: &mut Ui, s: &mut FirstRunDraw) {
                     .cloned()
                     .unwrap_or_default();
                 ui.horizontal(|ui| {
-                    ui.add_sized([130.0, 20.0], egui::Label::new(shortcut.label));
+                    ui.add_sized([130.0, 20.0], egui::Label::new(shortcut.label()));
                     if ui
                         .add(crate::app::ui_kit::singleline_text_edit(&mut input).desired_width(382.0))
                         .changed()
