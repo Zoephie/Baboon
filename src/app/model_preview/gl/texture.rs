@@ -100,21 +100,7 @@ pub(in crate::app::model_preview) unsafe fn upload_image(
     image: &Image,
 ) -> Option<glow::NativeTexture> {
     // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-    unsafe {
-        let texture = upload_image_linear(gl, image, ImageTexels::Linear, None, None)?;
-        if let Image::Cube { .. } = image {
-            gl.bind_texture(glow::TEXTURE_CUBE_MAP, Some(texture));
-            for wrap in [
-                glow::TEXTURE_WRAP_S,
-                glow::TEXTURE_WRAP_T,
-                glow::TEXTURE_WRAP_R,
-            ] {
-                gl.tex_parameter_i32(glow::TEXTURE_CUBE_MAP, wrap, glow::CLAMP_TO_EDGE as i32);
-            }
-            gl.bind_texture(glow::TEXTURE_CUBE_MAP, None);
-        }
-        Some(texture)
-    }
+    unsafe { upload_image_linear(gl, image, ImageTexels::Linear, None, None) }
 }
 
 /// A 1x1 black 2D texture: the bloom a pass reads when none was drawn.
@@ -143,7 +129,12 @@ pub(in crate::app::model_preview) unsafe fn upload_black_cube(
 }
 
 /// `d3d11_sampler_state_cache::get`: the border is transparent black, and
-/// anisotropic filters are trilinear with a limit.
+/// anisotropic filters are trilinear with a limit. A cube map takes the
+/// shader's addressing like any other map (U from x, V from y, W from x):
+/// Halo 3's, Reach's and Halo 4's submits set it per sampler from the baked
+/// texture entry, never from the texture. Only the dynamic environment
+/// cube maps are always clamped (`render_method_submit_dynamic_cubemap`),
+/// which their own sampler says.
 ///
 /// # Safety
 ///
@@ -174,12 +165,10 @@ pub(in crate::app::model_preview) unsafe fn gen3_apply_sampler(
         gl.tex_parameter_i32(target, glow::TEXTURE_MIN_FILTER, minify as i32);
         gl.tex_parameter_i32(target, glow::TEXTURE_MAG_FILTER, magnify as i32);
         gl.tex_parameter_f32(target, glow::TEXTURE_MAX_ANISOTROPY, anisotropy);
-        if target != glow::TEXTURE_CUBE_MAP {
-            gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_S, address(sampler.address[0]));
-            gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_T, address(sampler.address[1]));
-            gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_R, address(sampler.address[0]));
-            gl.tex_parameter_f32_slice(target, glow::TEXTURE_BORDER_COLOR, &[0.0; 4]);
-        }
+        gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_S, address(sampler.address[0]));
+        gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_T, address(sampler.address[1]));
+        gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_R, address(sampler.address[0]));
+        gl.tex_parameter_f32_slice(target, glow::TEXTURE_BORDER_COLOR, &[0.0; 4]);
     }
 }
 
@@ -245,6 +234,8 @@ pub(in crate::app::model_preview) unsafe fn bind_sampler(
 }
 
 /// `upload_image` with an sRGB format, for the curve the card decodes.
+/// `sampler` is the bake's, which a cube takes too; with none, a cube is
+/// clamped at its edges.
 /// `mips` are the levels past `image` as its bitmap stores them: none at
 /// all for a bitmap built without mips (its `max mipmap level` of 1), which
 /// the game samples at its one level however small it draws. `None`
@@ -384,8 +375,14 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
                         mips.len() as i32,
                     );
                 }
-                if let Some(sampler) = sampler {
-                    gen3_apply_sampler(gl, glow::TEXTURE_CUBE_MAP, sampler);
+                match sampler {
+                    Some(sampler) => gen3_apply_sampler(gl, glow::TEXTURE_CUBE_MAP, sampler),
+                    // With no bake's sampler, a cube is clamped at its edges.
+                    None => {
+                        for wrap in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T, glow::TEXTURE_WRAP_R] {
+                            gl.tex_parameter_i32(glow::TEXTURE_CUBE_MAP, wrap, glow::CLAMP_TO_EDGE as i32);
+                        }
+                    }
                 }
             }
             Image::Volume {
@@ -482,5 +479,41 @@ mod tests {
         assert_eq!(max_level(Some(&[])), 0, "stored without mips: one level");
         assert_eq!(max_level(Some(&[flat(4), flat(2), flat(1)])), 3, "its stored levels");
         assert!(max_level(None) >= 3, "none stored: generated");
+    }
+
+    /// A cube map takes its bake's addressing (U from x, V from y, W from
+    /// x), and only a cube with no sampler is clamped at its edges.
+    #[test]
+    fn a_cube_map_takes_its_samplers_addressing() {
+        let gl = crate::app::model_preview::harness::gl::headless_gl();
+        let version = gl.version();
+        if (version.major, version.minor) < (4, 1) {
+            eprintln!("skipped: GL {}.{}", version.major, version.minor);
+            return;
+        }
+        let cube = Image::Cube {
+            size: 2,
+            faces: std::array::from_fn(|_| vec![255; 2 * 2 * 4]),
+        };
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        let wraps = |sampler: Option<Sampler>| unsafe {
+            let texture = upload_image_linear(&gl, &cube, ImageTexels::Linear, None, sampler).unwrap();
+            gl.bind_texture(glow::TEXTURE_CUBE_MAP, Some(texture));
+            let wraps = [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T, glow::TEXTURE_WRAP_R]
+                .map(|wrap| gl.get_tex_parameter_i32(glow::TEXTURE_CUBE_MAP, wrap) as u32);
+            gl.bind_texture(glow::TEXTURE_CUBE_MAP, None);
+            gl.delete_texture(texture);
+            wraps
+        };
+        let sampler = Sampler {
+            address: [BitmapAddressMode::Wrap, BitmapAddressMode::Mirror],
+            filter: BitmapFilterMode::Trilinear,
+        };
+        assert_eq!(
+            wraps(Some(sampler)),
+            [glow::REPEAT, glow::MIRRORED_REPEAT, glow::REPEAT],
+            "the sampler's addressing"
+        );
+        assert_eq!(wraps(None), [glow::CLAMP_TO_EDGE; 3], "no sampler: clamped");
     }
 }

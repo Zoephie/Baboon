@@ -335,7 +335,7 @@ impl Baboon {
                 state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose {
                     loop_frame: decoded.loop_frame,
                     solvers: decoded.solvers,
-                    ..PreviewAnimationPose::new(animation_index, frames)
+                    ..PreviewAnimationPose::new(animation_index, frames, &data.preview.nodes)
                 }));
                 resume_or_start(&mut state.animation);
             }

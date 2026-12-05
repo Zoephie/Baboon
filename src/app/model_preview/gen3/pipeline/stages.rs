@@ -170,7 +170,7 @@ impl RenderCore {
         let written = uploaded
             .simulations
             .cloth
-            .advance(&frame.preview.cloth, bones, frame.time);
+            .advance(&frame.preview.cloth, bones, frame.time, frame.geometry_id);
         for (first, moved) in written {
             unsafe { uploaded.rewrite_vertices(gl, frame, first, moved) };
         }

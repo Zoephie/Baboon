@@ -590,8 +590,8 @@ pub(crate) struct H3LeafField {
 }
 
 impl H3LeafField {
-    pub(crate) fn advance(&mut self, systems: &[Arc<H3LeavesAt>], time: f32) {
-        if self.running.len() != systems.len() || self.clock.needs_reset(time) {
+    pub(crate) fn advance(&mut self, systems: &[Arc<H3LeavesAt>], time: f32, load: u64) {
+        if self.clock.needs_reset(time, load) {
             self.running = (0..systems.len())
                 .map(|at| RunningLeaves {
                     leaves: vec![None; MOST_LEAVES],
@@ -731,7 +731,7 @@ mod tests {
     /// A fresh field brought to time 0, which replays its pre-roll.
     fn run(system: &Arc<H3LeavesAt>) -> H3LeafField {
         let mut field = H3LeafField::default();
-        field.advance(std::slice::from_ref(system), 0.0);
+        field.advance(std::slice::from_ref(system), 0.0, 0);
         field
     }
 
@@ -824,9 +824,9 @@ mod tests {
         system.sphere = 3.0;
         let system = Arc::new(system);
         let mut field = H3LeafField::default();
-        field.advance(std::slice::from_ref(&system), 0.0);
+        field.advance(std::slice::from_ref(&system), 0.0, 0);
         for tick in 0..1200 {
-            field.advance(std::slice::from_ref(&system), (tick + 1) as f32 * TICK);
+            field.advance(std::slice::from_ref(&system), (tick + 1) as f32 * TICK, 0);
             for leaf in field.running[0].leaves.iter().flatten() {
                 let axes = unpacked(leaf.orientation);
                 for axis in axes {

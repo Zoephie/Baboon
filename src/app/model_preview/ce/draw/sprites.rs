@@ -71,6 +71,7 @@ pub(in crate::app::model_preview) fn advance_ce_effects(
             bones,
             ground,
             time: frame.time,
+            load: frame.geometry_id,
         },
         others,
     );
@@ -271,7 +272,7 @@ pub(in crate::app::model_preview) fn ce_groups(
     };
     ce.simulations
         .contrails
-        .advance(contrails, switched, bones, ground, frame.time);
+        .advance(contrails, switched, bones, ground, frame.time, frame.geometry_id);
     let change_colors = |object: u8| frame.ce.state_of(object).1;
     let mut sprites = CeSpriteGroups::default();
     // Made afresh every frame, as the game draws it.
@@ -341,7 +342,7 @@ pub(in crate::app::model_preview) fn ce_groups(
         let others = ce.simulations.particles.system_particle_count();
         ce.simulations
             .pctl
-            .advance(systems, inputs, bones, ground, frame.time, others);
+            .advance(systems, inputs, bones, ground, frame.time, frame.geometry_id, others);
         let pixel = |center: [f32; 3]| 2.0 / pixels(center, 1.0).max(0.0001);
         for quad in ce.simulations.pctl.quads(systems, view, pixel) {
             let texture = ce
@@ -374,7 +375,7 @@ pub(in crate::app::model_preview) fn ce_groups(
     };
     ce.simulations
         .glows
-        .advance(glows, read_if_on, bones, frame.time);
+        .advance(glows, read_if_on, bones, frame.time, frame.geometry_id);
     let pixel = |center: [f32; 3]| 2.0 / pixels(center, 1.0).max(0.0001);
     for (index, quad) in ce.simulations.glows.quads(glows, view, pixel) {
         if let Some(texture) = ce.textures.glows.get(index).copied().flatten() {

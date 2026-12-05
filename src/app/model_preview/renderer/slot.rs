@@ -8,7 +8,7 @@ use super::super::gl::texture::upload_image;
 use super::super::load::vertex_streams;
 use super::super::particles::{sprite_maps, upload_cheap_render_texture};
 use super::super::{
-    ALL_SLOTS, DetailComposition, ModelGpuFrame, RenderModelPreviewVertex, SLOT_COUNT, antennas,
+    ALL_SLOTS, DetailComposition, ModelGpuFrame, RenderModelPreview, RenderModelPreviewVertex, SLOT_COUNT, antennas,
     cloth, effects, gen3, particles,
 };
 use super::grid::grid_line_vertices;
@@ -16,57 +16,122 @@ use super::program::bind_preview_vertex_layout;
 use eframe::glow;
 use eframe::glow::HasContext as _;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-/// How many models stay on the GPU at once: geometry, ground grid and
-/// textures. Past this, the one drawn longest ago gives up its slot.
-pub(super) const MODEL_GPU_SLOTS: usize = 4;
+/// How many UI frames a model stays on screen after it was last drawn: one
+/// drawn this frame or the last is on screen, whatever order the panes
+/// paint in, and its slot is never taken from it.
+const ON_SCREEN_FRAMES: u64 = 1;
 
-/// Which slot each model draws from, least recently drawn out first.
+/// Whether a model last drawn in UI frame `drawn` is on screen at `frame`.
+/// Frame 0 is no UI's (the harness, a snapshot): what only those drew is on
+/// screen for none.
+fn on_screen(drawn: u64, frame: u64) -> bool {
+    drawn != 0 && drawn.saturating_add(ON_SCREEN_FRAMES) >= frame
+}
+
+/// The model a slot holds.
+struct SlotHolder {
+    geometry_id: u64,
+    /// The UI frame it was last drawn in (`egui::Context::cumulative_frame_nr`),
+    /// 0 if only ever drawn outside one.
+    drawn: u64,
+    /// Its geometry, which every open preview of it holds: once none does,
+    /// the preview closed (or reloaded into another geometry id) and the
+    /// slot's GPU memory goes ([`ModelSlotTable::closed`]).
+    preview: Weak<RenderModelPreview>,
+}
+
+/// Which slot each model draws from: one per model on screen, made as more
+/// previews show, so none ever takes another's slot while both are drawn.
+/// A model no longer on screen (a hidden tab) keeps its slot until another
+/// model needs one; a closed preview's slot is emptied.
 ///
 /// A slot per model keeps two previews on screen from replacing each other's
 /// upload every frame, which would re-send both models' vertices, indices
 /// and textures to the GPU each time.
 #[derive(Default)]
-pub(super) struct ModelSlotLru {
-    /// `(geometry id, last drawn)`, one per slot in use.
-    pub(super) slots: Vec<(u64, u64)>,
-    pub(super) clock: u64,
+pub(super) struct ModelSlotTable {
+    /// One per slot: the model it holds, none once emptied.
+    slots: Vec<Option<SlotHolder>>,
 }
 
-impl ModelSlotLru {
+impl ModelSlotTable {
     /// Whether a slot holds `geometry_id`.
     pub(super) fn holds(&self, geometry_id: u64) -> bool {
-        self.slots.iter().any(|(id, _)| *id == geometry_id)
+        self.slot_of(geometry_id).is_some()
     }
 
-    /// The slot for `geometry_id`, and whether it must be uploaded: a new
-    /// slot, or one taken from the model drawn longest ago.
-    pub(super) fn acquire(&mut self, geometry_id: u64, capacity: usize) -> (usize, bool) {
-        self.clock += 1;
-        if let Some(index) = self.slots.iter().position(|(id, _)| *id == geometry_id) {
-            self.slots[index].1 = self.clock;
+    /// The slot holding `geometry_id`, if one does.
+    pub(super) fn slot_of(&self, geometry_id: u64) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|held| held.as_ref().is_some_and(|held| held.geometry_id == geometry_id))
+    }
+
+    /// The slot for `preview`'s `geometry_id`, drawn in UI frame `frame`,
+    /// and whether it must be uploaded: an empty slot, one taken from a
+    /// model off screen (the one drawn longest ago), or a new slot when every
+    /// slot's model is on screen.
+    pub(super) fn acquire(
+        &mut self,
+        geometry_id: u64,
+        frame: u64,
+        preview: &Arc<RenderModelPreview>,
+    ) -> (usize, bool) {
+        let mut holder = SlotHolder {
+            geometry_id,
+            drawn: frame,
+            preview: Arc::downgrade(preview),
+        };
+        if let Some(index) = self.slot_of(geometry_id) {
+            // A merge (collision, physics) brings the same geometry id in a
+            // new preview: the slot follows it. A snapshot's frame 0 leaves
+            // it on screen.
+            holder.drawn = holder.drawn.max(self.slots[index].as_ref().map_or(0, |held| held.drawn));
+            self.slots[index] = Some(holder);
             return (index, false);
         }
-        if self.slots.len() < capacity.max(1) {
-            self.slots.push((geometry_id, self.clock));
-            return (self.slots.len() - 1, true);
+        let empty = self.slots.iter().position(Option::is_none);
+        let off_screen = || {
+            self.slots
+                .iter()
+                .enumerate()
+                .filter_map(|(index, held)| Some((index, held.as_ref()?.drawn)))
+                .filter(|&(_, drawn)| !on_screen(drawn, frame))
+                .min_by_key(|&(_, drawn)| drawn)
+                .map(|(index, _)| index)
+        };
+        if let Some(index) = empty.or_else(off_screen) {
+            self.slots[index] = Some(holder);
+            return (index, true);
         }
-        let index = self
-            .slots
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, (_, used))| *used)
-            .map(|(index, _)| index)
-            .unwrap_or(0);
-        self.slots[index] = (geometry_id, self.clock);
-        (index, true)
+        self.slots.push(Some(holder));
+        (self.slots.len() - 1, true)
+    }
+
+    /// The slots whose preview closed while off screen at UI frame `frame`,
+    /// emptied here: the caller lets go of what they hold on the GPU.
+    pub(super) fn closed(&mut self, frame: u64) -> Vec<usize> {
+        let mut closed = Vec::new();
+        for (index, held) in self.slots.iter_mut().enumerate() {
+            let gone = held.as_ref().is_some_and(|held| {
+                held.preview.strong_count() == 0 && !on_screen(held.drawn, frame)
+            });
+            if gone {
+                *held = None;
+                closed.push(index);
+            }
+        }
+        closed
     }
 
     /// Forget a slot that could not be created.
     pub(super) fn abandon(&mut self, index: usize) {
         if index + 1 == self.slots.len() {
             self.slots.pop();
+        } else if let Some(held) = self.slots.get_mut(index) {
+            *held = None;
         }
     }
 }
@@ -267,6 +332,60 @@ impl ModelGpuSlot {
                 decorators: None,
             })
         }
+    }
+
+    /// Let go of everything the slot holds for its model on the GPU (its
+    /// buffers' storage, every map, its decorators and queries) and start its
+    /// simulations over, keeping its vertex arrays and buffer names for the
+    /// next model and its count of models taken: the preview it held closed.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+    pub(super) unsafe fn release_model(&mut self, gl: &glow::Context) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe {
+            // Through the array target, so no vertex array's index binding moves.
+            for buffer in [self.vertex_buffer, self.prt_buffer, self.index_buffer, self.grid_vertex_buffer] {
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+                gl.buffer_data_size(glow::ARRAY_BUFFER, 0, glow::STATIC_DRAW);
+            }
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            self.materials.clear();
+            self.slot_pool.begin();
+            self.slot_pool.finish(gl);
+            self.pass_pool.begin();
+            self.pass_pool.finish(gl);
+            self.gen3_textures.release(gl);
+            let sprite_maps = self
+                .particle_textures
+                .drain(..)
+                .chain(self.strip_textures.drain(..))
+                .flatten()
+                .chain(self.flare_textures.drain(..).flatten())
+                .chain(self.antenna_textures.drain(..))
+                .chain(self.volume_textures.drain(..))
+                .chain([self.cheap_texture.take()])
+                .flatten();
+            for texture in sprite_maps {
+                gl.delete_texture(texture);
+            }
+            self.flare_occlusion
+                .clear(&mut super::super::gl::occlusion::GlQueries::new(gl));
+            if let Some(decorators) = self.decorators.take() {
+                decorators.destroy(gl);
+            }
+        }
+        self.mesh_id = None;
+        self.uploaded_textures = None;
+        self.flare_geometry = None;
+        self.grid_built = false;
+        self.grid_vertex_count = 0;
+        self.grid_axis_start = 0;
+        self.particle_ground = 0.0;
+        self.sort_points = Vec::new();
+        self.cloth_vertices = Vec::new();
+        self.simulations = SlotSimulations::default();
     }
 
     /// Write `moved` (places, normals and, where given, binormals) over the
@@ -712,12 +831,13 @@ mod tests {
     /// and then stays; with one slot, every draw replaced the other model.
     #[test]
     fn two_visible_previews_each_upload_once() {
-        let mut lru = ModelSlotLru::default();
+        let mut table = ModelSlotTable::default();
+        let previews = [Arc::new(RenderModelPreview::default()), Arc::new(RenderModelPreview::default())];
         let mut uploads = 0;
         let mut slots = std::collections::HashSet::new();
-        for _ in 0..100 {
-            for geometry in [10, 20] {
-                let (slot, upload) = lru.acquire(geometry, MODEL_GPU_SLOTS);
+        for frame in 0..100 {
+            for (geometry, preview) in [10, 20].into_iter().zip(&previews) {
+                let (slot, upload) = table.acquire(geometry, frame, preview);
                 uploads += usize::from(upload);
                 slots.insert((geometry, slot));
             }
@@ -726,22 +846,71 @@ mod tests {
         assert_eq!(slots.len(), 2, "each model keeps its own slot");
     }
 
-    /// Past capacity, the model drawn longest ago gives up its slot, not one
-    /// still being drawn.
+    /// However many previews are on screen, each has its own slot: none is
+    /// taken from a model drawn this frame or the last, and the slots grow
+    /// to the previews shown.
     #[test]
-    fn the_least_recently_drawn_model_is_evicted() {
-        let mut lru = ModelSlotLru::default();
-        for geometry in 1..=4 {
-            lru.acquire(geometry, 4);
+    fn every_preview_on_screen_keeps_its_slot() {
+        let mut table = ModelSlotTable::default();
+        let previews: Vec<_> = (0..6).map(|_| Arc::new(RenderModelPreview::default())).collect();
+        let mut uploads = 0;
+        for frame in 0..10 {
+            for (geometry, preview) in previews.iter().enumerate() {
+                uploads += usize::from(table.acquire(geometry as u64, frame, preview).1);
+            }
         }
-        // 1 is drawn again, so 2 is now the oldest.
-        assert_eq!(lru.acquire(1, 4), (0, false));
-        let (slot, upload) = lru.acquire(5, 4);
-        assert!(upload);
-        assert_eq!(slot, 1, "model 2's slot");
-        assert_eq!(lru.acquire(1, 4), (0, false), "still resident");
-        assert!(lru.acquire(2, 4).1, "evicted, so uploaded again");
-        assert!(lru.holds(1) && lru.holds(2) && lru.holds(5));
-        assert!(!lru.holds(3), "the evicted geometry is not held");
+        assert_eq!(uploads, 6, "six previews, six uploads, past the old four");
+        assert!((0..6).all(|geometry| table.holds(geometry)));
+    }
+
+    /// A model off screen (a hidden tab) gives up its slot to a new one, the
+    /// one drawn longest ago first; one still on screen never does.
+    #[test]
+    fn a_model_off_screen_gives_up_its_slot() {
+        let mut table = ModelSlotTable::default();
+        let previews: Vec<_> = (0..4).map(|_| Arc::new(RenderModelPreview::default())).collect();
+        table.acquire(1, 1, &previews[1]);
+        table.acquire(2, 2, &previews[2]);
+        table.acquire(3, 10, &previews[3]);
+        // At frame 10, 1 and 2 are off screen and 1 was drawn longest ago.
+        assert_eq!(table.acquire(4, 10, &previews[0]), (0, true), "model 1's slot");
+        assert!(!table.holds(1) && table.holds(2));
+        // At frame 11, 3 and 4 were drawn last frame: 2's is the one to take.
+        assert_eq!(table.acquire(5, 11, &previews[0]), (1, true));
+        assert_eq!(table.acquire(6, 11, &previews[0]), (3, true), "on screen: a new slot");
+    }
+
+    /// A closed preview's slot is emptied once it is off screen, and the next
+    /// new model takes it before any other.
+    #[test]
+    fn a_closed_previews_slot_is_emptied_and_reused() {
+        let mut table = ModelSlotTable::default();
+        let kept = Arc::new(RenderModelPreview::default());
+        let closing = Arc::new(RenderModelPreview::default());
+        table.acquire(1, 1, &kept);
+        table.acquire(2, 1, &closing);
+        drop(closing);
+        assert!(table.closed(2).is_empty(), "drawn last frame: still on screen");
+        assert_eq!(table.closed(3), [1], "closed and off screen");
+        assert!(!table.holds(2) && table.holds(1), "a hidden but open preview stays");
+        assert_eq!(table.acquire(3, 3, &kept), (1, true), "the emptied slot");
+    }
+
+    /// Outside a UI (the harness, frame 0) no model is on screen: a new one
+    /// takes a slot rather than adding one, and a closed one's is emptied.
+    /// A snapshot's frame 0 leaves a model drawn on screen where it was.
+    #[test]
+    fn frame_zero_keeps_nothing_on_screen() {
+        let mut table = ModelSlotTable::default();
+        let first = Arc::new(RenderModelPreview::default());
+        let second = Arc::new(RenderModelPreview::default());
+        assert_eq!(table.acquire(1, 0, &first), (0, true));
+        assert_eq!(table.acquire(2, 0, &second), (0, true), "the harness's next shot takes it");
+        drop(second);
+        assert_eq!(table.closed(0), [0]);
+        table.acquire(1, 7, &first);
+        table.acquire(1, 0, &first);
+        let other = Arc::new(RenderModelPreview::default());
+        assert_eq!(table.acquire(3, 8, &other), (1, true), "drawn at 7: still on screen at 8");
     }
 }

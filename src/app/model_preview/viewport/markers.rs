@@ -42,6 +42,25 @@ pub(in crate::app::model_preview) fn animated_marker_transform(
 
 pub(in crate::app::model_preview) const MARKER_AXIS_SCREEN_LENGTH: f32 = 15.0;
 
+/// How much of a marker's strokes show when it belongs to a region and
+/// permutation the selection doesn't show: dimmed, not hidden, so a model's
+/// per-permutation markers stay findable without stacking with the shown.
+pub(in crate::app::model_preview) const DIMMED_MARKER_OPACITY: f32 = 0.3;
+
+/// Whether `marker` belongs to what the selection shows: one with no
+/// `only_under` belongs to every permutation, one with it only to that
+/// region's permutation while the region is on
+/// (`render_model_get_markers_by_group_index`, as the effect loaders test).
+pub(in crate::app::model_preview) fn marker_shown(
+    marker: &RenderModelPreviewMarker,
+    selections: &std::collections::HashMap<String, super::super::ModelRegionSelection>,
+) -> bool {
+    marker
+        .only_under
+        .as_ref()
+        .is_none_or(|only| super::super::frame::marker_active(only, selections))
+}
+
 pub(in crate::app::model_preview) fn marker_axis_screen_deltas(
     camera: &PreviewCamera,
     axes: [[f32; 3]; 3],
@@ -58,11 +77,15 @@ pub(in crate::app::model_preview) fn marker_axis_screen_deltas(
     })
 }
 
+/// A marker's forward, left and up as red, green and blue strokes, at
+/// [`DIMMED_MARKER_OPACITY`] when `dimmed` ([`marker_shown`]).
 pub(in crate::app::model_preview) fn draw_marker_axes(
     painter: &egui::Painter,
     origin: egui::Pos2,
     axis_deltas: [Vec2; 3],
+    dimmed: bool,
 ) {
+    let opacity = if dimmed { DIMMED_MARKER_OPACITY } else { 1.0 };
     let colors = [
         Color32::from_rgb(220, 35, 28),
         Color32::from_rgb(20, 180, 45),
@@ -72,9 +95,9 @@ pub(in crate::app::model_preview) fn draw_marker_axes(
         let end = origin + delta;
         painter.line_segment(
             [origin, end],
-            Stroke::new(2.5_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 150)),
+            Stroke::new(2.5_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 150).gamma_multiply(opacity)),
         );
-        painter.line_segment([origin, end], Stroke::new(1.35_f32, color));
+        painter.line_segment([origin, end], Stroke::new(1.35_f32, color.gamma_multiply(opacity)));
     }
 }
 
@@ -91,6 +114,30 @@ pub(in crate::app::model_preview) fn marker_axes_hovered(
 
 #[cfg(test)]
 mod tests {
+
+    /// A marker of no one permutation shows under every selection; one
+    /// under a region and permutation shows only while that region is on and
+    /// at that permutation, and is dimmed otherwise.
+    #[test]
+    fn a_marker_shows_only_under_its_permutation() {
+        use super::super::super::ModelRegionSelection;
+        let marker = |only: Option<(&str, &str)>| RenderModelPreviewMarker {
+            only_under: only.map(|(region, permutation)| (region.into(), permutation.into())),
+            ..Default::default()
+        };
+        let select = |enabled: bool, permutation: &str| {
+            std::collections::HashMap::from([(
+                "body".to_owned(),
+                ModelRegionSelection { enabled, permutation: permutation.into() },
+            )])
+        };
+        assert!(marker_shown(&marker(None), &select(false, "base")));
+        let damaged = marker(Some(("body", "damaged")));
+        assert!(marker_shown(&damaged, &select(true, "damaged")));
+        assert!(!marker_shown(&damaged, &select(true, "base")), "another permutation");
+        assert!(!marker_shown(&damaged, &select(false, "damaged")), "the region off");
+        assert!(!marker_shown(&marker(Some(("head", "base"))), &select(true, "base")), "no such region");
+    }
     use super::super::super::RenderModelPreviewMarker;
     use super::*;
 

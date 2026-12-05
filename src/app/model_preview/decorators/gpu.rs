@@ -402,16 +402,24 @@ impl DecoratorBuffers {
                 if instances == 0 {
                     continue;
                 }
-                let draws: Vec<(usize, Option<LevelDraw>)> = match (detail, self.blocks.get(block)) {
-                    (Some((detail, eye)), Some(bounds)) => lod::choose(detail, bounds, eye, lens())
-                        .into_iter()
-                        // Without the pattern, only the nearer of two.
-                        .filter(|draw| stippled || !draw.inverse)
-                        .filter_map(|draw| Some((detail.slots[draw.slot].model?, Some(draw))))
-                        .collect(),
-                    _ => vec![(set.shown_level(), None)],
-                };
-                for (model, draw) in draws {
+                // At most two a block, held in place: this runs per block per
+                // type per frame.
+                let mut draws: [Option<(usize, Option<LevelDraw>)>; 2] = [None; 2];
+                match (detail, self.blocks.get(block)) {
+                    (Some((detail, eye)), Some(bounds)) => {
+                        let chosen = lod::choose(detail, bounds, eye, lens());
+                        let wanted = chosen
+                            .iter()
+                            // Without the pattern, only the nearer of two.
+                            .filter(|draw| stippled || !draw.inverse)
+                            .filter_map(|&draw| Some((detail.slots[draw.slot].model?, Some(draw))));
+                        for (into, draw) in draws.iter_mut().zip(wanted) {
+                            *into = Some(draw);
+                        }
+                    }
+                    _ => draws[0] = Some((set.shown_level(), None)),
+                }
+                for (model, draw) in draws.into_iter().flatten() {
                     let Some(&(first, count)) = self.meshes.get(model).and_then(|level| level.get(type_index))
                     else {
                         continue;

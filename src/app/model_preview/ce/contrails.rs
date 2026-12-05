@@ -460,8 +460,9 @@ impl CeContrailField {
         bones: Option<&[[f32; 4]]>,
         ground: f32,
         time: f32,
+        load: u64,
     ) {
-        if self.running.len() != contrails.len() || self.clock.needs_reset(time) {
+        if self.clock.needs_reset(time, load) {
             self.running = contrails
                 .iter()
                 .enumerate()

@@ -685,8 +685,9 @@ impl CeGlowField {
         outputs_of: impl Fn(u8) -> [f32; 4],
         bones: Option<&[[f32; 4]]>,
         time: f32,
+        load: u64,
     ) {
-        if self.running.len() != glows.len() || self.clock.needs_reset(time) {
+        if self.clock.needs_reset(time, load) {
             self.running = (0..glows.len())
                 .map(|at| RunningGlow {
                     random: Lcg(CeRandom::for_slot(at)),
