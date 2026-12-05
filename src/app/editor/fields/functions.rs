@@ -145,7 +145,8 @@ fn draw_function_surface(
                             foundation_input_cell(ui, &shader_function_grid_text(&view.function), 520.0);
                             let function_button = foundation_header_button_clicked_hint(
                                 ui,
-                                "f()",
+                                ButtonIcon::Function,
+                                "Open function graph editor",
                                 can_edit,
                                 Some("Function is read-only"),
                             );
@@ -2069,12 +2070,16 @@ mod tests {
                 (output, opened)
             };
             let (output, _) = frame(vec![]);
+            // The f() button is an icon, and the only textured shape the row paints.
             let rect = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "f()" => {
-                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                    Some(mesh.calc_bounds())
+                }
+                egui::Shape::Rect(image) if image.fill_texture_id() != egui::TextureId::default() => {
+                    Some(image.rect)
                 }
                 _ => None,
-            }).expect("the wrapped row paints its f() button");
+            }).expect("the wrapped row paints its f() icon button");
             let pos = rect.center();
             let (_, opened) = frame(vec![
                 egui::Event::PointerMoved(pos),

@@ -482,7 +482,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
             }
             let browse_clicked = if let Some(catalog) = edit.tag_reference_catalog {
                 if editable && !catalog.entries.is_empty() {
-                    if foundation_header_button_clicked(ui, "...", true) {
+                    if foundation_header_button_clicked(ui, ButtonIcon::Browse, "Browse", true) {
                         *edit.tag_reference_picker = Some(TagReferencePickerState {
                             tag_key: edit.tag_key.to_owned(),
                             field_path: path.to_owned(),
@@ -492,15 +492,15 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                         });
                     }
                 } else {
-                    let _ = foundation_header_button_clicked(ui, "...", false);
+                    let _ = foundation_header_button_clicked(ui, ButtonIcon::Browse, "Browse", false);
                 }
                 false
             } else {
-                foundation_header_button_clicked(ui, "...", editable && edit.tags_root.is_some())
+                foundation_header_button_clicked(ui, ButtonIcon::Browse, "Browse", editable && edit.tags_root.is_some())
             };
             // Open: load the referenced tag through the active source (loose
             // folder or mounted Campaign Evolved catalog).
-            if foundation_header_button_clicked(ui, "Open", target.is_some())
+            if foundation_header_button_clicked(ui, ButtonIcon::Open, "Open", target.is_some())
                 && let Some(&(group_tag, ref rel_path)) = target {
                     // Alt-click opens the referenced tag in a floating window.
 
@@ -514,14 +514,14 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
             // Import: only for geometry references (render/collision/physics model,
             // animation graph). Runs the matching `tool` command in the background.
             if let (Some(verb), Some((_, rel_path))) = (import_verb, target.as_ref()) {
-                if foundation_header_button_clicked(ui, "Import", edit.tags_root.is_some()) {
+                if foundation_header_button_clicked(ui, ButtonIcon::Import, "Import", edit.tags_root.is_some()) {
                     *edit.tool_import = Some(ToolImportRequest {
                         verb,
                         source_dir: model_source_dir(rel_path),
                     });
                 }
             } else {
-                let _ = foundation_header_button_clicked(ui, "Import", false);
+                let _ = foundation_header_button_clicked(ui, ButtonIcon::Import, "Import", false);
             }
             if browse_clicked
                 && let Some(tags_root) = edit.tags_root {
@@ -552,7 +552,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
             let draft_text = draft.text.trim();
             let can_clear = has_ref
                 || (!draft_text.is_empty() && !draft_text.eq_ignore_ascii_case("none"));
-            if foundation_header_button_clicked(ui, "Clear", editable && can_clear) {
+            if foundation_header_button_clicked(ui, ButtonIcon::Clear, "Clear", editable && can_clear) {
                 draft.set_clean("");
                 // Clicking Clear may blur the text edit and queue its draft
                 // first. Clear supersedes that edit; an already-empty stored

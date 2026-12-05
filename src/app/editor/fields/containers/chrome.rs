@@ -506,25 +506,24 @@ pub(in crate::app) fn foundation_selected_width(row_width: f32) -> f32 {
     (row_width - 190.0 - 24.0 * 3.0 - 54.0 * 4.0 - 92.0 - 32.0).clamp(120.0, 420.0)
 }
 
-/// Interactive variant that reports whether the button was clicked.
+/// A header icon button showing `tooltip`; reports whether it was clicked.
 pub(in crate::app) fn foundation_header_button_clicked(
     ui: &mut Ui,
-    label: &str,
+    icon: ButtonIcon,
+    tooltip: &str,
     enabled: bool,
 ) -> bool {
-    foundation_header_button_clicked_hint(ui, label, enabled, None)
+    foundation_header_button_clicked_hint(ui, icon, tooltip, enabled, None)
 }
 
+/// A block header's previous (`ButtonIcon::Left`) or next (`ButtonIcon::Right`)
+/// element stepper.
 pub(in crate::app) fn foundation_header_stepper_clicked(
     ui: &mut Ui,
-    label: &str,
+    icon: ButtonIcon,
+    tooltip: &str,
     enabled: bool,
 ) -> bool {
-    let (icon, tooltip) = match label {
-        "<" => (ButtonIcon::Left, "Previous element"),
-        ">" => (ButtonIcon::Right, "Next element"),
-        _ => return false,
-    };
     icon_button(ui, icon, tooltip, enabled, text_dark()).clicked()
 }
 
@@ -532,39 +531,15 @@ pub(in crate::app) fn foundation_header_stepper_clicked(
 /// hover tooltip while the button is disabled (e.g. block at capacity).
 pub(in crate::app) fn foundation_header_button_clicked_hint(
     ui: &mut Ui,
-    label: &str,
+    icon: ButtonIcon,
+    tooltip: &str,
     enabled: bool,
     disabled_hint: Option<&str>,
 ) -> bool {
-    let response = if let Some(icon) = icon_for_foundation_button(label) {
-        icon_button(
-            ui,
-            icon,
-            foundation_icon_button_tooltip(label),
-            enabled,
-            text_dark(),
-        )
-    } else {
-        ui.add_enabled(
-            enabled,
-            egui::Button::new(RichText::new(label).color(text_dark()))
-                .min_size(Vec2::new(54.0, BUTTON_HEIGHT)),
-        )
-    };
+    let response = icon_button(ui, icon, tooltip, enabled, text_dark());
     match disabled_hint {
         Some(hint) if !enabled => response.on_disabled_hover_text(hint).clicked(),
         _ => response.clicked(),
-    }
-}
-
-pub(super) fn foundation_icon_button_tooltip(label: &str) -> &str {
-    match label {
-        "..." => "Browse",
-        "f()" => "Open function graph editor",
-        "Open" => "Open",
-        "Import" => "Import",
-        "Clear" => "Clear",
-        _ => label,
     }
 }
 

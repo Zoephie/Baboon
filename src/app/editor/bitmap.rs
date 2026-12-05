@@ -649,7 +649,7 @@ fn draw_bitmap_index_control(
 ) -> usize {
     let mut next = selected.min(count.saturating_sub(1));
     ui.label(RichText::new(label).color(foundation_block_text()));
-    if foundation_header_stepper_clicked(ui, "<", next > 0) {
+    if foundation_header_stepper_clicked(ui, ButtonIcon::Left, "Previous element", next > 0) {
         next -= 1;
     }
     let mut selected_text = egui::text::LayoutJob::default();
@@ -692,7 +692,7 @@ fn draw_bitmap_index_control(
     {
         next = index;
     }
-    if foundation_header_stepper_clicked(ui, ">", next + 1 < count) {
+    if foundation_header_stepper_clicked(ui, ButtonIcon::Right, "Next element", next + 1 < count) {
         next += 1;
     }
     next

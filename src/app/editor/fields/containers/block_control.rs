@@ -308,7 +308,7 @@ pub(in crate::app) fn draw_foundation_block_control(
         let mut toolbar_row = |ui: &mut Ui| {
             // Keep the previous arrow directly beside the selected
             // reference, with the next arrow following it.
-            if foundation_header_stepper_clicked(ui, "<", has_sel && selected_index > 0) {
+            if foundation_header_stepper_clicked(ui, ButtonIcon::Left, "Previous element", has_sel && selected_index > 0) {
                 actions.new_selection = Some(selected_index.saturating_sub(1));
             }
 
@@ -354,7 +354,7 @@ pub(in crate::app) fn draw_foundation_block_control(
             }
 
             // Next stepper follows the selected reference string.
-            if foundation_header_stepper_clicked(ui, ">", has_sel && selected_index + 1 < count) {
+            if foundation_header_stepper_clicked(ui, ButtonIcon::Right, "Next element", has_sel && selected_index + 1 < count) {
                 actions.new_selection = Some(selected_index + 1);
             }
 
@@ -377,11 +377,12 @@ pub(in crate::app) fn draw_foundation_block_control(
             // Duplicate) are disabled once the block hits its schema cap.
             if inline_structural {
                 let hint = capacity_hint.as_deref();
-                if foundation_header_button_clicked_hint(ui, "Add", can_edit && !at_capacity, hint) {
+                if foundation_header_button_clicked_hint(ui, ButtonIcon::Add, "Add", can_edit && !at_capacity, hint) {
                     actions.add = true;
                 }
                 if foundation_header_button_clicked_hint(
                     ui,
+                    ButtonIcon::InsertRow,
                     "Insert",
                     can_edit && has_sel && !at_capacity,
                     hint,
@@ -390,13 +391,14 @@ pub(in crate::app) fn draw_foundation_block_control(
                 }
                 if foundation_header_button_clicked_hint(
                     ui,
+                    ButtonIcon::Duplicate,
                     "Duplicate",
                     can_edit && has_sel && !at_capacity,
                     hint,
                 ) {
                     actions.duplicate = true;
                 }
-                if foundation_header_button_clicked(ui, "Delete", can_edit && has_sel) {
+                if foundation_header_button_clicked(ui, ButtonIcon::Remove, "Delete", can_edit && has_sel) {
                     actions.delete = true;
                 }
             }
@@ -533,18 +535,19 @@ pub(super) fn draw_block_compact_actions(
     ui: &mut Ui, can_edit: bool, has_selection: bool, at_capacity: bool,
     capacity_hint: Option<&str>, actions: &mut BlockHeaderActions,
 ) {
-    for (icon_key, label, enabled, target) in [
-        ("Add", "Add Entry", can_edit && !at_capacity, &mut actions.add),
-        ("Insert", "Insert Entry", can_edit && has_selection && !at_capacity, &mut actions.insert),
-        ("Duplicate", "Duplicate Entry", can_edit && has_selection && !at_capacity, &mut actions.duplicate),
-        ("Delete", "Delete Entry", can_edit && has_selection, &mut actions.delete),
+    // The grow actions (the first three) are the ones a capacity cap greys.
+    for (icon, label, enabled, grows, target) in [
+        (ButtonIcon::Add, "Add Entry", can_edit && !at_capacity, true, &mut actions.add),
+        (ButtonIcon::InsertRow, "Insert Entry", can_edit && has_selection && !at_capacity, true, &mut actions.insert),
+        (ButtonIcon::Duplicate, "Duplicate Entry", can_edit && has_selection && !at_capacity, true, &mut actions.duplicate),
+        (ButtonIcon::Remove, "Delete Entry", can_edit && has_selection, false, &mut actions.delete),
     ] {
-        let response = icon_text_button(ui, icon_for_foundation_button(icon_key).unwrap(), label, enabled);
+        let response = icon_text_button(ui, icon, label, enabled);
         if response.clicked() {
             *target = true;
             close_menu(ui);
         }
-        if at_capacity && matches!(icon_key, "Add" | "Insert" | "Duplicate")
+        if at_capacity && grows
             && let Some(hint) = capacity_hint
         {
             response.on_disabled_hover_text(hint);
