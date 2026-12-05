@@ -6,7 +6,8 @@ pub(in crate::app) fn draw_foundation_explanation_row(
     ui: &mut Ui,
     name: &str,
     body: Option<&str>,
-    depth: usize,
+    // The header draws the same at every depth; callers still pass theirs.
+    _depth: usize,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     open_override: Option<bool>,
 ) {
@@ -35,13 +36,14 @@ pub(in crate::app) fn draw_foundation_explanation_row(
             ui,
             &header,
             ("foundation_explanation", id_salt),
-            depth,
-            true,
-            open_override,
-            foundation_section_bar(),
-            FindTargetKind::Documentation,
-            has_body,
-            has_body.then_some(ButtonIcon::Doc),
+            HeaderStyle {
+                default_open: true,
+                open_override,
+                bar_fill: foundation_section_bar(),
+                find_kind: FindTargetKind::Documentation,
+                collapsible: has_body,
+                leading_icon: has_body.then_some(ButtonIcon::Doc),
+            },
             |ui| {
                 if has_body {
                     Frame::NONE

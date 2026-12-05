@@ -24,7 +24,8 @@ pub(in crate::app) fn draw_foundation_group_with_bar(
     ui: &mut Ui,
     title: &str,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
-    depth: usize,
+    // The header draws the same at every depth; callers still pass theirs.
+    _depth: usize,
     default_open: bool,
     open_override: Option<bool>,
     bar_fill: Color32,
@@ -34,13 +35,14 @@ pub(in crate::app) fn draw_foundation_group_with_bar(
             ui,
             title,
             id_salt,
-            depth,
-            default_open,
-            open_override,
-            bar_fill,
-            FindTargetKind::Label,
-            true,
-            None,
+            HeaderStyle {
+                default_open,
+                open_override,
+                bar_fill,
+                find_kind: FindTargetKind::Label,
+                collapsible: true,
+                leading_icon: None,
+            },
             |ui| {
                 Frame::NONE
                     .fill(foundation_group_bg())
@@ -112,26 +114,32 @@ pub(super) fn foundation_body_margin() -> egui::Margin {
 /// Draw a full-width modern collapsing header with the same rounded chevron
 /// control used by block headers. Keeping this in one helper ensures groups,
 /// explanations, and section bars share the same affordance.
-#[allow(clippy::too_many_arguments)]
+/// How a collapsing header looks and starts: what
+/// [`draw_foundation_collapsing_header`] takes besides its title, id and
+/// contents.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct HeaderStyle {
+    pub(in crate::app) default_open: bool,
+    /// `Some(open)` forces the open-state this frame.
+    pub(in crate::app) open_override: Option<bool>,
+    pub(in crate::app) bar_fill: Color32,
+    pub(in crate::app) find_kind: FindTargetKind,
+    pub(in crate::app) collapsible: bool,
+    pub(in crate::app) leading_icon: Option<ButtonIcon>,
+}
+
 pub(in crate::app) fn draw_foundation_collapsing_header(
     ui: &mut Ui,
     title: &str,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
-    depth: usize,
-    default_open: bool,
-    open_override: Option<bool>,
-    bar_fill: Color32,
-    find_kind: FindTargetKind,
-    collapsible: bool,
-    leading_icon: Option<ButtonIcon>,
+    style: HeaderStyle,
     add_contents: impl FnOnce(&mut Ui),
 ) -> bool {
     add_foundation_header_spacing(ui);
     let header = ui.scope(|ui| {
-        draw_foundation_collapsing_header_inner(ui, title, id_salt, depth, default_open, open_override,
-            bar_fill, find_kind, collapsible, leading_icon, false, None, add_contents)
+        draw_foundation_collapsing_header_inner(ui, title, id_salt, style, false, None, add_contents)
     });
-    if find_kind != FindTargetKind::Documentation {
+    if style.find_kind != FindTargetKind::Documentation {
         finish_foundation_container_spacing(ui, header.response.rect);
     }
     header.inner
@@ -142,8 +150,7 @@ pub(in crate::app) fn draw_foundation_clipped_shader_header(
     contents: impl FnOnce(&mut Ui),
 ) -> bool {
     add_foundation_header_spacing(ui);
-    draw_foundation_collapsing_header_inner(ui, title, id_salt, 0, true, None,
-        foundation_block_bar(), FindTargetKind::Block, true, None, true, None, contents)
+    draw_foundation_collapsing_header_inner(ui, title, id_salt, HeaderStyle { default_open: true, open_override: None, bar_fill: foundation_block_bar(), find_kind: FindTargetKind::Block, collapsible: true, leading_icon: None }, true, None, contents)
 }
 
 /// Which part of a [`draw_foundation_box`] its contents draw.
@@ -182,8 +189,7 @@ pub(in crate::app) fn draw_foundation_box_opened(
     let contents = std::cell::RefCell::new(contents);
     add_foundation_header_spacing(ui);
     let header = ui.scope(|ui| {
-        draw_foundation_collapsing_header_inner(ui, title, id_salt, 0, open.unwrap_or(true), open,
-            foundation_block_bar(), FindTargetKind::Label, true, None, false,
+        draw_foundation_collapsing_header_inner(ui, title, id_salt, HeaderStyle { default_open: open.unwrap_or(true), open_override: open, bar_fill: foundation_block_bar(), find_kind: FindTargetKind::Label, collapsible: true, leading_icon: None }, false,
             Some(&mut |ui: &mut Ui, part: BoxPart| (contents.borrow_mut())(ui, part)),
             |ui| {
                 Frame::NONE
@@ -223,22 +229,16 @@ pub(in crate::app) fn draw_resettable_box(
 /// Draws a header's own controls into the part of the header it is given.
 pub(super) type HeaderControls<'a> = &'a mut dyn FnMut(&mut Ui, BoxPart);
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_foundation_collapsing_header_inner(
     ui: &mut Ui,
     title: &str,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
-    _depth: usize,
-    default_open: bool,
-    open_override: Option<bool>,
-    bar_fill: Color32,
-    find_kind: FindTargetKind,
-    collapsible: bool,
-    leading_icon: Option<ButtonIcon>,
+    style: HeaderStyle,
     clip_body: bool,
     header_controls: Option<HeaderControls<'_>>,
     add_contents: impl FnOnce(&mut Ui),
 ) -> bool {
+    let HeaderStyle { default_open, open_override, bar_fill, find_kind, collapsible, leading_icon } = style;
     let documentation = find_kind == FindTargetKind::Documentation;
     let id = ui.make_persistent_id(("foundation_collapsing_header", id_salt));
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
@@ -581,13 +581,14 @@ pub(in crate::app) fn draw_foundation_bar(
             ui,
             &title.clone(),
             ("foundation_bar", title, depth),
-            depth,
-            default_open,
-            None,
-            foundation_section_bar(),
-            FindTargetKind::Label,
-            true,
-            None,
+            HeaderStyle {
+                default_open,
+                open_override: None,
+                bar_fill: foundation_section_bar(),
+                find_kind: FindTargetKind::Label,
+                collapsible: true,
+                leading_icon: None,
+            },
             |ui| {
                 Frame::NONE
                     .fill(foundation_group_bg())
