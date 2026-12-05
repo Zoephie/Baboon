@@ -679,10 +679,7 @@ fn string_id_patch_uses_verified_runtime_values() {
         &mut patches,
         None,
         &string_ids,
-        0,
-        "warthog_d",
-        "fork_d",
-        "unit/seats[0]/label",
+        StringIdChange { address: 0, before: "warthog_d", after: "fork_d", path: "unit/seats[0]/label" },
     )
     .unwrap();
 
@@ -703,10 +700,7 @@ fn string_id_patch_rejects_unloaded_or_conflicting_values() {
         &mut Vec::new(),
         None,
         &string_ids,
-        0,
-        "warthog_d",
-        "not_loaded",
-        "label",
+        StringIdChange { address: 0, before: "warthog_d", after: "not_loaded", path: "label" },
     )
     .unwrap_err();
     assert!(missing.contains("is not registered"), "{missing}");
@@ -724,10 +718,7 @@ fn string_id_patch_rejects_unloaded_or_conflicting_values() {
         &mut Vec::new(),
         None,
         &string_ids,
-        0,
-        "warthog_d",
-        "fork_d",
-        "label",
+        StringIdChange { address: 0, before: "warthog_d", after: "fork_d", path: "label" },
     )
     .unwrap_err();
     assert!(conflict.contains("live value conflicts"), "{conflict}");

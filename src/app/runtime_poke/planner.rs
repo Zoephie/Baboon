@@ -430,16 +430,23 @@ pub(super) fn append_patch(
     Ok(())
 }
 
+/// A string id a poke changes: the field's live address and path, and its
+/// shipped and edited text.
+pub(super) struct StringIdChange<'a> {
+    pub(super) address: u64,
+    pub(super) before: &'a str,
+    pub(super) after: &'a str,
+    pub(super) path: &'a str,
+}
+
 pub(super) fn append_string_id_patch(
     memory: &dyn RuntimeMemory,
     patches: &mut Vec<PokePatch>,
     prior: Option<&LastPoke>,
     string_ids: &RuntimeStringIdIndex,
-    address: u64,
-    before: &str,
-    after: &str,
-    path: &str,
+    change: StringIdChange<'_>,
 ) -> Result<(), String> {
+    let StringIdChange { address, before, after, path } = change;
     let expected = string_ids
         .resolve(before)
         .map_err(|error| format!("shipped {error} at {path}"))?;
@@ -605,10 +612,7 @@ impl Planner<'_> {
                             &mut self.patches,
                             self.prior,
                             &string_ids,
-                            field_address,
-                            &before,
-                            &after,
-                            &path,
+                            StringIdChange { address: field_address, before: &before, after: &after, path: &path },
                         )?;
                     } else if let Some((_, original)) = self.prior.and_then(|last| {
                         last.plan
