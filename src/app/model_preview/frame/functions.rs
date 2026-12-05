@@ -1,5 +1,6 @@
 //! The function inputs and values a frame reads: the sliders, the attached objects' values and whether anything moves.
 
+use super::super::common::features::paths;
 use super::super::dx9::passes::Dx9Layer;
 use super::super::load::{own_shield_gates, own_state_moves};
 use super::super::{MaterialTextures, ModelPreviewData, RenderModelPreview, gen3};
@@ -16,26 +17,26 @@ pub(in crate::app::model_preview) enum SliderSource {
 }
 
 pub(in crate::app::model_preview) const SLIDER_SOURCES: [SliderSource; 20] = [
-    SliderSource::Feature("h2.flares"),
+    SliderSource::Feature(paths::H2_FLARES),
     SliderSource::Gen3Materials,
-    SliderSource::Feature("h3.lights"),
-    SliderSource::Feature("reach.lights"),
-    SliderSource::Feature("reach.cheap_lights"),
-    SliderSource::Feature("h4.lights"),
-    SliderSource::Feature("h4.cheap_lights"),
-    SliderSource::Feature("h4.flares"),
-    SliderSource::Feature("gen3.flares"),
-    SliderSource::Feature("gen3.light_volumes"),
-    SliderSource::Feature("h4.tracers"),
-    SliderSource::Feature("particles"),
-    SliderSource::Feature("gen3.strips"),
-    SliderSource::Feature("gen3.cheap_emitters"),
-    SliderSource::Feature("gen3.screen_effects"),
-    SliderSource::Feature("h2.point_lights"),
-    SliderSource::Feature("h2.gel_lights"),
-    SliderSource::Feature("h2.light_volumes"),
-    SliderSource::Feature("h2.contrails"),
-    SliderSource::Feature("h2.liquids"),
+    SliderSource::Feature(paths::H3_LIGHTS),
+    SliderSource::Feature(paths::REACH_LIGHTS),
+    SliderSource::Feature(paths::REACH_CHEAP_LIGHTS),
+    SliderSource::Feature(paths::H4_LIGHTS),
+    SliderSource::Feature(paths::H4_CHEAP_LIGHTS),
+    SliderSource::Feature(paths::H4_FLARES),
+    SliderSource::Feature(paths::GEN3_FLARES),
+    SliderSource::Feature(paths::GEN3_LIGHT_VOLUMES),
+    SliderSource::Feature(paths::H4_TRACERS),
+    SliderSource::Feature(paths::PARTICLES),
+    SliderSource::Feature(paths::GEN3_STRIPS),
+    SliderSource::Feature(paths::GEN3_CHEAP_EMITTERS),
+    SliderSource::Feature(paths::GEN3_SCREEN_EFFECTS),
+    SliderSource::Feature(paths::H2_POINT_LIGHTS),
+    SliderSource::Feature(paths::H2_GEL_LIGHTS),
+    SliderSource::Feature(paths::H2_LIGHT_VOLUMES),
+    SliderSource::Feature(paths::H2_CONTRAILS),
+    SliderSource::Feature(paths::H2_LIQUIDS),
 ];
 
 /// The names the shaders, lights and effects of `object` read, besides what

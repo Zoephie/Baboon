@@ -289,8 +289,17 @@ mod gl_tests {
         use crate::app::model_preview::gl::chain::ScreenChain;
         use crate::app::model_preview::gl::link::link;
         use crate::app::model_preview::gl::target::{ColorTarget, Sampling, Texels};
-        const VERTEX: &str = "#version 410\nvoid main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0); }\n";
-        const FRAGMENT: &str = "#version 410\nuniform sampler2D source;\nuniform sampler2D added;\nout vec4 colour;\nvoid main() { colour = texelFetch(source, ivec2(0), 0) + texelFetch(added, ivec2(0), 0); }\n";
+        const VERTEX: &str = concat!(
+            "#version 410\n",
+            "void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0); }\n",
+        );
+        const FRAGMENT: &str = concat!(
+            "#version 410\n",
+            "uniform sampler2D source;\n",
+            "uniform sampler2D added;\n",
+            "out vec4 colour;\n",
+            "void main() { colour = texelFetch(source, ivec2(0), 0) + texelFetch(added, ivec2(0), 0); }\n",
+        );
         let gl = headless_gl();
         unsafe {
             let program = link(

@@ -253,6 +253,7 @@ pub(in crate::app::model_preview) mod paths {
     paths! {
         PARTICLES => "particles",
         ANTENNAS => "antennas",
+        CLOTH => "cloth",
         H2_FLARES => "h2.flares",
         H2_POINT_LIGHTS => "h2.point_lights",
         H2_GEL_LIGHTS => "h2.gel_lights",
@@ -263,6 +264,7 @@ pub(in crate::app::model_preview) mod paths {
         GEN3_FLARES => "gen3.flares",
         GEN3_LIGHT_VOLUMES => "gen3.light_volumes",
         GEN3_STRIPS => "gen3.strips",
+        GEN3_SCREEN_EFFECTS => "gen3.screen_effects",
         H3_LIGHTS => "h3.lights",
         REACH_LIGHTS => "reach.lights",
         REACH_CHEAP_LIGHTS => "reach.cheap_lights",
@@ -289,9 +291,9 @@ impl RenderModelPreview {
         &self,
         visit: &mut dyn FnMut(&'static str, &dyn FeatureList),
     ) {
-        visit("particles", &self.particles);
-        visit("antennas", &self.antennas);
-        visit("cloth", &self.cloth);
+        visit(paths::PARTICLES, &self.particles);
+        visit(paths::ANTENNAS, &self.antennas);
+        visit(paths::CLOTH, &self.cloth);
         self.h2.each(visit);
         self.gen3.each(visit);
         self.h3.each(visit);
@@ -322,9 +324,9 @@ impl RenderModelPreview {
         &mut self,
         visit: &mut dyn FnMut(&'static str, &mut dyn FeatureList),
     ) {
-        visit("particles", &mut self.particles);
-        visit("antennas", &mut self.antennas);
-        visit("cloth", &mut self.cloth);
+        visit(paths::PARTICLES, &mut self.particles);
+        visit(paths::ANTENNAS, &mut self.antennas);
+        visit(paths::CLOTH, &mut self.cloth);
         self.h2.each_mut(visit);
         self.gen3.each_mut(visit);
         self.h3.each_mut(visit);
@@ -375,13 +377,19 @@ impl RenderModelPreview {
 macro_rules! features {
     ($group:path { $($field:ident => $path:literal),* $(,)? ; skip $($skipped:ident),* $(,)? }) => {
         impl $crate::app::model_preview::common::features::Features for $group {
-            fn each(&self, visit: &mut dyn FnMut(&'static str, &dyn $crate::app::model_preview::common::features::FeatureList)) {
+            fn each(
+                &self,
+                visit: &mut dyn FnMut(&'static str, &dyn $crate::app::model_preview::common::features::FeatureList),
+            ) {
                 let Self { $($field,)* $($skipped: _,)* } = self;
                 $(visit($path, $field);)*
             }
 
             #[cfg(test)]
-            fn each_mut(&mut self, visit: &mut dyn FnMut(&'static str, &mut dyn $crate::app::model_preview::common::features::FeatureList)) {
+            fn each_mut(
+                &mut self,
+                visit: &mut dyn FnMut(&'static str, &mut dyn $crate::app::model_preview::common::features::FeatureList),
+            ) {
                 let Self { $($field,)* $($skipped: _,)* } = self;
                 $(visit($path, $field);)*
             }
@@ -401,21 +409,34 @@ pub(in crate::app::model_preview) use features;
 /// [`Attached`]: super::attached::Attached
 macro_rules! attached_feature {
     (sprite particles $kind:ty, moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr) => {
-        $crate::app::model_preview::common::features::attached_feature!(@impl true, false, true, $kind, moves: |$at| $moves, inputs: |$item| $inputs);
+        $crate::app::model_preview::common::features::attached_feature!(
+            @impl true, false, true, $kind, moves: |$at| $moves, inputs: |$item| $inputs
+        );
     };
     (sprite values $kind:ty, moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr) => {
-        $crate::app::model_preview::common::features::attached_feature!(@impl true, true, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs);
+        $crate::app::model_preview::common::features::attached_feature!(
+            @impl true, true, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs
+        );
     };
     (values $kind:ty, moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr) => {
-        $crate::app::model_preview::common::features::attached_feature!(@impl false, true, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs);
+        $crate::app::model_preview::common::features::attached_feature!(
+            @impl false, true, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs
+        );
     };
     (sprite $kind:ty, moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr) => {
-        $crate::app::model_preview::common::features::attached_feature!(@impl true, false, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs);
+        $crate::app::model_preview::common::features::attached_feature!(
+            @impl true, false, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs
+        );
     };
     ($kind:ty, moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr) => {
-        $crate::app::model_preview::common::features::attached_feature!(@impl false, false, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs);
+        $crate::app::model_preview::common::features::attached_feature!(
+            @impl false, false, false, $kind, moves: |$at| $moves, inputs: |$item| $inputs
+        );
     };
-    (@impl $sprite:literal, $values:literal, $particles:literal, $kind:ty, moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr) => {
+    (
+        @impl $sprite:literal, $values:literal, $particles:literal, $kind:ty,
+        moves: |$at:ident| $moves:expr, inputs: |$item:ident| $inputs:expr
+    ) => {
         impl $crate::app::model_preview::common::features::Feature for $kind {
             const SPRITE: bool = $sprite;
             const NEEDS_VALUES: bool = $values;
@@ -450,8 +471,16 @@ macro_rules! attached_feature {
 
 pub(in crate::app::model_preview) use attached_feature;
 
-attached_feature!(sprite particles super::super::particles::ParticleSystem, moves: |_at| true, inputs: |at| at.scale_names().into_iter().collect());
-attached_feature!(sprite super::super::particles::cheap::CheapEmitterAt, moves: |_at| true, inputs: |at| at.scale_names().into_iter().collect());
+attached_feature!(
+    sprite particles super::super::particles::ParticleSystem,
+    moves: |_at| true,
+    inputs: |at| at.scale_names().into_iter().collect()
+);
+attached_feature!(
+    sprite super::super::particles::cheap::CheapEmitterAt,
+    moves: |_at| true,
+    inputs: |at| at.scale_names().into_iter().collect()
+);
 
 impl Feature for super::super::antennas::Antenna {
     const SPRITE: bool = true;
