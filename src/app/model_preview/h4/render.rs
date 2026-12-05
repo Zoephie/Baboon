@@ -373,9 +373,9 @@ impl Gen3Game for H4Game {
                             object: at.object,
                         };
                         super::effects::tracer_pass::draw_h4_tracer(&mut fx, material, &draw);
-                        Some(true)
+                        true
                     } else {
-                        Some(false)
+                        false
                     }
                 }
                 Gen3Sprite::Leaves(_) => return false,
@@ -401,9 +401,9 @@ impl Gen3Game for H4Game {
                             super::effects::light_volume_pass::draw_h4_light_volume(
                                 &mut fx, material, &draw,
                             );
-                            Some(true)
+                            true
                         }
-                        None => Some(false),
+                        None => false,
                     }
                 }
                 Gen3Sprite::System(index) => {
@@ -433,7 +433,7 @@ impl Gen3Game for H4Game {
                         .map(super::effects::particle_pass::H4EmitterDraw::packed)
                         .collect();
                     if draws.is_empty() {
-                        Some(false)
+                        false
                     } else {
                         let effects = &mut h4.effects;
                         let mut fx = H4EffectCx {
@@ -446,13 +446,13 @@ impl Gen3Game for H4Game {
                             object: system.object,
                         };
                         super::effects::particle_pass::draw_h4_particles(&mut fx, render, &draws);
-                        Some(true)
+                        true
                     }
                 }
             }
         };
         // What drew through its own program hands the sprite program back.
-        if drew == Some(true) {
+        if drew {
             let flares = cx.flares;
             unsafe {
                 gl.use_program(Some(flares.program));
@@ -460,7 +460,8 @@ impl Gen3Game for H4Game {
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(flares.buffer));
             }
         }
-        drew.is_some()
+        // Every sprite that reaches here was this game's own, drawn or not.
+        true
     }
 
     #[cfg(test)]

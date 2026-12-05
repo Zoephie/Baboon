@@ -3,9 +3,10 @@
 use super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::definition::{H4TracerDefinition, TracerLod, TracerPath, read_tracer};
 use super::{
-    EffectTimes, MarkerFrame, elements, for_each_attached_part, has_flag, high24_over_2_24,
-    lcg_step, part_frame, read_part_placement,
+    EffectTimes, MarkerFrame, elements, for_each_attached_part, has_flag, part_frame,
+    read_part_placement,
 };
+use crate::app::model_preview::common::random::indexed_seeds;
 use std::sync::Arc;
 
 /// A tracer at a marker of the object it is attached to.
@@ -23,12 +24,6 @@ pub(crate) struct H4TracerAt {
     pub(super) event: usize,
     pub(super) lod: TracerLod,
     pub(crate) definition: Arc<H4TracerDefinition>,
-}
-
-/// The tracer's two correlations, a generator's for each tracer in turn.
-pub(super) fn seeds_of(index: usize) -> [f32; 2] {
-    let first = lcg_step((index as u32).wrapping_mul(2_654_435_761) | 1);
-    [first, lcg_step(first)].map(high24_over_2_24)
 }
 
 /// The tracers of an object's attached effects, one for each location (and,
@@ -114,7 +109,7 @@ pub(in crate::app::model_preview) fn read_h4_tracers(
                     only_under: start.only_under.clone(),
                     scale_by: part.effect.scale_by.clone(),
                     secondary_by: part.effect.secondary_by.clone(),
-                    seeds: seeds_of(tracers.len()),
+                    seeds: indexed_seeds(tracers.len()),
                     times: Arc::clone(&part.times),
                     event: part.event,
                     lod,

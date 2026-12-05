@@ -4,15 +4,19 @@
 
 /// One game's value inside a shared type. Every `Debug`, `Send` and `Sync`
 /// value is one; read it back with [`of`](dyn Extension::of), on the value
-/// itself rather than the box that holds it.
-pub(in crate::app::model_preview) trait Extension:
-    std::fmt::Debug + Send + Sync + std::any::Any
-{
+/// itself rather than the box that holds it (a box or `Arc` is a value
+/// too, and answers as itself).
+pub(crate) trait Extension: std::fmt::Debug + Send + Sync + std::any::Any {
     fn as_any(&self) -> &dyn std::any::Any;
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
 
 impl<T: std::fmt::Debug + Send + Sync + std::any::Any> Extension for T {
     fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
 }

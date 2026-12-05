@@ -78,6 +78,9 @@ pub(crate) fn probe_lightmap_tint() -> [f32; 3] {
 /// many stops down, and the final composite brings it back.
 const HDR_TARGET_STOPS: f32 = 3.0;
 
+/// `2^HDR_TARGET_STOPS`, what the lit target divides light by. The stops are
+/// whole, so the power is a shift.
+const HDR_TARGET_DARK: f32 = (1u32 << (HDR_TARGET_STOPS as u32)) as f32;
 
 /// Reach's `get_render_exposure` at the default `camera_fx_settings`' 0 stops
 /// and a white point of 1 (the 360's 0x8272B0F8; MCC's not located).
@@ -109,18 +112,16 @@ fn illum_render_scale(stops: f32) -> f32 {
 /// down by the target's stops, the stops' factor, exposure, alpha. `stops`
 /// is what the area screen effects come to; 0 without one.
 pub(crate) fn stops_exposure(stops: f32) -> [f32; 4] {
-    let dark = 2f32.powf(HDR_TARGET_STOPS);
     let exposure = render_exposure(stops);
-    [exposure / dark, dark, exposure, 1.0]
+    [exposure / HDR_TARGET_DARK, HDR_TARGET_DARK, exposure, 1.0]
 }
 
 /// The same's `g_alt_exposure` and `v_alt_exposure`: self-illumination's
 /// scale, and it under the same. That `.x` is the illum scale itself is
 /// lighting.md's reading of 0x82666F08, not re-read with stops on.
 pub(crate) fn stops_alt_exposure(stops: f32) -> [f32; 4] {
-    let dark = 2f32.powf(HDR_TARGET_STOPS);
     let (illum, exposure) = (illum_render_scale(stops), render_exposure(stops));
-    [illum, illum * exposure / dark, exposure, 0.0]
+    [illum, illum * exposure / HDR_TARGET_DARK, exposure, 0.0]
 }
 
 #[cfg(test)]
@@ -147,11 +148,7 @@ mod tests {
     }
     #[test]
     fn the_lit_target_is_three_stops_down_and_comes_back_up_by_as_much() {
-        let dark = 2f32.powf(HDR_TARGET_STOPS);
-        assert_eq!(dark, REACH_DARK_MULTIPLIER);
-        assert_eq!(
-            DEFAULT_RENDER_EXPOSURE / dark * REACH_DARK_MULTIPLIER,
-            DEFAULT_RENDER_EXPOSURE
-        );
+        assert_eq!(HDR_TARGET_DARK, 2f32.powf(HDR_TARGET_STOPS));
+        assert_eq!(HDR_TARGET_DARK, REACH_DARK_MULTIPLIER);
     }
 }

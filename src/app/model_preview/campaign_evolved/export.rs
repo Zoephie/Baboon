@@ -18,14 +18,11 @@ pub(in crate::app::model_preview) fn load_campaign_evolved_preview(
 ) -> Option<Result<ModelPreviewData, String>> {
     let reader = reader?;
     let mount = CevMount::of(&reader.source)?;
-    if &model_tag.header.group_tag.to_be_bytes() != b"hlmt" {
-        return None;
-    }
     // Classic hlmt references a `render model`; CE references a `skeleton model`.
-    let (_group, skel_ref) = model_tag.root().read_tag_ref_with_group("skeleton model")?;
-    if skel_ref.trim().is_empty() {
+    if !is_campaign_evolved_model(model_tag) {
         return None;
     }
+    let (_group, skel_ref) = model_tag.root().read_tag_ref_with_group("skeleton model")?;
     Some(build_campaign_evolved_preview(
         model_tag,
         entry,

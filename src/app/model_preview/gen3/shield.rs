@@ -11,6 +11,7 @@ use blam_tags::{TagFile, TagStruct};
 
 use super::render::{Gen3Batch, Gen3BatchRef};
 use super::super::common::fields::{elements, has_flag};
+use super::super::common::random::hashed_real;
 use super::super::frame::ModelGpuFrame;
 use super::super::functions::FunctionValues;
 use super::super::gen3::shaders::Gen3Texture;
@@ -19,7 +20,6 @@ use super::super::renderer::RenderCore;
 use super::pipeline::gen3_set_cull;
 use super::shaders::Gen3Pass;
 use super::state::Gen3State;
-use crate::app::model_preview::common::image::ImageTexels;
 use crate::app::model_preview::common::named_function::NamedFunction;
 use crate::app::model_preview::gl::blit::blit_depth;
 use crate::core::h2_pixel_shader::SamplerKind;
@@ -137,7 +137,7 @@ impl ShieldChannel {
     fn sample(&self, state: &ShieldState<'_>, salt: u32) -> (f32, f32) {
         let input = Self::lookup(&self.input, state).unwrap_or(state.time);
         let range =
-            Self::lookup(&self.range, state).unwrap_or_else(|| real_random(state.time, salt));
+            Self::lookup(&self.range, state).unwrap_or_else(|| hashed_real(state.time, salt));
         (input, range)
     }
 
@@ -151,17 +151,6 @@ impl ShieldChannel {
         let color = self.function.evaluate_color(input, range);
         [color.red, color.green, color.blue]
     }
-}
-
-/// A stand-in for `real_random`, new each frame and each call site.
-pub(crate) fn real_random(time: f32, salt: u32) -> f32 {
-    let mut bits = time.to_bits() ^ salt.wrapping_mul(0x9E37_79B9);
-    bits ^= bits >> 16;
-    bits = bits.wrapping_mul(0x7FEB_352D);
-    bits ^= bits >> 15;
-    bits = bits.wrapping_mul(0x846C_A68B);
-    bits ^= bits >> 16;
-    (bits >> 8) as f32 / (1u32 << 24) as f32
 }
 
 /// What `render_object_internal` reads its functions against.
@@ -262,14 +251,7 @@ impl ShieldSettings {
             let Some(image) = decode_image(reader, &bitmap, SamplerKind::Texture2D, 0) else {
                 continue;
             };
-            textures.push(Gen3Texture {
-                uniform: uniform.to_owned(),
-                image: Arc::new(image),
-                texels: ImageTexels::Linear,
-                mips: None,
-                sampler: None,
-                frames: Vec::new(),
-            });
+            textures.push(Gen3Texture::plain(uniform, Arc::new(image)));
         }
         Some(Self {
             procedural: flagged(PROCEDURAL_UV),
@@ -551,14 +533,6 @@ mod tests {
         assert!(!draws_shield(false, true, false));
         assert!(draws_shield(true, false, false));
         assert!(!draws_shield(false, false, true));
-    }
-
-    #[test]
-    fn real_random_moves_with_time_and_call() {
-        let a = real_random(1.0, 0);
-        assert!((0.0..1.0).contains(&a));
-        assert_ne!(a, real_random(1.0, 1));
-        assert_ne!(a, real_random(2.0, 0));
     }
 
     fn kit() -> Option<TagSource> {

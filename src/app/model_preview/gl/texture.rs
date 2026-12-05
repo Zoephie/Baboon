@@ -430,6 +430,28 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
     }
 }
 
+#[cfg(test)]
+mod signed_tests {
+    use super::*;
+
+    #[test]
+    fn signed_texels_lose_the_engines_bias() {
+        assert_eq!(
+            &*signed_bytes(&[128, 255, 0, 1], ImageTexels::Signed),
+            &[0, 127, 128, 129]
+        );
+    }
+
+    #[test]
+    fn other_texels_pass_through_untouched() {
+        assert_eq!(
+            &*signed_bytes(&[128, 255], ImageTexels::Linear),
+            &[128, 255]
+        );
+        assert_eq!(&*signed_bytes(&[128, 255], ImageTexels::Srgb), &[128, 255]);
+    }
+}
+
 // Only where the harness makes a GL context.
 #[cfg(all(test, any(target_os = "macos", windows)))]
 mod tests {

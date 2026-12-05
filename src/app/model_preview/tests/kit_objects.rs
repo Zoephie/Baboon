@@ -8,6 +8,31 @@ use crate::app::model_preview::harness::kit::{kit_preview, kit_preview_with};
 use crate::app::model_preview::load::*;
 use crate::core::game::GameId;
 
+/// Halo CE's cyborg holding `rifle`, from the kit's tags folder `root`.
+fn cyborg_holding(root: &std::path::Path, rifle: &str) -> ModelPreviewData {
+    let settings = PreviewLoadSettings {
+        weapon: Some(rifle.to_owned()),
+        ..Default::default()
+    };
+    kit_preview_with(
+        root,
+        GameId::HaloCe,
+        "characters\\cyborg\\cyborg",
+        "biped",
+        *b"bipd",
+        &settings,
+    )
+}
+
+/// A Halo CE object's function inputs at rest: no outputs on, white change
+/// colours.
+const IDLE_INPUTS: super::super::ce::effects::CeObjectInputs =
+    super::super::ce::effects::CeObjectInputs {
+        outputs: [0.0; 4],
+        active: [false; 4],
+        change_colors: [[1.0; 3]; 4],
+    };
+
 /// With `BLAM_TEST_H4EK`: the Warthog's antenna sways and the CTF flag
 /// hangs as cloth, through Reach's readers. Lasky names a sensor-pack
 /// antenna, but his model has no `antenna` marker for it, so he has none,
@@ -561,23 +586,12 @@ fn halo_ce_parts_sort_from_their_heaviest_node(ce: &std::path::Path) {
 /// and has one, lives to be drawn.
 #[test]
 fn a_played_firing_effect_runs_once_on_the_held_weapon() {
-    use super::super::ce::effects::{CeAdvanceTo, CeEventPlays, CeObjectInputs, CeParticleField};
+    use super::super::ce::effects::{CeAdvanceTo, CeEventPlays, CeParticleField};
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
     let rifle = "weapons\\assault rifle\\assault rifle";
-    let settings = PreviewLoadSettings {
-        weapon: Some(rifle.to_owned()),
-        ..Default::default()
-    };
-    let data = kit_preview_with(
-        &root,
-        GameId::HaloCe,
-        "characters\\cyborg\\cyborg",
-        "biped",
-        *b"bipd",
-        &settings,
-    );
+    let data = cyborg_holding(&root, rifle);
     let effects = &data.preview.ce.effects;
     let fire = effects
         .iter()
@@ -589,11 +603,7 @@ fn a_played_firing_effect_runs_once_on_the_held_weapon() {
                     .is_some_and(|event| event.name == "firing effect: fire bullet")
         })
         .expect("the held rifle's firing effect is listed on it");
-    let inputs = |_| CeObjectInputs {
-        outputs: [0.0; 4],
-        active: [false; 4],
-        change_colors: [[1.0; 3]; 4],
-    };
+    let inputs = |_| IDLE_INPUTS;
     let mut plays = CeEventPlays {
         counts: vec![0; effects.len()],
         scales: [1.0, 0.0],
@@ -693,18 +703,7 @@ fn firing_the_held_rifle_lights_its_muzzle_flash() {
         return;
     };
     let rifle = "weapons\\assault rifle\\assault rifle";
-    let settings = PreviewLoadSettings {
-        weapon: Some(rifle.to_owned()),
-        ..Default::default()
-    };
-    let data = kit_preview_with(
-        &root,
-        GameId::HaloCe,
-        "characters\\cyborg\\cyborg",
-        "biped",
-        *b"bipd",
-        &settings,
-    );
+    let data = cyborg_holding(&root, rifle);
     let preview = &data.preview;
     let weapon = preview
         .ce
@@ -748,23 +747,12 @@ fn firing_the_held_rifle_lights_its_muzzle_flash() {
 /// so it runs through once and is let go.
 #[test]
 fn a_played_event_effect_does_not_loop() {
-    use super::super::ce::effects::{CeAdvanceTo, CeEventPlays, CeObjectInputs, CeParticleField};
+    use super::super::ce::effects::{CeAdvanceTo, CeEventPlays, CeParticleField};
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
     let rifle = "weapons\\plasma rifle\\plasma rifle";
-    let settings = PreviewLoadSettings {
-        weapon: Some(rifle.to_owned()),
-        ..Default::default()
-    };
-    let data = kit_preview_with(
-        &root,
-        GameId::HaloCe,
-        "characters\\cyborg\\cyborg",
-        "biped",
-        *b"bipd",
-        &settings,
-    );
+    let data = cyborg_holding(&root, rifle);
     let effects = &data.preview.ce.effects;
     let overheated = effects
         .iter()
@@ -776,11 +764,7 @@ fn a_played_event_effect_does_not_loop() {
         })
         .expect("the plasma rifle's overheated effect is listed");
     assert!(effects[overheated].def.loops(), "its tag loops its event");
-    let inputs = |_| CeObjectInputs {
-        outputs: [0.0; 4],
-        active: [false; 4],
-        change_colors: [[1.0; 3]; 4],
-    };
+    let inputs = |_| IDLE_INPUTS;
     let mut plays = CeEventPlays {
         counts: vec![0; effects.len()],
         scales: [1.0, 0.0],

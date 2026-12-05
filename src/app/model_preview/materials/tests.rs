@@ -931,15 +931,6 @@ fn resolving_one_material_again_gives_what_the_whole_model_did() {
                 &mut caches,
             );
             for (at, (before, after)) in whole.iter().zip(&again).enumerate() {
-                if let Some(folder) = std::env::var_os("BABOON_RESOLVE_DUMP")
-                    && fingerprint(before) != fingerprint(after)
-                {
-                    let folder = std::path::PathBuf::from(folder);
-                    let _ = std::fs::create_dir_all(&folder);
-                    let scrub = |texture: &MaterialTextures| format!("{:#?}", MaterialTextures { own_dx9_layers: Default::default(), ..texture.clone() });
-                    std::fs::write(folder.join("before.txt"), scrub(before)).unwrap();
-                    std::fs::write(folder.join("after.txt"), scrub(after)).unwrap();
-                }
                 assert_eq!(
                     fingerprint(before),
                     fingerprint(after),

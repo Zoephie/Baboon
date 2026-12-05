@@ -188,27 +188,30 @@ impl ParticleSystem {
         } else {
             look.billboard
         };
+        // What every emitter of the location shares; only the system seeds
+        // are each running emitter's.
+        let shared = system_state(system, values, time, time - onset);
+        let location = ParticleState {
+            system_age: system.times.age(system.event, time - onset).unwrap_or(1.0),
+            game_time: particle_game_time(look.later_look, time),
+            effect_a: shared.map_or(0.0, |state| state.effect_a),
+            effect_b: shared.map_or(1.0, |state| state.effect_b),
+            location_seed: system.location_seed,
+            lod: {
+                let away = minus(origin, view.eye);
+                lod_amount(system.lod, dot(away, away).sqrt())
+            },
+            ..Default::default()
+        };
         for (emitter, running) in system.emitters.iter().zip(running) {
             let base = ParticleState {
-                system_age: system.times.age(system.event, time - onset).unwrap_or(1.0),
-                game_time: particle_game_time(look.later_look, time),
-                effect_a: system_state(system, values, time, time - onset)
-                    .map_or(0.0, |state| state.effect_a),
-                effect_b: system_state(system, values, time, time - onset)
-                    .map_or(1.0, |state| state.effect_b),
-                location_seed: system.location_seed,
                 // The emitter's frame reads them, as the step's does.
                 system_seeds: running.system_seeds,
-                lod: {
-                    let away = minus(origin, view.eye);
-                    lod_amount(system.lod, dot(away, away).sqrt())
-                },
-                ..Default::default()
+                ..location
             };
             // `calc_matrix`, or none for what already lies in the world.
-            const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
             let (offset, turned) = if system.world {
-                ([0.0; 3], IDENTITY)
+                ([0.0; 3], crate::app::model_preview::common::math::IDENTITY3)
             } else {
                 emitter_frame(emitter, origin, axes, &base)
             };

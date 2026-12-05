@@ -5,7 +5,7 @@ use super::super::super::{RenderCore, RenderModelPreviewBatch};
 use super::blend::gen3_set_blend;
 use super::{Gen3Cx, Gen3Game, Gen3State, screen_program};
 use crate::app::model_preview::gen3;
-use crate::app::model_preview::gl::blit::blit_depth;
+use crate::app::model_preview::gl::blit::{blit_color, blit_depth};
 use crate::app::model_preview::gl::blit::empty_vertex_array;
 use eframe::glow;
 use eframe::glow::HasContext as _;
@@ -45,21 +45,7 @@ impl PictureCopies {
         let size = self.size;
         unsafe {
             gl.disable(glow::FRAMEBUFFER_SRGB);
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.picture_framebuffer));
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.behind_framebuffer));
-            let (top, bottom) = if upright { (0, size[1]) } else { (size[1], 0) };
-            gl.blit_framebuffer(
-                0,
-                0,
-                size[0],
-                size[1],
-                0,
-                top,
-                size[0],
-                bottom,
-                glow::COLOR_BUFFER_BIT,
-                glow::NEAREST,
-            );
+            blit_color(gl, self.picture_framebuffer, self.behind_framebuffer, size, !upright);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.picture_framebuffer));
             gl.enable(glow::FRAMEBUFFER_SRGB);
         }
@@ -98,21 +84,7 @@ impl Gen3State {
             else {
                 return;
             };
-            let [width, height] = size;
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(accumulation_target));
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(targets.scene_copy_framebuffer));
-            gl.blit_framebuffer(
-                0,
-                0,
-                width,
-                height,
-                0,
-                0,
-                width,
-                height,
-                glow::COLOR_BUFFER_BIT,
-                glow::NEAREST,
-            );
+            blit_color(gl, accumulation_target, targets.scene_copy_framebuffer, size, false);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(accumulation_target));
             gl.use_program(Some(program));
             gl.active_texture(glow::TEXTURE0);
@@ -279,20 +251,7 @@ impl Gen3State {
                 &copies,
             );
             gl.color_mask(true, true, true, true);
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(picture_framebuffer));
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(framebuffer));
-            gl.blit_framebuffer(
-                0,
-                0,
-                size[0],
-                size[1],
-                0,
-                0,
-                size[0],
-                size[1],
-                glow::COLOR_BUFFER_BIT,
-                glow::NEAREST,
-            );
+            blit_color(gl, picture_framebuffer, framebuffer, size, false);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             gl.enable(glow::DEPTH_TEST);
         }

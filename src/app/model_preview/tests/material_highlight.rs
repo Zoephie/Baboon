@@ -1,7 +1,7 @@
 //! The Material Editor's hover, drawn: a real model of each game through the
 //! real renderer, headless, with and without its first material lit.
 
-use super::super::harness::shot::{SHOT_SIZE, Shot, ShotOptions, shoot};
+use super::super::harness::shot::{SHOT_SIZE, Shot, ShotOptions, save_shot_png, shoot};
 use crate::core::game::GameId;
 use super::super::harness::kit::kit_source;
 
@@ -41,12 +41,7 @@ fn grown(mask: &[bool]) -> Vec<bool> {
 /// Keep `pixels` as a PNG under `BABOON_HIGHLIGHT_SHOTS`, when it is set.
 fn keep(name: &str, pixels: &[u8]) {
     let Some(folder) = std::env::var_os("BABOON_HIGHLIGHT_SHOTS") else { return };
-    let row = SHOT_SIZE[0] as usize * 4;
-    let upright: Vec<u8> = pixels.chunks_exact(row).rev().flatten().copied().collect();
-    let image = image::RgbaImage::from_raw(SHOT_SIZE[0], SHOT_SIZE[1], upright).expect("a whole shot");
-    let folder = std::path::PathBuf::from(folder);
-    let _ = std::fs::create_dir_all(&folder);
-    image.save(folder.join(format!("{name}.png"))).expect("save the shot");
+    save_shot_png(&std::path::PathBuf::from(folder).join(format!("{name}.png")), pixels);
 }
 
 /// Lighting a material changes the picture where that material draws, and

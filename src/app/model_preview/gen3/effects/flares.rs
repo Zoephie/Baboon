@@ -16,7 +16,7 @@ use super::super::super::effects::{
 };
 use super::super::super::functions::FunctionValues;
 use crate::app::model_preview::common::flares::{
-    CoronaRotation, FlareSprite, OcclusionOffset, bitmap_aspect, corona_rotation,
+    CoronaRotation, FlareSprite, OcclusionOffset, bitmap_aspect, block_function, corona_rotation,
     occlusion_inner_scale,
 };
 use crate::app::model_preview::common::marker::MarkerFrame;
@@ -222,11 +222,6 @@ pub(in crate::app::model_preview) struct Gen3EffectScale {
 /// switches on.
 pub(in crate::app::model_preview) fn rotation_function(root: TagStruct<'_>) -> CoronaRotation {
     CoronaRotation::read(root)
-}
-
-fn block_function(root: TagStruct<'_>, block: &str) -> Option<Arc<TagFunction>> {
-    let first = elements(root, block).into_iter().next()?;
-    tag_function_at(&first, "function").map(Arc::new)
 }
 
 pub(in crate::app::model_preview) fn read_h3_flare(

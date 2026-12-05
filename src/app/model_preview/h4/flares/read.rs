@@ -7,7 +7,7 @@ use super::{
 };
 use blam_tags::{TagFile, TagFunction, TagStruct};
 use crate::app::model_preview::common::attached::{Placement, placed_at_markers};
-use crate::app::model_preview::common::flares::{CoronaRotation, bitmap_aspect};
+use crate::app::model_preview::common::flares::{CoronaRotation, bitmap_aspect, block_function};
 use crate::app::model_preview::common::view::ViewFrame;
 use std::sync::Arc;
 
@@ -154,11 +154,6 @@ pub(crate) struct H4LensFlare {
     pub(super) reflections: Vec<H4Reflection>,
     /// Each reflection's bitmap image, by `image`.
     pub(crate) images: Vec<Gen3Bitmap>,
-}
-
-fn block_function(root: TagStruct<'_>, block: &str) -> Option<Arc<TagFunction>> {
-    let first = elements(root, block).into_iter().next()?;
-    tag_function_at(&first, "function").map(Arc::new)
 }
 
 /// The kept reflection a tag reflection index names: a negative index is the

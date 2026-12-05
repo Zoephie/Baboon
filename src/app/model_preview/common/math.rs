@@ -159,6 +159,57 @@ pub(in crate::app::model_preview) fn rigid_inverse(matrix: &Matrix4) -> Matrix4 
 /// The least a length, cone or power is taken to be (`_real_epsilon`).
 pub(in crate::app::model_preview) const SMALLEST: f32 = 1e-6;
 
+/// A row-major `N`×`N` matrix of plain rows, as the screen effects and
+/// lights build them (the [`Matrix4`] type is the model's own).
+pub(in crate::app::model_preview) type Rows<const N: usize> = [[f32; N]; N];
+
+/// `a` times `b`, row by column.
+pub(in crate::app::model_preview) fn rows_product<const N: usize>(a: Rows<N>, b: Rows<N>) -> Rows<N> {
+    std::array::from_fn(|row| {
+        std::array::from_fn(|column| (0..N).map(|at| a[row][at] * b[at][column]).sum())
+    })
+}
+
+/// A scale along each of x, y and z.
+pub(in crate::app::model_preview) fn rows4_scaling([x, y, z]: [f32; 3]) -> Rows<4> {
+    [
+        [x, 0.0, 0.0, 0.0],
+        [0.0, y, 0.0, 0.0],
+        [0.0, 0.0, z, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
+/// The inverse by Gauss-Jordan with partial pivoting; none for a singular
+/// matrix (a pivot under 1e-12).
+pub(in crate::app::model_preview) fn rows4_inverse(matrix: &Rows<4>) -> Option<Rows<4>> {
+    let mut left = *matrix;
+    let mut right: Rows<4> =
+        std::array::from_fn(|row| std::array::from_fn(|column| f32::from(u8::from(row == column))));
+    for column in 0..4 {
+        let pivot =
+            (column..4).max_by(|a, b| left[*a][column].abs().total_cmp(&left[*b][column].abs()))?;
+        if left[pivot][column].abs() < 1e-12 {
+            return None;
+        }
+        left.swap(column, pivot);
+        right.swap(column, pivot);
+        let scale = 1.0 / left[column][column];
+        for at in 0..4 {
+            left[column][at] *= scale;
+            right[column][at] *= scale;
+        }
+        for row in (0..4).filter(|row| *row != column) {
+            let factor = left[row][column];
+            for at in 0..4 {
+                left[row][at] -= factor * left[column][at];
+                right[row][at] -= factor * right[column][at];
+            }
+        }
+    }
+    Some(right)
+}
+
 /// Tool's postprocess takes bounds all under this as unset.
 pub(in crate::app::model_preview) const UNSET: f32 = 0.0001;
 
@@ -226,6 +277,10 @@ pub(in crate::app::model_preview) fn rotate_by_rows(rows: &[[f32; 4]], vector: [
         row[0] * vector[0] + row[1] * vector[1] + row[2] * vector[2]
     })
 }
+
+/// The axes of no turn, as rows.
+pub(in crate::app::model_preview) const IDENTITY3: [[f32; 3]; 3] =
+    [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// `vector` in the basis `axes`: `axes[0]·x + axes[1]·y + axes[2]·z`, summed
 /// left to right.

@@ -41,6 +41,11 @@ pub(in crate::app::model_preview) trait Gen3PassHooks:
 
     /// A matrix the game's passes read by a name of their own, set ahead
     /// of every value; whether it set `name`.
+    ///
+    /// # Safety
+    ///
+    /// It sets a uniform: call it with the GL context the program was linked
+    /// in current on this thread, and the program bound and alive.
     unsafe fn set_matrix(
         &self,
         _gl: &glow::Context,

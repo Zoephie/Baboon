@@ -7,6 +7,23 @@ mod tag_compat_build;
 
 use std::path::PathBuf;
 
+/// What `--suggest-drops` asked for.
+enum SuggestDrops {
+    /// Every group's drops.
+    All,
+    /// One group's.
+    Group(String),
+}
+
+impl SuggestDrops {
+    fn group(&self) -> Option<&str> {
+        match self {
+            Self::All => None,
+            Self::Group(group) => Some(group),
+        }
+    }
+}
+
 fn main() {
     let (mut definitions, mut output, mut csv) = tag_compat_build::default_paths();
     let mut mappings: Option<PathBuf> = None;
@@ -14,7 +31,7 @@ fn main() {
         .iter()
         .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
         .collect();
-    let mut suggest: Option<Option<String>> = None;
+    let mut suggest: Option<SuggestDrops> = None;
 
     // Hand-rolled rather than clap: this is a build helper with six flags and
     // no dependency budget worth spending on it.
@@ -59,7 +76,7 @@ fn main() {
                 if group.is_some() {
                     index += 1;
                 }
-                suggest = Some(group);
+                suggest = Some(group.map_or(SuggestDrops::All, SuggestDrops::Group));
             }
             "--help" | "-h" => {
                 eprintln!(
@@ -82,9 +99,9 @@ fn main() {
 
     // Suggestions only read the analysis: a draft catalog passed with
     // `--mappings` must not overwrite the committed database.
-    if let Some(group) = suggest {
+    if let Some(suggest) = suggest {
         match tag_compat_build::analyze(&definitions, mappings.as_deref(), &pairs) {
-            Ok(reports) => match tag_compat_build::suggest_drops(&reports, group.as_deref()) {
+            Ok(reports) => match tag_compat_build::suggest_drops(&reports, suggest.group()) {
                 Ok(suggestion) => print!("{suggestion}"),
                 Err(error) => {
                     eprintln!("{error}");

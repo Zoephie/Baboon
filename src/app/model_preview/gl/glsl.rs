@@ -56,11 +56,7 @@ pub(in crate::app::model_preview) fn record_source(source: &str) {
     let Some(dir) = std::env::var_os("BABOON_SHADER_DUMP") else {
         return;
     };
-    let hash = source
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
+    let hash = super::super::gates::field_lines::fnv1a(source.as_bytes());
     let dir = std::path::PathBuf::from(dir);
     let path = dir.join(format!("{hash:016x}.glsl"));
     if path.exists() {

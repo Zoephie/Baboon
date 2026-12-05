@@ -1,6 +1,6 @@
 //! Reading a decorator set and the meshes its types draw.
 
-use super::super::common::fields::{elements, has_flag};
+use super::super::common::fields::{elements, elements_at, has_flag};
 use super::super::load::TagReader;
 use super::lod::{self, Decimation, DetailLevels, LodRule};
 use super::{DecoratorMesh, DecoratorSet, DecoratorShader, DecoratorType, Stipple, WindDefinition};
@@ -365,14 +365,6 @@ pub(super) fn unsigned_short(value: i128) -> usize {
     } else {
         usize::try_from(value).unwrap_or(usize::MAX)
     }
-}
-
-/// The elements of the block at `path` below `holder`.
-fn elements_at<'a>(holder: TagStruct<'a>, path: &str) -> Vec<TagStruct<'a>> {
-    let block = holder.field_path(path).and_then(|field| field.as_block());
-    (0..block.as_ref().map_or(0, |block| block.len()))
-        .filter_map(|index| block.as_ref()?.element(index))
-        .collect()
 }
 
 /// The vertices `strip` names, each once, the strip renumbered, and its

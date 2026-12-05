@@ -20,7 +20,7 @@ use super::effects::particles::{pack_argb8, pack_half2, pack_ushort2n};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::length;
-use crate::app::model_preview::common::random::{high16_over_65535, high24_over_2_24, lcg_step};
+use crate::app::model_preview::common::random::{high16_over_65535, lcg_step};
 
 mod read;
 pub(in crate::app::model_preview) use read::*;

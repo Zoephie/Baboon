@@ -41,11 +41,17 @@ pub(in crate::app::model_preview) fn kit_root(game: GameId) -> Option<PathBuf> {
 /// `game`'s editing kit as a loose-folder source, read against this
 /// repository's definitions, or `None` as [`kit_root`] skips.
 pub(in crate::app::model_preview) fn kit_source(game: GameId) -> Option<TagSource> {
-    Some(TagSource::LooseFolder {
-        root: kit_root(game)?,
+    Some(kit_source_at(kit_root(game)?, game))
+}
+
+/// `game`'s tags folder `root` as a loose source, read with the bundled
+/// definitions.
+pub(in crate::app::model_preview) fn kit_source_at(root: impl Into<PathBuf>, game: GameId) -> TagSource {
+    TagSource::LooseFolder {
+        root: root.into(),
         game: Some(game),
         definitions_root: crate::core::bundled::locate_definitions_root(),
-    })
+    }
 }
 
 /// The preview of the kit tag at `path`, as the panel loads it.
@@ -102,15 +108,27 @@ pub(in crate::app::model_preview) fn try_kit_preview_with(
     let key = format!("{path}.{extension}");
     let tag = load_referenced_tag_from_source(&source, path, extension, group)
         .map_err(|error| format!("{game:?} {key}: {error}"))?;
-    let entry = TagEntry {
-        key: key.clone(),
+    let entry = kit_entry(root, path, extension, group);
+    load_model_preview(&tag, &entry, &names, Some(&source), settings)
+        .map_err(|error| format!("{game:?} {key}: {error}"))
+}
+
+/// The entry of the loose tag `path` with `extension` under the kit's `tags`
+/// folder `root`, as the tag tree would list it.
+pub(in crate::app::model_preview) fn kit_entry(
+    root: &Path,
+    path: &str,
+    extension: &str,
+    group: [u8; 4],
+) -> TagEntry {
+    let key = format!("{path}.{extension}");
+    TagEntry {
         display_path: key.clone(),
         group_tag: u32::from_be_bytes(group),
         group_name: Some(extension.to_owned()),
         location: TagEntryLocation::LooseFile(root.join(key.replace('\\', "/"))),
-    };
-    load_model_preview(&tag, &entry, &names, Some(&source), settings)
-        .map_err(|error| format!("{game:?} {key}: {error}"))
+        key,
+    }
 }
 
 /// Every tag under `folder`, inside the kit's `tags` folder `root`, whose

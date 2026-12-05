@@ -63,7 +63,9 @@ pub(in crate::app::model_preview) fn part_runs_by(
             TagFieldData::CharEnum { name, .. }
             | TagFieldData::ShortEnum { name, .. }
             | TagFieldData::LongEnum { name, .. },
-        ) => name.unwrap_or_default(),
+        ) => name.map_or_else(String::new, |name| {
+            blam_tags::option_display_name(&name).into_owned()
+        }),
         _ => String::new(),
     };
     let environment = named(environment);

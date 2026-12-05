@@ -128,17 +128,19 @@ pub(in crate::app) fn min_preview_scale(preview: &RenderModelPreview) -> f32 {
     (radius * 1.1 / WIDEST_PREVIEW_VIEW).min(1.0)
 }
 
+/// The middle of a preview's bounds.
+pub(in crate::app::model_preview) fn preview_center(preview: &RenderModelPreview) -> [f32; 3] {
+    let (min, max) = (preview.bounds_min, preview.bounds_max);
+    std::array::from_fn(|axis| (min[axis] + max[axis]) * 0.5)
+}
+
 /// A preview's bounds center and bounding-sphere radius — the fit every
 /// camera computation derives from.
 pub(in crate::app::model_preview) fn preview_center_radius(
     preview: &RenderModelPreview,
 ) -> ([f32; 3], f32) {
     let (min, max) = (preview.bounds_min, preview.bounds_max);
-    let center = [
-        (min[0] + max[0]) * 0.5,
-        (min[1] + max[1]) * 0.5,
-        (min[2] + max[2]) * 0.5,
-    ];
+    let center = preview_center(preview);
     let extent = [
         (max[0] - min[0]).abs(),
         (max[1] - min[1]).abs(),

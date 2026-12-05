@@ -31,7 +31,7 @@ pub(in crate::app::model_preview) struct H4ResolveCaches {
     pub(in crate::app::model_preview) hologram_post:
         Option<Result<Arc<super::submit::H4HologramPost>, Arc<str>>>,
     /// `globals`' `camo distortion texture`, read once.
-    pub(in crate::app::model_preview) camo_texture: Option<Option<String>>,
+    pub(in crate::app::model_preview) camo_texture: std::cell::OnceCell<Option<String>>,
 }
 
 /// A full-screen triangle for an explicit shader's pass, its texcoord running
@@ -108,14 +108,7 @@ fn screen_material(
             address: [h4_address(texture.address_u), h4_address(texture.address_v)],
             filter: h4_filter(texture.filter),
         };
-        textures.push(Gen3Texture {
-            uniform: uniform.to_owned(),
-            image,
-            texels,
-            mips,
-            sampler: Some(sampler),
-            frames: Vec::new(),
-        });
+        textures.push(Gen3Texture::sampled(uniform, image, texels, mips, Some(sampler)));
     }
     // `set_explicit_shaders` (X360 0x82AA4FC8) submits for every phase.
     let submit = H4Submit::new(baked, 0, 0, None);
@@ -437,7 +430,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
             let camo_texture = caches
                 .h4
                 .camo_texture
-                .get_or_insert_with(|| {
+                .get_or_init(|| {
                     super::super::super::h4::camo::H4Camo::read(reader)
                         .and_then(|camo| camo.texture)
                 })
@@ -457,14 +450,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                     address: [BitmapAddressMode::Wrap; 2],
                     filter: BitmapFilterMode::Bilinear,
                 };
-                h3.textures.push(Gen3Texture {
-                    uniform,
-                    image,
-                    texels,
-                    mips,
-                    sampler: Some(sampler),
-                    frames: Vec::new(),
-                });
+                h3.textures.push(Gen3Texture::sampled(uniform, image, texels, mips, Some(sampler)));
             }
             // Still this material's alone, so the submit takes them in place.
             if let Some(submit) = h3.h4_mut() {

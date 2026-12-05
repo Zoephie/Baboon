@@ -185,14 +185,7 @@ fn texture_of(
 ) -> Result<Gen3Texture, String> {
     let (image, texels, mips) = read_gen3_bitmap(reader, path, 0, SamplerKind::Texture2D)
         .ok_or_else(|| format!("could not read {path}"))?;
-    Ok(Gen3Texture {
-        uniform: uniform.to_owned(),
-        image,
-        texels,
-        mips,
-        sampler: None,
-        frames: Vec::new(),
-    })
+    Ok(Gen3Texture::sampled(uniform, image, texels, mips, None))
 }
 
 /// `rasterizer_globals`' default bitmap `index`.
@@ -262,14 +255,6 @@ fn decode_rgbk(pass: &mut Gen3Pass) -> Result<(), String> {
 struct DecoratorExtension;
 
 impl Gen3MaterialExtension for DecoratorExtension {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-
     fn frame(&self, _: &str, _: Option<&FunctionValues>, _: f32, _: u8) -> Option<usize> {
         None
     }

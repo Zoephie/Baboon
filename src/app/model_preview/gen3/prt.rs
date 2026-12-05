@@ -7,12 +7,12 @@
 //! light by `static_sh`. The client (`sub_1404019F0`) clamps the gray to 0..1.
 
 use super::super::RenderModelPreview;
-use super::super::common::streams::{VertexStream, VertexStreamKind};
-use super::super::gl::buffer::slice_bytes;
+use super::super::common::streams::{VertexStream, VertexStreamKind, upload_float_stream};
 use blam_tags::{TagFile, TagStruct};
-use eframe::glow::{self, HasContext as _};
+use eframe::glow;
 
 use super::super::common::fields::elements;
+use super::super::common::math::rows_product;
 use super::super::{RenderModel, preview_mesh_order};
 use blam_tags::render_model::RenderMesh;
 
@@ -188,17 +188,12 @@ fn second_order_basis() -> [[[f32; 3]; 3]; 5] {
 pub(in crate::app::model_preview) fn second_order_rotation(
     rotation: [[f32; 3]; 3],
 ) -> [[f32; 5]; 5] {
-    let product = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| -> [[f32; 3]; 3] {
-        std::array::from_fn(|row| {
-            std::array::from_fn(|column| (0..3).map(|at| a[row][at] * b[at][column]).sum())
-        })
-    };
     let transpose = std::array::from_fn(|row| std::array::from_fn(|column| rotation[column][row]));
     let basis = second_order_basis();
     std::array::from_fn(|row| {
         std::array::from_fn(|column| {
-            let turned = product(product(rotation, basis[column]), transpose);
-            let both = product(basis[row], turned);
+            let turned = rows_product(rows_product(rotation, basis[column]), transpose);
+            let both = rows_product(basis[row], turned);
             (both[0][0] + both[1][1] + both[2][2]) / 2.0
         })
     })
@@ -222,40 +217,15 @@ impl VertexStream for Gen3PrtStream {
         preview: &RenderModelPreview,
         buffer: glow::NativeBuffer,
     ) {
-        unsafe {
-            match &preview.gen3.prt {
-                Some(prt) => {
-                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-                    gl.buffer_data_u8_slice(
-                        glow::ARRAY_BUFFER,
-                        slice_bytes(&prt.vertices),
-                        glow::STATIC_DRAW,
-                    );
-                    let stride = std::mem::size_of::<[f32; COEFFICIENTS]>() as i32;
-                    for (index, attribute) in
-                        super::pipeline::PRT_ATTRIBUTES.into_iter().enumerate()
-                    {
-                        gl.enable_vertex_attrib_array(attribute);
-                        // The first holds a fourth for the linear shader, in the
-                        // second's first place.
-                        let size = if index == 0 { 4 } else { 3 };
-                        gl.vertex_attrib_pointer_f32(
-                            attribute,
-                            size,
-                            glow::FLOAT,
-                            false,
-                            stride,
-                            index as i32 * 12,
-                        );
-                    }
-                }
-                None => {
-                    for attribute in super::pipeline::PRT_ATTRIBUTES {
-                        gl.disable_vertex_attrib_array(attribute);
-                    }
-                }
-            }
-        }
+        let stride = std::mem::size_of::<[f32; COEFFICIENTS]>() as i32;
+        // Three coefficients each, 12 bytes apart; the first holds a fourth
+        // for the linear shader, in the second's first place.
+        let attributes: [(u32, i32, i32); 3] = std::array::from_fn(|index| {
+            let size = if index == 0 { 4 } else { 3 };
+            (super::pipeline::PRT_ATTRIBUTES[index], size, index as i32 * 12)
+        });
+        let vertices = preview.gen3.prt.as_ref().map(|prt| prt.vertices.as_slice());
+        unsafe { upload_float_stream(gl, buffer, vertices, stride, &attributes) }
     }
 
     fn pad(&self, preview: &mut RenderModelPreview, count: usize) {

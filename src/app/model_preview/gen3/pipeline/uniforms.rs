@@ -271,7 +271,7 @@ impl Gen3State {
                     gl,
                     &texture.image,
                     texture.texels,
-                    texture.mips.as_deref().map(Vec::as_slice),
+                    texture.mips.as_deref(),
                     texture.sampler,
                 ) {
                     uploaded.shield.insert(texture.uniform.clone(), found);
@@ -283,7 +283,7 @@ impl Gen3State {
                         gl,
                         &texture.image,
                         texture.texels,
-                        texture.mips.as_deref().map(Vec::as_slice),
+                        texture.mips.as_deref(),
                         texture.sampler,
                     ) {
                         uploaded.shield.insert(texture.uniform.clone(), found);
@@ -314,7 +314,7 @@ impl Gen3State {
                     for texture in &material.textures {
                         let image = &texture.image;
                         if let Some(uploaded) =
-                            upload(image, texture.texels, texture.mips.as_deref().map(Vec::as_slice), texture.sampler)
+                            upload(image, texture.texels, texture.mips.as_deref(), texture.sampler)
                         {
                             map.insert(texture.uniform.clone(), uploaded);
                         }

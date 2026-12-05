@@ -333,24 +333,13 @@ fn read_maps(
     let Some(resolved) = resolved else {
         return (MAPS.map(|name| read_map(reader, shader, name)), [None; 4]);
     };
-    let mut maps = MAPS
-        .map(|name| read_resolved_map(reader, resolved, name))
-        .into_iter();
-    let (bitmaps, samplers): (Vec<_>, Vec<_>) =
-        std::array::from_fn::<_, 4, _>(|_| maps.next().flatten())
-            .map(|map| {
-                map.map_or((None, None), |(bitmap, sampler)| {
-                    (Some(bitmap), Some(sampler))
-                })
-            })
-            .into_iter()
-            .unzip();
-    let mut bitmaps = bitmaps.into_iter();
-    let mut samplers = samplers.into_iter();
-    (
-        std::array::from_fn(|_| bitmaps.next().flatten()),
-        std::array::from_fn(|_| samplers.next().flatten()),
-    )
+    let (mut bitmaps, mut samplers) = ([const { None }; 4], [None; 4]);
+    for (at, name) in MAPS.into_iter().enumerate() {
+        if let Some((bitmap, sampler)) = read_resolved_map(reader, resolved, name) {
+            (bitmaps[at], samplers[at]) = (Some(bitmap), Some(sampler));
+        }
+    }
+    (bitmaps, samplers)
 }
 
 /// A map's `_xform`, its scale then its offset, from its animators at rest.

@@ -4,7 +4,20 @@
 use super::image::Image;
 use super::math::{cross, dot};
 use super::view::ViewFrame;
-use blam_tags::TagStruct;
+use super::fields::elements;
+use super::named_function::tag_function_at;
+use blam_tags::{TagFunction, TagStruct};
+use std::sync::Arc;
+
+/// The `function` of the first element of a flare's curve block `block`
+/// (`time brightness`, `age rotation` …), none where the block is empty.
+pub(in crate::app::model_preview) fn block_function(
+    root: TagStruct<'_>,
+    block: &str,
+) -> Option<Arc<TagFunction>> {
+    let first = elements(root, block).into_iter().next()?;
+    tag_function_at(&first, "function").map(Arc::new)
+}
 
 /// A flare's `occlusion offset direction`: where it tests from, beside its
 /// marker (gen3's `lens_flare_render_internal` moves its occlusion quad

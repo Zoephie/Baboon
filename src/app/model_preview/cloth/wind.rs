@@ -1,9 +1,8 @@
 //! The cloth winds of Halo 2, Halo 3 and Reach.
 
 use super::links::{away_from_pole, held_from_straight_up};
-use super::rules::NEARLY_ZERO;
-use super::{dot, lcg_step, minus, unit_or_unchanged};
-use crate::app::model_preview::common::math::rotate_about;
+use super::{lcg_step, minus};
+use crate::app::model_preview::common::math::{checked_unit, length, rotate_about};
 use crate::app::model_preview::common::random::{
     high16_over_65536, high16_times_inverse_65535, random_direction3d,
 };
@@ -22,7 +21,7 @@ const WIND_POLE_ANGLE: f32 = 20.0 * std::f32::consts::PI / 180.0;
 
 pub(super) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let between = minus(a, b);
-    dot(between, between).sqrt()
+    length(between)
 }
 
 /// `rotate_vector_about_axis`.
@@ -177,8 +176,9 @@ impl FrameWind {
         // Drawn once, and again only if it came out too short to turn.
         if self.direction == [0.0; 3] {
             let direction = random_direction3d(|| self.next());
-            if dot(direction, direction).sqrt() >= NEARLY_ZERO {
-                self.direction = unit_or_unchanged(direction);
+            // Long enough from `NEARLY_ZERO` (1e-4) on, as `checked_unit` takes it.
+            if let Some(direction) = checked_unit(direction) {
+                self.direction = direction;
             }
         }
         if frame > self.last_frame {

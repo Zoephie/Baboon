@@ -81,7 +81,7 @@ impl Gen3State {
             gl.clear(glow::DEPTH_BUFFER_BIT);
             PassState::new()
                 .enable(glow::POLYGON_OFFSET_FILL)
-                .polygon_offset(slope, depth * (1 << 24) as f32)
+                .polygon_offset(slope, depth * super::super::DEPTH_UNITS)
                 .cull_back_unless(frame.show_backfaces)
                 .bind_vertex_array(core.slots[slot].vertex_array)
                 .apply(gl);

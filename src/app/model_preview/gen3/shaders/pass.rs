@@ -233,6 +233,21 @@ impl Gen3Blend {
         Self::MotionBlurInhibit,
         Self::AddSrcTimesSrcAlphaAccumAlpha,
     ];
+
+    /// How many of Reach's `blend_mode` entries it shares with Halo 3: those
+    /// up to `motion_blur_inhibit`. The rest are Reach's own.
+    const REACH_SHARED: usize = Self::MotionBlurInhibit as usize + 1;
+
+    /// Reach's `blend_mode` entry `index`. Its own entries (past
+    /// `motion_blur_inhibit`) are offered as options by no Reach definition,
+    /// so none reach here, and one that did draws opaque.
+    pub(super) fn from_reach_index(index: usize) -> Self {
+        if index < Self::REACH_SHARED {
+            Self::ALL[index]
+        } else {
+            Self::Opaque
+        }
+    }
 }
 
 #[cfg(test)]

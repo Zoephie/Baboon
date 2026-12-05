@@ -123,13 +123,6 @@ pub(super) fn default_environment_maps(
             address: [BitmapAddressMode::Clamp; 2],
             filter: BitmapFilterMode::Trilinear,
         };
-        material.textures.push(Gen3Texture {
-            uniform: uniform.clone(),
-            image,
-            texels,
-            mips,
-            sampler: Some(sampler),
-            frames: Vec::new(),
-        });
+        material.textures.push(Gen3Texture::sampled(uniform.clone(), image, texels, mips, Some(sampler)));
     }
 }

@@ -16,6 +16,7 @@ use super::super::super::gl::texture::{
 };
 use super::super::super::gl::program::Linked;
 use super::super::super::h4::materials::H4EffectMaterial;
+use super::super::super::h4::materials::submit::blend_constant;
 use super::super::super::{ModelGpuFrame, TextureImage};
 use crate::core::hlsl::parse::{Scalar, TextureKind, Type};
 
@@ -186,7 +187,7 @@ impl H4EffectGl {
                     gl,
                     &texture.image,
                     texture.texels,
-                    texture.mips.as_deref().map(Vec::as_slice),
+                    texture.mips.as_deref(),
                     texture.sampler,
                 )
             }
@@ -388,6 +389,8 @@ fn shared_value(
         // No level: no atmosphere, no fog.
         "s_atmosphere_fog_enable" | "s_atmosphere_fog_light_enable" => Some(Gen3Value::Integer(0)),
         name if name.starts_with("s_atmosphere_constant_") => floats([0.0; 4]),
+        // `SetAlphaBlendShaderConstants` (X360 0x82BC8728, the effect build's
+        // copy) sets the same z and w as the materials'.
         "vs_material_blend_constant" => floats(blend_constant(mode)),
         "vs_bungie_exposure" => super::super::lighting::h4_frame_value("ps_view_exposure"),
         "vs_bungie_additive_scale_and_exposure" => {
@@ -517,14 +520,6 @@ unsafe fn set_blend(gl: &glow::Context, mode: u8) {
         gl.blend_equation(equation);
         gl.blend_func(source, destination);
     }
-}
-
-/// `SetAlphaBlendShaderConstants` (X360 0x82BC8728) with no atmosphere:
-/// z on for the multiplies, w turned for `alpha_blend` and its additive kin.
-fn blend_constant(mode: u8) -> [f32; 4] {
-    let z = if matches!(mode, 2 | 4 | 7) { 1.0 } else { 0.0 };
-    let w = if matches!(mode, 3 | 24) { -1.0 } else { 1.0 };
-    [0.0, 1.0, z, w]
 }
 
 #[cfg(test)]
