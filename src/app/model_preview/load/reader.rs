@@ -17,6 +17,10 @@ use crate::core::source::TagSource;
 /// extension and its group.
 type TagKey = (String, String, [u8; 4]);
 
+/// Reference shaders by path, each read and brought up to one definition.
+pub(in crate::app::model_preview) type ReferenceShaders =
+    HashMap<String, Option<Arc<blam_tags::render_method::RenderMethod>>>;
+
 /// The source a preview load reads from, with the tags it has read. Made when
 /// a load starts and dropped when it ends, so an edit or a reload never sees a
 /// tag read before it. A load reads on one thread, hence the `RefCell`.
@@ -27,6 +31,8 @@ pub(in crate::app) struct TagReader {
     /// shader editor's own caches keep them.
     definitions: RefCell<HashMap<String, Option<Arc<RenderMethodDefinition>>>>,
     options: RefCell<HashMap<String, Option<Arc<RenderMethodOption>>>>,
+    /// See [`TagReader::embedded_reference_shaders`].
+    reference_shaders: RefCell<HashMap<String, ReferenceShaders>>,
     /// See [`TagReader::gen3_bitmap`].
     gen3_bitmaps: RefCell<HashMap<(String, i16, usize), Option<Gen3Bitmap>>>,
     /// See [`TagReader::game_shaders`].
@@ -51,6 +57,7 @@ impl TagReader {
             read: RefCell::new(HashMap::new()),
             definitions: RefCell::new(HashMap::new()),
             options: RefCell::new(HashMap::new()),
+            reference_shaders: RefCell::new(HashMap::new()),
             gen3_bitmaps: RefCell::new(HashMap::new()),
             game_shaders,
             kit_root: None,
@@ -97,6 +104,20 @@ impl TagReader {
             reference,
             &mut self.definitions.borrow_mut(),
         )
+    }
+
+    /// The reference shaders embedded render methods of definition
+    /// `definition_path` have read so far this load, for
+    /// `reference_shader`'s cache: a light volume's every element and a
+    /// particle's two shader reads name the same few, and each read parses
+    /// and updates one.
+    pub(in crate::app::model_preview) fn embedded_reference_shaders(
+        &self,
+        definition_path: &str,
+    ) -> std::cell::RefMut<'_, ReferenceShaders> {
+        std::cell::RefMut::map(self.reference_shaders.borrow_mut(), |by_definition| {
+            by_definition.entry(definition_path.to_owned()).or_default()
+        })
     }
 
     /// A render method's option, parsed once per load.

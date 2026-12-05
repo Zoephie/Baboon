@@ -57,7 +57,11 @@ pub(in crate::app::model_preview) fn resolve_embedded_method(
     let mut method = RenderMethod::from_struct(&shader).ok()?;
     let definition = reader.render_method_definition(&method.definition_path)?;
     if reader.rules().gen3.reference_shaders {
-        let reference = reference_shader(reader, &method, "", &definition, &mut HashMap::new());
+        // The same definition brings a reference shader up the same way, so
+        // the load keeps what each definition's methods read.
+        let mut cache = reader.embedded_reference_shaders(&method.definition_path);
+        let reference = reference_shader(reader, &method, "", &definition, &mut cache);
+        drop(cache);
         method.apply_reference_shader(&definition, reference.as_deref());
     }
     let resolved = ResolvedRenderMethod::resolve(&method, &definition, |option_path| {
