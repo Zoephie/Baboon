@@ -55,7 +55,6 @@ impl Baboon {
             .map(str::to_owned)
             .or_else(|| group_tag_to_extension(group_tag).map(str::to_owned))
             .unwrap_or_else(|| format_group_tag(group_tag));
-        let extension = group_name.clone();
         let (profile_verdicts, mode) = self.model.classify_import_source(group_tag, &tag);
         let name = picked
             .file_stem()
@@ -69,7 +68,6 @@ impl Baboon {
             name,
             group_tag,
             group_name,
-            extension,
             tag: Some(tag),
             mode,
             profile_verdicts,
@@ -189,7 +187,6 @@ impl Baboon {
         let logical = tag_path::join(&folder, &leaf);
         let group_tag = dialog.group_tag;
         let group_name = dialog.group_name.clone();
-        let extension = dialog.extension.clone();
         // In Convert mode the converted draft is what lands, not the file that
         // was picked — the picked bytes are the wrong shape, which is the whole
         // reason the mode exists. Worked on in place: the dialog keeps it until
@@ -224,7 +221,7 @@ impl Baboon {
         let new_entry = if existing.is_some() {
             None
         } else {
-            match self.new_container_tag_entry(&logical, group_tag, &group_name, &extension) {
+            match self.new_container_tag_entry(&logical, group_tag, &group_name, &group_name) {
                 Ok(entry) => Some(entry),
                 Err(error) => {
                     if let Some(dialog) = self.dialogs.get_mut::<ImportTagDialog>() {
@@ -267,7 +264,7 @@ impl Baboon {
         } else if let Some(entry) = new_entry {
             self.register_in_memory_tag(entry, tag);
             self.dialogs.close::<ImportTagDialog>();
-            self.model.info(format!("Imported {logical}.{extension} (unsaved)"));
+            self.model.info(format!("Imported {logical}.{group_name} (unsaved)"));
         }
     }
 
@@ -534,7 +531,6 @@ mod tests {
                 name: "retry".to_owned(),
                 group_tag: u32::from_be_bytes(*b"weap"),
                 group_name: "weapon".to_owned(),
-                extension: "weapon".to_owned(),
                 tag: Some(tag),
                 mode: ImportMode::Native { comparison, import_anyway: false },
                 profile_verdicts: Vec::new(),

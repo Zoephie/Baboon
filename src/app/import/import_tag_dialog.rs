@@ -116,7 +116,7 @@ impl Dialog for ImportTagDialog {
                         ui.label(
                             RichText::new(format!(
                                 "⟳ Overwrites existing tag  {logical}.{}",
-                                dialog.extension
+                                dialog.group_name
                             ))
                             .color(import_warning_text())
                             .small(),

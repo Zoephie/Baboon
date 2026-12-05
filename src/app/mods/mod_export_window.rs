@@ -1046,7 +1046,7 @@ impl Dialog for ModExportDialog {
         if export {
             let included: HashSet<String> =
                 self.included().map(|row| row.identity.clone()).collect();
-            let output = self.destination().join(format!("{}.utoc", self.stem()));
+            let output = self.output_utoc();
             cx.send(ModsCommand::WriteReviewedMod {
                 kit,
                 name: self.name.clone(),

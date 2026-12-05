@@ -819,18 +819,6 @@ impl Baboon {
 
 }
 
-/// Create the directory a mod's files are about to be written into.
-///
-/// This is what creates the game's `~mods` on a first export: the default
-/// destination is inside it, and nothing else in the app makes it.
-pub(in crate::app) fn ensure_export_directory(output: &Path) -> Result<(), String> {
-    let Some(directory) = output.parent() else {
-        return Ok(());
-    };
-    fs::create_dir_all(directory)
-        .map_err(|error| format!("Could not create {}: {error}", directory.display()))
-}
-
 /// The entries an extraction covers, resolved by one function so the count shown
 /// in the confirmation and the set handed to the worker cannot disagree.
 ///

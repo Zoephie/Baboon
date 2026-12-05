@@ -6,6 +6,18 @@ use crate::app::tag_ops::new_tag::new_container_template_bytes;
 use crate::app::tag_ops::duplicate::resolve_source_uasset;
 use std::fmt::Write as _;
 
+/// Create the directory a mod's files are about to be written into.
+///
+/// This is what creates the game's `~mods` on a first export: the default
+/// destination is inside it, and nothing else in the app makes it.
+pub(in crate::app) fn ensure_export_directory(output: &Path) -> Result<(), String> {
+    let Some(directory) = output.parent() else {
+        return Ok(());
+    };
+    fs::create_dir_all(directory)
+        .map_err(|error| format!("Could not create {}: {error}", directory.display()))
+}
+
 impl Baboon {
     /// Open the review of what Export Mod would write.
     ///

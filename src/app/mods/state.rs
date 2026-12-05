@@ -33,7 +33,6 @@ impl ModExportDialog {
     /// The container this export would write, which may be one this workspace has
     /// mounted — that is what makes a re-export of an installed mod impossible
     /// while it is open.
-    #[cfg(test)]
     pub(in crate::app) fn output_utoc(&self) -> PathBuf {
         self.destination().join(format!("{}.utoc", self.stem()))
     }
