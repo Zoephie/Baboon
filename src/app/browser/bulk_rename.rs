@@ -965,8 +965,7 @@ pub(in crate::app) fn referrer_rows(
     paths
         .iter()
         .map(|path| {
-            let group = path
-                .rsplit_once('.')
+            let group = crate::core::tag_path::split_extension(path)
                 .and_then(|(_, extension)| names.group_tag_for(extension))
                 .unwrap_or(0);
             (path.clone(), group)
