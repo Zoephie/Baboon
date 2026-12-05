@@ -7,7 +7,7 @@ use super::super::super::common::fields::has_flag;
 use super::super::super::dx9::passes::{Dx9DrawPass, Dx9Layer, animation_function};
 use super::super::super::materials::{
     DetailComposition, DetailFunction, MaterialTextures, ResolveCaches, SLOT_PARAMETERS,
-    SlotBitmap, TextureSlot, cached_bitmap, decode_image,
+    SlotBitmap, cached_bitmap, decode_image,
 };
 use super::super::super::{TagFile, TagReader, TagStruct, tag_path};
 use super::super::shader::{
@@ -97,7 +97,7 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
             repeat_y: true,
             scale,
         };
-        textures.slots[slot as usize] = cached_bitmap(reader, &binding, caches);
+        textures.set(slot, cached_bitmap(reader, &binding, caches));
     }
     // Inferred from the templates rather than read from their passes: the
     // `*alpha_test*` templates that declare no `alpha_test_map`
@@ -106,10 +106,8 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
     if template
         .as_ref()
         .is_some_and(|template| template.alpha_tested)
-        && textures.slots[TextureSlot::AlphaTest as usize].is_none()
     {
-        let base = textures.slots[TextureSlot::Base as usize].clone();
-        textures.slots[TextureSlot::AlphaTest as usize] = base;
+        textures.alpha_test_from_base();
     }
     // Without the template, what the shader authors still resolves; what is
     // lost is the defaults, the same as a render method without its definition.

@@ -5,7 +5,7 @@ use super::super::super::{TagNameIndex, TagSource};
 use super::super::common::fields::elements;
 use super::super::{
     MaterialTextures, RenderModelPreviewMaterial, ResolveCaches, TagReader, TextureImage,
-    TextureSlot, Values, cached_render_method_definition, cached_render_method_option,
+    Values, cached_render_method_definition, cached_render_method_option,
     decode_thumbnail,
 };
 use super::binding::{cached_bitmap, slot_binding};
@@ -248,18 +248,15 @@ fn resolve_one_material(
         let Some(binding) = slot_binding(&values, parameter) else {
             continue;
         };
-        textures.slots[slot as usize] = cached_bitmap(reader, &binding, caches);
+        textures.set(slot, cached_bitmap(reader, &binding, caches));
     }
     // Foliage is the one family whose base alpha IS coverage: leaves are
     // authored as cutouts in the base map and the shader often names no
     // `alpha_test_map` at all. Everywhere else a base map's alpha carries a
     // mask (usually specular), which is why this stays scoped to `rmfl`
     // instead of becoming a general fallback.
-    if material.shader_group.to_be_bytes() == *b"rmfl"
-        && textures.slots[TextureSlot::AlphaTest as usize].is_none()
-    {
-        let base = textures.slots[TextureSlot::Base as usize].clone();
-        textures.slots[TextureSlot::AlphaTest as usize] = base;
+    if material.shader_group.to_be_bytes() == *b"rmfl" {
+        textures.alpha_test_from_base();
     }
     // `Game::of` calls every tag after Halo 2 `Halo3`, Reach's included.
     if reader.game_shaders() && blam_tags::game::Game::of(&shader) == blam_tags::game::Game::Halo3

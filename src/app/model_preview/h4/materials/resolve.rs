@@ -256,7 +256,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
         };
         let baked = bake_material(reader, &material, &shader, caches);
         let mut textures = MaterialTextures::default();
-        textures.slots[TextureSlot::Base as usize] = color_map(reader, &baked, caches);
+        textures.set(TextureSlot::Base, color_map(reader, &baked, caches));
         return textures;
     }
     let shader = match caches.h4.shaders.remove(&material.shader) {
@@ -472,7 +472,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
         None => Err("no object pass compiled".to_owned()),
     };
     // The plain shaded preview still shows the colour map.
-    textures.slots[TextureSlot::Base as usize] = color_map(reader, &baked, caches);
+    textures.set(TextureSlot::Base, color_map(reader, &baked, caches));
     match result {
         Ok(h3) => textures.gen3 = Some(Arc::new(h3)),
         Err(error) => textures.error = Some(format!("Halo 4 material not drawn: {error}")),
