@@ -11,7 +11,7 @@
 use super::*;
 use crate::app::shell::FolderRefactorUiState;
 use crate::core::folder_merge::Undoable;
-use crate::core::tag_key::{file_entry_key, key_identity};
+use crate::core::tag_key::{file_entry_key, file_key_path, key_identity};
 
 /// The last import, while it can still be undone.
 pub(in crate::app) struct ImportUndo {
@@ -39,7 +39,12 @@ impl Baboon {
 
     /// Undo the last import, on a worker.
     pub(in crate::app) fn undo_import(&mut self) {
-        if self.import.undoing || self.tag_ops.folder_refactor.is_some() {
+        if self.import.undoing {
+            self.model.status = "The port is already being undone".to_owned();
+            return;
+        }
+        if let Some(lock) = self.tag_ops.folder_refactor.as_ref() {
+            self.model.status = format!("Wait for {} to finish, then undo the port", lock.label);
             return;
         }
         let Some(undo) = self.import.undo.take() else {
@@ -62,17 +67,18 @@ impl Baboon {
             .flat_map(|kit| kit.parsed_tags.iter())
             .find(|(key, document)| document.dirty.is_set() && imported.contains(&key_identity(key)))
             .map(|(key, _)| {
-                let path = Path::new(key.strip_prefix("file:").unwrap_or(key));
+                let path = file_key_path(key).unwrap_or(Path::new(key.as_str()));
                 path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
             });
         if let Some(name) = edited {
-            self.refuse_import_undo(&format!(
+            self.refuse_import_undo(Some(undo.kit), &format!(
                 "{name} has unsaved changes. Save or discard them, then try again."
             ));
             self.import.undo = Some(undo);
             return;
         }
         self.import.undoing = true;
+        self.import.undoing_kit = Some(undo.kit);
         // Anything that starts meanwhile and sets this means a failed undo
         // can't be offered again.
         self.import.undo_lost = false;
@@ -96,6 +102,7 @@ impl Baboon {
         ctx: &egui::Context,
     ) {
         self.import.undoing = false;
+        let undoing_kit = self.import.undoing_kit.take();
         // Unlocked first: the kit refreshes below, which a lock refuses.
         if self
             .tag_ops
@@ -129,8 +136,13 @@ impl Baboon {
                 let back = back.filter(|_| !self.import.undo_lost);
                 let can_undo = back.is_some();
                 self.import.undo = back.map(|back| *back);
-                self.refuse_import_undo(&error);
-                if !can_undo && let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
+                self.refuse_import_undo(undoing_kit, &error);
+                if !can_undo
+                    && let Some(dialog) = self
+                        .dialogs
+                        .get_mut::<TagImportDialog>()
+                        .filter(|dialog| undoing_kit.is_some_and(|kit| dialog.kit == kit))
+                {
                     dialog.copy.can_undo = false;
                 }
             }
@@ -138,10 +150,15 @@ impl Baboon {
     }
 
     /// Say why the import can't be undone, in the status bar and in Import
-    /// Tags if it is open.
-    fn refuse_import_undo(&mut self, why: &str) {
+    /// Tags if it is open for the kit the port went into: another kit's window
+    /// is about another port.
+    fn refuse_import_undo(&mut self, kit: Option<KitId>, why: &str) {
         let message = format!("Can't undo the port: {why}");
-        if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
+        if let Some(dialog) = self
+            .dialogs
+            .get_mut::<TagImportDialog>()
+            .filter(|dialog| kit.is_some_and(|kit| dialog.kit == kit))
+        {
             dialog.error = Some(message.clone());
         }
         self.model.status = message;
@@ -159,8 +176,12 @@ fn undo_import_job(undo: ImportUndo) -> Result<KitId, (String, Option<Box<Import
     } = undo;
     match journal.undo() {
         Ok(()) => {
-            if let Some(batch) = &recovery_batch {
-                let _ = fs::remove_dir_all(batch);
+            // The undo itself succeeded; a recovery folder left behind is
+            // only clutter, so it is said rather than treated as a failure.
+            if let Some(batch) = &recovery_batch
+                && let Err(error) = fs::remove_dir_all(batch)
+            {
+                eprintln!("Port undone, but its recovery copies at {} could not be removed: {error}", batch.display());
             }
             Ok(kit)
         }
@@ -175,5 +196,22 @@ fn undo_import_job(undo: ImportUndo) -> Result<KitId, (String, Option<Box<Import
                 })
             }),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_undo_refused_by_another_file_operation_says_why() {
+        let mut app = Baboon::for_test();
+        app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            label: "Rename Folder".to_owned(),
+            phase: String::new(),
+            progress: None,
+        });
+        app.undo_import();
+        assert!(app.model.status.contains("Wait for Rename Folder"), "{}", app.model.status);
     }
 }

@@ -35,6 +35,9 @@ impl Dialog for StringTransferWindow {
             });
             return open;
         }
+        // Followed rather than kept from open: a periodic refresh bumps the
+        // generation without changing what this window is about. What guards
+        // it is `source_session`, checked above, which only a new source moves.
         self.stamp.generation = kit.generation;
         let document = document.unwrap();
         let revision = (document.id, document.dirty.revision());
@@ -46,6 +49,11 @@ impl Dialog for StringTransferWindow {
             self.clear_preview();
         }
         let Some(list) = self.list.clone() else { return open; };
+        // The list is reread whenever the tag changes, and an edit can leave it
+        // with fewer languages than the one chosen.
+        if self.language.is_some_and(|language| language >= list.languages.len()) {
+            self.language = None;
+        }
         let source = kit.source.as_ref();
         let game = source.and_then(|source| source.game);
         let definitions = source.and_then(|source| match &source.source {
@@ -74,6 +82,10 @@ impl Dialog for StringTransferWindow {
         let mut changed = false;
         let mut can_refresh = false;
         let mut browse = false;
+        // While the path is being typed: the import preview reads and parses
+        // the file(s) it names, so it waits until the box is let go rather
+        // than doing that once per keystroke on this thread.
+        let mut typing_path = false;
         egui::Window::new(title).id(egui::Id::unique("string_list_transfer"))
             .collapsible(false).resizable([true, false]).title_bar(false)
             .frame(egui::Frame::window(&cx.egui.global_style()).inner_margin(egui::Margin {
@@ -120,7 +132,7 @@ impl Dialog for StringTransferWindow {
                     ui.label("Language:");
                     let csv_import = self.import && self.format == StringFormat::Csv;
                     let language_label = if !baboon || csv_import { "All" } else if list.languages.len() == 1 { "Text" }
-                        else { self.language.map_or("All", |language| list.languages[language].name.as_str()) };
+                        else { self.language.and_then(|language| list.languages.get(language)).map_or("All", |language| language.name.as_str()) };
                     ui.add_enabled_ui(baboon && !csv_import && list.languages.len() > 1, |ui| {
                         crate::app::ui_kit::ValueComboBox::from_id_salt("strings language").width(field_width).selected_text(language_label).show_ui(ui, |ui| {
                             settings_changed |= ui.selectable_value(&mut self.language, None, "All").changed();
@@ -154,6 +166,7 @@ impl Dialog for StringTransferWindow {
                                 self.path = (!path.is_empty()).then(|| PathBuf::from(path));
                                 changed = true;
                             }
+                            typing_path = response.has_focus();
                         });
                         ui.end_row();
                     }
@@ -244,7 +257,7 @@ impl Dialog for StringTransferWindow {
                             Err(error) => { ui.colored_label(ui.visuals().error_fg_color, error); }
                         }
                     }
-                    if self.import && self.mode.is_some() && self.preview.is_none() && let Some(Ok(paths)) = &paths {
+                    if self.import && self.mode.is_some() && self.preview.is_none() && !typing_path && let Some(Ok(paths)) = &paths {
                         self.preview = Some(transfer_import_plan(&list, paths, self.options(), &syntax));
                     }
                     if let Some(preview) = &self.preview {

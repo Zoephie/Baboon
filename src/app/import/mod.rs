@@ -53,6 +53,9 @@ pub(in crate::app) struct ImportFeature {
     pub(in crate::app) undo: Option<ImportUndo>,
     /// Undo Import is running.
     pub(in crate::app) undoing: bool,
+    /// The kit the running undo belongs to, so what it reports reaches that
+    /// kit's Import Tags and no other.
+    pub(in crate::app) undoing_kit: Option<KitId>,
     /// Another file operation started while Fix Dependencies of Ported
     /// Tags held the port's Undo, so it isn't handed back.
     pub(in crate::app) undo_lost: bool,

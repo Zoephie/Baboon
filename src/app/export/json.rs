@@ -127,8 +127,31 @@ pub(in crate::app) fn field_to_json(field: TagField<'_>) -> Value {
 
 /// A field's value as JSON, by the engine's one rendering of every value
 /// kind: reals as numbers, vectors, colors and bounds as objects.
+///
+/// Enum and flag option names are given as the editors show them: the
+/// definitions spell them with markup (`#help`, `!`, `{alias}`), which field
+/// names already have stripped here.
 pub(in crate::app) fn field_value_to_json(value: &TagFieldData) -> Value {
-    value.to_json()
+    let mut json = value.to_json();
+    let shown = |name: &mut Value| {
+        if let Some(text) = name.as_str() {
+            *name = Value::String(blam_tags::option_display_name(text).into_owned());
+        }
+    };
+    match value {
+        TagFieldData::CharEnum { .. } | TagFieldData::ShortEnum { .. } | TagFieldData::LongEnum { .. } => {
+            if let Some(name) = json.get_mut("name") {
+                shown(name);
+            }
+        }
+        TagFieldData::ByteFlags { .. } | TagFieldData::WordFlags { .. } | TagFieldData::LongFlags { .. } => {
+            if let Some(Value::Array(set)) = json.get_mut("set") {
+                set.iter_mut().for_each(shown);
+            }
+        }
+        _ => {}
+    }
+    json
 }
 
 #[cfg(test)]
@@ -149,6 +172,14 @@ mod tests {
         let import_info = resolve_import_info_struct(&tag, root).expect("root import info block");
 
         assert!(import_info.field("files").is_some());
+    }
+
+    #[test]
+    fn option_names_dump_without_their_markup() {
+        let value = TagFieldData::ShortEnum { value: 1, name: Some("second#the help text".to_owned()) };
+        assert_eq!(field_value_to_json(&value)["name"], json!("second"));
+        let flags = TagFieldData::WordFlags { value: 1, names: vec![(0, "first!".to_owned())] };
+        assert_eq!(field_value_to_json(&flags)["set"], json!(["first"]));
     }
 
     /// Dump Tag JSON writes reals and composites as JSON numbers and

@@ -27,7 +27,7 @@ const INDENT: &str = "  ";
 /// turns the walk quadratic on a kit with a hundred thousand tags.
 pub(in crate::app) fn tag_reference_tree_text(
     index: &ReverseDependencyIndex,
-    by_dependency_key: &HashMap<String, TagEntry>,
+    by_dependency_key: &HashMap<String, &TagEntry>,
     root: &TagEntry,
 ) -> String {
     let mut visited = HashSet::new();
@@ -63,7 +63,7 @@ pub(in crate::app) fn tag_reference_tree_text(
 fn write_node(
     out: &mut String,
     index: &ReverseDependencyIndex,
-    by_dependency_key: &HashMap<String, TagEntry>,
+    by_dependency_key: &HashMap<String, &TagEntry>,
     key: &str,
     display_path: &str,
     depth: usize,
@@ -150,15 +150,10 @@ mod tests {
 
     /// The lookup the export builds once over the whole entry set. Keyed the
     /// same way, so the fixtures exercise the real resolution path.
-    fn lookup(entries: &[TagEntry]) -> HashMap<String, TagEntry> {
+    fn lookup(entries: &[TagEntry]) -> HashMap<String, &TagEntry> {
         entries
             .iter()
-            .map(|entry| {
-                (
-                    dependency_key(entry.group_tag, trim_group(&entry.display_path)),
-                    entry.clone(),
-                )
-            })
+            .map(|entry| (dependency_key(entry.group_tag, trim_group(&entry.display_path)), entry))
             .collect()
     }
 

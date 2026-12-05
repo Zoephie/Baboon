@@ -84,20 +84,22 @@ pub(in crate::app) fn draw_blam_pane(cx: &Ctx, ui: &mut Ui, kit_index: usize, bl
         .show(ui, |ui| {
             ui.label(RichText::new("Log").color(text_dark()).strong());
             ui.separator();
+            if blam.log.is_empty() {
+                ui.label(
+                    RichText::new("No import has run yet.")
+                        .color(subtle_dark())
+                        .small(),
+                );
+            }
+            // Only the rows in view are laid out: the log holds up to a
+            // thousand lines, and drawing every one each frame was the cost.
+            let row_height = ui.text_style_height(&egui::TextStyle::Small);
             crate::app::ScrollArea::vertical()
                 .id_salt(("blam_log_scroll", kit_id.0))
                 .auto_shrink([false, false])
                 .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    let blam = &blam;
-                    if blam.log.is_empty() {
-                        ui.label(
-                            RichText::new("No import has run yet.")
-                                .color(subtle_dark())
-                                .small(),
-                        );
-                    }
-                    for line in &blam.log {
+                .show_rows(ui, row_height, blam.log.len(), |ui, rows| {
+                    for line in blam.log.range(rows) {
                         let color = match line.kind {
                             BlamLogKind::Info => subtle_dark(),
                             BlamLogKind::Good => good_news(),

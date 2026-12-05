@@ -76,6 +76,21 @@ impl Baboon {
             .as_ref()
             .map(|source| source.names.clone())
             .unwrap_or_default();
+        // The schemas the kit itself reads with, so a built tag matches what
+        // the editor will parse it as; the shipped definitions only when the
+        // source names none.
+        let definitions_root = self.model.kits[kit_index]
+            .source
+            .as_ref()
+            .and_then(|source| match &source.source {
+                TagSource::LooseFolder { definitions_root, .. }
+                    if !definitions_root.as_os_str().is_empty() =>
+                {
+                    Some(definitions_root.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(locate_definitions_root);
         let asset_name = tag_path::name(&asset_rel).to_owned();
         let blam = &self.views[self.model.kits[kit_index].id].blam;
         let job = BlamImportJob {
@@ -83,7 +98,7 @@ impl Baboon {
             tags_root,
             asset_rel,
             asset_name,
-            schema_dir: locate_definitions_root().join(game.as_str()),
+            schema_dir: definitions_root.join(game.as_str()),
             names,
             render: blam.import_render,
             prt: blam.import_prt,
@@ -506,54 +521,89 @@ fn import_structures(
         return Err(format!("no .ass file in {}", dir.display()));
     }
     let schema = schema_path(&job.schema_dir, "scenario_structure_bsp")?;
+    // Each BSP stands alone, so one that fails does not stop the rest: the
+    // ones already filed stay filed, and the summary says which failed.
     let mut summaries = Vec::new();
+    let mut failures = Vec::new();
     for source in sources {
-        let file_name = source
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let stem = source
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or(job.asset_name.as_str())
-            .to_owned();
-        progress(
-            tx,
-            stamp,
-            ctx,
-            format!("scenario_structure_bsp: parsing {file_name}…"),
-        );
-        let text = std::fs::read_to_string(&source)
-            .map_err(|error| format!("could not read {}: {error}", source.display()))?;
-        let (ass, version) =
-            blam_tags::ass_parse::parse(&text).map_err(|error| format!("{file_name}: {error}"))?;
-        progress(
-            tx,
-            stamp,
-            ctx,
-            format!(
-                "scenario_structure_bsp: {file_name} is ASS v{version}, building the sealed world…"
-            ),
-        );
-        let (tag, report) = blam_tags::sbsp_import::structure_bsp_from_ass(&ass, &schema)
-            .map_err(|error| format!("{file_name}: {error}"))?;
-        progress(
-            tx,
-            stamp,
-            ctx,
-            format!(
-                "scenario_structure_bsp: verifying and writing {}\\{stem}.scenario_structure_bsp…",
-                job.asset_rel
-            ),
-        );
-        let (entry, tag) = file_tag(job, &tag, &stem, "scenario_structure_bsp")?;
-        summaries.push(format!(
-            "{stem}: {} vertices, {} triangles, {} portals",
-            report.vertices, report.triangles, report.portals_written
-        ));
-        created.push((entry, tag));
+        match import_structure(job, tx, stamp, ctx, &schema, &source) {
+            Ok((summary, entry, tag)) => {
+                summaries.push(summary);
+                created.push((entry, tag));
+            }
+            Err(error) => failures.push(error),
+        }
     }
-    Ok(summaries.join(", "))
+    structure_summary(&summaries, &failures)
+}
+
+/// What a structure run reports: the BSPs built, then the ones that failed.
+/// An error only when nothing was built at all.
+fn structure_summary(summaries: &[String], failures: &[String]) -> Result<String, String> {
+    if summaries.is_empty() {
+        return Err(failures.join("; "));
+    }
+    let mut message = summaries.join(", ");
+    if !failures.is_empty() {
+        message.push_str("; failed ");
+        message.push_str(&failures.join("; "));
+    }
+    Ok(message)
+}
+
+/// One `.ass` file built into its `scenario_structure_bsp` and filed.
+fn import_structure(
+    job: &BlamImportJob,
+    tx: &Sender<WorkerMessage>,
+    stamp: KitStamp,
+    ctx: &egui::Context,
+    schema: &Path,
+    source: &Path,
+) -> Result<(String, TagEntry, TagFile), String> {
+    let file_name = source
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = source
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(job.asset_name.as_str())
+        .to_owned();
+    progress(
+        tx,
+        stamp,
+        ctx,
+        format!("scenario_structure_bsp: parsing {file_name}…"),
+    );
+    let text = std::fs::read_to_string(source)
+        .map_err(|error| format!("could not read {}: {error}", source.display()))?;
+    let (ass, version) =
+        blam_tags::ass_parse::parse(&text).map_err(|error| format!("{file_name}: {error}"))?;
+    progress(
+        tx,
+        stamp,
+        ctx,
+        format!(
+            "scenario_structure_bsp: {file_name} is ASS v{version}, building the sealed world…"
+        ),
+    );
+    let (tag, report) = blam_tags::sbsp_import::structure_bsp_from_ass(&ass, schema)
+        .map_err(|error| format!("{file_name}: {error}"))?;
+    progress(
+        tx,
+        stamp,
+        ctx,
+        format!(
+            "scenario_structure_bsp: verifying and writing {}\\{stem}.scenario_structure_bsp…",
+            job.asset_rel
+        ),
+    );
+    let (entry, tag) = file_tag(job, &tag, &stem, "scenario_structure_bsp")?;
+    let summary = format!(
+        "{stem}: {} vertices, {} triangles, {} portals",
+        report.vertices, report.triangles, report.portals_written
+    );
+    Ok((summary, entry, tag))
 }
 
 fn schema_path(schema_dir: &Path, group: &str) -> Result<PathBuf, String> {
@@ -586,7 +636,9 @@ fn file_tag(
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
     }
-    std::fs::write(&output, &bytes)
+    // Swapped in whole: this can be overwriting a kit tag, and a crash part-way
+    // through a plain write would leave it truncated.
+    crate::core::keywords::write_bytes_atomic(&output, &bytes)
         .map_err(|error| format!("could not write {}: {error}", output.display()))?;
     // Built the way the folder scan builds it: a bare display-path key cannot
     // be read back out of the entry index, and never matches a tab the user
@@ -600,6 +652,15 @@ fn file_tag(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_failing_bsp_does_not_hide_the_ones_that_were_built() {
+        let built = ["a: 1 vertices, 1 triangles, 0 portals".to_owned()];
+        let failed = ["b.ass: bad header".to_owned()];
+        let message = structure_summary(&built, &failed).expect("one was built");
+        assert!(message.contains("a: 1 vertices") && message.contains("failed b.ass: bad header"));
+        assert_eq!(structure_summary(&[], &failed), Err("b.ass: bad header".to_owned()));
+    }
 
     #[test]
     fn a_blam_runs_progress_survives_a_generation_bump_but_not_a_new_source() {
@@ -625,10 +686,10 @@ mod tests {
         assert!(app.views[id].blam.status.contains("leaves the kit's data folder"), "{}", app.views[id].blam.status);
     }
 
-    /// Root of a real H3EK install, via `BLAM_TEST_H3EK_ROOT`. Skips (like the
-    /// other kit-dependent tests) when absent.
+    /// Root of a real H3EK install: the folder above `BLAM_TEST_H3EK`'s tags
+    /// folder. Skips (like the other kit-dependent tests) when absent.
     fn h3ek_root() -> Option<PathBuf> {
-        let root = PathBuf::from(std::env::var("BLAM_TEST_H3EK_ROOT").ok()?);
+        let root = crate::core::test_kits::h3ek_tags().parent()?.to_path_buf();
         root.join("data").is_dir().then_some(root)
     }
 

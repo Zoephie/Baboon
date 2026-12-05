@@ -3,7 +3,7 @@
 
 use super::*;
 use flate2::read::ZlibDecoder;
-use std::io::{BufWriter, Read, Write};
+use std::io::Read;
 
 pub(in crate::app) fn extract_import_info_for_entry(
     source: &TagSource,
@@ -106,6 +106,8 @@ fn extract_import_info_from_tag(
     let mut total_decompressed = 0u64;
     let mut written = 0usize;
     let mut failures = Vec::new();
+    let mut used = std::collections::HashSet::new();
+    let mut renamed = Vec::new();
 
     for (index, file) in files.iter().enumerate() {
         let source_path = read_import_info_string(&file, "path")
@@ -127,6 +129,10 @@ fn extract_import_info_from_tag(
                 continue;
             }
         };
+        let (relative_path, clashed) = unique_relative_path(relative_path, index, &mut used);
+        if clashed {
+            renamed.push(format!("{source_path} as {}", relative_path.display()));
+        }
         let target = output.join(&relative_path);
         if let Some(parent) = target.parent()
             && let Err(error) = fs::create_dir_all(parent) {
@@ -159,10 +165,51 @@ fn extract_import_info_from_tag(
         total_compressed,
         total_decompressed
     );
+    if !renamed.is_empty() {
+        let _ = write!(message, "; renamed {} to keep files apart", renamed.join(", "));
+    }
     if !failures.is_empty() {
-        let _ = write!(message, "; {} failed", failures.len());
+        let _ = write!(message, "; failed {}", failures.join("; "));
     }
     Ok(message)
+}
+
+/// `relative`, made unique among the paths already in `used`, and whether it
+/// had to change.
+///
+/// Two recorded files can name one path, or names a case-insensitive file
+/// system treats as one, and the second would overwrite the first while both
+/// were counted as written. A clash gets the entry's index added to its name,
+/// which no other entry shares.
+pub(super) fn unique_relative_path(
+    relative: PathBuf,
+    index: usize,
+    used: &mut std::collections::HashSet<String>,
+) -> (PathBuf, bool) {
+    if used.insert(crate::core::tag_key::path_identity(&relative)) {
+        return (relative, false);
+    }
+    let stem = relative
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let extension = relative
+        .extension()
+        .map(|extension| format!(".{}", extension.to_string_lossy()))
+        .unwrap_or_default();
+    let mut attempt = 0usize;
+    loop {
+        let name = if attempt == 0 {
+            format!("{stem}_{index}{extension}")
+        } else {
+            format!("{stem}_{index}_{attempt}{extension}")
+        };
+        let candidate = relative.with_file_name(name);
+        if used.insert(crate::core::tag_key::path_identity(&candidate)) {
+            return (candidate, true);
+        }
+        attempt += 1;
+    }
 }
 
 pub(in crate::app) fn resolve_import_info_struct<'a>(
@@ -186,22 +233,16 @@ fn read_import_info_string(tag_struct: &TagStruct<'_>, name: &str) -> Option<Str
         })
 }
 
+/// Decompress one recorded source file to `target`.
+///
+/// Decompressed in full before anything is written: a corrupt stream found
+/// part-way through used to leave a truncated file behind, which looks like a
+/// source file but is not one.
 fn decompress_import_info_file(zipped: &[u8], target: &Path) -> anyhow::Result<u64> {
-    let mut decoder = ZlibDecoder::new(zipped);
-    let file = fs::File::create(target)?;
-    let mut writer = BufWriter::new(file);
-    let mut buffer = [0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let read = decoder.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        writer.write_all(&buffer[..read])?;
-        total += read as u64;
-    }
-    writer.flush()?;
-    Ok(total)
+    let mut bytes = Vec::new();
+    ZlibDecoder::new(zipped).read_to_end(&mut bytes)?;
+    crate::core::keywords::write_bytes_atomic(target, &bytes)?;
+    Ok(bytes.len() as u64)
 }
 
 #[cfg(test)]
@@ -209,6 +250,27 @@ mod tests {
     use super::*;
     use flate2::write::ZlibEncoder;
     use flate2::Compression;
+    use std::io::Write;
+
+    #[test]
+    fn two_recorded_files_with_one_path_are_both_kept() {
+        let mut used = std::collections::HashSet::new();
+        let (first, first_renamed) = unique_relative_path(PathBuf::from("data/rock.jms"), 0, &mut used);
+        let (second, second_renamed) = unique_relative_path(PathBuf::from("data/Rock.jms"), 1, &mut used);
+        assert!(!first_renamed && second_renamed);
+        assert_eq!(first, PathBuf::from("data/rock.jms"));
+        assert_eq!(second, PathBuf::from("data/Rock_1.jms"));
+    }
+
+    #[test]
+    fn a_corrupt_stream_leaves_no_truncated_file_behind() {
+        let dir = std::env::temp_dir().join(format!("baboon-import-info-corrupt-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("source.ass");
+        assert!(decompress_import_info_file(b"not a zlib stream at all", &target).is_err());
+        assert!(!target.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     /// An H2 `render_model` whose import-info stream records one source file per
     /// entry, each holding `text` zlib-compressed the way the importer did.

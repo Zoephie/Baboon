@@ -7,21 +7,17 @@ use crate::app::tag_ops::new_tag::container_rel_to_package_path;
 use crate::app::tag_ops::duplicate::resolve_source_uasset;
 
 impl Baboon {
-
-
-    /// Export a container tag as a higher-priority override container. The base
-    /// game is never modified.
-    /// - `rename_to == None`: same-name override (Save) — replaces this tag's
-    ///   chunk(s), with the `.uasset` SerialSize patched on a size change.
-    /// - `Some((new_rel, redirect))`: a new tag at `/Game/Tags/<new_rel>-<group>`
-    ///   (Rename); `redirect` adds an old→new package redirect so
-    ///   existing references resolve to the renamed tag.
+    /// Export a container tag, renamed, as a higher-priority override
+    /// container: a new tag at `/Game/Tags/<new_rel>-<group>`. `redirect` adds
+    /// an old→new package redirect so existing references resolve to the
+    /// renamed tag. The base game is never modified.
     ///
     /// Returns the output path, or `None` if the save dialog was cancelled.
     pub(in crate::app) fn export_container_override(
         &mut self,
         key: &str,
-        rename_to: Option<(String, bool)>,
+        new_rel: &str,
+        redirect: bool,
     ) -> Result<Option<PathBuf>, String> {
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
             return Err("Tag is no longer in the source".to_owned());
@@ -60,19 +56,13 @@ impl Baboon {
         // index matches byte for byte, so a wrapper whose folder differs in
         // case from its payload's, or one only a lower layer carries, is not
         // at the swapped path.
-        let template = match &rename_to {
-            None => None,
-            Some(_) => {
-                let resolved = resolve_source_uasset(containers, packages, *container, rel_path)?;
-                let template = containers
-                    .get(resolved.container)
-                    .ok_or("container provenance is stale")?
-                    .archive
-                    .read(&resolved.rel_path)
-                    .map_err(|e| format!("read template .uasset: {e}"))?;
-                Some(template)
-            }
-        };
+        let resolved = resolve_source_uasset(containers, packages, *container, rel_path)?;
+        let template = containers
+            .get(resolved.container)
+            .ok_or("container provenance is stale")?
+            .archive
+            .read(&resolved.rel_path)
+            .map_err(|e| format!("read template .uasset: {e}"))?;
         let rel_path = rel_path.clone();
         let group = entry.group_name.clone().unwrap_or_default();
         // What the `.uasset` about to be reused is *to* this tag. It is read
@@ -94,58 +84,33 @@ impl Baboon {
                 .map_err(|e| format!("read tag: {e}"))?
         };
 
-        match rename_to {
-            None => {
-                let stem = rel_path
-                    .rsplit('/')
-                    .next()
-                    .and_then(|f| f.strip_suffix(".ubulk"))
-                    .unwrap_or("tag");
-                let Some(output) = pick_override_utoc(&format!("{stem}_P.utoc")) else {
-                    return Ok(None);
-                };
-                ensure_mod_output_dir(&output)?;
-                // Through the replacing write, since the picked path may be a
-                // container already mounted.
-                self.write_replacing_container(&output, |staging| {
-                    blam_tags::iostore::writer::write_tag_override(
-                        &archive, &rel_path, &tag_bytes, staging,
-                    )
-                    .map_err(|e| format!("write override: {e}"))
-                })?;
-                Ok(Some(output))
-            }
-            Some((new_rel, redirect)) => {
-                let template = template.ok_or("read template .uasset: not resolved")?;
-                let old_pkg = container_rel_to_package_path(&rel_path)
-                    .ok_or("could not derive source package path")?;
-                let new_pkg = format!("/Game/Tags/{}-{group}", tag_path::to_unreal(&new_rel));
-                let leaf = tag_path::name(&new_rel);
-                let Some(output) = pick_override_utoc(&format!("{leaf}-{group}_P.utoc")) else {
-                    return Ok(None);
-                };
-                ensure_mod_output_dir(&output)?;
-                // Through the replacing write: renaming to the same name again
-                // after a reload mounted the first result picks a container
-                // that is mapped.
-                self.write_replacing_container(&output, |staging| {
-                    blam_tags::iostore::writer::write_new_tag_container(
-                        &template,
-                        &tag_bytes,
-                        &new_pkg,
-                        if redirect {
-                            Some(old_pkg.as_str())
-                        } else {
-                            None
-                        },
-                        wrapper_origin,
-                        staging,
-                    )
-                    .map_err(|e| format!("write container: {e}"))
-                })?;
-                Ok(Some(output))
-            }
-        }
+        let old_pkg = container_rel_to_package_path(&rel_path)
+            .ok_or("could not derive source package path")?;
+        let new_pkg = format!("/Game/Tags/{}-{group}", tag_path::to_unreal(new_rel));
+        let leaf = tag_path::name(new_rel);
+        let Some(output) = pick_override_utoc(&format!("{leaf}-{group}_P.utoc")) else {
+            return Ok(None);
+        };
+        ensure_mod_output_dir(&output)?;
+        // Through the replacing write: renaming to the same name again
+        // after a reload mounted the first result picks a container
+        // that is mapped.
+        self.write_replacing_container(&output, |staging| {
+            blam_tags::iostore::writer::write_new_tag_container(
+                &template,
+                &tag_bytes,
+                &new_pkg,
+                if redirect {
+                    Some(old_pkg.as_str())
+                } else {
+                    None
+                },
+                wrapper_origin,
+                staging,
+            )
+            .map_err(|e| format!("write container: {e}"))
+        })?;
+        Ok(Some(output))
     }
 
     /// Overwrite the current container tag inside its own pak, in place, and
@@ -170,6 +135,7 @@ impl Baboon {
             return;
         };
         let lease = self.park_container_write_lease(lease);
+        self.mods.in_place_saves_running.push(job.stamp.kit);
         self.model.status = format!("Saving into {}…", job.utoc_path.display());
         let panic_job = job.clone();
         spawn_worker(
@@ -204,6 +170,11 @@ impl Baboon {
         lease: ContainerLeaseId,
         written: InPlaceOverwrite,
     ) -> bool {
+        if let Some(running) =
+            self.mods.in_place_saves_running.iter().position(|kit| *kit == job.stamp.kit)
+        {
+            self.mods.in_place_saves_running.swap_remove(running);
+        }
         if let Some(lease) = self.take_container_write_lease(lease) {
             self.release_in_place_lease(lease, written.outcome());
         }
@@ -309,9 +280,15 @@ impl Baboon {
             self.model.status = format!("Overwrite failed: {e}{hint}");
             return;
         }
-        let Some(kit) = self.model.resolve_stamp(job.stamp) else {
+        // By kit, not by generation: the write has happened whatever bumped
+        // the generation meanwhile (Export Mod mounting a new mod does), and
+        // dropping the reopened archive then would leave the kit reading the
+        // TOC from before the save. Neither step below needs the generation:
+        // the archive goes only onto the container with this file, and the
+        // document is marked saved only if its revision has not moved.
+        let Some(kit) = self.model.resolve_kit(job.stamp.kit) else {
             self.model.status = format!(
-                "Saved into {}, but the workspace changed meanwhile; reload it to see the tag",
+                "Saved into {}, but the workspace closed meanwhile",
                 job.utoc_path.display()
             );
             return;
@@ -437,10 +414,21 @@ impl Baboon {
                     doc.mark_saved();
                 }
                 let stem = output.file_stem().and_then(|s| s.to_str()).unwrap_or("mod");
-                self.model.status = format!(
-                    "Saved new tag → {stem}.utoc/.ucas/.pak — copy all three into \
-                     Meteorite/Content/Paks/ (base game unchanged)"
-                );
+                // Picked inside the game's own Paks tree, the files are already
+                // where the game looks, and the copy instruction would be noise.
+                let in_place = self
+                    .model
+                    .source()
+                    .is_some_and(|source| crate::core::tag_key::path_within(&output, source.source.root_path()));
+                self.model.status = if in_place {
+                    format!("Saved new tag → {}.utoc/.ucas/.pak", output.with_extension("").display())
+                } else {
+                    format!(
+                        "Saved new tag → {stem}.utoc/.ucas/.pak in {} — copy all three into \
+                         Meteorite/Content/Paks/ (base game unchanged)",
+                        output.parent().map(|folder| folder.display().to_string()).unwrap_or_default()
+                    )
+                };
             }
             Err(e) => self.model.status = format!("Save failed: {e}"),
         }
@@ -452,15 +440,12 @@ impl Baboon {
 /// The chosen path names the mod; where it goes is decided by
 /// [`mod_output_path`], so every mod Baboon writes is laid out the same way.
 pub(in crate::app) fn pick_override_utoc(default_name: &str) -> Option<PathBuf> {
-    let mut output = rfd::FileDialog::new()
+    let output = rfd::FileDialog::new()
         .set_title("Export Override Container")
         .set_file_name(default_name)
         .add_filter("IoStore TOC", &["utoc"])
         .save_file()?;
-    if output.extension().is_none() {
-        output.set_extension("utoc");
-    }
-    Some(mod_output_path(ensure_priority_suffix(output)))
+    Some(mod_output_path(ensure_priority_suffix(with_utoc_extension(output))))
 }
 
 /// An in-place container overwrite, as the worker needs it.
@@ -618,6 +603,29 @@ mod tests {
         assert!(
             !app.model.kits[0].parsed_tags["tag"].dirty.is_set(),
             "saved as it stands"
+        );
+    }
+
+    /// The write has happened whatever moved the generation meanwhile (an
+    /// Export Mod mount does), so the save still lands on its document.
+    #[test]
+    fn a_save_lands_after_the_generation_moves() {
+        let mut app = Baboon::for_test();
+        let tag = TagFile::new(crate::app::test_definition_path(
+            "halo4_mcc/camera_track.json",
+        ))
+        .unwrap();
+        app.model.kits[0]
+            .parsed_tags
+            .insert("tag".to_owned(), TagDocument::modified(tag));
+        let at_save = app.model.kits[0].parsed_tags["tag"].dirty.revision();
+        let job = job(&app, at_save);
+        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+        app.finish_in_place_overwrite(&job, saved());
+        assert!(
+            !app.model.kits[0].parsed_tags["tag"].dirty.is_set(),
+            "{}",
+            app.model.status
         );
     }
 

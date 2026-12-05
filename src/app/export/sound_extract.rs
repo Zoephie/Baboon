@@ -1,8 +1,8 @@
 //! Sound-tag audio *extraction*: dump a `.sound` tag's permutations to disk in
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 //! a layout the game's `tool.exe` can reimport, closing the audition→edit→
 //! reimport loop. No tool has a first-class audio export verb, so this fills
 //! that gap by reusing the same decoders the audition path uses.
+//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 //!
 //! Fidelity depends on the game (see the `audio` module notes):
 //! - **CE** — the tag holds a *complete inline Ogg Vorbis* stream, so a raw
@@ -98,6 +98,49 @@ pub(in crate::app) fn sanitize_component(name: &str) -> String {
     }
 }
 
+/// One WAV item per Campaign Evolved media file, in `base`, named after the
+/// file's authoring name. The sound panel's Extract All and a referenced
+/// sound's extract share it.
+pub(in crate::app) fn ce_media_extract_items(
+    base: &Path,
+    paks_root: &Path,
+    media: impl IntoIterator<Item = crate::core::source::ce_audio::CeSoundMedia>,
+) -> Vec<ExtractItem> {
+    let media: Vec<_> = media.into_iter().collect();
+    let stems = unique_stems(media.iter().map(|m| sanitize_component(&m.display_name())));
+    media
+        .into_iter()
+        .zip(stems)
+        .map(|(m, stem)| ExtractItem {
+            out_path: base.join(format!("{stem}.wav")),
+            source: ExtractSource::CeMedia {
+                paks_root: paks_root.to_path_buf(),
+                media: Box::new(m),
+            },
+        })
+        .collect()
+}
+
+/// File stems for a batch written to one folder, each distinct. Two media of
+/// one event can share an authoring name, and the second would overwrite the
+/// first, so a repeat gets `_2`, `_3`... Compared ignoring letter case, since
+/// Windows does.
+fn unique_stems(stems: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut used = std::collections::HashSet::new();
+    stems
+        .into_iter()
+        .map(|stem| {
+            let mut candidate = stem.clone();
+            let mut n = 2;
+            while !used.insert(candidate.to_lowercase()) {
+                candidate = format!("{stem}_{n}");
+                n += 1;
+            }
+            candidate
+        })
+        .collect()
+}
+
 /// The reimport-layout base directory for a tag: `data[_<language>]\<tag path
 /// minus extension>\`, in the kit's data folder for `language` (see
 /// [`KitLayout::data_for_language`]); the tool exports and imports non-default
@@ -129,9 +172,22 @@ pub(in crate::app) fn write_wav_pcm16(
         std::fs::create_dir_all(parent)?;
     }
     let channels = channels.max(1);
+    // The rate and channel count come from the tag, so a corrupt one must be
+    // refused rather than wrap into a header that lies about the data. A WAV's
+    // sizes are 32-bit, which also caps how much audio one file can hold.
+    let invalid = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_owned());
     let block_align = u32::from(channels) * 2;
-    let byte_rate = sample_rate * block_align;
-    let data_len = (samples.len() * 2) as u32;
+    let block_align_u16 =
+        u16::try_from(block_align).map_err(|_| invalid("too many channels for a WAV file"))?;
+    let byte_rate = sample_rate
+        .checked_mul(block_align)
+        .ok_or_else(|| invalid("the sample rate is too high for a WAV file"))?;
+    let data_len = samples
+        .len()
+        .checked_mul(2)
+        .and_then(|bytes| u32::try_from(bytes).ok())
+        .filter(|bytes| bytes.checked_add(36).is_some())
+        .ok_or_else(|| invalid("too much audio for one WAV file"))?;
     let mut buf = Vec::with_capacity(44 + samples.len() * 2);
     buf.extend_from_slice(b"RIFF");
     buf.extend_from_slice(&(36 + data_len).to_le_bytes());
@@ -142,7 +198,7 @@ pub(in crate::app) fn write_wav_pcm16(
     buf.extend_from_slice(&channels.to_le_bytes());
     buf.extend_from_slice(&sample_rate.to_le_bytes());
     buf.extend_from_slice(&byte_rate.to_le_bytes());
-    buf.extend_from_slice(&(block_align as u16).to_le_bytes());
+    buf.extend_from_slice(&block_align_u16.to_le_bytes());
     buf.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
     buf.extend_from_slice(b"data");
     buf.extend_from_slice(&data_len.to_le_bytes());
@@ -155,6 +211,22 @@ pub(in crate::app) fn write_wav_pcm16(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A batch never writes two files to one path: a repeated name, in any
+    /// letter case, gets the next free number.
+    #[test]
+    fn repeated_extract_names_get_numbered_rather_than_overwritten() {
+        let stems = unique_stems(["a", "b", "A", "a_2", "a"].map(str::to_owned));
+        assert_eq!(stems, ["a", "b", "A_2", "a_2_2", "a_3"]);
+    }
+
+    #[test]
+    fn a_corrupt_sample_rate_is_refused_rather_than_wrapped() {
+        let path = std::env::temp_dir().join(format!("baboon_wav_overflow_{}.wav", std::process::id()));
+        let error = write_wav_pcm16(&path, &[0, 1], 2, u32::MAX).expect_err("byte rate overflows");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!path.exists(), "nothing is written for a header that cannot be right");
+    }
 
     #[test]
     fn wav_header_is_canonical_pcm16() {

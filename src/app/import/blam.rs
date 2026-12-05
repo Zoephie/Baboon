@@ -80,7 +80,9 @@ pub(in crate::app) struct BlamUiState {
     pub(in crate::app) status: String,
     /// The pane's log window: every step of the current (or last) import,
     /// cleared when a new one starts.
-    pub(in crate::app) log: Vec<BlamLogLine>,
+    /// Oldest first, capped at `BLAM_LOG_CAP`; a deque so dropping the
+    /// oldest line is not a shift of every line after it.
+    pub(in crate::app) log: std::collections::VecDeque<BlamLogLine>,
 }
 
 impl Default for BlamUiState {
@@ -98,7 +100,7 @@ impl Default for BlamUiState {
             running: false,
             run_session: 0,
             status: "Ready".to_owned(),
-            log: Vec::new(),
+            log: std::collections::VecDeque::new(),
         }
     }
 }
@@ -122,9 +124,9 @@ impl BlamUiState {
 
     pub(in crate::app) fn push_log(&mut self, kind: BlamLogKind, text: String) {
         if self.log.len() >= BLAM_LOG_CAP {
-            self.log.remove(0);
+            self.log.pop_front();
         }
-        self.log.push(BlamLogLine { kind, text });
+        self.log.push_back(BlamLogLine { kind, text });
     }
 }
 

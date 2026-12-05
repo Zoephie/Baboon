@@ -45,6 +45,10 @@ pub(in crate::app) struct CacheImportDialog {
     /// and nothing rewrites those. A folder sent somewhere else keeps its shape
     /// under the folder that was picked; a single tag keeps only its name.
     pub(in crate::app) destination: Option<PathBuf>,
+    /// Set while "A folder I choose" is selected. Separate from
+    /// `destination`, because selecting the option is not picking a folder:
+    /// filling one in for it put every tag at the top of the tags folder.
+    pub(in crate::app) folder_mode: bool,
     /// What to do about tags the destination kit already holds.
     pub(in crate::app) replace: ReplaceChoice,
     /// Those tags, as a folder tree, once the scan has run.
@@ -54,6 +58,10 @@ pub(in crate::app) struct CacheImportDialog {
     /// Set while the scan for them is running, and again whenever the answer it
     /// gave stops being about the destination now selected.
     pub(in crate::app) conflicts_stale: bool,
+    /// Set when the last scan failed. The answer is still stale, but the window
+    /// waits to be asked again rather than rescanning every frame, which a scan
+    /// that fails the same way each time turned into an endless loop.
+    pub(in crate::app) conflicts_failed: bool,
     pub(in crate::app) scanning: bool,
     pub(in crate::app) running: bool,
     /// Set from the UI thread by Cancel; the worker reads it between tags.
@@ -206,6 +214,38 @@ impl CacheImportDialog {
     pub(in crate::app) fn target(&self) -> Option<&CacheImportTarget> {
         self.targets.get(self.target_index)
     }
+
+    /// The scan's answer is about another target, destination or set of tags
+    /// now, so it has to be asked again. A failure is forgotten too: what
+    /// failed was a question about what was selected then.
+    pub(in crate::app) fn mark_conflicts_stale(&mut self) {
+        self.conflicts_stale = true;
+        self.conflicts_failed = false;
+    }
+
+    /// Why Import cannot start yet, or `None` when it can.
+    ///
+    /// `first_pass` is false for the run that brings outside references, which
+    /// lands them at their own paths whatever folder was chosen.
+    pub(in crate::app) fn import_blocker(&self, first_pass: bool) -> Option<&'static str> {
+        if self.target().is_none() {
+            return Some("There is no kit to import into");
+        }
+        if first_pass && self.folder_mode && self.destination.is_none() {
+            return Some("Choose a folder first");
+        }
+        // The picks are an answer about what the kit held when the scan ran;
+        // without a current one, a run would keep every tag the user meant to
+        // pick from, or apply picks made for another kit.
+        if self.replace == ReplaceChoice::Chosen && (self.scanning || self.conflicts_stale) {
+            return Some(if self.conflicts_failed {
+                "Checking what the kit already has failed; check again first"
+            } else {
+                "Wait for the check of what the kit already has to finish"
+            });
+        }
+        None
+    }
 }
 
 impl Baboon {
@@ -253,10 +293,12 @@ impl Baboon {
             outside_picked: BTreeMap::new(),
             single: None,
             destination: None,
+            folder_mode: false,
             replace: ReplaceChoice::Always,
             conflicts: OutsideTree::default(),
             conflict_picked: BTreeMap::new(),
             conflicts_stale: true,
+            conflicts_failed: false,
             scanning: false,
             running: false,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -311,10 +353,12 @@ impl Baboon {
                 display_path,
             }),
             destination: None,
+            folder_mode: false,
             replace: ReplaceChoice::Always,
             conflicts: OutsideTree::default(),
             conflict_picked: BTreeMap::new(),
             conflicts_stale: true,
+            conflicts_failed: false,
             scanning: false,
             running: false,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -358,6 +402,10 @@ impl Baboon {
             return;
         };
         if dialog.running {
+            return;
+        }
+        if let Some(blocker) = dialog.import_blocker(only.is_none()) {
+            self.model.status = blocker.to_owned();
             return;
         }
         let Some(target) = dialog.target() else {
@@ -405,6 +453,7 @@ impl Baboon {
         cancel.store(false, Ordering::Relaxed);
 
         let Some(index) = self.model.kit_index(kit) else {
+            self.model.status = "The cache this import reads from has closed".to_owned();
             return;
         };
         let Some(source_data) = self.model.kits[index].source.as_ref() else {
@@ -545,6 +594,7 @@ impl Baboon {
         if let Some(dialog) = self.dialogs.get_mut::<CacheImportDialog>() {
             dialog.scanning = true;
             dialog.conflicts_stale = false;
+            dialog.conflicts_failed = false;
         }
         // A scan that panicked used to leave the dialog scanning for good,
         // which also refuses the import itself.
@@ -562,8 +612,9 @@ impl Baboon {
                         .clone()
                         .or_else(|| group_tag_to_extension(*group_tag).map(str::to_owned));
                     let Some(extension) = extension else { continue };
-                    let mut relative = destination.place(name);
-                    relative.set_extension(&extension);
+                    // Appended, as the run writes it: a cache name has no
+                    // extension, and a dot in it is part of the name.
+                    let relative = append_extension(destination.place(name), &extension);
                     if !tags_root.join(&relative).exists() {
                         continue;
                     }
@@ -601,8 +652,10 @@ impl Baboon {
         let conflicts = match conflicts {
             Ok(conflicts) => conflicts,
             Err(error) => {
-                // Left stale, so the scan runs again before an import.
+                // Left stale, so an import waits for a current answer, but
+                // marked failed so the window asks before scanning again.
                 dialog.conflicts_stale = true;
+                dialog.conflicts_failed = true;
                 dialog.error = Some(error);
                 return true;
             }
@@ -621,16 +674,30 @@ impl Baboon {
         result: Result<FolderConversionReport, String>,
         ctx: &egui::Context,
     ) -> bool {
-        // The tags landed in a kit that may since have closed or been reloaded.
-        // Dropping the result then is the point of the stamp: reporting it would
-        // attach a run's outcome to whatever workspace happens to hold that slot
-        // now.
+        // The stamp is the cache workspace's, the one the tags were read
+        // from: the outside-reference tree names that cache's keys, so a
+        // report from a cache that has since closed or been reloaded would
+        // attach those keys to whatever workspace holds that slot now.
         // The run is over whatever became of its kit, and its window waits on
         // this to close: cleared after the stale check, a run that outlived a
         // reload or a periodic refresh left it "running" for good.
-        if let Some(dialog) = self.dialogs.get_mut::<CacheImportDialog>() {
+        let target_kit = self.dialogs.get_mut::<CacheImportDialog>().and_then(|dialog| {
             dialog.running = false;
             dialog.progress = None;
+            // The kit holds what the run just wrote, so the tags it already
+            // has are not the tags it had a minute ago -- and a second pass
+            // over the references is asked for from this same window.
+            dialog.mark_conflicts_stale();
+            dialog.target().map(|target| target.kit)
+        });
+        // The destination gained files this application did not write through
+        // its own document layer, so its browser index is stale. That holds
+        // whatever became of the cache, so it is refreshed before the cache's
+        // stamp is consulted; a destination that has closed is skipped.
+        if result.is_ok()
+            && let Some(kit) = target_kit.filter(|kit| self.model.kit_index(*kit).is_some())
+        {
+            self.refresh_after_import(kit, ctx);
         }
         if self.model.resolve_stamp(stamp).is_none() {
             self.model.status =
@@ -640,11 +707,6 @@ impl Baboon {
         let Some(dialog) = self.dialogs.get_mut::<CacheImportDialog>() else {
             return false;
         };
-        // The kit holds what the run just wrote, so the tags it already has are
-        // not the tags it had a minute ago -- and a second pass over the
-        // references is asked for from this same window.
-        dialog.conflicts_stale = true;
-        let target_kit = dialog.target().map(|target| target.kit);
         match result {
             Ok(report) => {
                 // All ticked: bringing what the folder needs is the common
@@ -663,11 +725,6 @@ impl Baboon {
                     if report.cancelled { " (cancelled)" } else { "" },
                 );
                 dialog.report = Some(report);
-                // The destination gained files this application did not write
-                // through its own document layer, so its browser index is stale.
-                if let Some(kit) = target_kit {
-                    self.refresh_after_import(kit, ctx);
-                }
             }
             Err(error) => {
                 self.model.status = format!("Cache import failed: {error}");
@@ -751,10 +808,12 @@ mod tests {
             outside_picked: BTreeMap::new(),
             single: None,
             destination: None,
+            folder_mode: false,
             replace: ReplaceChoice::Always,
             conflicts: OutsideTree::default(),
             conflict_picked: BTreeMap::new(),
             conflicts_stale: true,
+            conflicts_failed: false,
             scanning: false,
             running: false,
             cancel: Arc::new(AtomicBool::new(false)),

@@ -27,18 +27,8 @@ impl Baboon {
             self.model.status = "That tag is no longer in the source".to_owned();
             return;
         };
-        // Built once over the whole entry set. `children_of_entry` rebuilds this
-        // per call, which is fine for one hop and quadratic inside a recursion.
-        let mut by_dependency_key: HashMap<String, TagEntry> = HashMap::new();
-        for entry in source.full_entry_set() {
-            if let Some(rel) = dependency_entry_reference_path(entry, self.model.names()) {
-                by_dependency_key
-                    .entry(crate::core::source::dependency_key(entry.group_tag, &rel))
-                    .or_insert_with(|| entry.clone());
-            }
-        }
-        let report = tag_reference_tree_text(index, &by_dependency_key, &root);
-
+        // Asked first: the lookup below walks the whole entry set, which is
+        // wasted on a Cancel.
         let default_name = format!("{}-references.txt", tag_file_stem(&root));
         let Some(output) = rfd::FileDialog::new()
             .set_title("Dump Tag References")
@@ -48,6 +38,18 @@ impl Baboon {
         else {
             return;
         };
+        // Built once over the whole entry set, borrowing rather than cloning
+        // each entry. `children_of_entry` rebuilds this per call, which is
+        // fine for one hop and quadratic inside a recursion.
+        let mut by_dependency_key: HashMap<String, &TagEntry> = HashMap::new();
+        for entry in source.full_entry_set() {
+            if let Some(rel) = dependency_entry_reference_path(entry, self.model.names()) {
+                by_dependency_key
+                    .entry(crate::core::source::dependency_key(entry.group_tag, &rel))
+                    .or_insert(entry);
+            }
+        }
+        let report = tag_reference_tree_text(index, &by_dependency_key, &root);
         self.model.status = match fs::write(&output, report) {
             Ok(()) => format!("Wrote {}", output.display()),
             Err(error) => format!("Could not write {}: {error}", output.display()),
@@ -257,6 +259,9 @@ impl Baboon {
             Some(TagSource::LooseFolder { root, .. }) => {
                 let game = self.model.source().and_then(|source| source.game);
                 let selected_language = self.audio.language.clone();
+                // A bank that will not open is said alongside the result, not
+                // dropped: the sounds that live in it then extract as nothing.
+                let mut bank_error = None;
                 let shared_fmod_banks = matches!(
                     game,
                     Some(GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach)
@@ -266,6 +271,7 @@ impl Baboon {
                         &root,
                         Some("__baboon_shared_bank_only__"),
                     )
+                    .map_err(|error| bank_error = Some(error))
                     .ok()
                 })
                 .flatten();
@@ -307,14 +313,23 @@ impl Baboon {
                     return;
                 }
                 let count = entries.len();
+                let mut label = if all_languages {
+                    format!("{count} sound tag(s), all available languages")
+                } else {
+                    format!("{count} sound tag(s)")
+                };
+                // Some tags extracting does not make the rest readable: say
+                // how many were left out, and why the shared bank is missing.
+                if read_errors > 0 {
+                    let _ = write!(label, " \u{b7} {read_errors} could not be read");
+                }
+                if let Some(error) = bank_error {
+                    let _ = write!(label, " \u{b7} the shared sound bank did not open: {error}");
+                }
                 self.export.pending_sound_extract = Some(crate::app::export::sound_extract::ExtractRequest {
                     items,
                     tags_root: Some(root),
-                    label: if all_languages {
-                        format!("{count} sound tag(s), all available languages")
-                    } else {
-                        format!("{count} sound tag(s)")
-                    },
+                    label,
                 });
             }
             Some(TagSource::IoStoreContainerSet { root, .. }) => {
@@ -342,7 +357,7 @@ impl Baboon {
                         vec![binding.language_to_show(selected_language.as_deref())]
                     };
                     let tag_base = if multiple {
-                        base.join(std::path::Path::new(&entry.display_path).with_extension(""))
+                        base.join(ce_sound_folder(&entry.display_path))
                     } else {
                         base.clone()
                     };
@@ -446,7 +461,7 @@ impl Baboon {
         };
         // Files landing in the game's own Paks folder would be found by the next
         // mount and are a nuisance to unpick by hand.
-        if output.starts_with(&root) {
+        if crate::core::tag_key::path_within(&output, &root) {
             self.model.status = format!(
                 "Choose a folder outside {} — extracting into the game's own Paks folder would \
                  leave the extracted tags beside its containers",
@@ -875,6 +890,19 @@ impl Model {
     }
 }
 
+/// The folder a Campaign Evolved sound's files go in, under the extract's own.
+///
+/// Container display paths use `\` and never came from a file system, so they
+/// are split the way the container dump splits them: a `..` or a drive would
+/// otherwise reach outside the folder the user picked, and on macOS and Linux
+/// the whole path would be one folder name. A path with nothing usable left
+/// becomes one sanitized name.
+fn ce_sound_folder(display_path: &str) -> PathBuf {
+    blam_tags::paths::contained_path(display_path)
+        .map(|relative| relative.with_extension(""))
+        .unwrap_or_else(|_| PathBuf::from(crate::app::export::sound_extract::sanitize_component(display_path)))
+}
+
 #[cfg(test)]
 mod tests {
     //! Right-click → Extract tags to folder, on a Campaign Evolved container.
@@ -888,6 +916,16 @@ mod tests {
     //! test whose fixture only holds one folder, so every fixture here holds two.
 
     use super::*;
+
+    #[test]
+    fn a_ce_sound_folder_splits_its_path_and_stays_inside_the_extract() {
+        assert_eq!(
+            ce_sound_folder(r"sound\weapons\rifle_1.5.sound"),
+            Path::new("sound").join("weapons").join("rifle_1.5")
+        );
+        let escaped = ce_sound_folder(r"..\..\outside.sound");
+        assert!(escaped.components().all(|part| matches!(part, std::path::Component::Normal(_))), "{}", escaped.display());
+    }
 
     /// A mounted container tag, as the browser would have indexed it.
     fn container_entry(path: &str) -> TagEntry {

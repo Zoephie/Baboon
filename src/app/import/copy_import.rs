@@ -347,7 +347,6 @@ impl CopyReview {
         fill(self.items.iter().map(|item| &item.clash).collect(), &mut self.choices);
     }
 
-    /// The first conflict still to answer.
     /// Whether Include These would bring any of the missing tags: the
     /// source has at least one. With none, there is nothing to choose and
     /// Missing References is Fix Later.
@@ -355,6 +354,7 @@ impl CopyReview {
         self.chain.iter().any(|row| row.in_source)
     }
 
+    /// The first conflict still to answer.
     pub(in crate::app) fn next_unanswered(&self) -> Option<usize> {
         self.items
             .iter()
@@ -429,8 +429,6 @@ pub(in crate::app) struct CopyImportDone {
     pub(in crate::app) references_fixed: usize,
     /// Tags the imported ones reference that neither they nor the kit have.
     pub(in crate::app) missing: usize,
-    /// Data files copied into the kit's `data` folder, and how many of them
-    /// replaced one there.
     /// The import's journal, kept so it can be undone in one step.
     pub(in crate::app) undo: Option<Undoable>,
     /// The recovery batch holding the replaced files, which undoing the
@@ -656,7 +654,7 @@ pub(in crate::app) fn known_tags_roots(model: &Model) -> Vec<PathBuf> {
 /// restore and where their copies were kept are shown as they came.
 fn port_rollback_message(rollback: &str, cancelled_by_user: bool) -> (String, bool) {
     // `MergeTransaction::rollback` ends a complete restore with this line.
-    const RESTORED: &str = "Recovery copies were retained.";
+    const RESTORED: &str = crate::core::folder_merge::ROLLBACK_COMPLETE;
     if !rollback.ends_with(RESTORED) {
         return (rollback.to_owned(), false);
     }
@@ -1005,8 +1003,11 @@ impl Baboon {
         // The review described the kit before the import; checking again for
         // the same source and destination would only show every tag as there.
         dialog.copy.review = None;
-        dialog.copy.can_undo = journal.is_some();
         let kit = dialog.kit;
+        // A port that wrote nothing leaves the last one undoable, as a failed
+        // one does, unless another operation dropped it meanwhile.
+        let held = held.filter(|_| journal.is_none() && self.import.undo.is_none());
+        dialog.copy.can_undo = journal.is_some() || held.as_ref().is_some_and(|held| held.kit == kit);
         let root = dialog.target_tags_root.clone();
         // Where the tags went: the destination folder, or for one tag the
         // folder it is in.
@@ -1016,12 +1017,14 @@ impl Baboon {
         } else {
             tag_path::parent(&destination).unwrap_or("").to_owned()
         };
-        self.import.undo = journal.map(|journal| ImportUndo {
-            kit,
-            journal,
-            recovery_batch: done.recovery_batch.take(),
-            summary,
-        });
+        self.import.undo = journal
+            .map(|journal| ImportUndo {
+                kit,
+                journal,
+                recovery_batch: done.recovery_batch.take(),
+                summary,
+            })
+            .or(held);
         self.refresh_after_import(kit, ctx);
         self.reveal_imported(kit, &root, &landing, &done.landed, ctx);
         // A replaced tag open with unsaved edits closes, as its row said:
@@ -1111,17 +1114,22 @@ impl Baboon {
             // replace the selection whenever it next went to Flat.
             if pane.mode == crate::app::browser::BrowserMode::Flat {
                 pane.selection.clear();
+                // The row clicked before the port is not part of what lands.
+                pane.selected_tag = None;
                 pane.select_when_listed = Some(wanted);
             }
         }
     }
 }
 
-/// What Fix Dependencies of Ported Tags did: a summary and its log, or why
-/// it stopped; and the port's Undo, handed back with the fixes in it.
+/// What Fix Dependencies of Ported Tags did: a summary, or why it stopped
+/// (saying what it had fixed by then); the log of every reference it changed,
+/// kept either way since a stopped run's fixes stay written; and the port's
+/// Undo, handed back with the fixes in it.
 pub(in crate::app) struct PortedFix {
     pub(in crate::app) kit: KitId,
-    pub(in crate::app) result: Result<(String, Vec<String>), String>,
+    pub(in crate::app) result: Result<String, String>,
+    pub(in crate::app) log: Vec<String>,
     pub(in crate::app) undo: Option<ImportUndo>,
 }
 
@@ -1188,12 +1196,8 @@ impl Baboon {
         if self.refuse_read_only_edit(index) {
             return;
         }
-        let entries = if self.model.active == index {
-            self.model.dependency_database_entries()
-        } else {
-            Err("switch to the kit the tags were ported into".to_owned())
-        };
-        let entries = match entries {
+        // The window's own kit, which needn't be the focused one.
+        let entries = match self.model.dependency_database_entries_in(index) {
             Ok(entries) => entries,
             Err(error) => {
                 if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
@@ -1222,6 +1226,7 @@ impl Baboon {
                 WorkerMessage::PortedDependenciesFixed(PortedFix {
                     kit,
                     result: Err(format!("Fixing the dependencies crashed: {error}")),
+                    log: Vec::new(),
                     undo: None,
                 })
             },
@@ -1240,15 +1245,14 @@ impl Baboon {
             self.import.undo = Some(undo);
         }
         let can_undo = self.import.undo.is_some();
-        let mut lines = Vec::new();
+        let lines = done.log;
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.copy.fixing = false;
             dialog.copy.can_undo = can_undo;
             match done.result {
-                Ok((summary, log)) => {
+                Ok(summary) => {
                     self.model.status = summary.clone();
                     dialog.copy.fixed = Some(summary);
-                    lines = log;
                 }
                 Err(error) => {
                     self.model.status = error.clone();
@@ -1292,7 +1296,7 @@ fn fix_ported_dependencies_job(
         .filter(|path| path.is_file());
     let (mut fixed, mut tags, mut unresolved, mut ambiguous) = (0, 0, 0, 0);
     let mut lines = Vec::new();
-    let result = (|| {
+    let result = (|| -> Result<(), String> {
         for (path, group) in landed {
             if !path.is_file() {
                 continue;
@@ -1336,6 +1340,9 @@ fn fix_ported_dependencies_job(
     let plural = |count: usize, one: &str, many: &str| {
         format!("{count} {}", if count == 1 { one } else { many })
     };
+    // The tags fixed before a failure stay fixed (and journalled), so the
+    // error says how far it got rather than reading as if nothing changed.
+    let result = result.map_err(|error| stopped_fix_message(fixed, tags, &error));
     let result = result.map(|()| {
         let mut summary = if fixed == 0 {
             "No references could be fixed".to_owned()
@@ -1354,9 +1361,25 @@ fn fix_ported_dependencies_job(
             let _ = write!(summary, " \u{b7} {} with several to choose from",
                 plural(ambiguous, "reference", "references"));
         }
-        (summary, lines)
+        summary
     });
-    PortedFix { kit, result, undo }
+    PortedFix { kit, result, log: lines, undo }
+}
+
+/// The error of a Fix Dependencies run that stopped after fixing `fixed`
+/// references in `tags` tags.
+fn stopped_fix_message(fixed: usize, tags: usize, error: &str) -> String {
+    if tags == 0 {
+        return error.to_owned();
+    }
+    let plural = |count: usize, one: &str, many: &str| {
+        format!("{count} {}", if count == 1 { one } else { many })
+    };
+    format!(
+        "Fixed {} in {}, then stopped: {error}",
+        plural(fixed, "reference", "references"),
+        plural(tags, "tag", "tags")
+    )
 }
 
 /// Find the source's tags and what each meets in the kit, and the tags
@@ -1534,17 +1557,20 @@ fn check_copy_import_job(
             .collect();
         let mut extra = Vec::new();
         while let Some(rel) = queue.pop_front() {
-            if !seen.insert(key_identity(&rel)) {
+            // Worked out once per tag: it is asked of several sets below.
+            let id = key_identity(&rel);
+            if seen.contains(&id) {
                 continue;
             }
+            seen.insert(id.clone());
             // Unticked: listed, but neither brought nor followed further.
-            if left_missing.contains(&key_identity(&rel)) || left_out.contains(&key_identity(&rel)) {
-                if !direct.contains(&key_identity(&rel)) {
+            if left_missing.contains(&id) || left_out.contains(&id) {
+                if !direct.contains(&id) {
                     chain.push(MissingRow {
-                        path: rel.clone(),
+                        path: rel,
                         in_source: true,
                         direct: false,
-                        needed_by: needed.remove(&key_identity(&rel)).unwrap_or_default(),
+                        needed_by: needed.remove(&id).unwrap_or_default(),
                     });
                 }
                 continue;
@@ -1575,12 +1601,12 @@ fn check_copy_import_job(
                 }
             }
             references.insert(file.clone(), found);
-            if !direct.contains(&key_identity(&rel)) {
+            if !direct.contains(&id) {
                 chain.push(MissingRow {
                     path: rel.clone(),
                     in_source: true,
                     direct: false,
-                    needed_by: needed.remove(&key_identity(&rel)).unwrap_or_default(),
+                    needed_by: needed.remove(&id).unwrap_or_default(),
                 });
             }
             extra.push(SourceTag {
@@ -1619,18 +1645,25 @@ fn check_copy_import_job(
             // What the brought-along tags need that the source hasn't got,
             // and the unticked ones, already listed: those take every tag
             // that needs them, which the walk above may not have reached.
+            // Each listed row by its identity, so a missing reference finds
+            // its row without re-deriving every row's identity each time.
+            let mut listed_at: HashMap<String, usize> = HashMap::new();
+            for (index, listed) in chain.iter().enumerate() {
+                listed_at.entry(key_identity(&listed.path)).or_insert(index);
+            }
             for row in &with_check.missing {
                 let id = key_identity(&row.expected);
                 if direct.contains(&id) {
                     continue;
                 }
-                if let Some(listed) = chain.iter_mut().find(|listed| key_identity(&listed.path) == id) {
+                if let Some(listed) = listed_at.get(&id).and_then(|&index| chain.get_mut(index)) {
                     for by in &row.needed_by {
                         if !listed.needed_by.contains(by) {
                             listed.needed_by.push(by.clone());
                         }
                     }
                 } else {
+                    listed_at.insert(id, chain.len());
                     chain.push(MissingRow {
                         path: row.expected.clone(),
                         in_source: row.in_source,
@@ -1896,7 +1929,8 @@ fn apply_copy_import(
                 group,
             )
             .map_err(|e| format!("Could not read {}: {e}", file.target.display()))?;
-            let changed = rewrite_references_in_tag(&mut tag, &rewrites);
+            let changed = rewrite_references_in_tag(&mut tag, &rewrites)
+                .map_err(|e| format!("Could not rewrite {}: {e}", file.target.display()))?;
             if changed == 0 {
                 continue;
             }
@@ -1936,6 +1970,14 @@ fn apply_copy_import(
         .iter()
         .filter_map(|file| Some((file.target.clone(), *groups.get(&file.source)?)))
         .unzip();
+    // Every clash skipped and the rest already here: nothing was written, so
+    // there is nothing to undo, and the last port's Undo is handed back.
+    let undo = if planned.plan.files.is_empty() && references_fixed == 0 {
+        transaction.commit();
+        None
+    } else {
+        Some(transaction.commit_undoable())
+    };
     Ok(CopyImportDone {
         landed,
         landed_groups,
@@ -1945,7 +1987,7 @@ fn apply_copy_import(
         skipped: planned.skipped,
         references_fixed,
         missing: 0,
-        undo: Some(transaction.commit_undoable()),
+        undo,
         recovery_batch: recovery_tree.as_ref().and_then(|tree| tree.parent()).map(Path::to_path_buf),
     })
 }
@@ -2564,6 +2606,43 @@ mod tests {
         );
     }
 
+    /// A run that stops part way says what it had already fixed, since
+    /// those tags stay rewritten.
+    #[test]
+    fn a_fix_that_stops_part_way_says_what_it_fixed() {
+        assert_eq!(stopped_fix_message(0, 0, "Could not read a"), "Could not read a");
+        assert_eq!(
+            stopped_fix_message(3, 2, "Could not read c"),
+            "Fixed 3 references in 2 tags, then stopped: Could not read c"
+        );
+    }
+
+    /// A port whose every clash is skipped, the rest already here, writes
+    /// nothing: it offers no Undo of its own and the last port's stays.
+    #[test]
+    fn a_port_that_writes_nothing_keeps_the_last_ports_undo() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mut app = app();
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
+        import(&mut app);
+        assert_eq!(dialog(&app).copy.summary.as_deref(), Some("3 copied"));
+        let first = app.import.undo.as_ref().map(|undo| undo.summary.clone());
+        assert!(first.is_some(), "the first port can be undone");
+
+        // The source's crate model changes, so it clashes; the other two are
+        // identical to what the first port wrote.
+        let mode = group_tag("halo3_mcc", "render_model");
+        source.write_mcc("objects\\props\\crate", "model", |tag| {
+            set_reference(tag, "render model", mode, "levels\\stock\\stock");
+        });
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
+        dialog_mut(&mut app).copy.review.as_mut().unwrap().apply_policy(ConflictPolicy::SkipAll);
+        import(&mut app);
+        assert_eq!(dialog(&app).error, None);
+        assert_eq!(app.import.undo.as_ref().map(|undo| undo.summary.clone()), first);
+        assert!(dialog(&app).copy.can_undo, "the first port's Undo is still offered");
+    }
+
     #[test]
     fn the_conflicts_dropdown_answers_every_conflict_or_leaves_each_to_ask() {
         let (source, destination) = (source_kit(), destination_kit());
@@ -2789,7 +2868,7 @@ mod tests {
     }
 
     /// Unticking every tag leaves nothing to port, and Port says to tick
-    /// some; ticking them again from a new source starts afresh.
+    /// some.
     #[test]
     fn unticking_every_tag_leaves_nothing_to_port() {
         let (source, destination) = (source_kit(), destination_kit());
@@ -2802,6 +2881,11 @@ mod tests {
         let review = dialog(&app).copy.review.as_ref().unwrap();
         assert!(review.items.is_empty());
         assert_eq!(review.all.len(), 3, "All Tags still lists them to tick again");
+        assert_eq!(
+            crate::app::import::port_window::port_blocked(dialog(&app), true).as_deref(),
+            Some("Tick the tags to port first"),
+            "Port says why it is disabled"
+        );
     }
 
     #[test]

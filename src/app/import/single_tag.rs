@@ -156,6 +156,12 @@ impl Baboon {
                 comparison,
                 import_anyway,
             } => {
+                // Nothing to compare against means nothing was checked; a
+                // gate that waved those through failed open.
+                if comparison.is_none() {
+                    dialog.error = Some(NO_NATIVE_SCHEMA.to_owned());
+                    return;
+                }
                 if let Some(cmp) = comparison {
                     if !cmp.group_match || !cmp.version_match || !cmp.root_size_match {
                         dialog.error = Some(
@@ -248,13 +254,8 @@ impl Baboon {
                 self.model.status = "Could not resolve the existing tag to overwrite".to_owned();
                 return;
             };
-            // Already open with unsaved edits → confirm discard first.
-            if self.model.kits[self.model.active]
-                .parsed_tags
-                .get(&key)
-                .map(|d| d.dirty.is_set())
-                .unwrap_or(false)
-            {
+            // Unsaved edits, open or stashed → confirm discard first.
+            if self.model.holds_unsaved_edits(self.model.active, &key) {
                 self.dialogs.open(PendingImport {
                     kit: self.model.active_kit_id(),
                     tag,
@@ -304,6 +305,10 @@ impl Baboon {
 /// Compare an imported tag's embedded layout against one profile's shipped JSON
 /// definition for its group. `None` if that profile ships no schema for the
 /// group, or the schema cannot be built.
+/// Why a Native import with no definition to compare against is refused.
+pub(in crate::app) const NO_NATIVE_SCHEMA: &str =
+    "Campaign Evolved does not define this group, so the tag cannot be checked and is not imported.";
+
 pub(in crate::app) fn compare_import_against_profile(
     game: &str,
     group_tag: u32,
@@ -392,9 +397,16 @@ pub(in crate::app) fn classify_import_source_for(
     // Otherwise a profile that *does* fit names the game this tag was authored
     // for. Prefer Reach when several do, since it is the profile Campaign
     // Evolved's own schemas descend from.
+    // Only a profile that can convert into the destination: Campaign Evolved
+    // pairs with Halo Reach alone, and offering another game's conversion
+    // leads to an Analyze that always fails with no other way forward.
     let foreign = verdicts
         .iter()
-        .filter(|(game, fit)| fit.is_identical() && game != target_game)
+        .filter(|(game, fit)| {
+            fit.is_identical()
+                && game != target_game
+                && blam_tags::convert::conversion_pair_supported(game, target_game)
+        })
         .map(|(game, _)| game.clone())
         .min_by_key(|game| (game != GameId::HaloReach.as_str(), game.clone()));
 
@@ -428,6 +440,17 @@ pub(in crate::app) fn classify_import_source_for(
 }
 
 impl Model {
+    /// Whether `key` in kit `kit` has edits that are not saved: an open, dirty
+    /// document, or edits that live only in the workspace stash (closed with
+    /// Stash for Mod, or restored from the recovery file and not reopened).
+    /// Replacing either loses work, so both are asked about first; the next
+    /// stash capture would otherwise write the replacement over the stashed
+    /// edit with no prompt.
+    pub(in crate::app) fn holds_unsaved_edits(&self, kit: usize, key: &str) -> bool {
+        self.kits[kit].parsed_tags.get(key).is_some_and(|document| document.dirty.is_set())
+            || self.tag_has_stashed_overlay(kit, key)
+    }
+
     /// If an import at `folder_rel`/`name` (group `group_tag`) would land on an
     /// existing base-game tag, return that tag's logical path; else `None` (a new
     /// tag). Used by the Import dialog's overwrite-vs-new banner.
@@ -502,6 +525,11 @@ mod tests {
         });
         let open = |app: &mut Baboon| {
             let kit = app.model.kits[0].id;
+            let tag = TagFile::new(locate_definitions_root().join("haloce_evolved").join("weapon.json"))
+                .expect("a Campaign Evolved weapon");
+            // Compared against itself: a Native import is checked, and one
+            // with nothing to check against is refused before the path is.
+            let comparison = Some(blam_tags::compare_root_layout(&tag, &tag));
             app.dialogs.open(ImportTagDialog {
                 kit,
                 source_path: PathBuf::from("/no/such/retry.weapon"),
@@ -510,11 +538,8 @@ mod tests {
                 group_tag: u32::from_be_bytes(*b"weap"),
                 group_name: "weapon".to_owned(),
                 extension: "weapon".to_owned(),
-                tag: Some(
-                    TagFile::new(locate_definitions_root().join("haloce_evolved").join("weapon.json"))
-                        .expect("a Campaign Evolved weapon"),
-                ),
-                mode: ImportMode::Native { comparison: None, import_anyway: false },
+                tag: Some(tag),
+                mode: ImportMode::Native { comparison, import_anyway: false },
                 profile_verdicts: Vec::new(),
                 error: None,
             });

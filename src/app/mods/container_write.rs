@@ -15,6 +15,7 @@
 
 use super::*;
 use std::path::{Path, PathBuf};
+use crate::core::tag_key::path_within;
 
 /// What the pending write does to the container's files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,8 +84,6 @@ pub(in crate::app) enum ContainerHolder {
     /// The Unreal package workspace, which mounts every container under `Paks`
     /// a second time and keeps an open handle on every `.pak`.
     ChimpWorld { workspace: String, doing: String },
-    /// The same container mounted in another open workspace.
-    OtherWorkspaceMount { workspace: String },
     /// A tracked background job that snapshots the whole source, and therefore
     /// every mounted archive with it.
     Job {
@@ -100,9 +99,6 @@ impl std::fmt::Display for ContainerHolder {
         match self {
             Self::ChimpWorld { workspace, doing } => {
                 write!(f, "the Unreal package workspace in {workspace} is {doing}")
-            }
-            Self::OtherWorkspaceMount { workspace } => {
-                write!(f, "{workspace} has the same container mounted")
             }
             Self::Job { workspace, job } => write!(f, "{job} is running in {workspace}"),
             Self::ConcurrentWrite => {
@@ -216,10 +212,16 @@ pub(in crate::app) struct ContainerWriteLease {
 }
 
 impl ContainerWriteLease {
-    /// Whether this lease took a mapping away from a mounted container — which
-    /// is the same question as "was the file being written already mounted".
-    pub(in crate::app) fn unmapped_any(&self) -> bool {
-        !self.unmapped.is_empty()
+    /// The workspaces this lease took a mapping away from: those that had the
+    /// file being written mounted. Each once, whatever slot held it.
+    pub(in crate::app) fn unmapped_workspaces(&self) -> Vec<KitId> {
+        let mut kits: Vec<KitId> = Vec::new();
+        for (kit, _) in &self.unmapped {
+            if !kits.contains(kit) {
+                kits.push(*kit);
+            }
+        }
+        kits
     }
 }
 
@@ -345,6 +347,49 @@ pub(in crate::app) fn staging_utoc_for(output: &Path) -> PathBuf {
         .unwrap_or_else(|| Path::new("."))
         .join(format!(".baboon-export-{}-{nonce}", std::process::id()))
         .join(file_name)
+}
+
+/// How old another process's staging folder must be before it counts as
+/// abandoned. A container write takes seconds; an hour leaves room for a slow
+/// disk without leaving a crashed run's copy in `Paks` for long.
+const STALE_STAGING_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Remove staging folders a crashed Baboon left in `folder`.
+///
+/// Staging sits beside the output, which by default is inside the game's
+/// `Paks`, and holds a full `_P` triplet: left there by a crash, it is a
+/// second copy of the mod the game mounts. A folder named for this process is
+/// left alone, since it may be a write still in progress, and so is another
+/// process's folder made within [`STALE_STAGING_AGE`]: a second Baboon may be
+/// writing into the same folder right now. The age comes from the folder's
+/// name, which [`staging_utoc_for`] stamps with its creation time.
+pub(in crate::app) fn sweep_stale_staging(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    let ours = format!(".baboon-export-{}-", std::process::id());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(rest) = name.strip_prefix(".baboon-export-") else {
+            continue;
+        };
+        if name.starts_with(&ours) || !entry.path().is_dir() {
+            continue;
+        }
+        // `<pid>-<nanos since the epoch>`; a name that doesn't parse is not
+        // one this code made, so it is left alone.
+        let Some(created) = rest.rsplit_once('-').and_then(|(_, nonce)| nonce.parse::<u128>().ok()) else {
+            continue;
+        };
+        if now.saturating_sub(created) >= STALE_STAGING_AGE.as_nanos() {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Remove a staging container and the directory [`staging_utoc_for`] made for
@@ -511,9 +556,11 @@ impl Baboon {
                         }
                     }
                 };
-                let (mut holders, unattributed) =
+                // Other workspaces mounting the same file are not named: this
+                // lease releases their mappings itself, so one released before
+                // this failure, or due next, is not what holds it.
+                let (holders, unattributed) =
                     self.probe_container_holders(kit_index, &target_utoc, holders, unattributed);
-                holders.extend(self.model.other_workspace_mounts(kit_index, &target_utoc));
                 return Err(ContainerWriteFailure {
                     phase: LeasePhase::Unmap,
                     file: target_utoc.with_extension("ucas"),
@@ -557,9 +604,11 @@ impl Baboon {
         remount.len()
     }
 
-    /// Release a lease without restarting idled Unreal package workspaces.
-    /// Only right for an [`ContainerWriteMode::AppendInPlace`] lease, which
-    /// unmaps nothing and so has nothing to restart.
+    /// Release an [`ContainerWriteMode::AppendInPlace`] lease without a context
+    /// to restart anything with. It unmaps nothing, but a committed write still
+    /// idles every Unreal package workspace that covers the target and queues
+    /// it for a remount; those are restarted by the frame's lease sweep, not
+    /// here, so the report's remount count is always zero.
     pub(in crate::app) fn release_in_place_lease(
         &mut self,
         lease: ContainerWriteLease,
@@ -594,6 +643,9 @@ impl Baboon {
         let mut lease = self
             .acquire_container_write_lease(output, ContainerWriteMode::Replace)
             .map_err(|failure| failure.to_string())?;
+        if let Some(folder) = output.parent() {
+            sweep_stale_staging(folder);
+        }
         let staging = staging_utoc_for(output);
         if let Some(directory) = staging.parent()
             && let Err(error) = std::fs::create_dir_all(directory)
@@ -618,7 +670,7 @@ impl Baboon {
         // so in the phase it reports.
         let written = swap_container_triplet(&staging, output);
         discard_staging(&staging);
-        let replaced_a_mount = lease.unmapped_any();
+        let replaced_mounts = lease.unmapped_workspaces();
         let report = self.release_container_write_lease_inner(
             lease,
             if written.is_ok() {
@@ -629,7 +681,7 @@ impl Baboon {
         );
         written.map_err(|failure| failure.to_string())?;
         Ok(ReplacedContainer {
-            replaced_a_mount,
+            replaced_mounts,
             reopen_failures: report.reopen_failures,
         })
     }
@@ -660,13 +712,36 @@ impl Baboon {
             && lease.mode == ContainerWriteMode::AppendInPlace
         {
             let target = lease.target_utoc.clone();
+            // An append renames a new `.utoc` over the old one, and every
+            // workspace mounting it parsed the old TOC into memory: each would
+            // go on serving the tag as it was before the write. So every mount
+            // of the target is reopened, not just the writer's (which may
+            // install its own reopen on top, with the same contents).
+            for kit_index in 0..self.model.kits.len() {
+                let mounted = self.model.kits[kit_index]
+                    .source
+                    .as_ref()
+                    .map(|source| crate::core::source::mounted_containers_at(&source.source, &target))
+                    .unwrap_or_default();
+                for index in mounted {
+                    if let Some(failure) = self.reopen_unmapped_container(kit_index, index) {
+                        report.reopen_failures.push(failure);
+                    }
+                }
+            }
             for kit_index in 0..self.model.kits.len() {
                 let kit_id = self.model.kits[kit_index].id;
                 if remount.contains(&kit_id) {
                     continue;
                 }
+                // A mount still loading may already have read the old TOCs,
+                // and would finish as ready with them; queued, it is started
+                // again, and the new mount's id drops the old one's answer.
                 if self.model.chimp_covers(kit_index, &target)
-                    && matches!(self.model.kits[kit_index].chimp.mount, ChimpMount::Ready(_))
+                    && matches!(
+                        self.model.kits[kit_index].chimp.mount,
+                        ChimpMount::Ready(_) | ChimpMount::Loading
+                    )
                 {
                     self.model.kits[kit_index].chimp.mount = ChimpMount::Idle;
                     remount.push(kit_id);
@@ -794,8 +869,13 @@ impl Baboon {
         let workspace = self.model.workspace_label(kit_index);
         let kit_id = self.model.kits[kit_index].id;
         let mut remaining = unattributed;
-        let tracked: [(&'static str, bool); 8] = [
-            ("a bulk tag extraction", self.export.container_dump_job.is_some()),
+        let tracked: [(&'static str, bool); 10] = [
+            // These two record the workspace they run in; one running in
+            // another workspace holds that workspace's archives, not these.
+            (
+                "a bulk tag extraction",
+                self.export.container_dump_job.as_ref().is_some_and(|job| job.kit == kit_id),
+            ),
             (
                 "a tag duplicate",
                 self.tag_ops.container_duplicate_running.contains(&kit_id),
@@ -804,7 +884,14 @@ impl Baboon {
                 "a tag delete",
                 self.tag_ops.container_delete_running.contains(&kit_id),
             ),
-            ("a level export", self.chimp.chimp_level_job.is_some()),
+            (
+                "a tag rename",
+                self.tag_ops.container_rename_running.contains(&kit_id),
+            ),
+            (
+                "a level export",
+                self.chimp.chimp_level_job.as_ref().is_some_and(|job| job.kit == kit_id),
+            ),
             ("a Chimp save", self.chimp.chimp_writes.contains_key(&kit_id)),
             ("a runtime poke", self.poke.poke_direct_running),
             (
@@ -812,6 +899,10 @@ impl Baboon {
                 self.model.kits[kit_index].field_index.is_building(),
             ),
             ("a tag load", !self.model.kits[kit_index].loading_tags.is_empty()),
+            (
+                "a save into the game's pak",
+                self.mods.in_place_saves_running.contains(&kit_id),
+            ),
         ];
         for (job, running) in tracked {
             // One reference accounted for per running job, and no further: the
@@ -841,9 +932,10 @@ impl Baboon {
 
 /// What [`Baboon::write_replacing_container`] did besides writing.
 pub(in crate::app) struct ReplacedContainer {
-    /// The triplet replaced one this app had mounted, which now serves the
-    /// new contents through the lease's reopen.
-    pub(in crate::app) replaced_a_mount: bool,
+    /// The workspaces that had the replaced triplet mounted, which now serve
+    /// the new contents through the lease's reopen. Spans every open
+    /// workspace, so "this workspace already had it" is a membership test.
+    pub(in crate::app) replaced_mounts: Vec<KitId>,
     /// Mounted containers that could not be reopened afterwards.
     pub(in crate::app) reopen_failures: Vec<String>,
 }
@@ -868,30 +960,15 @@ impl Model {
         self.kits[kit_index]
             .source
             .as_ref()
-            .is_some_and(|source| target_utoc.starts_with(source.source.root_path()))
+            .is_some_and(|source| path_within(target_utoc, source.source.root_path()))
     }
 
-    fn workspace_label(&self, kit_index: usize) -> String {
+    pub(in crate::app) fn workspace_label(&self, kit_index: usize) -> String {
         self.kits[kit_index]
             .source
             .as_ref()
             .map(|source| source.label.clone())
             .unwrap_or_else(|| "this workspace".to_owned())
-    }
-
-    /// Other open workspaces mounting the same container file.
-    fn other_workspace_mounts(&self, writing: usize, target_utoc: &Path) -> Vec<ContainerHolder> {
-        (0..self.kits.len())
-            .filter(|&kit_index| kit_index != writing)
-            .filter(|&kit_index| {
-                self.kits[kit_index].source.as_ref().is_some_and(|source| {
-                    !crate::core::source::mounted_containers_at(&source.source, target_utoc).is_empty()
-                })
-            })
-            .map(|kit_index| ContainerHolder::OtherWorkspaceMount {
-                workspace: self.workspace_label(kit_index),
-            })
-            .collect()
     }
 }
 
@@ -908,6 +985,40 @@ mod tests {
             unattributed,
             io: None,
         }
+    }
+
+    /// An in-place save holds every archive its workspace mounts until it
+    /// finishes, so a refused unmap names it rather than calling the holder
+    /// unknown.
+    #[test]
+    fn a_running_in_place_save_is_named_as_a_holder_and_other_workspaces_jobs_are_not() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        let target = PathBuf::from("D:/Game/Paks/~mods/mymod_P.utoc");
+        let (holders, remaining) = app.probe_container_holders(0, &target, Vec::new(), 1);
+        assert!(holders.is_empty() && remaining == 1, "{holders:?}");
+        // A bulk extraction in another workspace holds that one's archives.
+        app.export.container_dump_job = Some(crate::app::shell::ContainerDumpJob {
+            kit: KitId(u64::MAX),
+            output: target.clone(),
+            done: 0,
+            total: 1,
+            started: std::time::Instant::now(),
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        });
+        let (holders, remaining) = app.probe_container_holders(0, &target, Vec::new(), 1);
+        assert!(holders.is_empty() && remaining == 1, "named another workspace's job: {holders:?}");
+        app.export.container_dump_job = None;
+        app.mods.in_place_saves_running.push(kit);
+        let (holders, remaining) = app.probe_container_holders(0, &target, Vec::new(), 1);
+        assert_eq!(remaining, 0);
+        assert!(
+            holders.iter().any(|holder| matches!(
+                holder,
+                ContainerHolder::Job { job: "a save into the game's pak", .. }
+            )),
+            "{holders:?}"
+        );
     }
 
     #[test]
@@ -982,6 +1093,29 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         assert!(directory.starts_with(".baboon-export-"), "{directory}");
+    }
+
+    #[test]
+    fn old_staging_left_by_another_process_is_swept_and_a_recent_one_is_kept() {
+        let folder = crate::core::test_kits::unique_temp_dir("staging-sweep");
+        let stale = folder.join(".baboon-export-1-123");
+        let ours = folder.join(format!(".baboon-export-{}-456", std::process::id()));
+        // Another process's write that started a moment ago.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let running = folder.join(format!(".baboon-export-1-{now}"));
+        let unrelated = folder.join("mymod");
+        for directory in [&stale, &ours, &running, &unrelated] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        fs::write(stale.join("mymod_P.pak"), b"").unwrap();
+        sweep_stale_staging(&folder);
+        assert!(!stale.exists(), "a crashed run's triplet would be mounted by the game");
+        assert!(running.exists(), "a second Baboon's write in progress is not ours to delete");
+        assert!(ours.exists() && unrelated.exists());
+        let _ = fs::remove_dir_all(&folder);
     }
 
     /// The invariant the whole lease exists for, stated against the OS.
@@ -1097,16 +1231,11 @@ mod tests {
         let _ = fs::remove_dir_all(&scratch);
     }
 
-    /// Releasing a mounted container's mapping works only while the mount
-    /// holds the only reference to its archive. A clone held anywhere else (a
-    /// job that snapshots the source) keeps the `.ucas` mapped whatever the
-    /// mount does, so the unmap refuses and says what holds it: a running
-    /// job it can see by name, otherwise a count. Synthetic container; runs
-    /// on every OS (only Windows refuses the write itself, see above).
-    #[test]
-    fn a_second_holder_of_a_mounted_archive_refuses_the_unmap() {
+    /// A scratch folder holding one synthetic override container, and the
+    /// container's `.utoc`.
+    fn synthetic_container(name: &str) -> (PathBuf, PathBuf) {
         let scratch = std::env::temp_dir().join(format!(
-            "baboon-lease-holder-{}-{}",
+            "{name}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1121,18 +1250,21 @@ mod tests {
         id[11] = blam_tags::iostore::CHUNK_TYPE_BULK_DATA;
         writer.add_chunk(blam_tags::iostore::FIoChunkId(id), vec![7u8; 2048]);
         writer.write(&utoc).expect("write a container to mount");
+        (scratch, utoc)
+    }
 
-        // Mounted the way the loader mounts it; the container carries no tags,
-        // so the set is assembled here rather than discovered.
-        let archive = blam_tags::iostore::IoStoreArchive::open(&utoc).expect("open");
-        let mut app = Baboon::for_test();
+    /// Mount `utoc` into the active workspace the way the loader mounts it;
+    /// the container carries no tags, so the set is assembled here rather
+    /// than discovered.
+    fn install_container(app: &mut Baboon, scratch: &Path, utoc: &Path) {
+        let archive = blam_tags::iostore::IoStoreArchive::open(utoc).expect("open");
         app.install_loaded_source(crate::core::source::LoadedSourceData {
             label: "Paks".to_owned(),
             source: TagSource::IoStoreContainerSet {
-                root: scratch.clone(),
+                root: scratch.to_path_buf(),
                 containers: vec![crate::core::source::MountedContainer {
-                    utoc_path: utoc.clone(),
-                    chunk_label: crate::core::source::container_chunk_label(&utoc),
+                    utoc_path: utoc.to_path_buf(),
+                    chunk_label: crate::core::source::container_chunk_label(utoc),
                     is_mod: true,
                     archive: std::sync::Arc::new(archive),
                 }],
@@ -1152,6 +1284,69 @@ mod tests {
             complete_scan: false,
             chosen_kit_layout: None,
         });
+    }
+
+    fn mounted_archive(app: &Baboon, kit: usize) -> std::sync::Arc<blam_tags::iostore::IoStoreArchive> {
+        match &app.model.kits[kit].source.as_ref().unwrap().source {
+            TagSource::IoStoreContainerSet { containers, .. } => std::sync::Arc::clone(&containers[0].archive),
+            _ => panic!("not a container set"),
+        }
+    }
+
+    /// A committed append replaced the `.utoc` every workspace on the install
+    /// parsed, so each mount of it is reopened, not just the writer's.
+    #[test]
+    fn a_committed_append_reopens_the_container_in_every_workspace() {
+        let (scratch, utoc) = synthetic_container("baboon-lease-append-reopen");
+        let mut app = Baboon::for_test();
+        install_container(&mut app, &scratch, &utoc);
+        app.add_kit();
+        install_container(&mut app, &scratch, &utoc);
+        let before = [mounted_archive(&app, 0), mounted_archive(&app, 1)];
+        let lease = app
+            .acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace)
+            .expect("lease");
+        let report = app.release_in_place_lease(lease, ContainerWriteOutcome::Committed);
+        assert!(report.reopen_failures.is_empty(), "{:?}", report.reopen_failures);
+        for (kit, old) in before.iter().enumerate() {
+            assert!(
+                !std::sync::Arc::ptr_eq(old, &mounted_archive(&app, kit)),
+                "workspace {kit} still serves the archive from before the write"
+            );
+        }
+        drop(before);
+        drop(app);
+        let _ = fs::remove_dir_all(&scratch);
+    }
+
+    /// A Chimp mount still loading when an append commits may have read the
+    /// old TOCs, so it is queued to start again, as a ready one is.
+    #[test]
+    fn a_chimp_mount_loading_through_an_append_is_queued_to_remount() {
+        let (scratch, utoc) = synthetic_container("baboon-lease-append-chimp");
+        let mut app = Baboon::for_test();
+        install_container(&mut app, &scratch, &utoc);
+        app.model.kits[0].chimp.mount = ChimpMount::Loading;
+        let lease = app
+            .acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace)
+            .expect("lease");
+        let _ = app.release_in_place_lease(lease, ContainerWriteOutcome::Committed);
+        assert_eq!(app.mods.pending_chimp_remounts, [app.model.kits[0].id]);
+        drop(app);
+        let _ = fs::remove_dir_all(&scratch);
+    }
+
+    /// Releasing a mounted container's mapping works only while the mount
+    /// holds the only reference to its archive. A clone held anywhere else (a
+    /// job that snapshots the source) keeps the `.ucas` mapped whatever the
+    /// mount does, so the unmap refuses and says what holds it: a running
+    /// job it can see by name, otherwise a count. Synthetic container; runs
+    /// on every OS (only Windows refuses the write itself, see above).
+    #[test]
+    fn a_second_holder_of_a_mounted_archive_refuses_the_unmap() {
+        let (scratch, utoc) = synthetic_container("baboon-lease-holder");
+        let mut app = Baboon::for_test();
+        install_container(&mut app, &scratch, &utoc);
         let archive = |app: &Baboon| match &app.model.kits[0].source.as_ref().unwrap().source {
             TagSource::IoStoreContainerSet { containers, .. } => {
                 std::sync::Arc::clone(&containers[0].archive)

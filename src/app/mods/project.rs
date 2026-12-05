@@ -45,6 +45,12 @@ impl CampaignProjectTagKind {
     }
 }
 
+/// An open tab as the project file records it.
+///
+/// Only `identity` is read back: the restore finds the tag by it. The other
+/// columns are written because the file format has them (all but `package`
+/// are NOT NULL in its `tabs` table); `floating` is always false now that the
+/// tiles tree holds every open tab.
 #[derive(Clone, Debug)]
 pub(in crate::app) struct CampaignProjectTab {
     pub(in crate::app) identity: String,
@@ -141,19 +147,20 @@ pub(in crate::app) fn trim_history_for_disk(
             }
         }
     }
-    // Newest-first across every stack, so what is dropped is the least likely
-    // to be wanted. `(identity, stack, index)` keeps this deterministic when two
-    // steps are equally old.
-    let mut steps: Vec<(String, bool, usize, usize)> = Vec::new();
+    // Oldest first across every stack, so what is dropped is the least likely
+    // to be wanted. Age is the step's id, which every snapshot takes in order
+    // as it is made: ranking by position in its own stack instead made a short
+    // stack's newest step look as old as a long stack's oldest. `(identity,
+    // stack)` keeps this deterministic when two ids are equal.
+    let mut steps: Vec<(String, bool, u64, usize)> = Vec::new();
     for (identity, entry) in history.iter() {
-        for (index, step) in entry.undo.iter().enumerate() {
-            steps.push((identity.clone(), false, index, step.bytes.len()));
+        for step in &entry.undo {
+            steps.push((identity.clone(), false, step.id, step.bytes.len()));
         }
-        for (index, step) in entry.redo.iter().enumerate() {
-            steps.push((identity.clone(), true, index, step.bytes.len()));
+        for step in &entry.redo {
+            steps.push((identity.clone(), true, step.id, step.bytes.len()));
         }
     }
-    // Oldest first: lowest index within a stack, then by identity for stability.
     steps.sort_by(|a, b| a.2.cmp(&b.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
     let mut total: usize = steps.iter().map(|(_, _, _, len)| *len).sum();
     let mut drop_counts: HashMap<(String, bool), usize> = HashMap::new();
@@ -220,19 +227,7 @@ impl CampaignProjectSnapshot {
                 .map(|(identity, overlay)| (identity.clone(), overlay.digest))
                 .collect(),
             history: self.history_digest(),
-            history_rows: self
-                .history
-                .iter()
-                .flat_map(|(identity, entry)| {
-                    [(false, &entry.undo), (true, &entry.redo)]
-                        .into_iter()
-                        .flat_map(move |(is_redo, steps)| {
-                            steps.iter().enumerate().map(move |(position, step)| {
-                                ((identity.clone(), step.id), (is_redo, position))
-                            })
-                        })
-                })
-                .collect(),
+            history_rows: history_row_map(self),
         }
     }
 
@@ -249,6 +244,12 @@ impl CampaignProjectSnapshot {
             hasher.update(entry.revision.to_le_bytes());
             hasher.update((entry.undo.len() as u64).to_le_bytes());
             hasher.update((entry.redo.len() as u64).to_le_bytes());
+            // A reloaded document starts a new journal at revision 0, so the
+            // counter and lengths can repeat with different steps behind them.
+            // The newest step's id cannot: every snapshot takes a fresh one.
+            for stack in [&entry.undo, &entry.redo] {
+                hasher.update(stack.last().map_or(0, |step| step.id).to_le_bytes());
+            }
         }
         hasher.finalize().into()
     }
@@ -726,6 +727,37 @@ pub(in crate::app) fn campaign_recovery_path(source_root: Option<&Path>) -> Path
 
 pub(in crate::app) const CAMPAIGN_RECOVERY_STEM: &str = "campaign_evolved_recovery";
 
+/// What a project the user saves to `path` may hold.
+///
+/// A `.baboon` beside a container triplet is the sidecar of an exported mod,
+/// which travels to whoever installs it. Opening one makes it the project
+/// file, and saving it as a session would put the author's undo history and
+/// workspace state into the file the mod ships with.
+fn project_scope_for(path: &Path) -> ProjectScope {
+    if path.with_extension("utoc").is_file() {
+        ProjectScope::ModSidecar
+    } else {
+        ProjectScope::Session
+    }
+}
+
+/// `path` ending in `.baboon`, which is what `Open Baboon Project` lists.
+///
+/// Added rather than swapped in: in a picked `v1.2` or `campaign.final`, what
+/// follows the dot is part of the name, and only an extensionless name used
+/// to get one, so those were written where the open dialog cannot see them.
+fn with_baboon_extension(path: PathBuf) -> PathBuf {
+    let is_baboon = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("baboon"));
+    if is_baboon {
+        path
+    } else {
+        crate::app::import::append_extension(path, "baboon")
+    }
+}
+
 /// Whether `path` is one of Baboon's own recovery files rather than a `.baboon`
 /// the user named. Recovery files are an implementation detail of a workspace —
 /// they are not offered as a save target, and a session that recorded one back
@@ -772,7 +804,9 @@ fn write_history(
         }
         return Ok(());
     };
-    let wanted = snapshot.digests().history_rows;
+    // Only the rows: the whole of `digests()` also rebuilds the overlay map
+    // and hashes the history again, neither of which this needs.
+    let wanted = history_row_map(snapshot);
     for (identity, step) in known.keys() {
         if !wanted.contains_key(&(identity.clone(), *step)) {
             transaction
@@ -820,6 +854,14 @@ fn history_rows(
                     .map(move |(position, step)| ((identity, step.id), (is_redo, position), step))
             })
     })
+}
+
+/// Where each step of `snapshot` sits, by `(identity, id)`: what
+/// [`SavedProjectState::history_rows`] records once it is written.
+fn history_row_map(snapshot: &CampaignProjectSnapshot) -> HashMap<(String, u64), (bool, usize)> {
+    history_rows(snapshot)
+        .map(|((identity, id), place, _)| ((identity.clone(), id), place))
+        .collect()
 }
 
 fn history_stack_name(is_redo: bool) -> &'static str {
@@ -961,6 +1003,18 @@ pub(in crate::app) fn save_campaign_project(
                 .map_err(|error| format!("Could not reset project overlays: {error}"))?;
         }
     }
+    // A sidecar travels to whoever installs the mod. The author's install path
+    // (which often names their account), open tabs and selection are their
+    // session, not the mod's. Opening a project whose source path finds no
+    // Paks folder falls back to the configured install, then a picker.
+    let sidecar = scope == ProjectScope::ModSidecar;
+    let source_path = if sidecar {
+        String::new()
+    } else {
+        snapshot.source_path.to_string_lossy().into_owned()
+    };
+    let selected_identity = if sidecar { None } else { snapshot.selected_identity.as_deref() };
+    let tabs: &[CampaignProjectTab] = if sidecar { &[] } else { &snapshot.tabs };
     transaction
         .execute(
             "INSERT INTO project (id, version, game, source_path, selected_identity)
@@ -968,12 +1022,12 @@ pub(in crate::app) fn save_campaign_project(
             params![
                 CAMPAIGN_PROJECT_VERSION,
                 snapshot.game,
-                snapshot.source_path.to_string_lossy(),
-                snapshot.selected_identity,
+                source_path,
+                selected_identity,
             ],
         )
         .map_err(|error| format!("Could not write project metadata: {error}"))?;
-    for (position, tab) in snapshot.tabs.iter().enumerate() {
+    for (position, tab) in tabs.iter().enumerate() {
         transaction
             .execute(
                 "INSERT INTO tabs
@@ -1029,10 +1083,6 @@ pub(in crate::app) fn save_campaign_project(
     if !history_unchanged {
         write_history(&transaction, snapshot, on_disk, scope)?;
     }
-    // Folders are replaced wholesale: the set is a handful of short strings, so
-    // reconciling it would cost more than rewriting it. Session scope only —
-    // like history, a folder is the author's own organisation, and the sidecar
-    // travels to whoever installs the mod.
     // Replaced wholesale, like folders: a row per copy, and few of those.
     transaction
         .execute("DELETE FROM overlay_origins", [])
@@ -1049,6 +1099,10 @@ pub(in crate::app) fn save_campaign_project(
                 })?;
         }
     }
+    // Folders are replaced wholesale: the set is a handful of short strings, so
+    // reconciling it would cost more than rewriting it. Session scope only —
+    // like history, a folder is the author's own organisation, and the sidecar
+    // travels to whoever installs the mod.
     transaction
         .execute("DELETE FROM folders", [])
         .map_err(|error| format!("Could not reset project folders: {error}"))?;
@@ -1066,34 +1120,61 @@ pub(in crate::app) fn save_campaign_project(
 
 /// Each Save As copy's source identity, by the copy's identity; empty for a
 /// project written before the table existed.
-fn read_overlay_origins(connection: &Connection) -> Vec<(String, String)> {
-    let Ok(mut statement) = connection.prepare("SELECT identity, copied_from FROM overlay_origins")
-    else {
-        return Vec::new();
-    };
-    statement
+fn read_overlay_origins(connection: &Connection) -> Result<Vec<(String, String)>, String> {
+    if !table_exists(connection, "overlay_origins")? {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection
+        .prepare("SELECT identity, copied_from FROM overlay_origins")
+        .map_err(|error| format!("Could not read project copy origins: {error}"))?;
+    let rows = statement
         .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-        .map(|rows| rows.filter_map(Result::ok).collect())
-        .unwrap_or_default()
+        .map_err(|error| format!("Could not query project copy origins: {error}"))?;
+    rows.map(|row| row.map_err(|error| format!("Could not decode a project copy origin: {error}")))
+        .collect()
+}
+
+/// Whether the project database has a table called `name`.
+///
+/// The optional tables are read only when present, and absence is the one
+/// failure that means "an older project". Anything else -- a damaged or locked
+/// table -- is an error: read as empty, a copy would lose its origin and the
+/// next save would write the loss back.
+fn table_exists(connection: &Connection, name: &str) -> Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![name],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|count| count > 0)
+        .map_err(|error| format!("Could not read the project's table list: {error}"))
 }
 
 /// Read the pending-folder set, tolerating a project written before the table
 /// existed.
 ///
-/// `CAMPAIGN_PROJECT_VERSION` is deliberately not bumped for this: the version
-/// check is a strict equality, so raising it would make every `.baboon` already
-/// on disk unreadable by the new build — for a change that only adds a table an
-/// older build silently ignores.
-fn read_project_folders(connection: &Connection) -> std::collections::BTreeSet<String> {
-    let Ok(mut statement) = connection.prepare("SELECT path FROM folders") else {
-        return Default::default();
-    };
-    let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(0)) else {
-        return Default::default();
-    };
-    rows.filter_map(Result::ok)
-        .filter(|path| !path.trim().is_empty())
-        .collect()
+/// An added table needs no `CAMPAIGN_PROJECT_VERSION` bump: an older build
+/// ignores tables it does not know, and the reader accepts every version it
+/// lists, so the table being absent is all an older project looks like.
+fn read_project_folders(connection: &Connection) -> Result<std::collections::BTreeSet<String>, String> {
+    if !table_exists(connection, "folders")? {
+        return Ok(Default::default());
+    }
+    let mut statement = connection
+        .prepare("SELECT path FROM folders")
+        .map_err(|error| format!("Could not read project folders: {error}"))?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|error| format!("Could not query project folders: {error}"))?;
+    let mut folders = std::collections::BTreeSet::new();
+    for row in rows {
+        let path = row.map_err(|error| format!("Could not decode a project folder: {error}"))?;
+        if !path.trim().is_empty() {
+            folders.insert(path);
+        }
+    }
+    Ok(folders)
 }
 
 /// A version 1 project's tag paths, rewritten from `/` to `\`: identities,
@@ -1183,9 +1264,9 @@ pub(in crate::app) fn load_campaign_project_upgrading(
             let kind = CampaignProjectTagKind::from_str(&kind)
                 .ok_or_else(|| format!("Unknown project tag kind '{kind}'"))?;
             Ok(CampaignProjectTab {
+                group_tag: stored_group_tag(group_tag, &identity)?,
                 identity,
                 label,
-                group_tag: group_tag as u32,
                 logical_path,
                 kind,
                 package,
@@ -1215,11 +1296,12 @@ pub(in crate::app) fn load_campaign_project_upgrading(
                 row.map_err(|error| format!("Could not decode project tag: {error}"))?;
             let kind = CampaignProjectTagKind::from_str(&kind)
                 .ok_or_else(|| format!("Unknown project tag kind '{kind}'"))?;
+            let group_tag = stored_group_tag(group_tag, &identity)?;
             Ok((
                 identity.clone(),
                 CampaignProjectOverlay {
                     identity,
-                    group_tag: group_tag as u32,
+                    group_tag,
                     logical_path,
                     kind,
                     package,
@@ -1231,7 +1313,7 @@ pub(in crate::app) fn load_campaign_project_upgrading(
         })
         .collect::<Result<HashMap<_, _>, String>>()?;
     let mut overlays = overlays;
-    for (identity, source) in read_overlay_origins(&connection) {
+    for (identity, source) in read_overlay_origins(&connection)? {
         if let Some(overlay) = overlays.get_mut(&identity) {
             overlay.copied_from = Some(source);
         }
@@ -1243,18 +1325,20 @@ pub(in crate::app) fn load_campaign_project_upgrading(
     // steps are given fresh ids, and its next save moves them across.
     let mut history = read_history(
         &connection,
+        "history_steps",
         "SELECT identity, stack, label, bytes, step FROM history_steps
          ORDER BY identity, stack, position",
     )?;
     if history.is_empty() {
         history = read_history(
             &connection,
+            "history",
             "SELECT identity, stack, label, bytes, NULL FROM history
              ORDER BY identity, stack, position",
         )?;
     }
 
-    let folders = read_project_folders(&connection);
+    let folders = read_project_folders(&connection)?;
     let mut snapshot = CampaignProjectSnapshot {
         game,
         source_path: PathBuf::from(source_path),
@@ -1271,16 +1355,27 @@ pub(in crate::app) fn load_campaign_project_upgrading(
     Ok((snapshot, upgraded))
 }
 
+/// A group tag as the project stores it. The writer only ever stores a `u32`
+/// widened to `i64`, so anything else is a damaged or hand-edited file, refused
+/// rather than wrapped into some other group.
+fn stored_group_tag(value: i64, identity: &str) -> Result<u32, String> {
+    u32::try_from(value).map_err(|_| format!("Project tag {identity} has an invalid group tag {value}"))
+}
+
 /// Read history rows as `(identity, stack, label, bytes, step id or NULL)`.
 /// A missing table reads as no history.
 fn read_history(
     connection: &Connection,
+    table: &str,
     query: &str,
 ) -> Result<BTreeMap<String, TagHistory>, String> {
     let mut history: BTreeMap<String, TagHistory> = BTreeMap::new();
-    let Ok(mut statement) = connection.prepare(query) else {
+    if !table_exists(connection, table)? {
         return Ok(history);
-    };
+    }
+    let mut statement = connection
+        .prepare(query)
+        .map_err(|error| format!("Could not read project history: {error}"))?;
     let rows = statement
         .query_map([], |row| {
             Ok((
@@ -1297,7 +1392,11 @@ fn read_history(
             row.map_err(|error| format!("Could not decode project history: {error}"))?;
         let bytes = Arc::new(bytes);
         let snapshot = match id {
-            Some(id) => crate::app::Snapshot::restored(id as u64, bytes, label),
+            Some(id) => {
+                let id = u64::try_from(id)
+                    .map_err(|_| format!("Project history for {identity} has an invalid step id {id}"))?;
+                crate::app::Snapshot::restored(id, bytes, label)
+            }
             None => crate::app::Snapshot::restored(crate::app::next_snapshot_id(), bytes, label),
         };
         let step = HistoryStep {
@@ -1815,16 +1914,21 @@ impl Baboon {
         if let Some(project) = self.model.kits[kit].project.active.as_mut() {
             project.pending_new_overlays = still_pending;
         }
-        if adopted > 0 {
-            self.model.status =
-                format!("Restored {adopted} stashed new tag(s) from this workspace's last session");
-        }
-        if !failed.is_empty() {
-            self.model.status = format!(
-                "Could not restore {} stashed new tag(s) (still saved in the project): {}",
+        // One line for both, so a failure does not hide what was restored.
+        let restored =
+            format!("Restored {adopted} stashed new tag(s) from this workspace's last session");
+        let lost = |could: &str| {
+            format!(
+                "{could} not restore {} stashed new tag(s) (still saved in the project): {}",
                 failed.len(),
                 failed.join("; ")
-            );
+            )
+        };
+        match (adopted > 0, failed.is_empty()) {
+            (true, true) => self.model.status = restored,
+            (true, false) => self.model.status = format!("{restored}; {}", lost("could")),
+            (false, false) => self.model.status = lost("Could"),
+            (false, true) => {}
         }
     }
 
@@ -1915,9 +2019,6 @@ impl Baboon {
                 continue;
             };
             let authored = self.authored_package_for_entry(kit, entry);
-            let Some(entry) = self.model.entry_for_key_in(kit, key) else {
-                continue;
-            };
             let Some((identity, logical_path, kind, package)) =
                 campaign_entry_project_parts_with(entry, authored)
             else {
@@ -1949,16 +2050,12 @@ impl Baboon {
 
         // Floating tabs are gone with the tab rack — the tiles tree is the
         // whole open set now, so nothing is recorded as floating.
-        let floating_order: Vec<String> = Vec::new();
         let mut tabs = Vec::new();
-        for key in self.model.kits[kit].open_tabs.iter().chain(floating_order.iter()) {
+        for key in &self.model.kits[kit].open_tabs {
             let Some(entry) = self.model.entry_for_key_in(kit, key) else {
                 continue;
             };
             let authored = self.authored_package_for_entry(kit, entry);
-            let Some(entry) = self.model.entry_for_key_in(kit, key) else {
-                continue;
-            };
             let Some((identity, logical_path, kind, package)) =
                 campaign_entry_project_parts_with(entry, authored)
             else {
@@ -2040,20 +2137,30 @@ impl Baboon {
     /// was last built.
     ///
     /// The signature is the identity of everything that would land in the set:
-    /// the dirty documents' keys and the stashed overlays' identities. Both are
+    /// the dirty documents' keys and the stashed overlays' identities, and the
+    /// kit's generation for the entries they resolve against. The first two are
     /// small — a handful of entries — so building and comparing it every frame
     /// is far cheaper than the entry lookups the rebuild performs.
     pub(in crate::app) fn refresh_modified_tags(&mut self, kit: usize) {
-        let mut signature: Vec<String> = self.model.kits[kit]
-            .parsed_tags
-            .iter()
-            .filter(|(_, document)| document.dirty.is_set())
-            .map(|(key, _)| key.clone())
-            .collect();
-        if let Some(project) = self.model.kits[kit].project.active.as_ref() {
-            signature.extend(project.overlays.keys().cloned());
-        }
-        signature.sort();
+        // This runs every frame, so the signature is a hash over borrowed
+        // keys rather than a sorted copy of every one of them.
+        let signature = Some(modified_signature(
+            self.model.kits[kit]
+                .parsed_tags
+                .iter()
+                .filter(|(_, document)| document.dirty.is_set())
+                .map(|(key, _)| key.as_str()),
+            self.model.kits[kit]
+                .project
+                .active
+                .as_ref()
+                .into_iter()
+                .flat_map(|project| project.overlays.keys().map(String::as_str)),
+            // The set maps keys to entries, so a new entry set can resolve
+            // keys the old one could not, with the keys themselves unchanged.
+            // Every change to the entry set bumps the generation.
+            self.model.kits[kit].generation,
+        ));
         if signature == self.views[self.model.kits[kit].id].browser.modified_signature {
             return;
         }
@@ -2144,8 +2251,11 @@ impl Baboon {
             return 0;
         };
         project.awaiting_restore_history.clear();
-        let count = project.overlays.len();
+        let count = project.overlays.len() + project.pending_new_overlays.len();
         project.overlays.clear();
+        // New tags still waiting to be placed are stash too: left here, the
+        // next tick placed them again into the workspace just cleared.
+        project.pending_new_overlays.clear();
         count
     }
 
@@ -2155,6 +2265,25 @@ impl Baboon {
     pub(in crate::app) fn clear_campaign_stash(&mut self, kit: usize, ctx: &egui::Context) {
         self.focus_kit(kit);
         let stashed = self.forget_all_campaign_overlays(kit);
+        // A new tag's document is its only copy, so dropping it below leaves
+        // its browser row (and tab) pointing at nothing, which then fails to
+        // load. Those rows go with their documents, before the tabs are
+        // reopened.
+        let new_tags: Vec<String> = self.model.kits[kit]
+            .source
+            .as_ref()
+            .map(|source| {
+                source
+                    .entries
+                    .iter()
+                    .filter(|entry| matches!(entry.location, TagEntryLocation::NewContainer { .. }))
+                    .map(|entry| entry.key.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for key in &new_tags {
+            self.forget_new_container_entry(kit, key);
+        }
         let open = self.model.kits[kit].open_tabs.clone();
         // Every parsed document goes, not just the dirty ones: a document
         // opened from the project reads clean while still holding the stashed
@@ -2197,6 +2326,17 @@ impl Baboon {
             .active
             .as_ref()
             .is_some_and(|project| !project.recovery_writable)
+    }
+
+    /// Record the session file after a project save, saying so when it
+    /// fails: a session that silently stops being recorded reopens an older
+    /// set of workspaces after the next crash.
+    fn record_last_session(&mut self) {
+        if let Some(session) = self.current_session_state()
+            && let Err(error) = save_last_session(&session)
+        {
+            self.model.status = format!("The session could not be recorded: {error}");
+        }
     }
 
     pub(in crate::app) fn checkpoint_campaign_project(
@@ -2254,9 +2394,10 @@ impl Baboon {
         project.saved_digests = Some(snapshot.digests());
         project.last_saved_fingerprint = fingerprint;
         project.next_autosave_at = now + CAMPAIGN_PROJECT_AUTOSAVE_SECS;
-        if let Some(session) = self.current_session_state() {
-            let _ = save_last_session(&session);
-        }
+        // The file is writable again, so the backoff a run of failed autosaves
+        // built up no longer applies.
+        project.failed_writes = 0;
+        self.record_last_session();
         Ok(true)
     }
 
@@ -2317,6 +2458,13 @@ impl Baboon {
                 Ok(None) => return,
                 Err(error) => {
                     self.model.status = format!("Campaign project autosave failed: {error}");
+                    // Backed off like a failed write: left due, every frame
+                    // captured again and re-serialized every document it
+                    // reached before the one that fails.
+                    if let Some(project) = self.model.kits[kit].project.active.as_mut() {
+                        project.failed_writes = project.failed_writes.saturating_add(1);
+                        project.next_autosave_at = now + autosave_delay(project.failed_writes);
+                    }
                     return;
                 }
             };
@@ -2390,6 +2538,13 @@ impl Baboon {
         let pending = project.pending_digests.take();
         match result {
             Ok(()) => {
+                // The write started with its due time pushed out by the
+                // backoff; the file is writable again, so the next one is due
+                // at the usual interval from when this one started.
+                let started = project.next_autosave_at - autosave_delay(project.failed_writes);
+                project.next_autosave_at = project
+                    .next_autosave_at
+                    .min(started + CAMPAIGN_PROJECT_AUTOSAVE_SECS);
                 project.failed_writes = 0;
                 project.last_saved_fingerprint = fingerprint;
                 // Only now is this what the file holds; a failed write leaves
@@ -2398,9 +2553,7 @@ impl Baboon {
                 if let Some(digests) = pending {
                     project.saved_digests = Some(digests);
                 }
-                if let Some(session) = self.current_session_state() {
-                    let _ = save_last_session(&session);
-                }
+                self.record_last_session();
             }
             Err(error) => {
                 project.failed_writes = project.failed_writes.saturating_add(1);
@@ -2493,13 +2646,7 @@ impl Baboon {
         let Some(path) = dialog.save_file() else {
             return;
         };
-        // A dialog that returns an extensionless name would otherwise write a
-        // project that `Open Baboon Project` cannot see.
-        let path = match path.extension() {
-            Some(_) => path,
-            None => path.with_extension("baboon"),
-        };
-        self.write_campaign_project_file(kit, &path, now);
+        self.write_campaign_project_file(kit, &with_baboon_extension(path), now);
     }
 
     fn write_campaign_project_file(&mut self, kit: usize, path: &Path, now: f64) {
@@ -2517,7 +2664,7 @@ impl Baboon {
         };
         // Nothing here knows what is in a file the user named, and it may be an
         // older project entirely, so it is replaced rather than merged into.
-        if let Err(error) = save_campaign_project(path, &snapshot, None, ProjectScope::Session) {
+        if let Err(error) = save_campaign_project(path, &snapshot, None, project_scope_for(path)) {
             self.model.status = error;
             return;
         }
@@ -2535,6 +2682,10 @@ impl Baboon {
             return;
         }
         self.model.status = format!("Saved {count} modified tag(s) to {}", path.display());
+        // Recorded whatever the checkpoint did: one with nothing new to write
+        // skips the session file, and a crash would then reopen the old
+        // project, or none, in place of the one just named.
+        self.record_last_session();
     }
 
     pub(in crate::app) fn begin_open_campaign_project_path(&mut self, path: PathBuf, ctx: egui::Context) {
@@ -2547,10 +2698,13 @@ impl Baboon {
         };
         let source_path = if crate::core::source::find_paks_dir(&snapshot.source_path).is_some() {
             snapshot.source_path.clone()
-        } else if let Some(configured) = self.model.prefs.editing_kit_paths.get(GameId::CampaignEvolved.as_str())
-            && crate::core::source::find_paks_dir(configured).is_some()
+        } else if let Some(found) = self
+            .model
+            .campaign_source_candidates()
+            .into_iter()
+            .find(|candidate| crate::core::source::find_paks_dir(candidate).is_some())
         {
-            configured.clone()
+            found
         } else {
             let Some(selected) = rfd::FileDialog::new()
                 .set_title("Locate Campaign Evolved Install or Paks Folder")
@@ -2758,6 +2912,7 @@ impl Baboon {
         let mut identity_to_key = HashMap::<String, String>::new();
         let mut restored_revisions = HashMap::<String, (u64, u64)>::new();
         let mut missing = 0usize;
+        let mut registered_new = Vec::<String>::new();
 
         // Recreate new project tags first, including ones that are currently
         // closed but must remain part of future exports.
@@ -2783,11 +2938,28 @@ impl Baboon {
             };
             let key = entry.key.clone();
             self.register_in_memory_tag(entry, *tag);
+            // Parsed from the overlay's own bytes, so the project already holds
+            // its serialization: recorded, the checkpoint below does not write
+            // every closed new tag out again to get the bytes it has.
+            if let Some(document) = self.model.kits[kit].parsed_tags.get(&key) {
+                restored_revisions.insert(key.clone(), document.content_stamp());
+            }
+            registered_new.push(key.clone());
             identity_to_key.insert(overlay.identity, key);
         }
 
         for tab in &snapshot.tabs {
             if identity_to_key.contains_key(&tab.identity) {
+                continue;
+            }
+            // A new tag that could not be placed was counted above, and is
+            // never in the source to be found here; counting it again
+            // over-reported what was skipped.
+            if snapshot
+                .overlays
+                .get(&tab.identity)
+                .is_some_and(|overlay| overlay.kind == CampaignProjectTagKind::New)
+            {
                 continue;
             }
             let Some(entry) = self.model.campaign_entry_for_identity(kit, &tab.identity) else {
@@ -2843,6 +3015,15 @@ impl Baboon {
                 self.ensure_tag_loading(key.clone(), &ctx.clone());
             }
             self.kit_and_view(kit).open_tag_pane(&key);
+        }
+        // A closed new tag's document was registered above and is never
+        // reached by the tab loop, nor read off disk later (its document is
+        // already there when it is opened), so its trail is applied here or
+        // never: the next capture would write the file without it.
+        for key in &registered_new {
+            if self.model.kits[kit].restore.pending_history.contains_key(key) {
+                self.apply_pending_history(kit, key);
+            }
         }
         self.model.kits[kit].selected_key = snapshot
             .selected_identity
@@ -3031,6 +3212,34 @@ impl Model {
 
     /// Whether this kit's project has bytes stashed for `key` — that is, whether
     /// discarding the document would also delete something from disk.
+    /// Where else a Campaign Evolved install might be, for a project whose
+    /// recorded source is not on this machine: the configured kit and every
+    /// Campaign Evolved profile (the configured paths alone are empty after a
+    /// restart, since only profiles are saved), then the root of any Campaign
+    /// Evolved workspace already open.
+    pub(in crate::app) fn campaign_source_candidates(&self) -> Vec<PathBuf> {
+        let game = GameId::CampaignEvolved.as_str();
+        let mut candidates: Vec<PathBuf> = crate::app::kits::configured_kit_roots(&self.prefs)
+            .into_iter()
+            .filter(|(kit_game, _)| kit_game == game)
+            .map(|(_, root)| root)
+            .collect();
+        candidates.extend(
+            self.prefs
+                .custom_editing_kit_profiles
+                .iter()
+                .filter(|profile| profile.game == game)
+                .map(|profile| profile.root.clone()),
+        );
+        candidates.extend(self.kits.iter().filter_map(|kit| {
+            let source = kit.source.as_ref()?;
+            matches!(source.source, TagSource::IoStoreContainerSet { .. })
+                .then(|| source.source.root_path().to_path_buf())
+        }));
+        candidates.dedup();
+        candidates
+    }
+
     pub(in crate::app) fn tag_has_stashed_overlay(&self, kit: usize, key: &str) -> bool {
         let Some(entry) = self.entry_for_key_in(kit, key) else {
             return false;
@@ -3063,7 +3272,8 @@ impl Model {
         (stashed, unsaved)
     }
 
-    /// Identities of the tags this kit currently has stashed, as display paths.
+    /// The tags this kit currently has stashed, as logical paths (tag paths
+    /// without an extension), sorted.
     pub(in crate::app) fn stashed_campaign_tags(&self, kit: usize) -> Vec<String> {
         let Some(project) = self.kits[kit].project.active.as_ref() else {
             return Vec::new();
@@ -3115,9 +3325,10 @@ impl Model {
 
     /// Rebuild the browser entry for a stashed new tag, and parse its bytes.
     ///
-    /// `None` when this kit cannot place it: the group name, the template
-    /// container and the parse all have to succeed, and the first two depend on
-    /// how far the source has loaded. Shared by both restore paths -- the
+    /// `NotYet` while the source it is read against has not loaded, so the tag
+    /// stays queued and is tried again; `Failed` with the reason when the group
+    /// name, the template container or the parse fails for good, which takes it
+    /// out of the retry queue. Shared by both restore paths -- the
     /// recovery file adopted at mount and `File > Open Baboon Project` -- because
     /// the entry a new tag is registered under decides whether it resolves at
     /// export, and two copies of that derivation is how one path came to build it
@@ -3214,9 +3425,82 @@ impl Model {
     }
 }
 
+/// What [`Baboon::refresh_modified_tags`] compares between frames: the dirty
+/// keys and stashed identities, in either order, and the generation.
+fn modified_signature<'a>(
+    dirty: impl Iterator<Item = &'a str>,
+    stashed: impl Iterator<Item = &'a str>,
+    generation: u64,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut keys: Vec<&str> = dirty.chain(stashed).collect();
+    keys.sort_unstable();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    keys.hash(&mut hasher);
+    generation.hash(&mut hasher);
+    hasher.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forgetting_the_stash_forgets_new_tags_still_waiting_to_be_placed() {
+        let mut app = Baboon::for_test();
+        let mut project = ActiveCampaignProject::fresh(PathBuf::from("recovery.baboon"), 0.0);
+        project.pending_new_overlays.push(CampaignProjectOverlay {
+            identity: "tag:new".to_owned(),
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            logical_path: "objects/new".to_owned(),
+            kind: CampaignProjectTagKind::New,
+            package: None,
+            bytes: Arc::new(Vec::new()),
+            digest: [0; 32],
+            copied_from: None,
+        });
+        app.model.kits[0].project.active = Some(project);
+        assert_eq!(app.forget_all_campaign_overlays(0), 1);
+        assert!(app.model.kits[0].project.active.as_ref().unwrap().pending_new_overlays.is_empty());
+    }
+
+    #[test]
+    fn a_damaged_optional_table_is_an_error_not_an_empty_one() {
+        let connection = Connection::open_in_memory().unwrap();
+        assert!(read_project_folders(&connection).unwrap().is_empty(), "absent reads as none");
+        assert!(read_overlay_origins(&connection).unwrap().is_empty());
+        // Present but not what a project writes: a column missing.
+        connection
+            .execute_batch("CREATE TABLE overlay_origins (identity TEXT); CREATE TABLE folders (other TEXT);")
+            .unwrap();
+        assert!(read_overlay_origins(&connection).is_err());
+        assert!(read_project_folders(&connection).is_err());
+    }
+
+    #[test]
+    fn a_project_beside_a_mod_is_saved_as_its_sidecar() {
+        let dir = std::env::temp_dir().join(format!("baboon-sidecar-scope-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let sidecar = dir.join("mod_P.baboon");
+        assert_eq!(project_scope_for(&sidecar), ProjectScope::Session);
+        fs::write(dir.join("mod_P.utoc"), b"").unwrap();
+        assert_eq!(project_scope_for(&sidecar), ProjectScope::ModSidecar);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_name_with_a_dot_still_gets_its_extension() {
+        assert_eq!(with_baboon_extension(PathBuf::from("/p/v1.2")), PathBuf::from("/p/v1.2.baboon"));
+        assert_eq!(with_baboon_extension(PathBuf::from("/p/a")), PathBuf::from("/p/a.baboon"));
+        assert_eq!(with_baboon_extension(PathBuf::from("/p/a.Baboon")), PathBuf::from("/p/a.Baboon"));
+    }
+
+    #[test]
+    fn a_stored_group_tag_out_of_range_is_refused_rather_than_wrapped() {
+        assert_eq!(stored_group_tag(0x6269_746D, "a"), Ok(0x6269_746D));
+        assert!(stored_group_tag(-1, "a").is_err());
+        assert!(stored_group_tag(i64::from(u32::MAX) + 1, "a").is_err());
+    }
     use crate::app::documents::{PendingCloseAction, SaveChangesPrompt};
     use crate::app::loose_fixture::*;
     use crate::app::mods::{CampaignProjectSnapshot, CampaignProjectTagKind, campaign_entry_project_parts};
@@ -3371,6 +3655,33 @@ mod tests {
             "the oldest four steps are the ones dropped"
         );
         assert_eq!(kept.last().copied(), Some("edit 19"));
+    }
+
+    #[test]
+    fn a_reloaded_journal_with_the_same_counts_still_changes_the_history_digest() {
+        let mut before = snapshot_of(Vec::new());
+        before.history.insert("a".to_owned(), history_of(&[1, 1]));
+        let mut after = before.clone();
+        if let Some(entry) = after.history.get_mut("a") {
+            entry.undo[1].id = 99;
+        }
+        assert_ne!(before.history_digest(), after.history_digest());
+    }
+
+    #[test]
+    fn a_recent_step_outlives_older_steps_of_another_tag() {
+        let mut recent = history_of(&[400]);
+        recent.undo[0].id = 100;
+        let mut history = BTreeMap::from([
+            ("a".to_owned(), history_of(&[400, 400, 400, 400])),
+            ("b".to_owned(), recent),
+        ]);
+
+        trim_history_for_disk(&mut history, 16, 1200);
+
+        assert_eq!(history["b"].undo.len(), 1, "the newest step of all is kept");
+        assert_eq!(history["a"].undo.len(), 2);
+        assert_eq!(history["a"].undo[0].label, "edit 2", "a lost its two oldest");
     }
 
     #[test]
@@ -3809,11 +4120,10 @@ mod tests {
 
     /// A `.baboon` written before folders existed must still open.
     ///
-    /// This is why `CAMPAIGN_PROJECT_VERSION` is not bumped for the new table:
-    /// the version check is a strict equality, so raising it would reject every
-    /// project already on disk rather than migrate it. The table is purely
-    /// additive, so an older build ignores it and a newer one reads its absence
-    /// as "no folders".
+    /// An added table needs no `CAMPAIGN_PROJECT_VERSION` bump: it is purely
+    /// additive, so an older build ignores it and a newer one reads its
+    /// absence as "no folders". (The file written here is version 1, so it
+    /// also goes through the version 1 upgrade on the way in.)
     #[test]
     fn a_project_written_before_the_folders_table_still_opens() {
         let path = std::env::temp_dir().join(format!(
@@ -3969,6 +4279,13 @@ mod tests {
             "an exported mod must not ship the author's workspace folders"
         );
         assert_eq!(published.overlays.len(), snapshot.overlays.len());
+        assert!(published.tabs.is_empty(), "an exported mod must not ship the author's open tabs");
+        assert!(published.selected_identity.is_none());
+        assert_eq!(
+            published.source_path,
+            PathBuf::new(),
+            "an exported mod must not ship the author's install path"
+        );
         let _ = fs::remove_file(&sidecar);
 
         let connection = Connection::open(&path).unwrap();
@@ -4115,6 +4432,14 @@ mod tests {
                 .collect::<String>()
         };
         assert_eq!(expected, "46ec1ffb674b");
+        // And the name the app actually derives, so a change to the derivation
+        // fails here rather than only a hand-computed copy of it.
+        assert_eq!(
+            crate::app::mods::project::campaign_recovery_path(Some(&snap.source_path))
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            Some("campaign_evolved_recovery-46ec1ffb674b.baboon".to_owned())
+        );
 
         let scratch = unique_temp_dir("project");
         // An adopted version 1 recovery file is saved over itself, with nothing
@@ -4618,6 +4943,49 @@ mod tests {
         );
     }
 
+    /// A stashed new tag that is not an open tab still gets its undo trail
+    /// back when the project opens, and its document is recorded as the
+    /// overlay's bytes so the checkpoint does not serialize it again.
+    #[test]
+    fn opening_a_project_restores_a_closed_new_tags_history() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-open-closed-new");
+        let mut app = kit.app(&["objects/rock"]);
+        let identity = kit.identity("objects/fresh");
+        let bytes = TagFile::new(definition("haloce_evolved", GROUP))
+            .unwrap()
+            .write_to_bytes()
+            .unwrap();
+        let mut snapshot = snapshot_of(vec![kind_overlay(&identity, CampaignProjectTagKind::New, &bytes)]);
+        snapshot.source_path = kit.root.clone();
+        snapshot.history.insert(
+            identity.clone(),
+            TagHistory { undo: vec![step(1, "Edit", &bytes)], redo: Vec::new(), revision: 0 },
+        );
+
+        app.open_campaign_project_snapshot(
+            0,
+            OpenedProject {
+                path: kit.root.join("fresh.baboon"),
+                snapshot,
+                recovery_writable: true,
+                note: None,
+            },
+            1.0,
+            &crate::app::loose_fixture::ctx(),
+        );
+
+        let Some(key) = app.model.campaign_entry_for_identity(0, &identity).map(|entry| entry.key) else {
+            eprintln!("skipping: the new tag could not be placed ({})", app.model.status);
+            return;
+        };
+        assert!(!app.model.kits[0].open_tabs.contains(&key), "the new tag is not a tab");
+        let document = &app.model.kits[0].parsed_tags[&key];
+        assert!(document.journal.can_undo(), "the closed new tag lost its undo trail");
+        assert!(!app.model.kits[0].restore.pending_history.contains_key(&key), "the trail was left staged");
+        assert_eq!(project(&app).captured_revisions.get(&key), Some(&document.content_stamp()));
+    }
+
     /// Opening a project whose source is already mounted applies it to the
     /// workspace that has it, instead of staging it for a load that never
     /// starts.
@@ -4665,6 +5033,58 @@ mod tests {
         assert_eq!(project.overlays[&kit.identity(path)].identity, kit.identity(path));
         assert!(project.saved_digests.is_none(), "the file is rewritten whole");
         assert!(app.model.tag_has_stashed_overlay(0, &key(path)));
+    }
+
+    /// A project from another machine looks for the install among the
+    /// saved Campaign Evolved profiles and the open Campaign Evolved
+    /// workspaces, not only the configured paths a restart leaves empty.
+    #[test]
+    fn a_projects_install_is_looked_for_in_profiles_and_open_workspaces() {
+        let kit = CeKit::new("project-source-candidates");
+        let mut app = kit.app(&["objects/rock"]);
+        app.model.prefs.editing_kit_paths.clear();
+        app.model.prefs.custom_editing_kit_profiles = vec![crate::app::prefs::CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: false,
+            git_tracked: false,
+            id: "ce".to_owned(),
+            name: "CE".to_owned(),
+            game: GameId::CampaignEvolved.as_str().to_owned(),
+            root: PathBuf::from("K/CE"),
+            icon: None,
+            tags_folder: None,
+            data_folder: None,
+        }];
+        let candidates = app.model.campaign_source_candidates();
+        assert!(candidates.contains(&PathBuf::from("K/CE")), "{candidates:?}");
+        assert!(candidates.contains(&kit.root), "{candidates:?}");
+    }
+
+    /// The modified-tags signature names the same set whatever order the
+    /// keys come in, and moves with the keys or the generation.
+    #[test]
+    fn the_modified_signature_follows_the_set_not_its_order() {
+        let of = |dirty: &[&str], stashed: &[&str], generation| {
+            modified_signature(dirty.iter().copied(), stashed.iter().copied(), generation)
+        };
+        assert_eq!(of(&["b", "a"], &["c"], 1), of(&["a"], &["c", "b"], 1));
+        assert_ne!(of(&["a"], &[], 1), of(&["a", "b"], &[], 1));
+        assert_ne!(of(&["a"], &[], 1), of(&["a"], &[], 2));
+    }
+
+    /// A tag whose edits live only in the stash still holds unsaved edits,
+    /// so importing over it asks first, as it does for an open dirty tab.
+    #[test]
+    fn a_stashed_edit_with_no_open_document_counts_as_unsaved() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-stashed-unsaved");
+        let mut app = kit.app(&["objects/rock"]);
+        let rock = key("objects/rock");
+        assert!(!app.model.holds_unsaved_edits(0, &rock));
+        edit_field(&mut app, &rock, FRICTION, "0.25");
+        app.capture_campaign_project(0, 1.0).unwrap();
+        app.model.kits[0].parsed_tags.remove(&rock);
+        assert!(app.model.holds_unsaved_edits(0, &rock), "the stashed edit was missed");
     }
 
     /// Undoing a tag back to how it was loaded takes its edit out of the stash,
@@ -4864,6 +5284,10 @@ mod tests {
         autosave_at(&mut app, &ctx, 20.0);
         pump_until(&mut app, "a write that succeeds", |app| project(app).save_in_flight.is_none());
         assert_eq!(project(&app).failed_writes, 0);
+        assert!(
+            project(&app).next_autosave_at <= 20.0 + CAMPAIGN_PROJECT_AUTOSAVE_SECS,
+            "the backoff ends with the write that succeeded, not after it"
+        );
     }
 
     /// The recovery file's undo trails come back with the session, and the writes
@@ -5392,10 +5816,40 @@ mod tests {
         for path in ["objects/rock", "objects/stone"] {
             assert!(app.model.kits[0].loading_tags.contains(&key(path)), "{path}");
         }
-        drain_messages(&mut app, Duration::from_millis(200));
+        pump_until(&mut app, "the reopened tabs' reads to land", |app| app.model.kits[0].loading_tags.is_empty());
 
         app.clear_campaign_stash(0, &ctx());
         assert_eq!(app.model.status, "Cleared this workspace's unsaved modifications");
+    }
+
+    /// A new tag lives only in its document, so clearing the stash takes its
+    /// browser row and tab with it rather than leaving a row that cannot load.
+    #[test]
+    fn clearing_the_stash_forgets_new_tags_rows() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-clear-stash-new");
+        let mut app = kit.app(&["objects/rock"]);
+        let package = "/Game/Tags/objects/fresh/fresh-point_physics";
+        let entry = TagEntry {
+            key: crate::core::tag_key::new_tag_entry_key(package),
+            display_path: format!(r"objects\fresh\fresh.{GROUP}"),
+            group_tag: group_tag("haloce_evolved", GROUP),
+            group_name: Some(GROUP.to_owned()),
+            location: TagEntryLocation::NewContainer {
+                template: crate::core::source::NewContainerTemplate::Derived { group: GROUP.to_owned() },
+                package: package.to_owned(),
+                group_tag: group_tag("haloce_evolved", GROUP),
+            },
+        };
+        let new_key = entry.key.clone();
+        app.register_in_memory_tag(entry, TagFile::new(definition("haloce_evolved", GROUP)).unwrap());
+        assert!(app.model.entry_for_key_in(0, &new_key).is_some());
+
+        app.clear_campaign_stash(0, &ctx());
+
+        assert!(app.model.entry_for_key_in(0, &new_key).is_none(), "the new tag's row survived");
+        assert!(!app.model.kits[0].open_tabs.contains(&new_key), "its tab was reopened");
+        pump_until(&mut app, "the reopened tabs' reads to land", |app| app.model.kits[0].loading_tags.is_empty());
     }
 
     /// Write the user's own project, named, through the app's Save Project.
@@ -5578,16 +6032,18 @@ mod tests {
             app.model.status.clone()
         };
         assert_eq!(write(&mut app, &[], &output), "Nothing selected to export");
-        // The tag left out is counted, not passed over in silence.
+        // The tag left out is counted, not passed over in silence: a
+        // selection none of which resolved says so rather than "nothing
+        // selected".
         let status = write(&mut app, &[orphan], &output);
-        assert!(status.starts_with("Nothing selected to export"), "{status}");
-        assert!(status.contains("1 tag could not be resolved"), "{status}");
+        assert!(status.starts_with("None of the 1 selected tag(s) could be resolved"), "{status}");
         // An existing tag whose container is not mounted is passed over the same
-        // way (QUIRK: reported as nothing selected rather than as unwritable).
+        // way (QUIRK: reported as unresolved rather than as unwritable).
         let rock_identity = kit.identity("objects/rock");
+        let status = write(&mut app, &[rock_identity.as_str()], &output);
         assert!(
-            write(&mut app, &[rock_identity.as_str()], &output).starts_with("Nothing selected to export"),
-            "an unmounted container's tag is passed over"
+            status.starts_with("None of the 1 selected tag(s) could be resolved"),
+            "an unmounted container's tag is passed over: {status}"
         );
         assert!(!output.exists());
         // A destination whose folder cannot be made is refused first.

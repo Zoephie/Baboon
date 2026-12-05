@@ -3,10 +3,6 @@
 
 use super::*;
 
-/// A parsed imported tag awaiting a "discard unsaved edits?" confirmation before
-/// it overwrites an already-open, dirty document at `target_key`.
-/// Pending "throw away everything this workspace has not written into the
-/// game" confirmation, listing what it is about to drop.
 /// One tag the export is about to write, as reviewed before writing.
 pub(in crate::app) struct ModExportRow {
     pub(in crate::app) identity: String,
@@ -49,6 +45,15 @@ pub(in crate::app) enum ModExportChange {
     Unchanged,
     /// In the workspace's project, but no longer resolvable in this source.
     Unresolved,
+}
+
+impl ModExportChange {
+    /// Whether a row of this kind can go into the mod. An unresolvable tag has
+    /// nothing to write, and an unchanged one would override the game's copy
+    /// with the same bytes, so neither can be ticked.
+    pub(in crate::app) fn can_export(self) -> bool {
+        !matches!(self, Self::Unresolved | Self::Unchanged)
+    }
 }
 
 /// A modified tag's field-level differences, computed when its row is first
@@ -104,6 +109,10 @@ pub(in crate::app) struct ModExportDialog {
     /// folder change far less often than that, so the disk is asked again only
     /// when the path changes.
     pub(in crate::app) existing_cache: Option<(PathBuf, Vec<String>)>,
+    /// Why the last Export did not write the mod. The review stays open
+    /// through a failed export, so the selection and the diffs already worked
+    /// out are still there to retry with.
+    pub(in crate::app) export_error: Option<String>,
 }
 
 /// Fold a mod name into a file-safe stem, keeping its capitalisation.
@@ -139,7 +148,14 @@ impl ModExportDialog {
     /// A name that sanitizes to nothing still gets a stem: the field is shown
     /// live beside the file names it produces, and a half-typed name that
     /// previewed as a bare `_P.utoc` read like a bug. Export stays disabled
-    /// until the name is real.
+    /// until [`Self::name_is_usable`].
+    /// Whether the name leaves anything once folded into a file name. A name
+    /// of only punctuation or non-ASCII letters (`!!!`, `武器`) folds to nothing,
+    /// and exporting it would write the placeholder `mod_P`.
+    pub(in crate::app) fn name_is_usable(&self) -> bool {
+        !sanitize_mod_name(&self.name).is_empty()
+    }
+
     pub(in crate::app) fn stem(&self) -> String {
         let name = sanitize_mod_name(&self.name);
         let name = if name.is_empty() {
@@ -231,6 +247,8 @@ pub(in crate::app) struct OpenProjectConfirm {
     pub(in crate::app) lacking: Vec<(String, bool)>,
 }
 
+/// Pending "throw away everything this workspace has not written into the
+/// game" confirmation, listing what it is about to drop.
 pub(in crate::app) struct ClearStashConfirm {
     pub(in crate::app) kit: KitId,
     pub(in crate::app) stashed: Vec<String>,
@@ -277,7 +295,24 @@ mod tests {
             diffing: HashSet::new(),
             controls_height: 0.0,
             existing_cache: None,
+            export_error: None,
         }
+    }
+
+    #[test]
+    fn a_name_that_folds_to_nothing_is_not_usable() {
+        assert!(!dialog("武器", "/out").name_is_usable());
+        assert!(!dialog("!!!", "/out").name_is_usable());
+        assert!(!dialog("   ", "/out").name_is_usable());
+        assert!(dialog("My Mod", "/out").name_is_usable());
+    }
+
+    #[test]
+    fn only_new_and_modified_rows_can_be_ticked() {
+        assert!(ModExportChange::New.can_export());
+        assert!(ModExportChange::Modified.can_export());
+        assert!(!ModExportChange::Unchanged.can_export());
+        assert!(!ModExportChange::Unresolved.can_export());
     }
 
     /// The disk is asked once per output path; a new name asks it again.

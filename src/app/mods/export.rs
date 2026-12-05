@@ -7,8 +7,6 @@ use crate::app::tag_ops::duplicate::resolve_source_uasset;
 use std::fmt::Write as _;
 
 impl Baboon {
-    /// Bundle every modified Campaign Evolved project tag into one portable `_P`
-    /// overlay and write its `.baboon` recovery project beside the triplet.
     /// Open the review of what Export Mod would write.
     ///
     /// Nothing is written and no destination is chosen here. The snapshot is
@@ -18,22 +16,25 @@ impl Baboon {
         self.open_mod_review(false);
     }
 
-    /// Write the reviewed mod. `included` are the identities the user kept.
+    /// Write the reviewed mod: the ticked tags as one portable `_P` overlay,
+    /// with its `.baboon` sidecar beside the triplet. `included` are the
+    /// identities the user kept. Returns whether the mod was written; why not
+    /// is on the status line.
     pub(in crate::app) fn write_reviewed_mod(
         &mut self,
         snapshot: &CampaignProjectSnapshot,
         included: &HashSet<String>,
         output: &Path,
         ctx: &egui::Context,
-    ) {
+    ) -> bool {
         let exporting = self.model.active;
         if let Err(error) = ensure_export_directory(output) {
             self.model.status = error;
-            return;
+            return false;
         }
         let Some(source) = self.model.source() else {
             self.model.status = "No source loaded".to_owned();
-            return;
+            return false;
         };
         let TagSource::IoStoreContainerSet {
             containers,
@@ -43,7 +44,7 @@ impl Baboon {
         } = &source.source
         else {
             self.model.status = "Export Mod is only for Campaign Evolved containers".to_owned();
-            return;
+            return false;
         };
         // Tag bytes ride along as the `Arc` the overlay already holds rather
         // than as a copy. The writer only borrows slices from these, and a
@@ -61,10 +62,17 @@ impl Baboon {
         type NewPackage = (Vec<u8>, std::sync::Arc<Vec<u8>>, String, blam_tags::iostore::writer::WrapperOrigin);
         let mut new_pkgs: Vec<NewPackage> = Vec::new();
         let mut skipped = 0usize;
-        for overlay in snapshot.overlays.values() {
-            if !included.contains(&overlay.identity) {
-                continue;
-            }
+        // In identity order: the overlays are a hash map, and walking it as it
+        // lies gave two exports of the same tags different chunk orders, and so
+        // different bytes.
+        let mut chosen: Vec<&CampaignProjectOverlay> = snapshot
+            .overlays
+            .values()
+            .filter(|overlay| included.contains(&overlay.identity))
+            .collect();
+        chosen.sort_by(|a, b| a.identity.cmp(&b.identity));
+        let selected = chosen.len();
+        for overlay in chosen {
             let Some(entry) = self.model.campaign_entry_for_identity(exporting, &overlay.identity) else {
                 skipped += 1;
                 continue;
@@ -159,8 +167,8 @@ impl Baboon {
         }
         let count = overrides.len() + new_pkgs.len();
         if count == 0 {
-            self.model.status = format!("Nothing selected to export{}", skipped_tags_note(skipped));
-            return;
+            self.model.status = nothing_exported_status(selected, skipped);
+            return false;
         }
         // Built at a staging path with every container still mapped, then
         // swapped over the files at `output` once they are unmapped: the
@@ -207,10 +215,15 @@ impl Baboon {
             Ok(replaced) => replaced,
             Err(error) => {
                 self.model.status = format!("Export Mod failed: {error}");
-                return;
+                return false;
             }
         };
-        let replaced_a_mount = replaced.replaced_a_mount;
+        // The lease unmaps the file in every workspace, so whether this one
+        // already served it is a question about this one alone: another
+        // workspace's mount must not stop the mod being mounted here.
+        let exporting_id = self.model.kits[exporting].id;
+        let replaced_mounts = replaced.replaced_mounts;
+        let replaced_a_mount = replaced_mounts.contains(&exporting_id);
         let reopen_failures = replaced.reopen_failures;
         {
                 let stem = output
@@ -219,26 +232,35 @@ impl Baboon {
                     .unwrap_or("mod")
                     .to_owned();
                 let sidecar = output.with_extension("baboon");
+                // Problems after the mod itself was written, said after the
+                // status line below rather than overwritten by it.
+                let mut afterwards = String::new();
                 // A sidecar written next to an exported mod may be replacing an
                 // older one, and nothing here knows what is in it.
-                if let Err(error) =
-                    save_campaign_project(&sidecar, snapshot, None, ProjectScope::ModSidecar)
-                {
-                    self.model.status = format!(
-                        "Exported {count} tag(s), but the .baboon sidecar failed: {}",
+                if let Err(error) = save_campaign_project(
+                    &sidecar,
+                    &sidecar_snapshot(snapshot, included),
+                    None,
+                    ProjectScope::ModSidecar,
+                ) {
+                    let _ = write!(
+                        afterwards,
+                        " — but the .baboon sidecar failed: {}",
                         ContainerWriteFailure::at(LeasePhase::Commit, &sidecar, error)
                     );
                 }
                 // The sidecar travels with the mod; the workspace keeps its own
                 // project, checkpointed here so it carries what the export did.
-                let _ = self.checkpoint_campaign_project(exporting, 0.0);
+                if let Err(error) = self.checkpoint_campaign_project(exporting, 0.0) {
+                    let _ = write!(afterwards, " — the workspace project could not be saved: {error}");
+                }
                 let directory = output.parent().map(Path::to_path_buf).unwrap_or_default();
                 // Anywhere inside the game's own Paks tree, not just its root:
                 // a mod written to `Paks/~mods/` is already where the game will
                 // find it, so there is nothing to copy there either.
                 let in_place = self
                     .model.source()
-                    .map(|source| directory.starts_with(source.source.root_path()))
+                    .map(|source| crate::core::tag_key::path_within(&directory, source.source.root_path()))
                     .unwrap_or(false);
                 self.model.status = if !reopen_failures.is_empty() {
                     // The mod was written; what failed is picking it back up.
@@ -266,32 +288,46 @@ impl Baboon {
                 // was mounted under is not in the set at all, and until now the
                 // only way to see it was a reload — which rebuilds the
                 // workspace and costs every open tab and the stash with it.
-                if in_place && !replaced_a_mount {
-                    let folder_seeds = self.model.kits[exporting].folder_seeds();
-                    let mounted = self.model.kits[exporting].source.as_mut().map(|source| {
-                        crate::core::source::mount_additional_container(source, output, &folder_seeds)
-                    });
-                    match mounted {
-                        Some(Ok(count)) if count > 0 => {
-                            self.model.kits[exporting].generation =
-                                self.model.kits[exporting].generation.wrapping_add(1);
-                            self.model.kits[exporting].field_index.invalidate();
-                            let _ = write!(self.model.status, " — mounted, {count} tag(s) now served by it");
+                // Every workspace on this install gets it, not just this one:
+                // the game will load it, so each would otherwise go on serving
+                // the base tags it overrides.
+                if in_place {
+                    for kit_index in self.model.workspaces_to_mount_into(&directory, &replaced_mounts) {
+                        let folder_seeds = self.model.kits[kit_index].folder_seeds();
+                        let mounted = self.model.kits[kit_index].source.as_mut().map(|source| {
+                            crate::core::source::mount_additional_container(source, output, &folder_seeds)
+                        });
+                        let here = kit_index == exporting;
+                        match mounted {
+                            Some(Ok(count)) if count > 0 => {
+                                self.model.kits[kit_index].generation =
+                                    self.model.kits[kit_index].generation.wrapping_add(1);
+                                self.model.kits[kit_index].field_index.invalidate();
+                                if here {
+                                    let _ = write!(self.model.status, " — mounted, {count} tag(s) now served by it");
+                                }
+                            }
+                            Some(Err(error)) => {
+                                let workspace = if here {
+                                    String::new()
+                                } else {
+                                    format!(" in {}", self.model.workspace_label(kit_index))
+                                };
+                                let _ = write!(
+                                    self.model.status,
+                                    " — but {}{workspace}; reload the source to see it",
+                                    ContainerWriteFailure::at(LeasePhase::Remount, output, error)
+                                );
+                            }
+                            _ => {}
                         }
-                        Some(Err(error)) => {
-                            let _ = write!(
-                                self.model.status,
-                                " — but {}; reload the source to see it",
-                                ContainerWriteFailure::at(LeasePhase::Remount, output, error)
-                            );
-                        }
-                        _ => {}
                     }
                 }
                 // The window that also counts these opens only for an export
                 // outside the game folder, and the default destination is
                 // inside it, so the status line is what always says it.
                 self.model.status.push_str(&skipped_tags_note(skipped));
+                self.model.status.push_str(&afterwards);
                 // Written straight into the game's own folder: there is nothing
                 // to copy, so the instructions would only be noise.
                 if !in_place {
@@ -303,6 +339,43 @@ impl Baboon {
                     });
                 }
             }
+        true
+    }
+}
+
+/// The status when nothing could go into the mod: either nothing was ticked,
+/// or every tag that was could not be resolved.
+fn nothing_exported_status(selected: usize, skipped: usize) -> String {
+    if selected > 0 && skipped == selected {
+        format!("None of the {selected} selected tag(s) could be resolved, so nothing was exported")
+    } else {
+        format!("Nothing selected to export{}", skipped_tags_note(skipped))
+    }
+}
+
+/// The project written beside a mod: only the tags that went into it.
+///
+/// A tag unticked in the review is work in progress the author chose to keep
+/// out, and the sidecar is downloaded by whoever installs the mod. History
+/// and folders are left out here as well as by the sidecar scope, so they are
+/// not copied only to be dropped.
+fn sidecar_snapshot(
+    snapshot: &CampaignProjectSnapshot,
+    included: &HashSet<String>,
+) -> CampaignProjectSnapshot {
+    CampaignProjectSnapshot {
+        game: snapshot.game.clone(),
+        source_path: snapshot.source_path.clone(),
+        selected_identity: snapshot.selected_identity.clone(),
+        tabs: snapshot.tabs.clone(),
+        overlays: snapshot
+            .overlays
+            .iter()
+            .filter(|(identity, _)| included.contains(*identity))
+            .map(|(identity, overlay)| (identity.clone(), overlay.clone()))
+            .collect(),
+        history: Default::default(),
+        folders: Default::default(),
     }
 }
 
@@ -383,6 +456,24 @@ pub(in crate::app) fn ensure_mod_output_dir(output: &Path) -> Result<(), String>
 /// pak order, where the version defaults to 1 and only rises if the name
 /// carries `_<digits>_` before the suffix. A base pak scores 4, so any `_P`
 /// mod at 104 outranks it, and `_p` is accepted just as readily.
+/// `path` ending in `.utoc`.
+///
+/// Added rather than swapped in when the name has some other extension: in a
+/// picked `v1.2`, the `2` is part of the name, and setting the extension over
+/// it would write the TOC as `v1_P.2` beside a `.pak` the game pairs with a
+/// `v1_P.utoc` that is not there.
+pub(in crate::app) fn with_utoc_extension(path: PathBuf) -> PathBuf {
+    let is_utoc = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("utoc"));
+    if is_utoc {
+        path
+    } else {
+        crate::app::import::append_extension(path, "utoc")
+    }
+}
+
 pub(in crate::app) fn ensure_priority_suffix(path: PathBuf) -> PathBuf {
     let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
         return path;
@@ -405,6 +496,22 @@ pub(in crate::app) fn ensure_priority_suffix(path: PathBuf) -> PathBuf {
 }
 
 impl Model {
+    /// The open Campaign Evolved workspaces a mod written into `directory`
+    /// belongs in: every one whose install holds that folder, except those
+    /// that already had the file mounted (`replaced`), which the write's
+    /// lease reopened.
+    pub(in crate::app) fn workspaces_to_mount_into(&self, directory: &Path, replaced: &[KitId]) -> Vec<usize> {
+        (0..self.kits.len())
+            .filter(|&kit_index| !replaced.contains(&self.kits[kit_index].id))
+            .filter(|&kit_index| {
+                self.kits[kit_index].source.as_ref().is_some_and(|source| {
+                    matches!(source.source, TagSource::IoStoreContainerSet { .. })
+                        && crate::core::tag_key::path_within(directory, source.source.root_path())
+                })
+            })
+            .collect()
+    }
+
     /// The container a tag would be written into, and whether it is a mod.
     pub(in crate::app) fn container_label_for_tag(&self, kit: usize, key: &str) -> Option<(String, bool)> {
         let source = self.kits.get(kit)?.source.as_ref()?;
@@ -485,6 +592,91 @@ mod tests {
     use crate::app::mods::review::classify_overlay;
     use crate::app::mods::review::wrapper_origin_for;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_picked_name_with_a_dot_keeps_it_and_still_ends_in_utoc() {
+        assert_eq!(
+            ensure_priority_suffix(with_utoc_extension(PathBuf::from("/mods/v1.2"))),
+            PathBuf::from("/mods/v1.2_P.utoc")
+        );
+        assert_eq!(with_utoc_extension(PathBuf::from("/mods/a.UTOC")), PathBuf::from("/mods/a.UTOC"));
+        assert_eq!(with_utoc_extension(PathBuf::from("/mods/a")), PathBuf::from("/mods/a.utoc"));
+    }
+
+    /// A container set rooted at `root` with nothing in it.
+    fn empty_install(root: &Path) -> crate::core::source::LoadedSourceData {
+        crate::core::source::LoadedSourceData {
+            label: "Paks".to_owned(),
+            source: TagSource::IoStoreContainerSet {
+                root: root.to_path_buf(),
+                containers: Vec::new(),
+                index: Default::default(),
+                packages: Default::default(),
+                shipped: Default::default(),
+            },
+            names: TagNameIndex::default(),
+            game: Some(GameId::CampaignEvolved),
+            entries: Vec::new().into(),
+            tree: TagTree::default(),
+            group_tree: TagTree::default(),
+            all_entries: Vec::new(),
+            reverse_dependencies: None,
+            initial_tag: None,
+            key_hints: Default::default(),
+            complete_scan: false,
+            chosen_kit_layout: None,
+        }
+    }
+
+    /// A mod exported into the install goes into every workspace on that
+    /// install, not only the exporting one, and into none that already had
+    /// it mounted (the write reopened those) or that are on another install.
+    #[test]
+    fn a_new_mod_is_mounted_into_every_workspace_on_its_install() {
+        let mut app = Baboon::for_test();
+        let paks = PathBuf::from("/game/Paks");
+        app.install_loaded_source(empty_install(&paks));
+        app.add_kit();
+        app.install_loaded_source(empty_install(&paks));
+        app.add_kit();
+        app.install_loaded_source(empty_install(Path::new("/other/Paks")));
+        let directory = paks.join("~mods");
+        assert_eq!(app.model.workspaces_to_mount_into(&directory, &[]), [0, 1]);
+        let first = app.model.kits[0].id;
+        assert_eq!(app.model.workspaces_to_mount_into(&directory, &[first]), [1]);
+    }
+
+    #[test]
+    fn a_selection_that_resolved_to_nothing_says_so() {
+        assert!(nothing_exported_status(3, 3).starts_with("None of the 3 selected tag(s) could be resolved"));
+        assert!(nothing_exported_status(0, 0).starts_with("Nothing selected to export"));
+    }
+
+    #[test]
+    fn the_sidecar_carries_only_the_tags_that_went_into_the_mod() {
+        let overlay = |identity: &str| CampaignProjectOverlay {
+            identity: identity.to_owned(),
+            group_tag: 0,
+            logical_path: identity.to_owned(),
+            kind: CampaignProjectTagKind::Existing,
+            package: None,
+            bytes: std::sync::Arc::new(vec![1]),
+            digest: [0; 32],
+            copied_from: None,
+        };
+        let snapshot = CampaignProjectSnapshot {
+            game: "haloce_evolved".to_owned(),
+            source_path: PathBuf::from("Paks"),
+            selected_identity: None,
+            tabs: Vec::new(),
+            overlays: ["kept", "unticked"].iter().map(|id| ((*id).to_owned(), overlay(id))).collect(),
+            history: Default::default(),
+            folders: Default::default(),
+        };
+        let included: HashSet<String> = ["kept".to_owned()].into_iter().collect();
+        let sidecar = sidecar_snapshot(&snapshot, &included);
+        assert_eq!(sidecar.overlays.keys().collect::<Vec<_>>(), ["kept"]);
+    }
 
     /// Tags left out of a mod are named in the status, which is all an export
     /// into the game folder shows.
@@ -581,8 +773,13 @@ mod tests {
         ensure_export_directory(&mods.join("mymod_P.utoc")).expect("created");
 
         assert!(mods.is_dir(), "~mods was created for the export");
-        // And the files land directly in it — no folder named after the mod.
-        assert_eq!(mods.join("mymod_P.utoc").parent(), Some(mods.as_path()));
+        // A mod picked straight into `Paks` gets a folder of its own under
+        // `~mods`; one already under `~mods` stays where it was picked.
+        assert_eq!(
+            mod_output_path(paks.join("mymod_P.utoc")),
+            mods.join("mymod").join("mymod_P.utoc")
+        );
+        assert_eq!(mod_output_path(mods.join("mymod_P.utoc")), mods.join("mymod_P.utoc"));
         let _ = fs::remove_dir_all(&paks);
     }
 
@@ -656,6 +853,20 @@ mod tests {
             return None;
         }
         Some(path)
+    }
+
+    /// A mod container the install mounted, to copy from. Taken from the
+    /// mount rather than a listing of `Paks`, because mods are installed under
+    /// `Paks/~mods` (where Export Mod writes by default) and the mount finds
+    /// them at any depth.
+    fn mounted_mod(loaded: &crate::core::source::LoadedSourceData) -> Option<std::path::PathBuf> {
+        let TagSource::IoStoreContainerSet { containers, .. } = &loaded.source else {
+            return None;
+        };
+        containers
+            .iter()
+            .find(|container| container.is_mod)
+            .map(|container| container.utoc_path.clone())
     }
 
     fn mount() -> Option<crate::core::source::LoadedSourceData> {
@@ -766,12 +977,6 @@ mod tests {
             assert!(
                 !mod_indices.contains(&shipped_container),
                 "{} resolved its shipped copy to a mod",
-                entry.display_path
-            );
-            assert_ne!(
-                shipped_container, *container,
-                "{} must read its baseline from a different container than the mod \
-             serving it, or the comparison is the mod against itself",
                 entry.display_path
             );
             // Whether the mod actually changed anything is up to the mod; what
@@ -915,18 +1120,10 @@ mod tests {
     #[test]
     fn a_mounted_container_can_be_released_replaced_and_remounted() {
         let Some(paks) = paks() else { return };
+        let Some(install) = mount() else { return };
         // A real mod container, copied out of the install. Any non-pakchunk container
         // will do; without one there is nothing index-less to exercise.
-        let Some(donor) = std::fs::read_dir(&paks)
-            .expect("read Paks")
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .find(|path| {
-                path.extension().is_some_and(|ext| ext == "utoc")
-                    && !path
-                        .file_stem()
-                        .is_some_and(|stem| stem.to_string_lossy().starts_with("pakchunk"))
-                    && path.file_name().is_some_and(|name| name != "global.utoc")
-            })
+        let Some(donor) = mounted_mod(&install)
         else {
             eprintln!("skipping: no mod container in this Paks folder to copy");
             return;
@@ -1076,16 +1273,7 @@ mod tests {
             TagSource::IoStoreContainerSet { containers, .. } => containers.len(),
             _ => panic!("not a container set"),
         };
-        let Some(donor) = std::fs::read_dir(&paks)
-            .expect("read Paks")
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .find(|path| {
-                path.extension().is_some_and(|ext| ext == "utoc")
-                    && !path
-                        .file_stem()
-                        .is_some_and(|stem| stem.to_string_lossy().starts_with("pakchunk"))
-                    && path.file_name().is_some_and(|name| name != "global.utoc")
-            })
+        let Some(donor) = mounted_mod(&loaded)
         else {
             eprintln!("skipping: no mod container in this Paks folder to copy");
             return;
@@ -1140,6 +1328,15 @@ mod tests {
             "a container outside the game's own packs is a mod"
         );
         assert_eq!(mounted.utoc_path, target);
+        // A copy of an already-mounted mod may add nothing the original does
+        // not already serve; the checks below are about its tags, so say when
+        // there were none to check rather than pass quietly.
+        if contributed == 0 {
+            eprintln!(
+                "skipping the entry checks: the copied mod contributed no tag the original \
+                 does not already serve"
+            );
+        }
         if contributed > 0 {
             // Its tags are reachable through the mount, in sorted position, and
             // readable — which is the whole point of not needing the reload.

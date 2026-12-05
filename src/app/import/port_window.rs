@@ -442,14 +442,19 @@ fn switch_source(dialog: &mut TagImportDialog, cx: &Ctx, to: PortFrom, action: &
     let holding = (!input.is_empty())
         .then(|| kit_holding(&kits, Path::new(&input)))
         .flatten()
-        .filter(|(kit, _)| !dialog.target_tags_root.starts_with(&kit.tags));
+        // In any letter case, as `kit_holding` found it: a destination spelled
+        // `d:\HREK\tags` is still the kit at `D:\HREK\tags`.
+        .filter(|(kit, _)| !crate::core::tag_key::path_within(&dialog.target_tags_root, &kit.tags));
     match holding {
         Some((kit, rel)) => {
             dialog.source_kit = Some(kit.tags.clone());
             dialog.source_rel = rel;
         }
         None => {
-            let kit = dialog.source_kit.clone().filter(|tags| kits.iter().any(|kit| &kit.tags == tags));
+            let kit = dialog.source_kit.clone().filter(|tags| {
+                let remembered = crate::core::tag_key::path_identity(tags);
+                kits.iter().any(|kit| crate::core::tag_key::path_identity(&kit.tags) == remembered)
+            });
             *action = Some(ImportDialogAction::ClearSource);
             dialog.source_kit = kit;
             dialog.source_rel.clear();
@@ -597,10 +602,10 @@ fn source_panel(
             *action = Some(if rel.is_empty() { ImportDialogAction::ClearSource } else { ImportDialogAction::Resolve });
         }
         if browse {
-            // The picker opens at the source, so at the kit when it is empty.
-            if dialog.source_input.is_empty() {
-                dialog.source_input = kit.display().to_string();
-            }
+            // The picker opens at the source, so at the kit when it is empty;
+            // `import_picker_directory` falls back to the kit itself, rather
+            // than the kit being written into the path box, where a cancelled
+            // picker left it as a source nobody chose.
             *action = Some(ImportDialogAction::BrowseFolder);
         }
         if clear {
@@ -1967,10 +1972,6 @@ enum LossLine {
     Field(usize, usize),
 }
 
-/// The tags a conversion ports without some of their fields: whatever the
-/// kit's game has no place for, audited or not. Each tag opens with its
-/// chevron to list its fields, each with the converter's reason, as Compare
-/// lists a tag's differing fields.
 /// Where a Field Losses row's second column starts: the lost fields'
 /// reasons, and the tag rows' counts above them.
 fn loss_split(rect: egui::Rect) -> f32 {
@@ -1978,6 +1979,10 @@ fn loss_split(rect: egui::Rect) -> f32 {
     left + ((rect.right() - left) * 0.42).max(120.0)
 }
 
+/// The tags a conversion ports without some of their fields: whatever the
+/// kit's game has no place for, audited or not. Each tag opens with its
+/// chevron to list its fields, each with the converter's reason, as Compare
+/// lists a tag's differing fields.
 fn losses_box(
     ui: &mut Ui,
     header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
@@ -1987,7 +1992,10 @@ fn losses_box(
 ) {
     // Which tags are open, by path, kept while the window is.
     let open_id = egui::Id::unique("port_tags_field_losses_open");
-    let mut open: HashSet<String> = ui.data(|data| data.get_temp(open_id)).unwrap_or_default();
+    // Taken out and put back each frame rather than cloned out: it holds a
+    // path per open tag, and this draws every frame.
+    let mut open: HashSet<String> =
+        ui.data_mut(|data| data.remove_temp::<HashSet<String>>(open_id)).unwrap_or_default();
     let mut lines = Vec::new();
     for (tag, row) in rows.iter().enumerate() {
         lines.push(LossLine::Tag(tag));
@@ -2124,7 +2132,7 @@ fn losses_box(
         }
         (None, Some(true)) => open = rows.iter().map(|row| row.path.clone()).collect(),
         (None, Some(false)) => open.clear(),
-        (None, None) => return,
+        (None, None) => {}
     }
     ui.data_mut(|data| data.insert_temp(open_id, open));
 }
@@ -2253,7 +2261,7 @@ fn show_ported(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
 }
 
 /// Why Port can't run yet, if it can't.
-fn port_blocked(dialog: &TagImportDialog, current: bool) -> Option<String> {
+pub(super) fn port_blocked(dialog: &TagImportDialog, current: bool) -> Option<String> {
     if !current {
         return Some("Choose the tags to port first".to_owned());
     }

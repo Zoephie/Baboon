@@ -140,12 +140,27 @@ impl Dialog for ImportTagDialog {
                 }
 
                 let group_name = dialog.group_name.clone();
+                // Only profiles that convert into Campaign Evolved are worth
+                // offering as the source.
                 let identical_profiles: Vec<String> = dialog
                     .profile_verdicts
                     .iter()
-                    .filter(|(_, fit)| fit.is_identical())
+                    .filter(|(game, fit)| {
+                        fit.is_identical()
+                            && blam_tags::convert::conversion_pair_supported(
+                                game,
+                                GameId::CampaignEvolved.as_str(),
+                            )
+                    })
                     .map(|(game, _)| game.clone())
                     .collect();
+                // Campaign Evolved's own verdict, which is what the Convert
+                // explanation has to describe.
+                let target_verdict = dialog
+                    .profile_verdicts
+                    .iter()
+                    .find(|(game, _)| game == GameId::CampaignEvolved.as_str())
+                    .map(|(_, fit)| fit.clone());
                 // Where the destination's own layout differs below the root,
                 // if it does: a matching root cannot vouch for the wire layout.
                 let target_divergence = dialog.profile_verdicts.iter().find_map(|(game, fit)| match fit {
@@ -159,15 +174,8 @@ impl Dialog for ImportTagDialog {
                                 .color(import_warning_text())
                                 .small(),
                         );
-                        ui.label(
-                            RichText::new(
-                                "Its root struct matches Campaign Evolved's, but nested structs \
-                                 do not. Copying the bytes would land a tag the game reads at \
-                                 the wrong offsets, so it is converted instead.",
-                            )
-                            .color(subtle_dark())
-                            .small(),
-                        );
+                        let (explanation, can_convert) = convert_explanation(target_verdict.as_ref(), &group_name);
+                        ui.label(RichText::new(explanation).color(subtle_dark()).small());
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Source profile").color(subtle_dark()));
@@ -185,11 +193,14 @@ impl Dialog for ImportTagDialog {
                                     }
                                 });
                             if ui
-                                .button(if draft.is_some() {
-                                    "Re-analyze"
-                                } else {
-                                    "Analyze conversion"
-                                })
+                                .add_enabled(
+                                    can_convert,
+                                    egui::Button::new(if draft.is_some() {
+                                        "Re-analyze"
+                                    } else {
+                                        "Analyze conversion"
+                                    }),
+                                )
                                 .clicked()
                             {
                                 do_analyze = true;
@@ -230,8 +241,8 @@ impl Dialog for ImportTagDialog {
                                          may not read back as they should."
                                     ),
                                     None => "⚠ Schema differs in field metadata only (wire layout \
-                                         matches), and no other game claims this tag. Safe to \
-                                         import."
+                                         matches), and no other game claims this tag. Tick \
+                                         \"Import anyway\" to bring it in."
                                         .to_owned(),
                                 };
                                 ui.label(RichText::new(text).color(import_warning_text()).small());
@@ -250,11 +261,9 @@ impl Dialog for ImportTagDialog {
                         },
                         None => {
                             ui.label(
-                                RichText::new(
-                                    "No shipped definition for this group — not validated.",
-                                )
-                                .color(subtle_dark())
-                                .small(),
+                                RichText::new(format!("✖ {}", super::single_tag::NO_NATIVE_SCHEMA))
+                                    .color(error_text())
+                                    .small(),
                             );
                         }
                     },
@@ -305,10 +314,9 @@ impl Dialog for ImportTagDialog {
                     let blocked = match &dialog.mode {
                         // Nothing to confirm until a conversion exists.
                         ImportMode::Convert { draft, .. } => draft.is_none(),
-                        ImportMode::Native { comparison, .. } => matches!(
-                            comparison.as_ref().map(|cmp| cmp.severity),
-                            Some(blam_tags::LayoutSeverity::Incompatible)
-                        ),
+                        ImportMode::Native { comparison, import_anyway } => {
+                            native_import_blocked(comparison.as_ref(), *import_anyway)
+                        }
                     } || dialog.name.trim().is_empty();
                     if ui
                         .add_enabled(!blocked, egui::Button::new("Import"))
@@ -339,5 +347,69 @@ impl Dialog for ImportTagDialog {
             cx.send(ImportCommand::ConfirmTag);
         }
         open
+    }
+}
+
+/// What Convert mode says about why the tag is converted, from Campaign
+/// Evolved's own verdict on it, and whether a conversion can be tried at all.
+///
+/// It used to say the root matched whatever the verdict was, and told the
+/// user to analyze a conversion into a group the game does not define.
+fn convert_explanation(target: Option<&ProfileFit>, group: &str) -> (String, bool) {
+    match target {
+        Some(ProfileFit::Diverges(at)) => (
+            format!(
+                "Its layout differs from Campaign Evolved's at {at}. Copying the bytes would \
+                 land a tag the game reads at the wrong offsets, so it is converted instead."
+            ),
+            true,
+        ),
+        Some(ProfileFit::Identical) => (
+            "It already matches Campaign Evolved's layout.".to_owned(),
+            true,
+        ),
+        Some(ProfileFit::WrongGroup) | None => (
+            format!("Campaign Evolved has no {group} definition, so this tag cannot be imported."),
+            false,
+        ),
+    }
+}
+
+/// Whether a Native import cannot be confirmed as it stands: no definition to
+/// check against, an incompatible layout, or a drifted one the user has not
+/// said to bring in anyway. The same answers the confirm step gives, so the
+/// button is never enabled for an import that would only fail.
+fn native_import_blocked(comparison: Option<&blam_tags::LayoutComparison>, import_anyway: bool) -> bool {
+    match comparison.map(|cmp| cmp.severity) {
+        None | Some(blam_tags::LayoutSeverity::Incompatible) => true,
+        Some(blam_tags::LayoutSeverity::Drift) => !import_anyway,
+        Some(blam_tags::LayoutSeverity::Match) => false,
+    }
+}
+
+#[cfg(test)]
+mod native_gate_tests {
+    use super::*;
+
+    #[test]
+    fn the_convert_explanation_follows_campaign_evolveds_verdict() {
+        let (text, can) = convert_explanation(Some(&ProfileFit::Diverges("root/regions".to_owned())), "model");
+        assert!(text.contains("root/regions") && can);
+        let (text, can) = convert_explanation(None, "model");
+        assert!(text.contains("no model definition") && !can);
+    }
+
+    #[test]
+    fn a_native_import_is_blocked_until_it_can_pass_the_confirm() {
+        assert!(native_import_blocked(None, true), "nothing to check against");
+        let tag = blam_tags::TagFile::new(
+            crate::core::bundled::locate_definitions_root().join("haloce_evolved").join("weapon.json"),
+        )
+        .expect("a Campaign Evolved weapon");
+        let mut comparison = blam_tags::compare_root_layout(&tag, &tag);
+        assert!(!native_import_blocked(Some(&comparison), false));
+        comparison.severity = blam_tags::LayoutSeverity::Drift;
+        assert!(native_import_blocked(Some(&comparison), false), "drift needs Import anyway");
+        assert!(!native_import_blocked(Some(&comparison), true));
     }
 }

@@ -204,13 +204,39 @@ pub(in crate::app) fn note_kit_drops(model: &Model, ctx: &egui::Context) {
     else {
         return;
     };
+    // The kits the drag could go into are the same for every target, so
+    // they are listed once a frame rather than once per open kit.
+    let from = drag_origin(model, &drag).map(|(from, root)| (other_kits(model, from), root));
     let verdicts = model
         .kits
         .iter()
         .filter(|kit| kit.id != drag.kit)
-        .map(|kit| (kit.id, kit_drop(model, &drag, kit.id)))
+        .map(|kit| {
+            let verdict = match &from {
+                Ok((kits, root)) => kit_drop_into(kits, root, &drag, kit.id),
+                Err(error) => Err(error.clone()),
+            };
+            (kit.id, verdict)
+        })
         .collect();
     crate::app::browser::drag_move::set_kit_drops(ctx, verdicts);
+}
+
+/// The kit a browser drag came from and its tags folder, or why its tags
+/// can't be copied anywhere.
+fn drag_origin(
+    model: &Model,
+    drag: &crate::app::browser::drag_move::DraggedItems,
+) -> Result<(usize, PathBuf), String> {
+    let from = model
+        .kit_index(drag.kit)
+        .ok_or_else(|| "The kit these came from has closed".to_owned())?;
+    let Some(TagSource::LooseFolder { root, .. }) =
+        model.kits[from].source.as_ref().map(|source| &source.source)
+    else {
+        return Err("Only a loose kit's tags can be copied into another kit".into());
+    };
+    Ok((from, root.clone()))
 }
 
 /// Whether a browser drag can be copied into open kit `target`: that kit's
@@ -220,25 +246,29 @@ fn kit_drop(
     drag: &crate::app::browser::drag_move::DraggedItems,
     target: KitId,
 ) -> Result<(String, PathBuf), String> {
-    let from = model
-        .kit_index(drag.kit)
-        .ok_or_else(|| "The kit these came from has closed".to_owned())?;
-    let Some(TagSource::LooseFolder { root, .. }) =
-        model.kits[from].source.as_ref().map(|source| &source.source)
-    else {
-        return Err("Only a loose kit's tags can be copied into another kit".into());
-    };
-    let kit = other_kits(model, from)
-        .into_iter()
+    let (from, root) = drag_origin(model, drag)?;
+    kit_drop_into(&other_kits(model, from), &root, drag, target)
+}
+
+/// [`kit_drop`] with the drag's origin already worked out: `kits` are the
+/// kits it could go into and `root` its own tags folder.
+fn kit_drop_into(
+    kits: &[OtherKit],
+    root: &Path,
+    drag: &crate::app::browser::drag_move::DraggedItems,
+    target: KitId,
+) -> Result<(String, PathBuf), String> {
+    let kit = kits
+        .iter()
         .find(|kit| kit.target == KitTarget::Open(target))
         .ok_or_else(|| "Baboon can't port these tags into that kit".to_owned())?;
-    if let Some(refusal) = kit.refusal {
-        return Err(refusal);
+    if let Some(refusal) = &kit.refusal {
+        return Err(refusal.clone());
     }
     let [item] = drag.items.as_slice() else {
         return Err("Drop one tag or folder at a time".into());
     };
-    Ok((kit.name, root.join(tag_path::to_relative(&item.path))))
+    Ok((kit.name.clone(), root.join(tag_path::to_relative(&item.path))))
 }
 
 /// Copy to Another Kit: a tag or folder of the kit it was opened from, and
@@ -409,8 +439,12 @@ impl Baboon {
                     self.model.status = "That editing kit is no longer set up".to_owned();
                     return;
                 };
-                self.load_custom_editing_kit_profile(profile, ctx.clone());
-                self.copy_once_loaded(pending, ctx);
+                // A refused load leaves the focus wherever it was, which need
+                // not be the kit the tags came from; guessing from the focused
+                // kit would open Port Tags in an unrelated one.
+                if self.load_custom_editing_kit_profile(profile, ctx.clone()) {
+                    self.copy_once_loaded(pending, ctx);
+                }
             }
             KitTarget::Builtin(game) => {
                 let Some(shortcut) = EDITING_KIT_SHORTCUTS
@@ -420,8 +454,9 @@ impl Baboon {
                 else {
                     return;
                 };
-                self.load_editing_kit_shortcut(shortcut, ctx.clone());
-                self.copy_once_loaded(pending, ctx);
+                if self.load_editing_kit_shortcut(shortcut, ctx.clone()) {
+                    self.copy_once_loaded(pending, ctx);
+                }
             }
         }
     }
@@ -609,6 +644,26 @@ mod tests {
         assert_eq!(kit.target, kits[1].target);
         assert_eq!(rel, "objects\\props");
         assert!(kit_holding(&kits, &source.root).is_none());
+    }
+
+    /// A built-in kit that is not set up refuses to load. With another kit
+    /// focused (the copy window stays open while the user switches tabs), the
+    /// old guess from the focused kit opened Port Tags in that unrelated kit.
+    #[test]
+    fn a_refused_kit_load_opens_port_tags_nowhere() {
+        let (source, other) = (source_kit(), LooseKit::new("into-kit-unrelated", "halo3_mcc"));
+        let mut app = two_kits(&source, &other);
+        app.focus_kit(1);
+        app.model.prefs.editing_kit_paths.clear();
+        app.model.prefs.custom_editing_kit_profiles.clear();
+        let from = app.model.kits[0].id;
+        let game = GameId::from_id("halo3_mcc").unwrap();
+        app.copy_into_kit(from, KitTarget::Builtin(game), source.path("objects\\props"), None, &ctx());
+        assert!(
+            app.dialogs.get::<TagImportDialog>().is_none(),
+            "Port Tags opened in a kit nobody picked"
+        );
+        assert!(app.import.pending_copy.is_none());
     }
 
     #[test]

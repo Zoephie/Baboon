@@ -238,6 +238,9 @@ impl Baboon {
         if self.model.kits[index].source_session != pending.source_session { return; }
         let mut reloaded = 0;
         let mut skipped = 0;
+        // One unreadable document does not stop the rest from reloading: they
+        // would keep the bytes from before the tool while disk moved on.
+        let mut unreadable = Vec::new();
         for (key, id, revision) in pending.documents {
             let Some(document) = self.model.kits[index].parsed_tags.get(&key) else { continue; };
             if document.id != id || document.dirty.revision() != revision || document.dirty.is_set()
@@ -257,11 +260,15 @@ impl Baboon {
                         reloaded += 1;
                     }
                 }
-                Err(error) => { self.model.status = format!("Tool finished; could not reload {key}: {error}"); return; }
+                Err(error) => unreadable.push(format!("{key}: {error}")),
             }
         }
         let what = pending.what;
-        self.model.status = format!("Tool finished; reloaded {reloaded} changed {what}; preserved {skipped} documents with newer edits");
+        let mut status = format!("Tool finished; reloaded {reloaded} changed {what}; preserved {skipped} documents with newer edits");
+        if !unreadable.is_empty() {
+            let _ = write!(status, "; could not reload {}", unreadable.join("; "));
+        }
+        self.model.status = status;
     }
 }
 

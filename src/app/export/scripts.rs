@@ -39,6 +39,8 @@ fn write_source_files(tag: &TagFile, output: &Path, label: &str) -> anyhow::Resu
     fs::create_dir_all(output)?;
     let mut written = 0usize;
     let mut empty = 0usize;
+    let mut used = std::collections::HashSet::new();
+    let mut renamed = Vec::new();
     for (index, (name, body)) in files.iter().enumerate() {
         // A source blob is stored NUL-terminated (the engine concatenates the
         // terminators too). Editors should not see the terminator, so cut it
@@ -48,8 +50,11 @@ fn write_source_files(tag: &TagFile, output: &Path, label: &str) -> anyhow::Resu
             empty += 1;
             continue;
         }
-        let path = output.join(hsc_file_name(name, index));
-        fs::write(&path, text)?;
+        let (file_name, clashed) = unique_hsc_file_name(name, index, &mut used);
+        if clashed {
+            renamed.push(format!("{name} as {file_name}"));
+        }
+        fs::write(output.join(file_name), text)?;
         written += 1;
     }
     if written == 0 {
@@ -59,6 +64,9 @@ fn write_source_files(tag: &TagFile, output: &Path, label: &str) -> anyhow::Resu
     let mut message = format!("Extracted {written} script file(s) to {}", output.display());
     if empty > 0 {
         let _ = write!(message, "; skipped {empty} empty");
+    }
+    if !renamed.is_empty() {
+        let _ = write!(message, "; renamed {} to keep names apart", renamed.join(", "));
     }
     Ok(message)
 }
@@ -78,7 +86,27 @@ pub(in crate::app) fn replace_scenario_scripts(
         anyhow::bail!("No .hsc files found in {}", folder.display());
     }
 
-    let previous = read_source_files(tag).map(|files| files.len()).unwrap_or(0);
+    let previous = read_source_files(tag).unwrap_or_default();
+    // The block is cleared before it is filled, so a value refused part-way
+    // (a name too long for its field, say) would leave the open document half
+    // rewritten. Put the old elements back on failure: they came out of this
+    // block, so they go back in.
+    if let Err(error) = fill_source_files(tag, &files) {
+        let _ = fill_source_files(tag, &previous);
+        return Err(error);
+    }
+
+    Ok(format!(
+        "Imported {} script file(s) from {} (replacing {}); \
+         compiled scripts were left as they were",
+        files.len(),
+        folder.display(),
+        previous.len()
+    ))
+}
+
+/// Replace the `source files` block's elements with `files`, as `(name, source)`.
+fn fill_source_files(tag: &mut TagFile, files: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
     // Each handle borrows the one above it, so they have to stay in scope
     // rather than being chained into a single expression.
     let mut root = tag.root_mut();
@@ -89,7 +117,7 @@ pub(in crate::app) fn replace_scenario_scripts(
         .as_block_mut()
         .ok_or_else(|| anyhow::anyhow!("'source files' is not a block"))?;
     block.clear();
-    for (name, text) in &files {
+    for (name, text) in files {
         let index = block.add_element();
         let mut element = block
             .element_mut(index)
@@ -112,13 +140,7 @@ pub(in crate::app) fn replace_scenario_scripts(
             .set(TagFieldData::Data(body))
             .map_err(|error| anyhow::anyhow!("Could not set source file body: {error:?}"))?;
     }
-
-    Ok(format!(
-        "Imported {} script file(s) from {} (replacing {previous}); \
-         compiled scripts were left as they were",
-        files.len(),
-        folder.display()
-    ))
+    Ok(())
 }
 
 /// `(name, source bytes)` per element of the scenario's `source files` block.
@@ -185,9 +207,39 @@ fn hsc_file_name(name: &str, index: usize) -> String {
     format!("{stem}.{HSC_EXTENSION}")
 }
 
+/// [`hsc_file_name`], made unique among the names already in `used`, and
+/// whether it had to change.
+///
+/// Two elements can sanitize to one name (`solo/a30` and `solo_a30`), or differ
+/// only in letter case, which a case-insensitive file system treats as one
+/// file; the second would silently overwrite the first.
+fn unique_hsc_file_name(
+    name: &str,
+    index: usize,
+    used: &mut std::collections::HashSet<String>,
+) -> (String, bool) {
+    let (path, clashed) =
+        super::import_info::unique_relative_path(PathBuf::from(hsc_file_name(name, index)), index, used);
+    (path.to_string_lossy().into_owned(), clashed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_source_files_that_sanitize_alike_get_separate_files() {
+        let mut used = std::collections::HashSet::new();
+        let (first, first_renamed) = unique_hsc_file_name("solo/a30", 0, &mut used);
+        let (second, second_renamed) = unique_hsc_file_name("solo_a30", 1, &mut used);
+        let (third, third_renamed) = unique_hsc_file_name("SOLO_A30", 2, &mut used);
+        assert_eq!(first, "solo_a30.hsc");
+        assert!(!first_renamed);
+        assert!(second_renamed && third_renamed);
+        let distinct: std::collections::HashSet<String> =
+            [&first, &second, &third].iter().map(|name| name.to_lowercase()).collect();
+        assert_eq!(distinct.len(), 3, "{first}, {second}, {third}");
+    }
 
     #[test]
     fn source_text_cuts_at_the_first_terminator() {

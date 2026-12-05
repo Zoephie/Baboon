@@ -8,7 +8,7 @@ pub(in crate::app) fn extract_bitmap_images(
     entry: &TagEntry,
     output: &Path,
 ) -> anyhow::Result<String> {
-    let count = write_bitmap_images(source, entry, output)?;
+    let count = write_bitmap_images(source, entry, output, &mut Default::default())?;
     Ok(format!(
         "Extracted {count} bitmap image(s) to {}",
         output.display()
@@ -21,9 +21,13 @@ pub(in crate::app) fn extract_bitmap_entries(
     output: &Path,
 ) -> anyhow::Result<String> {
     fs::create_dir_all(output)?;
+    // Every file this extract writes, so one tag's image cannot replace
+    // another's: a multi-image `foo` writes `foo_01.tiff`, and so does a
+    // single-image sibling named `foo_01`.
+    let mut claimed = std::collections::HashSet::new();
     export_each(
         entries.iter().filter(|entry| is_bitmap_tag(entry)),
-        |entry| write_bitmap_images(source, entry, &output.join(tag_display_parent(entry))),
+        |entry| write_bitmap_images(source, entry, &output.join(tag_display_parent(entry)), &mut claimed),
     )
     .finish(
         "no bitmap tags found",
@@ -37,10 +41,15 @@ pub(in crate::app) fn extract_bitmap_entries(
     )
 }
 
+/// Write each of a bitmap tag's images into `output` as a TIFF.
+///
+/// `claimed` holds the files already written by the same extract; a name one
+/// of them took is given the image's index as well rather than replacing it.
 pub(in crate::app) fn write_bitmap_images(
     source: &TagSource,
     entry: &TagEntry,
     output: &Path,
+    claimed: &mut std::collections::HashSet<String>,
 ) -> anyhow::Result<usize> {
     let tag = read_entry(source, entry)?;
     let bitmap = Bitmap::new(&tag)?;
@@ -56,9 +65,16 @@ pub(in crate::app) fn write_bitmap_images(
         } else {
             format!("_{index:02}")
         };
-        let path = output.join(format!("{stem}{suffix}.tiff"));
-        let mut file = fs::File::create(&path)?;
-        image.write_tiff(&mut file)?;
+        let (path, _) = super::import_info::unique_relative_path(
+            output.join(format!("{stem}{suffix}.tiff")),
+            index,
+            claimed,
+        );
+        // Encoded first and swapped in whole: a failure mid-encode would
+        // otherwise leave a truncated TIFF over whatever was there.
+        let mut tiff = Vec::new();
+        image.write_tiff(&mut tiff)?;
+        crate::core::keywords::write_bytes_atomic(&path, &tiff)?;
         count += 1;
     }
     Ok(count)
@@ -139,7 +155,13 @@ pub(in crate::app) fn write_bitmap_source(
         }
         Err(error) => return Err(error.into()),
     };
-    std::io::Write::write_all(&mut file, &tiff)?;
+    // A write that fails part-way would leave a partial `.tif` that the next
+    // attempt refuses to replace, so the file this call created goes with it.
+    if let Err(error) = std::io::Write::write_all(&mut file, &tiff) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error.into());
+    }
     Ok(1)
 }
 
@@ -153,7 +175,10 @@ mod tests {
     fn ce_bitmap(tags: &Path, rel: &str) -> TagEntry {
         TagEntry {
             key: file_entry_key(&tags.join(rel)),
-            display_path: rel.to_owned(),
+            // As the browser spells it: a tag path uses `\` on every host, and
+            // a `/` fixture let the folder-layout check pass for input the app
+            // never produces.
+            display_path: rel.replace('/', "\\"),
             group_tag: u32::from_be_bytes(*b"bitm"),
             group_name: Some("bitmap".to_owned()),
             location: TagEntryLocation::LooseFile(tags.join(rel)),
@@ -250,7 +275,7 @@ mod tests {
             "{status}"
         );
         assert!(
-            status.contains("1 failed") && status.contains(NO_PLATE),
+            status.contains("1 failed") && status.contains(&NO_PLATE.replace('/', "\\")),
             "{status}"
         );
         assert!(out.join("ui/shell/bitmaps/white.tif").is_file());

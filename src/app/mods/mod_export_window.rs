@@ -47,9 +47,6 @@ impl DiffNode {
 }
 
 impl Baboon {
-    /// Destructive-save confirmation for Campaign Evolved container tags. Save
-    /// overwrites the shipped pak files in place, so we always confirm and point
-    /// the user at Export Mod as the non-destructive alternative.
     /// Split a diff path into the element it belongs to and the field within
     /// it, so changes can be grouped under one heading per element.
     ///
@@ -73,6 +70,11 @@ impl Baboon {
     /// change appeared as though it were one.
     fn build_diff_sections(rows: &[TagFieldDiff]) -> Vec<DiffSection> {
         let mut sections: Vec<DiffSection> = Vec::new();
+        // Each element's section, wherever it was opened: the diff walks
+        // fields in declaration order and recurses, so a field after a nested
+        // block comes back to an element whose section is no longer the last,
+        // and merging only into the last opened a second section for it.
+        let mut by_element: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for row in rows {
             let (element, _) = Self::split_element_path(&row.path);
             let base_element = row
@@ -118,22 +120,25 @@ impl Baboon {
                 last.rows.push(row.clone());
                 continue;
             }
-            match sections.last_mut() {
-                Some(last) if last.element == element => {
-                    if last.label.is_empty() && !label.is_empty() {
-                        last.label = label;
-                        last.kind = kind;
+            match by_element.get(element).and_then(|&at| sections.get_mut(at)) {
+                Some(section) => {
+                    if section.label.is_empty() && !label.is_empty() {
+                        section.label = label;
+                        section.kind = kind;
                     }
-                    last.rows.push(row.clone());
+                    section.rows.push(row.clone());
                 }
-                _ => sections.push(DiffSection {
-                    element: element.to_owned(),
-                    base_element,
-                    label,
-                    kind,
-                    rows: vec![row.clone()],
-                    filter: Default::default(),
-                }),
+                None => {
+                    by_element.insert(element.to_owned(), sections.len());
+                    sections.push(DiffSection {
+                        element: element.to_owned(),
+                        base_element,
+                        label,
+                        kind,
+                        rows: vec![row.clone()],
+                        filter: Default::default(),
+                    });
+                }
             }
         }
         for section in &mut sections {
@@ -304,9 +309,18 @@ impl Baboon {
             );
             return;
         }
-        let tree = diff
-            .view
-            .get_or_init(|| Self::build_diff_tree(Self::build_diff_sections(&diff.rows)));
+        let tree = diff.view.get_or_init(|| {
+            let mut sections = Self::build_diff_sections(&diff.rows);
+            // A new tag has nothing to compare against, so every element in it
+            // was added: drawn as modified, each one got a "not present" pane
+            // beside the one with its contents.
+            if diff.base.is_none() {
+                for section in &mut sections {
+                    section.kind = ModExportChange::New;
+                }
+            }
+            Self::build_diff_tree(sections)
+        });
         Self::draw_diff_node(
             ui,
             tree,
@@ -608,10 +622,10 @@ impl Dialog for ModExportDialog {
             .iter()
             .find(|k| k.id == kit)
             .and_then(|k| k.source.as_ref())
-            .map(|source| destination.starts_with(source.source.root_path()))
+            .map(|source| crate::core::tag_key::path_within(&destination, source.source.root_path()))
             .unwrap_or(false);
         let included = dialog.included().count();
-        let name_ok = !dialog.name.trim().is_empty();
+        let name_ok = dialog.name_is_usable();
         // The editor needs its source's naming and definitions to render values
         // the way the editor does.
         let kit_index = cx.model.kits.iter().position(|k| k.id == kit);
@@ -625,13 +639,16 @@ impl Dialog for ModExportDialog {
         let game = kit_index
             .and_then(|index| cx.model.kits[index].source.as_ref())
             .and_then(|source| source.game);
+        // A container source names no definitions folder of its own, and this
+        // review only ever shows container kits: the shipped definitions are
+        // the ones its tags were read with.
         let definitions_root = kit_index
             .and_then(|index| cx.model.kits[index].source.as_ref())
-            .and_then(|source| match &source.source {
+            .map(|source| match &source.source {
                 TagSource::LooseFolder {
                     definitions_root, ..
-                } => Some(definitions_root.clone()),
-                _ => None,
+                } => definitions_root.clone(),
+                _ => crate::core::bundled::locate_definitions_root(),
             });
         let expert_mode = cx.model.prefs.expert_mode;
         // Mods installed under `Paks` are mounted like any other container, so
@@ -783,7 +800,7 @@ impl Dialog for ModExportDialog {
                                 }
                                 if !review_only {
                                     let mut include = row.include;
-                                    let enabled = row.kind != ModExportChange::Unresolved;
+                                    let enabled = row.kind.can_export();
                                     if ui
                                         .add_enabled(enabled, ThemedCheckbox::new(&mut include, ""))
                                         .changed()
@@ -963,6 +980,10 @@ impl Dialog for ModExportDialog {
                         .color(replace_warning_text()),
                     );
                 }
+                if let Some(error) = dialog.export_error.as_deref() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(error).color(removed_text()).small());
+                }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let overwrite_ok = existing.is_empty() || dialog.overwrite_acknowledged;
@@ -970,7 +991,7 @@ impl Dialog for ModExportDialog {
                     if ui
                         .add_enabled(ready, egui::Button::new("Export"))
                         .on_disabled_hover_text(if !name_ok {
-                            "Enter a name for the mod"
+                            "Enter a name for the mod, in letters A to Z, digits, hyphens or underscores"
                         } else if included == 0 {
                             "Nothing is selected to export"
                         } else {
@@ -1010,13 +1031,14 @@ impl Dialog for ModExportDialog {
             }
             if let Some(value) = set_all {
                 for row in dialog.rows.iter_mut() {
-                    if row.kind != ModExportChange::Unresolved {
+                    if row.kind.can_export() {
                         row.include = value;
                     }
                 }
             }
             if let Some(index) = toggled
                 && let Some(row) = dialog.rows.get_mut(index)
+                && row.kind.can_export()
             {
                 row.include = !row.include;
             }
@@ -1062,7 +1084,9 @@ impl Dialog for ModExportDialog {
                 included,
                 output,
             });
-            return false;
+            // Left open: the write closes the review once the mod is on disk,
+            // and puts its error here if it is not.
+            self.export_error = None;
         }
         true
     }
@@ -1160,6 +1184,20 @@ mod tests {
     /// changed, `zone set pvs[3]` deleted, a `zone sets` element added. What the
     /// reporter asked to see is exactly three things, in the containers that
     /// hold them -- not 131 rows of shifted indices.
+    #[test]
+    fn a_field_after_a_nested_block_joins_its_elements_section() {
+        let row = |path: &str| TagFieldDiff {
+            path: path.to_owned(),
+            base_path: Some(path.to_owned()),
+            a: "1".to_owned(),
+            b: "2".to_owned(),
+        };
+        let rows = vec![row("flags"), row("blocks[0]/value"), row("scale")];
+        let sections = Baboon::build_diff_sections(&rows);
+        let shape: Vec<_> = sections.iter().map(|s| (s.element.as_str(), s.rows.len())).collect();
+        assert_eq!(shape, vec![("", 2), ("blocks[0]", 1)]);
+    }
+
     #[test]
     fn tree_matches_the_reported_case() {
         fn row(path: &str, base: Option<&str>, before: &str, after: &str) -> TagFieldDiff {
@@ -1273,6 +1311,7 @@ mod tests {
             diffing: Default::default(),
             controls_height: 0.0,
             existing_cache: None,
+            export_error: None,
         }
     }
 

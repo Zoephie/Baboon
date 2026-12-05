@@ -105,14 +105,23 @@ impl BatchExport {
 /// `"; 5 failed: a: …; b: …; c: …; and 2 more"` — enough to act on without
 /// swamping a status line.
 fn failure_summary(failures: &[String]) -> String {
+    listed_summary("failed", failures)
+}
+
+/// `"; 5 {what}: a; b; c; and 2 more"`: the first few of `items`, for a status
+/// line. Nothing when there are none.
+pub(super) fn listed_summary(what: &str, items: &[String]) -> String {
     const SHOWN: usize = 3;
+    if items.is_empty() {
+        return String::new();
+    }
     let mut summary = format!(
-        "; {} failed: {}",
-        failures.len(),
-        failures[..failures.len().min(SHOWN)].join("; ")
+        "; {} {what}: {}",
+        items.len(),
+        items[..items.len().min(SHOWN)].join("; ")
     );
-    if failures.len() > SHOWN {
-        let _ = write!(summary, "; and {} more", failures.len() - SHOWN);
+    if items.len() > SHOWN {
+        let _ = write!(summary, "; and {} more", items.len() - SHOWN);
     }
     summary
 }
@@ -161,9 +170,10 @@ pub(in crate::app) enum ExportCommand {
         key: String,
         all: bool,
     },
-    /// Extract `scope` of the containers of `kit` into `output`. The
-    /// extraction reads the active kit's source, so the handler returns to
-    /// that workspace first and drops the run if it has closed.
+    /// Extract `scope` of the containers of `kit` into `output`. The source is
+    /// resolved from `kit` itself; the handler brings that workspace forward
+    /// so its progress bar is the one on screen, and drops the run if the
+    /// workspace has closed.
     StartContainerDump {
         kit: KitId,
         output: PathBuf,
@@ -228,6 +238,13 @@ impl Baboon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_notes_are_listed_not_just_counted() {
+        let notes: Vec<String> = ["a collided", "b skipped"].iter().map(|note| (*note).to_owned()).collect();
+        assert_eq!(listed_summary("note(s)", &notes), "; 2 note(s): a collided; b skipped");
+        assert_eq!(listed_summary("note(s)", &[]), "");
+    }
 
     fn batch(written: usize, failures: usize) -> BatchExport {
         BatchExport {

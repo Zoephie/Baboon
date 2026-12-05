@@ -163,10 +163,9 @@ impl Baboon {
             diffing: HashSet::new(),
             controls_height: 0.0,
             existing_cache: None,
+            export_error: None,
         });
     }
-
-
 
     /// Compute the field differences for one reviewed tag, against the tag as
     /// the game ships it, here and now. The review itself computes them on a
@@ -263,10 +262,7 @@ impl Baboon {
             let Some(row) = dialog.rows.iter().find(|row| row.identity == identity) else {
                 continue;
             };
-            let stem: String = identity
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                .collect();
+            let stem = diagnostic_stem(&identity);
             for (suffix, tag) in [
                 ("base", diff.base.as_ref()),
                 ("edited", diff.edited.as_ref()),
@@ -452,5 +448,32 @@ pub(in crate::app) fn compute_reviewed_diff(
         truncated,
         error: None,
         view: Default::default(),
+    }
+}
+
+/// A file-safe stem for one tag's diagnostic files.
+///
+/// Punctuation folds to `_`, so `v1.2` and `v1_2` would meet on one name and
+/// one tag's files would replace the other's. A short digest of the whole
+/// identity keeps every tag's apart while the readable part stays recognisable.
+fn diagnostic_stem(identity: &str) -> String {
+    use sha2::Digest as _;
+    let readable: String = identity
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let digest = sha2::Sha256::digest(identity.as_bytes());
+    let short: String = digest[..4].iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{readable}_{short}")
+}
+
+#[cfg(test)]
+mod diagnostic_stem_tests {
+    use super::*;
+
+    #[test]
+    fn identities_that_differ_only_in_punctuation_get_separate_files() {
+        assert_ne!(diagnostic_stem(r"0:objects\v1.2"), diagnostic_stem(r"0:objects\v1_2"));
+        assert!(diagnostic_stem(r"0:objects\v1.2").starts_with("0_objects_v1_2_"));
     }
 }

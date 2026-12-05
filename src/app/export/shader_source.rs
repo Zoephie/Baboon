@@ -8,11 +8,17 @@ pub(in crate::app) fn extract_material_shader_sources(
     entry: &TagEntry,
     output: &Path,
 ) -> anyhow::Result<String> {
-    let written = write_material_shader_sources(source, entry, output)?;
-    Ok(format!(
+    let (written, skipped) = write_material_shader_sources(source, entry, output, &mut Default::default())?;
+    let mut message = format!(
         "Extracted {written} source shader file(s) to {}",
         output.display()
-    ))
+    );
+    // Once one file is written the extract has succeeded, but the ones it
+    // left out still need saying.
+    if !skipped.is_empty() {
+        let _ = write!(message, "; skipped {}", skipped.join("; "));
+    }
+    Ok(message)
 }
 
 pub(in crate::app) fn extract_material_shader_source_entries(
@@ -21,11 +27,14 @@ pub(in crate::app) fn extract_material_shader_source_entries(
     output: &Path,
 ) -> anyhow::Result<String> {
     fs::create_dir_all(output)?;
+    // Every tag's sources share one folder, keyed by the path each element
+    // names, so two tags can name the same file.
+    let mut claimed = std::collections::HashSet::new();
     export_each(
         entries
             .iter()
             .filter(|entry| is_material_shader_group(entry.group_tag)),
-        |entry| write_material_shader_sources(source, entry, output),
+        |entry| write_material_shader_sources(source, entry, output, &mut claimed).map(|(written, _)| written),
     )
     .finish(
         "no material shader sources found",
@@ -40,11 +49,18 @@ pub(in crate::app) fn extract_material_shader_source_entries(
     )
 }
 
+/// Write a material shader's source files under `output`: how many were
+/// written, and why any were left out.
+///
+/// `claimed` holds the files already written by the same extract. One with the
+/// same contents is not written or counted again; one with different contents
+/// is given its element's index rather than replacing the other.
 fn write_material_shader_sources(
     source: &TagSource,
     entry: &TagEntry,
     output: &Path,
-) -> anyhow::Result<usize> {
+    claimed: &mut std::collections::HashSet<String>,
+) -> anyhow::Result<(usize, Vec<String>)> {
     if !is_material_shader_group(entry.group_tag) {
         anyhow::bail!(
             "source shader extraction is only available for material_shader tags, got {}",
@@ -62,6 +78,8 @@ fn write_material_shader_sources(
 
     fs::create_dir_all(output)?;
     let mut written = 0usize;
+    // Already on disk from another tag in the same extract, byte for byte.
+    let mut shared = 0usize;
     let mut skipped = Vec::new();
     for (index, element) in source_files.iter().enumerate() {
         let shader_path = match long_string_by_clean_key(element, "shader path") {
@@ -88,6 +106,13 @@ fn write_material_shader_sources(
             }
         };
         let output_path = output.join(relative_path);
+        if claimed.contains(&crate::core::tag_key::path_identity(&output_path))
+            && fs::read(&output_path).is_ok_and(|existing| existing == shader_data)
+        {
+            shared += 1;
+            continue;
+        }
+        let (output_path, _) = super::import_info::unique_relative_path(output_path, index, claimed);
         if let Some(parent) = output_path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -95,17 +120,17 @@ fn write_material_shader_sources(
         written += 1;
     }
 
-    if written == 0 && !skipped.is_empty() {
+    if written == 0 && shared == 0 && !skipped.is_empty() {
         anyhow::bail!(
             "source shader extraction emitted nothing: {}",
             skipped.join("; ")
         );
     }
-    if written == 0 {
+    if written == 0 && shared == 0 {
         anyhow::bail!("source shader extraction emitted nothing");
     }
 
-    Ok(written)
+    Ok((written, skipped))
 }
 
 pub(in crate::app) fn extract_hlsl_include_source(

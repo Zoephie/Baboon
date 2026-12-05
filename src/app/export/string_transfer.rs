@@ -31,42 +31,82 @@ fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, String> {
     delimited_rows(text, ',')
 }
 
+/// Rows of `text` split at `delimiter`, with CSV's quoting.
+///
+/// A comma file is read strictly. Tab-separated text is clipboard data from
+/// other applications, where a quote is usually just a character
+/// (`Press "A" to continue`), so there a quote only quotes when it opens a
+/// field and the whole field follows the quoting rules; otherwise the field's
+/// raw text is taken as it is.
+///
+/// Blank lines are skipped, except in a file of one column: there a blank line
+/// is an empty string, and in Replace, which goes by file order, dropping it
+/// would move every later string up one index.
 pub(in crate::app) fn delimited_rows(text: &str, delimiter: char) -> Result<Vec<Vec<String>>, String> {
-    let mut rows = Vec::new();
+    let lenient = delimiter == '\t';
+    let kind = if delimiter == ',' { "CSV" } else { "Pasted" };
+    // Each row with whether it was a blank line, decided once the column count
+    // is known.
+    let mut lines: Vec<(Vec<String>, bool)> = Vec::new();
     let mut row = Vec::new();
     let mut field = String::new();
+    // The field's characters exactly as they appeared, quotes included, for
+    // the lenient fallback.
+    let mut raw = String::new();
     let mut quoted = false;
     let mut closed = false;
     let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
     while let Some(c) = chars.next() {
         if quoted {
+            raw.push(c);
             if c == '"' {
-                if chars.peek() == Some(&'"') { chars.next(); field.push('"'); }
+                if chars.peek() == Some(&'"') { chars.next(); raw.push('"'); field.push('"'); }
                 else { quoted = false; closed = true; }
             } else { field.push(c); }
         } else {
             match c {
-                '"' if field.is_empty() && !closed => quoted = true,
-                '"' => return Err("Unexpected quote in CSV field".to_owned()),
-                c if c == delimiter => { row.push(std::mem::take(&mut field)); closed = false; }
+                '"' if field.is_empty() && !closed => { raw.push(c); quoted = true; }
+                _ if closed && lenient && c != delimiter && c != '\r' && c != '\n' => {
+                    // Text after a closing quote: the quote was never quoting.
+                    raw.push(c);
+                    field.clone_from(&raw);
+                    closed = false;
+                }
+                '"' if lenient => { raw.push(c); field.push(c); }
+                '"' => return Err(format!("Unexpected quote in {kind} field")),
+                c if c == delimiter => { row.push(std::mem::take(&mut field)); raw.clear(); closed = false; }
                 '\r' | '\n' => {
                     if c == '\r' && chars.peek() == Some(&'\n') { chars.next(); }
                     row.push(std::mem::take(&mut field));
-                    if delimiter == '\t' || closed || row.len() > 1 || row.iter().any(|value| !value.is_empty()) { rows.push(std::mem::take(&mut row)); }
-                    else { row.clear(); }
+                    raw.clear();
+                    let blank = !lenient && !closed && row.len() == 1 && row[0].is_empty();
+                    lines.push((std::mem::take(&mut row), blank));
                     closed = false;
                 }
-                _ if closed => return Err("Unexpected text after a closing CSV quote".to_owned()),
-                _ => field.push(c),
+                _ if closed => return Err(format!("Unexpected text after a closing {kind} quote")),
+                _ => { raw.push(c); field.push(c); }
             }
         }
     }
-    if quoted { return Err("CSV ends inside a quoted field".to_owned()); }
+    if quoted {
+        if !lenient { return Err(format!("{kind} text ends inside a quoted field")); }
+        field.clone_from(&raw);
+    }
     if closed || !field.is_empty() || !row.is_empty() {
         row.push(field);
-        if closed || row.len() > 1 || row.iter().any(|value| !value.is_empty()) { rows.push(row); }
+        let blank = !lenient && !closed && row.len() == 1 && row[0].is_empty();
+        lines.push((row, blank));
     }
-    Ok(rows)
+    // Leading and trailing blank lines are never strings.
+    let first = lines.iter().position(|(_, blank)| !blank).unwrap_or(lines.len());
+    let last = lines.iter().rposition(|(_, blank)| !blank).map_or(first, |last| last + 1);
+    let lines = &mut lines[first..last.max(first)];
+    let single_column = lines.first().is_some_and(|(header, _)| header.len() == 1);
+    Ok(lines
+        .iter_mut()
+        .filter(|(_, blank)| single_column || !*blank)
+        .map(|(row, _)| std::mem::take(row))
+        .collect())
 }
 
 pub(in crate::app) fn export_csv(list: &StringList, language: Option<usize>, syntax: &TextSyntax) -> Result<Vec<u8>, String> {
@@ -152,7 +192,8 @@ fn plan_rows(list: &StringList, rows: Vec<ImportRow>, mut languages: BTreeSet<us
     let mut updated = 0;
     let mut added = 0;
     let mut cleared = 0;
-    let mut reordered = 0;
+    // The old index of each row Replace keeps, in file order.
+    let mut kept_order = Vec::new();
     for row in rows {
         let old = if list.storage.has_ids() {
             let id = row.id.as_deref().unwrap_or_default();
@@ -178,9 +219,10 @@ fn plan_rows(list: &StringList, rows: Vec<ImportRow>, mut languages: BTreeSet<us
         if let Some(index) = old {
             if entry != list.entries[index] { updated += 1; }
             if mode == ImportMode::Amend { after[index] = entry; }
-            else { if index != after.len() { reordered += 1; } after.push(entry); }
+            else { kept_order.push(index); after.push(entry); }
         } else { added += 1; after.push(entry); }
     }
+    let reordered = moved_rows(&kept_order);
     let removed = if mode == ImportMode::Replace {
         if list.storage == Storage::Classic { list.entries.len().saturating_sub(after.len()) }
         else { existing.keys().filter(|id| !seen.contains(*id)).count() }
@@ -192,6 +234,22 @@ fn plan_rows(list: &StringList, rows: Vec<ImportRow>, mut languages: BTreeSet<us
         edits
     };
     Ok(StringImportPlan { edits, updated, added, removed, files, cleared, reordered, notes })
+}
+
+/// How many of the kept rows changed their order relative to each other.
+///
+/// Everything outside the longest run already in order has moved. Comparing
+/// each row's old index with its new position instead counted every row after
+/// a removed one as reordered, though none of them had moved.
+fn moved_rows(old_indices: &[usize]) -> usize {
+    // Patience sorting: `tails[n]` is the smallest last index of any in-order
+    // run of length `n + 1` seen so far.
+    let mut tails: Vec<usize> = Vec::new();
+    for &index in old_indices {
+        let at = tails.partition_point(|&tail| tail < index);
+        if at == tails.len() { tails.push(index); } else { tails[at] = index; }
+    }
+    old_indices.len() - tails.len()
 }
 
 /// Text files participate in the same Amend/Replace policy as CSV.
@@ -259,7 +317,10 @@ pub(in crate::app) fn kit_text_paths(layout: &crate::core::source::KitLayout, ga
             };
             layout.data_for_language(Some(long))
         } else { layout.data_for_language(suffix) };
-        paths.push((index, directory.join(relative).with_extension(list.storage.text_extension())));
+        // Appended, not swapped in: the relative path is a tag name with its
+        // extension already gone, so a dot left in it (`msg_1.5`) is part of
+        // the name.
+        paths.push((index, crate::app::import::append_extension(directory.join(relative), list.storage.text_extension())));
     }
     Ok(paths)
 }
@@ -269,7 +330,7 @@ pub(in crate::app) fn transfer_paths(list: &StringList, language: Option<usize>,
         return Err("Invalid tag-relative source path".to_owned());
     }
     if options.format == StringFormat::Csv {
-        let path = if options.destination == StringDestination::Kit { layout.ok_or("No editing kit data folder")?.data.join(relative).with_extension("csv") } else { path.to_owned() };
+        let path = if options.destination == StringDestination::Kit { crate::app::import::append_extension(layout.ok_or("No editing kit data folder")?.data.join(relative), "csv") } else { path.to_owned() };
         return Ok(vec![(0, path)]);
     }
     if options.destination == StringDestination::Kit { return kit_text_paths(layout.ok_or("No editing kit data folder")?, game, relative, list, language); }
@@ -308,6 +369,11 @@ pub(in crate::app) fn tool_string_command(game: Option<GameId>, import: bool, re
         return Err("This tag path cannot be safely passed to tool.exe".to_owned());
     }
     let parent = path.rsplit_once('\\').map_or("", |(parent, _)| parent);
+    // Both import verbs take a folder; for a tag at the top of the tags
+    // folder that is the whole data folder, which is not what was asked for.
+    if import && parent.is_empty() && matches!(game, Some(GameId::Halo2 | GameId::HaloCe)) {
+        return Err("tool.exe imports strings a folder at a time, and this tag is not in one. Use Baboon instead.".to_owned());
+    }
     let (verb, argument) = match (game, import) {
         (Some(GameId::Halo2), false) => ("extract-unicode-strings", path.as_str()),
         (Some(GameId::Halo2), true) => ("new-strings", parent),
@@ -320,6 +386,46 @@ pub(in crate::app) fn tool_string_command(game: Option<GameId>, import: bool, re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_an_early_row_does_not_count_the_rest_as_reordered() {
+        let kept: Vec<usize> = (1..100).collect();
+        assert_eq!(moved_rows(&kept), 0);
+        assert_eq!(moved_rows(&[1, 0, 2, 3]), 1);
+        assert_eq!(moved_rows(&[3, 2, 1, 0]), 3);
+    }
+
+    #[test]
+    fn a_blank_line_in_a_one_column_csv_is_an_empty_string() {
+        let rows = csv_rows("String Text\nOne\n\nTwo\n\n").unwrap();
+        assert_eq!(rows, [vec!["String Text"], vec!["One"], vec![""], vec!["Two"]]);
+        // Blank lines still separate nothing in a file of several columns.
+        assert_eq!(csv_rows("A,B\n1,2\n\n3,4\n").unwrap().len(), 3);
+    }
+
+    #[test]
+    fn pasted_text_with_quotes_in_it_is_taken_as_written() {
+        assert_eq!(delimited_rows("Press \"A\" to continue", '\t').unwrap(), [vec!["Press \"A\" to continue"]]);
+        assert_eq!(delimited_rows("\"Hi\" he said\tnext", '\t').unwrap(), [vec!["\"Hi\" he said", "next"]]);
+        // A properly quoted cell still unquotes.
+        assert_eq!(delimited_rows("\"a\tb\"\tc", '\t').unwrap(), [vec!["a\tb", "c"]]);
+    }
+
+    #[test]
+    fn a_dotted_string_list_name_keeps_its_dot_in_the_data_folder() {
+        let layout = crate::core::source::KitLayout::from_tags_folder(Path::new("kit/tags")).unwrap();
+        let list = StringList { storage: Storage::Classic, languages: Vec::new(), entries: Vec::new(), damaged_offsets: 0, pairs: Vec::new() };
+        let options = StringTransferOptions { format: StringFormat::Csv, mode: None, destination: StringDestination::Kit };
+        let paths = transfer_paths(&list, None, "msg_1.5", Path::new("ui/hud/msg_1.5"), Path::new(""), Some(&layout), None, options).unwrap();
+        assert!(paths[0].1.to_string_lossy().ends_with("msg_1.5.csv"), "{}", paths[0].1.display());
+    }
+
+    #[test]
+    fn a_root_level_string_list_is_not_imported_with_tool() {
+        assert!(tool_string_command(Some(GameId::Halo2), true, Path::new("messages")).is_err());
+        assert!(tool_string_command(Some(GameId::HaloCe), true, Path::new("messages")).is_err());
+        assert!(tool_string_command(Some(GameId::Halo2), false, Path::new("messages")).is_ok());
+    }
 
     fn fixture(game: GameId) -> (TagFile, TextSyntax) {
         let root = crate::core::bundled::locate_definitions_root();

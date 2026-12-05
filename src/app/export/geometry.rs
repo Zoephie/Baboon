@@ -29,9 +29,25 @@ fn write_jms_for_target(
     }
     fs::create_dir_all(dir)?;
     let path = dir.join(file_name);
-    let mut file = std::io::BufWriter::new(fs::File::create(&path)?);
-    jms.write(&mut file, target.jms_version())?;
+    write_buffered(&path, |file| {
+        jms.write(file, target.jms_version())?;
+        Ok(())
+    })?;
     Ok(vec![path])
+}
+
+/// Create `path` and write it through a buffer, flushed before returning.
+///
+/// A `BufWriter` dropped unflushed swallows the error of its last write, so a
+/// full disk would leave a truncated file that was reported as written.
+fn write_buffered(
+    path: &Path,
+    write: impl FnOnce(&mut std::io::BufWriter<fs::File>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut file = std::io::BufWriter::new(fs::File::create(path)?);
+    write(&mut file)?;
+    std::io::Write::flush(&mut file)?;
+    Ok(())
 }
 
 /// One Halo CE JMS per permutation, named for it, in `dir`.
@@ -43,10 +59,10 @@ fn write_halo1_permutations(
     let mut written = Vec::with_capacity(permutations.len());
     for permutation in permutations {
         let path = dir.join(permutation.file_name());
-        let mut file = std::io::BufWriter::new(fs::File::create(&path)?);
-        permutation
-            .jms
-            .write(&mut file, Game::Halo1.jms_version())?;
+        write_buffered(&path, |file| {
+            permutation.jms.write(file, Game::Halo1.jms_version())?;
+            Ok(())
+        })?;
         written.push(path);
     }
     Ok(written)
@@ -617,11 +633,11 @@ fn append_halo1_collision_bsp(
             }
         })
         .collect::<Vec<_>>();
-    let target_node = skeleton_map
-        .and_then(|map| map.get(node_index))
-        .copied()
-        .flatten()
-        .unwrap_or(node_index) as i16;
+    // The weight names the node in `out.nodes`, which is the collision tag's
+    // own node list (only its transforms were copied from the skeleton). The
+    // skeleton index would point at the wrong node, or past the end, whenever
+    // the gbxmodel orders its nodes differently.
+    let weight_node = node_index as i16;
 
     for surface_index in 0..surfaces.len() {
         let Some(surface) = surfaces.element(surface_index) else {
@@ -669,7 +685,7 @@ fn append_halo1_collision_bsp(
                     },
                     tangent: None,
                     binormal: None,
-                    node_sets: vec![(target_node, 1.0)],
+                    node_sets: vec![(weight_node, 1.0)],
                     uvs: vec![blam_tags::math::RealPoint2d::ZERO],
                     color: None,
                 });
@@ -788,8 +804,9 @@ pub(in crate::app) fn extract_model_geometry(
                             &format!("{stem}.render.jms"),
                             &output.join("models"),
                             &mut notes,
-                        )?;
-                        emitted.push(format!("render {}", display_paths(&written)));
+                        )
+                        .map(|written| format!("render {}", display_paths(&written)));
+                        record_part("render (CE)", written, &mut emitted, &mut skipped);
                     }
                     Err(error) => skipped.push(format!("render (CE): {error}")),
                 }
@@ -842,14 +859,28 @@ pub(in crate::app) fn extract_model_geometry(
     if let Some(tag) = render_tag.as_ref() {
         let render_dir = output.join("render");
         let game = Game::of(tag);
-        if matches!(game, Game::Halo3) && render_model_prefers_ass(tag) {
+        let prefers_ass = matches!(game, Game::Halo3) && render_model_prefers_ass(tag);
+        // Halo CE's tools read no ASS at all, so a target of Halo CE gets the
+        // JMS this tag also builds, one per permutation, rather than an ASS
+        // its tool.exe cannot import.
+        if prefers_ass && target.ass_version().is_none() {
+            notes.push(
+                "Halo CE has no ASS format, so this render model is written as JMS".to_owned(),
+            );
+        }
+        if prefers_ass && target.ass_version().is_some() {
             let version = ass_version_for(game, target, &mut notes);
-            let ass = AssFile::from_render_model(tag)?;
-            fs::create_dir_all(&render_dir)?;
-            let path = render_dir.join(format!("{stem}.render.ASS"));
-            let mut file = std::io::BufWriter::new(fs::File::create(&path)?);
-            ass.write_version(&mut file, version)?;
-            emitted.push(format!("render {}", path.display()));
+            let written = (|| -> anyhow::Result<String> {
+                let ass = AssFile::from_render_model(tag)?;
+                fs::create_dir_all(&render_dir)?;
+                let path = render_dir.join(format!("{stem}.render.ASS"));
+                write_buffered(&path, |file| {
+                    ass.write_version(file, version)?;
+                    Ok(())
+                })?;
+                Ok(format!("render {}", path.display()))
+            })();
+            record_part("render", written, &mut emitted, &mut skipped);
         } else if let Some(jms) = render_jms_for_skeleton.as_ref() {
             let written = write_jms_for_target(
                 jms,
@@ -859,8 +890,9 @@ pub(in crate::app) fn extract_model_geometry(
                 &format!("{stem}.render.jms"),
                 &output.join("models"),
                 &mut notes,
-            )?;
-            emitted.push(format!("render {}", display_paths(&written)));
+            )
+            .map(|written| format!("render {}", display_paths(&written)));
+            record_part("render", written, &mut emitted, &mut skipped);
         }
     }
 
@@ -868,20 +900,23 @@ pub(in crate::app) fn extract_model_geometry(
         Some(reference) => {
             match load_referenced_tag_from_source(source, reference, "collision_model", *b"coll") {
                 Ok(tag) => {
-                    let mut jms = collision_jms_for_game(&tag, skeleton)?;
-                    if let Some(skel) = campaign_evolved_skeleton.as_ref() {
-                        jms.reorient_for_campaign_evolved(skel);
-                    }
-                    let written = write_jms_for_target(
-                        &jms,
-                        Game::of(&tag),
-                        target,
-                        &output.join("collision"),
-                        &format!("{stem}.collision.jms"),
-                        &output.join("physics"),
-                        &mut notes,
-                    )?;
-                    emitted.push(format!("collision {}", display_paths(&written)));
+                    let written = (|| -> anyhow::Result<String> {
+                        let mut jms = collision_jms_for_game(&tag, skeleton)?;
+                        if let Some(skel) = campaign_evolved_skeleton.as_ref() {
+                            jms.reorient_for_campaign_evolved(skel);
+                        }
+                        let written = write_jms_for_target(
+                            &jms,
+                            Game::of(&tag),
+                            target,
+                            &output.join("collision"),
+                            &format!("{stem}.collision.jms"),
+                            &output.join("physics"),
+                            &mut notes,
+                        )?;
+                        Ok(format!("collision {}", display_paths(&written)))
+                    })();
+                    record_part("collision", written, &mut emitted, &mut skipped);
                 }
                 Err(error) => skipped.push(format!("collision: {error}")),
             }
@@ -896,16 +931,21 @@ pub(in crate::app) fn extract_model_geometry(
                     skipped.push("physics: Halo CE has no physics model".to_owned());
                 }
                 Ok(tag) => {
-                    let physics_dir = output.join("physics");
-                    fs::create_dir_all(&physics_dir)?;
-                    let mut jms = physics_jms_for_game(&tag, skeleton)?;
-                    if let Some(skel) = campaign_evolved_skeleton.as_ref() {
-                        jms.reorient_for_campaign_evolved(skel);
-                    }
-                    let path = physics_dir.join(format!("{stem}.physics.jms"));
-                    let mut file = std::io::BufWriter::new(fs::File::create(&path)?);
-                    jms.write(&mut file, target.jms_version())?;
-                    emitted.push(format!("physics {}", path.display()));
+                    let written = (|| -> anyhow::Result<String> {
+                        let physics_dir = output.join("physics");
+                        fs::create_dir_all(&physics_dir)?;
+                        let mut jms = physics_jms_for_game(&tag, skeleton)?;
+                        if let Some(skel) = campaign_evolved_skeleton.as_ref() {
+                            jms.reorient_for_campaign_evolved(skel);
+                        }
+                        let path = physics_dir.join(format!("{stem}.physics.jms"));
+                        write_buffered(&path, |file| {
+                            jms.write(file, target.jms_version())?;
+                            Ok(())
+                        })?;
+                        Ok(format!("physics {}", path.display()))
+                    })();
+                    record_part("physics", written, &mut emitted, &mut skipped);
                 }
                 Err(error) => skipped.push(format!("physics: {error}")),
             }
@@ -930,6 +970,23 @@ pub(in crate::app) fn extract_model_geometry(
     Ok(with_notes(message, &notes))
 }
 
+/// One part of a model's geometry, as written or as the reason it was not.
+///
+/// A part that fails to build or write is skipped, like one whose tag would not
+/// load, rather than ending the whole extraction: the parts before it are
+/// already on disk, and an error that hides them reports less than happened.
+fn record_part(
+    part: &str,
+    written: anyhow::Result<String>,
+    emitted: &mut Vec<String>,
+    skipped: &mut Vec<String>,
+) {
+    match written {
+        Ok(line) => emitted.push(line),
+        Err(error) => skipped.push(format!("{part}: {error:#}")),
+    }
+}
+
 pub(in crate::app) fn load_referenced_tag_from_source(
     source: &TagSource,
     reference: &str,
@@ -947,8 +1004,10 @@ pub(in crate::app) fn load_referenced_tag_from_source(
                 group_name: Some(extension.to_owned()),
                 location: TagEntryLocation::LooseFile(path.clone()),
             };
-            read_entry(source, &entry)
-                .map_err(|error| anyhow::anyhow!("read {} failed: {error}", path.display()))
+            // Flattened with the whole chain: `read_entry` already names the
+            // path in its outer context, and callers format with plain
+            // `{error}`, which would show only that and drop the cause.
+            read_entry(source, &entry).map_err(|error| anyhow::anyhow!("{error:#}"))
         }
         TagSource::SingleFile { path } => {
             let root = derive_tags_root(path)
@@ -1114,6 +1173,9 @@ pub(in crate::app) fn extract_animations_for_entry(
     if summary.skipped > 0 {
         let _ = write!(message, " ({} skipped)", summary.skipped);
     }
+    // The engine's notes say what was skipped and which names collided; a
+    // count alone gave the user nothing to act on.
+    message.push_str(&listed_summary("note(s)", &summary.warnings));
     Ok(message)
 }
 
@@ -1144,14 +1206,20 @@ fn extract_bsp_geometry(
         Game::Halo2 => {
             let path = output.join(format!("{stem}.ASS"));
             let ass = AssFile::from_scenario_structure_bsp_h2(tag)?;
-            ass.write_version(&mut std::io::BufWriter::new(fs::File::create(&path)?), 2)?;
+            write_buffered(&path, |file| {
+                ass.write_version(file, 2)?;
+                Ok(())
+            })?;
             vec![path]
         }
         _ => {
             let version = ass_version_for(source, target, &mut notes);
             let path = output.join(format!("{stem}.ASS"));
             let ass = AssFile::from_scenario_structure_bsp(tag)?;
-            ass.write_version(&mut std::io::BufWriter::new(fs::File::create(&path)?), version)?;
+            write_buffered(&path, |file| {
+                ass.write_version(file, version)?;
+                Ok(())
+            })?;
             vec![path]
         }
     };
@@ -1178,9 +1246,7 @@ pub(in crate::app) fn extract_scenario_geometry(
         entry.display_path,
         output.display(),
     );
-    if !summary.warnings.is_empty() {
-        let _ = write!(message, " ({} warning(s))", summary.warnings.len());
-    }
+    message.push_str(&listed_summary("warning(s)", &summary.warnings));
     if target != Game::of(&tag) {
         message.push_str(" — level geometry is written in this game's own form");
     }
@@ -1199,6 +1265,29 @@ mod tests {
     use crate::core::source::{TagEntry, TagEntryLocation, TagSource};
     use crate::core::tag_key::file_entry_key;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_part_that_fails_to_build_is_skipped_rather_than_ending_the_extraction() {
+        let (mut emitted, mut skipped) = (Vec::new(), Vec::new());
+        record_part("render", Ok("render a.jms".to_owned()), &mut emitted, &mut skipped);
+        record_part("collision", Err(anyhow::anyhow!("bad hull")), &mut emitted, &mut skipped);
+        assert_eq!(emitted, ["render a.jms"]);
+        assert_eq!(skipped, ["collision: bad hull"]);
+    }
+
+    #[test]
+    fn a_buffered_write_reaches_the_file_before_it_returns() {
+        let dir = std::env::temp_dir().join(format!("baboon-write-buffered-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.jms");
+        write_buffered(&path, |file| {
+            std::io::Write::write_all(file, b"content")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"content");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     /// A Halo CE or Halo 2 structure BSP extracts in its own game's form. The
     /// single-BSP export read every BSP with the Halo 3 reader, so it failed on
@@ -1233,13 +1322,9 @@ mod tests {
             .unwrap_or_else(|error| panic!("set {path} to {value:?}: {error}"));
     }
 
-    /// CE's collision hierarchy is node -> BSP index, with the node selecting
-    /// a region and the BSP index selecting one of that region's permutations.
-    /// The old generic export instead wrote the node name into the material
-    /// label, which made Model Setup show `pelvis` / `bip01` and left the
-    /// node-local hull at the origin. Exercise the complete synthetic tag path.
-    #[test]
-    fn halo1_collision_uses_region_permutation_names_and_gbxmodel_pose() {
+    /// A CE collision tag with one node, `bip01 pelvis`, holding one
+    /// triangle in the `base` permutation of region `body`.
+    fn single_triangle_ce_collision() -> TagFile {
         let mut tag = TagFile::new(test_definition_path(
             "haloce_mcc/model_collision_geometry.json",
         ))
@@ -1289,7 +1374,17 @@ mod tests {
                 point,
             );
         }
+        tag
+    }
 
+    /// CE's collision hierarchy is node -> BSP index, with the node selecting
+    /// a region and the BSP index selecting one of that region's permutations.
+    /// The old generic export instead wrote the node name into the material
+    /// label, which made Model Setup show `pelvis` / `bip01` and left the
+    /// node-local hull at the origin. Exercise the complete synthetic tag path.
+    #[test]
+    fn halo1_collision_uses_region_permutation_names_and_gbxmodel_pose() {
+        let tag = single_triangle_ce_collision();
         let skeleton = vec![blam_tags::JmsNode {
             name: "bip01 pelvis".to_owned(),
             parent: -1,
@@ -1310,6 +1405,29 @@ mod tests {
         assert_eq!(jms.vertices[0].position.x, 250.0);
         assert_eq!(jms.vertices[0].node_sets, [(0, 1.0)]);
         assert_eq!(jms.nodes[0].translation.x, 250.0);
+    }
+
+    /// The JMS lists the collision tag's nodes, so a vertex weight must index
+    /// that list even when the gbxmodel puts the same node elsewhere.
+    #[test]
+    fn a_collision_vertex_is_weighted_to_its_collision_node_when_the_skeleton_orders_nodes_differently() {
+        let tag = single_triangle_ce_collision();
+        let node = |name: &str, x: f32| blam_tags::JmsNode {
+            name: name.to_owned(),
+            parent: -1,
+            rotation: blam_tags::math::RealQuaternion::IDENTITY,
+            translation: blam_tags::math::RealPoint3d { x, y: 0.0, z: 0.0 },
+        };
+        let skeleton = vec![node("bip01", 0.0), node("bip01 pelvis", 250.0)];
+        let jms = halo1_collision_jms(&tag, Some(&skeleton)).expect("build CE collision JMS");
+
+        assert_eq!(jms.nodes.len(), 1);
+        assert_eq!(jms.nodes[0].name, "bip01 pelvis");
+        assert_eq!(jms.nodes[0].translation.x, 250.0);
+        assert_eq!(jms.vertices[0].position.x, 250.0);
+        for vertex in &jms.vertices {
+            assert_eq!(vertex.node_sets, [(0, 1.0)]);
+        }
     }
 
     #[test]
@@ -1407,16 +1525,16 @@ mod tests {
     /// Ignored by default — it needs a loose Halo 3 tag tree.
     ///
     /// Run with:
-    ///   H3_TAGS=~/Halo/halo3_mcc/tags \
+    ///   BLAM_TEST_H3EK=~/Halo/halo3_mcc/tags \
     ///     cargo test standalone_collision -- --ignored --nocapture
     #[test]
-    #[ignore = "requires a loose Halo 3 tag tree; set H3_TAGS"]
+    #[ignore = "requires a loose Halo 3 tag tree; set BLAM_TEST_H3EK"]
     fn standalone_collision_and_physics_export_is_posed_by_the_owning_model() {
-        let Ok(root) = std::env::var("H3_TAGS") else {
-            eprintln!("skipping: set H3_TAGS to a loose Halo 3 tags directory");
+        let root = crate::core::test_kits::h3ek_tags();
+        if !root.is_dir() {
+            eprintln!("skipping: set BLAM_TEST_H3EK to a Halo 3 kit's tags folder");
             return;
-        };
-        let root = PathBuf::from(root);
+        }
         let source = TagSource::LooseFolder {
             root: root.clone(),
             game: Some(GameId::Halo3),
@@ -1554,16 +1672,16 @@ mod tests {
     /// Ignored by default — it needs a loose Halo Reach tag tree.
     ///
     /// Run with:
-    ///   REACH_TAGS=~/Halo/haloreach_mcc/tags \
+    ///   BLAM_TEST_HREK=~/Halo/haloreach_mcc/tags \
     ///     cargo test animation_graph_without -- --ignored --nocapture
     #[test]
-    #[ignore = "requires a loose Halo Reach tag tree; set REACH_TAGS"]
+    #[ignore = "requires a loose Halo Reach tag tree; set BLAM_TEST_HREK"]
     fn animation_graph_without_its_own_rest_pose_borrows_the_owning_models() {
-        let Ok(root) = std::env::var("REACH_TAGS") else {
-            eprintln!("skipping: set REACH_TAGS to a loose Halo Reach tags directory");
+        let root = crate::core::test_kits::hrek_tags();
+        if !root.is_dir() {
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
-        };
-        let root = PathBuf::from(root);
+        }
         let source = TagSource::LooseFolder {
             root: root.clone(),
             game: Some(GameId::HaloReach),
@@ -1647,16 +1765,16 @@ mod tests {
     /// Ignored by default — it needs the shipped game.
     ///
     /// Run with:
-    ///   CE_ROOT="D:/SteamLibrary/steamapps/common/Halo Campaign Evolved" \
+    ///   BLAM_TEST_CE="D:/SteamLibrary/steamapps/common/Halo Campaign Evolved" \
     ///     cargo test ce_structure_bsp -- --ignored --nocapture
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_ROOT"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE"]
     fn ce_structure_bsp_and_scenario_export_geometry() {
-        let Ok(root) = std::env::var("CE_ROOT") else {
-            eprintln!("skipping: set CE_ROOT to the Campaign Evolved install root");
+        let root = crate::core::test_kits::ce_install();
+        if !root.is_dir() {
+            eprintln!("skipping: set BLAM_TEST_CE to the Campaign Evolved install root");
             return;
-        };
-        let root = PathBuf::from(root);
+        }
         let paks = crate::core::source::find_paks_dir(&root)
             .unwrap_or_else(|| panic!("no Paks dir under {}", root.display()));
 

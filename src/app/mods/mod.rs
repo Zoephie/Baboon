@@ -53,6 +53,10 @@ pub(in crate::app) struct ModsFeature {
     /// making the user retype it. Deliberately not persisted: it describes what
     /// this session has been working on, not a preference.
     pub(in crate::app) last_mod_export_name: Option<String>,
+    /// The workspace of each in-place save running on a worker, once per
+    /// save. Such a save holds a clone of every archive its workspace mounts
+    /// until it finishes, so an unmap refused meanwhile can name it.
+    pub(in crate::app) in_place_saves_running: Vec<KitId>,
 }
 
 /// What mods can be asked to do. Each names the workspace it was raised
@@ -135,8 +139,15 @@ impl Baboon {
                 // Kept for the next export in this session, so replacing a
                 // mod's files does not mean typing its name again.
                 self.mods.last_mod_export_name = Some(name);
-                if self.focus_navigation_kit(kit) {
-                    self.write_reviewed_mod(&snapshot, &included, &output, ctx);
+                // A kit that has gone closes the review as a finished write does.
+                if !self.focus_navigation_kit(kit)
+                    || self.write_reviewed_mod(&snapshot, &included, &output, ctx)
+                {
+                    self.dialogs.close::<ModExportDialog>();
+                } else if let Some(dialog) = self.dialogs.get_mut::<ModExportDialog>() {
+                    // Every failure is said on the status line; the review
+                    // keeps it too, beside the selection it was for.
+                    dialog.export_error = Some(self.model.status.clone());
                 }
             }
             ModsCommand::SaveReviewDiagnostic => self.save_review_diagnostic_to_picked_folder(),
@@ -163,9 +174,58 @@ mod tests {
             stop_asking: false,
         });
         app.remove_kit(closed);
+        let status_before = app.model.status.clone();
         app.apply_commands(&egui::Context::default());
         assert_eq!(app.model.active_kit_id(), first);
         assert!(app.mods.container_write_leases.is_empty());
+        // An unguarded overwrite would run on the focused kit and stop at the
+        // missing tag, leaving that on the status line; the guarded one does
+        // not start at all.
+        assert_eq!(app.model.status, status_before, "nothing ran for the closed workspace");
+    }
+
+    /// An export that fails leaves the review open with the reason in it, so
+    /// the selection is still there to retry with.
+    #[test]
+    fn a_failed_export_keeps_the_review_open_with_its_error() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        let folder = crate::core::test_kits::unique_temp_dir("failed-export-review");
+        let snapshot = CampaignProjectSnapshot {
+            game: "haloce_evolved".to_owned(),
+            source_path: PathBuf::new(),
+            selected_identity: None,
+            tabs: Vec::new(),
+            overlays: HashMap::new(),
+            history: Default::default(),
+            folders: Default::default(),
+        };
+        app.dialogs.open(ModExportDialog {
+            kit,
+            review_only: false,
+            snapshot: snapshot.clone(),
+            rows: Vec::new(),
+            name: "mymod".to_owned(),
+            folder: folder.clone(),
+            overwrite_acknowledged: false,
+            expanded: HashSet::new(),
+            diffs: HashMap::new(),
+            diffing: HashSet::new(),
+            controls_height: 0.0,
+            existing_cache: None,
+            export_error: None,
+        });
+        app.commands.send(ModsCommand::WriteReviewedMod {
+            kit,
+            name: "mymod".to_owned(),
+            snapshot: Box::new(snapshot),
+            included: HashSet::new(),
+            output: folder.join("mymod_P.utoc"),
+        });
+        app.apply_commands(&egui::Context::default());
+        let review = app.dialogs.get::<ModExportDialog>().expect("the review stays open");
+        assert_eq!(review.export_error.as_deref(), Some(app.model.status.as_str()));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// The same request for a workspace that is still open returns to it first,

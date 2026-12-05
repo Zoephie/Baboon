@@ -54,10 +54,8 @@ pub(super) fn export_text(list: &StringList, language: usize, syntax: &TextSynta
     if list.storage == Storage::HudMessages { return strings::hud_messages_file(&list.entries, syntax); }
     if language >= list.languages.len() { return Err("That language is no longer available".to_owned()); }
     if list.storage == Storage::Classic {
-        if list.entries.iter().any(|entry| entry.texts[0].as_deref().is_some_and(|text| text.contains("###END-STRING###"))) {
-            return Err("A string contains the file format's ###END-STRING### separator".to_owned());
-        }
-        return Ok(strings::ce_strings_file(list.entries.iter().map(|entry| entry.texts[0].as_deref().unwrap_or_default())));
+        // The engine refuses text the file format cannot carry back.
+        return strings::ce_strings_file(list.entries.iter().map(|entry| entry.texts[0].as_deref().unwrap_or_default()));
     }
     let mut ids = BTreeSet::new();
     let mut text = "[Strings]\r\n".to_owned();
@@ -193,7 +191,7 @@ mod tests {
         let (mut tag, syntax) = fixture(GameId::HaloCe);
         let list = strings::read_string_list(&tag).unwrap();
         let path = folder.join("ce.txt");
-        fs::write(&path, encode_text(&strings::ce_strings_file(["Second 日本語", "First |n line"])) ).unwrap();
+        fs::write(&path, encode_text(&strings::ce_strings_file(["Second 日本語", "First |n line"]).unwrap()) ).unwrap();
         let paths = text_paths(&list, Some(0), "unused", &path);
         let plan = plan(&list, &paths, ImportMode::Replace, &syntax).unwrap();
         assert_eq!((plan.updated, plan.added, plan.removed), (2, 0, 1));
@@ -211,7 +209,7 @@ mod tests {
         let (mut tag, syntax) = fixture(GameId::HaloCe);
         let list = strings::read_string_list(&tag).unwrap();
         let path = folder.join("ce.txt");
-        fs::write(&path, encode_text(&strings::ce_strings_file(["Appended one", "Appended two"]))).unwrap();
+        fs::write(&path, encode_text(&strings::ce_strings_file(["Appended one", "Appended two"]).unwrap())).unwrap();
         let paths = text_paths(&list, Some(0), "unused", &path);
         let plan = plan(&list, &paths, ImportMode::Amend, &syntax).unwrap();
         assert_eq!((plan.updated, plan.added, plan.removed), (0, 2, 0));

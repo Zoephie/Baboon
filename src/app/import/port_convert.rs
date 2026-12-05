@@ -218,6 +218,18 @@ pub(in crate::app) struct Included {
     pub(in crate::app) sources: Vec<PathBuf>,
     /// Those files as they were converted (`files_stamp`).
     pub(in crate::app) stamp: u64,
+    /// `cant_port` as [`Staged::refused`] looks it up, built on first use:
+    /// that runs for every visible Missing References row every frame, and
+    /// scanning the rows each time cost allocations per row per row.
+    pub(in crate::app) refused_index: std::sync::OnceLock<RefusedIndex>,
+}
+
+/// The identities of the tags Include These refused, and the stems of those
+/// whose type the kit's game names differently (matched by path alone).
+#[derive(Default)]
+pub(in crate::app) struct RefusedIndex {
+    exact: HashSet<String>,
+    renamed_stems: HashSet<String>,
 }
 
 /// What a staged conversion was converted from, checked on the Port worker
@@ -301,18 +313,25 @@ impl Staged {
     /// refused `crate.physics_model` doesn't mark `crate.model`; one whose
     /// type the kit's game names differently matches by path alone.
     pub(in crate::app) fn refused(&self, path: &str, names: &TagNameIndex) -> bool {
-        let wanted = key_identity(path);
-        let wanted_stem = key_identity(tag_path::without_extension(path));
-        self.included.as_ref().is_some_and(|part| {
-            part.cant_port.iter().any(|row| {
-                if key_identity(&row.path) == wanted {
-                    return true;
-                }
+        let Some(part) = self.included.as_ref() else {
+            return false;
+        };
+        // `names` is the window's kit's, which is the same on every call for
+        // one staged conversion, so the index built from it stays right.
+        let index = part.refused_index.get_or_init(|| {
+            let mut index = RefusedIndex::default();
+            for row in &part.cant_port {
+                index.exact.insert(key_identity(&row.path));
                 let renamed = tag_path::split_extension(&row.path)
                     .is_some_and(|(_, extension)| names.group_tag_for(extension).is_none());
-                renamed && key_identity(tag_path::without_extension(&row.path)) == wanted_stem
-            })
-        })
+                if renamed {
+                    index.renamed_stems.insert(key_identity(tag_path::without_extension(&row.path)));
+                }
+            }
+            index
+        });
+        index.exact.contains(&key_identity(path))
+            || index.renamed_stems.contains(&key_identity(tag_path::without_extension(path)))
     }
 }
 
@@ -515,6 +534,13 @@ impl Baboon {
             .collect();
         let cancel = Arc::new(AtomicBool::new(false));
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
+            // An Include These run for another source is of no use once
+            // this one stages: let go of it, which stops it, rather than
+            // leaving it converting the old source's references to the end.
+            if dialog.copy.including.as_ref().is_some_and(|including| *including != key) {
+                dialog.copy.including = None;
+                dialog.copy.include_stop = None;
+            }
             dialog.copy.staging = Some(key.clone());
             dialog.copy.stage_stop = Some(StopOnDrop(cancel.clone()));
             dialog.copy.review = None;
@@ -1137,6 +1163,37 @@ mod tests {
         app.dialogs.get::<TagImportDialog>().expect("Port Tags is open")
     }
 
+    /// Staging a new source lets go of an Include These run still converting
+    /// the previous source's references, which stops it.
+    #[test]
+    fn staging_another_source_stops_the_old_include_run() {
+        let source = LooseKit::new("port-include-superseded-source", "halo3_mcc");
+        source.write_mcc("objects\\weapons\\rifle\\rifle", "weapon", |_| {});
+        let destination = LooseKit::new("port-include-superseded-destination", "haloreach_mcc");
+        let mut app = app();
+        destination.install(&mut app);
+        app.model
+            .prefs
+            .editing_kit_paths
+            .insert(source.game.to_owned(), source.root.clone());
+        app.open_port_tags_dialog(None);
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
+            source.path("objects").display().to_string();
+        app.resolve_import_source(&ctx());
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        assert!(dialog(&app).stage_wanted());
+        let old_run = Arc::new(AtomicBool::new(false));
+        {
+            let dialog = app.dialogs.get_mut::<TagImportDialog>().unwrap();
+            dialog.copy.including = Some(StageKey { input: "an older source".to_owned(), ..StageKey::default() });
+            dialog.copy.include_stop = Some(StopOnDrop::new(old_run.clone()));
+        }
+        app.stage_conversion(&ctx());
+        assert!(old_run.load(std::sync::atomic::Ordering::Relaxed), "the old run was not stopped");
+        assert!(dialog(&app).copy.including.is_none());
+        pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
+    }
+
     /// Halo 3 tags picked in a Reach kit's Port Tags are converted into a
     /// staging folder, reviewed against the kit like a same-game source,
     /// and ported from there; the staging folder goes with the window.
@@ -1203,14 +1260,19 @@ mod tests {
         app.resolve_import_source(&ctx());
         pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
         let mine = dialog(&app).stage_key();
-        let mut elsewhere = mine.clone();
-        elsewhere.kit = KitId(mine.kit.0 + 1000);
-        elsewhere.target_game = "halo4_mcc".to_owned();
-        app.dialogs.get_mut::<TagImportDialog>().unwrap().copy.staging = Some(mine);
-        let late = Staged::for_test(elsewhere.clone(), None, Vec::new(), Vec::new());
-        assert!(app.handle_conversion_staged(elsewhere, Ok(late)));
-        assert!(dialog(&app).copy.staged.is_none(), "another kit's run is dropped");
-        assert!(dialog(&app).copy.staging.is_some(), "this window's own run is still awaited");
+        // Each part of the key on its own: changing both at once would pass
+        // with either ignored.
+        let mut other_kit = mine.clone();
+        other_kit.kit = KitId(mine.kit.0 + 1000);
+        let mut other_game = mine.clone();
+        other_game.target_game = "halo4_mcc".to_owned();
+        for elsewhere in [other_kit, other_game] {
+            app.dialogs.get_mut::<TagImportDialog>().unwrap().copy.staging = Some(mine.clone());
+            let late = Staged::for_test(elsewhere.clone(), None, Vec::new(), Vec::new());
+            assert!(app.handle_conversion_staged(elsewhere, Ok(late)));
+            assert!(dialog(&app).copy.staged.is_none(), "another kit's or game's run is dropped");
+            assert!(dialog(&app).copy.staging.is_some(), "this window's own run is still awaited");
+        }
     }
 
     /// A source tag saved after its conversion is converted again: picked
@@ -1470,16 +1532,20 @@ mod tests {
     /// Ports ODST's Engineer folder into a real Halo 3 kit as far as the
     /// review, under each Missing References option, and prints what it
     /// finds. Reads both kits only: nothing is written to either. Run with
-    /// `BLAM_TEST_H3EK` and `BLAM_TEST_H3ODSTEK` naming the kits' roots, and
-    /// `--ignored --nocapture`.
+    /// `BLAM_TEST_H3EK` and `BLAM_TEST_H3ODSTEK` naming the kits' `tags`
+    /// folders, as every kit variable does, and `--ignored --nocapture`.
     #[test]
     #[ignore = "a probe of real kits for a person to read"]
     fn probe_porting_odsts_engineer_into_halo_3() {
-        let (Ok(h3), Ok(odst)) = (std::env::var("BLAM_TEST_H3EK"), std::env::var("BLAM_TEST_H3ODSTEK")) else {
+        let h3 = crate::core::test_kits::h3ek_tags();
+        let Some(odst) = std::env::var_os("BLAM_TEST_H3ODSTEK").map(PathBuf::from) else {
+            eprintln!("skipping: set BLAM_TEST_H3ODSTEK to an ODST kit's tags folder");
             return;
         };
-        let h3 = PathBuf::from(h3).join("tags");
-        let odst = PathBuf::from(odst).join("tags");
+        if !h3.is_dir() || !odst.is_dir() {
+            eprintln!("skipping: set BLAM_TEST_H3EK and BLAM_TEST_H3ODSTEK to the kits' tags folders");
+            return;
+        }
         let folder = std::env::var("BABOON_PROBE_FOLDER").unwrap_or_else(|_| r"objects\characters\engineer".to_owned());
         let names = TagNameIndex::load_game(&locate_definitions_root(), GameId::Halo3).unwrap();
         let entries = crate::core::source::scan_folder_subtree_entries(&h3, Path::new("globals"), &names).unwrap();

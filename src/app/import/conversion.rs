@@ -151,11 +151,12 @@ pub(in crate::app) enum FolderConversionScope {
     },
     /// The cache tags whose name starts with `prefix`.
     ///
-    /// These land at their **own** path under the target's tags root, not at a
-    /// destination the user picks, and that is the whole reason references
-    /// survive: `convert_reference` carries a reference's path string across
-    /// untouched, so a tag written where the source said it lived is a tag every
-    /// other tag already points at correctly.
+    /// By default these land at their **own** path under the target's tags
+    /// root, and that is the whole reason references survive:
+    /// `convert_reference` carries a reference's path string across untouched,
+    /// so a tag written where the source said it lived is a tag every other tag
+    /// already points at correctly. A folder the user picks
+    /// ([`CacheDestination::Folder`]) is allowed, at that cost.
     CacheSubtree {
         /// `""` for the whole cache.
         prefix: String,
@@ -318,9 +319,16 @@ enum FileOutcome {
     Kept(PathBuf),
 }
 
+/// Whether reaching `done` of `total` moves the bar on by a whole percent (or
+/// finishes it). The scan steps once per file, and a kit has tens of thousands
+/// of them, so reporting every step floods the window for nothing it can draw.
+fn starts_a_new_percent(done: usize, total: usize) -> bool {
+    done >= total || done == 0 || done * 100 / total != (done - 1) * 100 / total
+}
+
 fn send_folder_conversion_progress(
     tx: &Sender<WorkerMessage>,
-    scope: &FolderConversionScope,
+    job: &FolderConversionJob,
     phase: &str,
     current: &str,
     processed: usize,
@@ -328,6 +336,14 @@ fn send_folder_conversion_progress(
     converted: usize,
     failed: usize,
 ) {
+    // A run the window has let go of (closed, or replaced by a newer one) has
+    // its cancel flag set. The message names no run, so letting it through
+    // would draw the old run's progress over the current one's until the old
+    // run next checks the flag, which can be minutes into one tag.
+    if job.cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let scope = &job.scope;
     let progress = FolderConversionProgress {
         phase: phase.to_owned(),
         current: current.to_owned(),
@@ -395,9 +411,12 @@ fn scan_folder_conversion_source(
                         route: Vec::new(),
                     }),
                 }
+                if !starts_a_new_percent(index + 1, total_files) {
+                    continue;
+                }
                 send_folder_conversion_progress(
                     tx,
-                    &job.scope,
+                    job,
                     "Scanning source folder",
                     &display,
                     index + 1,
@@ -428,7 +447,7 @@ fn scan_folder_conversion_source(
             );
             send_folder_conversion_progress(
                 tx,
-                &job.scope,
+                job,
                 "Scanning source folder",
                 prefix,
                 entries.len(),
@@ -454,10 +473,9 @@ pub(in crate::app) fn cache_entry_is_under(entry: &TagEntry, prefix: &str) -> bo
     if prefix.is_empty() {
         return true;
     }
-    let name = name.to_ascii_lowercase();
-    let prefix = prefix.to_ascii_lowercase();
-    let prefix = prefix.trim_end_matches(tag_path::SEPARATOR);
-    name == prefix || name.starts_with(&format!("{prefix}\\"))
+    // Compared in place: this runs over every entry of a cache, and lowering
+    // both strings and building the prefix allocated three times per entry.
+    tag_path::strip_folder_ignore_case(name, prefix).is_some()
 }
 
 pub(in crate::app) fn run_folder_conversion_job(
@@ -506,7 +524,7 @@ pub(in crate::app) fn run_folder_conversion_job(
     let mut landing_groups: HashMap<u32, Result<(u32, String), String>> = HashMap::new();
     send_folder_conversion_progress(
         tx,
-        &job.scope,
+        job,
         "Indexing native target layouts",
         "",
         0,
@@ -733,16 +751,32 @@ pub(in crate::app) fn run_folder_conversion_job(
                     })?;
                 }
             }
+            // The main tag is serialised before any companion is written, so
+            // the usual failure -- a tag that will not serialise -- leaves
+            // nothing behind. A companion that did not exist before is taken
+            // away again if the main tag still fails to land: on its own it is
+            // half of a pair.
+            draft
+                .tag
+                .write_to_bytes()
+                .map_err(|error| format!("Could not save {}: {error}", output.display()))?;
+            let mut created_companions = Vec::new();
             for (companion, path) in draft.companion_tags.iter().zip(&companion_outputs) {
+                let existed = path.exists();
                 companion
                     .tag
                     .write_atomic(path)
                     .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
+                if !existed {
+                    created_companions.push(path);
+                }
             }
-            draft
-                .tag
-                .write_atomic(&output)
-                .map_err(|error| format!("Could not save {}: {error}", output.display()))?;
+            if let Err(error) = draft.tag.write_atomic(&output) {
+                for path in created_companions {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(format!("Could not save {}: {error}", output.display()));
+            }
             let status = if native_layout_template.is_some() {
                 FolderConversionFileStatus::NativeLayout
             } else {
@@ -828,7 +862,7 @@ pub(in crate::app) fn run_folder_conversion_job(
                 });
                 send_folder_conversion_progress(
                     tx,
-                    &job.scope,
+                    job,
                     "Converting tags",
                     &source_label,
                     processed,
@@ -870,7 +904,7 @@ pub(in crate::app) fn run_folder_conversion_job(
         report.files.push(file_result);
         send_folder_conversion_progress(
             tx,
-            &job.scope,
+            job,
             "Converting tags",
             &source_label,
             processed,
@@ -880,7 +914,7 @@ pub(in crate::app) fn run_folder_conversion_job(
         );
     }
     if wants_outside_report && !report.cancelled {
-        let (outside, unresolved) = discover_outside_references(
+        let (outside, unresolved, cancelled) = discover_outside_references(
             job,
             &by_key,
             &converting,
@@ -893,6 +927,9 @@ pub(in crate::app) fn run_folder_conversion_job(
         );
         report.outside_references = outside;
         report.unresolved_references = unresolved;
+        // A Cancel during the walk leaves the list partial, and the report
+        // has to say so rather than offer it as everything the folder needs.
+        report.cancelled |= cancelled;
     }
     report
         .files
@@ -941,13 +978,15 @@ fn discover_outside_references(
     source_groups: &GameTagIndex,
     definitions_root: &Path,
     tx: &Sender<WorkerMessage>,
-) -> (Vec<OutsideReference>, BTreeSet<String>) {
+) -> (Vec<OutsideReference>, BTreeSet<String>, bool) {
     let mut unresolved = BTreeSet::new();
+    let mut cancelled = false;
     let mut found: Vec<OutsideReference> = Vec::new();
     let mut seen: HashSet<String> = converted.clone();
     let mut queue: VecDeque<DependencyRef> = seed_refs.into();
     while let Some(reference) = queue.pop_front() {
         if job.cancel.load(Ordering::Relaxed) {
+            cancelled = true;
             break;
         }
         let Some(entry) = by_key.get(&folded_cache_key(reference.group_tag, &reference.rel_path))
@@ -955,10 +994,10 @@ fn discover_outside_references(
             // Already broken where it came from — the 2011 build names tags that
             // were deleted before it shipped. Recorded so the hole in the
             // destination has an explanation that is not this import.
-            unresolved.insert(format!(
-                "{}.{}",
-                reference.rel_path,
-                group_tag_to_extension(reference.group_tag).unwrap_or("unknown")
+            unresolved.insert(unresolved_reference_name(
+                &reference.rel_path,
+                reference.group_tag,
+                source_groups,
             ));
             continue;
         };
@@ -979,7 +1018,7 @@ fn discover_outside_references(
         });
         send_folder_conversion_progress(
             tx,
-            &job.scope,
+            job,
             "Finding tags outside the folder",
             &entry.display_path,
             found.len(),
@@ -989,14 +1028,40 @@ fn discover_outside_references(
         );
         // Keep walking through it, whether or not the user ends up bringing it:
         // what *it* needs is part of the same answer.
-        if let Ok(tag) = read_entry(&job.source, entry) {
-            let mut refs = Vec::new();
-            collect_tag_dependency_refs(tag.root(), &mut refs);
-            queue.extend(refs);
+        // One that cannot be read ends the walk down its branch, and the count
+        // is short by whatever it needs, so it is named with the rest.
+        match read_entry(&job.source, entry) {
+            Ok(tag) => {
+                let mut refs = Vec::new();
+                collect_tag_dependency_refs(tag.root(), &mut refs);
+                queue.extend(refs);
+            }
+            Err(error) => {
+                unresolved.insert(format!(
+                    "{} (could not be read, so what it references is not counted: {error:#})",
+                    entry.display_path
+                ));
+            }
         }
     }
     found.sort_by(|left, right| left.display_path.cmp(&right.display_path));
-    (found, unresolved)
+    (found, unresolved, cancelled)
+}
+
+/// A missing tag's name as the source game spells it: its path and the
+/// extension that game gives the group.
+///
+/// The source's own names, not the cross-game table, which answers for one
+/// game per FOURCC (Halo CE's `smet` is a shader_transparent_meter, the
+/// table's a structure_meta).
+fn unresolved_reference_name(rel_path: &str, group_tag: u32, source_groups: &GameTagIndex) -> String {
+    let extension = source_groups
+        .by_tag
+        .get(&group_tag)
+        .map(String::as_str)
+        .or_else(|| group_tag_to_extension(group_tag))
+        .unwrap_or("unknown");
+    format!("{rel_path}.{extension}")
 }
 
 /// A cache key, folded so a reference and an entry that name the same tag agree.
@@ -1126,10 +1191,14 @@ fn target_destination_for_entry(
         (
             TagEntryLocation::Monolithic { name, .. },
             FolderConversionScope::CacheSubtree { destination, .. },
-        ) => destination.place(name),
+        ) => {
+            // A cache name carries no extension, so whatever follows its last
+            // dot is part of the name.
+            return destination_from_relative(destination.place(name), destination_root, landed, true);
+        }
         _ => return Err("Folder conversion cannot place this tag".to_owned()),
     };
-    destination_from_relative(relative, destination_root, landed)
+    destination_from_relative(relative, destination_root, landed, false)
 }
 
 /// Where a cache tag lands at its own path, as the run that brings outside
@@ -1142,14 +1211,30 @@ fn own_path_destination(
     let TagEntryLocation::Monolithic { name, .. } = &entry.location else {
         return Err("Folder conversion cannot place this tag".to_owned());
     };
-    destination_from_relative(CacheDestination::OwnPath.place(name), destination_root, landed)
+    destination_from_relative(CacheDestination::OwnPath.place(name), destination_root, landed, true)
+}
+
+/// `path` with `.extension` added to the end of its name.
+///
+/// For a name that has no extension yet: a cache tag's name may have dots of
+/// its own (`sky_1.0`), and `set_extension` would replace whatever follows the
+/// last of them, landing the tag at a path no reference names.
+pub(in crate::app) fn append_extension(path: PathBuf, extension: &str) -> PathBuf {
+    let mut named = path.into_os_string();
+    named.push(".");
+    named.push(extension);
+    PathBuf::from(named)
 }
 
 /// `relative` under `destination_root`, with the landed group's extension.
+///
+/// `extensionless` says `relative` is a bare tag name (a cache name), so the
+/// extension is added rather than swapped for the source file's own.
 fn destination_from_relative(
     relative: PathBuf,
     destination_root: &Path,
     landed: &Result<(u32, String), String>,
+    extensionless: bool,
 ) -> Result<PathBuf, String> {
     // The target game's own name for the group, which is its file extension.
     // The cross-game table answers for one game per FOURCC: Halo CE's `smet`
@@ -1159,14 +1244,11 @@ fn destination_from_relative(
     // destination itself, given the target's extension.
     let single = relative.as_os_str().is_empty();
     let mut output = normalize_conversion_path(&destination_root.join(relative));
-    if single {
+    if single || extensionless {
         // The destination has no extension yet, and its name may have dots
         // of its own (`sky_1.0`), so the extension goes on the end rather
         // than over whatever follows the last dot.
-        let mut named = output.into_os_string();
-        named.push(".");
-        named.push(extension);
-        output = PathBuf::from(named);
+        output = append_extension(output, extension);
     } else {
         output.set_extension(extension);
     }
@@ -1188,6 +1270,50 @@ mod tests {
     // the bare name ambiguous. Name the engine's explicitly: this scaffolding is a
     // copy of the engine's own, so it should key fields the way the engine does.
     use blam_tags::convert::clean_field_key;
+
+    /// A long scan reports once per whole percent and always reports its end,
+    /// rather than once per file.
+    #[test]
+    fn a_scan_reports_each_whole_percent_and_its_end() {
+        let reported = (1..=1000).filter(|&done| starts_a_new_percent(done, 1000)).count();
+        assert_eq!(reported, 100);
+        assert!(starts_a_new_percent(1000, 1000));
+        assert!(starts_a_new_percent(1, 3) && starts_a_new_percent(2, 3) && starts_a_new_percent(3, 3));
+    }
+
+    /// A run the window let go of sets its cancel flag, and from then on its
+    /// progress must not reach the window, which is showing a newer run.
+    #[test]
+    fn a_cancelled_run_sends_no_progress() {
+        let job = FolderConversionJob {
+            source: TagSource::LooseFolder {
+                root: PathBuf::from("source"),
+                game: Some(GameId::Halo3),
+                definitions_root: PathBuf::from("definitions"),
+            },
+            names: TagNameIndex::default(),
+            scope: FolderConversionScope::LooseSubtree {
+                source_rel_path: PathBuf::from("objects"),
+                destination_label: "objects".to_owned(),
+                destination_parent: PathBuf::from("destination"),
+            },
+            source_game: "halo3_mcc".to_owned(),
+            target_game: "haloreach_mcc".to_owned(),
+            target_tags_root: PathBuf::from("target"),
+            templates_root: None,
+            kit_roots: HashMap::new(),
+            accept_loss: false,
+            replace: ReplacePolicy::Never,
+            only: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let (tx, rx) = mpsc::channel();
+        send_folder_conversion_progress(&tx, &job, "Converting tags", "a", 1, 2, 1, 0);
+        assert!(matches!(rx.try_recv(), Ok(WorkerMessage::FolderConversionProgress(_))));
+        job.cancel.store(true, Ordering::Relaxed);
+        send_folder_conversion_progress(&tx, &job, "Converting tags", "b", 2, 2, 2, 0);
+        assert!(rx.try_recv().is_err());
+    }
 
     /// What a tag leaves behind is its audited losses, then each field the
     /// target has no place for, once per path rather than once per element,
@@ -1286,6 +1412,48 @@ mod tests {
             normalize_conversion_path(&found),
             normalize_conversion_path(&destination_root.join("objects/sky/clouds.bitmap")),
         );
+    }
+
+    #[test]
+    fn a_missing_tag_is_named_with_the_source_games_extension() {
+        let smet = u32::from_be_bytes(*b"smet");
+        let groups = GameTagIndex {
+            by_tag: HashMap::from([(smet, "shader_transparent_meter".to_owned())]),
+            by_name: HashMap::new(),
+        };
+        assert_eq!(
+            unresolved_reference_name(r"ui\meter", smet, &groups),
+            r"ui\meter.shader_transparent_meter"
+        );
+    }
+
+    #[test]
+    fn a_dotted_cache_name_keeps_its_dot_when_it_lands() {
+        let entry = TagEntry {
+            key: r"cache:bitm:objects\sky\sky_1.0".to_owned(),
+            display_path: r"objects\sky\sky_1.0.bitmap".to_owned(),
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            group_name: Some("bitmap".to_owned()),
+            location: TagEntryLocation::Monolithic {
+                name: r"objects\sky\sky_1.0".to_owned(),
+                group_tag: u32::from_be_bytes(*b"bitm"),
+            },
+        };
+        let landed = Ok((u32::from_be_bytes(*b"bitm"), "bitmap".to_owned()));
+        let destination_root = PathBuf::from("D:/HREK/tags");
+        let expected = normalize_conversion_path(&destination_root.join("objects/sky/sky_1.0.bitmap"));
+        let own = own_path_destination(&entry, &destination_root, &landed).expect("placed");
+        assert_eq!(normalize_conversion_path(&own), expected);
+        let scope = FolderConversionScope::CacheSubtree {
+            prefix: r"objects\sky".to_owned(),
+            entries: Vec::new(),
+            seed: CacheSeed::Folder,
+            destination: CacheDestination::OwnPath,
+        };
+        let placed =
+            target_destination_for_entry(&entry, &scope, Path::new(""), &destination_root, &landed)
+                .expect("placed");
+        assert_eq!(normalize_conversion_path(&placed), expected);
     }
 
     /// A cache tag lands at its own path, unless the user picked one.
@@ -1819,13 +1987,15 @@ mod tests {
     /// already missing from the build, because that list is the question the
     /// user answers and a gap in it is a gap they never see.
     ///
-    /// The destination here is an empty directory, so every tag refuses: a
+    /// The destination here is an empty directory, which keeps the test off
+    /// the user's real kit. On its own every tag would refuse there: a
     /// byte-order upgrade will not build a tag from the schema, and an empty
     /// kit ships no example of anything (see
-    /// `blam_tags::convert::analyze_conversion_inner`). That is deliberate. It
-    /// keeps the test off the user's real kit, and the scope and reporting this
-    /// is about happen either way — a tag names what it needs whether or not
-    /// it converts.
+    /// `blam_tags::convert::analyze_conversion_inner`). So the tags take their
+    /// layouts from a Reach kit (`BLAM_TEST_HREK`) when one is set, which is
+    /// what lets some write and the dangling-reference check see anything.
+    /// Without it the scope and count checks still run, and the dangling check
+    /// says it was skipped rather than passing over nothing.
     #[test]
     fn a_cache_folder_import_converts_the_folder_and_reports_what_it_reaches() {
         let (Some(cache_root), definitions) = (reach_x360_cache_root(), locate_definitions_root())
@@ -1877,6 +2047,7 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&target_tags).unwrap();
+        let templates_root = Some(crate::core::test_kits::hrek_tags()).filter(|root| root.is_dir());
 
         let run = |seed: CacheSeed| {
             let (tx, _rx) = mpsc::channel();
@@ -1895,7 +2066,7 @@ mod tests {
                     source_game: "haloreach_mcc".to_owned(),
                     target_game: "haloreach_mcc".to_owned(),
                     target_tags_root: target_tags.clone(),
-                    templates_root: None,
+                    templates_root: templates_root.clone(),
                     kit_roots: HashMap::new(),
                     accept_loss: false,
                     replace: ReplacePolicy::Always,
@@ -2023,6 +2194,16 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&target_tags);
         let _ = folder_keys;
+        // With nothing written there is nothing to read references from, and
+        // the check below would pass over an empty list.
+        if written.is_empty() {
+            assert!(
+                templates_root.is_none(),
+                "no tag wrote even with the Reach kit's layouts to start from"
+            );
+            eprintln!("skipping the dangling-reference check: set BLAM_TEST_HREK so tags can write");
+            return;
+        }
         assert!(
             dangling.is_empty(),
             "{} reference(s) nobody accounted for: {:?}",
