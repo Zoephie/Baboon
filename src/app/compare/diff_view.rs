@@ -339,9 +339,9 @@ fn paint_fitted(
     } else {
         let measure = |text: &str| measure(painter, text, &font);
         let shown = if keep_end {
-            super::tag_compare::truncate_start(text, width, measure)
+            crate::app::ui_kit::text_fit::truncate_start(text, width, measure)
         } else {
-            super::tag_compare::truncate_end(text, width, measure)
+            crate::app::ui_kit::text_fit::truncate_end(text, width, measure)
         };
         let cut = shown != text;
         (painter.layout_no_wrap(shown, font, color), cut)

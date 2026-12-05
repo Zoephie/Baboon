@@ -23,6 +23,7 @@ pub(in crate::app) use table_header::*;
 mod dropdown;
 pub(in crate::app) mod wheel;
 pub(in crate::app) mod window_header;
+pub(in crate::app) mod text_fit;
 mod texture;
 pub(in crate::app) use texture::load_png_texture;
 pub(in crate::app) mod review_rows;
