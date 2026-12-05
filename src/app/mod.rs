@@ -267,14 +267,21 @@ impl Baboon {
     ) -> Self {
         let storage = crate::core::storage::initialize();
         Self::configure_context(&cc.egui_ctx);
-        let (prefs, prefs_notice) = load_gui_prefs();
-        let terminal_open_games = load_terminal_open_games();
+        let StoredPrefs {
+            prefs,
+            notice: prefs_notice,
+            terminal_open_games,
+            first_run_complete,
+            writes_blocked: prefs_writes_blocked,
+        } = load_stored_prefs();
         let suppress_startup_popups = startup_arguments.suppresses_startup_popups();
-        let first_run_pending = !load_first_run_complete();
+        let first_run_pending = !first_run_complete;
         let first_run_wizard = (!suppress_startup_popups && first_run_pending)
             .then(|| FirstRunWizardState::new(storage.mode, &prefs));
         let (theme, slot) = prefs.active_theme(cc.egui_ctx.system_theme());
-        crate::app::ui_kit::apply_theme(theme, slot);
+        // A chosen theme that could not be applied says so once, here: every
+        // later frame applies the same id and slot, which raises no status.
+        let theme_status = crate::app::ui_kit::apply_theme(theme, slot);
         cc.egui_ctx.set_theme(crate::app::ui_kit::style::egui_theme());
         cc.egui_ctx.set_visuals(foundation_visuals());
         let names = TagNameIndex::load_from_definitions(&locate_definitions_root());
@@ -308,7 +315,8 @@ impl Baboon {
             last_opened_windows,
         );
         app.shell.first_run_pending = first_run_pending;
-        if let Some(notice) = prefs_notice {
+        app.shell.prefs_writes_blocked = prefs_writes_blocked;
+        if let Some(notice) = prefs_notice.or(theme_status) {
             app.model.status = notice;
         }
         // Before setup chooses a storage location, `data_path` means the
@@ -456,6 +464,7 @@ impl Baboon {
                 pending_copy: None,
                 undo: None,
                 undoing: false,
+                undoing_kit: None,
                 undo_lost: false,
                 undo_held: None,
             },
@@ -472,6 +481,7 @@ impl Baboon {
                 next_container_lease: 0,
                 pending_chimp_remounts: Vec::new(),
                 last_mod_export_name: None,
+                in_place_saves_running: Vec::new(),
             },
             export: ExportFeature {
                 container_dump_job: None,
@@ -532,6 +542,7 @@ impl Baboon {
                 restored_active_kit: None,
                 prefs_next_check_at: 0.0,
                 first_run_pending: false,
+                prefs_writes_blocked: false,
                 blender_icon: load_ico_texture(
                     ctx,
                     "blender_icon",
@@ -630,10 +641,3 @@ fn editing_kit_path_inputs(prefs: &GuiPrefs) -> HashMap<String, String> {
     inputs
 }
 
-fn hex_bytes(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(" ")
-}

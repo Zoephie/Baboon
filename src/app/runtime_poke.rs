@@ -2,8 +2,11 @@
 //!
 //! This module intentionally implements constrained patching, not tag
 //! injection. It can alter bytes in allocations the game already owns, but it
-//! never allocates remote memory, changes page protection, resizes a block or
-//! data payload, or registers a new tag.
+//! never allocates remote memory, resizes a block or data payload, or
+//! registers a new tag, and it refuses any destination that is not already
+//! writable. It cannot promise the page protection never changes: a region
+//! can be re-protected between the check and the write, and the system's
+//! cross-process write may itself lift a read-only page for the copy.
 //!
 //! Everything above `platform` — the profiles, the planner, the transaction
 //! engine — is plain byte work, but only the Windows `platform` drives it
@@ -40,7 +43,7 @@ const STRING_ID_SET_ZERO_BUILTIN_COUNT: u32 = 1_068;
 pub(in crate::app) struct RuntimeBuildProfile {
     pub(in crate::app) label: &'static str,
     /// Recorded with the measurement, never consulted: see [`PROFILES`].
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "recorded with the measurement, never consulted")]
     host_sha256: &'static str,
     dll_sha256: &'static str,
     tag_table_pointer_rva: u64,
@@ -217,7 +220,12 @@ struct StringIdRegistry {
 impl RuntimeStringIdIndex {
     fn resolve(&self, name: &str) -> Result<u32, String> {
         let Some(normalized) = normalize_string_id_name(name)? else {
-            return Ok(u32::MAX);
+            // An empty name is the null id, 0xFFFFFFFF, unless the running
+            // game registered the empty string under an id of its own: the
+            // registry parser accepts that name, and then the live encoding
+            // of an empty string id is that id, so writing the null value
+            // would neither clear a label nor match a shipped empty one.
+            return Ok(self.by_name.get(b"".as_slice()).copied().unwrap_or(u32::MAX));
         };
         self.by_name.get(&normalized).copied().ok_or_else(|| {
             let normalized = String::from_utf8_lossy(&normalized);
@@ -386,7 +394,10 @@ fn checked_index(base: u64, index: usize, stride: usize) -> Result<u64, String> 
     checked_add(base, offset)
 }
 
-fn runtime_name_pool_bounds(pointers: &[u64]) -> Result<Option<(u64, usize)>, String> {
+/// The page-aligned span to read every tag name from in one go: from the
+/// lowest name pointer to `MAX_RUNTIME_NAME` past the highest, but never past
+/// `limit`, the end of the committed region that holds the highest pointer.
+fn runtime_name_pool_bounds(pointers: &[u64], limit: u64) -> Result<Option<(u64, usize)>, String> {
     let Some(minimum) = pointers.iter().copied().min() else {
         return Ok(None);
     };
@@ -399,6 +410,7 @@ fn runtime_name_pool_bounds(pointers: &[u64]) -> Result<Option<(u64, usize)>, St
         .checked_add(RUNTIME_PAGE_SIZE - 1)
         .ok_or_else(|| "runtime pointer arithmetic overflow".to_owned())?
         & !(RUNTIME_PAGE_SIZE - 1);
+    let end = end.min(limit);
     let length = usize::try_from(
         end.checked_sub(start)
             .ok_or_else(|| "runtime pointer arithmetic overflow".to_owned())?,
@@ -427,6 +439,12 @@ fn runtime_name_from_pool(pool_start: u64, pool: &[u8], pointer: u64) -> Result<
         .map_err(|_| "runtime tag name is not UTF-8".to_owned())
 }
 
+/// The segment (top nibble) and byte offset of an encoded runtime offset.
+///
+/// The byte offset is the whole encoded value times four, segment bits
+/// included, so `0x1000_0003` is segment 1 plus `0x4000_000C`. That is not a
+/// missed mask: the game's segment bases are pre-biased to cancel the segment
+/// bits, which the live address in this module's tests bears out.
 fn encoded_offset_parts(encoded: u32) -> Result<(usize, u64), String> {
     if encoded == u32::MAX {
         return Err("null encoded runtime offset".to_owned());
@@ -541,21 +559,33 @@ fn field_path(parent: &str, field: TagField<'_>) -> String {
     }
 }
 
-fn field_span(st: TagStruct<'_>, field: TagField<'_>) -> Result<(usize, usize), String> {
-    let start = field.definition().offset() as usize;
-    if start > st.size() {
-        return Err(format!("schema offset is outside {}", st.name()));
-    }
-    let end = st
+/// Every field's `(offset, length)` in `st`, in `fields_all` order. A field
+/// runs to the next larger offset of any field, or to the struct's end. The
+/// offsets are sorted once per struct so each field is a binary search, not a
+/// scan of every other field.
+fn field_spans(st: TagStruct<'_>) -> Result<Vec<(usize, usize)>, String> {
+    let size = st.size();
+    let offsets: Vec<usize> = st
         .fields_all()
-        .map(|other| other.definition().offset() as usize)
-        .filter(|&offset| offset > start)
-        .min()
-        .unwrap_or(st.size());
-    if end < start || end > st.size() {
-        return Err(format!("schema field size is invalid in {}", st.name()));
-    }
-    Ok((start, end - start))
+        .map(|field| field.definition().offset() as usize)
+        .collect();
+    let mut sorted = offsets.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    offsets
+        .iter()
+        .map(|&start| {
+            if start > size {
+                return Err(format!("schema offset is outside {}", st.name()));
+            }
+            let next = sorted.partition_point(|&offset| offset <= start);
+            let end = sorted.get(next).copied().unwrap_or(size);
+            if end > size {
+                return Err(format!("schema field size is invalid in {}", st.name()));
+            }
+            Ok((start, end - start))
+        })
+        .collect()
 }
 
 fn raw_span<'a>(st: TagStruct<'a>, start: usize, length: usize) -> Result<&'a [u8], String> {
@@ -571,12 +601,12 @@ fn probe_inline_scalars(
     parent_path: &str,
     compared: &mut usize,
 ) -> Result<(), String> {
-    for field in baseline.fields_all() {
+    let spans = field_spans(baseline)?;
+    for (field, (offset, span)) in baseline.fields_all().zip(spans) {
         if *compared >= 2 {
             break;
         }
         let path = field_path(parent_path, field);
-        let (offset, span) = field_span(baseline, field)?;
         let field_address = checked_add(live_address, offset as u64)?;
         match field.field_type() {
             TagFieldType::Struct => {
@@ -621,7 +651,10 @@ fn probe_inline_scalars(
             | TagFieldType::Terminator => {}
             _ => {
                 let shipped = raw_span(baseline, offset, span)?;
-                if shipped.is_empty() {
+                // Zeroed flags and pads lead many roots, and zeroed memory
+                // matches them whatever it holds, so only a non-zero value
+                // can tell this tag apart from some other allocation.
+                if shipped.iter().all(|&byte| byte == 0) {
                     continue;
                 }
                 let live = memory.read(field_address, span)?;
@@ -1238,10 +1271,36 @@ fn undo_transaction<M: RuntimeWriteMemory + ?Sized>(
     })
 }
 
+/// Reads the running game's string-id index on demand.
+type LoadStringIds<'a> = &'a dyn Fn() -> Result<Arc<RuntimeStringIdIndex>, String>;
+
+/// The running game's string ids, read the first time a planned value needs
+/// them. Reading the registry is tens of megabytes and can fail for reasons
+/// that have nothing to do with a scalar or reference edit, so an edit that
+/// writes no string id never pays for it or fails on it.
+struct LazyStringIds<'a> {
+    load: LoadStringIds<'a>,
+    loaded: Option<Arc<RuntimeStringIdIndex>>,
+}
+
+impl<'a> LazyStringIds<'a> {
+    fn new(load: LoadStringIds<'a>) -> Self {
+        Self { load, loaded: None }
+    }
+
+    fn get(&mut self) -> Result<Arc<RuntimeStringIdIndex>, String> {
+        let index = match self.loaded.take() {
+            Some(index) => index,
+            None => (self.load)()?,
+        };
+        Ok(Arc::clone(self.loaded.insert(index)))
+    }
+}
+
 struct Planner<'a> {
     memory: &'a dyn RuntimeMemory,
     index: &'a RuntimeTagIndex,
-    string_ids: &'a RuntimeStringIdIndex,
+    string_ids: LazyStringIds<'a>,
     prior: Option<&'a LastPoke>,
     patches: Vec<PokePatch>,
     /// Every populated shipped reference the walk passed, for the survey
@@ -1304,14 +1363,16 @@ impl Planner<'_> {
         if baseline_fields.len() != edited_fields.len() {
             return Err(format!("schema mismatch at {parent_path}"));
         }
-        for (before_field, after_field) in baseline_fields.into_iter().zip(edited_fields) {
+        let spans = field_spans(baseline)?;
+        for ((before_field, after_field), (offset, span)) in
+            baseline_fields.into_iter().zip(edited_fields).zip(spans)
+        {
             if before_field.field_type() != after_field.field_type()
                 || before_field.definition().offset() != after_field.definition().offset()
             {
                 return Err(format!("schema mismatch at {parent_path}"));
             }
             let path = field_path(parent_path, before_field);
-            let (offset, span) = field_span(baseline, before_field)?;
             let field_address = checked_add(live_address, offset as u64)?;
             match before_field.field_type() {
                 TagFieldType::Struct => {
@@ -1352,11 +1413,12 @@ impl Planner<'_> {
                     let after = string_id_text(after_field)?;
                     if before != after {
                         self.writes_string_ids = true;
+                        let string_ids = self.string_ids.get()?;
                         append_string_id_patch(
                             self.memory,
                             &mut self.patches,
                             self.prior,
-                            self.string_ids,
+                            &string_ids,
                             field_address,
                             &before,
                             &after,
@@ -1856,7 +1918,7 @@ fn compile_plan(
     memory: &dyn RuntimeMemory,
     profile: RuntimeBuildProfile,
     index: &RuntimeTagIndex,
-    string_ids: &RuntimeStringIdIndex,
+    string_ids: LoadStringIds<'_>,
     baseline: &TagFile,
     edited: &TagFile,
     tag_path: &str,
@@ -1880,7 +1942,7 @@ fn compile_plan(
     let mut planner = Planner {
         memory,
         index,
-        string_ids,
+        string_ids: LazyStringIds::new(string_ids),
         prior,
         patches: Vec::new(),
         surveyed_references: Vec::new(),
@@ -1889,6 +1951,14 @@ fn compile_plan(
         writes_string_ids: false,
     };
     planner.plan(baseline.root(), edited.root(), root_address)?;
+    // A plan that restores a previous poke's string id writes one without
+    // resolving a name, but it is still refused if the registry is rebuilt
+    // before the write, so it records the registry state too.
+    let string_id_registry = if planner.writes_string_ids {
+        planner.string_ids.get()?.registry.clone()
+    } else {
+        None
+    };
     planner
         .patches
         .sort_by_key(|patch| (patch.address, patch.edited.len()));
@@ -1930,10 +2000,7 @@ fn compile_plan(
         patches: planner.patches,
         chain_originals,
         reference_targets: planner.reference_targets,
-        string_id_registry: planner
-            .writes_string_ids
-            .then(|| string_ids.registry.clone())
-            .flatten(),
+        string_id_registry,
     })
 }
 
@@ -1973,7 +2040,7 @@ mod platform {
     use std::mem::size_of;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, OnceLock};
-    use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_BAD_LENGTH, FILETIME, HANDLE};
     use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W,
@@ -2011,7 +2078,7 @@ mod platform {
         }
     }
 
-    struct ProcessMemory {
+    pub(super) struct ProcessMemory {
         handle: OwnedHandle,
         identity: RuntimeIdentity,
         profile: RuntimeBuildProfile,
@@ -2147,7 +2214,13 @@ mod platform {
         }
 
         fn is_writable(&self, address: u64, length: usize) -> Result<bool, String> {
-            self.query_region(address, length, true).map(|_| true)
+            // A committed page that is merely read-only is an answer, not a
+            // failure: the callers name the field it belongs to.
+            match self.query_region(address, length, true) {
+                Ok(()) => Ok(true),
+                Err(error) if error == DESTINATION_NOT_WRITABLE => Ok(false),
+                Err(error) => Err(error),
+            }
         }
 
         fn resolve_offset(&self, encoded: u32) -> Result<u64, String> {
@@ -2161,26 +2234,41 @@ mod platform {
         }
     }
 
+    /// What `query_region` reports for a committed page that cannot be
+    /// written, so `is_writable` can tell it from a page that cannot be read.
+    const DESTINATION_NOT_WRITABLE: &str = "runtime destination is not writable";
+
     impl ProcessMemory {
+        /// The committed region that holds `address`, and where it ends.
+        fn committed_region(&self, address: u64) -> Result<(MEMORY_BASIC_INFORMATION, u64), String> {
+            let mut info = MEMORY_BASIC_INFORMATION::default();
+            let queried = remote_pointer(address)?;
+            // SAFETY: `info` is a live local of the size passed, as the
+            // call requires; the queried address is only an input.
+            let returned = unsafe {
+                VirtualQueryEx(
+                    self.handle.0,
+                    Some(queried),
+                    &mut info,
+                    size_of::<MEMORY_BASIC_INFORMATION>(),
+                )
+            };
+            if returned == 0 || info.State != MEM_COMMIT {
+                return Err("runtime pointer references uncommitted memory".to_owned());
+            }
+            let base = info.BaseAddress as usize as u64;
+            let region_end = checked_add(base, info.RegionSize as u64)?;
+            if region_end <= address {
+                return Err("invalid runtime memory region".to_owned());
+            }
+            Ok((info, region_end))
+        }
+
         fn query_region(&self, address: u64, length: usize, write: bool) -> Result<(), String> {
             let end = checked_add(address, length as u64)?;
             let mut cursor = address;
             while cursor < end {
-                let mut info = MEMORY_BASIC_INFORMATION::default();
-                let queried = remote_pointer(cursor)?;
-                // SAFETY: `info` is a live local of the size passed, as the
-                // call requires; the queried address is only an input.
-                let returned = unsafe {
-                    VirtualQueryEx(
-                        self.handle.0,
-                        Some(queried),
-                        &mut info,
-                        size_of::<MEMORY_BASIC_INFORMATION>(),
-                    )
-                };
-                if returned == 0 || info.State != MEM_COMMIT {
-                    return Err("runtime pointer references uncommitted memory".to_owned());
-                }
+                let (info, region_end) = self.committed_region(cursor)?;
                 let protection = info.Protect;
                 if protection.contains(PAGE_GUARD) || protection.contains(PAGE_NOACCESS) {
                     return Err("runtime pointer references inaccessible memory".to_owned());
@@ -2195,12 +2283,7 @@ mod platform {
                     .iter()
                     .any(|allowed| protection.contains(*allowed))
                 {
-                    return Err("runtime destination is not writable".to_owned());
-                }
-                let base = info.BaseAddress as usize as u64;
-                let region_end = checked_add(base, info.RegionSize as u64)?;
-                if region_end <= cursor {
-                    return Err("invalid runtime memory region".to_owned());
+                    return Err(DESTINATION_NOT_WRITABLE.to_owned());
                 }
                 cursor = region_end.min(end);
             }
@@ -2277,12 +2360,29 @@ mod platform {
     }
 
     fn modules(process_id: u32) -> Result<Vec<ModuleInfo>, String> {
-        // SAFETY: no pointers are passed; the returned handle is owned by
-        // `OwnedHandle`, which closes it.
-        let snapshot = OwnedHandle(unsafe {
-            CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, process_id)
-                .map_err(|error| format!("could not enumerate game modules: {error}"))?
-        });
+        // Toolhelp documents that a module snapshot fails with
+        // ERROR_BAD_LENGTH while the target is loading or unloading modules,
+        // and that the caller should try again. A mission load does exactly
+        // that, and it is when a poke is most likely.
+        const ATTEMPTS: u32 = 5;
+        let mut attempt = 1;
+        let snapshot = loop {
+            // SAFETY: no pointers are passed; the returned handle is owned by
+            // `OwnedHandle`, which closes it.
+            let result = unsafe {
+                CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, process_id)
+            };
+            match result {
+                Ok(handle) => break OwnedHandle(handle),
+                Err(error)
+                    if error.code() == ERROR_BAD_LENGTH.to_hresult() && attempt < ATTEMPTS =>
+                {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => return Err(format!("could not enumerate game modules: {error}")),
+            }
+        };
         let mut entry = MODULEENTRY32W {
             dwSize: size_of::<MODULEENTRY32W>() as u32,
             ..Default::default()
@@ -2424,7 +2524,11 @@ mod platform {
         let mut bytes = Vec::new();
         let mut cursor = address;
         while bytes.len() < MAX_RUNTIME_NAME {
-            let chunk = memory.read(cursor, 64)?;
+            // Never ask past the end of the region: a name that ends within
+            // one chunk of it is readable, the bytes after it may not be.
+            let (_, region_end) = memory.committed_region(cursor)?;
+            let available = usize::try_from(region_end - cursor).unwrap_or(usize::MAX);
+            let chunk = memory.read(cursor, available.min(64))?;
             if let Some(end) = chunk.iter().position(|&byte| byte == 0) {
                 bytes.extend_from_slice(&chunk[..end]);
                 return String::from_utf8(bytes)
@@ -2491,15 +2595,37 @@ mod platform {
             });
         }
         let pointers: Vec<u64> = pending.iter().map(|tag| tag.name_pointer).collect();
-        let name_pool = runtime_name_pool_bounds(&pointers)?.and_then(|(start, length)| {
-            memory.read(start, length).ok().map(|bytes| (start, bytes))
-        });
+        // The last name usually sits near the end of its allocation, so the
+        // pool stops where the region holding it does rather than reading
+        // into memory that may not be committed.
+        let pool_limit = pointers
+            .iter()
+            .copied()
+            .max()
+            .filter(|&maximum| maximum != 0)
+            .and_then(|maximum| memory.committed_region(maximum).ok())
+            .map_or(u64::MAX, |(_, region_end)| region_end);
+        let name_pool = match runtime_name_pool_bounds(&pointers, pool_limit)? {
+            Some((start, length)) => match memory.read(start, length) {
+                Ok(bytes) => Some((start, bytes)),
+                Err(error) => {
+                    eprintln!(
+                        "Runtime tag-name pool is unreadable ({error}); reading names one at a time"
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
         let mut tags = Vec::with_capacity(used);
         for pending in pending {
-            let path = match &name_pool {
-                Some((start, bytes)) => {
-                    runtime_name_from_pool(*start, bytes, pending.name_pointer)?
-                }
+            // A name the pool cannot hold whole (one that runs past its
+            // region) is read on its own instead.
+            let pooled = name_pool.as_ref().and_then(|(start, bytes)| {
+                runtime_name_from_pool(*start, bytes, pending.name_pointer).ok()
+            });
+            let path = match pooled {
+                Some(path) => path,
                 None => read_c_string(memory, pending.name_pointer)?,
             };
             let handle = (u32::from(pending.salt) << 16) | pending.index as u32;
@@ -2565,7 +2691,10 @@ mod platform {
             let Ok(baseline) = read_entry(source, entry) else {
                 continue;
             };
-            if validate_baseline_sample(memory, index, live, &baseline)? {
+            // Another tag only corroborates the index. One that is resident
+            // but unpopulated, or changed at runtime, fails to corroborate it;
+            // it must not block poking this tag.
+            if let Ok(true) = validate_baseline_sample(memory, index, live, &baseline) {
                 groups.insert(entry.group_tag);
                 validated += 1;
             }
@@ -2735,7 +2864,7 @@ mod platform {
         }
         validate_poke_structure(baseline.root(), edited.root(), "")?;
         let (memory, _) = attach(false)?;
-        let string_ids = runtime_string_id_index(&memory)?;
+        let string_ids = || runtime_string_id_index(&memory);
         if let Some(index) = cached_index(&memory.identity) {
             match compile_plan(
                 &memory,
@@ -2822,6 +2951,40 @@ mod platform {
         undo_transaction(&memory, &last.plan.patches, &last.originals)
     }
 
+    /// Memory access to this very process, for exercising the real read,
+    /// write and protection checks on buffers a test controls. It addresses
+    /// no game, so the profile and tag table are placeholders never read.
+    #[cfg(test)]
+    pub(super) fn current_process_memory() -> Result<ProcessMemory, String> {
+        use windows::Win32::System::Threading::GetCurrentProcessId;
+        // SAFETY: no pointers are passed; the returned handle is owned by
+        // `OwnedHandle`, which closes it.
+        let (process_id, handle) = unsafe {
+            let process_id = GetCurrentProcessId();
+            let handle = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION
+                    | PROCESS_VM_READ
+                    | PROCESS_VM_WRITE
+                    | PROCESS_VM_OPERATION,
+                false,
+                process_id,
+            )
+            .map_err(|error| format!("could not open this process: {error}"))?;
+            (process_id, OwnedHandle(handle))
+        };
+        Ok(ProcessMemory {
+            handle,
+            identity: RuntimeIdentity {
+                process_id,
+                creation_time: 0,
+                module_base: 0,
+                tag_table: 0,
+            },
+            profile: CU2_PROFILE,
+            segment_table: 0,
+        })
+    }
+
     #[cfg(test)]
     pub(super) fn manual_read_only_discovery() -> Result<usize, String> {
         let (memory, _) = attach(false)?;
@@ -2834,8 +2997,12 @@ mod platform {
         let index = runtime_string_id_index(&memory)?;
         let warthog = index.resolve("warthog_d")?;
         let fork = index.resolve("fork_d")?;
+        let empty = match index.by_name.get(b"".as_slice()) {
+            Some(id) => format!("0x{id:08X}"),
+            None => "not registered".to_owned(),
+        };
         Ok(format!(
-            "{} registered string ids; warthog_d=0x{warthog:08X}; fork_d=0x{fork:08X}; all {} built-ins cross-checked",
+            "{} registered string ids; warthog_d=0x{warthog:08X}; fork_d=0x{fork:08X}; empty name {empty}; all {} built-ins cross-checked",
             index.by_name.len(),
             STRING_ID_BUILTIN_COUNT
         ))
@@ -2950,8 +3117,6 @@ impl Baboon {
         platform::clear_runtime_cache();
         self.dialogs.close::<PokeDialog>();
     }
-
-
 
     fn current_poke_request(&self) -> Result<PokeRequest, String> {
         if !cfg!(windows) {
@@ -3334,6 +3499,7 @@ impl Dialog for PokeDialog {
         let mut confirm = false;
         let mut close = false;
         egui::Window::new("Poke Current Tag")
+            .id(egui::Id::unique("poke_current_tag"))
             .constrain_to(window_work_area(ctx))
             .collapsible(false)
             .resizable(true)
@@ -3387,16 +3553,28 @@ impl Dialog for PokeDialog {
                         // not seen.
                         ui.label("No supported field differs from the shipped tag.");
                     } else {
-                        ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                            for patch in &plan.patches {
-                                ui.label(format!(
-                                    "{} — {} byte(s) at 0x{:X}",
-                                    patch.field_path,
-                                    patch.edited.len(),
-                                    patch.address
-                                ));
-                            }
-                        });
+                        // Only the visible rows are formatted: a plan can
+                        // hold hundreds of patches and this draws every frame.
+                        // Rows are truncated so each stays one line high.
+                        let row_height = ui.text_style_height(&egui::TextStyle::Body);
+                        ScrollArea::vertical().max_height(300.0).show_rows(
+                            ui,
+                            row_height,
+                            plan.patches.len(),
+                            |ui, rows| {
+                                for patch in plan.patches.get(rows).unwrap_or_default() {
+                                    ui.add(
+                                        egui::Label::new(format!(
+                                            "{} — {} byte(s) at 0x{:X}",
+                                            patch.field_path,
+                                            patch.edited.len(),
+                                            patch.address
+                                        ))
+                                        .truncate(),
+                                    );
+                                }
+                            },
+                        );
                     }
                     ui.separator();
                     ui.baboon_checkbox(&mut dont_ask, "Don't ask again (changeable in Settings)");
@@ -3680,16 +3858,20 @@ mod tests {
 
     #[test]
     fn runtime_name_pool_is_bounded_and_parsed_from_one_snapshot() {
-        assert_eq!(runtime_name_pool_bounds(&[]).unwrap(), None);
+        assert_eq!(runtime_name_pool_bounds(&[], u64::MAX).unwrap(), None);
         assert_eq!(
-            runtime_name_pool_bounds(&[0x1234, 0x5678]).unwrap(),
+            runtime_name_pool_bounds(&[0x1234, 0x5678], u64::MAX).unwrap(),
             Some((0x1000, 0x6000))
         );
         assert_eq!(
-            runtime_name_pool_bounds(&[0x1000, 0x1000 + MAX_RUNTIME_NAME_POOL_SPAN as u64]).unwrap(),
+            runtime_name_pool_bounds(
+                &[0x1000, 0x1000 + MAX_RUNTIME_NAME_POOL_SPAN as u64],
+                u64::MAX
+            )
+            .unwrap(),
             None
         );
-        assert!(runtime_name_pool_bounds(&[u64::MAX]).is_err());
+        assert!(runtime_name_pool_bounds(&[u64::MAX], u64::MAX).is_err());
 
         let mut pool = vec![0u8; 32];
         pool[4..15].copy_from_slice(b"objects/foo");
@@ -3698,6 +3880,55 @@ mod tests {
             "objects/foo"
         );
         assert!(runtime_name_from_pool(0x1000, &pool, 0x0fff).is_err());
+    }
+
+    #[test]
+    fn the_discovery_probe_does_not_count_zeroed_scalars_as_agreement() {
+        // Impulse duration and rotation stay zero; only pushback is set.
+        let mut shipped =
+            TagFile::new(test_definition_path("haloreach_mcc/camera_shake.json")).unwrap();
+        apply_field_edit(&mut shipped, "camera impulse/pushback", "1.5").unwrap();
+        let mut compared = 0usize;
+        let zeroed = MockMemory::new(vec![0u8; 0x1000]);
+        assert!(probe_inline_scalars(&zeroed, shipped.root(), 0x100, "", &mut compared).is_err());
+
+        let raw = shipped.root().raw();
+        let mut bytes = vec![0u8; 0x1000];
+        bytes[0x100..0x100 + raw.len()].copy_from_slice(raw);
+        let live = MockMemory::new(bytes);
+        let mut compared = 0usize;
+        probe_inline_scalars(&live, shipped.root(), 0x100, "", &mut compared).unwrap();
+        assert_eq!(compared, 1);
+    }
+
+    #[test]
+    fn field_spans_run_to_the_next_offset_or_the_struct_end() {
+        let shipped =
+            TagFile::new(test_definition_path("haloreach_mcc/camera_shake.json")).unwrap();
+        let root = shipped.root();
+        let spans = field_spans(root).unwrap();
+        assert_eq!(spans.len(), root.fields_all().count());
+        for ((offset, length), field) in spans.iter().zip(root.fields_all()) {
+            assert_eq!(*offset, field.definition().offset() as usize);
+            assert!(offset + length <= root.size());
+        }
+        // Explanations take no room, so the impulse struct starts at zero and
+        // runs to the shake struct.
+        let impulse = root
+            .fields_all()
+            .position(|field| field.field_type() == TagFieldType::Struct)
+            .unwrap();
+        assert_eq!(spans[impulse], (0, 40));
+    }
+
+    #[test]
+    fn the_name_pool_stops_at_the_end_of_the_region_holding_the_last_name() {
+        // The last name sits at 0x5678 in a region that ends at 0x6000; the
+        // name allowance would otherwise carry the read on to 0x7000.
+        assert_eq!(
+            runtime_name_pool_bounds(&[0x1234, 0x5678], 0x6000).unwrap(),
+            Some((0x1000, 0x5000))
+        );
     }
 
     #[test]
@@ -3910,14 +4141,15 @@ mod tests {
             },
             reference_tags(),
         );
-        let string_ids = RuntimeStringIdIndex {
-            by_name: HashMap::new(),
-            registry: None,
+        // A reference edit must plan without reading the string-id registry,
+        // so a registry that cannot be read fails the test.
+        let string_ids = || -> Result<Arc<RuntimeStringIdIndex>, String> {
+            Err("the string-id registry was read".to_owned())
         };
         let mut planner = Planner {
             memory,
             index: &index,
-            string_ids: &string_ids,
+            string_ids: LazyStringIds::new(&string_ids),
             prior: None,
             patches: Vec::new(),
             surveyed_references: Vec::new(),
@@ -4211,6 +4443,15 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_string_id_resolves_to_the_id_the_game_registered_for_it() {
+        let string_ids = RuntimeStringIdIndex {
+            by_name: HashMap::from([(Vec::new(), 0), (b"fork_d".to_vec(), 0x0000_1677)]),
+            registry: None,
+        };
+        assert_eq!(string_ids.resolve("").unwrap(), 0);
+    }
+
+    #[test]
     fn engine_string_id_hashtable_parser_walks_nodes_and_rejects_corrupt_chains() {
         let table_address = 0x0000_0001_0000_0000u64;
         let buckets_size = STRING_ID_BUCKET_COUNT * 8;
@@ -4359,62 +4600,42 @@ mod tests {
         }
     }
 
+    /// The real process-memory calls, on buffers of this process: a read
+    /// and a write land, and a committed read-only page reads but is
+    /// reported as not writable (rather than failing) and refuses a write.
     #[cfg(windows)]
     #[test]
-    fn windows_process_memory_smoke_uses_a_controlled_local_buffer() {
-        use std::ffi::c_void;
-        use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
-        use windows::Win32::System::Threading::{
-            GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_OPERATION,
-            PROCESS_VM_READ, PROCESS_VM_WRITE,
+    fn process_memory_reads_writes_and_reports_a_read_only_page_as_not_writable() {
+        use windows::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READONLY, VirtualAlloc, VirtualFree,
         };
 
+        let memory = platform::current_process_memory().unwrap();
         let mut controlled = [1u8, 2, 3, 4];
-        // SAFETY: opens this process; the handle is closed at the end.
-        let handle = unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION
-                    | PROCESS_VM_READ
-                    | PROCESS_VM_WRITE
-                    | PROCESS_VM_OPERATION,
-                false,
-                GetCurrentProcessId(),
-            )
-            .unwrap()
+        let address = controlled.as_mut_ptr() as usize as u64;
+        assert_eq!(memory.read(address, 4).unwrap(), [1, 2, 3, 4]);
+        assert_eq!(memory.is_writable(address, 4), Ok(true));
+        memory.write(address, &[9, 8, 7, 6]).unwrap();
+        assert_eq!(memory.read(address, 4).unwrap(), [9, 8, 7, 6]);
+        assert_eq!(std::hint::black_box(controlled), [9, 8, 7, 6]);
+
+        // SAFETY: a fresh page of this process, released below and never
+        // dereferenced here.
+        let page = unsafe {
+            VirtualAlloc(None, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READONLY)
         };
-        let mut read_back = [0u8; 4];
-        // SAFETY: both buffers are live locals of the length passed.
+        assert!(!page.is_null());
+        let page_address = page as usize as u64;
+        let read = memory.read(page_address, 4);
+        let writable = memory.is_writable(page_address, 4);
+        let write = memory.write(page_address, &[1, 2, 3, 4]);
+        // SAFETY: the page allocated above, released once.
         unsafe {
-            ReadProcessMemory(
-                handle,
-                controlled.as_ptr().cast::<c_void>(),
-                read_back.as_mut_ptr().cast::<c_void>(),
-                read_back.len(),
-                None,
-            )
-            .unwrap();
+            VirtualFree(page, 0, MEM_RELEASE).unwrap();
         }
-        assert_eq!(read_back, controlled);
-        let replacement = [9u8, 8, 7, 6];
-        // SAFETY: both buffers are live locals of the length passed; the
-        // pointer to `controlled` is taken mutably, so writing through it is
-        // allowed, and it is read again only after the call returns.
-        unsafe {
-            WriteProcessMemory(
-                handle,
-                controlled.as_mut_ptr().cast::<c_void>(),
-                replacement.as_ptr().cast::<c_void>(),
-                replacement.len(),
-                None,
-            )
-            .unwrap();
-        }
-        assert_eq!(controlled, replacement);
-        // SAFETY: the handle opened above, closed once.
-        unsafe {
-            CloseHandle(handle).unwrap();
-        }
+        assert_eq!(read, Ok(vec![0; 4]));
+        assert_eq!(writable, Ok(false));
+        assert!(write.is_err());
     }
 
     #[cfg(windows)]

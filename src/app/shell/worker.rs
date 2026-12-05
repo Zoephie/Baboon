@@ -1,5 +1,8 @@
-//! worker application state.
-//! It owns state types only; drawing them and acting on them belong to the feature's other modules.
+//! Background work: the messages workers send back to the UI thread
+//! (`WorkerMessage`) and the payloads they carry, and the only ways Baboon
+//! starts a background thread, `spawn_worker` and `spawn_background`, which
+//! turn a crash into a message rather than a lost result. Applying the
+//! messages belongs to `jobs` and the features they name.
 
 use super::*;
 use crate::app::mods::in_place::{InPlaceOverwrite, InPlaceOverwriteJob};
@@ -8,7 +11,6 @@ use crate::app::compare::tag_compare::TagCompareGitUpdate;
 /// Completed in-place Campaign Evolved duplicate, ready for UI-thread source
 /// and document registration.
 pub(in crate::app) struct ContainerDuplicateResult {
-    pub(in crate::app) source_key: String,
     pub(in crate::app) target_container: usize,
     /// The `.utoc` the duplicate was actually written into. Checked against the
     /// live source before the result is applied, so a workspace that reloaded
@@ -294,7 +296,7 @@ pub(in crate::app) enum WorkerMessage {
     },
     /// The materials of one shader a Model Preview's Material Editor holds,
     /// resolved again from its document (`textures` for the whole model,
-    /// the rest as they were), or `None` when the resolve failed.
+    /// the rest as they were), or why the edit could not be drawn.
     MaterialsResolved {
         stamp: KitStamp,
         key: String,
@@ -303,9 +305,11 @@ pub(in crate::app) enum WorkerMessage {
         /// The shader document's key, and what of it the resolve read.
         document: String,
         drawn: crate::app::model_preview::material_editor::DrawnFrom,
-        textures: Option<Vec<MaterialTextures>>,
+        textures: Result<Vec<MaterialTextures>, String>,
     },
     BitmapReimportFinished {
+        /// The terminal run the reimport's tool ran as.
+        run_id: u64,
         kit: KitId,
         key: String,
         result: Result<Box<TagFile>, String>,
@@ -490,7 +494,7 @@ pub(in crate::app) enum WorkerMessage {
     /// Undo Import finished: the kit it was in, or why not, with the import
     /// handed back when it can be tried again.
     ImportUndone(Result<KitId, (String, Option<Box<crate::app::import::ImportUndo>>)>),
-    // Full recursive entry scan finished for a loose-folder source.
+    /// Full recursive entry scan finished for a loose-folder source.
     AllEntriesScanned {
         stamp: KitStamp,
         result: Result<Vec<TagEntry>, String>,
@@ -502,53 +506,65 @@ pub(in crate::app) enum WorkerMessage {
         label: String,
         result: Result<Vec<TagEntry>, String>,
     },
-    // Full recursive entry scan progress for a loose-folder source.
+    /// Full recursive entry scan progress for a loose-folder source.
     EntryIndexScanProgress {
         stamp: KitStamp,
         processed: usize,
         total: usize,
         matched: usize,
     },
-    // Reverse-dependency reference index progress.
+    /// Reverse-dependency reference index progress.
     ReferenceIndexProgress {
         stamp: KitStamp,
         processed: usize,
         total: usize,
     },
-    // Incremental metadata-backed index refresh finished for a loose-folder source.
+    /// Incremental metadata-backed index refresh finished for a loose-folder source.
     EntryIndexRefreshed {
         stamp: KitStamp,
         result: Result<EntryIndexRefresh, String>,
     },
-    // Entry index cache save finished after a full scan or incremental refresh.
+    /// Entry index cache save finished after a full scan or incremental refresh.
     EntryIndexSaved {
         stamp: KitStamp,
         path: std::path::PathBuf,
         result: Result<(), String>,
     },
-    // One line of streamed terminal output.
+    /// One line of streamed terminal output.
     TerminalLine(String),
-    // Non-fatal terminal log failure.
+    /// One line of a terminal run's output, stamped with the run it came from
+    /// so a stopped run's last lines are not shown under the next one.
+    TerminalRunLine {
+        run_id: u64,
+        line: String,
+    },
+    /// Non-fatal terminal log failure.
     TerminalLogError(String),
-    // Terminal process finished.
+    /// Terminal process finished.
     TerminalDone {
         run_id: u64,
     },
-    // GitHub release lookup finished. `silent` marks the automatic check made
-    // at startup, which stays quiet unless it actually found an update.
+    /// GitHub release lookup finished. `silent` marks the automatic check made
+    /// at startup, which stays quiet unless it actually found an update.
     UpdateCheckFinished {
         silent: bool,
+        /// The channel the check asked about, so a result that lands after
+        /// the channel changed can be recognised and dropped.
+        channel: UpdateChannel,
         result: Result<UpdateCheckResult, String>,
     },
-    // Background field-value search finished; the stamp discards results for
-    // a kit that has since closed or reloaded.
+    /// Background field-value search finished; the stamp discards results for
+    /// a kit that has since closed or reloaded.
     FieldValueSearchFinished {
         stamp: KitStamp,
+        /// When the search started, from `next_query_request`, so results
+        /// overtaken by a newer query in the results window are dropped.
+        request: u64,
         query: String,
         result: Result<Vec<FieldValueMatch>, String>,
     },
-    // Background field-value index build finished. `blobs` is (entry key,
-    // lowercased searchable text) pairs; the stamp guards against staleness.
+    /// Background field-value index build finished. `blobs` is (entry key,
+    /// lowercased searchable text) pairs; the stamp guards against staleness.
     FieldIndexBuilt {
         stamp: KitStamp,
         blobs: Result<Vec<(String, String)>, String>,
@@ -566,14 +582,20 @@ pub(in crate::app) enum WorkerMessage {
         request_id: u64,
         occurrences: Vec<FindOccurrence>,
         unreadable: usize,
+        /// Why the search stopped early: its worker crashed, so the closed
+        /// tags it had not reached were never searched.
+        error: Option<String>,
     },
-    // Background reverse-dependency index build finished; the stamp guards
-    // against staleness after a source reload.
     /// A whole-source listing from the Tools menu, read off the UI thread.
     SourceListingReady {
         stamp: KitStamp,
+        /// The waiting results window's request, so an answer overtaken by a
+        /// newer query is dropped rather than replacing it.
+        request: u64,
         results: TagQueryResults,
     },
+    /// Background reverse-dependency index build finished; the stamp guards
+    /// against staleness after a source reload.
     ReverseDependenciesBuilt {
         stamp: KitStamp,
         index: ReverseDependencyIndex,
@@ -777,6 +799,28 @@ pub(in crate::app) fn spawn_background(what: &'static str, job: impl FnOnce() + 
     });
 }
 
+/// Starts `command` and lets it run on its own: a tool, a file opened in its
+/// default app, a folder shown in the file manager. Returns its process id.
+///
+/// Dropping a `Child` does not reap it, so on Unix every such process that
+/// exited stayed a zombie until Baboon quit (`open` and `xdg-open` exit at
+/// once). A background job waits for it instead. On Windows nothing lingers
+/// once the handle is closed, so the child is simply dropped there.
+pub(in crate::app) fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<u32> {
+    let child = command.spawn()?;
+    let id = child.id();
+    #[cfg(unix)]
+    {
+        let mut child = child;
+        spawn_background("reaping a detached process", move || {
+            let _ = child.wait();
+        });
+    }
+    #[cfg(not(unix))]
+    drop(child);
+    Ok(id)
+}
+
 #[cfg(test)]
 thread_local! {
     /// Set by [`with_panicking_workers`] on the thread that spawns the jobs.
@@ -859,6 +903,27 @@ pub(in crate::app) fn panic_detail(panic: &(dyn std::any::Any + Send)) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A detached process is waited for, so once it exits nothing of it is
+    /// left in the process table. `kill(pid, 0)` still finds a zombie; it
+    /// answers "no such process" only once the zombie was reaped.
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_process_is_reaped_once_it_exits() {
+        let mut command = std::process::Command::new("true");
+        let pid = spawn_detached(&mut command).expect("start true");
+        let pid = i32::try_from(pid).expect("pid in range");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let gone = unsafe { libc::kill(pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            if gone {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the exited process was never reaped");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     use std::time::Duration;
 
     /// Every export and extraction reports through `ExportFinished`, and the

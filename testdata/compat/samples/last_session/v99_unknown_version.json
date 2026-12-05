@@ -1,4 +1,12 @@
 {
-  "kits": [],
+  "kits": [
+    {
+      "source": {
+        "kind": "loose_folder",
+        "path": "/h3"
+      },
+      "tags": []
+    }
+  ],
   "version": 99
 }

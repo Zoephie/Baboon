@@ -58,6 +58,10 @@ pub(in crate::app) struct LastSessionKit {
     /// stash but no named project file is still worth reopening — the project
     /// *is* the session — and that no longer follows from `project_path`.
     pub(in crate::app) has_project: bool,
+    /// Whether this kit had unsaved edits stashed. Every Campaign Evolved
+    /// load starts a project, so `has_project` is set for a kit that was only
+    /// browsed and cannot say whether anything is stashed.
+    pub(in crate::app) has_stash: bool,
     /// The browser view this kit was in, or `None` when the session predates
     /// per-kit views — the restored kit then falls back to the saved default.
     pub(in crate::app) browser_mode: Option<BrowserMode>,
@@ -154,7 +158,7 @@ pub(in crate::app) struct LastOpenedWindowsKit {
     pub(in crate::app) profile_root: Option<PathBuf>,
     pub(in crate::app) source_available: bool,
     pub(in crate::app) project_path: Option<PathBuf>,
-    pub(in crate::app) has_project: bool,
+    pub(in crate::app) has_stash: bool,
     /// The browser view this kit was in, or `None` when the session predates
     /// per-kit views — the restored kit then falls back to the saved default.
     pub(in crate::app) browser_mode: Option<BrowserMode>,
@@ -254,7 +258,7 @@ impl LastOpenedWindowsKit {
             profile_root: profile.map(|profile| profile.root.clone()),
             source_available,
             project_path: saved.project_path,
-            has_project: saved.has_project,
+            has_stash: saved.has_stash,
             browser_mode: saved.browser_mode,
             browser_sort: saved.browser_sort,
             entries,
@@ -496,6 +500,11 @@ impl Baboon {
                 .as_ref()
                 .and_then(|project| project.project_path.clone()),
             has_project: kit.project.active.is_some(),
+            has_stash: kit
+                .project
+                .active
+                .as_ref()
+                .is_some_and(|project| !project.overlays.is_empty()),
             browser_mode: Some(view.browser.mode),
             browser_sort: Some(view.browser.sort),
             tags,
@@ -534,7 +543,11 @@ impl Baboon {
                 LastSessionSourceKind::SingleFile => {
                     self.begin_load_single_path(source_path, &ctx.clone())
                 }
-                LastSessionSourceKind::LooseFolder => {
+                // A custom editing kit comes back as that kit, whichever kind of
+                // source it is: a Campaign Evolved profile restored as a bare
+                // folder load lost its name and icon, and the next session save
+                // then dropped its id for good.
+                LastSessionSourceKind::LooseFolder | LastSessionSourceKind::IoStoreContainerSet => {
                     let started = if let Some(profile) = profile_id
                         .as_deref()
                         .and_then(|id| {
@@ -547,7 +560,12 @@ impl Baboon {
                     {
                         self.load_custom_editing_kit_profile(profile, ctx.clone())
                     } else {
-                        self.begin_load_folder_path(source_path, ctx.clone());
+                        let path = if source_kind == LastSessionSourceKind::IoStoreContainerSet {
+                            install_root_for_paks(&source_path)
+                        } else {
+                            source_path
+                        };
+                        self.begin_load_folder_path(path, ctx.clone());
                         true
                     };
                     if !started {
@@ -562,19 +580,14 @@ impl Baboon {
                     };
                     self.begin_load_monolithic_path(blob_index, &ctx.clone());
                 }
-                // Upstream added container sources to the session format, so a
-                // Campaign Evolved install now comes back with the rest.
-                LastSessionSourceKind::IoStoreContainerSet => {
-                    self.begin_load_folder_path(install_root_for_paks(&source_path), ctx.clone())
-                }
             }
             // The loaders route to a kit and leave it active, so this stages
             // the tags on the kit the load will land in.
             //
-            // Each load also finishes by making its own kit active, so the
-            // focused workspace would otherwise be whichever one happened to
-            // load last. Remember the kit the session named and every kit still
-            // to land, so the focus can be set once they all have.
+            // That leaves the focus on whichever kit was reserved last, and a
+            // landing load does not move it. Remember the kit the session named
+            // and every kit still to land, so the named one is focused once
+            // they all have.
             let restoring = self.model.kits[self.model.active].id;
             // A loader can return without starting a load: the source is
             // already open (it switched to that kit) or it was refused. Only
@@ -656,8 +669,12 @@ impl Baboon {
     /// Restore Selected, before a container mount finished) the session file
     /// was deleted outright. The file on disk still describes those kits, so
     /// it is kept as it is.
+    ///
+    /// Nor is it touched while the restore prompt is still unanswered: nothing
+    /// has loaded yet, so there is nothing to record, and clearing the file
+    /// would delete the very session the prompt is offering.
     pub(in crate::app) fn write_session_for_exit(&self) -> std::io::Result<()> {
-        if self.any_kit_still_loading() {
+        if self.any_kit_still_loading() || self.dialogs.get::<LastOpenedWindowsPrompt>().is_some() {
             return Ok(());
         }
         match self.current_session_state() {
@@ -677,19 +694,23 @@ impl Baboon {
     /// Mark one restored kit's load as settled, whatever became of it, and once
     /// none are left hand the focus to the kit the session named.
     ///
-    /// Every completed load makes its own kit active, so during a restore the
-    /// focused workspace is otherwise decided by which source finishes first —
-    /// a loose folder against a container set is not a race with a stable
-    /// winner. The saved kit is only honoured while it is still open and it
-    /// still loaded; a kit the user unchecked in the restore prompt, or whose
-    /// source has since moved, leaves the focus wherever the loads put it.
+    /// A landing load puts back whatever was focused, so during a restore the
+    /// focus stays on the kit reserved last until every restored kit has
+    /// landed, and only then moves to the one the session named. The saved
+    /// kit is only honoured while it is still open and it still loaded; a kit
+    /// the user unchecked in the restore prompt, or whose load failed (it
+    /// stays open, empty), leaves the focus wherever the loads put it.
     pub(in crate::app) fn settle_restored_kit(&mut self, kit: KitId) {
         let Some(active) =
             focus_after_restore(&mut self.shell.restoring_kits, &mut self.shell.restored_active_kit, kit)
         else {
             return;
         };
-        if let Some(index) = self.model.kit_index(active) {
+        if let Some(index) = self
+            .model
+            .kit_index(active)
+            .filter(|&index| self.model.kits[index].source.is_some())
+        {
             self.focus_kit(index);
         }
     }
@@ -706,7 +727,18 @@ impl Baboon {
             self.open_model_library();
         }
         let restore_folders = std::mem::take(&mut self.model.kits[self.model.active].restore.pending_restore_folders);
+        let tags_root = self.model.loaded_tags_root();
+        let mut opened = 0usize;
+        let mut missing = 0usize;
         for folder in &restore_folders {
+            // A loose folder deleted or renamed since the session was saved
+            // would come back as an empty pane and be counted as restored. A
+            // container's folders are not on disk, so only loose ones are checked.
+            if tags_root.as_ref().is_some_and(|root| !root.join(&folder.rel_path).is_dir()) {
+                missing += 1;
+                continue;
+            }
+            opened += 1;
             self.handle_browser_action(
                 BrowserAction::OpenFolderBrowser {
                     rel_path: folder.rel_path.clone(),
@@ -723,8 +755,6 @@ impl Baboon {
         if restore.is_empty() && restore_folders.is_empty() {
             return;
         }
-        let mut opened = restore_folders.len();
-        let mut missing = 0usize;
         for tag in restore {
             if let Some(current_key) = self.restored_tag_entry_key(&tag) {
                 self.select_entry(current_key, &ctx.clone());
@@ -859,11 +889,18 @@ fn restore_path_row(
                     let (text_rect, response) = ui
                         .allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
                     crate::app::compare::tag_compare::paint_path_label(ui, path, text_rect);
-                    response.on_hover_text(if available {
+                    // The row is disabled when it is unavailable or its
+                    // workspace is unchecked, and a disabled response shows
+                    // only its disabled-hover text. The full path is the only
+                    // way to read one the label truncates, so both carry it.
+                    let tooltip = if available {
                         path.to_owned()
                     } else {
                         format!("{path} (unavailable)")
-                    });
+                    };
+                    response
+                        .on_hover_text(tooltip.as_str())
+                        .on_disabled_hover_text(tooltip);
                 });
             },
         );
@@ -986,7 +1023,7 @@ pub(in crate::app) fn render_last_opened_windows_prompt(
                         ui.push_id(index, |ui| {
                             restore_workspace_row(ui, kit);
                             let game = kit.game.as_deref().and_then(GameId::from_id);
-                            if kit.entries.is_empty() && kit.has_project {
+                            if kit.has_stash {
                                 ui.label(RichText::new("Unsaved changes stashed in this workspace").color(subtle_dark()).small());
                             }
                             ui.add_enabled_ui(kit.checked, |ui| {
@@ -1034,7 +1071,7 @@ pub(in crate::app) fn render_last_opened_windows_prompt(
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                 ui.baboon_checkbox(&mut prompt.dont_ask_again, "Don't ask me again")
-                    .on_hover_text("Remember this choice: Restore Selected always reopens the last session; Close All never does. Change it later in File > Settings.");
+                    .on_hover_text("Remember this choice: Restore Selected always reopens the last session; Close All never does. Change it later in Edit > Settings.");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new("Close All").min_size(Vec2::new(78.0, 24.0))).clicked() {
                         action = LastOpenedWindowsAction::Cancel { remember: prompt.dont_ask_again };
@@ -1170,6 +1207,12 @@ fn parse_session_kit(value: &Value) -> Option<LastSessionKit> {
         .get("has_project")
         .and_then(Value::as_bool)
         .unwrap_or(project_path.is_some());
+    // Absent in sessions written before it was recorded, which read back as
+    // nothing stashed: the prompt then says nothing rather than guessing.
+    let has_stash = source
+        .get("has_stash")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     // Absent in every session written before the focused workspace was
     // recorded, which reads back as "no kit was active" and leaves the restore
     // picking whichever kit it used to.
@@ -1276,6 +1319,7 @@ fn parse_session_kit(value: &Value) -> Option<LastSessionKit> {
         profile_id,
         project_path,
         has_project,
+        has_stash,
         browser_mode,
         browser_sort,
         tags,
@@ -1348,6 +1392,7 @@ fn session_value(session: &LastSessionState) -> Value {
                     "profile_id": kit.profile_id,
                     "project_path": kit.project_path.as_ref().map(|path| path.display().to_string()),
                     "has_project": kit.has_project,
+                    "has_stash": kit.has_stash,
                 },
                 "browser_mode": kit.browser_mode.map(browser_mode_str),
                 "browser_sort": kit.browser_sort.map(browser_sort_str),
@@ -1541,11 +1586,10 @@ mod tests {
         assert_eq!(prefs.recents_handled_session.as_deref(), Some("snapshot-three"), "Close All and Start fresh ignore checked states");
     }
 
-    /// Every completed load makes its own kit active, so a restore's focus can
-    /// only be honoured once none are left in flight — otherwise whichever
-    /// source finished last would win, and a loose folder racing a container
-    /// set has no stable winner. Quitting with Halo 3 focused came back to
-    /// Campaign Evolved this way.
+    /// A restore's focus is honoured once none are left in flight, so it does
+    /// not depend on which source finishes first: a loose folder racing a
+    /// container set has no stable winner. Quitting with Halo 3 focused once
+    /// came back to Campaign Evolved this way.
     #[test]
     fn the_focus_waits_for_every_restored_kit_to_land() {
         let (halo3, evolved) = (KitId(1), KitId(2));
@@ -1606,26 +1650,27 @@ mod tests {
         assert_eq!(active, Some(halo3), "and leaves the pending focus alone");
     }
 
+    /// A saved key spelled differently from the scanned one (an older
+    /// session's mixed separators) still restores, and to the source's own key.
     #[test]
     fn restored_loose_tag_uses_the_current_sources_key() {
-        let root = std::env::temp_dir().join(format!("baboon-session-key-{}", std::process::id()));
-        let path = root.join("objects").join("characters").join("brute.model");
-        std::fs::create_dir_all(path.parent().expect("tag has parent")).expect("create tag path");
-        std::fs::write(&path, b"tag").expect("create tag");
-        let canonical = std::fs::canonicalize(&path).expect("canonical tag path");
-        let entry = crate::core::source::TagEntry {
-            key: file_entry_key(&canonical),
-            display_path: "objects/characters/brute.model".to_owned(),
-            group_tag: u32::from_be_bytes(*b"hlmt"),
-            group_name: Some("model".to_owned()),
-            location: crate::core::source::TagEntryLocation::LooseFile(canonical.clone()),
-        };
+        use crate::app::loose_fixture::*;
+        let kit = LooseKit::new("restore-stale-key", "halo3_mcc");
+        let path = kit.write_mcc("objects/characters/brute", "model", |_| {});
+        let mut app = app();
+        kit.install(&mut app);
+        let current = kit.key("objects/characters/brute.model");
+        let stale = format!("file:{}", path.display()).replacen('/', "\\", 2);
+        assert_ne!(stale, current, "the saved key must differ for this to test anything");
 
-        assert_eq!(
-            super::loose_entry_key_for_canonical_path(std::iter::once(&entry), &canonical),
-            Some(entry.key)
-        );
-        let _ = std::fs::remove_dir_all(root);
+        let restored = app.restored_tag_entry_key(&LastSessionTag {
+            key: stale,
+            label: "objects/characters/brute.model - model".to_owned(),
+            group_tag: u32::from_be_bytes(*b"hlmt"),
+            path: Some(path),
+        });
+
+        assert_eq!(restored, Some(current));
     }
 
     #[test]
@@ -1685,6 +1730,7 @@ mod tests {
                     profile_id: None,
                     project_path: None,
                     has_project: false,
+                    has_stash: false,
                     browser_mode: None,
                     browser_sort: None,
                     tags: Vec::new(),
@@ -1945,7 +1991,12 @@ mod tests {
 
     #[test]
     fn unknown_versions_are_ignored() {
-        let value = serde_json::json!({ "version": 99, "kits": [] });
+        // A well-formed kit, so only the version can refuse it: an empty kit
+        // list is refused on its own.
+        let kits = serde_json::json!([{ "source": { "kind": "loose_folder", "path": "/h3" }, "tags": [] }]);
+        let known = serde_json::json!({ "version": 6, "kits": kits });
+        assert!(parse_last_session(&known).is_some(), "the kit itself must parse");
+        let value = serde_json::json!({ "version": 99, "kits": kits });
         assert!(parse_last_session(&value).is_none());
     }
 
@@ -1957,6 +2008,7 @@ mod tests {
             profile_id: None,
             project_path: None,
             has_project: false,
+            has_stash: false,
             browser_mode: mode,
             browser_sort: Some(BrowserSort::Name),
             tags: vec![LastSessionTag {
@@ -2090,6 +2142,7 @@ mod tests {
                 profile_id: None,
                 project_path: None,
                 has_project: false,
+                has_stash: false,
                 browser_mode: Some(BrowserMode::Folders),
                 browser_sort: Some(BrowserSort::Name),
                 tags: Vec::new(),
@@ -2462,5 +2515,258 @@ mod tests {
         assert_eq!(session_value(&again)["version"], 6);
 
         assert!(parse_last_session(&compat_json("last_session/v99_unknown_version.json")).is_none());
+    }
+
+
+    fn restore_kit(kind: LastSessionSourceKind, path: PathBuf, profile_id: Option<&str>, was_active: bool) -> RestoreKit {
+        RestoreKit {
+            source_kind: kind,
+            source_path: path,
+            profile_id: profile_id.map(str::to_owned),
+            project_path: None,
+            browser_mode: None,
+            browser_sort: None,
+            tags: Vec::new(),
+            folders: Vec::new(),
+            chimp_packages: Vec::new(),
+            active_chimp_package: None,
+            bitmap_library_open: false,
+            model_library_open: false,
+            was_active,
+        }
+    }
+
+    /// A focused kit whose load failed stays open but empty; bringing it to
+    /// the front would hide the kits that did load.
+    #[test]
+    fn a_restored_kit_whose_load_failed_does_not_take_the_focus() {
+        let mut app = Baboon::for_test();
+        app.add_kit();
+        let failed = app.model.kits[1].id;
+        app.model.active = 0;
+        app.shell.restoring_kits.insert(failed);
+        app.shell.restored_active_kit = Some(failed);
+
+        app.settle_restored_kit(failed);
+
+        assert_eq!(app.model.active, 0, "the empty kit took the focus");
+        assert_eq!(app.shell.restored_active_kit, None, "and the plan is spent");
+    }
+
+    /// A Campaign Evolved custom editing kit comes back as that kit, not as a
+    /// bare install load that forgets its name, icon and id.
+    #[test]
+    fn a_restored_campaign_evolved_kit_keeps_its_custom_editing_kit() {
+        let root = crate::core::test_kits::unique_temp_dir("restore-ce-profile");
+        let paks = root.join("Content").join("Paks");
+        std::fs::create_dir_all(&paks).unwrap();
+        std::fs::write(paks.join("pakchunk0-Windows.utoc"), b"").unwrap();
+        let mut app = Baboon::for_test();
+        app.model.prefs.custom_editing_kit_profiles.push(CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: false,
+            git_tracked: false,
+            id: "ce-kit".to_owned(),
+            name: "My Evolved".to_owned(),
+            game: GameId::CampaignEvolved.as_str().to_owned(),
+            root: root.clone(),
+            icon: None,
+            tags_folder: None,
+            data_folder: None,
+        });
+
+        app.begin_last_session_restore(
+            vec![restore_kit(LastSessionSourceKind::IoStoreContainerSet, paks, Some("ce-kit"), true)],
+            &crate::app::loose_fixture::ctx(),
+        );
+
+        let profile = app.model.kits[app.model.active].profile.as_ref().map(|profile| profile.id.clone());
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(profile.as_deref(), Some("ce-kit"));
+    }
+
+    /// The prompt's stash line follows what was stashed, not whether the
+    /// kit had a project: every Campaign Evolved load starts one.
+    #[test]
+    fn the_restore_prompt_mentions_a_stash_only_when_there_is_one() {
+        let texts = |has_stash: bool| -> Vec<String> {
+            let mut prompt = restore_test_prompt(0);
+            prompt.kits[0].has_stash = has_stash;
+            let ctx = egui::Context::default();
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let output = crate::app::run_ui_test(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        super::render_last_opened_windows_prompt(ui.ctx(), Some(&mut prompt));
+                    },
+                );
+                texts = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+            texts
+        };
+        let line = "Unsaved changes stashed in this workspace";
+        assert!(!texts(false).iter().any(|text| text == line), "a fresh project is not a stash");
+        assert!(texts(true).iter().any(|text| text == line));
+    }
+
+    /// The stash flag survives the session file, and an older file without it
+    /// reads as nothing stashed.
+    #[test]
+    fn the_stash_flag_round_trips_and_defaults_to_none() {
+        let mut stashed = kit("/evolved", None);
+        stashed.has_project = true;
+        stashed.has_stash = true;
+        let session = LastSessionState { kits: vec![stashed] };
+        let mut value = session_value(&session);
+        assert!(parse_last_session(&value).expect("round trip").kits[0].has_stash);
+        value["kits"][0]["source"]
+            .as_object_mut()
+            .expect("a source object")
+            .remove("has_stash");
+        assert!(!parse_last_session(&value).expect("an older file").kits[0].has_stash);
+    }
+
+    /// A greyed-out row still shows its full path, and why it is greyed out,
+    /// on hover: a disabled response shows only disabled-hover text.
+    #[test]
+    fn an_unavailable_restore_row_still_explains_itself_on_hover() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        let mut checked = false;
+        let mut texts = Vec::new();
+        for frame in 0..6 {
+            let output = crate::app::run_ui_test(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 200.0))),
+                    time: Some(f64::from(frame) * 0.1),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(300.0 + frame as f32, 16.0))],
+                    ..Default::default()
+                },
+                |ui| restore_path_row(ui, &mut checked, false, "objects\\gone.weapon", None, None, false),
+            );
+            texts = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+        }
+        assert!(
+            texts.iter().any(|text| text.contains("(unavailable)")),
+            "no tooltip on the disabled row: {texts:?}"
+        );
+    }
+
+    /// Quitting before the restore prompt is answered keeps the session it
+    /// offers; once it is answered, a quit with nothing open clears it.
+    #[test]
+    fn quitting_with_the_restore_prompt_unanswered_keeps_the_session() {
+        let _session = crate::app::loose_fixture::session_file_lock();
+        let path = last_session_path();
+        let saved = LastSessionState { kits: vec![kit("/h3", None)] };
+        save_last_session(&saved).unwrap();
+        let mut app = Baboon::for_test();
+        app.dialogs.open(LastOpenedWindowsPrompt::from_session(saved, &[]).expect("a prompt"));
+
+        app.persist_session_on_exit();
+        assert!(path.is_file(), "the unanswered session was deleted");
+
+        app.dialogs.close::<LastOpenedWindowsPrompt>();
+        app.persist_session_on_exit();
+        assert!(!path.exists(), "an answered prompt and an empty app clear the session");
+    }
+
+    /// A saved folder pane that no longer exists is skipped and reported, not
+    /// reopened empty and counted as restored.
+    #[test]
+    fn a_restored_folder_that_was_deleted_is_counted_as_missing() {
+        use crate::app::loose_fixture::*;
+        let kit = LooseKit::new("restore-missing-folder", "halo3_mcc");
+        kit.write_mcc("objects/crate", "model", |_| {});
+        let mut app = app();
+        kit.install(&mut app);
+        let active = app.model.active;
+        app.model.kits[active].restore.pending_restore_folders = ["objects", "gone"]
+            .into_iter()
+            .map(|name| LastSessionFolder {
+                mode: BrowserMode::Flat,
+                rel_path: PathBuf::from(name),
+                label: name.to_owned(),
+            })
+            .collect();
+
+        app.finish_pending_session_restore(&ctx());
+
+        assert_eq!(app.model.status, "Restored 1 window(s); skipped 1 missing item(s)");
+    }
+
+    /// The focused flag reaches the restore through the product path: the
+    /// prompt's `checked_kits` keeps it with its own kit when another is
+    /// unchecked, and the restore remembers the kit that load reserved.
+    #[test]
+    fn the_focused_kit_flag_survives_the_prompt_and_reaches_the_restore() {
+        let mut first = kit("/first", None);
+        first.was_active = false;
+        let mut focused = kit("/focused", None);
+        focused.was_active = true;
+        let mut prompt = LastOpenedWindowsPrompt::from_session(
+            LastSessionState { kits: vec![first, focused] },
+            &[],
+        )
+        .expect("a prompt");
+        for kit in &mut prompt.kits {
+            kit.source_available = true;
+            kit.checked = true;
+        }
+        prompt.kits[0].checked = false;
+        let kept = prompt.checked_kits();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].source_path, PathBuf::from("/focused"));
+        assert!(kept[0].was_active);
+
+        use crate::app::loose_fixture::*;
+        let one = LooseKit::new("restore-focus-one", "halo3_mcc");
+        let two = LooseKit::new("restore-focus-two", "halo3_mcc");
+        let mut app = app();
+        app.begin_last_session_restore(
+            vec![
+                restore_kit(LastSessionSourceKind::LooseFolder, one.root.clone(), None, false),
+                restore_kit(LastSessionSourceKind::LooseFolder, two.root.clone(), None, true),
+            ],
+            &ctx(),
+        );
+        assert_eq!(app.shell.restoring_kits.len(), 2, "both loads are awaited");
+        let second = app.model.kits[app.model.active].id;
+        assert_eq!(app.shell.restored_active_kit, Some(second));
+        assert_ne!(app.model.kits[0].id, second, "the second load has its own kit");
+
+        // Neither focused: nothing is claimed.
+        let mut app = crate::app::loose_fixture::app();
+        app.begin_last_session_restore(
+            vec![
+                restore_kit(LastSessionSourceKind::LooseFolder, one.root.clone(), None, false),
+                restore_kit(LastSessionSourceKind::LooseFolder, two.root.clone(), None, false),
+            ],
+            &ctx(),
+        );
+        assert_eq!(app.shell.restored_active_kit, None);
     }
 }

@@ -312,8 +312,10 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
                     .on_hover_cursor(egui::CursorIcon::Default);
                 close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
                 paint_close_control(ui, &close);
-                if (close.clicked() || response.middle_clicked()) && self.on_tab_close(tiles, tile_id) {
-                    tiles.remove(tile_id);
+                // Only queues the close request: the unsaved-changes prompt
+                // decides whether the kit, and its tile, go.
+                if close.clicked() || response.middle_clicked() {
+                    self.on_tab_close(tiles, tile_id);
                 }
             }
         }
@@ -859,6 +861,11 @@ mod tests {
     #[test]
     fn a_restored_session_shows_the_kit_it_focuses() {
         let (mut app, kits) = tabbed_kits(2);
+        // The focused kit's load landed: one that failed is not focused.
+        let loaded = crate::app::loose_fixture::LooseKit::new("restored-focus", "halo3_mcc");
+        app.model.active = 0;
+        loaded.install(&mut app);
+        app.model.active = 1;
         app.shell.restoring_kits.insert(kits[0]);
         app.shell.restored_active_kit = Some(kits[0]);
 

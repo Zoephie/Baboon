@@ -27,8 +27,9 @@ fn close_svg(color: Color32, hovered: bool) -> String {
 
 /// Paint within the existing hitbox, preserving its input and accessibility.
 pub(in crate::app) fn paint_close_control(ui: &Ui, response: &egui::Response) {
-    let _ = ui;
-    let color = text_strong();
+    // The mark is written in its straight colour, and a see-through theme
+    // colour's alpha goes on as the tint.
+    let (color, alpha) = icon_ink(text_strong());
     let hovered = response.enabled()
         && (response.hovered() || response.has_focus() || response.is_pointer_button_down_on());
     let (uri, bytes) = CLOSE_SVGS.with(|cache| {
@@ -53,12 +54,31 @@ pub(in crate::app) fn paint_close_control(ui: &Ui, response: &egui::Response) {
     egui::Image::from_bytes(uri, egui::load::Bytes::Shared(bytes))
         .fit_to_exact_size(rect.size())
         .tint(if response.enabled() {
-            Color32::WHITE
+            alpha
         } else {
             // fixed: a disabled control's half-opacity tint, not a colour
-            Color32::from_white_alpha(128)
+            alpha * Color32::from_white_alpha(128)
         })
         .paint_at(ui, rect);
+}
+
+/// By colour and state, the close button's SVG and its bytes.
+type CloseSvgs = HashMap<(Color32, bool), (String, Arc<[u8]>)>;
+
+std::thread_local! {
+    static CLOSE_SVGS: RefCell<CloseSvgs> = RefCell::new(HashMap::new());
+}
+
+/// Empties the recoloured-icon cache, for a theme that changed colours,
+/// and gives back the image URIs it registered.
+pub(super) fn forget_close_svgs() -> Vec<String> {
+    CLOSE_SVGS.with(|cache| {
+        cache
+            .borrow_mut()
+            .drain()
+            .map(|(_, (uri, _))| uri)
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -90,23 +110,4 @@ mod tests {
             assert!(hover_peak > 220);
         }
     }
-}
-
-/// By colour and state, the close button's SVG and its bytes.
-type CloseSvgs = HashMap<(Color32, bool), (String, Arc<[u8]>)>;
-
-std::thread_local! {
-    static CLOSE_SVGS: RefCell<CloseSvgs> = RefCell::new(HashMap::new());
-}
-
-/// Empties the recoloured-icon cache, for a theme that changed colours,
-/// and gives back the image URIs it registered.
-pub(super) fn forget_close_svgs() -> Vec<String> {
-    CLOSE_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .drain()
-            .map(|(_, (uri, _))| uri)
-            .collect()
-    })
 }

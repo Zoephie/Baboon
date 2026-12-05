@@ -18,7 +18,7 @@
                 "Supported editing kits: Halo CE, Halo 2, Halo 3, Halo 3: ODST, Halo: Reach, Halo 4, and Halo 2: Anniversary multiplayer.",
                 "Recognized roots include HCEEK, H1EK, H2EK, H3EK, H3ODSTEK, HREK, H4EK, H2AMPEK, and H2AEK.",
                 "Halo: Campaign Evolved is opened from its installed game folder instead; its tags live inside the game's container files rather than as loose files.",
-                "Use File > Settings to map a custom editing-kit folder name to a game when your layout is non-standard.",
+                "Use Edit > Settings to map a custom editing-kit folder name to a game when your layout is non-standard.",
                 "Per-game schemas are loaded from definitions/<game>/*.json next to Baboon.exe in release builds."
               ]
             }
@@ -414,7 +414,7 @@
               "kind": "bullets",
               "items": [
                 "Toolbar buttons launch the loaded kit's Sapien, tag_test, and Blender when their executables are available.",
-                "Blender uses the path configured in File > Settings.",
+                "Blender uses the path configured in Edit > Settings.",
                 "Run Tool Command lists each game's tool commands from per-game JSON and builds a form for the selected command.",
                 "Command forms use dropdowns, path pickers, and validation for required parameters before running.",
                 "Assembled commands run in the integrated terminal.",
@@ -430,7 +430,7 @@
             {
               "kind": "bullets",
               "items": [
-                "Use File > Settings > Appearance to switch Dark mode on or off and adjust UI scale.",
+                "Use Edit > Settings > Appearance to switch Dark mode on or off and adjust UI scale.",
                 "Appearance settings are saved in Baboon's preferences, so they stay set the next time you launch the app.",
                 "The same Appearance section also has the default Model viewport size used by .model render previews.",
                 "Settings tabs cover Startup, Browser, Editing kits, Editing-kit aliases, Appearance, and Tools.",
@@ -446,7 +446,7 @@
           "blocks": [
             {
               "kind": "paragraph",
-              "text": "Baboon's colours come from a theme: Dark, Light (warm), Classic Light, or a JSON file of your own in the themes folder. Choose one in File > Settings > Interface > Theme. Use system setting switches between a light and a dark theme, both chosen there."
+              "text": "Baboon's colours come from a theme: Dark, Light (warm), Classic Light, or a JSON file of your own in the themes folder. Choose one in Edit > Settings > Interface > Theme. Use system setting switches between a light and a dark theme, both chosen there."
             },
             {
               "kind": "bullets",

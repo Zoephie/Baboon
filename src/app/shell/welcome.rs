@@ -81,7 +81,7 @@ pub(in crate::app) fn draw_welcome_screen(
     }
 
     let mut action = None;
-    let recents = cx.model.prefs.recent_folders.clone();
+    let recents = &cx.model.prefs.recent_folders;
     let editing_kits = visible_editing_kit_menu_entries(
         &cx.model.prefs.custom_editing_kit_profiles,
         validation,
@@ -127,14 +127,9 @@ pub(in crate::app) fn draw_welcome_screen(
                             Color32::from_rgb(255, 190, 151),
                         );
 
-                        Frame::NONE
-                            .inner_margin(egui::Margin {
-                                left: 0,
-                                right: 0,
-                                top: 0,
-                                bottom: 0,
-                            })
-                            .show(ui, |ui| {
+                        // A scope of its own, so the spacing put back here
+                        // stays with the columns.
+                        ui.scope(|ui| {
                                 ui.spacing_mut().item_spacing.y = content_item_spacing_y;
                                 draw_welcome_columns(ui, |columns| {
                                     Frame::NONE.inner_margin(egui::Margin::same(if card_width < 680.0 { 16 } else { 28 })).show(
@@ -336,7 +331,7 @@ pub(in crate::app) fn draw_welcome_screen(
                                                     .color(subtle_dark()),
                                                 );
                                             }
-                                            for path in &recents {
+                                            for path in recents {
                                                 let name = path
                                                     .file_name()
                                                     .map(|name| {
@@ -581,35 +576,57 @@ fn welcome_recent_icon(
     profiles: &[CustomEditingKitProfile],
     validation: &crate::app::kits::editing_kits::EditingKitValidationCache,
 ) -> egui::Image<'static> {
-    let Some(extension) = recent_tag_extension(path) else {
+    let Some(icon) = recent_tag_icon(path, profiles, validation) else {
         return button_icon_image(ui, ButtonIcon::FolderClosed, text_dark(), 16.0);
     };
+    tag_icon_image(ui.ctx(), icon, 16.0).fit_to_exact_size(Vec2::splat(16.0))
+}
+
+/// The icon a recent path shows when it is a tag: its group's, in the game
+/// of the kit it lies in. `None` for a path that is not a tag.
+fn recent_tag_icon(
+    path: &std::path::Path,
+    profiles: &[CustomEditingKitProfile],
+    validation: &crate::app::kits::editing_kits::EditingKitValidationCache,
+) -> Option<TagIcon> {
+    let extension = recent_tag_extension(path)?;
     // An extension is a group's name, and which group that is depends on
     // the game, so a recent tag is read as the game of the kit it lies in.
     let game = recent_tag_game(path, profiles, validation);
     let group = game.and_then(|game| {
         crate::app::help::bundled_group_hierarchy(Some(game)).group_named(extension)
     });
-    tag_icon_image(ui.ctx(), tag_icon(group, game), 16.0).fit_to_exact_size(Vec2::splat(16.0))
+    Some(tag_icon(group, game))
 }
 
 /// The game of the kit whose tags folder holds `path`, the innermost when
 /// kits nest; `None` for a tag outside every kit.
+///
+/// A validated kit's tags folder is canonical (symlinks, junctions and
+/// mapped drives resolved), while recent paths are kept as they were opened,
+/// so a path is tried against both that and the folder the profile names.
+/// Neither touches the disk: this runs every frame.
 fn recent_tag_game(
     path: &std::path::Path,
     profiles: &[CustomEditingKitProfile],
     validation: &crate::app::kits::editing_kits::EditingKitValidationCache,
 ) -> Option<GameId> {
+    use crate::app::kits::editing_kits::{profile_tags_folder_cached, profile_tags_folder_unchecked};
+    let path = crate::app::prefs::clean_recent_path(path);
     profiles
         .iter()
-        .map(|profile| {
-            (
-                profile,
-                crate::app::kits::editing_kits::profile_tags_folder_cached(profile, validation),
-            )
+        .filter_map(|profile| {
+            let depth = [
+                profile_tags_folder_cached(profile, validation),
+                crate::app::prefs::clean_recent_path(&profile_tags_folder_unchecked(profile)),
+            ]
+            .into_iter()
+            .filter(|tags| path.starts_with(tags))
+            .map(|tags| tags.components().count())
+            .max()?;
+            Some((profile, depth))
         })
-        .filter(|(_, tags)| path.starts_with(tags))
-        .max_by_key(|(_, tags)| tags.components().count())
+        .max_by_key(|(_, depth)| *depth)
         .and_then(|(profile, _)| profile.game_id())
 }
 
@@ -778,13 +795,9 @@ mod tests {
         // are, since none of these roots exists.
         let validation = crate::app::kits::editing_kits::EditingKitValidationCache::default();
         let icon_for = |path: &str| {
-            let path = std::path::Path::new(path);
-            let game = recent_tag_game(path, &profiles, &validation);
-            let extension = recent_tag_extension(path).unwrap();
-            let group = game.and_then(|game| {
-                crate::app::help::bundled_group_hierarchy(Some(game)).group_named(extension)
-            });
-            tag_icon(group, game).name
+            recent_tag_icon(std::path::Path::new(path), &profiles, &validation)
+                .expect("a tag path")
+                .name
         };
         assert_eq!(
             icon_for("/kits/h2/tags/a.chocolate_mountain"),
@@ -802,5 +815,74 @@ mod tests {
         );
         assert_eq!(icon_for("/kits/h3/tags/a.biped"), "biped");
         assert_eq!(icon_for("/elsewhere/a.biped"), "default_tag");
+    }
+
+    /// When one kit lies inside another's tags folder, a tag in the inner kit
+    /// is read as the inner kit's game: `.shader_screen` is a Reach group and
+    /// not a Halo 3 one, so the outer kit's game would give it no icon.
+    #[test]
+    fn a_tag_in_a_kit_nested_in_another_kits_tags_is_read_as_the_inner_kits() {
+        let profile = |game: &str, root: &str| CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: false,
+            git_tracked: false,
+            id: root.to_owned(),
+            name: game.to_owned(),
+            game: game.to_owned(),
+            root: PathBuf::from(root),
+            icon: None,
+            tags_folder: None,
+            data_folder: None,
+        };
+        let validation = crate::app::kits::editing_kits::EditingKitValidationCache::default();
+        let path = std::path::Path::new("/kits/h3/tags/sub/tags/a.shader_screen");
+        // Either order: the innermost kit wins, not the first or the last.
+        for profiles in [
+            [profile("halo3_mcc", "/kits/h3"), profile("haloreach_mcc", "/kits/h3/tags/sub")],
+            [profile("haloreach_mcc", "/kits/h3/tags/sub"), profile("halo3_mcc", "/kits/h3")],
+        ] {
+            assert_eq!(recent_tag_game(path, &profiles, &validation), GameId::from_id("haloreach_mcc"));
+        }
+    }
+
+    /// A kit reached through a symlink validates to its canonical tags
+    /// folder, while a recent tag keeps the path it was opened by; it still
+    /// finds its kit, by either spelling.
+    #[cfg(unix)]
+    #[test]
+    fn a_recent_tag_in_a_symlinked_kit_still_finds_its_kit() {
+        let Some(game) = GameId::ALL
+            .into_iter()
+            .find(|game| crate::app::prefs::kit_folders_are_choosable(game.as_str()))
+        else {
+            eprintln!("no game takes a chosen tags folder; skipping");
+            return;
+        };
+        let dir = crate::core::test_kits::unique_temp_dir("welcome-symlinked-kit");
+        let real = dir.join("real");
+        std::fs::create_dir_all(real.join("tags")).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let profile = CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: false,
+            git_tracked: false,
+            id: "symlinked".to_owned(),
+            name: "Symlinked".to_owned(),
+            game: game.as_str().to_owned(),
+            root: link.clone(),
+            icon: None,
+            tags_folder: Some(PathBuf::from("tags")),
+            data_folder: None,
+        };
+        let mut validation = crate::app::kits::editing_kits::EditingKitValidationCache::default();
+        let layout = validation.refresh_custom(&profile).expect("the kit validates");
+        assert_ne!(layout.tags, link.join("tags"), "the validated folder is canonical");
+        let profiles = std::slice::from_ref(&profile);
+        let through_link = link.join("tags").join("a.biped");
+        assert_eq!(recent_tag_game(&through_link, profiles, &validation), Some(game));
+        let canonical = layout.tags.join("a.biped");
+        assert_eq!(recent_tag_game(&canonical, profiles, &validation), Some(game));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -13,6 +13,18 @@ impl Baboon {
         false
     }
 
+    /// Applies `WorkerMessage::TerminalRunLine`: a line from the running
+    /// command is shown, one from a run that has since been stopped is not,
+    /// so a killed process still flushing its output cannot write into the
+    /// next command's. Its full log keeps every line either way.
+    pub(in crate::app) fn handle_terminal_run_line(&mut self, run_id: u64, line: String) -> bool {
+        if self.kit_tools.terminal.running_id != Some(run_id) {
+            return true;
+        }
+        self.push_terminal_line(line);
+        false
+    }
+
     /// Applies `WorkerMessage::TerminalLogError` without changing receive-loop ordering.
     pub(in crate::app) fn handle_terminal_log_error(&mut self, error: String) -> bool {
         self.model.status = error;
@@ -24,12 +36,7 @@ impl Baboon {
         if self.kit_tools.terminal.running_id != Some(run_id) {
             return true;
         }
-        self.kit_tools.terminal.running = false;
-        self.kit_tools.terminal.running_id = None;
-        self.kit_tools.terminal.running_command = None;
-        self.kit_tools.terminal.process = None;
-        self.kit_tools.terminal.scroll_to_bottom = true;
-        self.kit_tools.terminal.refocus_input = true;
+        self.kit_tools.terminal.finish_run();
         self.finish_tool_string_reload(run_id);
         false
     }
@@ -184,7 +191,9 @@ pub(in crate::app) fn windows_shell_command(command: &str) -> std::process::Comm
 ///
 /// On Windows that is `cmd` with the command line passed raw (see
 /// [`windows_shell_command_line`]). Elsewhere it is `sh -c` in a new process
-/// group, so stopping the command kills whatever it started as well.
+/// group, so stopping the command kills whatever it started as well. Both
+/// fold the tool's errors into its output, which is the only stream the panel
+/// and the full log read.
 pub(in crate::app) fn terminal_shell_command(command: &str, work_dir: &Path) -> std::process::Command {
     #[cfg(target_os = "windows")]
     let mut cmd = windows_shell_command(command);
@@ -193,7 +202,7 @@ pub(in crate::app) fn terminal_shell_command(command: &str, work_dir: &Path) -> 
         #[cfg(unix)]
         use std::os::unix::process::CommandExt;
         let mut c = std::process::Command::new("sh");
-        c.args(["-c", command]);
+        c.args(["-c", &unix_shell_script(command)]);
         #[cfg(unix)]
         c.process_group(0);
         c
@@ -204,78 +213,158 @@ pub(in crate::app) fn terminal_shell_command(command: &str, work_dir: &Path) -> 
     cmd
 }
 
+/// The `sh -c` script a terminal command runs as elsewhere than Windows. The
+/// leading `exec 2>&1` sends the shell's stderr into its piped stdout for
+/// every command that follows, so a `a && b` line has both halves' errors
+/// shown, which a trailing `2>&1` would only do for `b`.
+#[cfg(not(target_os = "windows"))]
+fn unix_shell_script(command: &str) -> String {
+    format!("exec 2>&1; {command}")
+}
+
+/// What the worker running one terminal command takes from the UI thread:
+/// the run's id, its full-log file, and the process slot Stop reaches it by.
+pub(in crate::app) struct TerminalRun {
+    pub(in crate::app) run_id: u64,
+    pub(in crate::app) log_file: Option<std::fs::File>,
+    pub(in crate::app) process: TerminalProcess,
+}
+
+/// Where a running command's output goes: the full log, and the terminal
+/// panel as lines stamped with the run's id, so a line arriving after its run
+/// was stopped is not shown under the next one.
+pub(in crate::app) struct TerminalSink<'a> {
+    run_id: u64,
+    tx: &'a Sender<WorkerMessage>,
+    ctx: &'a egui::Context,
+    log_file: Option<std::fs::File>,
+    log_error_reported: bool,
+}
+
+impl<'a> TerminalSink<'a> {
+    pub(in crate::app) fn new(
+        run_id: u64,
+        tx: &'a Sender<WorkerMessage>,
+        ctx: &'a egui::Context,
+        log_file: Option<std::fs::File>,
+    ) -> Self {
+        Self { run_id, tx, ctx, log_file, log_error_reported: false }
+    }
+
+    pub(in crate::app) fn line(&mut self, line: String) {
+        write_terminal_log_line(&mut self.log_file, self.tx, &line, &mut self.log_error_reported);
+        let _ = self.tx.send(WorkerMessage::TerminalRunLine { run_id: self.run_id, line });
+        self.ctx.request_repaint();
+    }
+}
+
+/// Runs `command` to the end on the calling (worker) thread, streaming its
+/// output to `sink` and keeping the child in `process` for Stop to reach.
+/// Prints `[exit N]` unless the run was stopped. Returns the exit status, or
+/// `None` when Stop reaped the process first.
+pub(in crate::app) fn run_terminal_child(
+    command: &str,
+    work_dir: &Path,
+    sink: &mut TerminalSink<'_>,
+    process: &TerminalProcess,
+) -> Result<Option<std::process::ExitStatus>, String> {
+    let mut child = terminal_shell_command(command, work_dir).spawn().map_err(|error| {
+        let message = format!("[error] {error}");
+        sink.line(message.clone());
+        message
+    })?;
+    let stdout = child.stdout.take();
+    match process.child.lock() {
+        Ok(mut slot) => *slot = Some(child),
+        Err(_) => {
+            // With no slot Stop could not reach the process, so it is not
+            // left running unseen.
+            let _ = child.kill();
+            let _ = child.wait();
+            let message = "[error] terminal process lock was poisoned".to_owned();
+            sink.line(message.clone());
+            return Err(message);
+        }
+    }
+    let mut read_error = None;
+    if let Some(stdout) = stdout
+        && let Err(error) = stream_terminal_output(stdout, sink)
+    {
+        let message = format!("Could not read tool output: {error}");
+        sink.line(format!("[error] {message}"));
+        read_error = Some(message);
+    }
+    let exit = wait_for_terminal_child(&process.child).inspect_err(|error| {
+        sink.line(format!("[error] {error}"));
+    })?;
+    if let Some(code) = exit.and_then(|status| status.code())
+        && !process.stop_requested.load(Ordering::SeqCst)
+    {
+        sink.line(format!("[exit {code}]"));
+    }
+    match read_error {
+        Some(error) => Err(error),
+        None => Ok(exit),
+    }
+}
+
+/// Waits for the child in `slot` to exit without holding the lock while it
+/// runs, so Stop can still take the lock and kill a process whose output
+/// ended before it did. `None` when the slot is empty: Stop reaped it.
+fn wait_for_terminal_child(
+    slot: &Mutex<Option<std::process::Child>>,
+) -> Result<Option<std::process::ExitStatus>, String> {
+    loop {
+        {
+            let mut slot = slot
+                .lock()
+                .map_err(|_| "terminal process lock was poisoned".to_owned())?;
+            let Some(child) = slot.as_mut() else {
+                return Ok(None);
+            };
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    *slot = None;
+                    return Ok(Some(status));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    *slot = None;
+                    return Err(format!("Could not wait for tool: {error}"));
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Runs a bitmap reimport's tool command as a terminal run: the same shell,
+/// output and Stop as a typed command. `Ok` only when the tool succeeded.
 pub(in crate::app) fn run_terminal_command_for_reimport(
     command: &str,
     work_dir: &Path,
     tx: &Sender<WorkerMessage>,
     ctx: &egui::Context,
-    mut log_file: Option<std::fs::File>,
+    run: TerminalRun,
 ) -> Result<(), String> {
-    let mut log_error_reported = false;
-    #[cfg(target_os = "windows")]
-    let mut cmd = windows_shell_command(command);
-    #[cfg(not(target_os = "windows"))]
-    let mut cmd = {
-        let mut c = std::process::Command::new("sh");
-        c.args(["-c", command]);
-        c
-    };
-    cmd.current_dir(work_dir)
-        .stdout(std::process::Stdio::piped())
-        .stdin(std::process::Stdio::null());
-    let mut child = cmd.spawn().map_err(|error| {
-        let message = format!("[error] {error}");
-        send_terminal_line(
-            tx,
-            ctx,
-            &mut log_file,
-            &mut log_error_reported,
-            message.clone(),
-        );
-        message
-    })?;
-    if let Some(stdout) = child.stdout.take()
-        && let Err(error) =
-            stream_terminal_output(stdout, tx, ctx, &mut log_file, &mut log_error_reported)
-        {
-            let message = format!("Could not read tool output: {error}");
-            send_terminal_line(
-                tx,
-                ctx,
-                &mut log_file,
-                &mut log_error_reported,
-                format!("[error] {message}"),
-            );
-            return Err(message);
-        }
-    let status = child
-        .wait()
-        .map_err(|error| format!("Could not wait for tool: {error}"))?;
-    if let Some(code) = status.code() {
-        send_terminal_line(
-            tx,
-            ctx,
-            &mut log_file,
-            &mut log_error_reported,
-            format!("[exit {code}]"),
-        );
+    let mut sink = TerminalSink::new(run.run_id, tx, ctx, run.log_file);
+    let exit = run_terminal_child(command, work_dir, &mut sink, &run.process)?;
+    if run.process.stop_requested.load(Ordering::SeqCst) {
+        return Err("the tool was stopped".to_owned());
     }
-    if status.success() {
-        Ok(())
-    } else {
-        Err(status
+    match exit {
+        Some(status) if status.success() => Ok(()),
+        Some(status) => Err(status
             .code()
             .map(|code| format!("tool exited with code {code}"))
-            .unwrap_or_else(|| "tool exited without a status code".to_owned()))
+            .unwrap_or_else(|| "tool exited without a status code".to_owned())),
+        None => Err("the tool was stopped".to_owned()),
     }
 }
 
 pub(in crate::app) fn stream_terminal_output<R: std::io::Read>(
     mut reader: R,
-    tx: &Sender<WorkerMessage>,
-    ctx: &egui::Context,
-    log_file: &mut Option<std::fs::File>,
-    log_error_reported: &mut bool,
+    sink: &mut TerminalSink<'_>,
 ) -> std::io::Result<()> {
     let mut buffer = [0_u8; 4096];
     let mut line = Vec::new();
@@ -289,19 +378,19 @@ pub(in crate::app) fn stream_terminal_output<R: std::io::Read>(
         for &byte in &buffer[..read] {
             if pending_cr {
                 if byte == b'\n' {
-                    emit_terminal_output_line(&line, tx, ctx, log_file, log_error_reported);
+                    emit_terminal_output_line(&line, sink);
                     line.clear();
                     pending_cr = false;
                     continue;
                 }
-                emit_terminal_output_line(&line, tx, ctx, log_file, log_error_reported);
+                emit_terminal_output_line(&line, sink);
                 line.clear();
                 pending_cr = false;
             }
             match byte {
                 b'\r' => pending_cr = true,
                 b'\n' => {
-                    emit_terminal_output_line(&line, tx, ctx, log_file, log_error_reported);
+                    emit_terminal_output_line(&line, sink);
                     line.clear();
                 }
                 _ => line.push(byte),
@@ -309,38 +398,17 @@ pub(in crate::app) fn stream_terminal_output<R: std::io::Read>(
         }
     }
     if pending_cr {
-        emit_terminal_output_line(&line, tx, ctx, log_file, log_error_reported);
+        emit_terminal_output_line(&line, sink);
         line.clear();
     }
     if !line.is_empty() {
-        emit_terminal_output_line(&line, tx, ctx, log_file, log_error_reported);
+        emit_terminal_output_line(&line, sink);
     }
     Ok(())
 }
 
-fn emit_terminal_output_line(
-    line: &[u8],
-    tx: &Sender<WorkerMessage>,
-    ctx: &egui::Context,
-    log_file: &mut Option<std::fs::File>,
-    log_error_reported: &mut bool,
-) {
-    let line = String::from_utf8_lossy(line).into_owned();
-    write_terminal_log_line(log_file, tx, line.as_str(), log_error_reported);
-    let _ = tx.send(WorkerMessage::TerminalLine(line));
-    ctx.request_repaint();
-}
-
-pub(in crate::app) fn send_terminal_line(
-    tx: &Sender<WorkerMessage>,
-    ctx: &egui::Context,
-    log_file: &mut Option<std::fs::File>,
-    log_error_reported: &mut bool,
-    line: String,
-) {
-    write_terminal_log_line(log_file, tx, &line, log_error_reported);
-    let _ = tx.send(WorkerMessage::TerminalLine(line));
-    ctx.request_repaint();
+fn emit_terminal_output_line(line: &[u8], sink: &mut TerminalSink<'_>) {
+    sink.line(String::from_utf8_lossy(line).into_owned());
 }
 
 pub(in crate::app) fn trim_terminal_lines(lines: &mut Vec<TerminalLineEntry>) {
@@ -349,6 +417,10 @@ pub(in crate::app) fn trim_terminal_lines(lines: &mut Vec<TerminalLineEntry>) {
         lines.drain(..remove);
     }
 }
+
+/// How many full logs are kept: each new run's log removes the oldest past
+/// this many, so the data folder does not grow with every command.
+const TERMINAL_LOGS_KEPT: usize = 50;
 
 pub(in crate::app) fn create_terminal_log_file(
     run_id: u64,
@@ -359,6 +431,8 @@ pub(in crate::app) fn create_terminal_log_file(
     let dir = terminal_logs_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
+    // One slot is left for the log about to be written.
+    prune_terminal_logs(&dir, TERMINAL_LOGS_KEPT - 1);
     let path = dir.join(format!(
         "terminal-run-{}-{run_id}.log",
         terminal_log_timestamp()
@@ -368,6 +442,33 @@ pub(in crate::app) fn create_terminal_log_file(
     writeln!(file, "> {command}")
         .map_err(|error| format!("could not write {}: {error}", path.display()))?;
     Ok((path, file))
+}
+
+/// Deletes all but the newest `keep` `terminal-run-*.log` files in `dir`.
+/// Their names start with a fixed-width timestamp, so name order is age
+/// order. A log that cannot be listed or removed is left; the next run tries
+/// again.
+fn prune_terminal_logs(dir: &Path, keep: usize) {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut logs: Vec<PathBuf> = read
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("terminal-run-") && name.ends_with(".log"))
+        })
+        .collect();
+    if logs.len() <= keep {
+        return;
+    }
+    logs.sort();
+    let excess = logs.len() - keep;
+    for path in &logs[..excess] {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 pub(in crate::app) fn write_terminal_log_line(
@@ -431,30 +532,30 @@ fn civil_from_days(days_since_unix_epoch: i64) -> (i32, u32, u32) {
     (year as i32, m as u32, d as u32)
 }
 
+/// Opens a full log in the platform's default app. It goes through the file
+/// manager's own opener with no shell between: `cmd /C start` read `&`, `^`
+/// or `%NAME%` in a data-folder path as cmd syntax, since std quotes a `cmd`
+/// argument only when it holds a space.
 pub(in crate::app) fn open_terminal_log(path: &Path) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = background_command("cmd");
-        command.arg("/C").arg("start").arg("").arg(path);
-        command
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = std::process::Command::new("open");
-        command.arg(path);
-        command
-    };
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    let mut command = {
-        let mut command = std::process::Command::new("xdg-open");
-        command.arg(path);
-        command
-    };
-
-    command
-        .spawn()
+    crate::app::shell::worker::spawn_detached(&mut crate::app::browser::actions::folder_opener(path))
         .map(|_| ())
         .map_err(|error| format!("Could not open terminal log {}: {error}", path.display()))
+}
+
+/// Why a terminal command cannot start in `model`'s focused kit, given
+/// whether a command is running and whether the kit has a folder to run in.
+/// The one rule the terminal refuses by and the Tool Commands window
+/// disables Run by.
+pub(in crate::app) fn terminal_run_refusal(model: &Model, running: bool, has_work_dir: bool) -> Option<&'static str> {
+    if model.editing_kit_is_read_only(model.active) {
+        Some(super::tools::READ_ONLY_KIT_MESSAGE)
+    } else if running {
+        Some("A command is already running")
+    } else if !has_work_dir {
+        Some("Run requires a loaded editing-kit folder")
+    } else {
+        None
+    }
 }
 
 impl Baboon {
@@ -473,6 +574,12 @@ impl Baboon {
     }
 
     pub(in crate::app) fn submit_terminal_command(&mut self, command: &str, ctx: &egui::Context) {
+        // A command that cannot start leaves the typed line and the history
+        // as they were, so the user can fix what stopped it and press Enter.
+        if let Err(reason) = self.terminal_command_blocker() {
+            self.model.status = reason;
+            return;
+        }
         if self.kit_tools.terminal.history.last().map(String::as_str) != Some(command) {
             self.kit_tools.terminal.history.push(command.to_owned());
         }
@@ -482,132 +589,84 @@ impl Baboon {
         self.spawn_terminal_command(command, ctx);
     }
 
+    /// Why a terminal command cannot start in the focused kit right now:
+    /// the kit is read-only, a command is already running, or there is no
+    /// kit folder to run it in. `Ok` with the folder when it can.
+    /// [`Self::spawn_terminal_command`] refuses on exactly these, and the
+    /// Tool Commands window disables Run on them.
+    pub(in crate::app) fn terminal_command_blocker(&self) -> Result<PathBuf, String> {
+        let work_dir = self.views[self.model.kits[self.model.active].id].terminal.work_dir.as_ref();
+        if let Some(reason) =
+            terminal_run_refusal(&self.model, self.kit_tools.terminal.running, work_dir.is_some())
+        {
+            return Err(reason.to_owned());
+        }
+        work_dir
+            .cloned()
+            .ok_or_else(|| "Run requires a loaded editing-kit folder".to_owned())
+    }
+
     /// Run `command` in the editing-kit root, streaming output to the terminal
     /// panel. Shared by the terminal input and the geometry Import button.
     /// Starts the configured command without blocking frame rendering.
     /// Output and completion return through ordered worker messages for the active run id.
     pub(in crate::app) fn spawn_terminal_command(&mut self, command: &str, ctx: &egui::Context) {
-        if self.refuse_read_only_edit(self.model.active) {
-            return;
-        }
-        if self.kit_tools.terminal.running {
-            self.model.status = "A command is already running".to_owned();
-            return;
-        }
-        let Some(work_dir) = self.views[self.model.kits[self.model.active].id].terminal.work_dir.clone() else {
-            self.model.status = "Run requires a loaded editing-kit folder".to_owned();
-            return;
+        let work_dir = match self.terminal_command_blocker() {
+            Ok(work_dir) => work_dir,
+            Err(reason) => {
+                self.model.status = reason;
+                return;
+            }
         };
         // Rewritten before it is echoed, so the terminal shows what really ran.
         let command = with_tool_folder_options(command, &self.model.active_kit_tool_folder_options());
-        self.views[self.model.kits[self.model.active].id].terminal.open = true;
-        self.kit_tools.terminal
-            .lines
-            .push(TerminalLineEntry::new(format!("> {command}")));
-        trim_terminal_lines(&mut self.kit_tools.terminal.lines);
-        self.kit_tools.terminal.scroll_to_bottom = true;
-        self.kit_tools.terminal.refocus_input = true;
-        self.kit_tools.terminal.running = true;
-        let run_id = self.kit_tools.terminal.next_run_id;
-        self.kit_tools.terminal.next_run_id = self.kit_tools.terminal.next_run_id.wrapping_add(1).max(1);
-        self.kit_tools.terminal.running_id = Some(run_id);
-        self.kit_tools.terminal.running_command = Some(command.clone());
-        let mut log_file = match create_terminal_log_file(run_id, &command) {
-            Ok((path, file)) => {
-                self.kit_tools.terminal.last_log_path = Some(path);
-                Some(file)
-            }
-            Err(error) => {
-                self.model.status = format!("Terminal full log unavailable: {error}");
-                self.kit_tools.terminal.last_log_path = None;
-                None
-            }
-        };
+        let run = self.begin_terminal_run(&command);
+        let run_id = run.run_id;
         let tx = self.tx.clone();
-        let child_slot: Arc<Mutex<Option<std::process::Child>>> = Arc::new(Mutex::new(None));
-        let stop_requested = Arc::new(AtomicBool::new(false));
-        self.kit_tools.terminal.process = Some(TerminalProcess {
-            child: Arc::clone(&child_slot),
-            stop_requested: Arc::clone(&stop_requested),
-        });
         // The run settles with `TerminalDone` however it ends, a panic
         // included, so the terminal never stays "running".
         let (worker_tx, worker_ctx) = (tx.clone(), ctx.clone());
         spawn_worker(&tx, ctx, move || {
-            let (tx, ctx) = (worker_tx, worker_ctx);
-            let mut log_error_reported = false;
-            let mut cmd = terminal_shell_command(&command, &work_dir);
-            match cmd.spawn() {
-                Err(e) => {
-                    send_terminal_line(
-                        &tx,
-                        &ctx,
-                        &mut log_file,
-                        &mut log_error_reported,
-                        format!("[error] {e}"),
-                    );
-                    WorkerMessage::TerminalDone { run_id }
-                }
-                Ok(child) => {
-                    let stdout = match child_slot.lock() {
-                        Ok(mut slot) => {
-                            *slot = Some(child);
-                            slot.as_mut().and_then(|child| child.stdout.take())
-                        }
-                        Err(_) => {
-                            send_terminal_line(
-                                &tx,
-                                &ctx,
-                                &mut log_file,
-                                &mut log_error_reported,
-                                "[error] terminal process lock was poisoned".to_owned(),
-                            );
-                            return WorkerMessage::TerminalDone { run_id };
-                        }
-                    };
-                    if let Some(stdout) = stdout {
-                        let _ = stream_terminal_output(
-                            stdout,
-                            &tx,
-                            &ctx,
-                            &mut log_file,
-                            &mut log_error_reported,
-                        );
-                    }
-                    let exit = match child_slot.lock() {
-                        Ok(mut slot) => {
-                            if let Some(mut child) = slot.take() {
-                                child.wait().ok()
-                            } else {
-                                None
-                            }
-                        }
-                        Err(_) => {
-                            send_terminal_line(
-                                &tx,
-                                &ctx,
-                                &mut log_file,
-                                &mut log_error_reported,
-                                "[error] terminal process lock was poisoned".to_owned(),
-                            );
-                            None
-                        }
-                    };
-                    if let Some(code) = exit.and_then(|status| status.code())
-                        && !stop_requested.load(Ordering::SeqCst)
-                    {
-                        send_terminal_line(
-                            &tx,
-                            &ctx,
-                            &mut log_file,
-                            &mut log_error_reported,
-                            format!("[exit {code}]"),
-                        );
-                    }
-                    WorkerMessage::TerminalDone { run_id }
-                }
-            }
+            let mut sink = TerminalSink::new(run_id, &worker_tx, &worker_ctx, run.log_file);
+            let _ = run_terminal_child(&command, &work_dir, &mut sink, &run.process);
+            WorkerMessage::TerminalDone { run_id }
         }, move |_| WorkerMessage::TerminalDone { run_id });
+    }
+
+    /// Marks the terminal as running `command` (already rewritten with the
+    /// kit's folder options): opens the panel, echoes the line, takes a run
+    /// id, opens the full log and makes the process slot Stop reaches it by.
+    /// Every terminal run starts here, typed or a bitmap reimport.
+    pub(in crate::app) fn begin_terminal_run(&mut self, command: &str) -> TerminalRun {
+        self.views[self.model.kits[self.model.active].id].terminal.open = true;
+        let terminal = &mut self.kit_tools.terminal;
+        terminal.lines.push(TerminalLineEntry::new(format!("> {command}")));
+        trim_terminal_lines(&mut terminal.lines);
+        terminal.scroll_to_bottom = true;
+        terminal.refocus_input = true;
+        terminal.running = true;
+        let run_id = terminal.next_run_id;
+        terminal.next_run_id = terminal.next_run_id.wrapping_add(1).max(1);
+        terminal.running_id = Some(run_id);
+        terminal.running_command = Some(command.to_owned());
+        let log_file = match create_terminal_log_file(run_id, command) {
+            Ok((path, file)) => {
+                terminal.last_log_path = Some(path);
+                Some(file)
+            }
+            Err(error) => {
+                terminal.last_log_path = None;
+                self.model.status = format!("Terminal full log unavailable: {error}");
+                None
+            }
+        };
+        let child: Arc<Mutex<Option<std::process::Child>>> = Arc::new(Mutex::new(None));
+        let stop_requested = Arc::new(AtomicBool::new(false));
+        self.kit_tools.terminal.process = Some(TerminalProcess {
+            child: Arc::clone(&child),
+            stop_requested: Arc::clone(&stop_requested),
+        });
+        TerminalRun { run_id, log_file, process: TerminalProcess { child, stop_requested } }
     }
 
     pub(in crate::app) fn stop_terminal_command(&mut self) {
@@ -662,12 +721,7 @@ impl Baboon {
     }
 
     pub(in crate::app) fn finish_stopped_terminal_command(&mut self) {
-        self.kit_tools.terminal.running = false;
-        self.kit_tools.terminal.running_id = None;
-        self.kit_tools.terminal.running_command = None;
-        self.kit_tools.terminal.process = None;
-        self.kit_tools.terminal.scroll_to_bottom = true;
-        self.kit_tools.terminal.refocus_input = true;
+        self.kit_tools.terminal.finish_run();
     }
 
     /// Record the current terminal-open state against the loaded game so it
@@ -694,6 +748,17 @@ pub(in crate::app) struct KitTerminal {
 }
 
 impl TerminalState {
+    /// The terminal is idle again after a run ended, was stopped, or a
+    /// bitmap reimport finished.
+    pub(in crate::app) fn finish_run(&mut self) {
+        self.running = false;
+        self.running_id = None;
+        self.running_command = None;
+        self.process = None;
+        self.scroll_to_bottom = true;
+        self.refocus_input = true;
+    }
+
     /// Step the input through the command history: `delta` back (-1) or
     /// forward (1), past the newest back to an empty line.
     pub(in crate::app) fn recall_history(&mut self, delta: i32) {
@@ -795,8 +860,118 @@ mod tests {
         #[cfg(not(windows))]
         {
             assert_eq!(command.get_program(), "sh");
-            assert_eq!(args, ["-c", r#"tool -tags_dir "D:\a b" x"#]);
+            assert_eq!(args, ["-c", r#"exec 2>&1; tool -tags_dir "D:\a b" x"#]);
         }
+    }
+
+    /// A tool's errors reach the panel and the full log, which read only its
+    /// stdout: the shell folds stderr in, for every command on the line.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_terminal_command_s_errors_arrive_with_its_output() {
+        let command = "echo first 1>&2 && echo second 1>&2";
+        let output = terminal_shell_command(command, &std::env::temp_dir())
+            .output()
+            .expect("run the command");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("first"), "stdout was {text:?}");
+        assert!(text.contains("second"), "stdout was {text:?}");
+    }
+
+    /// Waiting for the command does not hold its process slot: Stop can
+    /// still reach and kill a process whose output ended before it did, and
+    /// says it stopped it rather than that it had already exited.
+    #[test]
+    fn stop_reaches_a_command_the_worker_is_waiting_on() {
+        #[cfg(windows)]
+        let command = "ping -n 30 127.0.0.1";
+        #[cfg(not(windows))]
+        let command = "sleep 30";
+        let child = terminal_shell_command(command, &std::env::temp_dir())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("start the command");
+        let process = TerminalProcess {
+            child: Arc::new(Mutex::new(Some(child))),
+            stop_requested: Arc::new(AtomicBool::new(false)),
+        };
+        let slot = Arc::clone(&process.child);
+        let waiter = std::thread::Builder::new()
+            .spawn(move || wait_for_terminal_child(&slot))
+            .expect("start the waiter");
+        // Give the waiter time to be inside its wait.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(matches!(
+            stop_terminal_process(&process),
+            Ok(TerminalStopResult::Stopped)
+        ));
+        assert!(waiter.join().expect("the waiter returns").is_ok());
+    }
+
+    /// A line from a run that is no longer the running one (it was stopped,
+    /// and perhaps another started) is not shown; the running one's is.
+    #[test]
+    fn a_stopped_run_s_late_output_is_not_shown_under_the_next_run() {
+        let mut app = crate::app::loose_fixture::app();
+        app.kit_tools.terminal.running = true;
+        app.kit_tools.terminal.running_id = Some(2);
+        app.handle_terminal_run_line(1, "stale".to_owned());
+        app.handle_terminal_run_line(2, "current".to_owned());
+        let shown: Vec<&str> = app.kit_tools.terminal.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(shown, ["current"]);
+    }
+
+    /// A command that cannot start (here: no kit folder to run in) leaves
+    /// the typed line and the history alone, so it can be fixed and rerun.
+    #[test]
+    fn a_refused_terminal_command_keeps_the_typed_line_and_history() {
+        let mut app = crate::app::loose_fixture::app();
+        let active = app.model.kits[app.model.active].id;
+        app.views[active].terminal.work_dir = None;
+        app.kit_tools.terminal.input = "tool help".to_owned();
+        app.begin_terminal_command(&crate::app::loose_fixture::ctx());
+        assert_eq!(app.kit_tools.terminal.input, "tool help");
+        assert!(app.kit_tools.terminal.history.is_empty());
+        assert!(!app.kit_tools.terminal.running);
+        assert_eq!(app.model.status, "Run requires a loaded editing-kit folder");
+    }
+
+    /// Full logs are capped: the oldest past the limit go, newer ones and
+    /// files that are not terminal logs stay.
+    #[test]
+    fn only_the_newest_terminal_logs_are_kept() {
+        let dir = std::env::temp_dir().join(format!(
+            "baboon-terminal-prune-{}-{}",
+            std::process::id(),
+            terminal_log_timestamp()
+        ));
+        std::fs::create_dir_all(&dir).expect("make the folder");
+        let names = [
+            "terminal-run-20260101-000000-1.log",
+            "terminal-run-20260102-000000-2.log",
+            "terminal-run-20260103-000000-3.log",
+            "terminal-run-20260104-000000-4.log",
+            "notes.txt",
+        ];
+        for name in names {
+            std::fs::write(dir.join(name), "x").expect("write a file");
+        }
+        prune_terminal_logs(&dir, 2);
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .expect("list the folder")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            left,
+            [
+                "notes.txt",
+                "terminal-run-20260103-000000-3.log",
+                "terminal-run-20260104-000000-4.log",
+            ]
+        );
     }
 
     /// Stop kills a running command (and on Windows its process tree) and
@@ -843,9 +1018,12 @@ mod tests {
             if exited {
                 break;
             }
+            // A liveness bound, not a timing budget: a killed process is
+            // gone in milliseconds, and a minute only catches one Stop
+            // never ended, however loaded the machine running the suite.
             assert!(
-                started.elapsed() < std::time::Duration::from_secs(5),
-                "the command was still running 5 s after Stop"
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "the command was still running a minute after Stop"
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
@@ -908,21 +1086,15 @@ mod tests {
     fn collect_terminal_output(input: &[u8]) -> Vec<(&'static str, String)> {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = egui::Context::default();
-        let mut log_file = None;
-        let mut log_error_reported = false;
-        let result = stream_terminal_output(
-            std::io::Cursor::new(input),
-            &tx,
-            &ctx,
-            &mut log_file,
-            &mut log_error_reported,
-        );
+        let mut sink = TerminalSink::new(1, &tx, &ctx, None);
+        let result = stream_terminal_output(std::io::Cursor::new(input), &mut sink);
         assert!(result.is_ok());
+        drop(sink);
         drop(tx);
 
         rx.try_iter()
             .filter_map(|message| match message {
-                WorkerMessage::TerminalLine(line) => Some(("line", line)),
+                WorkerMessage::TerminalRunLine { line, .. } => Some(("line", line)),
                 _ => None,
             })
             .collect()
@@ -966,23 +1138,19 @@ mod tests {
 
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = egui::Context::default();
-        let mut log_file = file.ok();
-        let mut log_error_reported = false;
+        let mut sink = TerminalSink::new(1, &tx, &ctx, file.ok());
         let result = stream_terminal_output(
             std::io::Cursor::new(b"building... 10%\rbuilding... 60%\rbuilding... 100%\n"),
-            &tx,
-            &ctx,
-            &mut log_file,
-            &mut log_error_reported,
+            &mut sink,
         );
         assert!(result.is_ok());
-        drop(log_file);
+        drop(sink);
         drop(tx);
 
         let output: Vec<_> = rx
             .try_iter()
             .filter_map(|message| match message {
-                WorkerMessage::TerminalLine(line) => Some(("line", line)),
+                WorkerMessage::TerminalRunLine { line, .. } => Some(("line", line)),
                 _ => None,
             })
             .collect();

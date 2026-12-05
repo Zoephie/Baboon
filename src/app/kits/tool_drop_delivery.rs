@@ -80,15 +80,28 @@ impl KitToolDropTarget {
     }
 }
 
+/// What a drag has learned about one process whose window it passed over.
+/// Neither can change while the process runs, so each is asked once a drag.
+/// Only the Windows window lookup fills one in.
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(in crate::app) struct KitToolProcess {
+    /// The process's executable, `None` when it could not be read.
+    executable: Option<PathBuf>,
+    /// Whether any of its windows takes file drops, once that was needed:
+    /// it is a walk over every window on the desktop.
+    accepts_files: Option<bool>,
+}
+
 /// The kit tool whose window is under the cursor right now, if any.
 ///
 /// `None` over Baboon's own windows, the desktop, or any other program.
-/// `executables` remembers each process looked at, by id, so a drag does not
+/// `processes` remembers each process looked at, by id, so a drag does not
 /// query the same process every frame; empty it between drags.
 pub(in crate::app) fn kit_tool_under_cursor(
-    executables: &mut HashMap<u32, Option<PathBuf>>,
+    processes: &mut HashMap<u32, KitToolProcess>,
 ) -> Option<KitToolDropTarget> {
-    platform::kit_tool_under_cursor(executables)
+    platform::kit_tool_under_cursor(processes)
 }
 
 /// Hand `file` to the target as a file drop, in the path form Explorer uses.
@@ -270,6 +283,8 @@ mod platform {
 
     impl Drop for OwnedHandle {
         fn drop(&mut self) {
+            // SAFETY: the handle came from a successful `OpenProcess` and is
+            // owned by this wrapper alone, so it is closed exactly once.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -277,42 +292,57 @@ mod platform {
     }
 
     pub(in crate::app) fn kit_tool_under_cursor(
-        executables: &mut HashMap<u32, Option<PathBuf>>,
+        processes: &mut HashMap<u32, KitToolProcess>,
     ) -> Option<KitToolDropTarget> {
         let mut cursor = POINT::default();
+        // SAFETY: `cursor` is a live, writable POINT for the call's duration.
         unsafe { GetCursorPos(&mut cursor) }.ok()?;
-        kit_tool_at(cursor, executables)
+        kit_tool_at(cursor, processes)
     }
 
     /// The kit tool whose window is at `cursor`, in screen coordinates.
     pub(in crate::app) fn kit_tool_at(
         cursor: POINT,
-        executables: &mut HashMap<u32, Option<PathBuf>>,
+        processes: &mut HashMap<u32, KitToolProcess>,
     ) -> Option<KitToolDropTarget> {
+        // SAFETY: takes a point by value and only reads window state.
         let hit = unsafe { WindowFromPoint(cursor) };
         if hit.is_invalid() {
             return None;
         }
         let mut process_id = 0u32;
+        // SAFETY: `process_id` is a live, writable u32. A window destroyed
+        // since the hit test makes the call fail and leave it 0, handled below.
         unsafe { GetWindowThreadProcessId(hit, Some(&mut process_id)) };
+        // SAFETY: no arguments; it only reads the calling process's id.
         if process_id == 0 || process_id == unsafe { GetCurrentProcessId() } {
             return None;
         }
-        let executable = executables
-            .entry(process_id)
-            .or_insert_with(|| process_executable(process_id))
-            .clone()?;
+        let process = processes.entry(process_id).or_insert_with(|| KitToolProcess {
+            executable: process_executable(process_id),
+            accepts_files: None,
+        });
+        let executable = process.executable.clone()?;
         let tool = kit_tool_for_executable(executable.file_stem()?.to_str()?)?;
         let kit_root = executable.parent()?.to_path_buf();
         let (window, accepts_files) = match accepting_ancestor(hit) {
             Some(window) => (window, true),
+            // SAFETY: an invalid or stale `hit` makes this return a null
+            // window, which is checked next.
             None => (unsafe { GetAncestor(hit, GA_ROOT) }, false),
         };
         if window.is_invalid() {
             return None;
         }
-        let tool_accepts_files = accepts_files || process_accepts_files(process_id);
+        // Asked once a drag: hovering one of the tool's windows that does not
+        // take drops otherwise walked every window on the desktop each frame.
+        let tool_accepts_files = accepts_files
+            || *process
+                .accepts_files
+                .get_or_insert_with(|| process_accepts_files(process_id));
         let mut client_point = cursor;
+        // SAFETY: `client_point` is a live, writable POINT; a window gone
+        // since the lookup makes the call fail, which refuses the target.
         if !unsafe { ScreenToClient(window, &mut client_point) }.as_bool() {
             return None;
         }
@@ -331,10 +361,13 @@ mod platform {
         // The high bit is the button's current state.
         [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
             .into_iter()
+            // SAFETY: takes a virtual-key code by value and only reads state.
             .all(|button| unsafe { GetAsyncKeyState(i32::from(button.0)) } >= 0)
     }
 
     fn accepts_files(window: HWND) -> bool {
+        // SAFETY: reads a window's style; a stale handle yields 0 (no style),
+        // which reads as "does not accept files".
         let style = WINDOW_EX_STYLE(unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32);
         style.contains(WS_EX_ACCEPTFILES)
     }
@@ -343,12 +376,15 @@ mod platform {
     /// extended style says it takes file drops. That is the window Explorer's
     /// drop would reach too.
     fn accepting_ancestor(hit: HWND) -> Option<HWND> {
+        // SAFETY: no arguments; returns the desktop's handle.
         let desktop = unsafe { GetDesktopWindow() };
         let mut window = hit;
         while !window.is_invalid() && window != desktop {
             if accepts_files(window) {
                 return Some(window);
             }
+            // SAFETY: a stale `window` makes this return null, which ends
+            // the loop.
             window = unsafe { GetAncestor(window, GA_PARENT) };
         }
         None
@@ -358,56 +394,75 @@ mod platform {
     /// drops. Tells a tool window that happens not to (Sapien's Hierarchy
     /// view) from a tool that never does (Halo CE's Sapien).
     fn process_accepts_files(process_id: u32) -> bool {
+        /// Shared by both callbacks through `lparam`. The child walk runs
+        /// inside the top-level one, so both hold a reference to it at once:
+        /// they are shared references, and the flag is a `Cell`.
         struct Search {
             process_id: u32,
-            found: bool,
+            found: std::cell::Cell<bool>,
         }
 
         unsafe extern "system" fn visit_top_level(window: HWND, lparam: LPARAM) -> BOOL {
-            let search = unsafe { &mut *(lparam.0 as *mut Search) };
+            // SAFETY: `lparam` is the address of the `Search` below, alive
+            // until `EnumWindows` returns, which is after the last callback.
+            let search = unsafe { &*(lparam.0 as *const Search) };
             let mut owner = 0u32;
+            // SAFETY: `owner` is a live, writable u32; a window destroyed
+            // mid-walk leaves it 0, which matches no process.
             unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
             if owner == search.process_id {
                 if accepts_files(window) {
-                    search.found = true;
+                    search.found.set(true);
                 } else {
+                    // SAFETY: passes the same `lparam` on; the child walk
+                    // ends before this callback returns, while the `Search`
+                    // is still alive.
                     unsafe {
                         let _ = EnumChildWindows(Some(window), Some(visit_child), lparam);
                     }
                 }
             }
-            BOOL::from(!search.found)
+            BOOL::from(!search.found.get())
         }
 
         unsafe extern "system" fn visit_child(window: HWND, lparam: LPARAM) -> BOOL {
-            let search = unsafe { &mut *(lparam.0 as *mut Search) };
+            // SAFETY: as in `visit_top_level`: the `Search` outlives the walk,
+            // and only shared references to it are made.
+            let search = unsafe { &*(lparam.0 as *const Search) };
             if accepts_files(window) {
-                search.found = true;
+                search.found.set(true);
             }
-            BOOL::from(!search.found)
+            BOOL::from(!search.found.get())
         }
 
-        let mut search = Search {
+        let search = Search {
             process_id,
-            found: false,
+            found: std::cell::Cell::new(false),
         };
         // Stopping the walk early makes EnumWindows report a failure, which
         // is the found case, so its result says nothing.
+        // SAFETY: `search` lives on this frame until after `EnumWindows`
+        // returns, and the callbacks only read it through shared references.
         unsafe {
             let _ = EnumWindows(
                 Some(visit_top_level),
-                LPARAM(&mut search as *mut Search as isize),
+                LPARAM(&search as *const Search as isize),
             );
         }
-        search.found
+        search.found.get()
     }
 
     fn process_executable(process_id: u32) -> Option<PathBuf> {
         let process = OwnedHandle(
+            // SAFETY: plain arguments; the returned handle is owned by
+            // `OwnedHandle`, which closes it.
             unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) }.ok()?,
         );
         let mut buffer = vec![0u16; 32 * 1024];
         let mut length = buffer.len() as u32;
+        // SAFETY: `length` holds the buffer's length in u16s, so the call
+        // writes within it, and on success sets `length` to the characters
+        // written (no terminator), which bounds the slice read below.
         unsafe {
             QueryFullProcessImageNameW(
                 process.0,
@@ -425,8 +480,13 @@ mod platform {
     pub(in crate::app) fn deliver_file_drop(target: &KitToolDropTarget, file: &Path) -> Result<(), String> {
         let tool = target.tool.label();
         let bytes = encode_dropfiles(file, target.client_point);
+        // SAFETY: plain arguments; the block is freed below on every path
+        // that does not hand it to the receiver.
         let memory = unsafe { GlobalAlloc(GHND, bytes.len()) }
             .map_err(|error| format!("Could not allocate the drop for {tool}: {error}"))?;
+        // SAFETY: `memory` is a live movable block of `bytes.len()` bytes;
+        // the pointer `GlobalLock` returns is used only while it is locked,
+        // and the copy writes exactly that many bytes.
         unsafe {
             let block = GlobalLock(memory);
             if block.is_null() {
@@ -444,6 +504,8 @@ mod platform {
         // PostMessageW returns, GlobalSize on it already reports 0 and
         // GlobalFree fails (measured), so freeing it here would be a double
         // free. The receiver's DragFinish frees the copy it was handed.
+        // SAFETY: `window` is a handle value only; a stale one makes the post
+        // fail, and the block is then still ours and freed.
         match unsafe {
             PostMessageW(
                 Some(window),
@@ -454,6 +516,8 @@ mod platform {
         } {
             Ok(()) => Ok(()),
             Err(error) => {
+                // SAFETY: the post failed, so the block was not handed over
+                // and is freed here, once.
                 unsafe {
                     let _ = GlobalFree(Some(memory));
                 }
@@ -474,7 +538,7 @@ mod platform {
     use super::*;
 
     pub(in crate::app) fn kit_tool_under_cursor(
-        _executables: &mut HashMap<u32, Option<PathBuf>>,
+        _processes: &mut HashMap<u32, KitToolProcess>,
     ) -> Option<KitToolDropTarget> {
         None
     }
@@ -666,8 +730,25 @@ mod tests {
         /// Sapien in the kit it runs from, opted into drops, and a drop handed
         /// to what the lookup returned reaches it. The child is a copy of this
         /// test binary named `sapien.exe`, showing its receiver window.
+        ///
+        /// It needs an interactive desktop where nothing sits above a topmost
+        /// window at a fixed screen point, which a CI runner or a locked
+        /// session need not have, so it runs only with
+        /// `BABOON_INTERACTIVE_DESKTOP` set.
         #[test]
         fn a_kit_tool_window_is_found_under_a_point_and_takes_the_drop() {
+            if std::env::var_os("BABOON_INTERACTIVE_DESKTOP").is_none() {
+                eprintln!("skipped: set BABOON_INTERACTIVE_DESKTOP to run the hit test on a real desktop");
+                return;
+            }
+            /// Removes the copied kit however the test ends, a failed
+            /// assertion included.
+            struct RemoveOnDrop(PathBuf);
+            impl Drop for RemoveOnDrop {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
             let kit = std::env::temp_dir().join(format!(
                 "baboon-hit-test-{}-{}",
                 std::process::id(),
@@ -677,6 +758,7 @@ mod tests {
                     .as_nanos()
             ));
             std::fs::create_dir_all(&kit).expect("kit folder");
+            let _cleanup = RemoveOnDrop(kit.clone());
             let sapien = kit.join("sapien.exe");
             std::fs::copy(std::env::current_exe().expect("test binary"), &sapien)
                 .expect("copy the test binary as sapien.exe");
@@ -740,7 +822,6 @@ mod tests {
                 "the kit is the folder the tool runs from"
             );
             assert_eq!(received.as_deref(), Some(DROPPED), "{transcript}");
-            let _ = std::fs::remove_dir_all(&kit);
         }
 
         #[test]

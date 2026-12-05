@@ -143,7 +143,6 @@ mod bitmap_reimport_tests {
 #[cfg(test)]
 mod shortcut_tests {
     use super::*;
-    use crate::app::shell::{AppAction, shortcuts::AppShortcut};
 
     #[test]
     fn shortcut_recognizes_all_supported_tool_executables() {
@@ -169,17 +168,12 @@ mod shortcut_tests {
             let original = b"; game_start commented\r\ndebug_objects 1\r\ngame_start levels\\old ; note\r\nmap_name old\r\n";
             fs::write(root.join(init), original).unwrap();
             fs::write(root.join(other), original).unwrap();
-            let mut app = Baboon::for_test();
-            let shortcut = AppShortcut { id: "readded".to_owned(), kit: None,
-                name: "My renamed tool".to_owned(), path: executable };
-            app.model.prefs.app_shortcuts.push(shortcut.clone());
-            app.apply_app_action(AppAction::LaunchAppShortcut(0), &egui::Context::default());
+            // The cleanup a launch runs first, called on its own: launching
+            // these empty executables for real started Wine on Unix and
+            // deleted the folder from under it.
+            prepare_shortcut_startup(&executable).unwrap();
             assert_eq!(fs::read(root.join(init)).unwrap(), b"; game_start commented\r\ndebug_objects 1\r\n; note\r\n");
             assert_eq!(fs::read(root.join(other)).unwrap(), original);
-            // An edited default uses the same cleanup path as a re-added app.
-            fs::write(root.join(init), original).unwrap();
-            app.apply_app_action(AppAction::LaunchShortcutApp(shortcut), &egui::Context::default());
-            assert_eq!(fs::read(root.join(init)).unwrap(), b"; game_start commented\r\ndebug_objects 1\r\n; note\r\n");
             fs::remove_dir_all(root).unwrap();
         }
     }
@@ -201,6 +195,10 @@ mod shortcut_tests {
     }
 }
 
+/// What a refused edit or tool run in a read-only editing kit says.
+pub(in crate::app) const READ_ONLY_KIT_MESSAGE: &str =
+    "This editing kit is read-only. Change its Editing Kit settings to enable editing.";
+
 impl Baboon {
 
 
@@ -208,9 +206,7 @@ impl Baboon {
 
     pub(in crate::app) fn refuse_read_only_edit(&mut self, kit_index: usize) -> bool {
         if self.model.editing_kit_is_read_only(kit_index) {
-            self.model.status =
-                "This editing kit is read-only. Change its Editing Kit settings to enable editing."
-                    .to_owned();
+            self.model.status = READ_ONLY_KIT_MESSAGE.to_owned();
             true
         } else {
             false
@@ -257,7 +253,7 @@ impl Baboon {
         };
         for (option, folder) in &options { command.arg(option).arg(folder); }
         if let Some(root) = root { command.current_dir(root); }
-        match command.spawn() {
+        match crate::app::shell::worker::spawn_detached(&mut command) {
             Ok(_) => self.model.status = format!("Launched {label}"),
             Err(error) => {
                 self.model.status = format!("Could not launch {label}: {error}");
@@ -392,28 +388,9 @@ impl Baboon {
             }
         }
         let command = with_tool_folder_options(&plan.command, &self.model.active_kit_tool_folder_options());
-        self.views[self.model.kits[self.model.active].id].terminal.open = true;
-        self.kit_tools.terminal
-            .lines
-            .push(TerminalLineEntry::new(format!("> {command}")));
-        trim_terminal_lines(&mut self.kit_tools.terminal.lines);
-        self.kit_tools.terminal.scroll_to_bottom = true;
-        self.kit_tools.terminal.refocus_input = true;
-        self.kit_tools.terminal.running = true;
         self.model.status = format!("Reimporting bitmap {}", entry.display_path);
-        let run_id = self.kit_tools.terminal.next_run_id;
-        self.kit_tools.terminal.next_run_id = self.kit_tools.terminal.next_run_id.wrapping_add(1).max(1);
-        let log_file = match create_terminal_log_file(run_id, &command) {
-            Ok((path, file)) => {
-                self.kit_tools.terminal.last_log_path = Some(path);
-                Some(file)
-            }
-            Err(error) => {
-                self.model.status = format!("Terminal full log unavailable: {error}");
-                self.kit_tools.terminal.last_log_path = None;
-                None
-            }
-        };
+        let run = self.begin_terminal_run(&command);
+        let run_id = run.run_id;
 
         let tx = self.tx.clone();
         let kit = self.model.active_kit_id();
@@ -435,11 +412,12 @@ impl Baboon {
                     None => Ok(()),
                 };
                 let result = recovered
-                    .and_then(|_| run_terminal_command_for_reimport(&command, &work_dir, &tx, &worker_ctx, log_file))
+                    .and_then(|_| run_terminal_command_for_reimport(&command, &work_dir, &tx, &worker_ctx, run))
                     .and_then(|_| read_entry(&source, &entry).map_err(|error| error.to_string()));
-                WorkerMessage::BitmapReimportFinished { kit, key, result: result.map(Box::new) }
+                WorkerMessage::BitmapReimportFinished { run_id, kit, key, result: result.map(Box::new) }
             },
             move |error| WorkerMessage::BitmapReimportFinished {
+                run_id,
                 kit,
                 key: panic_key,
                 result: Err(format!("The reimport crashed: {error}")),

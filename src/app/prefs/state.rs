@@ -473,20 +473,9 @@ impl UpdateChannel {
     }
 }
 
-/// Memoized search results for the tag browser.
-///
-/// Filtering the full tag set (100k+ entries) and lowercasing each name is far
-/// too expensive to redo every frame while the user types or scrolls. This
-/// caches a *pruned* tree containing only the matching tags (in folder- or
-/// group-hierarchy form) and only rebuilds it when the query, the source
-/// generation, the entry universe (`all_entries` vs `entries`), or the browser
-/// mode actually changes — see [`FilterCache::refresh`].
-///
-/// The pruned tree is rendered with folders collapsed, so the user drills down
-/// the same way as the unfiltered tree; collapsed headers don't build their
-/// children, which keeps per-frame cost bounded to what's actually expanded.
+/// The user's preferences, as `prefs.json` stores them.
 #[cfg_attr(not(test), derive(Clone))]
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(in crate::app) struct GuiPrefs {
     pub(in crate::app) kit_shortcut_layouts: HashMap<String, crate::app::shell::shortcuts::ShortcutLayout>,
     pub(in crate::app) shortcut_order: Vec<String>,
@@ -582,6 +571,9 @@ pub(in crate::app) struct GuiPrefs {
     /// not support (a newer Baboon's, or none at all), kept as they were read
     /// so saving preferences writes them back. They are never offered as kits.
     pub(in crate::app) unusable_kit_entries: UnusableKitEntries,
+    /// What the stored file held that this build doesn't read, written back
+    /// as it was so running an older build after a newer one loses nothing.
+    pub(in crate::app) unknown: UnknownPrefs,
 }
 
 // Copying the whole preferences -- every shortcut layout, recent folder, favourite, colour
@@ -664,6 +656,7 @@ impl Clone for GuiPrefs {
             custom_color_swatches: self.custom_color_swatches.clone(),
             palette_last_dir: self.palette_last_dir.clone(),
             unusable_kit_entries: self.unusable_kit_entries.clone(),
+            unknown: self.unknown.clone(),
         }
     }
 }
@@ -673,6 +666,15 @@ impl Clone for GuiPrefs {
 pub(in crate::app) struct UnusableKitEntries {
     pub(in crate::app) profiles: Vec<serde_json::Value>,
     pub(in crate::app) aliases: Vec<serde_json::Value>,
+}
+
+/// See [`GuiPrefs::unknown`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::app) struct UnknownPrefs {
+    /// Top-level keys, such as a preference a newer build added.
+    pub(in crate::app) keys: serde_json::Map<String, serde_json::Value>,
+    /// Fields of each supported kit's profile, by profile id.
+    pub(in crate::app) profile_fields: HashMap<String, serde_json::Map<String, serde_json::Value>>,
 }
 
 impl GuiPrefs {
@@ -763,6 +765,7 @@ impl Default for GuiPrefs {
             custom_color_swatches: default_color_swatches(),
             palette_last_dir: None,
             unusable_kit_entries: UnusableKitEntries::default(),
+            unknown: UnknownPrefs::default(),
         }
     }
 }
@@ -820,6 +823,8 @@ pub(in crate::app) const MIN_TOOL_COMMANDS_WINDOW_SIZE: Vec2 = Vec2::new(600.0, 
 pub(in crate::app) const DEFAULT_TOOL_COMMANDS_LEFT_WIDTH: f32 = 280.0;
 pub(in crate::app) const MIN_TOOL_COMMANDS_LEFT_WIDTH: f32 = 200.0;
 pub(in crate::app) const MAX_RECENT_FOLDERS: usize = 10;
+/// How many recently closed tags each kit remembers.
+pub(in crate::app) const MAX_RECENT_CLOSED_TAGS: usize = 5;
 pub(in crate::app) const CUSTOM_COLOR_SWATCH_COUNT: usize = 64;
 pub(in crate::app) const LEGACY_CUSTOM_COLOR_SWATCH_COUNT: usize = 16;
 
@@ -832,6 +837,18 @@ pub(in crate::app) struct ColorPaletteSwatch {
 impl ColorPaletteSwatch {
     pub(in crate::app) fn unnamed(rgba: [u8; 4]) -> Self {
         Self { rgba, name: None }
+    }
+
+    /// A colour written `#RRGGBBAA`, as prefs.json and Baboon palette files
+    /// store swatches; the `#` is optional and surrounding spaces are ignored.
+    pub(in crate::app) fn parse_rgba_hex(text: &str) -> Option<[u8; 4]> {
+        crate::app::editor::parse_hex_channels(text)
+    }
+
+    /// This swatch's colour as `#RRGGBBAA`, the form [`Self::parse_rgba_hex`] reads.
+    pub(in crate::app) fn rgba_hex(&self) -> String {
+        let [r, g, b, a] = self.rgba;
+        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
     }
 
     pub(in crate::app) fn named(rgba: [u8; 4], name: impl Into<String>) -> Self {

@@ -1,5 +1,4 @@
 //! Documentation overlay parsed from the JSON tag definitions. Shipped tags
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 //! embed a *stripped* layout (clean field names, no explanation fields — see the
 //! `blam-tags` schema builder), so the help/units text and explanation blocks
 //! live only in the definitions. We parse them once per group, keyed by struct
@@ -94,9 +93,19 @@ impl StructKey {
 #[derive(Default)]
 pub(in crate::app) struct DefDocs {
     by_struct: HashMap<StructKey, Vec<DefEntry>>,
+    /// Why a definition in the group's chain could not be read, when one
+    /// could not: the documentation then stops at the file before it.
+    error: Option<String>,
 }
 
 impl DefDocs {
+    /// Why some of the group's documentation is missing, if a definition in
+    /// its inheritance chain could not be read or parsed.
+    #[cfg(test)]
+    pub(in crate::app) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// The documentation sequence for the struct with `guid` and `name`.
     pub(in crate::app) fn entries_for(&self, guid: [u8; 16], name: &str) -> &[DefEntry] {
         self.by_struct
@@ -133,6 +142,7 @@ pub(in crate::app) fn documentation_path(path_prefix: &str, entry_index: usize) 
 /// object) inherit fields whose struct definitions live in the parent files, so
 /// the chain must be walked for those fields' docs to resolve.
 pub(in crate::app) fn build_def_docs(definitions_root: &Path, game: GameId, group: &str) -> DefDocs {
+    let hierarchy = group_hierarchy(Some(definitions_root), Some(game));
     let mut docs = DefDocs::default();
     let mut visited = HashSet::new();
     let mut current = Some(group.to_owned());
@@ -141,32 +151,72 @@ pub(in crate::app) fn build_def_docs(definitions_root: &Path, game: GameId, grou
             break; // cycle guard
         }
         let path = definitions_root.join(game.as_str()).join(format!("{g}.json"));
-        let Ok(json) = std::fs::read_to_string(&path) else {
-            break;
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                docs.error = Some(format!("Could not read {}: {error}", path.display()));
+                break;
+            }
         };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else {
-            break;
+        let file = match serde_json::from_slice::<GroupFile>(&bytes) {
+            Ok(file) => file,
+            Err(error) => {
+                docs.error = Some(format!("Could not parse {}: {error}", path.display()));
+                break;
+            }
         };
-        merge_structs_into(&mut docs, &value);
-        current = value
-            .get("parent_tag")
-            .and_then(|p| p.as_str())
-            .and_then(resolve_parent_group);
+        merge_structs_into(&mut docs, &file);
+        current = file
+            .parent_tag
+            .as_deref()
+            .and_then(|parent| resolve_parent_group(&hierarchy, parent));
     }
     docs
 }
 
 /// Map a `parent_tag` (a four-CC like `obje`, or a group name like `unit`) to
-/// the definition file's group name.
-fn resolve_parent_group(parent_tag: &str) -> Option<String> {
-    let bytes = parent_tag.as_bytes();
-    if bytes.len() == 4 {
-        let fourcc = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        if let Some(name) = group_tag_to_extension(fourcc) {
-            return Some(name.to_owned());
-        }
+/// the definition file's group name, as this game names it: a four-CC can be
+/// a different group in another game (`gldf`).
+fn resolve_parent_group(hierarchy: &GroupHierarchy, parent_tag: &str) -> Option<String> {
+    if parent_tag.len() == 4
+        && let Some(name) = parse_group_tag(parent_tag).and_then(|tag| hierarchy.name(tag))
+    {
+        return Some(name.to_owned());
     }
     (!parent_tag.is_empty()).then(|| parent_tag.to_owned())
+}
+
+/// The parts of a group definition file the documentation reads. Typed, so
+/// everything else in a file (up to half a megabyte for a scenario) is skipped
+/// rather than built into a JSON tree.
+#[derive(serde::Deserialize)]
+struct GroupFile {
+    #[serde(default)]
+    parent_tag: Option<String>,
+    #[serde(default)]
+    structs: HashMap<String, StructFile>,
+}
+
+#[derive(serde::Deserialize)]
+struct StructFile {
+    #[serde(default)]
+    guid: Option<String>,
+    #[serde(default)]
+    fields: Option<Vec<FieldFile>>,
+}
+
+#[derive(serde::Deserialize)]
+struct FieldFile {
+    #[serde(rename = "type", default)]
+    ty: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    group_tag: Option<String>,
+    /// An explanation's text, a struct's or block's name, a slider's or tag
+    /// reference's settings, as the field type has it.
+    #[serde(default)]
+    definition: Option<serde_json::Value>,
 }
 
 /// Parse a single group definition JSON into a `DefDocs` (no chain). Test-only;
@@ -174,35 +224,28 @@ fn resolve_parent_group(parent_tag: &str) -> Option<String> {
 #[cfg(test)]
 pub(in crate::app) fn parse_def_docs(json: &str) -> DefDocs {
     let mut docs = DefDocs::default();
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(json) {
-        merge_structs_into(&mut docs, &value);
+    if let Ok(file) = serde_json::from_str::<GroupFile>(json) {
+        merge_structs_into(&mut docs, &file);
     }
     docs
 }
 
 /// Merge one definition file's structs into `docs`, keyed by GUID. Existing
 /// GUIDs win (a child group's own structs take precedence over parents').
-fn merge_structs_into(docs: &mut DefDocs, value: &serde_json::Value) {
-    let Some(structs) = value.get("structs").and_then(|v| v.as_object()) else {
-        return;
-    };
-    for (struct_name, st) in structs {
-        let Some(guid) = st
-            .get("guid")
-            .and_then(|g| g.as_str())
-            .and_then(parse_guid_hex)
-        else {
+fn merge_structs_into(docs: &mut DefDocs, file: &GroupFile) {
+    for (struct_name, st) in &file.structs {
+        let Some(guid) = st.guid.as_deref().and_then(parse_guid_hex) else {
             continue;
         };
-        let Some(fields) = st.get("fields").and_then(|f| f.as_array()) else {
+        let Some(fields) = &st.fields else {
             continue;
         };
         let mut entries = Vec::new();
         for field in fields {
-            let ty = field.get("type").and_then(|t| t.as_str()).unwrap_or("");
-            let name = field.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            let ty = field.ty.as_str();
+            let name = field.name.as_deref().unwrap_or("");
             if ty == "custom" {
-                match field.get("group_tag").and_then(|tag| tag.as_str()) {
+                match field.group_tag.as_deref() {
                     Some("fgrb") => {
                         let (title, tint) = section_title_and_tint(name);
                         entries.push(DefEntry::SectionStart { title, tint });
@@ -217,7 +260,8 @@ fn merge_structs_into(docs: &mut DefDocs, value: &serde_json::Value) {
             }
             if ty == "explanation" {
                 let body = field
-                    .get("definition")
+                    .definition
+                    .as_ref()
                     .and_then(|d| d.as_str())
                     .unwrap_or("")
                     .to_owned();
@@ -254,11 +298,11 @@ fn merge_structs_into(docs: &mut DefDocs, value: &serde_json::Value) {
 
 /// The range of a field tagged `sled`: its definition's `min`, `max` and
 /// `step`. Both the `sled` custom field and the value after it carry it.
-fn parse_slider_range(field: &serde_json::Value) -> Option<SliderRange> {
-    if field.get("group_tag").and_then(|tag| tag.as_str()) != Some("sled") {
+fn parse_slider_range(field: &FieldFile) -> Option<SliderRange> {
+    if field.group_tag.as_deref() != Some("sled") {
         return None;
     }
-    let definition = field.get("definition")?;
+    let definition = field.definition.as_ref()?;
     let number = |key| definition.get(key).and_then(|v| v.as_f64()).map(|v| v as f32);
     let (min, max) = (number("min")?, number("max")?);
     (min < max).then_some(SliderRange {
@@ -268,9 +312,10 @@ fn parse_slider_range(field: &serde_json::Value) -> Option<SliderRange> {
     })
 }
 
-fn parse_tag_reference_allowed_groups(field: &serde_json::Value) -> Vec<u32> {
+fn parse_tag_reference_allowed_groups(field: &FieldFile) -> Vec<u32> {
     field
-        .get("definition")
+        .definition
+        .as_ref()
         .and_then(|definition| definition.get("allowed"))
         .and_then(|allowed| allowed.as_array())
         .map(|allowed| {
@@ -285,7 +330,8 @@ fn parse_tag_reference_allowed_groups(field: &serde_json::Value) -> Vec<u32> {
 
 /// Reduce a schema field name to the engine's stripped form so it matches the
 /// tag's field names. MUST stay in sync with `blam-tags` `clean_blay_field_name`:
-/// cut at the first `:`/`#`, drop `{alias}` groups, strip trailing `*`/`!`.
+/// cut at the first `:`/`#`, drop `{alias}` groups, strip trailing `*`, `!`,
+/// `^` and spaces.
 fn clean_for_match(name: &str) -> String {
     let cut = name.find([':', '#']).unwrap_or(name.len());
     let mut s = name[..cut].to_string();
@@ -420,7 +466,7 @@ mod tests {
         // biped inherits acceleration scale (unit) + collision damage (object);
         // their struct lives in object.json, reached via the parent_tag chain
         // (biped → unit → obje). build_def_docs must merge it in.
-        let docs = build_def_docs(Path::new("definitions"), GameId::Halo3, "biped");
+        let docs = build_def_docs(crate::core::test_kits::definitions(), GameId::Halo3, "biped");
         // The object base struct GUID (where the inherited fields live).
         let guid = parse_guid_hex("6c5aa9947a45fcf55742a488f0943380").unwrap();
         let entries = docs.entries_for(guid, "s");
@@ -639,5 +685,66 @@ mod tests {
         ));
         assert!(matches!(&entries[1], DefEntry::Field { clean_name, .. } if clean_name == "speed"));
         assert!(matches!(entries[2], DefEntry::SectionEnd));
+    }
+
+    /// A definitions folder for one game holding `files` (name, JSON).
+    fn definitions_with(name: &str, game: GameId, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let root = crate::core::test_kits::unique_temp_dir(name);
+        let dir = root.join(game.as_str());
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, json) in files {
+            std::fs::write(dir.join(format!("{file}.json")), json).unwrap();
+        }
+        root
+    }
+
+    /// `gldf` is Reach's `cheap_light` but another game's group of another
+    /// name: a parent four-CC resolves through the game's own names.
+    #[test]
+    fn a_parent_four_cc_resolves_to_this_game_s_group() {
+        let root = definitions_with(
+            "def-docs-parent-fourcc",
+            GameId::HaloReach,
+            &[
+                (
+                    "child_light",
+                    r#"{"name": "child_light", "tag": "chlt", "parent_tag": "gldf", "structs": {}}"#,
+                ),
+                (
+                    "cheap_light",
+                    r#"{"name": "cheap_light", "tag": "gldf", "parent_tag": null, "structs": {"s": {
+                        "guid": "4015cede9c496f80bcd3fc8804062596",
+                        "fields": [{"type": "real", "name": "radius:world units"}]
+                    }}}"#,
+                ),
+            ],
+        );
+        let docs = build_def_docs(&root, GameId::HaloReach, "child_light");
+        let entries = docs.entries_for(parse_guid_hex("4015cede9c496f80bcd3fc8804062596").unwrap(), "s");
+        assert!(
+            matches!(entries, [DefEntry::Field { clean_name, .. }] if clean_name == "radius"),
+            "the parent's docs did not resolve: {:?}",
+            docs.error()
+        );
+        assert!(docs.error().is_none(), "{:?}", docs.error());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A definition in the chain that cannot be parsed is reported, not
+    /// silently ended at.
+    #[test]
+    fn a_broken_definition_in_the_chain_is_reported() {
+        let root = definitions_with(
+            "def-docs-broken-parent",
+            GameId::Halo3,
+            &[
+                ("leaf", r#"{"name": "leaf", "tag": "leaf", "parent_tag": "root_group", "structs": {}}"#),
+                ("root_group", "{ not json"),
+            ],
+        );
+        let docs = build_def_docs(&root, GameId::Halo3, "leaf");
+        let error = docs.error().expect("the broken parent was not reported");
+        assert!(error.starts_with("Could not parse ") && error.contains("root_group.json"), "{error}");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

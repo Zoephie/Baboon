@@ -1,5 +1,4 @@
 //! Deserialization and state for Baboon's embedded help documentation.
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 
 use super::*;
 use serde::Deserialize;

@@ -1,5 +1,4 @@
 //! Game display names and embedded banner/emblem asset mappings.
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 
 use crate::core::game::{GameFacts, GameId};
 
@@ -58,7 +57,8 @@ pub(in crate::app) fn tiny_game_icon(
     };
     // fixed: light themes draw a white disc, a different picture chosen by appearance
     let dark = super::style::is_dark_mode();
-    let [r, g, b, _] = super::style::text_dark().to_array();
+    let (ink, alpha) = super::button_icons::icon_ink(super::style::text_dark());
+    let [r, g, b, _] = ink.to_array();
     let bytes = tiny_icon_svg(svg, [r, g, b], dark);
     let pixels = (size * ctx.pixels_per_point()).round() as u32;
     let uri = format!(
@@ -66,7 +66,7 @@ pub(in crate::app) fn tiny_game_icon(
         if dark { "dark" } else { "light" }
     );
     super::recoloured_icons::note_recoloured_uri(&uri);
-    Some(egui::Image::from_bytes(uri, bytes).fit_to_exact_size(egui::vec2(size, size)))
+    Some(egui::Image::from_bytes(uri, bytes).fit_to_exact_size(egui::vec2(size, size)).tint(alpha))
 }
 
 /// By icon, tint and state, the tiny icon's SVG bytes.

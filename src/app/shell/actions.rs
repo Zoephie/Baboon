@@ -1,8 +1,9 @@
 //! What the menus, the toolbar and shortcuts can ask the application to do.
 //!
 //! One list of actions with one handler, so a menu item, a toolbar button and
-//! (later) a shortcut or palette entry that do the same thing are the same
-//! value. Each runs the operation it names as it ran when clicked; ones that
+//! a keyboard shortcut that do the same thing are the same value: the
+//! shortcut table ([`SHORTCUTS`]) sends the action its menu item sends. Each
+//! runs the operation it names as it ran when clicked; ones that
 //! must see an edit the click committed first go through
 //! [`AppAction::Defer`].
 
@@ -20,6 +21,11 @@ pub(in crate::app) type AppShortcutKey = (egui::Modifiers, egui::Key, fn() -> Ap
 /// other way round it was an undo.
 pub(in crate::app) const SHORTCUTS: &[AppShortcutKey] = &[
     (egui::Modifiers::COMMAND, egui::Key::N, || AppAction::NewTag),
+    // macOS's standard app menu claims Cmd+H (Hide) before the window sees
+    // the key, so Replace there is also Cmd+Option+F, the usual Mac binding.
+    // Listed before Cmd+F, which egui would otherwise match with Option held.
+    #[cfg(target_os = "macos")]
+    (egui::Modifiers::COMMAND.plus(egui::Modifiers::ALT), egui::Key::F, || AppAction::OpenReplace),
     (egui::Modifiers::COMMAND, egui::Key::F, || AppAction::OpenFind),
     (egui::Modifiers::COMMAND, egui::Key::H, || AppAction::OpenReplace),
     (egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT), egui::Key::S, || {
@@ -168,6 +174,23 @@ pub(in crate::app) enum AppAction {
 }
 
 impl Baboon {
+    /// Open Port Tags, unless it is already open for the active kit: then
+    /// the open window is kept, with its source, the destination the user
+    /// typed and anything staged. One still converting is never replaced,
+    /// whichever kit it belongs to, since its result would be dropped.
+    fn open_port_tags_unless_open(&mut self) {
+        if let Some(open) = self.dialogs.get::<crate::app::import::TagImportDialog>() {
+            if open.running || open.progress.is_some() {
+                self.model.status = "Port Tags is still working; wait for it to finish".to_owned();
+                return;
+            }
+            if open.kit == self.model.active_kit_id() {
+                return;
+            }
+        }
+        self.open_port_tags_dialog(None);
+    }
+
     /// Open Find, or Replace with `replace`, on what is focused. The one way
     /// both the shortcut and the menu open it: the context is read first, so
     /// Replace's default scope sees the string rows selected now. The
@@ -203,18 +226,22 @@ impl Baboon {
             }
             AppAction::Defer(action) => self.defer_file_action(action, ctx),
             AppAction::NewTag => {
-                if !self.model.editing_kit_is_read_only(active) {
+                // An open New Tag window is kept, with what was typed in it
+                // and the kit it was opened for, rather than replaced.
+                if !self.model.editing_kit_is_read_only(active)
+                    && self.dialogs.get::<crate::app::tag_ops::NewTagDialog>().is_none()
+                {
                     self.open_new_tag_dialog();
                 }
             }
             AppAction::OpenFind => self.open_find_with_mode(false, ctx),
             AppAction::OpenReplace => self.open_find_with_mode(true, ctx),
-            AppAction::PortTags => self.open_port_tags_dialog(None),
+            AppAction::PortTags => self.open_port_tags_unless_open(),
             AppAction::ImportTags => {
                 if self.model.current_source_is_container() {
                     self.begin_import_tag(None);
                 } else {
-                    self.open_port_tags_dialog(None);
+                    self.open_port_tags_unless_open();
                 }
             }
             AppAction::LoadTag => self.begin_load_single(&ctx.clone()),
@@ -275,7 +302,13 @@ impl Baboon {
                     self.dialogs.open(FieldValueSearchWindow::default());
                 }
             }
-            AppAction::OpenKeywordManager => self.dialogs.open(KeywordManager::new()),
+            AppAction::OpenKeywordManager => {
+                // Reopening replaced the open manager, and a rename or new
+                // keyword half typed in it.
+                if self.dialogs.get::<KeywordManager>().is_none() {
+                    self.dialogs.open(KeywordManager::new());
+                }
+            }
             AppAction::FindUnreferencedTags => self.show_unreferenced_tags(),
             AppAction::ListMapIds => self.show_map_ids(ctx),
             AppAction::ListSoundsByClass => self.show_sounds_by_class(ctx),
@@ -301,7 +334,9 @@ impl Baboon {
             AppAction::LoadEditingKit(profile) => {
                 self.load_custom_editing_kit_profile(profile, ctx.clone());
             }
-            AppAction::LoadBuiltInEditingKit(shortcut) => self.load_editing_kit_shortcut(shortcut, ctx.clone()),
+            AppAction::LoadBuiltInEditingKit(shortcut) => {
+                self.load_editing_kit_shortcut(shortcut, ctx.clone());
+            }
             AppAction::LaunchAppShortcut(index) => {
                 if let Some(shortcut) = self.model.prefs.app_shortcuts.get(index).cloned() {
                     self.launch_shortcut_app(&shortcut.name, &shortcut.path);
@@ -400,6 +435,45 @@ mod tests {
             [AppAction::Defer(DeferredFileAction::SaveCurrentTag)]
         ));
         assert!(matches!(pressed(cmd, egui::Key::Z).as_slice(), [AppAction::Undo]));
+    }
+
+    /// Choosing Manage Keywords while it is open keeps the open window (and
+    /// whatever is half typed in it) rather than replacing it with a new one.
+    #[test]
+    fn reopening_the_keyword_manager_keeps_the_open_one() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        app.apply_app_action(AppAction::OpenKeywordManager, &ctx);
+        let first = std::ptr::from_ref(app.dialogs.get::<KeywordManager>().expect("opened"));
+        app.apply_app_action(AppAction::OpenKeywordManager, &ctx);
+        let second = std::ptr::from_ref(app.dialogs.get::<KeywordManager>().expect("still open"));
+        assert!(std::ptr::eq(first, second), "the open manager was replaced");
+    }
+
+    /// File > New Tag (or Ctrl+N) while New Tag is open keeps the path typed
+    /// in it.
+    #[test]
+    fn reopening_new_tag_keeps_the_typed_path() {
+        use crate::app::tag_ops::NewTagDialog;
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        app.apply_app_action(AppAction::NewTag, &ctx);
+        app.dialogs.get_mut::<NewTagDialog>().expect("opened").rel_path = r"objects\typed".to_owned();
+        app.apply_app_action(AppAction::NewTag, &ctx);
+        assert_eq!(app.dialogs.get::<NewTagDialog>().expect("still open").rel_path, r"objects\typed");
+    }
+
+    /// On macOS Replace has a chord the system's app menu doesn't own: Cmd+H
+    /// hides the app before Baboon sees it. Cmd+F still opens Find.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn replace_has_a_macos_chord_the_system_does_not_take() {
+        let cmd = egui::Modifiers::MAC_CMD.plus(egui::Modifiers::COMMAND);
+        assert!(matches!(
+            pressed(cmd.plus(egui::Modifiers::ALT), egui::Key::F).as_slice(),
+            [AppAction::OpenReplace]
+        ));
+        assert!(matches!(pressed(cmd, egui::Key::F).as_slice(), [AppAction::OpenFind]));
     }
 
     #[test]

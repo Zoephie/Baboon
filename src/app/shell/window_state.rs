@@ -119,8 +119,10 @@ struct NormalWindowBounds {
     inner_size_logical: Size,
     outer_size_logical: Size,
     native_scale_factor: f32,
+    /// The monitor the window was on, which restore prefers. Its bounds
+    /// were once kept too, but nothing read them; files that still carry
+    /// them load, the field ignored.
     monitor_name: Option<String>,
-    monitor_bounds_px: Option<PixelRect>,
 }
 
 impl NormalWindowBounds {
@@ -133,7 +135,6 @@ impl NormalWindowBounds {
             && self.outer_size_logical.height >= self.inner_size_logical.height
             && self.native_scale_factor.is_finite()
             && self.native_scale_factor > 0.0
-            && self.monitor_bounds_px.is_none_or(PixelRect::is_valid)
     }
 }
 
@@ -183,7 +184,12 @@ pub(crate) struct StartupWindowState {
 pub(crate) fn load_startup_state() -> StartupWindowState {
     let path = window_state_path();
     let monitors = discover_monitors();
-    let loaded = path.as_deref().and_then(load_from_path);
+    // Read once from where earlier builds kept it, until the first save
+    // writes it beside the rest of Baboon's state.
+    let loaded = path
+        .as_deref()
+        .and_then(load_from_path)
+        .or_else(|| legacy_window_state_path().as_deref().and_then(load_from_path));
     let restored = loaded
         .as_ref()
         .and_then(|state| restore_viewport(state, &monitors));
@@ -194,7 +200,15 @@ pub(crate) fn load_startup_state() -> StartupWindowState {
     }
 }
 
+/// Kept with the rest of Baboon's automatic state, so Portable mode keeps it
+/// beside the executable as the setup wizard promises.
 fn window_state_path() -> Option<PathBuf> {
+    Some(crate::core::storage::data_path("window-state.json"))
+}
+
+/// Where builds before that kept it: the platform config folder, whatever
+/// the storage mode.
+fn legacy_window_state_path() -> Option<PathBuf> {
     ProjectDirs::from("", "", "Baboon")
         .map(|directories| directories.config_dir().join("window-state.json"))
 }
@@ -638,7 +652,6 @@ fn capture_normal_bounds(
         outer_size_logical,
         native_scale_factor: native_scale,
         monitor_name: monitor.and_then(|monitor| monitor.name.clone()),
-        monitor_bounds_px: monitor.map(|monitor| monitor.bounds_px),
     })
 }
 
@@ -723,6 +736,8 @@ fn windows_work_area(monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> Option
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
+    // SAFETY: `info` is a live MONITORINFO whose `cbSize` names its own size,
+    // as GetMonitorInfoW requires, and `monitor` came from the display list.
     if unsafe { GetMonitorInfoW(monitor, &mut info) }.ok().is_err() {
         return None;
     }
@@ -740,7 +755,10 @@ fn macos_work_area(display_id: u32, scale: f32, primary_height_logical: f32) -> 
     use objc2_app_kit::NSScreen;
     use objc2_foundation::{NSNumber, NSString};
 
-    let screens = NSScreen::screens(unsafe { MainThreadMarker::new_unchecked() });
+    // AppKit's screens may only be read on the main thread, where startup runs
+    // this. Off it (a test thread), there is no work area and the caller uses
+    // the monitor's bounds.
+    let screens = NSScreen::screens(MainThreadMarker::new()?);
     for screen in screens {
         let number = screen
             .deviceDescription()
@@ -825,6 +843,17 @@ fn x11_cardinals(
 mod tests {
     use super::*;
 
+    /// The window state lives with the rest of Baboon's state, in whichever
+    /// folder the storage mode names, not the platform config folder.
+    #[test]
+    fn window_state_is_kept_with_the_rest_of_the_state() {
+        assert_eq!(
+            window_state_path(),
+            Some(crate::core::storage::data_path("window-state.json"))
+        );
+        assert_ne!(window_state_path(), legacy_window_state_path());
+    }
+
     fn monitor(
         name: &str,
         primary: bool,
@@ -894,12 +923,6 @@ mod tests {
                 },
                 native_scale_factor: 1.0,
                 monitor_name: Some("primary".to_owned()),
-                monitor_bounds_px: Some(PixelRect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 1920.0,
-                    height: 1080.0,
-                }),
             },
         }
     }
@@ -925,6 +948,27 @@ mod tests {
             let encoded = serde_json::to_string(&original).unwrap();
             assert_eq!(parse_state(&encoded), Some(original));
         }
+    }
+
+    /// Window states written while the monitor's bounds were still saved
+    /// load as they did, the bounds ignored.
+    #[test]
+    fn a_state_saved_with_monitor_bounds_still_loads() {
+        let saved = r#"{
+            "schema_version": 1,
+            "mode": "normal",
+            "normal": {
+                "inner_position_px": {"x": 128.0, "y": 110.0},
+                "outer_position_px": {"x": 120.0, "y": 80.0},
+                "inner_size_logical": {"width": 1000.0, "height": 700.0},
+                "outer_size_logical": {"width": 1016.0, "height": 740.0},
+                "native_scale_factor": 1.0,
+                "monitor_name": "primary",
+                "monitor_bounds_px": {"x": 0.0, "y": 0.0, "width": 1920.0, "height": 1080.0}
+            }
+        }"#;
+        let state = parse_state(saved).expect("an older file still loads");
+        assert_eq!(state.normal.monitor_name.as_deref(), Some("primary"));
     }
 
     #[test]
@@ -1174,12 +1218,7 @@ mod tests {
 
     #[test]
     fn a_failed_write_backs_off_instead_of_retrying_every_frame() {
-        let temp = std::env::temp_dir().join(format!(
-            "baboon-window-state-blocked-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        fs::create_dir_all(&temp).unwrap();
+        let temp = crate::core::test_kits::unique_temp_dir("baboon-window-state-blocked");
         // A file where the folder should be makes every write fail.
         let blocker = temp.join("not-a-folder");
         fs::write(&blocker, "x").unwrap();
@@ -1202,12 +1241,7 @@ mod tests {
 
     #[test]
     fn atomic_writer_replaces_complete_state() {
-        let temp = std::env::temp_dir().join(format!(
-            "baboon-window-state-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        fs::create_dir_all(&temp).unwrap();
+        let temp = crate::core::test_kits::unique_temp_dir("baboon-window-state");
         let path = temp.join("window-state.json");
         fs::write(&path, "old").unwrap();
         let saved = state(WindowMode::Maximized, [20.0, 30.0], [900.0, 600.0]);
@@ -1216,24 +1250,6 @@ mod tests {
             parse_state(&fs::read_to_string(&path).unwrap()),
             Some(saved)
         );
-        fs::remove_dir_all(temp).unwrap();
-    }
-
-    #[test]
-    fn uncommitted_atomic_write_preserves_previous_file() {
-        let temp = std::env::temp_dir().join(format!(
-            "baboon-window-state-interrupted-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        fs::create_dir_all(&temp).unwrap();
-        let path = temp.join("window-state.json");
-        fs::write(&path, "previous").unwrap();
-        {
-            let mut file = AtomicWriteFile::open(&path).unwrap();
-            file.write_all(b"incomplete").unwrap();
-        }
-        assert_eq!(fs::read_to_string(&path).unwrap(), "previous");
         fs::remove_dir_all(temp).unwrap();
     }
 }

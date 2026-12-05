@@ -72,26 +72,34 @@ struct TagPaneBehavior<'a, 'c, 'p> {
     discard: Option<String>,
     /// Tag to expand or collapse throughout, and which of the two.
     expand: Option<(String, bool)>,
-    tab_groups: HashMap<egui_tiles::TileId,std::sync::Arc<Vec<String>>>,
+    /// Each tab's group, as the tile ids of its members. Ids rather than
+    /// keys, so drawing a frame copies no strings; the keys are read only
+    /// when a close-group menu item is clicked.
+    tab_groups: HashMap<egui_tiles::TileId, std::sync::Arc<[egui_tiles::TileId]>>,
     close_group: Option<(Vec<String>,Option<String>)>,
 }
 
 impl TagPaneBehavior<'_, '_, '_> {
-    fn tab_close_menu(&mut self, ui: &mut Ui, key: &str, group: &[String]) {
+    fn tab_close_menu(
+        &mut self,
+        ui: &mut Ui,
+        tiles: &egui_tiles::Tiles<String>,
+        key: &str,
+        group: &[egui_tiles::TileId],
+    ) {
         if crate::app::browser::context_menu_button(ui, "Close Tab").clicked() {
             self.close_requests.push(key.to_owned());
             close_menu(ui);
         }
         if crate::app::browser::context_menu_button(ui, "Close All").clicked() {
-            self.close_group = Some((group.to_vec(), None));
+            self.close_group = Some((group_keys(tiles, group), None));
             close_menu(ui);
         }
         if crate::app::browser::context_menu_button(ui, "Close All Other Tabs").clicked() {
             self.close_group = Some((
-                group
-                    .iter()
+                group_keys(tiles, group)
+                    .into_iter()
                     .filter(|other| other.as_str() != key)
-                    .cloned()
                     .collect(),
                 Some(key.to_owned()),
             ));
@@ -107,8 +115,12 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
     ) {
         // The Tabs container is absent from Tiles while its children draw.
         // Capture its exact membership before on_tab_button needs it.
-        let members:std::sync::Arc<Vec<String>>=std::sync::Arc::new(tabs.children.iter().filter_map(|id|match tiles.get(*id) {Some(egui_tiles::Tile::Pane(key))=>Some(key.clone()),_=>None}).collect());
-        for child in &tabs.children {self.tab_groups.insert(*child,members.clone());}
+        let members: std::sync::Arc<[egui_tiles::TileId]> = tabs.children
+            .iter()
+            .copied()
+            .filter(|id| matches!(tiles.get(*id), Some(egui_tiles::Tile::Pane(_))))
+            .collect();
+        for child in &tabs.children {self.tab_groups.insert(*child, std::sync::Arc::clone(&members));}
         // Only the first (top/left) group controls this kit's navigation.
         if *self.primary_group.get_or_insert(tile_id) == tile_id {
             let divider = tabs.children.iter().find(|id| tiles.is_visible(**id))
@@ -171,7 +183,9 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             draw_blam_pane(cx, ui, kit_index, &mut view.blam);
             return egui_tiles::UiResponse::None;
         }
-        let Some(entry) = tag_pane_entry(&cx.model.kits[kit_index], &key) else {
+        // Borrowed from the model for the frame: cloning the entry here copied
+        // its strings once per open pane per frame.
+        let Some(entry) = cx.model.kits[kit_index].entry_for_key(&key) else {
             ui.label(RichText::new("This tag is no longer in the source").color(subtle_dark()));
             return egui_tiles::UiResponse::None;
         };
@@ -200,7 +214,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
                             cx,
                             ui,
                             kit_index,
-                            &entry,
+                            entry,
                             &scope,
                             true,
                             inputs,
@@ -289,7 +303,8 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             return button_response;
         };
         let key = key.clone();
-        let group=self.tab_groups.get(&tile_id).cloned().unwrap_or_else(||std::sync::Arc::new(vec![key.clone()]));
+        let group: std::sync::Arc<[egui_tiles::TileId]> = self.tab_groups.get(&tile_id).cloned()
+            .unwrap_or_else(|| std::sync::Arc::from([tile_id]));
         // Queued exactly as the close button queues it, so a middle-click on a
         // tab with unsaved edits still raises the prompt instead of discarding
         // them. `tiles` is shared here, so the removal happens after the walk.
@@ -327,7 +342,10 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
                 key: key.clone(),
             });
         }
-        if is_folder_pane_key(&key) || key == GIT_REVIEW_KEY {
+        // Panes that are not tags take only the folder items and Close: the
+        // tag menu's Reveal, Discard and Expand items have no tag to act on.
+        if is_folder_pane_key(&key) || is_tool_pane_key(&key) {
+            let tiles = &*tiles;
             context_menu(&button_response, |ui| {
                 crate::app::browser::style_tag_context_menu(ui);
                 if is_folder_pane_key(&key) {
@@ -337,10 +355,11 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
                         .on_disabled_hover_text("This folder is inside a container and has no folder on disk").clicked() {self.reveal_in_explorer=Some(key.clone());close_menu(ui);}
                     ui.separator();
                 }
-                self.tab_close_menu(ui,&key,&group);
+                self.tab_close_menu(ui,tiles,&key,&group);
             });
             return button_response;
         }
+        let tiles = &*tiles;
         let discardable = self
             .cx
             .model
@@ -380,7 +399,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
                 close_menu(ui);
             }
             ui.separator();
-            self.tab_close_menu(ui,&key,&group);
+            self.tab_close_menu(ui,tiles,&key,&group);
         });
         button_response
     }
@@ -501,7 +520,10 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
                         2.0, color,
                     );
                 }
-                let close_id = ui.auto_id_with("tab_close_btn");
+                // Derived from the tab's own id, which follows the tile: an
+                // auto id comes from the tab bar's counter and shifts when tabs
+                // are opened, closed or reordered.
+                let close_id = id.with("close");
                 let close_response = ui
                     .interact(close_rect, close_id, Sense::click_and_drag())
                     .on_hover_cursor(egui::CursorIcon::Default);
@@ -583,17 +605,31 @@ impl TagPaneBehavior<'_, '_, '_> {
         // The Bitmap Library, Model Library, and Blam! are not tags and have no
         // group icon; `Some(0)` here would reserve icon space and paint
         // whatever group zero resolves to.
-        if key == BITMAP_LIBRARY_KEY
-            || key == MODEL_LIBRARY_KEY
-            || key == GIT_REVIEW_KEY
-            || key == BLAM_KEY
-        {
+        if is_tool_pane_key(key) {
             return None;
         }
         self.tab_labels
             .get(key)
             .and_then(|(_, group_tag)| *group_tag)
     }
+}
+
+/// The panes that are tools rather than tags or folders: the Bitmap Library,
+/// Model Library, Git Review and Blam!.
+fn is_tool_pane_key(key: &str) -> bool {
+    key == BITMAP_LIBRARY_KEY || key == MODEL_LIBRARY_KEY || key == GIT_REVIEW_KEY || key == BLAM_KEY
+}
+
+/// The keys of a tab group's panes, in tab order. Only the group's Tabs
+/// container is held out of `tiles` while its tabs draw; the panes are there.
+fn group_keys(tiles: &egui_tiles::Tiles<String>, group: &[egui_tiles::TileId]) -> Vec<String> {
+    group
+        .iter()
+        .filter_map(|id| match tiles.get(*id) {
+            Some(egui_tiles::Tile::Pane(pane)) => Some(pane.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Resolve every open pane's tab label and group tag in a single pass over
@@ -824,5 +860,27 @@ pub(in crate::app) fn draw_tag_tiles(
     }
     for key in close_requests {
         cx.send(AppAction::Close(PendingCloseAction::Tab(key)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tool_panes_are_told_apart_from_tags_and_folders() {
+        for key in [BITMAP_LIBRARY_KEY, MODEL_LIBRARY_KEY, GIT_REVIEW_KEY, BLAM_KEY] {
+            assert!(is_tool_pane_key(key), "{key} should take the close-only tab menu");
+        }
+        assert!(!is_tool_pane_key("objects\\weapons\\rifle\\assault_rifle.weapon"));
+    }
+
+    #[test]
+    fn a_tab_groups_keys_are_read_from_its_tile_ids_in_order() {
+        let mut tiles = egui_tiles::Tiles::<String>::default();
+        let a = tiles.insert_pane("a".to_owned());
+        let b = tiles.insert_pane("b".to_owned());
+        let tabs = tiles.insert_tab_tile(vec![a, b]);
+        assert_eq!(group_keys(&tiles, &[b, tabs, a]), vec!["b".to_owned(), "a".to_owned()]);
     }
 }

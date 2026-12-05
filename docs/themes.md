@@ -7,7 +7,7 @@ file in the themes folder.
 
 ## Choosing a theme
 
-*File → Settings → Interface → Theme* lists **Use system setting** and every
+*Edit → Settings → Interface → Theme* lists **Use system setting** and every
 theme, each with its appearance. Picking a theme uses it from then on.
 **Use system setting** switches between two themes as the operating system
 switches between light and dark; the two menus under it choose them, so the

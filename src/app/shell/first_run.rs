@@ -113,6 +113,10 @@ impl Baboon {
         {
             self.model.status = format!("Deleted-tags migration: {error}");
         }
+        // The theme library read its folder at startup, before this choice;
+        // left there, a theme saved or dropped into the chosen folder was
+        // never found this session.
+        crate::app::ui_kit::themes::state::use_folder(crate::app::ui_kit::themes::state::themes_folder());
     }
 
     fn first_run_failed(&mut self, error: String) {
@@ -182,9 +186,7 @@ fn draw_first_run_storage(ui: &mut Ui, s: &mut FirstRunDraw) {
     ui.label("Choose where Baboon should keep its automatic settings and cache files.");
     ui.add_space(8.0);
 
-    let locked = Some(&*s.wizard)
-        .and_then(|state| state.committed_storage)
-        .is_some();
+    let locked = s.wizard.committed_storage.is_some();
     let state = &mut *s.wizard;
     ui.add_enabled_ui(!locked, |ui| {
         ui.baboon_radio_value(
@@ -193,7 +195,7 @@ fn draw_first_run_storage(ui: &mut Ui, s: &mut FirstRunDraw) {
             "Installed mode (recommended)",
         );
         ui.indent("installed_description", |ui| {
-            ui.label("Store preferences, sessions, indexes, keywords, and logs in AppData.");
+            ui.label(installed_mode_description());
         });
         ui.add_space(6.0);
         ui.baboon_radio_value(
@@ -212,15 +214,22 @@ fn draw_first_run_storage(ui: &mut Ui, s: &mut FirstRunDraw) {
     draw_first_run_error(ui, s.wizard);
     ui.add_space(14.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let selected = Some(&*s.wizard).and_then(|state| state.selected_storage);
-        if ui
-            .add_enabled(selected.is_some(), egui::Button::new("Next"))
-            .clicked()
+        let selected = s.wizard.selected_storage;
+        if ui.add_enabled(selected.is_some(), egui::Button::new("Next")).clicked()
+            && let Some(mode) = selected
         {
-            let mode = selected.expect("enabled only with a selection");
             s.effects.push(FirstRunCommand::CommitStorage(mode));
         }
     });
+}
+
+/// What Installed mode offers, naming the folder it will really use: it is
+/// AppData only on Windows, and `~/.config/baboon` on macOS and Linux.
+fn installed_mode_description() -> String {
+    format!(
+        "Store preferences, sessions, indexes, keywords, and logs in {}.",
+        crate::core::storage::root_for(crate::core::storage::StorageMode::Installed).display()
+    )
 }
 
 fn draw_first_run_interface(ui: &mut Ui, s: &mut FirstRunDraw) {
@@ -329,6 +338,15 @@ fn draw_first_run_error(ui: &mut Ui, wizard: &FirstRunWizardState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Installed mode names the folder it will really use. It said "AppData"
+    /// everywhere, a folder that doesn't exist on macOS or Linux.
+    #[test]
+    fn the_installed_mode_description_names_the_folder_it_will_use() {
+        let root = crate::core::storage::root_for(crate::core::storage::StorageMode::Installed);
+        let text = installed_mode_description();
+        assert!(text.contains(&root.display().to_string()), "{text}");
+    }
 
     #[test]
     fn fresh_wizard_requires_storage_first() {

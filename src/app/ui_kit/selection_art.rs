@@ -150,6 +150,25 @@ pub(in crate::app) fn native_selection_response(
     response
 }
 
+/// By palette, the selection art's SVG and its bytes.
+type SelectionSvgs = HashMap<Palette, (String, Arc<[u8]>)>;
+
+std::thread_local! {
+    static SELECTION_SVGS: RefCell<SelectionSvgs> = RefCell::new(HashMap::new());
+}
+
+/// Empties the recoloured-icon cache, for a theme that changed colours,
+/// and gives back the image URIs it registered.
+pub(super) fn forget_selection_svgs() -> Vec<String> {
+    SELECTION_SVGS.with(|cache| {
+        cache
+            .borrow_mut()
+            .drain()
+            .map(|(_, (uri, _))| uri)
+            .collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,23 +248,4 @@ mod tests {
             assert!(svg.contains("opacity=\"0.1\""));
         }
     }
-}
-
-/// By palette, the selection art's SVG and its bytes.
-type SelectionSvgs = HashMap<Palette, (String, Arc<[u8]>)>;
-
-std::thread_local! {
-    static SELECTION_SVGS: RefCell<SelectionSvgs> = RefCell::new(HashMap::new());
-}
-
-/// Empties the recoloured-icon cache, for a theme that changed colours,
-/// and gives back the image URIs it registered.
-pub(super) fn forget_selection_svgs() -> Vec<String> {
-    SELECTION_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .drain()
-            .map(|(_, (uri, _))| uri)
-            .collect()
-    })
 }

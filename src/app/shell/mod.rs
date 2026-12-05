@@ -103,8 +103,9 @@ pub(in crate::app) struct ShellFeature {
     /// the outcome after the status line has expired.
     pub(in crate::app) last_update_check: Option<UpdateCheckResult>,
     /// Kits whose session-restore load has not landed yet, and the one the
-    /// session named as focused. Every load ends by making its own kit active,
-    /// so the focus can only be honoured once none are outstanding.
+    /// session named as focused. Starting each load leaves its own kit active,
+    /// and a load that lands puts back whatever was focused, so the named kit
+    /// is focused once, after none are outstanding.
     pub(in crate::app) restoring_kits: HashSet<KitId>,
     pub(in crate::app) restored_active_kit: Option<KitId>,
     /// Blender's icon for the browser's Shortcuts list (decoded from its
@@ -120,6 +121,10 @@ pub(in crate::app) struct ShellFeature {
     /// storage location is chosen, so quitting or launching with a kit flag
     /// cannot skip setup for good.
     pub(in crate::app) first_run_pending: bool,
+    /// The preferences file exists but could not be read at startup, so the
+    /// defaults in use are never written over it automatically. Saving from
+    /// Settings still writes, as the user asked for it.
+    pub(in crate::app) prefs_writes_blocked: bool,
 }
 
 /// Game and editing-kit artwork, each loaded the first time it is drawn.

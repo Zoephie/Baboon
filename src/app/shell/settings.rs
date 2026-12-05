@@ -622,17 +622,18 @@ fn recovery_folder_validation(
     if draft.is_campaign_evolved() {
         return None;
     }
-    let roots: Vec<_> = profiles
-        .iter()
-        .map(|p| {
-            (
-                p.id.clone(),
-                p.root.clone(),
-                p.tags_folder.clone(),
-                p.game.clone(),
-            )
-        })
-        .collect();
+    // The profiles' part of the cache key, hashed in place: this runs several
+    // times a frame while the form is open, and collecting clones of every
+    // profile's id, root, tags folder and game to make the key cost a `Vec`
+    // and four allocations per profile each time.
+    let roots = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for profile in profiles {
+            (&profile.id, &profile.root, &profile.tags_folder, &profile.game).hash(&mut hasher);
+        }
+        hasher.finish()
+    };
     let folder = cached_recovery_folder(ctx, draft);
     recheck_cached(
         ctx,
@@ -848,6 +849,18 @@ fn refill_kit_folders(draft: &mut CustomEditingKitDraft) {
 
 /// One folder row: the path (relative to the root, or absolute), Browse,
 /// Clear, and the root's folders with matching names as quick picks.
+/// What a Tags or Data folder input holds for a folder picked with Browse:
+/// the path relative to the kit root when it is inside it, and `.` for the
+/// root itself. An empty input means "not chosen", so the root picked as its
+/// own tags folder would otherwise silently become `<root>/tags`.
+fn picked_kit_folder_input(root: &Path, picked: &Path) -> String {
+    match picked.strip_prefix(root) {
+        Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
+        Ok(relative) => relative.display().to_string(),
+        Err(_) => picked.display().to_string(),
+    }
+}
+
 fn draw_kit_folder_input(ui: &mut Ui, draft: &mut CustomEditingKitDraft, folder: KitFolder) {
     let root = PathBuf::from(draft.root_input.trim());
     ui.add_space(8.0);
@@ -879,12 +892,7 @@ fn draw_kit_folder_input(ui: &mut Ui, draft: &mut CustomEditingKitDraft, folder:
             }
             if let Some(path) = dialog.pick_folder() {
                 changed = true;
-                *input = path
-                    .strip_prefix(&root)
-                    .map(Path::to_path_buf)
-                    .unwrap_or(path)
-                    .display()
-                    .to_string();
+                *input = picked_kit_folder_input(&root, &path);
                 *auto = false;
                 ui_repaint_for_kit_draft(ui);
             }
@@ -897,17 +905,13 @@ fn draw_kit_folder_input(ui: &mut Ui, draft: &mut CustomEditingKitDraft, folder:
         }
     });
     // Listing the root on every frame would read the disk 60 times a second,
-    // so the choices are kept per root and folder kind.
-    let cache_id = egui::Id::unique(("editing_kit_folder_candidates", folder.name(), &root));
-    let candidates = ui
-        .ctx()
-        .data(|data| data.get_temp::<Arc<Vec<String>>>(cache_id))
-        .unwrap_or_else(|| {
-            let candidates = Arc::new(kit_folder_candidates(&root, folder.name()));
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(cache_id, Arc::clone(&candidates)));
-            candidates
-        });
+    // so the choices are kept per root and folder kind, and re-listed once a
+    // second so a folder made while the form is open still shows up.
+    let candidates = recheck_cached(
+        ui.ctx(),
+        ("editing_kit_folder_candidates", folder.name(), &root),
+        || Arc::new(kit_folder_candidates(&root, folder.name())),
+    );
     if candidates.len() > 1 {
         ui.horizontal_wrapped(|ui| {
             let (input, auto) = folder.input(draft);
@@ -1228,6 +1232,14 @@ impl Baboon {
             draft.error = Some("Choose a supported editing-kit engine".to_owned());
             return false;
         };
+        // An edit of a kit removed since the form opened: saving it would add
+        // the kit back under its old id.
+        if let Some(id) = &draft.editing_id
+            && !self.model.prefs.custom_editing_kit_profiles.iter().any(|profile| &profile.id == id)
+        {
+            draft.error = Some("This editing kit was removed".to_owned());
+            return false;
+        }
         let root_input = PathBuf::from(draft.root_input.trim());
         let choosable = game.tools_take_folder_arguments();
         let folder_input = |input: &str| {
@@ -1419,6 +1431,12 @@ impl Baboon {
         self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
         self.shell.artwork.forget_custom_editing_kit(&removal.id);
         self.refresh_editing_kit_validation();
+        // A form left open on the removed kit would bring it back on Save,
+        // pointing at an icon the removal is about to delete.
+        // There is at most one: a kit's form is one instance.
+        let _ = self.dialogs.close_where::<CustomEditingKitDraft>(|draft| {
+            draft.editing_id.as_deref() == Some(removal.id.as_str())
+        });
         for kit in &mut self.model.kits {
             if kit
                 .profile
@@ -1680,10 +1698,6 @@ impl Baboon {
     }
 }
 
-/// The Settings window, while it is open, with its editing-kit dialogs.
-/// It edits a draft of the preferences; once drawn, a changed draft is
-/// sent first and then whatever the window asked for, so those see the
-/// preferences as the user just set them.
 /// The Settings window: which tab it shows, and what is being typed into it
 /// before it becomes a preference.
 pub(in crate::app) struct SettingsWindow {
@@ -1719,6 +1733,10 @@ impl SettingsDraw<'_> {
     }
 }
 
+/// The Settings window, while it is open, with its editing-kit dialogs.
+/// It edits a draft of the preferences; once drawn, a changed draft is
+/// sent first and then whatever the window asked for, so those see the
+/// preferences as the user just set them.
 impl Dialog for SettingsWindow {
     fn show(&mut self, cx: &Ctx, app: &AppReads) -> bool {
         let ctx = cx.egui;
@@ -1992,7 +2010,8 @@ fn settings_row_contents_channel(
 /// Radio rows for which build track update checks follow, plus whether the
 /// check runs at startup. Returns whether the channel changed, which makes
 /// the last check's verdict stale: it says nothing about the new channel.
-/// Shared by Settings and the first-run wizard so the two cannot drift.
+/// Drawn by the first-run wizard only; Settings has its own update-channel
+/// combo and startup-check switch.
 pub(in crate::app) fn draw_update_channel_picker(ui: &mut Ui, prefs: &mut PrefsDraft) -> bool {
     ui.label(RichText::new("Check for updates on").color(text_dark()));
     let mut changed = false;
@@ -2032,7 +2051,8 @@ fn draw_update_check_result(ui: &mut Ui, shell: &ShellFeature) {
 }
 
 /// Radio row for how nested containers in the tag editor start out.
-/// Shared by Settings and the first-run wizard so the two cannot drift.
+/// Drawn by the first-run wizard only; Settings has its own combo for this
+/// (`draw_settings_expansion_behavior`).
 pub(in crate::app) fn draw_nested_default_picker(ui: &mut Ui, nested_default: &mut NestedDefault) {
     ui.label(RichText::new("Groups, structs and blocks start").color(text_dark()));
     ui.horizontal(|ui| {
@@ -2214,6 +2234,21 @@ fn draw_settings_editing_kits_contents(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDr
     }
 }
 
+/// The removal an Edit form's Remove asks to confirm, naming the kit as it
+/// is saved: the draft's name may be an unsaved rename. `None` for a draft of
+/// a kit not yet added.
+fn draft_removal(
+    draft: &CustomEditingKitDraft,
+    profiles: &[CustomEditingKitProfile],
+) -> Option<CustomEditingKitRemoval> {
+    let id = draft.editing_id.as_ref()?;
+    let name = profiles
+        .iter()
+        .find(|profile| &profile.id == id)
+        .map_or_else(|| draft.name.clone(), |profile| profile.name.clone());
+    Some(CustomEditingKitRemoval { id: id.clone(), name })
+}
+
 /// Adding or editing a custom editing kit, opened from Settings. Save sends
 /// the draft to be committed; one the commit refuses comes back with its
 /// reason.
@@ -2235,7 +2270,7 @@ impl Dialog for CustomEditingKitDraft {
         let mut actions = EditingKitFormActions::default();
         egui::Window::new(title)
             .constrain_to(window_work_area(ctx))
-            .id(egui::Id::unique("custom_editing_kit_dialog"))
+            .id(egui::Id::unique(("custom_editing_kit_dialog", self.instance())))
             .title_bar(false)
             .collapsible(false)
             .auto_sized()
@@ -2259,12 +2294,14 @@ impl Dialog for CustomEditingKitDraft {
             remove,
         } = actions;
 
-        if remove {
-            cx.open_dialog(CustomEditingKitRemoval {
-                id: self.editing_id.clone().unwrap(),
-                name: self.name.clone(),
-            });
-            return false;
+        // The prompt names the kit as it is saved, not as the draft may have
+        // renamed it, and the form stays open behind it: cancelling the
+        // removal keeps the draft's other edits. A confirmed removal closes
+        // the form along with the kit.
+        if remove
+            && let Some(removal) = draft_removal(self, &cx.model.prefs.custom_editing_kit_profiles)
+        {
+            cx.open_dialog(removal);
         }
         if cancel || !open {
             return false;
@@ -2273,6 +2310,21 @@ impl Dialog for CustomEditingKitDraft {
             cx.send(SettingsCommand::CommitEditingKitDraft(self.clone()));
             return false;
         }
+        true
+    }
+
+    /// One form per kit, so editing a second kit opens beside the first
+    /// rather than replacing it. A new kit has no id yet; all new-kit drafts
+    /// share one instance.
+    fn instance(&self) -> u64 {
+        self.editing_id
+            .as_ref()
+            .map_or(0, |id| egui::Id::unique(("custom_editing_kit_draft", id)).value())
+    }
+
+    /// Asking to add or edit a kit whose form is already open keeps that
+    /// form: replacing it threw its unsaved edits away without a word.
+    fn kept_when_reopened(&self) -> bool {
         true
     }
 }
@@ -2366,10 +2418,11 @@ impl ThemeChoice {
     }
 }
 
-/// First run's Theme menu.
+/// First run's Theme menu. Its own salt: Settings' Theme menu is a different
+/// widget, and sharing one salt shared its popup state.
 pub(in crate::app) fn draw_theme_picker(ui: &mut Ui, prefs: &mut PrefsDraft) {
     let mut theme = ThemeChoice::of(prefs);
-    crate::app::ui_kit::ValueComboBox::from_id_salt("settings_theme")
+    crate::app::ui_kit::ValueComboBox::from_id_salt("first_run_theme")
         .width(170.0)
         .selected_text(theme.label())
         .show_ui(ui, |ui| {
@@ -2718,8 +2771,11 @@ fn draw_settings_chimp_mappings(ui: &mut Ui, s: &mut SettingsDraw) {
             .on_hover_text("Use Baboon's bundled Campaign Evolved mappings")
             .clicked()
             {
+                // The field follows only once the change is made: the switch
+                // can be refused (modified Chimp packages, or a bundled USMAP
+                // that fails to load), and an emptied field would then read as
+                // "bundled" while the custom file is still in effect.
                 s.effects.push(SettingsCommand::UseBundledUsmap);
-                s.window.usmap_input.clear();
             }
             if icon_text_button(ui, ButtonIcon::Browse, "Browse...", true).clicked() {
                 s.effects.push(SettingsCommand::ChooseChimpUsmap);
@@ -3542,11 +3598,11 @@ mod tests {
 
     #[test]
     fn settings_horizontal_edge_resize_does_not_grow_height() {
-        for tab in [
-            SettingsTab::General,
-            SettingsTab::EditingKits,
-            SettingsTab::Interface,
-        ] {
+        // The window's frame -- header, tab strip, resizable body -- is what is
+        // under test. `settings_frame` draws a stand-in for the content, so
+        // looping over the tabs only changed which tab button was highlighted.
+        {
+            let tab = SettingsTab::General;
             for right_edge in [false, true] {
                 let ctx = egui::Context::default();
                 let mut rect = settings_frame(&ctx, tab, vec![]);
@@ -3611,11 +3667,11 @@ mod tests {
 
     #[test]
     fn settings_window_can_shrink_vertically() {
-        for tab in [
-            SettingsTab::General,
-            SettingsTab::EditingKits,
-            SettingsTab::Interface,
-        ] {
+        // The window's frame -- header, tab strip, resizable body -- is what is
+        // under test. `settings_frame` draws a stand-in for the content, so
+        // looping over the tabs only changed which tab button was highlighted.
+        {
+            let tab = SettingsTab::General;
             let ctx = egui::Context::default();
             let mut rect = settings_frame(&ctx, tab, vec![]);
             for _ in 0..4 {
@@ -3878,5 +3934,118 @@ mod tests {
         assert_eq!(ui_scale_from_percent(125.0), 1.25);
         assert_eq!(ui_scale_from_percent(20.0), MIN_UI_SCALE);
         assert_eq!(ui_scale_from_percent(400.0), MAX_UI_SCALE);
+    }
+
+    /// Browsing to the kit root itself as its Tags folder keeps that choice:
+    /// an empty input reads as "not chosen" and would become `<root>/tags`.
+    #[test]
+    fn browsing_to_the_kit_root_as_its_folder_is_not_read_as_unchosen() {
+        let root = Path::new("/kits/h3");
+        assert_eq!(picked_kit_folder_input(root, root), ".");
+        assert_eq!(picked_kit_folder_input(root, &root.join("tags_mp")), "tags_mp");
+        let outside = Path::new("/elsewhere/tags");
+        assert_eq!(picked_kit_folder_input(root, outside), outside.display().to_string());
+    }
+
+    /// The folder quick-picks are re-listed: a folder made while the form is
+    /// open shows up once the cached listing is a second old.
+    #[test]
+    fn a_tags_folder_made_while_the_form_is_open_is_offered_within_a_second() {
+        let root = crate::core::test_kits::unique_temp_dir("kit-folder-candidates");
+        std::fs::create_dir_all(root.join("tags")).unwrap();
+        std::fs::create_dir_all(root.join("tags_old")).unwrap();
+        let mut draft = CustomEditingKitDraft::new();
+        draft.root_input = root.display().to_string();
+        let ctx = egui::Context::default();
+        let frame = |time: f64, draft: &mut CustomEditingKitDraft| -> Vec<String> {
+            let output = crate::app::run_ui_test(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| draw_kit_folder_input(ui, draft, KitFolder::Tags),
+            );
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(frame(0.0, &mut draft).iter().any(|text| text == "tags_old"));
+        std::fs::create_dir_all(root.join("tags_new")).unwrap();
+        let shown = frame(2.0, &mut draft);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(shown.iter().any(|text| text == "tags_new"), "the new folder is never offered");
+    }
+
+
+    fn saved_profile(id: &str, name: &str) -> CustomEditingKitProfile {
+        CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: false,
+            git_tracked: false,
+            id: id.to_owned(),
+            name: name.to_owned(),
+            game: GameId::Halo2.as_str().to_owned(),
+            root: PathBuf::from("/kits/h2"),
+            icon: None,
+            tags_folder: None,
+            data_folder: None,
+        }
+    }
+
+    /// The Edit form's Remove names the kit as saved, not the draft's
+    /// unsaved rename, and a new kit's form has nothing to remove.
+    #[test]
+    fn removing_from_the_edit_form_names_the_saved_kit_not_the_draft() {
+        let profile = saved_profile("kit-a", "Old Name");
+        let mut draft = CustomEditingKitDraft::from_profile(&profile);
+        draft.name = "New Name".to_owned();
+        let removal = draft_removal(&draft, std::slice::from_ref(&profile)).expect("a removal");
+        assert_eq!(removal.id, "kit-a");
+        assert_eq!(removal.name, "Old Name");
+        assert!(draft_removal(&CustomEditingKitDraft::new(), &[profile]).is_none());
+    }
+
+    /// Editing a second kit opens beside the first form, and asking for a
+    /// form that is open keeps its unsaved edits.
+    #[test]
+    fn an_open_editing_kit_form_is_not_replaced_by_another() {
+        let a = saved_profile("kit-a", "A");
+        let b = saved_profile("kit-b", "B");
+        let mut host = crate::app::dialogs::DialogHost::default();
+        let mut edited = CustomEditingKitDraft::from_profile(&a);
+        edited.name = "A, renamed".to_owned();
+        host.open(edited);
+        host.open(CustomEditingKitDraft::from_profile(&b));
+        host.open(CustomEditingKitDraft::from_profile(&a));
+        assert!(host.any::<CustomEditingKitDraft>(|draft| draft.name == "A, renamed"));
+        assert!(host.any::<CustomEditingKitDraft>(|draft| draft.name == "B"));
+        assert!(!host.any::<CustomEditingKitDraft>(|draft| draft.name == "A"));
+    }
+
+    /// Removing a kit closes its open form, and a form for a removed kit
+    /// cannot save it back.
+    #[test]
+    fn a_removed_kit_cannot_be_saved_back_from_its_open_form() {
+        let mut app = Baboon::for_test();
+        let profile = saved_profile("kit-gone", "Gone");
+        app.model.prefs.custom_editing_kit_profiles.push(profile.clone());
+        app.dialogs.open(CustomEditingKitDraft::from_profile(&profile));
+        app.remove_custom_editing_kit_profile(&CustomEditingKitRemoval {
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+        });
+        assert!(app.dialogs.get::<CustomEditingKitDraft>().is_none(), "the form stayed open");
+
+        let mut stale = CustomEditingKitDraft::from_profile(&profile);
+        assert!(!app.commit_custom_editing_kit_draft(&mut stale));
+        assert_eq!(stale.error.as_deref(), Some("This editing kit was removed"));
+        assert!(app.model.prefs.custom_editing_kit_profiles.is_empty());
     }
 }

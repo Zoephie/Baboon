@@ -4,11 +4,14 @@
 use super::*;
 
 impl Baboon {
+    /// Open the built-in kit for `shortcut`'s game. Returns false when nothing
+    /// was asked to load: the kit is not set up, or its folder failed
+    /// validation, and Settings was opened to ask for it instead.
     pub(in crate::app) fn load_editing_kit_shortcut(
         &mut self,
         shortcut: EditingKitShortcut,
         ctx: egui::Context,
-    ) {
+    ) -> bool {
         let Some(path) = self.model.prefs.editing_kit_paths.get(shortcut.game.as_str()).cloned() else {
             if let Some(profile) = self
                 .model.prefs
@@ -17,21 +20,20 @@ impl Baboon {
                 .find(|profile| profile.game == shortcut.game.as_str())
                 .cloned()
             {
-                self.load_custom_editing_kit_profile(profile, ctx);
-                return;
+                return self.load_custom_editing_kit_profile(profile, ctx);
             }
             self.prompt_for_editing_kit_path(
                 shortcut,
                 format!("Set the {} path in Settings first", shortcut.label),
             );
-            return;
+            return false;
         };
         let status = self
             .kit_tools.editing_kit_validation
             .refresh_builtin(shortcut, Some(&path));
         let Some(layout) = status.layout().cloned() else {
             self.prompt_for_editing_kit_path(shortcut, status.message());
-            return;
+            return false;
         };
         if shortcut.game.is_campaign_evolved() {
             self.begin_load_folder_path(path, ctx);
@@ -45,6 +47,7 @@ impl Baboon {
                 &ctx,
             );
         }
+        true
     }
 
     pub(in crate::app) fn begin_command_line_launch(
@@ -188,10 +191,16 @@ impl Baboon {
         };
         if profile.is_campaign_evolved() {
             self.begin_load_folder_path(profile.root.clone(), ctx);
-            self.model.kits[self.model.active].profile = Some(EditingKitProfileIdentity {
-                id: profile.id,
-                name: profile.name,
-            });
+            // A load refused before it started released the workspace it had
+            // reserved; the profile written there would label whatever loads
+            // into it next, so it goes only on a kit reserved or loaded.
+            let kit = &mut self.model.kits[self.model.active];
+            if !kit.can_accept_source_load() {
+                kit.profile = Some(EditingKitProfileIdentity {
+                    id: profile.id,
+                    name: profile.name,
+                });
+            }
             return true;
         }
         let chosen_folders = profile.has_chosen_folders();

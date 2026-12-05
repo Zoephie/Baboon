@@ -1,5 +1,4 @@
 //! Sound-tag audition: decode-and-play across every game via rodio.
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 //!
 //! Where a `.sound` tag's audio lives depends on the game, and the engine
 //! (`blam_tags::audio`) turns each into interleaved PCM:
@@ -79,28 +78,34 @@ pub(super) fn decode_inline_chunked(
     let mut bounds: Vec<usize> = chunk_offsets.iter().map(|&o| o.min(bytes.len())).collect();
     bounds.push(bytes.len());
     let mut acc: Option<DecodedPcm> = None;
+    let mut first_error: Option<String> = None;
     for w in bounds.windows(2) {
         let (a, b) = (w[0], w[1]);
         if a >= b {
             continue;
         }
-        if let Ok(pcm) = decode_inline(codec, &bytes[a..b], channels, sample_rate) {
-            match &mut acc {
+        // A bad chunk is skipped; the rest still decode. Its error is kept
+        // in case none do, so the reason is not lost.
+        match decode_inline(codec, &bytes[a..b], channels, sample_rate) {
+            Ok(pcm) => match &mut acc {
                 None => acc = Some(pcm),
                 Some(x) => x.samples.extend_from_slice(&pcm.samples),
+            },
+            Err(error) => {
+                first_error.get_or_insert(error);
             }
         }
-        // A bad chunk is skipped; the rest still decode.
     }
-    acc.ok_or_else(|| "no decodable chunks".to_owned())
+    acc.ok_or_else(|| match first_error {
+        Some(error) => format!("no decodable chunks: {error}"),
+        None => "no decodable chunks".to_owned(),
+    })
 }
 
-/// An audition action queued by the sound-player UI, drained each frame by
-/// [`AudioState::process`].
 /// A codec for tag-inline audio (classic CE/H2). Ogg Vorbis is self-describing;
 /// Opus/Xbox-ADPCM need the channel count (and ADPCM the sample rate) supplied
 /// from the tag, since their raw streams don't carry it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Hash)]
 pub(super) enum InlineCodec {
     OggVorbis,
     Opus,
@@ -111,6 +116,8 @@ pub(super) enum InlineCodec {
     },
 }
 
+/// An audition action queued by the sound-player UI, drained each frame by
+/// [`AudioState::process`].
 #[derive(Clone)]
 pub(super) enum SoundAction {
     /// Play an FMOD bank subsound (Halo 3+, audio paged out to
@@ -342,6 +349,31 @@ fn action_label(action: &SoundAction) -> Option<String> {
     }
 }
 
+/// A fingerprint of the audio a play action carries in itself (a tag's
+/// inline audio), so a preview decoded from other bytes is not played in its
+/// place. `None` for audio the action only names.
+fn content_stamp(action: &SoundAction) -> Option<u64> {
+    use std::hash::Hasher;
+    let SoundAction::PlayInline {
+        bytes,
+        codec,
+        channels,
+        sample_rate,
+        chunk_offsets,
+        ..
+    } = action
+    else {
+        return None;
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    codec.hash(&mut hasher);
+    channels.hash(&mut hasher);
+    sample_rate.hash(&mut hasher);
+    chunk_offsets.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
 /// Where Play starts: the playhead while it is inside `region` (frames,
 /// `start..end`), else the region's start.
 fn play_from(position: u64, (start, end): (u64, u64)) -> u64 {
@@ -374,17 +406,39 @@ struct Engine {
 
 impl Engine {
     /// Open the system default output device — any other that works, if it
-    /// does not.
-    fn open(default: Option<rodio::Device>, default_device: Option<String>) -> Option<Self> {
-        let opened = default
-            .map(|device| OutputStream::try_from_device(&device))
-            .filter(Result::is_ok)
-            .unwrap_or_else(OutputStream::try_default);
-        let (stream, handle) = opened.ok()?;
-        Some(Self {
+    /// does not, or if the host names no default. The devices are walked
+    /// here rather than through `OutputStream::try_default`, which gives up
+    /// when there is no default and retries a default that just failed.
+    /// The error is the last device's, for the status line.
+    fn open(default: Option<&rodio::Device>, default_device: Option<&str>) -> Result<Self, String> {
+        let engine = |(stream, handle)| Self {
             handle,
             _stream: stream,
-            default_device,
+            default_device: default_device.map(str::to_owned),
+        };
+        let mut last_error = None;
+        if let Some(device) = default {
+            match OutputStream::try_from_device(device) {
+                Ok(opened) => return Ok(engine(opened)),
+                Err(error) => last_error = Some(error.to_string()),
+            }
+        }
+        let devices = rodio::cpal::default_host()
+            .output_devices()
+            .map_err(|error| format!("no audio output device: {error}"))?;
+        for device in devices {
+            // The default has been tried above.
+            if default.is_some() && default_device.is_some() && device.name().ok().as_deref() == default_device {
+                continue;
+            }
+            match OutputStream::try_from_device(&device) {
+                Ok(opened) => return Ok(engine(opened)),
+                Err(error) => last_error = Some(error.to_string()),
+            }
+        }
+        Err(match last_error {
+            Some(error) => format!("no audio output device: {error}"),
+            None => "no audio output device".to_owned(),
         })
     }
 }
@@ -616,9 +670,22 @@ impl Voice {
             .is_some_and(|sink| !sink.empty() && !sink.is_paused())
     }
 
+    /// Why this sound cannot be played at all, if it cannot. A zero sample
+    /// rate would trip an assertion inside rodio's rate converter.
+    fn unplayable(&self) -> Option<&'static str> {
+        if self.pcm.channels == 0 || self.frames() == 0 {
+            Some("nothing to play: the sound has no audio")
+        } else if self.pcm.sample_rate == 0 {
+            Some("nothing to play: the sound has no sample rate")
+        } else {
+            None
+        }
+    }
+
     /// Play from where the playhead is — from the start once it has reached
-    /// the end — on a new sink if the last one has run dry.
-    fn play(&mut self, engine: &Engine, volume: f32) {
+    /// the end — on a new sink if the last one has run dry. The error says
+    /// why nothing plays, for the status line.
+    fn play(&mut self, engine: &Engine, volume: f32) -> Result<(), String> {
         // From the playhead while it is inside the region (the whole sound
         // when there is none), else from the region's start.
         let position = self.position();
@@ -628,19 +695,19 @@ impl Voice {
                 self.seek(start);
             }
             sink.play();
-            return;
+            return Ok(());
         }
-        if self.pcm.channels == 0 || self.frames() == 0 {
-            return;
+        if let Some(reason) = self.unplayable() {
+            return Err(reason.to_owned());
         }
         self.shared.seek.store(NO_SEEK, Ordering::Relaxed);
         self.shared.frame.store(start, Ordering::Relaxed);
-        let Ok(sink) = Sink::try_new(&engine.handle) else {
-            return;
-        };
+        let sink = Sink::try_new(&engine.handle)
+            .map_err(|error| format!("could not start playback: {error}"))?;
         sink.set_volume(volume);
         sink.append(PcmSource::new(self.pcm.clone(), self.shared.clone(), start));
         self.sink = Some(sink);
+        Ok(())
     }
 
     fn pause(&self) {
@@ -742,6 +809,10 @@ pub(super) struct AudioState {
     preview_spawned: bool,
     /// Each tab's preview of its selected clip.
     previews: HashMap<SoundOwner, Preview>,
+    /// What each tab's preview was decoded from, where the action carries
+    /// the audio itself (see [`content_stamp`]). A clip id names a
+    /// permutation, not its bytes, so a tag reloaded with new audio keeps it.
+    preview_stamps: HashMap<SoundOwner, u64>,
     /// Each tab's region, in seconds, and the clip it is on.
     regions: HashMap<SoundOwner, (String, (f64, f64))>,
     /// The tab the newest decode was started for, so closing it cancels the
@@ -753,9 +824,9 @@ pub(super) struct AudioState {
     #[cfg(test)]
     output: bool,
     banks: Option<Arc<SoundBanks>>,
-    /// Why the current FMOD bank set could not be opened. This is retained
-    /// with the negative cache so the player can report the actual path or
-    /// format problem on every attempt.
+    /// Why the last attempt to open the FMOD bank set failed, so the player
+    /// reports the actual path or format problem. A failed set is not cached:
+    /// every play tries to open it again.
     banks_error: Option<String>,
     /// Bumped whenever `banks` is reopened, so a decode that finishes for the
     /// old banks is not cached under indices into the new ones.
@@ -771,20 +842,26 @@ pub(super) struct AudioState {
     cache: PcmCache<(usize, usize)>,
     /// Lazily-opened Wwise packages (Halo 4) + a decoded-event cache. The index
     /// is built on a background thread (`wwise_loading`), since it reads every
-    /// bank; `wwise_root` marks which source it belongs to. `None` after a load
-    /// that found no packages.
+    /// bank; `wwise_root` marks which source it belongs to. `None` (with
+    /// `wwise_root`) after a load that failed; see `wwise_failed`.
     wwise: Option<Arc<WwiseBanks>>,
     /// Bumped whenever `wwise` changes; see `banks_generation`.
     wwise_generation: u64,
     wwise_root: Option<PathBuf>,
     /// The dialogue language the current Wwise index was built for.
     wwise_lang: Option<String>,
-    /// In-flight background index build: the source root + language it's for, and
-    /// the channel it will deliver the opened banks (or `None`) on.
-    wwise_loading: Option<(PathBuf, Option<String>, Receiver<Option<WwiseBanks>>)>,
-    /// An event queued to play as soon as the in-flight load finishes, and
-    /// the tab it is for.
-    wwise_deferred: Option<(String, String, Option<SoundOwner>, Option<String>)>,
+    /// The in-flight background index build.
+    wwise_loading: Option<WwiseLoad>,
+    /// The last index build that failed, so a preview reports why instead of
+    /// starting the same doomed build again on every repaint. A play still
+    /// tries again, in case the files were put back.
+    wwise_failed: Option<WwiseFailure>,
+    /// An event queued to play as soon as its banks' load finishes.
+    wwise_deferred: Option<DeferredEvent>,
+    /// Whether the preview being processed is a Wwise event waiting on a
+    /// bank load, so it is asked for again once the load lands rather than
+    /// recorded as failed.
+    preview_waits_on_banks: bool,
     event_cache: PcmCache<String>,
     /// Campaign Evolved's legacy `.pak` set, opened on first playback. CE media
     /// is not in IoStore, so this is a separate store from `wwise` above.
@@ -814,6 +891,34 @@ pub(super) struct AudioState {
     /// The playback most recently asked for. A decode finishing for an older
     /// one is cached but not played: the user has moved on, or pressed Stop.
     play_request: u64,
+}
+
+/// An in-flight background build of the Wwise index.
+struct WwiseLoad {
+    root: PathBuf,
+    language: Option<String>,
+    /// Delivers the opened banks, or why they could not be opened (a panic's
+    /// text included).
+    rx: Receiver<Result<WwiseBanks, String>>,
+}
+
+/// A Wwise index build that failed, and why.
+struct WwiseFailure {
+    root: PathBuf,
+    language: Option<String>,
+    error: String,
+}
+
+/// A Wwise event waiting on its banks' load to play.
+#[derive(Clone)]
+struct DeferredEvent {
+    event_name: String,
+    label: String,
+    owner: Option<SoundOwner>,
+    clip: Option<String>,
+    /// The tags root whose banks it plays from. A load that lands for
+    /// another root is not its banks.
+    root: PathBuf,
 }
 
 /// Decoded audio kept for replay, bounded by size. Once over the budget the
@@ -1015,15 +1120,16 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> String {
         Err(error) => return format!("Extraction cancelled — {error}"),
     };
 
-    let mut wwise_by_language: HashMap<Option<String>, Option<WwiseBanks>> = HashMap::new();
+    let mut wwise_by_language: HashMap<Option<String>, Result<WwiseBanks, String>> =
+        HashMap::new();
     for item in request.items {
         let result: Result<(), String> = match item.source {
-            ExtractSource::Raw(bytes) => {
-                if let Some(parent) = item.out_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                std::fs::write(&item.out_path, &bytes).map_err(|e| e.to_string())
-            }
+            ExtractSource::Raw(bytes) => item
+                .out_path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&item.out_path, &bytes))
+                .map_err(|e| e.to_string()),
             ExtractSource::Inline {
                 bytes,
                 codec,
@@ -1050,22 +1156,22 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> String {
                 let banks = wwise_by_language
                     .entry(language.clone())
                     .or_insert_with(|| {
-                        sources.tags_root.as_deref().and_then(|root| {
-                            WwiseBanks::open_pc_language(root, language.as_deref()).ok()
-                        })
+                        let qualifier = language
+                            .as_deref()
+                            .map(|language| format!(" for {language}"))
+                            .unwrap_or_default();
+                        let root = sources.tags_root.as_deref().ok_or_else(|| {
+                            format!("no Wwise bank{qualifier}: no editing-kit tags root")
+                        })?;
+                        WwiseBanks::open_pc_language(root, language.as_deref())
+                            .map_err(|error| format!("no Wwise bank{qualifier}: {error}"))
                     })
                     .as_ref();
                 match banks {
-                    Some(banks) => banks
+                    Ok(banks) => banks
                         .resolve(&name)
                         .and_then(|pcm| write(&item.out_path, &pcm)),
-                    None => Err(format!(
-                        "no Wwise bank{}",
-                        language
-                            .as_deref()
-                            .map(|language| format!(" for {language}"))
-                            .unwrap_or_default()
-                    )),
+                    Err(error) => Err(error.clone()),
                 }
             }
         };
@@ -1089,7 +1195,9 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> String {
 /// the legacy `key` (permutation leaf name) when the id isn't available or
 /// the bank has no `.fsb.info` — the name lookup is ambiguous (many tags
 /// share a leaf) but is all older/non-MCC banks offer.
-fn resolve_bank(banks: &SoundBanks, id: Option<u32>, key: &str) -> Option<(usize, usize)> {
+/// Playback, extraction and the browser's shared-bank check all resolve
+/// through here, so they agree on where a permutation is.
+pub(in crate::app) fn resolve_bank(banks: &SoundBanks, id: Option<u32>, key: &str) -> Option<(usize, usize)> {
     id.and_then(|id| banks.resolve_by_id(id))
         .or_else(|| banks.resolve(key))
 }
@@ -1326,10 +1434,9 @@ impl AudioState {
     /// when it finishes so the drain loop picks up the result promptly.
     fn start_wwise_load(&mut self, tags_root: &Path, ctx: &egui::Context) {
         let lang = self.language.clone();
-        if let Some((r, l, _)) = self.wwise_loading.as_ref()
-            && r.as_path() == tags_root && l.as_deref() == lang.as_deref() {
-                return; // already loading this root + language
-            }
+        if self.wwise_loading_for(tags_root) {
+            return; // already loading this root + language
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let root = tags_root.to_path_buf();
         let thread_root = root.clone();
@@ -1337,45 +1444,84 @@ impl AudioState {
         spawn_worker(
             &tx,
             ctx,
-            move || WwiseBanks::open_pc_language(&thread_root, thread_lang.as_deref()).ok(),
-            |_| None,
+            move || WwiseBanks::open_pc_language(&thread_root, thread_lang.as_deref()),
+            Err,
         );
-        self.wwise_loading = Some((root, lang, rx));
+        self.wwise_loading = Some(WwiseLoad {
+            root,
+            language: lang,
+            rx,
+        });
+    }
+
+    /// Whether the load in flight is for `tags_root` in the selected language.
+    fn wwise_loading_for(&self, tags_root: &Path) -> bool {
+        self.wwise_loading
+            .as_ref()
+            .is_some_and(|load| load.root == tags_root && load.language == self.language)
     }
 
     /// Poll the in-flight Wwise load; on completion, store the banks and play
-    /// any event that was deferred while it built. Returns early (borrow
-    /// released) while the load is still running.
+    /// the event deferred while it built, if it was waiting on these banks.
+    /// Returns early (borrow released) while the load is still running.
     fn poll_wwise_load(&mut self, ctx: &egui::Context) {
         use std::sync::mpsc::TryRecvError;
-        let banks = match self.wwise_loading.as_ref() {
-            Some((_, _, rx)) => match rx.try_recv() {
-                Ok(banks) => banks,                      // finished (Some/None banks)
-                Err(TryRecvError::Empty) => return,      // still loading
-                Err(TryRecvError::Disconnected) => None, // worker died
+        let result = match self.wwise_loading.as_ref() {
+            Some(load) => match load.rx.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return, // still loading
+                Err(TryRecvError::Disconnected) => {
+                    Err("the Wwise index build ended without an answer".to_owned())
+                }
             },
             None => return,
         };
-        let (root, lang) = self
-            .wwise_loading
-            .take()
-            .map(|(r, l, _)| (Some(r), l))
-            .unwrap_or((None, None));
-        let ok = banks.is_some();
-        self.wwise = banks.map(Arc::new);
-        self.wwise_generation += 1;
-        self.wwise_root = root;
-        self.wwise_lang = lang;
-        self.event_cache.clear();
-        match self.wwise_deferred.take() {
-            Some((event_name, label, owner, clip)) => {
-                self.request_owner = owner;
-                self.request_clip = clip;
-                self.request_preview = false;
-                self.play_event(&event_name, &label, ctx);
+        let Some(load) = self.wwise_loading.take() else {
+            return;
+        };
+        let failure = match result {
+            Ok(banks) => {
+                self.wwise = Some(Arc::new(banks));
+                self.wwise_root = Some(load.root.clone());
+                self.wwise_lang.clone_from(&load.language);
+                self.wwise_failed = None;
+                None
             }
-            None if !ok => self.status = Some("no Wwise .pck under <game>/sound/pc".to_owned()),
-            None => {}
+            Err(error) => {
+                // Nothing is kept of a failed index, so the next play builds
+                // it again; a preview reads the failure instead.
+                self.wwise = None;
+                self.wwise_root = None;
+                self.wwise_lang = None;
+                self.wwise_failed = Some(WwiseFailure {
+                    root: load.root.clone(),
+                    language: load.language.clone(),
+                    error: error.clone(),
+                });
+                Some(error)
+            }
+        };
+        self.wwise_generation += 1;
+        self.event_cache.clear();
+        // Only the tab waiting on a load hears how it went. With nothing
+        // deferred the load was a preview's, or its play was superseded or
+        // stopped, and the status line is left to whoever has it.
+        let Some(deferred) = self.wwise_deferred.take() else {
+            return;
+        };
+        self.request_owner.clone_from(&deferred.owner);
+        self.request_clip.clone_from(&deferred.clip);
+        self.request_preview = false;
+        if deferred.root != load.root {
+            // Another kit's banks landed: the event waits for its own.
+            let root = deferred.root.clone();
+            self.wwise_deferred = Some(deferred);
+            self.start_wwise_load(&root, ctx);
+            return;
+        }
+        match failure {
+            Some(error) => self.status = Some(format!("Wwise audio unavailable: {error}")),
+            None => self.play_event(&deferred.event_name, &deferred.label, ctx),
         }
     }
 
@@ -1409,11 +1555,12 @@ impl AudioState {
 
     /// The output stream on the system default device, opened on the first
     /// play and reopened whenever a play finds the default has changed — or
-    /// finds no stream open yet, so a device plugged in later is used.
-    fn ensure_engine(&mut self) -> Option<&Engine> {
+    /// finds no stream open yet, so a device plugged in later is used. The
+    /// error says why no device opened.
+    fn ensure_engine(&mut self) -> Result<&Engine, String> {
         #[cfg(test)]
         if !self.output {
-            return None;
+            return Err("no audio output device".to_owned());
         }
         let default = rodio::cpal::default_host().default_output_device();
         let default_device = default.as_ref().and_then(|device| device.name().ok());
@@ -1427,9 +1574,11 @@ impl AudioState {
                 voice.detach();
             }
             self.engine = None;
-            self.engine = Engine::open(default, default_device);
+            self.engine = Some(Engine::open(default.as_ref(), default_device.as_deref())?);
         }
-        self.engine.as_ref()
+        self.engine
+            .as_ref()
+            .ok_or_else(|| "no audio output device".to_owned())
     }
 
     /// The sound `owner`'s tab has loaded, for its player.
@@ -1495,6 +1644,7 @@ impl AudioState {
             self.decode_owner = None;
         }
         self.previews.retain(|owner, _| is_open(owner));
+        self.preview_stamps.retain(|owner, _| is_open(owner));
         self.regions.retain(|owner, _| is_open(owner));
         if closed(&self.status_owner) {
             self.status = None;
@@ -1503,7 +1653,7 @@ impl AudioState {
         if self
             .wwise_deferred
             .as_ref()
-            .is_some_and(|(_, _, owner, _)| closed(owner))
+            .is_some_and(|deferred| closed(&deferred.owner))
         {
             self.wwise_deferred = None;
         }
@@ -1525,12 +1675,17 @@ impl AudioState {
     }
 
     /// Drain the pending UI action: resolve the subsound, decode (cached), play.
-    pub(super) fn process(&mut self, tags_root: Option<&Path>, ctx: &egui::Context) {
+    /// Every play names the tags root it plays from; none falls back to the
+    /// active kit's, which may be another kit than the requesting tab's.
+    pub(super) fn process(&mut self, ctx: &egui::Context) {
         self.drain_jobs();
-        // Pick up a finished background Wwise load (and play any deferred event).
-        let before = self.status.clone();
-        self.poll_wwise_load(ctx);
-        self.claim_status(before.as_deref());
+        // Pick up a finished background Wwise load (and play any deferred
+        // event). Only while one runs: the status would be copied every frame.
+        if self.wwise_loading.is_some() {
+            let before = self.status.clone();
+            self.poll_wwise_load(ctx);
+            self.claim_status(before.as_deref());
+        }
         if self.is_playing() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -1547,24 +1702,40 @@ impl AudioState {
         self.request_clip = clip;
         self.request_preview = preview;
         if preview {
-            self.preview(action, tags_root, ctx);
+            self.preview(action, ctx);
             return;
+        }
+        // Any play supersedes a Wwise play still waiting on its banks: left
+        // in place, it would start over this one once the load lands.
+        if action_label(&action).is_some() {
+            self.wwise_deferred = None;
         }
         let before = self.status.clone();
         // A clip its tab has already previewed plays as it is, undecoded.
-        if let Some(waveform) = self.ready_preview()
+        if let Some(waveform) = self.ready_preview(&action)
             && let Some(label) = action_label(&action)
         {
             self.deliver(waveform, &label);
         } else {
-            self.handle(action, tags_root, ctx);
+            self.handle(action, ctx);
         }
         self.claim_status(before.as_deref());
     }
 
-    /// The waveform the requesting tab has previewed for the requested clip.
-    fn ready_preview(&self) -> Option<Arc<Waveform>> {
-        let preview = self.previews.get(self.request_owner.as_ref()?)?;
+    /// The waveform the requesting tab has previewed for the requested clip,
+    /// unless it was decoded from other audio than `action` carries: then
+    /// the preview is dropped, for the player to ask for it again.
+    fn ready_preview(&mut self, action: &SoundAction) -> Option<Arc<Waveform>> {
+        let owner = self.request_owner.clone()?;
+        if let (Some(previewed), Some(requested)) =
+            (self.preview_stamps.get(&owner), content_stamp(action))
+            && *previewed != requested
+        {
+            self.previews.remove(&owner);
+            self.preview_stamps.remove(&owner);
+            return None;
+        }
+        let preview = self.previews.get(&owner)?;
         match &preview.state {
             PreviewState::Ready(waveform)
                 if Some(preview.clip.as_str()) == self.request_clip.as_deref() =>
@@ -1580,7 +1751,7 @@ impl AudioState {
     /// play and a deferred Wwise play are all left as they were. A Wwise
     /// event whose banks are still loading is dropped, to be asked for again;
     /// anything else that went nowhere records why.
-    fn preview(&mut self, action: SoundAction, tags_root: Option<&Path>, ctx: &egui::Context) {
+    fn preview(&mut self, action: SoundAction, ctx: &egui::Context) {
         let (Some(owner), Some(clip)) = (self.request_owner.clone(), self.request_clip.clone())
         else {
             return;
@@ -1592,20 +1763,26 @@ impl AudioState {
                 state: PreviewState::Pending,
             },
         );
-        let status = self.status.clone();
-        let deferred = self.wwise_deferred.clone();
+        match content_stamp(&action) {
+            Some(stamp) => self.preview_stamps.insert(owner.clone(), stamp),
+            None => self.preview_stamps.remove(&owner),
+        };
+        // The status line is set aside rather than compared afterwards: a
+        // reason identical to what it already shows (the same failed bank
+        // load, reported to the tab that played) would otherwise be lost.
+        let status = self.status.take();
         let play_request = self.play_request;
         self.preview_spawned = false;
-        self.handle(action, tags_root, ctx);
-        let reason = (self.status != status)
-            .then(|| self.status.clone())
-            .flatten();
-        self.status = status;
-        self.wwise_deferred = deferred;
+        self.preview_waits_on_banks = false;
+        self.handle(action, ctx);
+        let reason = std::mem::replace(&mut self.status, status);
         self.play_request = play_request;
         self.request_preview = false;
         if !self.preview_spawned {
-            if self.wwise_loading.is_some() {
+            // Only this preview's own wait on a bank load is asked for again.
+            // Anything else records why, or the player would ask on every
+            // repaint while some other tab's banks load.
+            if self.preview_waits_on_banks {
                 self.previews.remove(&owner);
             } else if let Some(slot) = self.previews.get_mut(&owner)
                 && matches!(slot.state, PreviewState::Pending)
@@ -1621,6 +1798,7 @@ impl AudioState {
     /// reference that did not resolve). The player asks again for any clip
     /// with no preview recorded, so without this it asked every frame.
     pub(in crate::app) fn fail_preview(&mut self, owner: SoundOwner, clip: String, reason: String) {
+        self.preview_stamps.remove(&owner);
         self.previews.insert(owner, Preview { clip, state: PreviewState::Failed(reason) });
     }
 
@@ -1645,8 +1823,8 @@ impl AudioState {
             .is_none_or(|status_owner| status_owner == owner)
     }
 
-    fn handle(&mut self, action: SoundAction, tags_root: Option<&Path>, ctx: &egui::Context) {
-        let (id, key, label, action_root) = match action {
+    fn handle(&mut self, action: SoundAction, ctx: &egui::Context) {
+        let (id, key, label, tags_root) = match action {
             SoundAction::SetVolume(v) => {
                 let v = v.clamp(0.0, VOLUME_LIMIT);
                 self.volume = Volume(v);
@@ -1663,12 +1841,13 @@ impl AudioState {
                     self.voice.as_ref().expect("checked").pause();
                 } else {
                     let volume = self.volume.0;
-                    if self.ensure_engine().is_none() {
-                        self.status = Some("no audio output device".to_owned());
+                    if let Err(error) = self.ensure_engine() {
+                        self.status = Some(error);
                         return;
                     }
                     let engine = self.engine.as_ref().expect("ensured");
-                    self.voice.as_mut().expect("checked").play(engine, volume);
+                    let played = self.voice.as_mut().expect("checked").play(engine, volume);
+                    self.report_play(played);
                 }
                 ctx.request_repaint();
                 return;
@@ -1730,7 +1909,15 @@ impl AudioState {
                     self.wwise_generation += 1;
                     self.wwise_root = None;
                     self.wwise_lang = None;
+                    self.wwise_failed = None;
                     self.event_cache.clear();
+                    // A load in flight is for the old language. A play waiting
+                    // on it waits for its banks in the new one instead; with
+                    // none waiting, nothing needs them.
+                    self.wwise_loading = None;
+                    if let Some(root) = self.wwise_deferred.as_ref().map(|deferred| deferred.root.clone()) {
+                        self.start_wwise_load(&root, ctx);
+                    }
                 }
                 return;
             }
@@ -1748,7 +1935,7 @@ impl AudioState {
                 if self
                     .wwise_deferred
                     .as_ref()
-                    .is_some_and(|(_, _, owner, _)| *owner == self.request_owner)
+                    .is_some_and(|deferred| deferred.owner == self.request_owner)
                 {
                     self.wwise_deferred = None;
                     stopped = true;
@@ -1771,7 +1958,6 @@ impl AudioState {
                 chunk_offsets,
                 label,
             } => {
-                self.wwise_deferred = None; // superseded by this playback
                 // Classic CE/H2: audio is inline in the tag (H2 is chunked).
                 self.spawn_decode(label, None, ctx, move || {
                     decode_inline_chunked(codec, &bytes, &chunk_offsets, channels, sample_rate)
@@ -1781,29 +1967,34 @@ impl AudioState {
             SoundAction::PlayEvent {
                 event_name,
                 label,
-                tags_root: action_root,
+                tags_root,
             } => {
-                let tags_root = action_root.as_deref().or(tags_root);
                 let Some(tags_root) = tags_root else {
                     self.status = Some("no source loaded".to_owned());
                     return;
                 };
                 // Banks already built for this source + language? Resolve now.
-                if self.wwise_root.as_deref() == Some(tags_root) && self.wwise_lang == self.language
+                if self.wwise_root.as_deref() == Some(tags_root.as_path())
+                    && self.wwise_lang == self.language
                 {
                     self.play_event(&event_name, &label, ctx);
-                } else {
-                    // First event for this source: build the index off-thread
-                    // (it reads every bank) and play once it's ready.
-                    self.start_wwise_load(tags_root, ctx);
-                    self.wwise_deferred = Some((
-                        event_name,
-                        label,
-                        self.request_owner.clone(),
-                        self.request_clip.clone(),
-                    ));
-                    self.status = Some("loading sound banks\u{2026}".to_owned());
+                    return;
                 }
+                if self.request_preview {
+                    self.preview_wwise_event(&tags_root, ctx);
+                    return;
+                }
+                // First event for this source: build the index off-thread
+                // (it reads every bank) and play once it's ready.
+                self.start_wwise_load(&tags_root, ctx);
+                self.wwise_deferred = Some(DeferredEvent {
+                    event_name,
+                    label,
+                    owner: self.request_owner.clone(),
+                    clip: self.request_clip.clone(),
+                    root: tags_root,
+                });
+                self.status = Some("loading sound banks\u{2026}".to_owned());
                 return;
             }
             SoundAction::PlayCeMedia {
@@ -1811,7 +2002,6 @@ impl AudioState {
                 media,
                 label,
             } => {
-                self.wwise_deferred = None; // this playback supersedes any wait
                 let store = self.ce_media.clone();
                 self.spawn_decode(label, None, ctx, move || {
                     decode_ce_media(&store, &paks_root, &media)
@@ -1825,15 +2015,12 @@ impl AudioState {
                 tags_root,
             } => (id, key, label, tags_root),
         };
-        self.wwise_deferred = None; // FMOD playback supersedes a pending event
-
-        let tags_root = action_root.as_deref().or(tags_root);
         let Some(tags_root) = tags_root else {
             self.status = Some("no source loaded".to_owned());
             return;
         };
 
-        let banks = match self.ensure_banks(tags_root) {
+        let banks = match self.ensure_banks(&tags_root) {
             Ok(banks) => banks,
             Err(error) => {
                 self.status = Some(format!(
@@ -1877,8 +2064,8 @@ impl AudioState {
         self.voice = None;
         self.decode_owner = None;
         let volume = self.volume.0;
-        if self.ensure_engine().is_none() {
-            self.status = Some("no audio output device".to_owned());
+        if let Err(error) = self.ensure_engine() {
+            self.status = Some(error);
             return;
         }
         let engine = self.engine.as_ref().expect("ensured");
@@ -1897,10 +2084,44 @@ impl AudioState {
             .filter(|(region_clip, _)| voice.clip.as_deref() == Some(region_clip.as_str()))
             .map(|(_, region)| *region);
         voice.set_region(region);
-        voice.play(engine, volume);
+        let played = voice.play(engine, volume);
         self.voice = Some(voice);
         self.status = Some(format!("\u{25B6} {label}  ({secs:.2}s)"));
+        self.report_play(played);
         self.status_owner = owner;
+    }
+
+    /// Say why the voice did not start, in place of the status a play set.
+    /// A playable sound whose sink would not open means the stream behind
+    /// the default device has died though the device keeps its name, so the
+    /// engine is dropped for the next play to reopen.
+    fn report_play(&mut self, played: Result<(), String>) {
+        if let Err(error) = played {
+            self.status = Some(error);
+            if self.voice.as_ref().is_some_and(|voice| voice.unplayable().is_none()) {
+                self.engine = None;
+            }
+        }
+    }
+
+    /// A preview of a Wwise event whose banks are not built. It starts their
+    /// load and is asked for again once that lands, but never replaces a load
+    /// in flight for another kit or language, which a play is waiting on. A
+    /// load that has already failed for these banks is reported instead of
+    /// tried again on every repaint.
+    fn preview_wwise_event(&mut self, tags_root: &Path, ctx: &egui::Context) {
+        if let Some(failure) = self.wwise_failed.as_ref().filter(|failure| {
+            failure.root == tags_root
+                && failure.language == self.language
+                && !self.wwise_loading_for(tags_root)
+        }) {
+            self.status = Some(format!("Wwise audio unavailable: {}", failure.error));
+            return;
+        }
+        self.preview_waits_on_banks = true;
+        if self.wwise_loading.is_none() {
+            self.start_wwise_load(tags_root, ctx);
+        }
     }
 }
 

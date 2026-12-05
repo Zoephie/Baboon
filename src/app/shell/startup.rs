@@ -120,6 +120,8 @@ fn set_windows_app_user_model_id() {
         .collect::<Vec<_>>();
     // A stable process identity keeps debug, release and portable launches in
     // Baboon's own taskbar group instead of inheriting a generic launcher icon.
+    // SAFETY: `app_id` is a NUL-terminated UTF-16 string that outlives the
+    // call, which copies it.
     let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(app_id.as_ptr()) };
 }
 

@@ -90,8 +90,12 @@ impl Baboon {
         };
         if self.model.source().and_then(|source| source.game) == Some(GameId::Halo2) {
             // Tool writes the compiled scripts into the scenario tag, which
-            // an open, edited copy would then save over.
+            // an open, edited copy would then save over, and which a kit
+            // marked read-only must not have rewritten.
             let active = self.model.active;
+            if self.refuse_read_only_edit(active) {
+                return;
+            }
             let open = self.model.kits[active].parsed_tags.get(&scenario.key);
             if open.is_some_and(|document| document.dirty.is_set()) {
                 self.model.status = "Save the scenario before recompiling its scripts".to_owned();
@@ -189,7 +193,7 @@ fn launch_vscode(file: &Path) -> std::io::Result<()> {
         let program = vscode_program().ok_or_else(|| std::io::Error::other(NO_VSCODE))?;
         // Out of sight: `code.cmd` runs through cmd, whose console window
         // would otherwise flash up over Baboon. VS Code's own window shows.
-        crate::core::process::background_command(program).arg(file).spawn().map(drop)
+        crate::app::shell::worker::spawn_detached(crate::core::process::background_command(program).arg(file)).map(drop)
     }
 }
 

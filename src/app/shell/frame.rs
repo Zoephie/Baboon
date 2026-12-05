@@ -67,8 +67,15 @@ fn pane_header_input_stroke(ui: &Ui, hovered: bool, focused: bool) -> Stroke {
 
 /// The shared browser search field. Its icon lives inside the 24-point pill so
 /// the compact sidebar and a wide folder pane use exactly the same geometry.
-pub(in crate::app) fn browser_search_field(ui: &mut Ui, value: &mut String, hint: &str) -> egui::Response {
-    browser_search_field_with_keywords(ui, value, &mut Vec::new(), hint, None, false)
+/// `id_salt` names the box (its pane, its kit): see
+/// [`browser_search_field_with_keywords`].
+pub(in crate::app) fn browser_search_field(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut String,
+    hint: &str,
+) -> egui::Response {
+    browser_search_field_with_keywords(ui, id_salt, value, &mut Vec::new(), hint, None, false)
 }
 
 /// What a search box reads to suggest keywords: the kit's keywords and the
@@ -83,8 +90,15 @@ pub(in crate::app) type KeywordReads<'a> = (
 /// takes off the last. `keywords` gives the pills their spelling and colour;
 /// with `suggest` too (the Keywords scope is on), the word being typed
 /// suggests matching keywords, and picking one makes it a pill.
+///
+/// The box's state (focus, caret, the highlighted suggestion) is keyed by
+/// `id_salt`, which must name this box among all others (its pane and kit),
+/// not by where it lands in the layout. A folder pane draws its box in one of
+/// two places depending on its width, and a layout-derived id dropped the text
+/// being typed whenever the pane crossed that width.
 pub(in crate::app) fn browser_search_field_with_keywords(
     ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
     value: &mut String,
     pills: &mut Vec<String>,
     hint: &str,
@@ -93,6 +107,7 @@ pub(in crate::app) fn browser_search_field_with_keywords(
 ) -> egui::Response {
     const PILL_HEIGHT: f32 = 18.0;
     const PILL_REMOVE: f32 = 16.0;
+    let id = egui::Id::unique(("browser_search", id_salt));
     let width = ui.available_width().max(BROWSER_SEARCH_HEIGHT);
     let (rect, background_response) =
         ui.allocate_exact_size(Vec2::new(width, BROWSER_SEARCH_HEIGHT), Sense::hover());
@@ -110,7 +125,7 @@ pub(in crate::app) fn browser_search_field_with_keywords(
     paint_button_icon_at(ui, ButtonIcon::SearchBar, icon_rect, text_dark().gamma_multiply(0.5));
     let icon_response = ui.interact(
         icon_rect,
-        background_response.id.with("search_icon"),
+        id.with("search_icon"),
         Sense::click(),
     );
 
@@ -122,7 +137,7 @@ pub(in crate::app) fn browser_search_field_with_keywords(
         Vec2::splat(BROWSER_SEARCH_ICON_SIZE),
     );
 
-    let edit_id = background_response.id.with("search_text");
+    let edit_id = id.with("search_text");
     // Backspace in an empty box takes off the last pill, before the text
     // edit sees the key.
     let edit_focused = ui.memory(|memory| memory.has_focus(edit_id));
@@ -138,38 +153,60 @@ pub(in crate::app) fn browser_search_field_with_keywords(
     let mut x = icon_rect.right() + BROWSER_SEARCH_ICON_TEXT_GAP;
     let pill_font = FontId::proportional(12.0);
     let mut removed = None;
+    let mut hidden_from = None;
     for (index, pill) in pills.iter().enumerate() {
         let (label, colour) = match keywords {
-            Some((_, catalog)) => (catalog.display(pill).to_owned(), catalog.colour(pill)),
-            None => (pill.clone(), None),
+            Some((_, catalog)) => (catalog.display(pill), catalog.colour(pill)),
+            None => (pill.as_str(), None),
         };
         let pill_width = crate::app::ui_kit::keyword_pill_width(
             ui.painter(),
-            &label,
+            label,
             &pill_font,
             PILL_REMOVE + 2.0,
         );
         // Keep room for some text after the pills.
         if x + pill_width > clear_rect.left() - 60.0 {
+            hidden_from = Some(index);
             break;
         }
         let pill_rect = egui::Rect::from_min_size(
             egui::pos2(x, rect.center().y - PILL_HEIGHT / 2.0),
             Vec2::new(pill_width, PILL_HEIGHT),
         );
-        crate::app::ui_kit::paint_keyword_pill(ui.painter(), pill_rect, &label, &pill_font, colour);
+        crate::app::ui_kit::paint_keyword_pill(ui.painter(), pill_rect, label, &pill_font, colour);
         let remove_rect = egui::Rect::from_center_size(
             egui::pos2(pill_rect.right() - PILL_REMOVE / 2.0 - 1.0, pill_rect.center().y),
             Vec2::splat(14.0),
         );
         let remove = ui
-            .interact(remove_rect, background_response.id.with(("remove_pill", index)), Sense::click())
+            .interact(remove_rect, id.with(("remove_pill", index)), Sense::click())
             .on_hover_text("Remove keyword from search");
         crate::app::ui_kit::paint_close_control(ui, &remove);
         if remove.clicked() {
             removed = Some(index);
         }
         x = pill_rect.right() + 4.0;
+    }
+    // The pills that did not fit still filter the results, so say so: a chip
+    // counting them, listing them on hover.
+    if let Some(from) = hidden_from {
+        let label = format!("+{}", pills.len() - from);
+        let chip_width = crate::app::ui_kit::keyword_pill_width(ui.painter(), &label, &pill_font, 0.0);
+        let chip_rect = egui::Rect::from_min_size(
+            egui::pos2(x, rect.center().y - PILL_HEIGHT / 2.0),
+            Vec2::new(chip_width, PILL_HEIGHT),
+        );
+        crate::app::ui_kit::paint_keyword_pill(ui.painter(), chip_rect, &label, &pill_font, None);
+        ui.interact(chip_rect, id.with("hidden_pills"), Sense::hover())
+            .on_hover_ui(|ui| {
+                ui.label("Also searching for:");
+                for pill in &pills[from..] {
+                    let label = keywords.map_or(pill.as_str(), |(_, catalog)| catalog.display(pill));
+                    ui.label(label);
+                }
+            });
+        x = chip_rect.right() + 4.0;
     }
     if let Some(index) = removed {
         pills.remove(index);
@@ -182,12 +219,7 @@ pub(in crate::app) fn browser_search_field_with_keywords(
     let hint = if pills.is_empty() { hint } else { "" };
     let suggestions_id = edit_id.with("keyword_suggestions");
     // While suggestions show, Tab picks one rather than moving on.
-    let suggesting = suggest
-        && keywords.is_some()
-        && ui.data(|data| {
-            data.get_temp::<egui::Rect>(suggestions_id.with("suggestions"))
-                .is_some()
-        });
+    let suggesting = suggest && keywords.is_some() && keyword_list_holds_tab(ui, suggestions_id, value);
     let edit_response = ui.put(
         edit_rect,
         crate::app::ui_kit::singleline_text_edit(value)
@@ -219,6 +251,7 @@ pub(in crate::app) fn browser_search_field_with_keywords(
     // probe below). Focus alone is not the gate: Enter on a highlighted suggestion and a
     // click on the list both land in a frame where the box has just lost the keyboard.
     let live = KeywordSuggestionFrame::read(ui, suggestions_id, &edit_response).live();
+    let mut listed = false;
     if let Some((store, catalog)) = keywords.filter(|_| suggest && live) {
         // The longest run of typed words, at the end, that some keyword
         // matches: "to be d" can be one keyword, and "elite wi" text then
@@ -241,7 +274,7 @@ pub(in crate::app) fn browser_search_field_with_keywords(
         }
         let mut word = value[start..].trim().to_owned();
         if !word.is_empty() && !word.starts_with('^') && !word.contains('|') {
-            let typed = word.clone();
+            listed = true;
             let picked = draw_keyword_suggestions(
                 ui,
                 suggestions_id,
@@ -254,11 +287,11 @@ pub(in crate::app) fn browser_search_field_with_keywords(
             );
             let entered = edit_response.lost_focus()
                 && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            // Tab fills the word in: in a search box, that picks it.
+            // Tab fills the word in: in a search box, that picks it, even
+            // when the word was already typed exactly as the keyword is.
             let keyword = match picked {
-                KeywordPick::Clicked(keyword) => Some(keyword),
+                KeywordPick::Clicked(keyword) | KeywordPick::Completed(keyword) => Some(keyword),
                 KeywordPick::Highlighted(keyword) if entered => Some(keyword),
-                _ if word != typed => Some(word.clone()),
                 _ => None,
             };
             if let Some(keyword) = keyword {
@@ -268,10 +301,21 @@ pub(in crate::app) fn browser_search_field_with_keywords(
                 if !pills.contains(&keyword) {
                     pills.push(keyword);
                 }
+                // The list was for the word that just became a pill; left up,
+                // it would hold Tab in the box for another frame.
+                forget_keyword_suggestions(ui, suggestions_id);
+                // The word was cut off the text, so the caret goes to the end
+                // of what is left rather than staying where the word ended.
+                place_caret_at_end(ui.ctx(), edit_id, value);
                 edit_response.request_focus();
                 response.mark_changed();
             }
         }
+    }
+    // No list this frame (nothing typed, a regex, an alternation, or the box
+    // let go): last frame's list must not keep holding Tab in the box.
+    if suggest && keywords.is_some() && !listed {
+        forget_keyword_suggestions(ui, suggestions_id);
     }
     if !value.is_empty() || !pills.is_empty() {
         let clear = search_clear_control_at(
@@ -326,7 +370,7 @@ pub(in crate::app) fn paint_connected_tab(ui: &Ui, rect: egui::Rect, fill: Color
             }
         }
         points.push(r.right_bottom());
-        let border = if focused { focused_tab_border_in(ui) } else { grid_line() };
+        let border = if focused { focused_tab_border() } else { grid_line() };
         ui.painter().add(egui::Shape::line(points, Stroke::new(1.0, border)));
     }
 }
@@ -335,7 +379,7 @@ pub(in crate::app) fn paint_connected_tab(ui: &Ui, rect: egui::Rect, fill: Color
 pub(in crate::app) fn paint_page_outline(
     ui: &Ui, rect: egui::Rect, corners: egui::CornerRadius, tab: Option<&egui::Rect>, focused: bool,
 ) {
-    let stroke = Stroke::new(1.0, if focused { focused_tab_border_in(ui) } else { grid_line() });
+    let stroke = Stroke::new(1.0, if focused { focused_tab_border() } else { grid_line() });
     let Some(tab) = tab else {
         ui.painter().rect_stroke(rect, corners, stroke, egui::StrokeKind::Inside);
         return;
@@ -344,14 +388,22 @@ pub(in crate::app) fn paint_page_outline(
         egui::pos2((tab.left() + 1.0).max(rect.left()), rect.top() - 2.0),
         egui::pos2((tab.right() - 1.0).min(rect.right()), rect.top() + 2.0),
     );
-    for clip in [
-        rect.with_min_y(opening.bottom()),
-        rect.with_max_x(opening.left()),
-        rect.with_min_x(opening.right()),
-    ] {
+    for clip in page_outline_clips(rect, opening) {
         ui.painter().with_clip_rect(ui.clip_rect().intersect(clip.expand(0.01)))
             .rect_stroke(rect, corners, stroke, egui::StrokeKind::Inside);
     }
+}
+
+/// Where [`paint_page_outline`] strokes the page round a tab's `opening`:
+/// everything below it, and the strips of the top band either side of it.
+/// The three do not overlap, so no stretch of the outline is stroked twice;
+/// with a translucent theme border a doubled stretch would blend darker.
+fn page_outline_clips(rect: egui::Rect, opening: egui::Rect) -> [egui::Rect; 3] {
+    [
+        rect.with_min_y(opening.bottom()),
+        rect.with_max_x(opening.left()).with_max_y(opening.bottom()),
+        rect.with_min_x(opening.right()).with_max_y(opening.bottom()),
+    ]
 }
 
 /// The tile library owns resizing; this grip only advertises the same handle.
@@ -513,6 +565,10 @@ pub(in crate::app) fn navigate_folder_browser(pane: &mut FolderBrowserState, pat
     // the same generation and entry count would otherwise keep the empty tree.
     pane.group_tree_for = None;
     pane.filter_cache = FilterCache::default();
+    // A port's tags waiting to be selected belong to the folder the port
+    // landed in. Left armed, they would replace whatever the user selected
+    // on coming back to it, however much later that is.
+    pane.select_when_listed = None;
 }
 
 /// Mouse wheel over a tile tab bar scrolls it sideways.
@@ -656,11 +712,14 @@ pub(in crate::app) fn editing_kit_menu_row_with_read_only(
         enabled,
         egui::Button::new("").min_size(Vec2::new(EDITING_KIT_MENU_MIN_WIDTH, row_height)),
     );
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
-    });
+    // `add_enabled` disables only the button, not `ui`, so the row's own
+    // `enabled` is what the accessibility tree and the paint below must read.
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let layout = editing_kit_menu_row_layout(response.rect);
-    let text_color = text_dark();
+    // A kit that fails validation is muted like the read-only suffix, so it
+    // does not look exactly like a row that can be picked.
+    let text_color = if enabled { text_dark() } else { text_dark().gamma_multiply(0.5) };
+    let icon_tint = if enabled { Color32::WHITE } else { Color32::WHITE.gamma_multiply(0.5) };
     let title = editing_kit_title_text(
         ui,
         label,
@@ -674,20 +733,24 @@ pub(in crate::app) fn editing_kit_menu_row_with_read_only(
         f32::INFINITY,
         TextStyle::Button,
     );
-    ui.painter().with_clip_rect(layout.label_rect).galley(
-        layout.label_rect.left_center() - Vec2::new(0.0, title.size().y * 0.5),
-        title,
-        text_color,
-    );
+    let title_position = layout.label_rect.left_center() - Vec2::new(0.0, title.size().y * 0.5);
+    let label_painter = ui.painter().with_clip_rect(layout.label_rect);
+    // The title's sections carry their own colours, which a plain galley
+    // paint keeps; a disabled row overrides them all.
+    if enabled {
+        label_painter.galley(title_position, title, text_color);
+    } else {
+        label_painter.galley_with_override_text_color(title_position, title, text_color);
+    }
     if let Some(texture) = texture {
         ui.painter().image(
             texture.id(),
             layout.icon_rect,
             egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
+            icon_tint,
         );
     } else if default_project_icon {
-        paint_button_icon_at(ui, ButtonIcon::FolderOpen, layout.icon_rect, text_dark());
+        paint_button_icon_at(ui, ButtonIcon::FolderOpen, layout.icon_rect, text_color);
     } else {
         ui.painter().with_clip_rect(layout.icon_rect).text(
             layout.icon_rect.center(),
@@ -751,7 +814,9 @@ pub(in crate::app) fn draw_index_progress_bar(ui: &mut Ui, width: f32, fraction:
 /// paths readable without changing the text the user sees.
 /// `texture` is the banner [`Baboon::workspace_banner_texture`] resolved for
 /// this game and profile; resolving it can load it, so it is done before the
-/// draw.
+/// draw. `read_only` is the kit's own answer from
+/// [`Model::editing_kit_is_read_only`], the rule saving obeys, so the banner
+/// can never say read-only while a save goes through, or the reverse.
 pub(in crate::app) fn draw_game_banner_header(
     ui: &mut Ui,
     model: &Model,
@@ -759,28 +824,25 @@ pub(in crate::app) fn draw_game_banner_header(
     game: GameId,
     path_label: &str,
     profile_id: Option<&str>,
+    read_only: bool,
 ) {
-    let title = profile_id
+    // Borrowed when a profile names the kit, so only the fallback title is
+    // formatted each frame.
+    let title: std::borrow::Cow<'_, str> = profile_id
         .and_then(|id| {
             model.prefs
                 .custom_editing_kit_profiles
                 .iter()
                 .find(|profile| profile.id == id)
-                .map(|profile| profile.name.clone())
+                .map(|profile| std::borrow::Cow::Borrowed(profile.name.as_str()))
         })
         .unwrap_or_else(|| {
-            format!(
+            std::borrow::Cow::Owned(format!(
                 "Tags - {} ({})",
                 game.display_name(),
                 game_platform_label(game)
-            )
+            ))
         });
-    let read_only = model.prefs.custom_editing_kit_profiles.iter().any(|profile| {
-        profile.read_only
-            && !profile.is_campaign_evolved()
-            && (profile_id == Some(profile.id.as_str())
-                || profile.is_read_only_for(None, Some(Path::new(path_label))))
-    });
     draw_kit_banner_tile(ui, &title, path_label, texture, read_only);
 }
 
@@ -808,11 +870,26 @@ pub(in crate::app) fn draw_kit_banner_tile(
     // the first starting at a separator; only a folder wider than the row
     // breaks inside itself.
     let path_font = TextStyle::Small.resolve(ui.style());
-    let path_rows = ui.fonts_mut(|fonts| {
-        path_rows_at_separators(path_label, text_width, |text| {
-            fonts.layout_no_wrap(text.to_owned(), path_font.clone(), Color32::WHITE).size().x
-        })
-    });
+    // Splitting re-measures every folder, and the card draws every frame for
+    // each visible sidebar; the rows change only with the path, the width or
+    // the font, so they are kept until one of those does.
+    let rows_id = egui::Id::unique(("kit_banner_path_rows", path_label));
+    let rows_key = (text_width.to_bits(), ui.ctx().pixels_per_point().to_bits(), path_font.clone());
+    let cached = ui
+        .data(|data| data.get_temp::<((u32, u32, FontId), String)>(rows_id))
+        .filter(|(key, _)| *key == rows_key);
+    let path_rows = match cached {
+        Some((_, rows)) => rows,
+        None => {
+            let rows = ui.fonts_mut(|fonts| {
+                path_rows_at_separators(path_label, text_width, |text| {
+                    fonts.layout_no_wrap(text.to_owned(), path_font.clone(), Color32::WHITE).size().x
+                })
+            });
+            ui.data_mut(|data| data.insert_temp(rows_id, (rows_key, rows.clone())));
+            rows
+        }
+    };
     let mut path_job = egui::text::LayoutJob::default();
     RichText::new(path_rows).color(subtle_dark()).small().append_to(
         &mut path_job, ui.style(), egui::FontSelection::Style(TextStyle::Small), egui::Align::Min,
@@ -824,7 +901,10 @@ pub(in crate::app) fn draw_kit_banner_tile(
 
     let card_height = MARGIN * 2.0 + EMBLEM;
     let (full, response) = ui.allocate_exact_size(Vec2::new(card_width, card_height), Sense::hover());
-    response.on_hover_text(format!("{title_label}{}\n{path_label}", if read_only { " (read-only)" } else { "" }));
+    // Formatted only while the tooltip shows, not every frame the card does.
+    response.on_hover_ui(|ui| {
+        ui.label(format!("{title_label}{}\n{path_label}", if read_only { " (read-only)" } else { "" }));
+    });
 
     let painter = ui.painter_at(full);
     painter.rect_filled(full, 0.0, foundation_documentation_bg());
@@ -879,15 +959,6 @@ pub(in crate::app) fn path_rows_at_separators(
     }
     rows.push_str(&row);
     rows
-}
-
-pub(in crate::app) fn sidebar_source_path_label(source: &TagSource) -> String {
-    match source {
-        TagSource::SingleFile { path } => path.display().to_string(),
-        TagSource::LooseFolder { root, .. } => root.display().to_string(),
-        TagSource::MonolithicCache { root, .. } => root.display().to_string(),
-        TagSource::IoStoreContainerSet { root, .. } => root.display().to_string(),
-    }
 }
 
 pub(in crate::app) fn monitor_commands_for_game(game: Option<GameId>) -> &'static [&'static str] {
@@ -1062,8 +1133,15 @@ impl Baboon {
 /// Per-tag keyword chips (add via Enter/Add, remove via the chip button).
 /// Keywords live in an external sidecar, not the tag binary. Adding and
 /// removing are commands; the draft being typed is this pane's own.
-pub(in crate::app) fn draw_keyword_bar(cx: &Ctx, ui: &mut Ui, kit_index: usize, tag_key: &str) {
+///
+/// `pane` identifies the pane drawing the bar, taken where the pane's layout
+/// does not yet depend on its width. Both panes place the bar in one of two
+/// spots depending on that width, so ids taken from the bar's own scope
+/// changed when the pane crossed the breakpoint: the box came up empty and
+/// lost the keyboard.
+pub(in crate::app) fn draw_keyword_bar(cx: &Ctx, ui: &mut Ui, kit_index: usize, tag_key: &str, pane: egui::Id) {
     let kit = cx.model.kits[kit_index].id;
+    let draft_id = keyword_draft_id(pane, tag_key);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.label(RichText::new("Keywords:").color(subtle_dark()));
@@ -1084,12 +1162,10 @@ pub(in crate::app) fn draw_keyword_bar(cx: &Ctx, ui: &mut Ui, kit_index: usize, 
         }
         // The draft is this pane's own. It used to be one field on the app,
         // so text typed into one pane's box showed in every other pane.
-        let draft_id = ui.make_persistent_id(("keyword_input", tag_key));
         let mut draft = ui
-            .data_mut(|data| data.get_temp::<String>(draft_id))
+            .data(|data| data.get_temp::<String>(draft_id))
             .unwrap_or_default();
-        let suggesting =
-            ui.data(|data| data.get_temp::<egui::Rect>(draft_id.with("suggestions")).is_some());
+        let suggesting = keyword_list_holds_tab(ui, draft_id, &draft);
         let keyword_field = Frame::NONE
             .fill(browser_search_bg())
             .corner_radius(egui::CornerRadius::same((BUTTON_HEIGHT / 2.0) as u8))
@@ -1101,6 +1177,7 @@ pub(in crate::app) fn draw_keyword_bar(cx: &Ctx, ui: &mut Ui, kit_index: usize, 
                 ui.horizontal(|ui| {
                     let resp = ui.add(
                         crate::app::ui_kit::singleline_text_edit(&mut draft)
+                            .id(draft_id.with("edit"))
                             // While suggestions show, Tab fills one in rather
                             // than moving on.
                             .lock_focus(suggesting)
@@ -1140,6 +1217,7 @@ pub(in crate::app) fn draw_keyword_bar(cx: &Ctx, ui: &mut Ui, kit_index: usize, 
             egui::StrokeKind::Middle,
         );
         let submitted = lost_focus_once(&resp) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let mut draft_changed = resp.changed();
         let picked = draw_keyword_suggestions(
             ui,
             draft_id,
@@ -1150,6 +1228,11 @@ pub(in crate::app) fn draw_keyword_bar(cx: &Ctx, ui: &mut Ui, kit_index: usize, 
             &existing,
             &mut draft,
         );
+        if let KeywordPick::Completed(_) = &picked {
+            // Tab filled the draft in; the caret goes after it.
+            place_caret_at_end(ui.ctx(), resp.id, &draft);
+            draft_changed = true;
+        }
         // Enter takes the highlighted suggestion, if there is one.
         let keyword = match picked {
             KeywordPick::Clicked(keyword) => Some(keyword),
@@ -1164,9 +1247,46 @@ pub(in crate::app) fn draw_keyword_bar(cx: &Ctx, ui: &mut Ui, kit_index: usize, 
                 keyword,
             });
             draft.clear();
+            draft_changed = true;
         }
-        ui.data_mut(|data| data.insert_temp(draft_id, draft));
+        // Written back only when it moved, rather than every frame for every
+        // open pane.
+        if draft_changed {
+            ui.data_mut(|data| data.insert_temp(draft_id, draft));
+        }
     });
+}
+
+/// Where a pane's keyword draft for `tag_key` is kept; its text field is this
+/// id's `"edit"` child.
+fn keyword_draft_id(pane: egui::Id, tag_key: &str) -> egui::Id {
+    pane.with(("keyword_input", tag_key))
+}
+
+/// Whether a keyword field keeps Tab for itself: only while its suggestion
+/// list showed last frame and something is typed. Tab into an empty field
+/// just arrives there, so the next Tab must be free to leave it.
+fn keyword_list_holds_tab(ui: &Ui, draft_id: egui::Id, typed: &str) -> bool {
+    !typed.trim().is_empty()
+        && ui.data(|data| data.get_temp::<egui::Rect>(draft_id.with("suggestions")).is_some())
+}
+
+/// Drop a keyword field's suggestion list and its highlight.
+fn forget_keyword_suggestions(ui: &Ui, draft_id: egui::Id) {
+    ui.data_mut(|data| {
+        data.remove::<egui::Rect>(draft_id.with("suggestions"));
+        data.remove::<String>(draft_id.with("suggestion_highlight"));
+    });
+}
+
+/// Put a text field's caret after the last character of `text`, the field's
+/// text as the caller has just rewritten it.
+fn place_caret_at_end(ctx: &egui::Context, field: egui::Id, text: &str) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, field) {
+        let end = egui::text::CCursor::new(text.chars().count());
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state.store(ctx, field);
+    }
 }
 
 /// Keywords matching `typed`, leaving out `existing`: those starting with it
@@ -1232,6 +1352,9 @@ enum KeywordPick {
     Clicked(String),
     /// Highlighted with the arrow keys: Enter adds it instead of the draft.
     Highlighted(String),
+    /// Filled in with Tab. The draft now holds it; the caller, which owns the
+    /// field's text, places the caret.
+    Completed(String),
 }
 
 /// Keywords already in use that match what is being typed, listed under the
@@ -1253,29 +1376,26 @@ fn draw_keyword_suggestions(
     let frame = KeywordSuggestionFrame::read(ui, draft_id, field);
     let entered = frame.entered;
     if !frame.live() {
-        ui.data_mut(|data| {
-            data.remove::<egui::Rect>(list_id);
-            data.remove::<usize>(highlight_id);
-        });
+        forget_keyword_suggestions(ui, draft_id);
         return KeywordPick::None;
     }
     let suggestions = keyword_suggestions(keywords, catalog, draft, existing);
+    // The highlight is kept as the keyword, not its row: typing reorders the
+    // list, and a kept row number would land on a keyword never chosen.
     let mut highlight = ui
-        .data(|data| data.get_temp::<usize>(highlight_id))
-        .filter(|index| *index < suggestions.len());
+        .data(|data| data.get_temp::<String>(highlight_id))
+        .and_then(|keyword| suggestions.iter().position(|(listed, _)| *listed == keyword));
     if entered {
-        ui.data_mut(|data| {
-            data.remove::<egui::Rect>(list_id);
-            data.remove::<usize>(highlight_id);
-        });
+        forget_keyword_suggestions(ui, draft_id);
         return highlight.map_or(KeywordPick::None, |index| {
             KeywordPick::Highlighted(suggestions[index].0.clone())
         });
     }
     if suggestions.is_empty() {
-        ui.data_mut(|data| data.remove::<egui::Rect>(list_id));
+        forget_keyword_suggestions(ui, draft_id);
         return KeywordPick::None;
     }
+    let mut completed = None;
     if field.has_focus() {
         // Tab completes only once something is typed: Tab into an empty
         // field just arrives there.
@@ -1298,11 +1418,7 @@ fn draw_keyword_suggestions(
             // Fill in the highlighted one, or the best match.
             draft.clone_from(&suggestions[highlight.unwrap_or(0)].0);
             highlight = None;
-            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field.id) {
-                let end = egui::text::CCursor::new(draft.chars().count());
-                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
-                state.store(ui.ctx(), field.id);
-            }
+            completed = Some(draft.clone());
         }
     }
     let mut clicked = None;
@@ -1347,18 +1463,19 @@ fn draw_keyword_suggestions(
         data.insert_temp(list_id, area.response.rect);
         match highlight {
             Some(index) => {
-                data.insert_temp(highlight_id, index);
+                data.insert_temp(highlight_id, suggestions[index].0.clone());
             }
-            None => data.remove::<usize>(highlight_id),
+            None => data.remove::<String>(highlight_id),
         }
     });
-    match clicked {
-        Some(keyword) => {
+    match (clicked, completed) {
+        (Some(keyword), _) => {
             // Back to the field, for the next keyword.
             field.request_focus();
             KeywordPick::Clicked(keyword)
         }
-        None => highlight.map_or(KeywordPick::None, |index| {
+        (None, Some(keyword)) => KeywordPick::Completed(keyword),
+        (None, None) => highlight.map_or(KeywordPick::None, |index| {
             KeywordPick::Highlighted(suggestions[index].0.clone())
         }),
     }
@@ -1387,7 +1504,7 @@ pub(in crate::app) fn draw_scenario_launcher_buttons(
     let offers_sapien = cx.model.kit_offers_scenario_sapien(kit_index);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let tag_test_ready = cx.model.can_launch_scenario_in_tag_test(kit_index, entry);
+        let tag_test_ready = cx.model.can_launch_scenario_in_tag_test(ui.ctx(), kit_index, entry);
         if scenario_launcher_button(
             ui,
             "bytes://baboon_app_icons/tag-test.png",
@@ -1405,7 +1522,7 @@ pub(in crate::app) fn draw_scenario_launcher_buttons(
             });
         }
         if offers_sapien {
-            let sapien_ready = cx.model.can_launch_scenario_in_sapien(kit_index, entry);
+            let sapien_ready = cx.model.can_launch_scenario_in_sapien(ui.ctx(), kit_index, entry);
             if scenario_launcher_button(
                 ui,
                 "bytes://baboon_app_icons/sapien.png",
@@ -1701,6 +1818,69 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    /// Each stretch of a page outline is stroked once: the clips round the
+    /// active tab's opening share no area, and together they leave out only
+    /// the opening.
+    #[test]
+    fn the_page_outline_clips_round_a_tab_do_not_overlap() {
+        let rect = egui::Rect::from_min_max(egui::pos2(0.0, 20.0), egui::pos2(400.0, 300.0));
+        let opening = egui::Rect::from_min_max(egui::pos2(41.0, 18.0), egui::pos2(119.0, 22.0));
+        let clips = page_outline_clips(rect, opening);
+        for (index, a) in clips.iter().enumerate() {
+            for b in &clips[index + 1..] {
+                let overlap = a.intersect(*b);
+                assert!(
+                    overlap.width() <= 0.0 || overlap.height() <= 0.0,
+                    "{a:?} and {b:?} overlap in {overlap:?}, so that stretch is stroked twice"
+                );
+            }
+        }
+        let area: f32 = clips.iter().map(|clip| clip.area()).sum();
+        let opening_in_rect = opening.intersect(rect);
+        assert!((area + opening_in_rect.area() - rect.area()).abs() < 0.01);
+    }
+
+    /// A kit that fails validation is drawn muted, not exactly like a row that
+    /// can be picked; only the hover used to tell them apart.
+    #[test]
+    fn a_disabled_editing_kit_menu_row_paints_muted() {
+        let ctx = egui::Context::default();
+        ctx.set_global_style(foundation_style());
+        for enabled in [true, false] {
+            let output = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    editing_kit_menu_row_with_read_only(ui, "Broken kit", "BK", None, false, enabled, false);
+                });
+            });
+            let texts: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text),
+                    _ => None,
+                })
+                .collect();
+            let fallback = texts
+                .iter()
+                .find(|text| text.galley.text() == "BK")
+                .expect("the fallback icon text is painted");
+            let title = texts
+                .iter()
+                .find(|text| text.galley.text() == "Broken kit")
+                .expect("the title is painted");
+            let title_colour = title
+                .override_text_color
+                .unwrap_or(title.galley.job.sections[0].format.color);
+            if enabled {
+                assert_eq!(fallback.galley.job.sections[0].format.color, text_dark());
+                assert_eq!(title_colour, text_dark());
+            } else {
+                assert_eq!(fallback.galley.job.sections[0].format.color, text_dark().gamma_multiply(0.5));
+                assert_eq!(title_colour, text_dark().gamma_multiply(0.5));
+            }
+        }
     }
 
     #[test]
@@ -2117,7 +2297,7 @@ mod tests {
             let mut separator = egui::Rect::NOTHING;
             let mut second_row = egui::Rect::NOTHING;
 
-            let _ = crate::app::run_ui_test(
+            let output = crate::app::run_ui_test(
                 &ctx,
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -2147,30 +2327,36 @@ mod tests {
                 },
             );
 
-            let first_layout = editing_kit_menu_row_layout(first_row);
-            let second_layout = editing_kit_menu_row_layout(second_row);
-            assert_eq!(first_layout.icon_rect.min.x, second_layout.icon_rect.min.x);
-            assert_eq!(first_layout.icon_rect.max.x, second_layout.icon_rect.max.x);
-            assert_eq!(
-                first_layout.icon_rect.size(),
-                Vec2::splat(EDITING_KIT_MENU_ICON_SIZE)
-            );
-            assert!(first_row.contains(first_layout.icon_rect.min));
-            assert!(first_row.contains(first_layout.icon_rect.max));
+            // Checked against what the rows painted, not the layout's own
+            // arithmetic: the fallback icon text and the titles where they
+            // landed.
+            let painted = |needle: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text() == needle => {
+                            Some(text.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{needle} is not painted at {scale}"))
+            };
+            let (first_icon, second_icon) = (painted("H4"), painted("H2A"));
+            let (first_title, second_title) =
+                (painted("Halo 4"), painted("Halo 2 Anniversary Multiplayer"));
             assert!(
-                first_layout.icon_rect.right() + EDITING_KIT_MENU_ICON_GAP
-                    <= first_layout.label_rect.left()
+                (first_icon.center().x - second_icon.center().x).abs() < 1.0,
+                "icons {first_icon:?} and {second_icon:?} are not in one column at {scale}"
             );
+            assert!(
+                (first_title.left() - second_title.left()).abs() < 1.0,
+                "titles {first_title:?} and {second_title:?} do not start level at {scale}"
+            );
+            assert!(first_row.contains(first_icon.center()) && second_row.contains(second_icon.center()));
+            assert!(first_icon.right() < first_title.left(), "the icon runs into the title at {scale}");
             assert!(first_row.max.y <= separator.min.y);
             assert!(separator.max.y <= second_row.min.y);
-
-            let pixels_per_point = ctx.pixels_per_point();
-            assert!(
-                (first_layout.icon_rect.width() * pixels_per_point
-                    - EDITING_KIT_MENU_ICON_SIZE * pixels_per_point)
-                    .abs()
-                    < f32::EPSILON
-            );
         }
     }
 
@@ -2266,7 +2452,7 @@ mod tests {
                                 Vec2::new(width, 100.0),
                             )),
                             |ui| {
-                                response = Some(browser_search_field(ui, filter, "Search tags"));
+                                response = Some(browser_search_field(ui, "test_search", filter, "Search tags"));
                             },
                         );
                     });
@@ -2475,13 +2661,23 @@ mod tests {
             if path.extension().and_then(|e| e.to_str()) != Some("render_method_option") {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(path) else {
-                continue;
-            };
-            let Ok(tag) = blam_tags::TagFile::read_from_bytes(&bytes) else {
-                continue;
-            };
             let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            // A tag that will not read or parse is reported, not skipped: a
+            // corrupt option is as much a failure as one that will not decode.
+            let bytes = match std::fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    failed.push(format!("{stem} (read: {error})"));
+                    continue;
+                }
+            };
+            let tag = match blam_tags::TagFile::read_from_bytes(&bytes) {
+                Ok(tag) => tag,
+                Err(error) => {
+                    failed.push(format!("{stem} (parse: {error})"));
+                    continue;
+                }
+            };
             // Caught rather than propagated: a panic here is exactly the defect, and
             // one failing tag should report itself instead of ending the test.
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2658,6 +2854,9 @@ mod tests {
         /// last frame's shapes: what [`Harness::shoot`] paints. `None`
         /// keeps neither.
         pub(super) recording: Option<Recording>,
+        /// Dropped after the app (fields drop in order), so the kit lets go
+        /// of its folders before they are removed.
+        _temp_dirs: TempDirs,
     }
 
     /// What a frame needs to be painted after the fact.
@@ -2699,6 +2898,7 @@ mod tests {
                 painted_rects: Vec::new(),
                 commands: Vec::new(),
                 recording: None,
+                _temp_dirs: TempDirs,
             }
         }
 
@@ -2728,6 +2928,11 @@ mod tests {
             let app = &mut self.app;
             let started = Instant::now();
             let mut output = self.ctx.run_ui(input, |ui| app.run_frame(ui));
+            let run = started.elapsed();
+            let counters = Counters::read();
+            // Outside the timed spans: what a shot and the checks read. The
+            // copies they make are not part of a real frame, so neither span
+            // may include them.
             if let Some(recording) = &mut self.recording {
                 for (id, deltas) in output.textures_delta.set.drain() {
                     recording.textures.extend(deltas.into_iter().map(|delta| (id, delta)));
@@ -2736,14 +2941,6 @@ mod tests {
                 recording.pixels_per_point = output.pixels_per_point;
             }
             output.textures_delta.clear();
-            let run = started.elapsed();
-            let counters = Counters::read();
-            let started = Instant::now();
-            let shapes = output.shapes.clone();
-            let primitives = self.ctx.tessellate(shapes, output.pixels_per_point);
-            let tessellate = started.elapsed();
-            std::hint::black_box(primitives);
-            // Outside the timed spans.
             self.painted_rects = output
                 .shapes
                 .iter()
@@ -2756,6 +2953,12 @@ mod tests {
                 })
                 .collect();
             self.painted = self.painted_rects.iter().map(|(text, _)| text.clone()).collect();
+            // Moved, as eframe hands them over, rather than copied.
+            let shapes = std::mem::take(&mut output.shapes);
+            let started = Instant::now();
+            let primitives = self.ctx.tessellate(shapes, output.pixels_per_point);
+            let tessellate = started.elapsed();
+            std::hint::black_box(primitives);
             self.commands = output.platform_output.commands;
             FrameSample {
                 run,
@@ -2978,17 +3181,6 @@ mod tests {
         ) {
             app.views[app.model.kits[app.model.active].id].terminal.open = true;
             app.kit_tools.terminal.lines = lines.into_iter().map(TerminalLineEntry::new).collect();
-            app.kit_tools.terminal.scroll_to_bottom = true;
-        }
-
-        /// One line of tool output arriving, with the app's own cap and
-        /// autoscroll (see `push_terminal_line`).
-        pub(in crate::app) fn push_terminal_line(app: &mut Baboon, line: String) {
-            app.kit_tools.terminal.lines.push(TerminalLineEntry::new(line));
-            if app.kit_tools.terminal.lines.len() > 20_000 {
-                let remove = app.kit_tools.terminal.lines.len() - 18_000;
-                app.kit_tools.terminal.lines.drain(..remove);
-            }
             app.kit_tools.terminal.scroll_to_bottom = true;
         }
 
@@ -3334,7 +3526,10 @@ mod tests {
         setup_kit_60k(h);
         for top in 0..40 {
             for sub in 0..10 {
-                let key = fixture::entry_key(&format!("folder_{top:02}/sub_{sub:02}/tag_000.biped"));
+                // Spelled with `\` as the synthetic entries are: a `/` path
+                // stays one segment, which matches only where the platform
+                // happens to display `/`, so on Windows no folder opened.
+                let key = fixture::entry_key(&format!(r"folder_{top:02}\sub_{sub:02}\tag_000.biped"));
                 fixture::reveal(&mut h.app, &key);
                 h.idle(2);
             }
@@ -3386,7 +3581,7 @@ mod tests {
     fn cancelling_the_disk_save_window_keeps_the_banner() {
         let mut h = Harness::new();
         loose_kit(&mut h);
-        let path = loose_root(&h).join("objects/weapons/rifle/rifle.biped");
+        let path = loose_path(&h, r"objects\weapons\rifle\rifle.biped");
         let key = file_entry_key(&path);
         let now = DiskStamp::of_file(&path).unwrap();
         let kit = active_id(&h);
@@ -3640,7 +3835,7 @@ mod tests {
                     h.idle(4);
                 },
                 step: |h, index| {
-                    fixture::push_terminal_line(&mut h.app, fixture::terminal_line(1_000_000 + index));
+                    h.app.push_terminal_line(fixture::terminal_line(1_000_000 + index));
                     Vec::new()
                 },
                 check: |h, _| {
@@ -3997,6 +4192,20 @@ mod tests {
         dir
     }
 
+    /// Held by every [`Harness`]: removes the folders [`temp_dir`] made on
+    /// this thread when the harness goes, whether its test passed, failed or
+    /// panicked. Tests that build a base themselves, not only the smoke
+    /// runner, used to leave them in the system's temp folder.
+    pub(super) struct TempDirs;
+
+    impl Drop for TempDirs {
+        fn drop(&mut self) {
+            for dir in TEMP_DIRS.with(|dirs| std::mem::take(&mut *dirs.borrow_mut())) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
     /// The perf fixture's 1,000-tag in-memory Halo 3 kit.
     fn memory_kit(h: &mut Harness) {
         fixture::install_kit(&mut h.app, fixture::synthetic_entries(4, 5, 50));
@@ -4238,6 +4447,13 @@ mod tests {
     /// The tags root of the [`loose_kit`] base.
     fn loose_root(h: &Harness) -> PathBuf {
         h.app.model.loaded_tags_root().expect("a loose kit is loaded")
+    }
+
+    /// The loose kit's file for the tag path `rel`, joined segment by segment
+    /// as the kit's scan joins it. A `/`-separated join keeps the `/` on
+    /// Windows, giving a key the scan never produces.
+    fn loose_path(h: &Harness, rel: &str) -> PathBuf {
+        loose_root(h).join(tag_path::to_relative(rel))
     }
 
     fn halo2_bitmap_kit(h: &mut Harness) {
@@ -4940,6 +5156,8 @@ mod tests {
                         index_unavailable: true,
                         back: Vec::new(),
                         forward: Vec::new(),
+                        revision: 0,
+                        missing_children: Vec::new(),
                     });
                 },
                 &["Content Explorer", "Referenced By (2)", "References (0)", "This tag references no other tags."],
@@ -5073,7 +5291,7 @@ mod tests {
                             profile_root: None,
                             source_available: false,
                             project_path: None,
-                            has_project: false,
+                            has_stash: false,
                             browser_mode: None,
                             browser_sort: None,
                             entries: vec![crate::app::shell::session::LastOpenedWindowEntry {
@@ -5144,7 +5362,7 @@ mod tests {
             ),
             case(
                 "bulk_browser_prompt", &["dialog:BulkPrompt"], &[], loose_kit,
-                |h| {h.app.dialogs.open(crate::app::browser::bulk::BulkPrompt {request:crate::app::browser::bulk::BulkRequest { destination:None, stamp:h.app.model.kit_stamp(),pane:String::new(),keys:Vec::new(),action:crate::app::browser::selection::BulkAction::Open },message:"Open 10 tag tabs?".into()});},
+                |h| {h.app.dialogs.open(crate::app::browser::bulk::BulkPrompt {request:crate::app::browser::bulk::BulkRequest { destination:None, stamp:h.app.model.kit_stamp(),pane:String::new(),keys:Vec::new(),action:crate::app::browser::selection::BulkAction::Open },message:"Open 10 tag tabs?".into(),saves_first:false});},
                 &["Confirm Selection Action","Continue"],
             ),
             case(
@@ -5162,6 +5380,7 @@ mod tests {
                     let (answer, _rx) = mpsc::channel();
                     h.app.tag_ops.folder_merge = Some(MergeUi {
                         control: std::sync::Arc::new(MergeControl::default()),
+                        covered: None,
                         items_preview: None,
                         review: Some(MergeReview { notice: None, kind: ReviewKind::Summary {
                             source: "objects/props".into(), destination: "levels/props".into(), files: 3, conflicts: 1,
@@ -5181,6 +5400,7 @@ mod tests {
                     let (answer, _rx) = mpsc::channel();
                     h.app.tag_ops.folder_merge = Some(MergeUi {
                         control: std::sync::Arc::new(MergeControl::default()),
+                        covered: None,
                         items_preview: None,
                         review: Some(MergeReview { notice: None, kind: ReviewKind::Delete {
                             selected: vec![("objects/props".into(), RenameIcon::Folder), ("smoke.scenario".into(), RenameIcon::Tag(None))],
@@ -5211,6 +5431,7 @@ mod tests {
                     use crate::app::tag_ops::folder_merge_review::{ItemsPreview, MergeControl, MergeUi};
                     h.app.tag_ops.folder_merge = Some(MergeUi {
                         control: std::sync::Arc::new(MergeControl::default()),
+                        covered: None,
                         review: None,
                         items_preview: Some(ItemsPreview {
                             action: crate::app::tag_ops::folder_merge_review::ItemsAction::Delete,
@@ -5233,6 +5454,7 @@ mod tests {
                     let (answer, _rx) = mpsc::channel();
                     h.app.tag_ops.folder_merge = Some(MergeUi {
                         control: std::sync::Arc::new(MergeControl::default()),
+                        covered: None,
                         items_preview: None,
                         review: Some(MergeReview { notice: Some("Files changed while this was open, so it was checked again: the selected items changed.".into()), kind: ReviewKind::Move {
                             selected: vec![("objects/props".into(), RenameIcon::Folder), ("smoke.scenario".into(), RenameIcon::Tag(None))],
@@ -5255,6 +5477,7 @@ mod tests {
                     let (answer, _rx) = mpsc::channel();
                     h.app.tag_ops.folder_merge = Some(MergeUi {
                         control: std::sync::Arc::new(MergeControl::default()),
+                        covered: None,
                         items_preview: None,
                         review: Some(MergeReview { notice: None, kind: ReviewKind::Move {
                             selected: vec![("smoke.scenario".into(), RenameIcon::Tag(None))],
@@ -5342,7 +5565,7 @@ mod tests {
                 &[],
                 loose_kit,
                 |h| {
-                    let path = loose_root(h).join("objects/weapons/rifle/rifle.biped");
+                    let path = loose_path(h, r"objects\weapons\rifle\rifle.biped");
                     h.app.dialogs.open(DeleteConfirm {
                         scripts: None,
                         kit: active_id(h),
@@ -5362,7 +5585,7 @@ mod tests {
                 &[],
                 loose_kit,
                 |h| {
-                    let path = loose_root(h).join("objects/weapons/rifle/rifle.biped");
+                    let path = loose_path(h, r"objects\weapons\rifle\rifle.biped");
                     let key = file_entry_key(&path);
                     let now = DiskStamp::of_file(&path).unwrap();
                     let kit = active_id(h);
@@ -5414,7 +5637,7 @@ mod tests {
                 &["tag_ops/rename_tag_window.rs"],
                 loose_kit,
                 |h| {
-                    let path = loose_root(h).join("objects/weapons/rifle/rifle.biped");
+                    let path = loose_path(h, r"objects\weapons\rifle\rifle.biped");
                     h.app.dialogs.open(RenameTagState {
                         scripts: None,
                         kit: active_id(h),
@@ -5664,6 +5887,8 @@ mod tests {
                         conflicts: Default::default(),
                         conflict_picked: Default::default(),
                         conflicts_stale: false,
+                        conflicts_failed: false,
+                        folder_mode: false,
                         scanning: false,
                         running: false,
                         cancel: Default::default(),
@@ -5834,6 +6059,7 @@ mod tests {
                         diffing: Default::default(),
                         controls_height: 0.0,
                         existing_cache: None,
+                        export_error: None,
                     });
                 },
                 &["Export Mod", "Smoke_P.utoc"],
@@ -5899,6 +6125,7 @@ mod tests {
                         element_count: 2,
                         text: String::new(),
                         status: None,
+                        opened_at: None,
                     });
                 },
                 &["Update Entries from TSV → skies"],
@@ -5941,7 +6168,7 @@ mod tests {
                     h.app.dialogs.open(OperationNotice {
                         title: "Smoke notice".to_owned(),
                         message: "The smoke operation finished.".to_owned(),
-                        failed: false,
+                        failure_note: None,
                     });
                 },
                 &["Smoke notice", "The smoke operation finished."],
@@ -6099,11 +6326,13 @@ mod tests {
         ("import.pending_copy", "an Import Tags waiting for a kit to load"),
         ("import.undo", "the last import's undo, offered in Import Tags' summary and the Edit menu"),
         ("import.undoing", "Undo Import running on a worker"),
+        ("import.undoing_kit", "the kit a running Undo Import reports to, not a window"),
         ("import.undo_lost", "a flag beside Undo Import, not a window"),
         ("import.undo_held", "the last import's undo, set aside while a port runs"),
         ("shell.available_update", "data shown in Settings and the status bar"),
         ("shell.last_update_check", "data shown in Settings"),
         ("shell.first_run_pending", "a flag: setup is not finished, so automatic prefs writes leave it unfinished"),
+        ("shell.prefs_writes_blocked", "a flag: the prefs file could not be read, so automatic writes leave it alone"),
         ("export.container_dump_job", "a running job; its progress is in the status bar"),
         ("chimp.chimp_level_job", "a running job; its progress is in the status bar"),
         ("mods.last_mod_export_name", "remembered text"),
@@ -6152,9 +6381,7 @@ mod tests {
         for _ in 0..FRAMES {
             h.frame(Vec::new());
         }
-        for dir in TEMP_DIRS.with(|dirs| std::mem::take(&mut *dirs.borrow_mut())) {
-            let _ = std::fs::remove_dir_all(dir);
-        }
+        // The harness's TempDirs removes the bases' folders as it goes.
         (h.painted, h.app.model.status)
     }
 
@@ -6188,6 +6415,8 @@ mod tests {
             index_unavailable: false,
             back: Vec::new(),
             forward: Vec::new(),
+            revision: 0,
+            missing_children: Vec::new(),
         });
         let height = |h: &Harness| {
             h.ctx
@@ -6352,18 +6581,29 @@ mod tests {
         let body = &body[..body.find("\n}\n").expect("the struct ends")];
         body.lines()
             .map(str::trim)
-            .filter(|line| !line.starts_with("//") && !line.starts_with('#'))
-            .map(|line| match line.strip_prefix("pub(") {
-                Some(rest) => rest.split_once(") ").map_or(line, |(_, field)| field),
-                None => line,
-            })
-            .filter_map(|line| {
-                let (name, ty) = line.split_once(':')?;
-                let name = name.trim();
-                (!name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
-                    .then(|| (name.to_owned(), ty.trim().trim_end_matches(',').to_owned()))
+            .filter(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with('#'))
+            // A line this cannot read fails the check rather than being
+            // skipped: a skipped field is a window the registry never sees.
+            .map(|line| {
+                struct_field(line)
+                    .unwrap_or_else(|| panic!("cannot read the field line `{line}` in `{header}`"))
             })
             .collect()
+    }
+
+    /// One struct field line's name and type, with any `pub` or `pub(…)` taken
+    /// off. `None` for a line that is not a whole field on one line.
+    fn struct_field(line: &str) -> Option<(String, String)> {
+        let line = match line.strip_prefix("pub(") {
+            Some(rest) => rest.split_once(") ")?.1,
+            None => line.strip_prefix("pub ").unwrap_or(line),
+        };
+        let (name, ty) = line.split_once(':')?;
+        let name = name.trim();
+        let ty = ty.trim().trim_end_matches(',').trim();
+        let named = name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        (named && !ty.is_empty()).then(|| (name.to_owned(), ty.to_owned()))
     }
 
     /// Whether a field has the shape of window state: optional, a flag, or a
@@ -6480,6 +6720,30 @@ mod tests {
         assert_eq!(problems.len(), 3, "{problems:?}");
     }
 
+    /// The registry's field reader takes every shape a window field can be
+    /// written in, and refuses rather than skips a line it cannot read: a
+    /// name with a digit, a plain `pub` field, a `pub(…)` one, and a type
+    /// wrapped onto the next line.
+    #[test]
+    fn the_registry_reads_every_field_shape_and_refuses_the_rest() {
+        let source = "struct Smoke {\n    /// A doc line.\n    h2_import: Option<H2Import>,\n    pub plain_dialog: PlainDialog,\n    pub(in crate::app) scoped: bool,\n    #[allow(dead_code)]\n    last: Option<X>\n}\n";
+        assert_eq!(
+            struct_fields(source, "struct Smoke {"),
+            [
+                ("h2_import".to_owned(), "Option<H2Import>".to_owned()),
+                ("plain_dialog".to_owned(), "PlainDialog".to_owned()),
+                ("scoped".to_owned(), "bool".to_owned()),
+                ("last".to_owned(), "Option<X>".to_owned()),
+            ]
+        );
+        assert_eq!(struct_field("wrapped:"), None);
+        let wrapped = "struct Wrapped {\n    wrapped:\n        Option<X>,\n}\n";
+        assert!(
+            std::panic::catch_unwind(|| struct_fields(wrapped, "struct Wrapped {")).is_err(),
+            "a field wrapped onto the next line was skipped"
+        );
+    }
+
     // Every way out of the app to a web page asks the platform to open it.
     // egui only reports the request; eframe opens it only with its `links`
     // feature, which egui 0.29's eframe turned on by itself and 0.36's does not.
@@ -6538,9 +6802,9 @@ mod tests {
     }
 
     /// Frames until `done`, letting background work land, or panic naming
-    /// `what` after a few seconds.
+    /// `what` once [`WORKER_WAIT`] has passed.
     fn frames_until(h: &mut Harness, what: &str, done: impl Fn(&Harness) -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + WORKER_WAIT;
         while !done(h) {
             assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
             h.frame(Vec::new());
@@ -7523,7 +7787,7 @@ mod tests {
         assert!(resolved.error.is_none(), "the edited material resolved: {:?}", resolved.error);
     }
 
-    /// Refresh Model sits in the viewport's header, left of the Camera
+    /// Refresh Model sits in the viewport's header, left of the Shading
     /// menu, not in the sidebar, and pressing it loads the preview again.
     #[test]
     fn refresh_model_is_in_the_viewport_header_and_reloads() {
@@ -7548,7 +7812,7 @@ mod tests {
             .max_by(|a, b| a.top().total_cmp(&b.top()))
             .unwrap();
         assert!(refresh.right() < shading.left(), "refresh {refresh:?}, shading {shading:?}");
-        assert!(refresh.right() < setup.left(), "in the sidebar: {refresh:?}");
+        assert!(refresh.right() < setup.left(), "not left of the sidebar: {refresh:?}");
         // The sidebar's panel starts level with the viewport's card, and
         // its first card inside it, past its border and padding.
         let inset = crate::app::model_preview::SETUP_PANEL_PADDING + 1.0;
@@ -8151,6 +8415,29 @@ mod tests {
         h.app.remove_kit(compared);
         h.idle(2);
         assert!(h.app.dialogs.get::<TagDiffState>().is_none());
+    }
+
+    #[test]
+    fn closing_its_kit_closes_the_folder_dialog() {
+        let kit = LooseKit::new("container-folder-closed-kit", "halo3_mcc");
+        std::fs::create_dir_all(kit.path("objects")).unwrap();
+        let mut h = Harness::new();
+        kit.install(&mut h.app);
+        let owner = h.app.model.kits[0].id;
+        h.app.dialogs.open(ContainerFolderDialog {
+            kit: owner,
+            parent_rel: Some("objects".to_owned()),
+            renaming: None,
+            name_input: "smoke".to_owned(),
+            focus_input: true,
+            error: None,
+        });
+        h.idle(2);
+        assert!(h.app.dialogs.get::<ContainerFolderDialog>().is_some(), "open while its kit is");
+        h.app.add_kit();
+        h.app.remove_kit(owner);
+        h.idle(2);
+        assert!(h.app.dialogs.get::<ContainerFolderDialog>().is_none());
     }
 
     // Revealing a tag inside folders the loose browser has not loaded yet. Each
@@ -9203,38 +9490,164 @@ mod tests {
 
     /// Two panes showing the same tag keep their own keyword drafts. The draft
     /// used to be one field on the app, shared by every pane in every kit.
+    /// Typed into the first pane's box as a user would, the text shows there
+    /// and only there.
     #[test]
     fn each_pane_keeps_its_own_keyword_draft() {
         let ctx = egui::Context::default();
         ctx.set_fonts(crate::app::foundation_fonts());
         let mut app = Baboon::for_test();
-        let mut draft_ids = Vec::new();
-        let frame = |app: &mut Baboon, draft_ids: &mut Vec<egui::Id>| {
-            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    draft_ids.clear();
-                    for pane in ["pane a", "pane b"] {
-                        ui.push_id(pane, |ui| {
-                            let egui = ui.ctx().clone();
-                            draw_keyword_bar(&cx!(app, &egui), ui, 0, "file:crate.model");
-                            draft_ids
-                                .push(ui.make_persistent_id(("keyword_input", "file:crate.model")));
-                        });
+        let frame = |app: &mut Baboon, events: Vec<egui::Event>| -> Vec<(String, egui::Rect)> {
+            let mut panes = Vec::new();
+            let output = crate::app::run_ui_test(
+                &ctx,
+                egui::RawInput { events, ..Default::default() },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        for pane in ["pane a", "pane b"] {
+                            ui.push_id(pane, |ui| {
+                                let egui = ui.ctx().clone();
+                                let top = ui.cursor().top();
+                                let pane_id = ui.scope_id();
+                                draw_keyword_bar(&cx!(app, &egui), ui, 0, "file:crate.model", pane_id);
+                                panes.push((pane.to_owned(), top..=ui.cursor().top()));
+                            });
+                        }
+                    });
+                },
+            );
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "rocket" => {
+                        let rect = text.visual_bounding_rect();
+                        panes
+                            .iter()
+                            .find(|(_, span)| span.contains(&rect.center().y))
+                            .map(|(pane, _)| (pane.clone(), rect))
                     }
-                });
-            });
+                    _ => None,
+                })
+                .collect()
         };
 
-        frame(&mut app, &mut draft_ids);
-        ctx.data_mut(|data| data.insert_temp(draft_ids[0], "rocket".to_owned()));
-        frame(&mut app, &mut draft_ids);
+        frame(&mut app, Vec::new());
+        // Tab reaches the first pane's field, the first thing that takes the keyboard.
+        frame(&mut app, vec![egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        frame(&mut app, vec![egui::Event::Text("rocket".to_owned())]);
+        let painted = frame(&mut app, Vec::new());
+        let panes: Vec<&str> = painted.iter().map(|(pane, _)| pane.as_str()).collect();
+        assert_eq!(panes, ["pane a"], "the typed draft shows in the pane it was typed into only");
+    }
 
-        let draft = |id: egui::Id| {
-            ctx.data_mut(|data| data.get_temp::<String>(id))
-                .unwrap_or_default()
+    /// A pane narrower than its header's breakpoint draws the keyword bar in
+    /// another spot. The draft and the keyboard stay with it: ids taken from
+    /// the bar's own scope changed with the spot, so the box came up empty.
+    #[test]
+    fn the_keyword_draft_survives_the_bar_moving_to_its_other_spot() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::app::foundation_fonts());
+        let mut app = Baboon::for_test();
+        let pane = egui::Id::unique("keyword bar pane");
+        let frame = |app: &mut Baboon, inline: bool, events: Vec<egui::Event>| -> Vec<String> {
+            let output = crate::app::run_ui_test(
+                &ctx,
+                egui::RawInput { events, ..Default::default() },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let egui = ui.ctx().clone();
+                        if inline {
+                            ui.horizontal(|ui| {
+                                ui.label("title");
+                                draw_keyword_bar(&cx!(app, &egui), ui, 0, "file:crate.model", pane);
+                            });
+                        } else {
+                            draw_keyword_bar(&cx!(app, &egui), ui, 0, "file:crate.model", pane);
+                        }
+                    });
+                },
+            );
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
         };
-        assert_eq!(draft(draft_ids[0]), "rocket");
-        assert_eq!(draft(draft_ids[1]), "", "the other pane's box is untouched");
+
+        frame(&mut app, true, Vec::new());
+        frame(&mut app, true, vec![egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        frame(&mut app, true, vec![egui::Event::Text("rocket".to_owned())]);
+        assert!(frame(&mut app, true, Vec::new()).iter().any(|text| text == "rocket"));
+        let focused = ctx.memory(|memory| memory.focused());
+        assert!(focused.is_some(), "the field has the keyboard before the move");
+
+        let painted = frame(&mut app, false, Vec::new());
+        assert!(painted.iter().any(|text| text == "rocket"), "the draft after the move: {painted:?}");
+        assert_eq!(ctx.memory(|memory| memory.focused()), focused, "the field kept the keyboard");
+    }
+
+    /// Tab into an empty keyword field lists every keyword, but the next Tab
+    /// still leaves the field: nothing is typed, so there is nothing to fill in.
+    #[test]
+    fn tab_leaves_an_empty_keyword_field_even_while_it_lists_keywords() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::app::foundation_fonts());
+        let mut app = Baboon::for_test();
+        app.model.kits[0].keywords.add("file:a", "brute");
+        let pane = egui::Id::unique("keyword bar tab pane");
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frame = |app: &mut Baboon, events: Vec<egui::Event>| -> Vec<String> {
+            let output = crate::app::run_ui_test(
+                &ctx,
+                egui::RawInput { events, ..Default::default() },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let egui = ui.ctx().clone();
+                        draw_keyword_bar(&cx!(app, &egui), ui, 0, "file:crate.model", pane);
+                    });
+                },
+            );
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        frame(&mut app, Vec::new());
+        frame(&mut app, vec![tab.clone()]);
+        let field = ctx.memory(|memory| memory.focused());
+        assert!(field.is_some(), "the first Tab reaches the field");
+        let painted = frame(&mut app, Vec::new());
+        assert!(painted.iter().any(|text| text == "brute"), "the list is up, so the check below means something: {painted:?}");
+        frame(&mut app, vec![tab]);
+        frame(&mut app, Vec::new());
+        assert_ne!(ctx.memory(|memory| memory.focused()), field, "the second Tab was swallowed");
     }
 
     /// Typing in the keyword field lists the keywords already in use that
@@ -9274,7 +9687,7 @@ mod tests {
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         let egui = ui.ctx().clone();
-                        draw_keyword_bar(&cx!(app, &egui), ui, 0, "file:crate.model");
+                        draw_keyword_bar(&cx!(app, &egui), ui, 0, "file:crate.model", egui::Id::unique("keyword pane"));
                     });
                 },
             );
@@ -9303,6 +9716,93 @@ mod tests {
         frame(&mut app, vec![key(egui::Key::Enter)]);
         app.apply_commands(&ctx);
         assert_eq!(app.model.kits[0].keywords.keywords("file:crate.model"), ["brute"]);
+    }
+
+    /// The highlighted suggestion is a keyword, not a row: after arrowing to
+    /// one and typing on, Enter adds what was typed rather than whichever
+    /// keyword the new list happens to put in the old row.
+    #[test]
+    fn typing_after_a_highlight_does_not_move_it_onto_another_keyword() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::app::foundation_fonts());
+        let mut app = Baboon::for_test();
+        app.model.kits[0].keywords.add("file:a", "apple");
+        app.model.kits[0].keywords.add("file:b", "banana");
+        let pane = egui::Id::unique("keyword highlight pane");
+        let key = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frame = |app: &mut Baboon, events: Vec<egui::Event>| {
+            let _ = crate::app::run_ui_test(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let egui = ui.ctx().clone();
+                        draw_keyword_bar(&cx!(app, &egui), ui, 0, "file:crate.model", pane);
+                    });
+                },
+            );
+        };
+
+        frame(&mut app, Vec::new());
+        frame(&mut app, vec![key(egui::Key::Tab)]);
+        // "a" lists apple (starts with it) above banana (contains it).
+        frame(&mut app, vec![egui::Event::Text("a".to_owned())]);
+        frame(&mut app, Vec::new());
+        frame(&mut app, vec![key(egui::Key::ArrowDown)]);
+        // "an" lists only banana, in the row apple was highlighted in.
+        frame(&mut app, vec![egui::Event::Text("n".to_owned())]);
+        frame(&mut app, Vec::new());
+        frame(&mut app, vec![key(egui::Key::Enter)]);
+        app.apply_commands(&ctx);
+        assert_eq!(app.model.kits[0].keywords.keywords("file:crate.model"), ["an"]);
+    }
+
+    /// Keyword pills that do not fit in a narrow search box still filter, so a
+    /// chip counts them; they used to vanish without a trace.
+    #[test]
+    fn pills_that_do_not_fit_the_search_box_are_counted() {
+        let ctx = egui::Context::default();
+        Baboon::configure_context(&ctx);
+        let mut value = String::new();
+        let mut pills: Vec<String> =
+            ["alpha", "bravo", "charlie", "delta", "echo"].map(str::to_owned).to_vec();
+        let output = crate::app::run_ui_test(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(236.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.set_width(220.0);
+                    browser_search_field_with_keywords(
+                        ui, "pill overflow", &mut value, &mut pills, "Search", None, false,
+                    );
+                });
+            },
+        );
+        let painted: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        let drawn = pills.iter().filter(|pill| painted.contains(pill)).count();
+        assert!(drawn < pills.len(), "every pill fit, so the check below means nothing: {painted:?}");
+        let chip = format!("+{}", pills.len() - drawn);
+        assert!(painted.contains(&chip), "no {chip} chip for the hidden pills: {painted:?}");
     }
 
     /// An open tag that nobody touches does not keep the window drawing. The
@@ -9373,7 +9873,10 @@ mod tests {
         click(&mut h, "metal (thin)", 0);
         settle(&mut h, 4);
         let tag = &h.app.model.kits[h.app.model.active].parsed_tags[&key].tag;
-        assert_eq!(tag.root().descend("materials[0]").unwrap().read_int_any("material type"), Some(6));
+        assert_eq!(
+            tag.root().descend("materials[0]").unwrap().read_enum_option("material type").as_deref(),
+            Some("metal (thin)")
+        );
     }
 
     #[test]
@@ -9629,6 +10132,7 @@ mod tests {
             element_count: 1,
             text: "type\neffects\\glow.shader\n".to_owned(),
             status: None,
+            opened_at: None,
         });
         h.app.apply_tsv_paste();
         let doc = &h.app.model.kits[active].parsed_tags[&key];
@@ -9942,17 +10446,27 @@ mod tests {
             }
             let primitives = self.ctx.tessellate(recording.shapes.clone(), pixels_per_point);
             let mut pixels = vec![0_u8; width as usize * height as usize * 4];
+            let (gl_width, gl_height) = (
+                i32::try_from(width).expect("the shot's width fits GL"),
+                i32::try_from(height).expect("the shot's height fits GL"),
+            );
+            // SAFETY: `headless_gl()` made its context current on this thread
+            // and `painter` draws through that same context, so every call
+            // below goes to a live context on the thread that owns it. The
+            // objects made here are used only inside this block and deleted
+            // before it ends; `pixels` holds exactly width × height RGBA bytes,
+            // the size `read_pixels` writes.
             unsafe {
                 let color = gl.create_renderbuffer().unwrap();
                 gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
-                gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, width as i32, height as i32);
+                gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, gl_width, gl_height);
                 let depth = gl.create_renderbuffer().unwrap();
                 gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
                 gl.renderbuffer_storage(
                     glow::RENDERBUFFER,
                     glow::DEPTH24_STENCIL8,
-                    width as i32,
-                    height as i32,
+                    gl_width,
+                    gl_height,
                 );
                 let framebuffer = gl.create_framebuffer().unwrap();
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
@@ -9972,7 +10486,7 @@ mod tests {
                     gl.check_framebuffer_status(glow::FRAMEBUFFER),
                     glow::FRAMEBUFFER_COMPLETE
                 );
-                gl.viewport(0, 0, width as i32, height as i32);
+                gl.viewport(0, 0, gl_width, gl_height);
                 let background = self.ctx.global_style().visuals.panel_fill;
                 let [r, g, b, _] = egui::Rgba::from(background).to_array();
                 gl.disable(glow::SCISSOR_TEST);
@@ -9985,12 +10499,18 @@ mod tests {
                 gl.read_pixels(
                     0,
                     0,
-                    width as i32,
-                    height as i32,
+                    gl_width,
+                    gl_height,
                     glow::RGBA,
                     glow::UNSIGNED_BYTE,
                     glow::PixelPackData::Slice(Some(&mut pixels)),
                 );
+                // One shot after another on the same context would otherwise
+                // leak a framebuffer and two renderbuffers each time.
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                gl.delete_framebuffer(framebuffer);
+                gl.delete_renderbuffer(color);
+                gl.delete_renderbuffer(depth);
             }
             painter.destroy();
             let row = width as usize * 4;
@@ -10049,19 +10569,22 @@ mod tests {
         entries
     }
 
+    /// The entry of `entries` whose path ends `rel` (with its extension),
+    /// either separator and any letter case on either side, as the shot
+    /// variables are typed by hand.
+    fn entry_ending_with<'a>(entries: &'a [TagEntry], rel: &str) -> &'a TagEntry {
+        let wanted = rel.replace('/', "\\").to_ascii_lowercase();
+        entries
+            .iter()
+            .find(|entry| entry.display_path.replace('/', "\\").to_ascii_lowercase().ends_with(&wanted))
+            .unwrap_or_else(|| panic!("{rel} is not in the kit: {:?}", entries.first().map(|entry| &entry.display_path)))
+    }
+
     /// Opens the tag of `entries` whose path ends `rel` (with its
     /// extension), and runs frames until its model preview has loaded and
     /// settled.
     fn open_model_page(h: &mut Harness, entries: &[TagEntry], rel: &str) -> String {
-        let wanted = rel.replace('/', "\\").to_ascii_lowercase();
-        let key = entries
-            .iter()
-            .find(|entry| {
-                entry.display_path.replace('/', "\\").to_ascii_lowercase().ends_with(&wanted)
-            })
-            .unwrap_or_else(|| panic!("{rel} is not in the kit: {:?}", entries.first().map(|entry| &entry.display_path)))
-            .key
-            .clone();
+        let key = entry_ending_with(entries, rel).key.clone();
         h.app.select_entry(key.clone(), &h.ctx.clone());
         let started = Instant::now();
         loop {
@@ -10158,13 +10681,7 @@ mod tests {
         h.app.model.prefs.dark_mode = std::env::var_os("BABOON_SHOT_DARK").is_some();
         h.frame(Vec::new());
         let entries = install_kit_subtree(&mut h, &root, game, &subtree);
-        let wanted = tag.replace('/', "\\").to_ascii_lowercase();
-        let key = entries
-            .iter()
-            .find(|entry| entry.display_path.replace('/', "\\").to_ascii_lowercase().ends_with(&wanted))
-            .unwrap_or_else(|| panic!("{tag} is not in the kit"))
-            .key
-            .clone();
+        let key = entry_ending_with(&entries, &tag).key.clone();
         h.app.select_entry(key, &h.ctx.clone());
         frames_until(&mut h, "the shader page", |h| h.painted.iter().any(|text| text == "Classic"));
         settle(&mut h, 30);
@@ -10233,6 +10750,9 @@ mod tests {
         };
         let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
         let dir = std::path::PathBuf::from(dir);
+        // The block list, each edit's status and the diff as text, for
+        // working out why a shot looks wrong; quiet unless asked for.
+        let verbose = std::env::var_os("BABOON_SHOT_VERBOSE").is_some();
         let mut h = Harness::recording();
         h.frame(Vec::new());
         let folder = "objects/weapons/rifle/assault_rifle";
@@ -10262,7 +10782,9 @@ mod tests {
                 &mut dirty,
                 Some(GameId::Halo3),
             );
-            eprintln!("{field}: {:?}", applied.status);
+            if verbose {
+                eprintln!("{field}: {:?}", applied.status);
+            }
         }
         fn blocks(st: blam_tags::TagStruct<'_>, path: &str, out: &mut Vec<(String, usize)>) {
             for field in st.fields_all() {
@@ -10276,7 +10798,9 @@ mod tests {
         }
         let mut found = Vec::new();
         blocks(edited.root(), "", &mut found);
-        eprintln!("{found:?}");
+        if verbose {
+            eprintln!("{found:?}");
+        }
         let path_of = |name: &str| {
             found
                 .iter()
@@ -10301,7 +10825,9 @@ mod tests {
         }
         for op in ops {
             let status = crate::core::document::apply::apply_block_ops(&mut edited, vec![op], &mut dirty);
-            eprintln!("{status:?}");
+            if verbose {
+                eprintln!("{status:?}");
+            }
         }
         let results =
             crate::app::compare::tag_compare::comparison_results_with_missing(
@@ -10309,7 +10835,9 @@ mod tests {
                 Some(&edited),
                 &h.app.model.kits[h.app.model.active].names,
             );
-        eprintln!("{}", results.tree.copy_text("Before", "After"));
+        if verbose {
+            eprintln!("{}", results.tree.copy_text("Before", "After"));
+        }
         let kit = h.app.model.kits[h.app.model.active].id;
         let key = entries
             .iter()
@@ -10335,7 +10863,7 @@ mod tests {
         }
         h.shoot(&dir.join("app_compare_collapsed.png"));
         if let Some(state) = h.app.dialogs.get_mut::<TagDiffState>() {
-            state.view.expanded.extend(results.tree.collapsible_entries());
+            state.view.expand_all(&results.tree.collapsible_entries());
         }
         for _ in 0..4 {
             h.frame(Vec::new());
@@ -10349,7 +10877,7 @@ mod tests {
         });
         // Only the added barrel open: its own blocks, named after barrels.
         if let Some(state) = h.app.dialogs.get_mut::<TagDiffState>() {
-            state.view.expanded.clear();
+            state.view.clear();
             use crate::app::compare::DiffNode;
             let barrel = results.tree.nodes.iter().find_map(|node| match node {
                 DiffNode::Group(group) if group.label == "barrels" => group.children.iter().find_map(|child| match child {
@@ -10358,7 +10886,9 @@ mod tests {
                 }),
                 _ => None,
             });
-            state.view.expanded.extend(barrel);
+            if let Some(barrel) = barrel {
+                state.view.toggle(barrel, false);
+            }
         }
         for _ in 0..4 {
             h.frame(Vec::new());
@@ -10389,6 +10919,7 @@ mod tests {
     #[test]
     fn model_preview_reads_note_a_real_models_shaders_and_bitmaps() {
         let Ok(root) = std::env::var("BLAM_TEST_H3EK") else {
+            eprintln!("skipping: BLAM_TEST_H3EK is not set");
             return;
         };
         let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
@@ -10403,7 +10934,7 @@ mod tests {
         };
         let started = Instant::now();
         while !(read(&h, "shader") && read(&h, "bitmap")) {
-            assert!(started.elapsed() < Duration::from_secs(120), "the preview never read its shaders and bitmaps");
+            assert!(started.elapsed() < WORKER_WAIT, "the preview never read its shaders and bitmaps");
             h.frame(Vec::new());
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -10420,6 +10951,7 @@ mod tests {
     fn a_real_preview_draws_and_drops_a_shaders_unsaved_edits() {
         use crate::core::source::reads::{ReadAs, file_key};
         let Ok(root) = std::env::var("BLAM_TEST_H3EK") else {
+            eprintln!("skipping: BLAM_TEST_H3EK is not set");
             return;
         };
         let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
@@ -10432,7 +10964,7 @@ mod tests {
         let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
             let started = Instant::now();
             while !done(h) {
-                assert!(started.elapsed() < Duration::from_secs(120), "timed out waiting for {what}");
+                assert!(started.elapsed() < WORKER_WAIT, "timed out waiting for {what}");
                 h.frame(Vec::new());
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -10482,6 +11014,7 @@ mod tests {
     #[test]
     fn refresh_bitmap_shows_the_bitmap_changed_on_disk() {
         let Ok(kit) = std::env::var("BLAM_TEST_H2EK") else {
+            eprintln!("skipping: BLAM_TEST_H2EK is not set");
             return;
         };
         let kit = std::path::PathBuf::from(kit.replace('/', std::path::MAIN_SEPARATOR_STR));
@@ -10572,6 +11105,7 @@ mod tests {
     #[test]
     fn a_level_of_detail_switch_keeps_the_page_steady() {
         let Ok(root) = std::env::var("BLAM_TEST_H2EK") else {
+            eprintln!("skipping: BLAM_TEST_H2EK is not set");
             return;
         };
         let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
@@ -10800,9 +11334,10 @@ mod tests {
         h.shoot(&dir.join(format!("model_{theme}_clicked.png")));
     }
 
-    /// Screenshots of the whole app on Halo 2's brute `.model` Tag Fields
-    /// page, light and dark, as PNGs in `BABOON_APP_SHOTS`, with
-    /// `BLAM_TEST_H2EK` naming the kit's tags: for judging the themes.
+    /// `BABOON_APP_SHOTS` shots of the sound player on `BABOON_SHOT_TAG`
+    /// (under `BLAM_TEST_H2EK`'s tags, in `BABOON_SHOT_GAME`'s kit), light and
+    /// dark, at the full width and about half of it, and its mini player after
+    /// moving on to `BABOON_SHOT_OTHER`.
     #[cfg(any(target_os = "macos", windows))]
     #[test]
     #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
@@ -10829,15 +11364,7 @@ mod tests {
             h.app.model.prefs.dark_mode = dark;
             h.frame(Vec::new());
             let entries = install_kit_subtree(&mut h, &root, game, &subtree);
-            let key_of = |path: &str| {
-                let wanted = path.replace('/', "\\");
-                entries
-                    .iter()
-                    .find(|entry| entry.display_path.to_ascii_lowercase().ends_with(&wanted))
-                    .expect("the tag")
-                    .key
-                    .clone()
-            };
+            let key_of = |path: &str| entry_ending_with(&entries, path).key.clone();
             let (key, other) = (key_of(&tag), key_of(&other));
             let settle = |h: &mut Harness| {
                 for _ in 0..120 {
@@ -10885,9 +11412,6 @@ mod tests {
         }
     }
 
-    /// `BABOON_APP_SHOTS` shots of the changed-on-disk banner over
-    /// `BABOON_SHOT_TAG` (under `BLAM_TEST_H2EK`'s tags), light and dark, at
-    /// the full width and about half of it.
     /// A Git Review with a revision list, changed tags and a chosen tag, made
     /// up rather than read from Git, so a frame can show any loading state.
     fn staged_git_review(h: &mut Harness) {
@@ -11028,12 +11552,12 @@ mod tests {
         assert!(!h.painted_contains("Choose\u{2026}"));
     }
 
-    #[cfg(any(target_os = "macos", windows))]
     /// Port Tags, light and dark: as a typical port shows it, with every
     /// hint, and asking about one conflict. `BABOON_APP_SHOTS` names the
     /// folder for the PNGs.
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
-    #[ignore]
+    #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
     fn app_shots_of_port_tags() {
         let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") else {
             return;
@@ -11438,6 +11962,9 @@ mod tests {
         }
     }
 
+    /// `BABOON_APP_SHOTS` shots of the changed-on-disk banner over
+    /// `BABOON_SHOT_TAG` (under `BLAM_TEST_H2EK`'s tags), light and dark, at
+    /// the full width and about half of it.
     #[cfg(any(target_os = "macos", windows))]
     #[test]
     #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
@@ -11459,12 +11986,7 @@ mod tests {
             h.app.model.prefs.dark_mode = dark;
             h.frame(Vec::new());
             let entries = install_kit_subtree(&mut h, &root, GameId::Halo2, &subtree);
-            let wanted = tag.replace('/', "\\");
-            let entry = entries
-                .iter()
-                .find(|entry| entry.display_path.to_ascii_lowercase().ends_with(&wanted))
-                .expect("the tag")
-                .clone();
+            let entry = entry_ending_with(&entries, &tag).clone();
             let settle = |h: &mut Harness| {
                 for _ in 0..90 {
                     h.frame(Vec::new());
@@ -11932,7 +12454,6 @@ mod tests {
         let tag = std::env::var("BABOON_SHOT_TAG")
             .unwrap_or_else(|_| "objects/characters/brute/brute.model".to_owned());
         let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
-        let wanted = tag.replace('/', "\\");
         // BABOON_SHOT_GAME names the kit's game ("halo3_mcc"; Halo 2 by default).
         let game = std::env::var("BABOON_SHOT_GAME")
             .map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
@@ -11968,12 +12489,7 @@ mod tests {
             });
             h.frame(Vec::new());
             let entries = install_kit_subtree(&mut h, &root, game, &subtree);
-            let key = entries
-                .iter()
-                .find(|entry| entry.display_path.to_ascii_lowercase().ends_with(&wanted))
-                .expect("the tag")
-                .key
-                .clone();
+            let key = entry_ending_with(&entries, &tag).key.clone();
             h.app.select_entry(key, &h.ctx.clone());
             for _ in 0..120 {
                 h.frame(Vec::new());
@@ -12495,6 +13011,71 @@ mod tests {
         assert!(h.app.views[kit].browser.keyword_terms.is_empty());
     }
 
+    /// Tab makes a pill of a keyword typed out in full, exactly as it is
+    /// stored. The pick used to be inferred from the word changing, and a word
+    /// typed in full does not change, so Tab did nothing at all.
+    #[test]
+    fn tab_makes_a_pill_of_a_keyword_typed_in_full() {
+        let (_kit, mut h, kit, alpha, _beta) = keyword_kit("search-exact");
+        add_keyword(&mut h, kit, &alpha, "Sp Ready");
+        h.app.views[kit].browser.search_scope.keywords = true;
+        h.idle(2);
+        let hint = h.app.views[kit].browser.search_scope.hint();
+        h.click(&hint, 0);
+        h.frame(vec![egui::Event::Text("sp ready".to_owned())]);
+        h.idle(2);
+        assert!(h.painted_contains("Sp Ready"), "the suggestion: {:?}", h.painted);
+        press_key(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
+        h.idle(2);
+        let browser = &h.app.views[kit].browser;
+        assert_eq!(browser.keyword_terms, ["sp ready"]);
+        assert_eq!(browser.filter, "");
+    }
+
+    /// A pill picked with Tab after some free text leaves the caret at the end
+    /// of that text. It used to land at the keyword's length into the text, so
+    /// the next key went into the middle of a word.
+    #[test]
+    fn a_pill_picked_after_free_text_leaves_the_caret_at_the_end() {
+        let (_kit, mut h, kit, alpha, _beta) = keyword_kit("search-caret");
+        add_keyword(&mut h, kit, &alpha, "Sp Ready");
+        h.app.views[kit].browser.search_scope.keywords = true;
+        h.idle(2);
+        let hint = h.app.views[kit].browser.search_scope.hint();
+        h.click(&hint, 0);
+        h.frame(vec![egui::Event::Text("the quick brown sp re".to_owned())]);
+        h.idle(2);
+        assert!(h.painted_contains("Sp Ready"), "the suggestion: {:?}", h.painted);
+        press_key(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
+        h.idle(2);
+        assert_eq!(h.app.views[kit].browser.keyword_terms, ["sp ready"]);
+        h.frame(vec![egui::Event::Text("x".to_owned())]);
+        h.idle(2);
+        assert_eq!(h.app.views[kit].browser.filter, "the quick brownx");
+    }
+
+    /// Once a Tab pick has made a pill, the next Tab leaves the search box.
+    /// Last frame's suggestion list used to linger, holding Tab in the box.
+    #[test]
+    fn tab_leaves_the_search_box_after_a_pick() {
+        let (_kit, mut h, kit, alpha, _beta) = keyword_kit("search-tab-out");
+        add_keyword(&mut h, kit, &alpha, "Sp Ready");
+        h.app.views[kit].browser.search_scope.keywords = true;
+        h.idle(2);
+        let hint = h.app.views[kit].browser.search_scope.hint();
+        h.click(&hint, 0);
+        h.frame(vec![egui::Event::Text("sp re".to_owned())]);
+        h.idle(2);
+        press_key(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
+        h.idle(2);
+        assert_eq!(h.app.views[kit].browser.keyword_terms, ["sp ready"]);
+        let field = h.ctx.memory(|memory| memory.focused());
+        assert!(field.is_some(), "the box keeps the keyboard after the pick");
+        press_key(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
+        h.idle(2);
+        assert_ne!(h.ctx.memory(|memory| memory.focused()), field, "the second Tab was swallowed");
+    }
+
     /// Enter on a highlighted suggestion, and a click on one, make it a pill too. Both
     /// land in a frame where the box has just given up the keyboard, so a gate on focus
     /// alone drops them; only Tab, which keeps the focus, survived one.
@@ -12530,12 +13111,9 @@ mod tests {
         assert_eq!(browser.filter, "");
     }
 
-    /// Search results start with their folders closed and counted; opening
-    /// one follows a lone path down until it branches, and clearing the
-    /// search leaves the browser's own folders as they were.
-    #[test]
     /// Clicking a group's arrow opens it, as a folder's does: the row's own
     /// click once covered the arrow and nothing opened the group.
+    #[test]
     fn clicking_a_group_opens_it() {
         let kit = LooseKit::new("groups-open", "halo3_mcc");
         for rel in ["objects/a/one", "objects/b/two", "objects/c/three"] {
@@ -12563,6 +13141,9 @@ mod tests {
         assert!(h.painted_contains("two.scenery"), "{:?}", h.painted);
     }
 
+    /// Search results start with their folders closed and counted; opening
+    /// one follows a lone path down until it branches, and clearing the
+    /// search leaves the browser's own folders as they were.
     #[test]
     fn search_results_open_folder_by_folder() {
         let kit = LooseKit::new("search-folders", "halo3_mcc");

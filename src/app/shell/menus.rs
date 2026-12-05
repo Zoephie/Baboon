@@ -94,7 +94,7 @@ impl Baboon {
         );
         entries
             .into_iter()
-            .map(|entry| match entry {
+            .filter_map(|entry| match entry {
                 EditingKitMenuEntry::Custom(profile) => {
                     // Borrowed, like the other two kit lists: a menu redraws on every
                     // pointer move over it (WP02c-01).
@@ -117,7 +117,7 @@ impl Baboon {
                         profile.game_id(),
                         Some(&profile.id),
                     );
-                    EditingKitRow {
+                    Some(EditingKitRow {
                         name: profile.name.clone(),
                         fallback: "EK",
                         show_fallback: texture.is_none(),
@@ -126,17 +126,19 @@ impl Baboon {
                         read_only: profile.read_only && !profile.is_campaign_evolved(),
                         tooltip,
                         kit: EditingKitMenuEntry::Custom(profile),
-                    }
+                    })
                 }
                 EditingKitMenuEntry::BuiltIn(shortcut) => {
                     let texture = self.shell.artwork.game_banner(ctx, Some(shortcut.game));
+                    // The validation cache and the prefs agree today, because a
+                    // path edit refreshes the cache at once; a row whose path has
+                    // gone is left out rather than panicking the menu bar.
                     let configured_path = self
                         .model
                         .prefs
                         .editing_kit_paths
-                        .get(shortcut.game.as_str())
-                        .expect("validated built-in path");
-                    EditingKitRow {
+                        .get(shortcut.game.as_str())?;
+                    Some(EditingKitRow {
                         name: shortcut.game.display_name().to_owned(),
                         fallback: shortcut.fallback,
                         texture,
@@ -145,7 +147,7 @@ impl Baboon {
                         read_only: false,
                         tooltip: format!("Load {} from {}", shortcut.label, configured_path.display()),
                         kit: EditingKitMenuEntry::BuiltIn(shortcut),
-                    }
+                    })
                 }
             })
             .collect()
@@ -167,8 +169,10 @@ pub(in crate::app) fn draw_menu_bar(cx: &Ctx, ui: &mut egui::Ui, menu: &MenuStat
                 aligned_menu_button(ui, "File", |ui| {
                     draw_file_menu(cx, ui, menu);
                 });
+                // Edit stays openable on Home for its Settings item; its other
+                // items are disabled there inside the menu.
+                aligned_menu_button(ui, "Edit", |ui| { draw_edit_menu(cx, ui, menu); });
                 ui.add_enabled_ui(!menu.home, |ui| {
-                    aligned_menu_button(ui, "Edit", |ui| { draw_edit_menu(cx, ui, menu); });
                     aligned_menu_button(ui, "Tools", |ui| { draw_tools_menu(cx, ui); });
                 });
                 aligned_menu_button(ui, "View", |ui| {
@@ -491,88 +495,90 @@ fn draw_file_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
 /// The Edit menu: undo and redo, and discarding unsaved changes.
 fn draw_edit_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
     style_list_menu(ui);
-    if shortcut_menu_button(
-        ui,
-        "Undo",
-        Some(ButtonIcon::Undo),
-        egui::Modifiers::COMMAND,
-        egui::Key::Z,
-        menu.can_undo,
-    )
-    .clicked()
-    {
-        close_menu(ui);
-        cx.send(AppAction::Undo);
-    }
-    if shortcut_menu_button(
-        ui,
-        "Redo",
-        Some(ButtonIcon::Redo),
-        egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
-        egui::Key::Z,
-        menu.can_redo,
-    )
-    .clicked()
-    {
-        close_menu(ui);
-        cx.send(AppAction::Redo);
-    }
-    // Only while the last import can still be undone.
-    if let Some(summary) = &menu.import_undo
-        && ui
-            .button("Undo Port")
-            .on_hover_text(format!(
-                "Take back the last port ({summary}): the tags it added are \
-                 removed and any it replaced are put back"
-            ))
-            .clicked()
-    {
-        close_menu(ui);
-        cx.send(crate::app::import::ImportCommand::UndoImport);
-    }
-    ui.separator();
-    // The same two actions as the tab context menu and the
-    // toolbar, spelled out. An unlabelled trash icon among
-    // the tool launchers is not where anyone looks for this.
-    let selected = cx.model.kits[cx.model.active].selected_key.clone();
-    let discardable = selected
-        .as_deref()
-        .is_some_and(|key| cx.model.tag_has_discardable_changes(cx.model.active, key));
-    if ui
-        .add_enabled(discardable, egui::Button::new("Discard Unsaved Changes"))
-        .on_hover_text("Return the current tag to the way its source has it")
+    // Home has no tag to edit, so everything but Settings is disabled there.
+    ui.add_enabled_ui(!menu.home, |ui| {
+        if shortcut_menu_button(
+            ui,
+            "Undo",
+            Some(ButtonIcon::Undo),
+            egui::Modifiers::COMMAND,
+            egui::Key::Z,
+            menu.can_undo,
+        )
         .clicked()
-    {
-        close_menu(ui);
-        if let Some(key) = selected {
-            cx.send(AppAction::DiscardChanges {
-                kit: cx.model.active_kit_id(),
-                key,
-            });
+        {
+            close_menu(ui);
+            cx.send(AppAction::Undo);
         }
-    }
-    if cx
-        .model
-        .current_source_is_campaign_project_capable(cx.model.active)
-    {
-        let (stashed, unsaved) = cx.model.clearable_modifications(cx.model.active);
+        if shortcut_menu_button(
+            ui,
+            "Redo",
+            Some(ButtonIcon::Redo),
+            egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+            egui::Key::Z,
+            menu.can_redo,
+        )
+        .clicked()
+        {
+            close_menu(ui);
+            cx.send(AppAction::Redo);
+        }
+        // Only while the last import can still be undone.
+        if let Some(summary) = &menu.import_undo
+            && ui
+                .button("Undo Port")
+                .on_hover_text(format!(
+                    "Take back the last port ({summary}): the tags it added are \
+                     removed and any it replaced are put back"
+                ))
+                .clicked()
+        {
+            close_menu(ui);
+            cx.send(crate::app::import::ImportCommand::UndoImport);
+        }
+        ui.separator();
+        // The same two actions as the tab context menu and the
+        // toolbar, spelled out. An unlabelled trash icon among
+        // the tool launchers is not where anyone looks for this.
+        let selected = cx.model.kits[cx.model.active].selected_key.clone();
+        let discardable = selected
+            .as_deref()
+            .is_some_and(|key| cx.model.tag_has_discardable_changes(cx.model.active, key));
         if ui
-            .add_enabled(
-                stashed || unsaved > 0,
-                egui::Button::new("Clear All Unsaved Modifications..."),
-            )
-            .on_hover_text(
-                "Return every tag in this workspace to the way the game \
-                 ships it, including edits stashed in earlier sessions",
-            )
-            .on_disabled_hover_text("This workspace has no unsaved modifications")
+            .add_enabled(discardable, egui::Button::new("Discard Unsaved Changes"))
+            .on_hover_text("Return the current tag to the way its source has it")
             .clicked()
         {
             close_menu(ui);
-            send_clear_modifications(cx, unsaved);
+            if let Some(key) = selected {
+                cx.send(AppAction::DiscardChanges {
+                    kit: cx.model.active_kit_id(),
+                    key,
+                });
+            }
         }
-    }
-
+        if cx
+            .model
+            .current_source_is_campaign_project_capable(cx.model.active)
+        {
+            let (stashed, unsaved) = cx.model.clearable_modifications(cx.model.active);
+            if ui
+                .add_enabled(
+                    stashed || unsaved > 0,
+                    egui::Button::new("Clear All Unsaved Modifications..."),
+                )
+                .on_hover_text(
+                    "Return every tag in this workspace to the way the game \
+                     ships it, including edits stashed in earlier sessions",
+                )
+                .on_disabled_hover_text("This workspace has no unsaved modifications")
+                .clicked()
+            {
+                close_menu(ui);
+                send_clear_modifications(cx, unsaved);
+            }
+        }
+    });
     ui.separator();
     if icon_text_button(ui, ButtonIcon::Settings, "Settings...", true).clicked() {
         cx.send(AppAction::OpenSettings(None));
@@ -992,5 +998,24 @@ mod tests {
         let pass = ctx.cumulative_pass_nr();
         ctx.data_mut(|data| data.insert_temp(editing_kits_menu_drawn(), pass));
         assert!(app.menu_state(&ctx).editing_kits.is_some(), "drawn last pass: built");
+    }
+
+
+    /// A built-in kit the validation cache still lists, but whose path has
+    /// left the prefs, is left out of the menu instead of panicking it.
+    #[test]
+    fn a_validated_built_in_kit_without_a_saved_path_is_left_out_of_the_menu() {
+        let root = crate::core::test_kits::unique_temp_dir("menu-builtin-without-path");
+        let h2 = root.join("h2");
+        std::fs::create_dir_all(h2.join("tags")).unwrap();
+        let paths = std::collections::HashMap::from([("halo2_mcc".to_owned(), h2)]);
+        let mut app = Baboon::for_test();
+        app.model.prefs.editing_kit_paths.clear();
+        app.kit_tools.editing_kit_validation = EditingKitValidationCache::new(&paths, &[]);
+        let listed = visible_editing_kit_menu_entries(&[], &app.kit_tools.editing_kit_validation);
+        assert!(!listed.is_empty(), "the kit must validate for this to test anything");
+        let rows = app.editing_kit_rows(&egui::Context::default());
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(rows.is_empty());
     }
 }

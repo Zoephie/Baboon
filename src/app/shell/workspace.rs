@@ -1,5 +1,8 @@
-//! Main application shell: menus, toolbar, sidebar, tabs, terminal, and status areas.
-//! It owns immediate-mode presentation and request collection; tag mutation, persistence, and source I/O belong to their owning subsystems.
+//! The root frame and the workspace chrome around the kits: the order a frame
+//! draws and settles in, the deferred file actions and status expiry, the
+//! status bar, the indexing notice, the terminal panel, and the lock shown
+//! while a folder operation runs. Menus live in `menus`, tabs in `tag_tiles`
+//! and `kit_tiles`.
 
 use super::*;
 use crate::app::shell::actions::pressed_shortcuts;
@@ -27,7 +30,6 @@ impl Baboon {
             self.apply_commands(ctx);
             return;
         }
-        self.handle_browser_selection_input(ctx);
         self.prepare_root_frame(ctx);
 
         let menu = self.menu_state(ctx);
@@ -122,19 +124,16 @@ impl Baboon {
             kits.iter()
                 .any(|kit| kit.open_tabs.iter().any(|key| key == tag_key))
         });
-        let sound_root = if !self.audio.pending.is_empty() {
-            self.model.source_tags_root().map(std::path::Path::to_path_buf)
-        } else {
-            None
-        };
-        self.audio.process(sound_root.as_deref(), ctx);
+        // Each play carries its own tab's tags root; the active kit's would
+        // be another kit's whenever a pane from a second kit is open.
+        self.audio.process(ctx);
         // A single interaction can queue a transport update before playback
         // (most notably H3's language fallback followed by Play). Draining only
         // one item left Play waiting for a repaint that might never arrive,
         // making the click silently do nothing. Preserve queue order, but
         // settle the whole interaction in this frame.
         while !self.audio.pending.is_empty() {
-            self.audio.process(sound_root.as_deref(), ctx);
+            self.audio.process(ctx);
         }
         // Drain a queued sound extraction (decode + write files off the render
         // hot loop) and a reimport hand-off (opens the tool runner pre-filled).
@@ -182,30 +181,54 @@ impl Baboon {
         if self.editor.deferred_file_action.is_some() {
             self.commit_drafts(DraftFlush::All);
         }
-        match self.editor.deferred_file_action.take() {
-            Some(DeferredFileAction::SaveCurrentTag)
+        let Some((kit, action)) = self.editor.deferred_file_action.take() else {
+            return;
+        };
+        // Worker results are handled between the frame that queued the action
+        // and this one, and some move focus to another kit. The save, poke or
+        // close acts on the kit it was asked for in, or not at all. Closing
+        // the app, a kit or a tab group names its own target, so it goes ahead
+        // whichever kit is active.
+        let names_its_target = matches!(
+            action,
+            DeferredFileAction::Close(
+                PendingCloseAction::App | PendingCloseAction::Kit(_) | PendingCloseAction::TabGroup { .. }
+            )
+        );
+        match self.model.resolve_kit(kit) {
+            Some(index) if index != self.model.active && !names_its_target => self.focus_kit(index),
+            Some(_) => {}
+            None if names_its_target => {}
+            None => {
+                self.model.status =
+                    "The editing kit this was asked for in has closed.".to_owned();
+                return;
+            }
+        }
+        match action {
+            DeferredFileAction::SaveCurrentTag
                 if self.model.prefs.enable_chimp
                     && self.views[self.model.kits[self.model.active].id].surface == KitSurface::Chimp =>
             {
                 self.open_chimp_save_dialog(self.model.active)
             }
-            Some(DeferredFileAction::SaveCurrentTag) => self.save_current_tag(ctx),
-            Some(DeferredFileAction::SaveCurrentTagAs) => self.save_current_tag_as(),
-            Some(DeferredFileAction::SaveProject) => {
+            DeferredFileAction::SaveCurrentTag => self.save_current_tag(ctx),
+            DeferredFileAction::SaveCurrentTagAs => self.save_current_tag_as(),
+            DeferredFileAction::SaveProject => {
                 let (kit, now) = (self.model.active, ctx.input(|input| input.time));
                 self.save_campaign_project_file(kit, now);
             }
-            Some(DeferredFileAction::SaveProjectAs) => {
+            DeferredFileAction::SaveProjectAs => {
                 let (kit, now) = (self.model.active, ctx.input(|input| input.time));
                 self.save_campaign_project_file_as(kit, now);
             }
-            Some(DeferredFileAction::ExportMod) => self.export_mod(),
-            Some(DeferredFileAction::ExtractAllContainerTags) => {
+            DeferredFileAction::ExportMod => self.export_mod(),
+            DeferredFileAction::ExtractAllContainerTags => {
                 self.begin_extract_all_container_tags(ctx.clone())
             }
-            Some(DeferredFileAction::PokeCurrentTag) => self.begin_poke_current_tag(&ctx.clone()),
-            Some(DeferredFileAction::Close(action)) => self.request_close_action(action, ctx),
-            Some(DeferredFileAction::CloseCurrentTab)
+            DeferredFileAction::PokeCurrentTag => self.begin_poke_current_tag(&ctx.clone()),
+            DeferredFileAction::Close(action) => self.request_close_action(action, ctx),
+            DeferredFileAction::CloseCurrentTab
                 if self.model.prefs.enable_chimp
                     && self.views[self.model.kits[self.model.active].id].surface == KitSurface::Chimp =>
             {
@@ -218,12 +241,11 @@ impl Baboon {
                     }
                 }
             }
-            Some(DeferredFileAction::CloseCurrentTab) => {
+            DeferredFileAction::CloseCurrentTab => {
                 if let Some(key) = self.model.kits[self.model.active].selected_key.clone() {
                     self.request_close_action(PendingCloseAction::Tab(key), ctx);
                 }
             }
-            None => {}
         }
     }
 
@@ -267,7 +289,7 @@ impl Baboon {
                 memory.surrender_focus(focused);
             }
         });
-        self.editor.deferred_file_action = Some(action);
+        self.editor.deferred_file_action = Some((self.model.active_kit_id(), action));
         // It runs at the start of the next frame, which a window with
         // nothing else to do would otherwise never draw.
         ctx.request_repaint();
@@ -311,6 +333,11 @@ impl Baboon {
             });
             return;
         }
+        // After the lock: the lock is an area, not a modal, and the focus it
+        // takes leaves egui wanting no keyboard, so the browser's own keys
+        // (F5, Alt+Up, and on the first locked frame Enter or Delete) would
+        // still reach it.
+        self.handle_browser_selection_input(ctx);
         let shortcuts = pressed_shortcuts(ctx);
         let shortcuts = shortcuts.into_iter().filter(|_| !self.shell.home_open).collect::<Vec<_>>();
         // Save, close and poke act on the tags as they stand. Giving up the
@@ -483,7 +510,6 @@ pub(in crate::app) fn draw_terminal_output(
 
 /// The status bar: the status line, index and job progress, the update
 /// link and the workspace's project.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_status_bar(
     cx: &Ctx,
     ui: &mut egui::Ui,
@@ -502,6 +528,39 @@ pub(in crate::app) fn draw_status_bar(
         .show(ui, |ui| {
             // Text the bar does not colour itself is the bar's own.
             ui.visuals_mut().override_text_color = Some(status_bar_text());
+            // Anchored to the right edge, out of the way of the status text
+            // and the progress bars that share this row. The status line
+            // expires on a timer, so an update found by the silent startup
+            // check would otherwise scroll past unread; this link stays until
+            // the next check clears it.
+            let update = available_update;
+            // Which `.baboon` this workspace's changes belong to, and where
+            // they are actually being kept. Autosave and Save write different
+            // files, and a workspace that has never been saved writes only the
+            // recovery file — none of which was visible anywhere before.
+            let project = cx
+                .model.current_source_is_campaign_project_capable(cx.model.active)
+                .then(|| cx.model.kits[cx.model.active].project.active.as_ref())
+                .flatten()
+                // A workspace with neither a project file nor a stash has
+                // nothing to say here, and saying it anyway on every
+                // Campaign Evolved kit would just be furniture.
+                .filter(|project| {
+                    project.project_path.is_some() || !project.overlays.is_empty()
+                })
+                .map(|project| (format!("Project: {}", project.label()), project));
+            // An explicit colour beats the app-wide `override_text_color`,
+            // which would otherwise flatten both this and the link colour to
+            // ordinary body text. `strong()` only brightens; the weight comes
+            // from the bold family, at the body size of the row it sits in.
+            let update_label = update.map(|update| {
+                RichText::new(format!("Update available: {}", update.short_name()))
+                    .font(bold_font(12.0))
+                    .color(good_news())
+            });
+            let project_label = project
+                .as_ref()
+                .map(|(label, _)| RichText::new(label).small().color(subtle_dark()));
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Status").strong());
 
@@ -548,7 +607,13 @@ pub(in crate::app) fn draw_status_bar(
                         draw_index_progress_bar(ui, 260.0, Some(fraction), &text);
                     }
                 } else {
-                    ui.label(&cx.model.status);
+                    let room = status_text_room(
+                        ui,
+                        [update_label.clone(), project_label.clone()],
+                        container_dump.is_some(),
+                        folder_refactor.is_some(),
+                    );
+                    status_text_label(ui, &cx.model.status, room);
                 }
                 // Beside the progress, not instead of it: a status raised
                 // during a long index build (a save's result, a worker's
@@ -558,7 +623,13 @@ pub(in crate::app) fn draw_status_bar(
                     && !cx.model.status.is_empty()
                 {
                     ui.separator();
-                    ui.label(&cx.model.status);
+                    let room = status_text_room(
+                        ui,
+                        [update_label.clone(), project_label.clone()],
+                        container_dump.is_some(),
+                        folder_refactor.is_some(),
+                    );
+                    status_text_label(ui, &cx.model.status, room);
                 }
                 // Additive rather than part of the chain above: the
                 // extraction outlives whatever the user does next, and its
@@ -596,78 +667,32 @@ pub(in crate::app) fn draw_status_bar(
                 if let Some(progress) = folder_refactor {
                     ui.separator();
                     ui.label(RichText::new(&progress.label).strong());
-                    let mut bar = if let Some(value) = progress.progress {
-                        egui::ProgressBar::new(value.clamp(0.0, 1.0))
-                    } else {
-                        egui::ProgressBar::new(0.0).animate(true)
-                    };
-                    bar = bar
-                        .desired_width(180.0)
-                        .text(RichText::new(&progress.phase).color(text_dark()));
-                    ui.add(bar);
-                    // An indeterminate bar asks for its own frames while
-                    // it animates.
+                    ui.add(
+                        folder_refactor_bar(progress)
+                            .desired_width(180.0)
+                            .text(RichText::new(&progress.phase).color(text_dark())),
+                    );
+                    // A few times a second picks up the phase and fraction
+                    // the worker reports.
                     ctx.request_repaint_after(PROGRESS_REPAINT);
                 }
-                // Anchored to the right edge, out of the way of the status
-                // text and the progress bars that share this row. The
-                // status line expires on a timer, so an update found by the
-                // silent startup check would otherwise scroll past unread;
-                // this link stays until the next check clears it.
-                let update = available_update.cloned();
-                // Which `.baboon` this workspace's changes belong to, and
-                // where they are actually being kept. Autosave and Save write
-                // different files, and a workspace that has never been saved
-                // writes only the recovery file — none of which was visible
-                // anywhere before.
-                let project = cx
-                    .model.current_source_is_campaign_project_capable(cx.model.active)
-                    .then(|| cx.model.kits[cx.model.active].project.active.as_ref())
-                    .flatten()
-                    // A workspace with neither a project file nor a stash has
-                    // nothing to say here, and saying it anyway on every
-                    // Campaign Evolved kit would just be furniture.
-                    .filter(|project| {
-                        project.project_path.is_some() || !project.overlays.is_empty()
-                    })
-                    .map(|project| {
-                        let mut hover = match project.project_path.as_deref() {
-                            Some(path) => format!("Baboon project: {}", path.display()),
-                            None => "This workspace has no saved Baboon project yet — use \
-                                     File > Save Baboon Project"
-                                .to_owned(),
-                        };
-                        let _ = write!(hover, "\nAutosaved to {}",
-                            project.recovery_path.display());
-                        (format!("Project: {}", project.label()), hover)
-                    });
                 if update.is_some() || project.is_some() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(update) = update {
-                            let label = format!("Update available: {}", update.short_name());
+                        if let (Some(update), Some(label)) = (update, update_label) {
                             let hover = match update.channel {
                                 UpdateChannel::Stable => "Open the release page on GitHub",
                                 UpdateChannel::Development => {
                                     "Open the latest development build on GitHub"
                                 }
                             };
-                            // An explicit colour beats the app-wide
-                            // `override_text_color`, which would otherwise
-                            // flatten both this and the link colour to
-                            // ordinary body text. `strong()` only brightens;
-                            // the weight comes from the bold family, at the
-                            // body size of the row it sits in.
-                            ui.hyperlink_to(
-                                RichText::new(label)
-                                    .font(bold_font(12.0))
-                                    .color(good_news()),
-                                &update.release_url,
-                            )
-                            .on_hover_text(hover);
-                        }
-                        if let Some((label, hover)) = project {
-                            ui.label(RichText::new(label).small().color(subtle_dark()))
+                            ui.hyperlink_to(label, &update.release_url)
                                 .on_hover_text(hover);
+                        }
+                        if let (Some((_, project)), Some(label)) = (project, project_label) {
+                            // Built only while hovered: the bar draws every frame.
+                            ui.label(label).on_hover_ui(|ui| {
+                                ui.label(project_hover(project));
+                            });
                         }
                     });
                 }
@@ -677,7 +702,64 @@ pub(in crate::app) fn draw_status_bar(
         Stroke::new(1.0, chrome_edge()));
 }
 
-/// The "please wait" window shown while the active kit is still indexing.
+/// The hover text of the status bar's project label: the `.baboon` the
+/// workspace belongs to, and the recovery file it autosaves to.
+fn project_hover(project: &crate::app::mods::project::ActiveCampaignProject) -> String {
+    let mut hover = match project.project_path.as_deref() {
+        Some(path) => format!("Baboon project: {}", path.display()),
+        None => "This workspace has no saved Baboon project yet — use \
+                 File > Save Baboon Project"
+            .to_owned(),
+    };
+    let _ = write!(hover, "\nAutosaved to {}", project.recovery_path.display());
+    hover
+}
+
+/// How wide the status text may be: what is left of the row once the
+/// right-anchored labels and any job bars that follow it have their room.
+/// A label in a horizontal row does not wrap, so an unbounded one (an I/O
+/// error with a full path) ran off the edge and under the update link.
+fn status_text_room(
+    ui: &Ui,
+    right: [Option<RichText>; 2],
+    container_dump: bool,
+    folder_refactor: bool,
+) -> f32 {
+    let spacing = ui.spacing().item_spacing.x;
+    let right_width: f32 = right
+        .into_iter()
+        .flatten()
+        .map(|text| {
+            egui::WidgetText::from(text)
+                .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+                .size()
+                .x
+                + spacing
+        })
+        .sum();
+    // The job bars' widths as drawn below, with room for their labels.
+    const JOB_LABEL_ROOM: f32 = 160.0;
+    let jobs = f32::from(u8::from(container_dump)) * (220.0 + JOB_LABEL_ROOM + 60.0)
+        + f32::from(u8::from(folder_refactor)) * (180.0 + JOB_LABEL_ROOM);
+    (ui.available_width() - right_width - jobs - 2.0 * spacing).max(0.0)
+}
+
+/// The status text, cut to `room` with an ellipsis; a cut label shows the
+/// whole text on hover.
+fn status_text_label(ui: &mut Ui, status: &str, room: f32) {
+    ui.allocate_ui(egui::vec2(room, ui.available_height()), |ui| {
+        ui.add(egui::Label::new(status).truncate());
+    });
+}
+
+/// A folder operation's progress bar. A phase that reports no fraction
+/// shows a still, empty bar under its phase text rather than egui's animated
+/// one, which asks for a frame on every frame while it shows: with the lock
+/// up, that redrew the whole window at full rate for the length of the phase.
+fn folder_refactor_bar(progress: &FolderRefactorUiState) -> egui::ProgressBar {
+    egui::ProgressBar::new(progress.progress.map_or(0.0, |value| value.clamp(0.0, 1.0)))
+}
+
 /// "Please wait" while the active workspace indexes its tags or their
 /// references. Opened when an index job starts and closed when it ends; between
 /// jobs of its own it stays open and draws nothing.
@@ -824,7 +906,7 @@ pub(in crate::app) fn draw_terminal_panel(
                                     )
                                     .clicked()
                                     {
-                                        kit_tools.terminal.lines.clear();
+                                        cx.send(KitsCommand::ClearTerminal);
                                     }
                                     let open_log_enabled =
                                         kit_tools.terminal.last_log_path.is_some();
@@ -855,10 +937,17 @@ pub(in crate::app) fn draw_terminal_panel(
                                             .running_command
                                             .as_deref()
                                             .unwrap_or("running...");
-                                        ui.small(
-                                            RichText::new(running_label)
-                                                .color(subtle_dark())
-                                                .monospace(),
+                                        // Cut to the room left beside the
+                                        // buttons: a long `tool` command line
+                                        // otherwise grew over the title.
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(running_label)
+                                                    .color(subtle_dark())
+                                                    .monospace()
+                                                    .small(),
+                                            )
+                                            .truncate(),
                                         );
                                     }
                                 },
@@ -986,11 +1075,7 @@ pub(in crate::app) fn draw_folder_refactor_lock(ctx: &egui::Context, folder_refa
                     };
                     crate::app::search::draw_icon_window_header_without_close(ui, title, icon);
                     ui.add_space(4.0);
-                    let bar = match progress.progress {
-                        Some(value) => egui::ProgressBar::new(value.clamp(0.0, 1.0)),
-                        None => egui::ProgressBar::new(0.0).animate(true),
-                    };
-                    ui.add(bar.text(RichText::new(&progress.phase).color(text_dark())));
+                    ui.add(folder_refactor_bar(progress).text(RichText::new(&progress.phase).color(text_dark())));
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(if reviewing_delete {
@@ -1233,6 +1318,95 @@ pub(in crate::app) mod tests {
         app.editor.deferred_file_action.is_some()
     }
 
+    /// Clear in the terminal header goes through the command queue, as Close,
+    /// Stop and Run do, rather than editing the shared output mid-draw.
+    #[test]
+    fn the_terminal_clear_command_empties_the_output() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        app.handle_terminal_line("hello".to_owned());
+        assert!(!app.kit_tools.terminal.lines.is_empty());
+        app.apply_kits_command(KitsCommand::ClearTerminal, &ctx);
+        assert!(app.kit_tools.terminal.lines.is_empty());
+    }
+
+    /// A folder phase with no fraction does not keep the app redrawing every
+    /// frame behind the lock: it waits the progress pace between frames.
+    #[test]
+    fn an_indeterminate_folder_phase_redraws_at_the_progress_pace() {
+        let mut app = Baboon::for_test();
+        app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            label: "Moving folder".to_owned(),
+            phase: "Moving folder to deleted-tags".to_owned(),
+            progress: None,
+        });
+        let delay = crate::app::loose_fixture::repaint_delay_after(
+            &mut app,
+            |app, ui| draw_folder_refactor_lock(ui.ctx(), app.tag_ops.folder_refactor.as_ref(), None),
+            |_| {},
+        );
+        assert!(delay >= PROGRESS_REPAINT / 2, "redraws every {delay:?}");
+    }
+
+    /// A long status is cut to the room the row has left, so it cannot run
+    /// under the right-anchored labels.
+    #[test]
+    fn a_long_status_is_cut_to_the_room_left_in_the_row() {
+        let ctx = egui::Context::default();
+        let status = "Could not save: ".to_owned() + &"C:\\Halo\\tags\\objects\\".repeat(40);
+        let mut width = 0.0;
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            ui.horizontal(|ui| {
+                let before = ui.cursor().left();
+                status_text_label(ui, &status, 200.0);
+                width = ui.cursor().left() - before;
+            });
+        });
+        assert!(width <= 200.0 + ctx.global_style().spacing.item_spacing.x + 0.5, "the status took {width}");
+    }
+
+    /// A deferred action runs in the kit it was asked for in, even if a
+    /// worker result moved focus in between, and is dropped once that kit has
+    /// closed rather than acting on whichever kit is active.
+    #[test]
+    fn a_deferred_action_runs_in_the_kit_it_was_asked_for_in() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        let first = app.model.kits[0].id;
+        let second = app.add_kit();
+        app.focus_kit(0);
+        app.defer_file_action(DeferredFileAction::CloseCurrentTab, &ctx);
+        app.focus_kit(1);
+        app.run_deferred_file_action(&ctx);
+        assert_eq!(app.model.active_kit_id(), first);
+
+        app.focus_kit(1);
+        app.defer_file_action(DeferredFileAction::CloseCurrentTab, &ctx);
+        app.remove_kit(second);
+        app.model.status.clear();
+        app.run_deferred_file_action(&ctx);
+        assert!(app.editor.deferred_file_action.is_none());
+        assert_eq!(app.model.status, "The editing kit this was asked for in has closed.");
+    }
+
+    /// Press F5 with no loose folder loaded; whether the browser answered.
+    fn f5_reaches_the_browser(locked: bool) -> bool {
+        let mut app = app(locked);
+        let ctx = egui::Context::default();
+        let _ = crate::app::run_ui_test(
+            &ctx,
+            input(vec![egui::Event::Key {
+                key: egui::Key::F5,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]),
+            |_| app.prepare_root_frame(&ctx),
+        );
+        app.model.status == "No loose tag folder is loaded"
+    }
+
     #[test]
     fn shortcuts_do_not_run_while_locked() {
         assert!(
@@ -1243,6 +1417,8 @@ pub(in crate::app) mod tests {
             !ctrl_s_queues_save(true),
             "Ctrl+S must not run under the lock"
         );
+        assert!(f5_reaches_the_browser(false), "control: F5 reaches the browser unlocked");
+        assert!(!f5_reaches_the_browser(true), "F5 must not reach the browser under the lock");
     }
 
     // A confirmed colour or function popup edits the kit it was opened from.
@@ -1342,7 +1518,7 @@ pub(in crate::app) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Ctrl+F opens Find on the frame the key is pressed, before Find draws.
+    /// Ctrl+H opens Replace before it draws, and Ctrl+F switches back.
     #[test]
     fn ctrl_h_opens_replace_before_it_draws_and_ctrl_f_switches_back() {
         let mut app = Baboon::for_test();
@@ -1357,6 +1533,7 @@ pub(in crate::app) mod tests {
         }
     }
 
+    /// Ctrl+F opens Find on the frame the key is pressed, before Find draws.
     #[test]
     fn ctrl_f_opens_find_before_it_draws() {
         let mut app = Baboon::for_test();

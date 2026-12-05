@@ -67,13 +67,13 @@ pub(in crate::app) fn input_appearance(
     }
 }
 
-/// Native text editing and accessibility with Baboon's shared input frame.
-/// Explicit frames opt out for search pills and embedded tag-cell editors.
 /// Shows a [`SinglelineTextEdit`]'s inner text edit in place of
 /// [`egui::TextEdit::show`].
 pub(in crate::app) type ShowTextEdit<'s> =
     &'s mut dyn FnMut(&mut Ui, egui::TextEdit<'_>) -> egui::text_edit::TextEditOutput;
 
+/// Native text editing and accessibility with Baboon's shared input frame.
+/// Explicit frames opt out for search pills and embedded tag-cell editors.
 pub(in crate::app) struct SinglelineTextEdit<'a> {
     edit: egui::TextEdit<'a>,
     state: InputState,
@@ -98,7 +98,6 @@ pub(in crate::app) fn singleline_text_edit(
 }
 
 pub(in crate::app) fn singleline_text_edit_with_error<'a>(
-    _ui: &Ui,
     text: &'a mut dyn egui::TextBuffer,
     invalid: bool,
 ) -> SinglelineTextEdit<'a> {

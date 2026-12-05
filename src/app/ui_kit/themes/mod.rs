@@ -346,6 +346,19 @@ pub(in crate::app) fn with_colors<R>(colors: &ThemeColors, f: impl FnOnce() -> R
     result
 }
 
+/// Tests that install a theme take this, since the installed theme is
+/// global, and so does the frame's own apply under test.
+#[cfg(test)]
+static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Takes [`INSTALL_LOCK`]. One theme test failing while it held the lock
+/// leaves it poisoned; taking it anyway lets every later test report its own
+/// result rather than the poison.
+#[cfg(test)]
+pub(in crate::app) fn install_lock() -> std::sync::MutexGuard<'static, ()> {
+    INSTALL_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Whether this thread draws in a theme of its own ([`with_colors`]).
 #[cfg(test)]
 pub(in crate::app) fn has_test_colors() -> bool {
@@ -398,7 +411,7 @@ mod tests {
     /// nothing again; installing another does, and reads back exactly.
     #[test]
     fn installing_changes_only_what_differs() {
-        let _lock = INSTALL_LOCK.lock().unwrap();
+        let _lock = install_lock();
         let before = installed();
         install(&BuiltIn::Dark.colors());
         let generation = generation();
@@ -409,8 +422,4 @@ mod tests {
         assert!(super::generation() > generation);
         install(&before);
     }
-
-    /// Tests that install a theme take this, since the installed theme is
-    /// global.
-    pub(in crate::app) static INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 }

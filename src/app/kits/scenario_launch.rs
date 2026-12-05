@@ -114,6 +114,7 @@ pub(in crate::app) struct ScenarioLaunchAvailability {
     pub(in crate::app) tag_test_present: bool,
 }
 
+#[cfg(test)]
 pub(in crate::app) fn scenario_launch_availability(
     source: &LoadedSourceData,
 ) -> ScenarioLaunchAvailability {
@@ -386,7 +387,7 @@ impl Baboon {
         process
             .arg(&context.scenario_file)
             .current_dir(&context.kit_root);
-        match process.spawn() {
+        match crate::app::shell::worker::spawn_detached(&mut process) {
             Ok(_) => {
                 self.model.status = format!("Launched Sapien for {}", context.scenario_path);
             }
@@ -444,7 +445,7 @@ impl Baboon {
             process.arg(option).arg(folder);
         }
         process.current_dir(&context.kit_root);
-        match process.spawn() {
+        match crate::app::shell::worker::spawn_detached(&mut process) {
             Ok(_) => {
                 self.model.status = format!(
                     "Launched tag_test for {} using {}",
@@ -480,26 +481,50 @@ impl Model {
             .is_some_and(GameFacts::sapien_takes_scenario_argument)
     }
 
-    pub(in crate::app) fn can_launch_scenario_in_sapien(&self, kit: usize, entry: &TagEntry) -> bool {
-        let Some(source) = self.kits.get(kit).and_then(|kit| kit.source.as_ref()) else {
-            return false;
-        };
-        let Ok(context) = scenario_launch_context(source, entry) else {
-            return false;
-        };
-        context.game.sapien_takes_scenario_argument()
-            && context.kit_root.join("sapien.exe").is_file()
+    /// Whether the scenario header's Sapien button is live. Drawn every
+    /// frame, so the answer (a launch context and a stat of `sapien.exe`) is
+    /// re-asked at most once a second; a stat per frame stalls on a network
+    /// drive.
+    pub(in crate::app) fn can_launch_scenario_in_sapien(&self, ctx: &egui::Context, kit: usize, entry: &TagEntry) -> bool {
+        self.scenario_launch_ready(ctx, kit, entry, ScenarioTool::Sapien)
     }
 
-    pub(in crate::app) fn can_launch_scenario_in_tag_test(&self, kit: usize, entry: &TagEntry) -> bool {
-        let Some(source) = self.kits.get(kit).and_then(|kit| kit.source.as_ref()) else {
+    /// [`Self::can_launch_scenario_in_sapien`] for tag_test.
+    pub(in crate::app) fn can_launch_scenario_in_tag_test(&self, ctx: &egui::Context, kit: usize, entry: &TagEntry) -> bool {
+        self.scenario_launch_ready(ctx, kit, entry, ScenarioTool::TagTest)
+    }
+
+    fn scenario_launch_ready(&self, ctx: &egui::Context, kit: usize, entry: &TagEntry, tool: ScenarioTool) -> bool {
+        let Some(kit) = self.kits.get(kit) else {
             return false;
         };
-        let Ok(context) = scenario_launch_context(source, entry) else {
+        let Some(source) = kit.source.as_ref() else {
             return false;
         };
-        let executable = tag_test_executable_for_game(Some(context.game));
-        context.kit_root.join(executable).is_file()
+        let tool_name = match tool {
+            ScenarioTool::Sapien => "sapien",
+            ScenarioTool::TagTest => "tag_test",
+        };
+        // Keyed by the source generation too, so a reload is answered afresh.
+        let key = ("scenario_launch_ready", kit.id, kit.generation, entry.key.as_str(), tool_name);
+        crate::app::shell::frame::recheck_cached(ctx, key, || scenario_launchable(source, entry, tool))
+    }
+}
+
+/// Whether `entry` can be launched in `tool` from `source`'s kit right now:
+/// it resolves to a launchable scenario and the tool's executable is there.
+fn scenario_launchable(source: &LoadedSourceData, entry: &TagEntry, tool: ScenarioTool) -> bool {
+    let Ok(context) = scenario_launch_context(source, entry) else {
+        return false;
+    };
+    match tool {
+        ScenarioTool::Sapien => {
+            context.game.sapien_takes_scenario_argument() && context.kit_root.join("sapien.exe").is_file()
+        }
+        ScenarioTool::TagTest => context
+            .kit_root
+            .join(tag_test_executable_for_game(Some(context.game)))
+            .is_file(),
     }
 }
 
@@ -555,6 +580,26 @@ mod tests {
         assert_eq!(context.scenario_file, scenario_file);
         assert_eq!(context.scenario_path, "levels\\test\\my map\\my map");
         assert_eq!(context.game, GameId::Halo3);
+    }
+
+    /// The scenario header asks whether its buttons are live every frame;
+    /// within a second the answer comes from memory, not from another stat.
+    #[test]
+    fn scenario_header_readiness_is_not_restatted_every_frame() {
+        let kit_root = std::env::temp_dir().join(format!("baboon-scenario-ready-{}", std::process::id()));
+        let tags_root = kit_root.join("tags");
+        std::fs::create_dir_all(&tags_root).unwrap();
+        let tag_test = kit_root.join(tag_test_executable_for_game(Some(GameId::Halo3)));
+        std::fs::write(&tag_test, []).unwrap();
+        let entry = scenario_entry(tags_root.join("levels").join("test").join("my map").join("my map.scenario"));
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(loaded_source(tags_root, "halo3_mcc"));
+        let ctx = egui::Context::default();
+        assert!(app.model.can_launch_scenario_in_tag_test(&ctx, 0, &entry));
+        std::fs::remove_file(&tag_test).unwrap();
+        let cached = app.model.can_launch_scenario_in_tag_test(&ctx, 0, &entry);
+        let _ = std::fs::remove_dir_all(&kit_root);
+        assert!(cached, "a second ask in the same second stats nothing");
     }
 
     /// The browser's row menu gates on this rather than on the per-entry

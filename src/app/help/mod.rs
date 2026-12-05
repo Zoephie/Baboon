@@ -30,6 +30,20 @@ pub(in crate::app) const SOUND_PLAYER_HELP_SECTION: &str = "Sound Player";
 pub(in crate::app) const BLOCK_EDITING_HELP_SECTION: &str = "Block and array editing";
 pub(in crate::app) const COMPARING_TAGS_HELP_SECTION: &str = "Comparing tags";
 
+/// `text` made literal for a SQL `LIKE ... ESCAPE '\'` pattern. Tag group
+/// and HaloScript names are full of underscores, which `LIKE` would otherwise
+/// read as "any one character".
+fn escape_like(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
 /// Help: the About and help windows, tutorials, HaloScript and field docs, tag
 /// compatibility and map names.
 pub(in crate::app) struct HelpFeature {
@@ -62,9 +76,13 @@ pub(in crate::app) enum HelpCommand {
 impl Baboon {
     pub(in crate::app) fn apply_help_command(&mut self, command: HelpCommand) {
         match command {
+            // Only a feature's About button lifts Help above dialogs. Opened
+            // any other way it is an ordinary window again, so it does not
+            // stay over every modal shown for as long as it is open.
             HelpCommand::Open(tab) => {
                 let help = self.help_window();
                 help.tab = tab;
+                help.above_dialogs = false;
             }
             HelpCommand::ShowDocSection(section) => {
                 let help = self.help_window();
@@ -82,6 +100,7 @@ impl Baboon {
                 help.tag_compat.ensure_loaded(&locate_help_docs_root());
                 help.tag_compat.focus(&source_game, &target_game, &group);
                 help.tab = HelpPanelTab::TagCompat;
+                help.above_dialogs = false;
             }
             HelpCommand::ExportTagCompatSheet => self.export_tag_compat_sheet(),
         }

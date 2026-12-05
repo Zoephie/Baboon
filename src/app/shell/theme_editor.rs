@@ -23,10 +23,9 @@ struct Picking {
     held: Option<String>,
 }
 
-/// The Theme Editor window.
-pub(in crate::app) struct ThemeEditorWindow {
-    /// The draft, or why the theme in use cannot be edited.
-    draft: Result<ThemeDraft, String>,
+/// What the editor's body keeps between frames, beside the draft it edits.
+#[derive(Default)]
+struct EditorBody {
     search: String,
     picking: Option<Picking>,
     swatches: Vec<Option<ColorPaletteSwatch>>,
@@ -36,6 +35,28 @@ pub(in crate::app) struct ThemeEditorWindow {
     confirm_overwrite: bool,
     /// The last save's outcome, or why it failed.
     message: Option<String>,
+    /// The contrast warnings, and the colours they were worked out for: they
+    /// change only when an edit does, not every frame the window draws.
+    warnings: Option<(themes::ThemeColors, Vec<themes::contrast::Warning>)>,
+}
+
+/// The contrast warnings for `colors`, from `cache`, worked out again only
+/// when they differ from the last colours asked about.
+fn cached_warnings<'a>(
+    cache: &'a mut Option<(themes::ThemeColors, Vec<themes::contrast::Warning>)>,
+    colors: &themes::ThemeColors,
+) -> &'a [themes::contrast::Warning] {
+    if cache.as_ref().is_none_or(|(seen, _)| seen != colors) {
+        *cache = Some((colors.clone(), themes::contrast::warnings(colors)));
+    }
+    cache.as_ref().map_or(&[], |(_, warnings)| warnings.as_slice())
+}
+
+/// The Theme Editor window.
+pub(in crate::app) struct ThemeEditorWindow {
+    /// The draft, or why the theme in use cannot be edited.
+    draft: Result<ThemeDraft, String>,
+    body: EditorBody,
     /// A theme chosen from the Theme menu while there are edits, until
     /// switching to it is confirmed.
     switching: Option<ThemeEntry>,
@@ -54,6 +75,9 @@ pub(in crate::app) struct ThemeEditorWindow {
     /// The rows' width when the gallery was shown, until the window has been
     /// widened by all the gallery takes.
     rows_width: Option<f32>,
+    /// The theme the preferences had chosen when last looked at, to notice
+    /// one chosen outside the editor.
+    applied_seen: Option<String>,
 }
 
 /// The gallery's width when first shown.
@@ -62,6 +86,7 @@ const GALLERY_WIDTH: f32 = 440.0;
 impl ThemeEditorWindow {
     /// An editor on the theme in use.
     pub(in crate::app) fn for_active_theme() -> Self {
+        let applied_seen = with_state(|state| state.applied_id().map(str::to_owned));
         let draft = with_state(|state| {
             let id = state
                 .applied_id()
@@ -72,12 +97,7 @@ impl ThemeEditorWindow {
         .map_err(|report| format!("The theme in use cannot be edited: {report}"));
         Self {
             draft,
-            search: String::new(),
-            picking: None,
-            swatches: Vec::new(),
-            save_as: None,
-            confirm_overwrite: false,
-            message: None,
+            body: EditorBody::default(),
             switching: None,
             previewing: false,
             gallery: super::ThemeGallery::default(),
@@ -86,12 +106,21 @@ impl ThemeEditorWindow {
             gallery_width: GALLERY_WIDTH,
             resizing: None,
             rows_width: None,
+            applied_seen,
         }
     }
 
     /// Chooses `entry` as the theme in use and edits it in place of the
     /// draft, whose edits are dropped.
     fn switch_to(&mut self, cx: &Ctx, entry: ThemeEntry) {
+        self.edit_theme(&entry);
+        cx.set_status(format!("Switched to the theme {}", entry.name));
+        cx.edit_prefs(move |prefs| super::settings::choose_theme(prefs, &entry));
+    }
+
+    /// Edits `entry` in place of the draft, whose edits are dropped, and
+    /// draws it now rather than after the preferences apply it.
+    fn edit_theme(&mut self, entry: &ThemeEntry) {
         let draft = with_state(|state| {
             ThemeDraft::open(
                 state.current_library().clone(),
@@ -105,13 +134,11 @@ impl ThemeEditorWindow {
         if let Ok(draft) = &draft {
             themes::install(draft.colors());
         }
-        cx.set_status(format!("Switched to the theme {}", entry.name));
-        cx.edit_prefs(move |prefs| super::settings::choose_theme(prefs, &entry));
         self.draft = draft;
-        self.picking = None;
-        self.save_as = None;
-        self.confirm_overwrite = false;
-        self.message = None;
+        self.body.picking = None;
+        self.body.save_as = None;
+        self.body.confirm_overwrite = false;
+        self.body.message = None;
         self.switching = None;
     }
 }
@@ -170,14 +197,37 @@ impl Dialog for ThemeEditorWindow {
         // The draft is what is drawn while the editor is open, unless the
         // Theme menu is previewing another: installing an unchanged theme
         // does nothing.
+        // An install changes egui's visuals only on the next frame, which a
+        // frame without input would never get: the gallery stayed one edit
+        // behind until the pointer moved.
         if !self.previewing
             && let Ok(draft) = &self.draft
+            && themes::install(draft.colors())
         {
-            themes::install(draft.colors());
+            ctx.request_repaint();
         }
         // The folder is read again at most once a second, so a theme added
         // while the editor is open appears in its menu.
         let entries = with_state(|state| state.entries(std::time::Instant::now()));
+        // A theme chosen outside the editor (Settings' Theme menu) is the one
+        // in use now. Left alone, the editor kept drawing its old draft over
+        // it, and its Cancel put the old colours back under the new name. An
+        // unchanged draft follows the choice; one with edits stays, and its
+        // Cancel puts back the theme in use (below). The preferences are not
+        // written: Settings already chose, perhaps for one appearance only.
+        let chosen_elsewhere = match &self.draft {
+            Ok(draft) => with_state(|state| {
+                theme_chosen_elsewhere(&mut self.applied_seen, state.applied_id(), draft.id())
+            }),
+            Err(_) => None,
+        };
+        if let Some(entry) = chosen_elsewhere
+            .and_then(|id| entries.iter().find(|entry| entry.id == id))
+            .cloned()
+            && !self.draft.as_ref().is_ok_and(ThemeDraft::is_dirty)
+        {
+            self.edit_theme(&entry);
+        }
         let mut hovered = None;
         let mut picked = None;
         let mut window = egui::Window::new("Theme Editor")
@@ -270,19 +320,7 @@ impl Dialog for ThemeEditorWindow {
                     ui.label(RichText::new(error.as_str()).color(error_text()));
                 }
                 Ok(draft) => {
-                    cancel = draw_editor(
-                        cx,
-                        ui,
-                        draft,
-                        &mut self.search,
-                        &mut self.picking,
-                        &mut self.swatches,
-                        &mut self.save_as,
-                        &mut self.confirm_overwrite,
-                        &mut self.message,
-                        &mut open,
-                        &mut saved_as,
-                    );
+                    cancel = draw_editor(cx, ui, draft, &mut self.body, &mut open, &mut saved_as);
                 }
             }
         });
@@ -320,8 +358,10 @@ impl Dialog for ThemeEditorWindow {
             None if self.previewing => {
                 with_state(|state| state.preview(None));
                 self.previewing = false;
-                if let Ok(draft) = &self.draft {
-                    themes::install(draft.colors());
+                if let Ok(draft) = &self.draft
+                    && themes::install(draft.colors())
+                {
+                    ctx.request_repaint();
                 }
             }
             None => {}
@@ -333,13 +373,39 @@ impl Dialog for ThemeEditorWindow {
         if closing_cancels_edits(open, cancel, saved_as)
             && let Ok(draft) = &self.draft
         {
-            themes::install(draft.before());
+            // The colours to put back are the theme in use: the draft's own
+            // `before` unless another theme was chosen while it was open.
+            let in_use = with_state(|state| {
+                let id = state.applied_id().filter(|id| *id != draft.id())?.to_owned();
+                ThemeDraft::open(state.current_library().clone(), &id, themes::installed()).ok()
+            })
+            .map(ThemeDraft::chosen);
+            let restored = in_use.as_ref().map_or_else(|| draft.before(), ThemeDraft::colors);
+            if themes::install(restored) {
+                ctx.request_repaint();
+            }
             if draft.is_dirty() {
                 cx.set_status("Theme edits cancelled");
             }
         }
         open && !cancel
     }
+}
+
+/// The theme the preferences chose since `seen` was last updated, when it is
+/// not the one being edited: one chosen outside the editor. A theme the
+/// editor switched to itself reaches the preferences a frame or two later and
+/// is by then the one edited, so it is not reported.
+fn theme_chosen_elsewhere(
+    seen: &mut Option<String>,
+    applied: Option<&str>,
+    editing: &str,
+) -> Option<String> {
+    if seen.as_deref() == applied {
+        return None;
+    }
+    *seen = applied.map(str::to_owned);
+    applied.filter(|applied| *applied != editing).map(str::to_owned)
 }
 
 /// Whether closing the window drops the draft's edits: closed or cancelled,
@@ -352,21 +418,17 @@ fn closing_cancels_edits(open: bool, cancel: bool, saved_as: bool) -> bool {
 
 /// The editor's body. Returns whether Cancel was pressed; `saved_as` is set
 /// when Save As closed the window.
-#[allow(clippy::too_many_arguments)]
 fn draw_editor(
     cx: &Ctx,
     ui: &mut Ui,
     draft: &mut ThemeDraft,
-    search: &mut String,
-    picking: &mut Option<Picking>,
-    swatches: &mut Vec<Option<ColorPaletteSwatch>>,
-    save_as: &mut Option<String>,
-    confirm_overwrite: &mut bool,
-    message: &mut Option<String>,
+    body: &mut EditorBody,
     open: &mut bool,
     saved_as: &mut bool,
 ) -> bool {
     let mut cancel = false;
+    let EditorBody { search, picking, swatches, save_as, confirm_overwrite, message, warnings } = body;
+    let warnings = cached_warnings(warnings, draft.colors());
     if draft.is_built_in() {
         ui.label(
             RichText::new("A built-in theme is kept with Save As, as a new theme that extends it.")
@@ -381,10 +443,9 @@ fn draw_editor(
                 .desired_width(260.0),
         );
     });
-    let warnings = themes::contrast::warnings(draft.colors());
     if !warnings.is_empty() {
         ui.label(RichText::new("Hard to read:").color(settings_warning_text()));
-        for warning in &warnings {
+        for warning in warnings {
             ui.label(RichText::new(format!("  {warning}")).color(settings_warning_text()));
         }
     }
@@ -568,18 +629,15 @@ fn draw_row(ui: &mut Ui, draft: &mut ThemeDraft, token: Token, picking: &mut Opt
                 },
             });
         }
-        let aliases: Vec<&str> = themes::aliases::of(token).collect();
-        let hover = if aliases.is_empty() {
-            token.description().to_owned()
-        } else {
-            format!("{}\nUsed as: {}", token.description(), aliases.join(", "))
-        };
+        // Built only while hovered: there are a hundred rows, drawn every frame.
         cell(
             ui,
             250.0,
             egui::Label::new(RichText::new(token.id()).monospace()).truncate(),
         )
-        .on_hover_text(hover);
+        .on_hover_ui(|ui| {
+            ui.label(token_hover(token));
+        });
         let (where_from, value) = match &state {
             RowState::Set(value) => ("set".to_owned(), value.clone()),
             RowState::Following(rule) => (
@@ -604,6 +662,17 @@ fn draw_row(ui: &mut Ui, draft: &mut ThemeDraft, token: Token, picking: &mut Opt
             draft.reset(token);
         }
     });
+}
+
+/// A row's hover text: what the token is for, and the names it is also used
+/// under.
+fn token_hover(token: Token) -> String {
+    let aliases: Vec<&str> = themes::aliases::of(token).collect();
+    if aliases.is_empty() {
+        token.description().to_owned()
+    } else {
+        format!("{}\nUsed as: {}", token.description(), aliases.join(", "))
+    }
 }
 
 /// Whether `token` matches the lowercased search `needle`: by id,
@@ -638,7 +707,7 @@ impl ThemeEditorWindow {
             .color(picked)
             .to_srgba_unmultiplied()
             .map(|channel| f32::from(channel) / 255.0);
-        self.picking = Some(Picking {
+        self.body.picking = Some(Picking {
             token: picked,
             popup: MaterialColorPopup::new(picked.id(), r, g, b, a),
             held: None,
@@ -672,6 +741,36 @@ mod tests {
             .collect();
         assert_eq!(found, [Token::StatusError]);
         assert!(!token_matches(Token::Text, "save_error"));
+    }
+
+    #[test]
+    fn contrast_warnings_follow_the_colours_they_were_worked_out_for() {
+        let mut cache = None;
+        let light = themes::BuiltIn::Light.colors();
+        let dark = themes::BuiltIn::Dark.colors();
+        assert_eq!(cached_warnings(&mut cache, &light), themes::contrast::warnings(&light).as_slice());
+        assert_eq!(cached_warnings(&mut cache, &dark), themes::contrast::warnings(&dark).as_slice());
+        assert_eq!(cache.as_ref().map(|(seen, _)| seen), Some(&dark));
+    }
+
+    /// A theme chosen in Settings while the editor is open is noticed once;
+    /// one the editor switched to itself is not, even though the preferences
+    /// only catch up with it a frame later.
+    #[test]
+    fn a_theme_chosen_outside_the_editor_is_noticed_once() {
+        let mut seen = Some("dark".to_owned());
+        assert_eq!(theme_chosen_elsewhere(&mut seen, Some("dark"), "dark"), None);
+        assert_eq!(
+            theme_chosen_elsewhere(&mut seen, Some("light"), "dark"),
+            Some("light".to_owned()),
+            "chosen in Settings"
+        );
+        assert_eq!(theme_chosen_elsewhere(&mut seen, Some("light"), "dark"), None, "only once");
+
+        // The editor's own switch: the draft moves first, the preferences after.
+        let mut seen = Some("dark".to_owned());
+        assert_eq!(theme_chosen_elsewhere(&mut seen, Some("dark"), "warm"), None);
+        assert_eq!(theme_chosen_elsewhere(&mut seen, Some("warm"), "warm"), None);
     }
 
     #[test]

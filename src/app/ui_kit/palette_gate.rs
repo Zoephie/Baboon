@@ -16,11 +16,14 @@ const ALLOWED_FOLDERS: &[(&str, &str)] = &[
 
 const CONSTRUCTORS: &[&str] = &[
     "from_rgb",
+    "from_rgb_additive",
     "from_rgba_unmultiplied",
+    "from_rgba_unmultiplied_const",
     "from_rgba_premultiplied",
     "from_gray",
     "from_white_alpha",
     "from_black_alpha",
+    "from_additive_luminance",
     "from_hex",
 ];
 
@@ -29,7 +32,7 @@ const CONSTRUCTORS: &[&str] = &[
 const NAMED: &[&str] = &[
     "RED", "GREEN", "BLUE", "YELLOW", "GRAY", "DARK_GRAY", "LIGHT_GRAY", "LIGHT_BLUE",
     "DARK_RED", "LIGHT_RED", "LIGHT_GREEN", "DARK_GREEN", "DARK_BLUE", "GOLD", "KHAKI",
-    "BROWN", "ORANGE", "LIGHT_YELLOW",
+    "BROWN", "ORANGE", "LIGHT_YELLOW", "CYAN", "MAGENTA", "PURPLE", "DEBUG_COLOR",
 ];
 
 const THEME_READS: &[&str] = &["is_dark_mode()", "visuals().dark_mode", "visuals.dark_mode"];
@@ -46,16 +49,7 @@ fn is_literal(arg: &str) -> bool {
 /// The lines (1-based) of `source` holding a colour or theme branch that
 /// belongs in the style module.
 fn offending_lines(source: &str) -> Vec<usize> {
-    // The scan stops at an inline test module, `mod tests {`; a one-line
-    // `mod fixture;` behind `#[cfg(test)]` is no reason to stop.
-    let inline_tests = source.match_indices("#[cfg(test)]\nmod ").find(|(start, _)| {
-        let line = &source[start + "#[cfg(test)]\n".len()..];
-        line[..line.find('\n').unwrap_or(line.len())].trim_end().ends_with('{')
-    });
-    let source = match inline_tests {
-        Some((tests, _)) => &source[..tests],
-        None => source,
-    };
+    let source = &without_inline_test_modules(source);
     let lines: Vec<&str> = source.split('\n').collect();
     let line_of = |offset: usize| source[..offset].matches('\n').count() + 1;
     let marked = |line: usize| {
@@ -89,6 +83,90 @@ fn offending_lines(source: &str) -> Vec<usize> {
     found.sort_unstable();
     found.dedup();
     found
+}
+
+/// `source` with each inline test module, `#[cfg(test)] mod tests { .. }`,
+/// blanked to its newlines, so line numbers hold. Only the module's own
+/// braces are skipped: product code after it is still scanned. A one-line
+/// `mod fixture;` behind `#[cfg(test)]` is not a module body.
+fn without_inline_test_modules(source: &str) -> String {
+    let mut out = source.as_bytes().to_vec();
+    let marker = "#[cfg(test)]\nmod ";
+    let mut from = 0;
+    while let Some(found) = source[from..].find(marker) {
+        let start = from + found;
+        let header = &source[start + marker.len()..];
+        let line = &header[..header.find('\n').unwrap_or(header.len())];
+        if !line.trim_end().ends_with('{') {
+            from = start + marker.len();
+            continue;
+        }
+        let open = start + marker.len() + line.rfind('{').unwrap_or(0);
+        let end = matching_brace(source, open).map_or(source.len(), |close| close + 1);
+        for byte in &mut out[start..end] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+        from = end;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The offset of the `}` closing the `{` at `open`, past braces inside
+/// strings, character literals and line comments.
+fn matching_brace(source: &str, open: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut depth = 0usize;
+    let mut at = open;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            b'/' if bytes.get(at + 1) == Some(&b'/') => {
+                at += source[at..].find('\n').unwrap_or(source.len() - at);
+                continue;
+            }
+            b'r' if matches!(bytes.get(at + 1), Some(b'"' | b'#'))
+                && !bytes[at.saturating_sub(1)].is_ascii_alphanumeric() =>
+            {
+                let hashes = bytes[at + 1..].iter().take_while(|&&byte| byte == b'#').count();
+                if bytes.get(at + 1 + hashes) == Some(&b'"') {
+                    let closing = format!("\"{}", "#".repeat(hashes));
+                    let body = at + 2 + hashes;
+                    at = source[body..].find(&closing).map_or(source.len(), |end| body + end + closing.len());
+                    continue;
+                }
+            }
+            b'"' => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'\'' => {
+                // A character literal, not a lifetime: `'{'` or `'\''`.
+                if bytes.get(at + 1) == Some(&b'\\') {
+                    // Past the backslash and the character it escapes.
+                    let body = (at + 3).min(source.len());
+                    at = source[body..].find('\'').map_or(source.len(), |end| body + end + 1);
+                    continue;
+                }
+                if bytes.get(at + 2) == Some(&b'\'') {
+                    at += 3;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    None
 }
 
 /// Whether `relative` (a path under `src/app`) is held to the rule: every
@@ -153,9 +231,16 @@ let l = if is_dark_mode() { a } else { b };
 #[cfg(test)]
 mod tests {
     let m = Color32::from_rgb(1, 2, 3);
+    let s = \"}\";
 }
+let n = Color32::PURPLE;
+const O: Color32 = Color32::from_rgba_unmultiplied_const(255, 0, 0, 40);
+let p = Color32::from_rgb_additive(1, 2, 3);
+let q = Color32::from_additive_luminance(9);
 ";
-    assert_eq!(offending_lines(source), vec![1, 2, 5, 6, 13, 14, 17]);
+    // Code after the test module is scanned too: a test module that ends
+    // the scan hid it.
+    assert_eq!(offending_lines(source), vec![1, 2, 5, 6, 13, 14, 17, 23, 24, 25, 26]);
 }
 
 /// The rest of `ui_kit` is held to the rule too: only the style module and

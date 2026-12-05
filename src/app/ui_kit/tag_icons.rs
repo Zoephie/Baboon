@@ -1,5 +1,5 @@
-//! Embedded tag-group icon lookup and display-scale selection.
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
+//! Tag-group icons: which icon each group draws as in its game, and each
+//! recoloured in the theme's text colour and darkened to read on light panels.
 
 use super::*;
 use std::fmt::Write as _;
@@ -33,15 +33,15 @@ pub(in crate::app) const ARMATURE_ICON: TagIcon = tag_icon!("armature");
 /// Material effects, for a collision material named on its own.
 pub(in crate::app) const MATERIAL_EFFECTS_ICON: TagIcon = tag_icon!("material_effects");
 
+/// A group as its FOURCC and its name.
+type IconGroup = (&'static [u8; 4], &'static str);
+
 /// Each icon with the groups it stands for, each as its FOURCC and the
 /// group's name. A FOURCC alone is not enough: games reuse them for other
 /// groups (`gldf` is Halo 2's `chocolate_mountain` but Reach's
 /// `cheap_light`), so a group takes an icon only where its game gives the
 /// FOURCC that name. Halo CE's `mode` is named `model` there, and draws as
 /// the render model it is.
-/// A group as its FOURCC and its name.
-type IconGroup = (&'static [u8; 4], &'static str);
-
 const GROUP_ICONS: &[(TagIcon, &[IconGroup])] = &[
     (
         tag_icon!("light_volume"),
@@ -232,6 +232,18 @@ pub(in crate::app) fn tag_icon(group_tag: Option<u32>, game: Option<GameId>) -> 
     let (Some(group_tag), Some(game)) = (group_tag, game) else {
         return DEFAULT_ICON;
     };
+    // Asked for by every tree row every frame, and a function of bundled
+    // data alone: looked up once per group and game.
+    TAG_ICONS.with(|icons| {
+        *icons
+            .borrow_mut()
+            .entry((group_tag, game))
+            .or_insert_with(|| look_up_tag_icon(group_tag, game))
+    })
+}
+
+/// [`tag_icon`] worked out from the game's definitions.
+fn look_up_tag_icon(group_tag: u32, game: GameId) -> TagIcon {
     let groups = crate::app::help::bundled_group_hierarchy(Some(game));
     let Some(name) = groups.name(group_tag) else {
         return DEFAULT_ICON;
@@ -286,11 +298,12 @@ pub(in crate::app) fn tag_icon_image(
     // panel, the deepest they sit on.
     let backdrop = icon_backdrop().map(|on| [on.r(), on.g(), on.b()]);
     if icon.svg.contains("currentColor") || backdrop.is_some() {
-        let [r, g, b, _] = text_dark().to_array();
+        let (ink, alpha) = icon_ink(text_dark());
+        let [r, g, b, _] = ink.to_array();
         let on = backdrop.map_or(String::new(), |[r, g, b]| format!("-on{r:02x}{g:02x}{b:02x}"));
         let uri = format!("{}-rgb{r:02x}{g:02x}{b:02x}{on}.svg", uri.trim_end_matches(".svg"));
         super::recoloured_icons::note_recoloured_uri(&uri);
-        return egui::Image::from_bytes(uri, themed_tag_icon_bytes(icon, [r, g, b], backdrop));
+        return egui::Image::from_bytes(uri, themed_tag_icon_bytes(icon, [r, g, b], backdrop)).tint(alpha);
     }
     egui::Image::from_bytes(uri, icon.svg.as_bytes())
 }
@@ -321,7 +334,8 @@ pub(in crate::app) fn tag_icon_image_in(
     color: egui::Color32,
 ) -> egui::Image<'static> {
     let uri = tag_icon_uri_for_pixels_per_point_and_size(icon.name, ctx.pixels_per_point(), size);
-    let [r, g, b, _] = color.to_array();
+    let (ink, alpha) = icon_ink(color);
+    let [r, g, b, _] = ink.to_array();
     let bytes = COLORED_SVGS.with(|cache| {
         cache
             .borrow_mut()
@@ -344,7 +358,7 @@ pub(in crate::app) fn tag_icon_image_in(
     });
     let uri = format!("{}-in{r:02x}{g:02x}{b:02x}.svg", uri.trim_end_matches(".svg"));
     super::recoloured_icons::note_recoloured_uri(&uri);
-    egui::Image::from_bytes(uri, bytes)
+    egui::Image::from_bytes(uri, bytes).tint(alpha)
 }
 
 /// Each tag icon in the theme: its text colour, and the backdrop its own
@@ -354,7 +368,9 @@ type ThemedIconBytes = std::cell::RefCell<
 >;
 
 /// `icon` with `currentColor` as `rgb`, and, given a `backdrop`, each of its
-/// own colours darkened until it reads against that backdrop.
+/// own colours darkened until it reads against that backdrop. The ink is
+/// left as it is, as button icons leave theirs, so the icon never draws
+/// darker than the text beside it.
 fn themed_tag_icon_bytes(
     icon: TagIcon,
     rgb: [u8; 3],
@@ -366,15 +382,15 @@ fn themed_tag_icon_bytes(
             .entry((icon.name, rgb, backdrop))
             .or_insert_with(|| {
                 let [r, g, b] = rgb;
-                let svg = icon
-                    .svg
-                    .replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}"));
-                match backdrop {
-                    Some(backdrop) => darken_hex_colors(&svg, backdrop),
-                    None => svg,
-                }
-                .into_bytes()
-                .into()
+                // Darkened before the ink goes in, so only the icon's own
+                // colours are.
+                let own = match backdrop {
+                    Some(backdrop) => darken_hex_colors(icon.svg, backdrop),
+                    None => icon.svg.to_owned(),
+                };
+                own.replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}"))
+                    .into_bytes()
+                    .into()
             })
             .clone()
     })
@@ -497,10 +513,24 @@ fn tag_icon_uri_for_pixels_per_point_and_size(
     format!("bytes://baboon_tag_icons/{icon}-dpi{dpi}-{pixels}px.svg")
 }
 
+std::thread_local! {
+    static COLORED_SVGS: ColoredIconBytes = Default::default();
+    static THEMED_SVGS: ThemedIconBytes = Default::default();
+    static TAG_ICONS: std::cell::RefCell<std::collections::HashMap<(u32, GameId), TagIcon>> =
+        Default::default();
+}
+
+/// Empties the recoloured tag icons, for a theme that changed colours. Their
+/// URIs carry their colours; the images egui made from them are forgotten
+/// through [`super::recoloured_icons::note_recoloured_uri`].
+pub(super) fn forget_tag_icon_svgs() {
+    COLORED_SVGS.with(|cache| cache.borrow_mut().clear());
+    THEMED_SVGS.with(|cache| cache.borrow_mut().clear());
+}
+
 #[cfg(test)]
 mod tests {
-    //! Unit tests for tag-group icon selection.
-    //! It owns test-only characterization and does not participate in runtime application behavior.
+    //! Which icon each group takes, and how icons are recoloured.
 
     use super::*;
 
@@ -692,6 +722,20 @@ mod tests {
         assert!(!std::str::from_utf8(&dark).unwrap().contains("currentColor"));
     }
 
+    /// In light mode only an icon's own colours are darkened: its ink, the
+    /// theme's text colour, stays as the theme wrote it, even one too faint
+    /// to reach 3:1 on the backdrop.
+    #[test]
+    fn light_mode_leaves_a_tag_icons_ink_undarkened() {
+        let icon = tag_icon!("default_tag");
+        assert!(icon.svg.contains("currentColor"));
+        let backdrop = [235, 229, 224];
+        let faint = [0xC8, 0xC8, 0xC8];
+        assert!(contrast(faint, backdrop) < ICON_CONTRAST);
+        let svg = themed_tag_icon_bytes(icon, faint, Some(backdrop));
+        assert!(std::str::from_utf8(&svg).unwrap().contains("#c8c8c8"));
+    }
+
     /// Every `#RRGGBB` an icon paints with, fills, strokes and gradient
     /// stops alike: the colours [`darken_hex_colors`] changes.
     fn painted_colors(svg: &str) -> Vec<[u8; 3]> {
@@ -824,17 +868,4 @@ mod tests {
         assert!(low.contains("dpi100"));
         assert!(high.contains("dpi200"));
     }
-}
-
-std::thread_local! {
-    static COLORED_SVGS: ColoredIconBytes = Default::default();
-    static THEMED_SVGS: ThemedIconBytes = Default::default();
-}
-
-/// Empties the recoloured tag icons, for a theme that changed colours. Their
-/// URIs carry their colours; the images egui made from them are forgotten
-/// through [`super::recoloured_icons::note_recoloured_uri`].
-pub(super) fn forget_tag_icon_svgs() {
-    COLORED_SVGS.with(|cache| cache.borrow_mut().clear());
-    THEMED_SVGS.with(|cache| cache.borrow_mut().clear());
 }

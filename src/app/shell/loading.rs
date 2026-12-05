@@ -27,21 +27,27 @@ const LOADING_INNER_SVG: &str = include_root_str!("assets/loading/loading-inner.
 const LOADING_OUTER_SVG: &str = include_root_str!("assets/loading/loading-outer.svg");
 
 /// The artwork's colours in the installed theme, and its backdrop's
-/// opacity: what the recoloured SVGs and their URIs are keyed by.
+/// opacity: what the recoloured SVGs and their URIs are keyed by. Held as
+/// colours, not text, so asking whether the theme changed formats nothing.
+#[derive(Clone, Copy, PartialEq)]
 struct LoadingColors {
-    primary: String,
-    secondary: String,
-    lines: String,
+    primary: Color32,
+    secondary: Color32,
+    lines: Color32,
     background_opacity: &'static str,
+}
+
+/// `color` as the artwork spells its colours: `#RRGGBB`, upper case.
+fn svg_hex(color: Color32) -> String {
+    format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())
 }
 
 impl LoadingColors {
     fn installed() -> Self {
-        let hex = |color: Color32| format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
         Self {
-            primary: hex(loading_primary()),
-            secondary: hex(loading_secondary()),
-            lines: hex(loading_lines()),
+            primary: loading_primary(),
+            secondary: loading_secondary(),
+            lines: loading_lines(),
             // fixed: the backdrop's opacity follows the appearance; it is not a colour
             background_opacity: if is_dark_mode() {
                 SOURCE_BACKGROUND_OPACITY
@@ -56,9 +62,9 @@ impl LoadingColors {
     fn key(&self) -> String {
         format!(
             "{}{}{}-{}",
-            &self.primary[1..],
-            &self.secondary[1..],
-            &self.lines[1..],
+            &svg_hex(self.primary)[1..],
+            &svg_hex(self.secondary)[1..],
+            &svg_hex(self.lines)[1..],
             self.background_opacity
         )
     }
@@ -66,34 +72,127 @@ impl LoadingColors {
 
 /// `source` drawn in `colors`. The semantic classes in the SVGs document
 /// which artwork uses each colour.
+///
+/// One pass over the source: replacing the tokens one after another let a
+/// theme colour equal to a later token (a primary of `#808080`, say) be
+/// replaced again, drawing the primary arcs in the secondary colour.
 fn recoloured_loading_svg(source: &str, colors: &LoadingColors) -> String {
-    source
-        .replace(SOURCE_PRIMARY, &colors.primary)
-        .replace(SOURCE_SECONDARY, &colors.secondary)
-        .replace(
-            &format!("fill-opacity=\"{SOURCE_BACKGROUND_OPACITY}\""),
-            &format!("fill-opacity=\"{}\"", colors.background_opacity),
-        )
-        .replace(SOURCE_LINES, &colors.lines)
+    let swaps = [
+        (SOURCE_PRIMARY.to_owned(), svg_hex(colors.primary)),
+        (SOURCE_SECONDARY.to_owned(), svg_hex(colors.secondary)),
+        (SOURCE_LINES.to_owned(), svg_hex(colors.lines)),
+        (
+            format!("fill-opacity=\"{SOURCE_BACKGROUND_OPACITY}\""),
+            format!("fill-opacity=\"{}\"", colors.background_opacity),
+        ),
+    ];
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some((at, from, to)) = swaps
+        .iter()
+        .filter_map(|(from, to)| rest.find(from.as_str()).map(|at| (at, from, to)))
+        .min_by_key(|(at, _, _)| *at)
+    {
+        out.push_str(&rest[..at]);
+        out.push_str(to);
+        rest = &rest[at + from.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
-/// `source` in the installed theme, made once per theme and part.
-fn themed_svg(source: &'static str, colors: &LoadingColors) -> std::sync::Arc<[u8]> {
-    // By source and theme colours, the SVG made from them.
-    type Made = std::collections::HashMap<(usize, String), std::sync::Arc<[u8]>>;
-    std::thread_local! {
-        static MADE: std::cell::RefCell<Made> =
-            std::cell::RefCell::new(std::collections::HashMap::new());
+/// The artwork recoloured for one theme, made once per theme rather than per
+/// spinner per frame.
+struct ThemedArt {
+    colors: LoadingColors,
+    key: String,
+    background: std::sync::Arc<[u8]>,
+    outer: std::sync::Arc<[u8]>,
+    inner: std::sync::Arc<[u8]>,
+    /// The raster sizes and display scales its URIs were made at, so they can
+    /// be forgotten when the theme changes.
+    rasters: Vec<(u32, f32)>,
+}
+
+const LOADING_PARTS: [&str; 3] = ["background", "outer", "inner"];
+
+impl ThemedArt {
+    fn new(colors: LoadingColors) -> Self {
+        let svg = |source: &str| -> std::sync::Arc<[u8]> {
+            recoloured_loading_svg(source, &colors).into_bytes().into()
+        };
+        Self {
+            colors,
+            key: colors.key(),
+            background: svg(LOADING_BACKGROUND_SVG),
+            outer: svg(LOADING_OUTER_SVG),
+            inner: svg(LOADING_INNER_SVG),
+            rasters: Vec::new(),
+        }
     }
-    let key = (source.as_ptr() as usize, colors.key());
-    MADE.with(|made| {
-        let mut made = made.borrow_mut();
-        // One theme's artwork at a time.
-        made.retain(|(_, theme), _| *theme == key.1);
-        made.entry(key)
-            .or_insert_with(|| recoloured_loading_svg(source, colors).into_bytes().into())
-            .clone()
-    })
+
+    /// Every image URI this theme's artwork has been drawn under.
+    fn uris(&self) -> Vec<String> {
+        self.rasters
+            .iter()
+            .flat_map(|&(raster_pixels, pixels_per_point)| {
+                LOADING_PARTS.map(|part| {
+                    loading_image_uri(part, &self.key, raster_pixels, pixels_per_point)
+                })
+            })
+            .collect()
+    }
+}
+
+/// Make `slot` hold the artwork for `colors`, and note the raster it is about
+/// to be drawn at. Returns the URIs of the theme it replaced, if any.
+fn refresh_themed_art(
+    slot: &mut Option<ThemedArt>,
+    colors: LoadingColors,
+    raster: (u32, f32),
+) -> (&ThemedArt, Vec<String>) {
+    let mut stale = Vec::new();
+    if slot.as_ref().is_some_and(|art| art.colors != colors)
+        && let Some(old) = slot.take()
+    {
+        stale = old.uris();
+    }
+    let art = slot.get_or_insert_with(|| ThemedArt::new(colors));
+    if !art.rasters.contains(&raster) {
+        art.rasters.push(raster);
+    }
+    (art, stale)
+}
+
+/// The three parts' image URIs and bytes in the installed theme, at
+/// `raster_pixels`. The images of a theme that is no longer installed are
+/// forgotten: egui keeps every (uri, size) rasterization for the life of the
+/// process, and each step of dragging a `loading.*` colour in the Theme
+/// Editor is another theme.
+fn themed_loading_parts(
+    ctx: &egui::Context,
+    raster_pixels: u32,
+    pixels_per_point: f32,
+) -> [(String, std::sync::Arc<[u8]>); 3] {
+    std::thread_local! {
+        static ART: std::cell::RefCell<Option<ThemedArt>> = const { std::cell::RefCell::new(None) };
+    }
+    let colors = LoadingColors::installed();
+    let (parts, stale) = ART.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let (art, stale) = refresh_themed_art(&mut slot, colors, (raster_pixels, pixels_per_point));
+        let uri = |part| loading_image_uri(part, &art.key, raster_pixels, pixels_per_point);
+        let parts = [
+            (uri(LOADING_PARTS[0]), art.background.clone()),
+            (uri(LOADING_PARTS[1]), art.outer.clone()),
+            (uri(LOADING_PARTS[2]), art.inner.clone()),
+        ];
+        (parts, stale)
+    });
+    for uri in &stale {
+        ctx.forget_image(uri);
+    }
+    parts
 }
 
 /// The pixel size to rasterize artwork drawn `size` points wide at.
@@ -116,20 +215,16 @@ fn loading_image_uri(part: &str, theme: &str, raster_pixels: u32, pixels_per_poi
 }
 
 fn paint_loading_art(ui: &Ui, rect: egui::Rect, include_background: bool) {
-    let colors = LoadingColors::installed();
-    let theme = &colors.key();
     let size = rect.width().min(rect.height());
     let pixels_per_point = ui.ctx().pixels_per_point();
     let raster_pixels = loading_raster_pixels(size, pixels_per_point);
     let raster_size = Vec2::splat(raster_pixels as f32 / pixels_per_point);
+    let [background, outer, inner] = themed_loading_parts(ui.ctx(), raster_pixels, pixels_per_point);
 
     if include_background {
-        egui::Image::from_bytes(
-            loading_image_uri("background", theme, raster_pixels, pixels_per_point),
-            egui::load::Bytes::Shared(themed_svg(LOADING_BACKGROUND_SVG, &colors)),
-        )
-        .fit_to_exact_size(raster_size)
-        .paint_at(ui, rect);
+        egui::Image::from_bytes(background.0, egui::load::Bytes::Shared(background.1))
+            .fit_to_exact_size(raster_size)
+            .paint_at(ui, rect);
     }
 
     let seconds = ui.input(|input| input.time) as f32;
@@ -137,21 +232,15 @@ fn paint_loading_art(ui: &Ui, rect: egui::Rect, include_background: bool) {
         .rem_euclid(std::f32::consts::TAU);
     let center = Vec2::splat(0.5);
 
-    egui::Image::from_bytes(
-        loading_image_uri("outer", theme, raster_pixels, pixels_per_point),
-        egui::load::Bytes::Shared(themed_svg(LOADING_OUTER_SVG, &colors)),
-    )
-    .fit_to_exact_size(raster_size)
-    .rotate(angle, center)
-    .paint_at(ui, rect);
+    egui::Image::from_bytes(outer.0, egui::load::Bytes::Shared(outer.1))
+        .fit_to_exact_size(raster_size)
+        .rotate(angle, center)
+        .paint_at(ui, rect);
 
-    egui::Image::from_bytes(
-        loading_image_uri("inner", theme, raster_pixels, pixels_per_point),
-        egui::load::Bytes::Shared(themed_svg(LOADING_INNER_SVG, &colors)),
-    )
-    .fit_to_exact_size(raster_size)
-    .rotate(-angle, center)
-    .paint_at(ui, rect);
+    egui::Image::from_bytes(inner.0, egui::load::Bytes::Shared(inner.1))
+        .fit_to_exact_size(raster_size)
+        .rotate(-angle, center)
+        .paint_at(ui, rect);
 
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(16));
@@ -268,5 +357,51 @@ mod tests {
                 rasters.len()
             );
         }
+    }
+
+
+    /// A theme colour that equals a later token is not replaced again: a
+    /// primary of the artwork's own secondary grey stays the primary.
+    #[test]
+    fn a_theme_colour_equal_to_a_later_token_is_not_recoloured_twice() {
+        let colors = LoadingColors {
+            primary: Color32::from_rgb(0x80, 0x80, 0x80),
+            secondary: Color32::from_rgb(0x40, 0x40, 0x40),
+            lines: Color32::from_rgb(0x12, 0x34, 0x56),
+            background_opacity: SOURCE_BACKGROUND_OPACITY,
+        };
+        let source = format!("p {SOURCE_PRIMARY} s {SOURCE_SECONDARY} l {SOURCE_LINES}");
+        assert_eq!(
+            recoloured_loading_svg(&source, &colors),
+            "p #808080 s #404040 l #123456"
+        );
+    }
+
+    /// Changing the theme hands back every URI the old theme's artwork was
+    /// drawn under, so its images can be forgotten; the same theme hands back
+    /// nothing.
+    #[test]
+    fn a_theme_change_releases_the_old_themes_images() {
+        let dark = LoadingColors {
+            primary: Color32::from_rgb(0xBF, 0xBF, 0xBF),
+            secondary: Color32::from_rgb(0x80, 0x80, 0x80),
+            lines: Color32::from_rgb(0x40, 0x40, 0x40),
+            background_opacity: SOURCE_BACKGROUND_OPACITY,
+        };
+        let edited = LoadingColors {
+            primary: Color32::from_rgb(0xC0, 0xBF, 0xBF),
+            ..dark
+        };
+        let mut slot = None;
+        let (_, stale) = refresh_themed_art(&mut slot, dark, (512, 1.0));
+        assert!(stale.is_empty());
+        let (_, stale) = refresh_themed_art(&mut slot, dark, (862, 1.5));
+        assert!(stale.is_empty(), "the same theme forgets nothing");
+        let old_key = dark.key();
+        let (art, stale) = refresh_themed_art(&mut slot, edited, (512, 1.0));
+        assert_eq!(art.key, edited.key());
+        assert_eq!(stale.len(), 6, "three parts at each of two rasters");
+        assert!(stale.contains(&loading_image_uri("outer", &old_key, 862, 1.5)));
+        assert!(stale.contains(&loading_image_uri("background", &old_key, 512, 1.0)));
     }
 }

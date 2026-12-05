@@ -61,7 +61,7 @@ impl CompatVerdict {
             Self::HardBlocked => "cannot be converted",
             Self::Unknown => "not known to this version of Baboon; treat it as lost",
             Self::SourceOnly => "dropped — the target has no such field",
-            Self::OptionLoss => "some options have no counterpart",
+            Self::OptionLoss => "some values or options may not fit in the target",
             Self::TypeChangedSafe => "the same value, re-encoded",
             Self::RenamedProvable => "renamed, and the rename is recorded",
             Self::TargetOnly => "left at its default — the source has no such field",
@@ -272,8 +272,12 @@ impl TagCompatUiState {
     }
 
     pub(in crate::app) fn refresh(&mut self) {
-        let query = (self.pair, self.losses_only, self.search.clone());
-        if self.last_query.as_ref() != Some(&query) {
+        // Compared in place: this runs every frame the tab is drawn.
+        let unchanged = self.last_query.as_ref().is_some_and(|(pair, losses_only, search)| {
+            *pair == self.pair && *losses_only == self.losses_only && *search == self.search
+        });
+        if !unchanged {
+            let query = (self.pair, self.losses_only, self.search.clone());
             let CompatDatabase::Loaded(connection) = &self.database else {
                 return;
             };
@@ -300,14 +304,17 @@ impl TagCompatUiState {
             }
         }
 
-        let Some(group) = self.selected_group.clone() else {
+        let Some(group) = self.selected_group.as_deref() else {
             self.fields.clear();
             return;
         };
-        let key = (self.pair, group.clone(), self.losses_only);
-        if self.last_group.as_ref() == Some(&key) {
+        if self.last_group.as_ref().is_some_and(|(pair, last, losses_only)| {
+            *pair == self.pair && last == group && *losses_only == self.losses_only
+        }) {
             return;
         }
+        let group = group.to_owned();
+        let key = (self.pair, group.clone(), self.losses_only);
         let CompatDatabase::Loaded(connection) = &self.database else {
             return;
         };
@@ -370,7 +377,7 @@ fn csv_row(cells: &[&str]) -> String {
     cells
         .iter()
         .map(|cell| {
-            if cell.contains([',', '"', '\n']) {
+            if cell.contains([',', '"', '\n', '\r']) {
                 format!("\"{}\"", cell.replace('"', "\"\""))
             } else {
                 (*cell).to_owned()
@@ -437,7 +444,7 @@ fn query_groups(
          FROM groups
          WHERE pair_id=?1
            AND (?2=0 OR verdict NOT IN ({}))
-           AND (?3='' OR group_name LIKE '%'||?3||'%')
+           AND (?3='' OR group_name LIKE '%'||?3||'%' ESCAPE '\\')
          ORDER BY group_name",
         lossless_verdict_sql(),
     );
@@ -445,7 +452,7 @@ fn query_groups(
         .prepare(&sql)
         .map_err(|error| error.to_string())?;
     let rows = statement
-        .query_map(params![pair, losses_only as i64, search.trim()], |row| {
+        .query_map(params![pair, losses_only as i64, super::escape_like(search.trim())], |row| {
             Ok(CompatGroupRow {
                 group: row.get(0)?,
                 verdict: CompatVerdict::parse(&row.get::<_, String>(1)?),
@@ -790,5 +797,35 @@ mod tests {
             ]
         );
         assert_eq!(query_groups(&connection, 1, false, "").unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_cell_holding_a_carriage_return_is_quoted() {
+        assert_eq!(csv_row(&["a\rb", "c"]), "\"a\rb\",c");
+    }
+
+    #[test]
+    fn the_group_filter_matches_an_underscore_literally() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE groups (pair_id INTEGER, group_name TEXT, verdict TEXT,
+                 size_diff_structs INTEGER, source_only_fields INTEGER,
+                 target_only_fields INTEGER, blocked_reason TEXT);
+             INSERT INTO groups VALUES (1, 'sound_looping', 'identical', 0, 0, 0, NULL);
+             INSERT INTO groups VALUES (1, 'soundXlooping', 'identical', 0, 0, 0, NULL);
+             INSERT INTO groups VALUES (1, 'sound%looping', 'identical', 0, 0, 0, NULL);",
+            )
+            .unwrap();
+        let names = |search: &str| -> Vec<String> {
+            query_groups(&connection, 1, false, search)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.group)
+                .collect()
+        };
+        assert_eq!(names("sound_looping"), ["sound_looping"]);
+        assert_eq!(names("sound%"), ["sound%looping"]);
+        assert_eq!(names("looping").len(), 3);
     }
 }

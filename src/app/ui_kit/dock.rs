@@ -30,10 +30,14 @@ pub(in crate::app) struct SidebarSplit {
 
 /// The sidebar's width for a page `page_width` wide: as asked, but never
 /// narrower than its least, nor so wide the main card goes below its own.
+/// A page too narrow for both minimums gives the sidebar what is left after
+/// the handle, and the main card collapses to nothing rather than starting
+/// left of the page.
 pub(in crate::app) fn clamp_sidebar_width(width: f32, page_width: f32, limits: SidebarLimits) -> f32 {
     let widest = (page_width - limits.min_main - limits.gap).min(limits.max);
     let width = if width.is_finite() { width } else { limits.min };
-    width.min(widest).max(limits.min)
+    let room = (page_width - limits.gap).max(0.0);
+    width.min(widest).max(limits.min).min(room)
 }
 
 /// Splits `area` into the main card, the handle and a sidebar `width` wide.
@@ -44,7 +48,7 @@ pub(in crate::app) fn split_sidebar(area: Rect, width: f32, limits: SidebarLimit
         egui::pos2(sidebar.left() - limits.gap, area.top()),
         egui::pos2(sidebar.left(), area.bottom()),
     );
-    let main = Rect::from_min_max(area.min, egui::pos2(handle.left(), area.bottom()));
+    let main = Rect::from_min_max(area.min, egui::pos2(handle.left().max(area.left()), area.bottom()));
     SidebarSplit {
         main,
         handle,
@@ -133,5 +137,16 @@ mod tests {
         assert_eq!(split.sidebar, Rect::from_min_max(egui::pos2(710.0, 20.0), egui::pos2(1010.0, 520.0)));
         assert_eq!(split.handle, Rect::from_min_max(egui::pos2(702.0, 20.0), egui::pos2(710.0, 520.0)));
         assert_eq!(split.main, Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(702.0, 520.0)));
+    }
+
+    #[test]
+    fn a_page_too_narrow_for_both_minimums_collapses_the_main_card_inside_the_page() {
+        assert_eq!(clamp_sidebar_width(400.0, 100.0, LIMITS), 92.0);
+        let area = Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(110.0, 520.0));
+        let split = split_sidebar(area, 400.0, LIMITS);
+        assert_eq!(split.sidebar, Rect::from_min_max(egui::pos2(18.0, 20.0), egui::pos2(110.0, 520.0)));
+        assert_eq!(split.handle, Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(18.0, 520.0)));
+        assert_eq!(split.main.width(), 0.0);
+        assert!(split.main.left() >= area.left());
     }
 }

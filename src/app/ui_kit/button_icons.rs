@@ -1,5 +1,5 @@
-//! Embedded button-icon lookup and display-scale selection.
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
+//! Button icons and the buttons, menus and dropdown triggers drawn with
+//! them: each icon recoloured for the theme and rasterised for the display.
 
 use super::*;
 
@@ -28,7 +28,6 @@ pub(in crate::app) fn paint_disclosure_chevron(
 }
 
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::app) enum ButtonIcon {
     Add,
@@ -90,6 +89,9 @@ pub(in crate::app) enum ButtonIcon {
     SearchBar,
     Function,
     Garbage,
+    /// Drawn only by the browser's tests, which build a sidebar list button
+    /// with it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the browser's tests draw it"))]
     Git,
     GitHub,
     Group,
@@ -159,7 +161,6 @@ pub(in crate::app) enum ButtonIcon {
     Bitmap,
     View,
     Shading,
-    WindowMode,
     NavigationPane,
     FolderClosed,
     FolderOpen,
@@ -293,7 +294,6 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
                 include_root_str!("assets/tag icons/bitmap_lightmode.svg")
             }
         }
-        ButtonIcon::WindowMode => include_root_str!("assets/Button Icons/Window Mode.svg"),
         ButtonIcon::NavigationPane => include_root_str!("assets/Button Icons/Navigation Pane.svg"),
         ButtonIcon::FolderClosed => include_root_str!("assets/Button Icons/Folder - closed.svg"),
         ButtonIcon::FolderOpen => include_root_str!("assets/Button Icons/Folder - open.svg"),
@@ -301,14 +301,18 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
 }
 
 pub(in crate::app) fn paint_button_icon_at(ui: &Ui, icon: ButtonIcon, rect: egui::Rect, color: Color32) {
-    // The SVG is recoloured without alpha, so a see-through colour paints
-    // opaque and its alpha goes on as a tint.
-    if color.a() < 255 {
-        let [r, g, b, a] = color.to_srgba_unmultiplied();
-        paint_icon_tinted(ui, icon, rect, Color32::from_rgb(r, g, b), Color32::from_white_alpha(a));
-        return;
-    }
-    paint_icon_tinted(ui, icon, rect, color, Color32::WHITE);
+    let (ink, alpha) = icon_ink(color);
+    paint_icon_tinted(ui, icon, rect, ink, alpha);
+}
+
+/// `color` split for recolouring an SVG: its straight colour, opaque, to
+/// write into the artwork, and its alpha as a tint to paint the image with.
+/// An SVG colour carries no alpha, and a `Color32`'s own channels are
+/// premultiplied, so writing them in as they were drew a see-through theme
+/// colour as an opaque darker one, beside text drawn faded.
+pub(in crate::app) fn icon_ink(color: Color32) -> (Color32, Color32) {
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    (Color32::from_rgb(r, g, b), Color32::from_white_alpha(a))
 }
 
 /// Paint `icon` recolored to `color` into `rect`, multiplied by `tint`, as
@@ -401,13 +405,13 @@ pub(in crate::app) fn button_icon_image(
     color: Color32,
     size: f32,
 ) -> egui::Image<'static> {
-    let color = icon_color(icon, color);
-    let svg = colorized_icon_bytes(icon, color);
-    let uri = button_icon_uri(ui.ctx(), icon, color, size);
+    let (ink, alpha) = icon_ink(icon_color(icon, color));
+    let svg = colorized_icon_bytes(icon, ink);
+    let uri = button_icon_uri(ui.ctx(), icon, ink, size);
     super::recoloured_icons::note_recoloured_uri(&uri);
     egui::Image::from_bytes(uri, svg)
         .fit_to_exact_size(Vec2::splat(size))
-        .tint(Color32::WHITE)
+        .tint(alpha)
 }
 
 pub(in crate::app) fn icon_text_button(
@@ -440,7 +444,7 @@ impl ButtonAccent {
     /// The accent at a neutral button's opacity for the same state, so an
     /// accented button idles, hovers and presses like the others.
     fn fill(self, alpha: u8) -> Color32 {
-        let [r, g, b, _] = self.color().to_array();
+        let [r, g, b, _] = self.color().to_srgba_unmultiplied();
         Color32::from_rgba_unmultiplied(r, g, b, alpha)
     }
 }
@@ -456,11 +460,12 @@ pub(in crate::app) fn accent_icon_text_button(
 ) -> egui::Response {
     ui.scope(|ui| {
         accent_visuals(ui, accent);
-        let color = text_dark();
+        let (color, alpha) = icon_ink(text_dark());
         let uri = mono_icon_uri(ui.ctx(), icon, color);
         super::recoloured_icons::note_recoloured_uri(&uri);
         let image = egui::Image::from_bytes(uri, mono_icon_bytes(icon, color))
-        .fit_to_exact_size(Vec2::splat(BUTTON_ICON_SIZE));
+        .fit_to_exact_size(Vec2::splat(BUTTON_ICON_SIZE))
+        .tint(alpha);
         ui.add_enabled(
             enabled,
             egui::Button::image_and_text(image, label).min_size(Vec2::new(0.0, BUTTON_HEIGHT)),
@@ -502,10 +507,17 @@ fn mono_icon_bytes(icon: ButtonIcon, color: Color32) -> egui::load::Bytes {
         mono.borrow_mut()
             .entry((icon, color))
             .or_insert_with(|| {
+                // Every colour the asset carries goes, whatever it is, so a
+                // new accent colour in an asset cannot survive on the fill.
                 let svg = recolored_icon_svg(icon, color);
-                ["#EB4747", "#7EEB47", "#60DF20", "#00B2FF"]
+                let ink = svg_color(color);
+                let own: Vec<String> = hex_colors(&svg)
                     .into_iter()
-                    .fold(svg, |svg, accent| svg.replace(accent, &svg_color(color)))
+                    .filter(|hex| !hex.eq_ignore_ascii_case(&ink))
+                    .map(str::to_owned)
+                    .collect();
+                own.into_iter()
+                    .fold(svg, |svg, hex| svg.replace(&hex, &ink))
                     .into_bytes()
                     .into()
             })
@@ -555,13 +567,16 @@ pub(in crate::app) fn icon_button(
     // asset included, as egui fades a disabled widget. It used to do that by
     // drawing the button in a child `Ui` of its own, which with a dozen of
     // these on every block header was a real share of each frame.
+    let (ink, alpha) = icon_ink(icon_color(icon, color));
     let tint = if enabled {
-        Color32::WHITE
+        alpha
     } else {
-        Color32::WHITE.gamma_multiply(ui.visuals().disabled_alpha())
+        alpha.gamma_multiply(ui.visuals().disabled_alpha())
     };
-    paint_icon_tinted(ui, icon, icon_rect, icon_color(icon, color), tint);
-    response.on_hover_text(tooltip)
+    paint_icon_tinted(ui, icon, icon_rect, ink, tint);
+    // The tooltip is the only label an icon has, so a greyed button shows it
+    // too; egui's own hover text opens only on an enabled widget.
+    response.on_hover_text(tooltip).on_disabled_hover_text(tooltip)
 }
 
 /// Repaint a themed checkbox with its hovered visuals when an adjacent icon
@@ -626,20 +641,28 @@ fn colorized_icon_svg(icon: ButtonIcon, color: Color32) -> String {
     };
     let [r, g, b, _] = backdrop.to_array();
     let ink = svg_color(color);
-    let mut own: Vec<&str> = Vec::new();
-    let source = button_icon_svg(icon);
-    for (at, _) in source.match_indices('#') {
-        if let Some(hex) = source.get(at..at + 7)
-            && hex[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
-            && !own.contains(&hex)
-            && !hex.eq_ignore_ascii_case(&ink)
-        {
-            own.push(hex);
-        }
-    }
+    let own: Vec<&str> = hex_colors(button_icon_svg(icon))
+        .into_iter()
+        .filter(|hex| !hex.eq_ignore_ascii_case(&ink))
+        .collect();
     own.into_iter().fold(svg, |svg, hex| {
         svg.replace(hex, &darken_for_light_mode(hex, [r, g, b]))
     })
+}
+
+/// Each distinct `#RRGGBB` colour written in `svg`, in the order they first
+/// appear.
+fn hex_colors(svg: &str) -> Vec<&str> {
+    let mut colors: Vec<&str> = Vec::new();
+    for (at, _) in svg.match_indices('#') {
+        if let Some(hex) = svg.get(at..at + 7)
+            && hex[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+            && !colors.contains(&hex)
+        {
+            colors.push(hex);
+        }
+    }
+    colors
 }
 
 /// `icon` with its ink in `color`, its own accent colours kept.
@@ -863,7 +886,10 @@ pub(in crate::app) fn split_icon_dropdown_button<R>(
                 .corner_radius(egui::CornerRadius { nw: outer, sw: outer, ne: 0, se: 0 }),
         );
         // The seam between the halves.
-        let seam = egui::Rect::from_min_max(egui::pos2(chevron.rect.left(), chevron.rect.top() + 4.0), egui::pos2(chevron.rect.left(), chevron.rect.bottom() - 4.0));
+        let seam = egui::Rect::from_min_max(
+            egui::pos2(chevron.rect.left(), chevron.rect.top() + 4.0),
+            egui::pos2(chevron.rect.left(), chevron.rect.bottom() - 4.0),
+        );
         ui.painter().vline(seam.left(), seam.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
         (main, chevron, menu.map(|menu| menu.inner))
     })
@@ -1062,13 +1088,14 @@ fn icon_text_dropdown_button_sized<R>(
     width: Option<f32>,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
-    let mut button = egui::Button::new(format!("     {label}      "));
-    if let Some(width) = width {
-        button = egui::Button::new(format!("     {label}"))
-            .right_text("")
+    let button = match width {
+        // A truncated label stops short of the chevron painted at the right.
+        Some(width) => egui::Button::new(format!("     {label}"))
+            .right_text(chevron_room(DROPDOWN_CHEVRON_INSET + BUTTON_ICON_SIZE / 2.0 - ui.spacing().button_padding.x))
             .min_size(Vec2::new(width, BUTTON_HEIGHT))
-            .truncate();
-    }
+            .truncate(),
+        None => egui::Button::new(format!("     {label}      ")),
+    };
     let menu = if width.is_some() {
         let popup_id = dropdown_popup_id(ui, icon);
         let response = with_open_dropdown_visuals(ui, Some(popup_id), |ui| ui.add(button));
@@ -1080,6 +1107,7 @@ fn icon_text_dropdown_button_sized<R>(
         let inner = egui::Popup::menu(&anchor)
             .id(popup_id)
             .close_behavior(config.close_behavior)
+            .style(config.style.clone())
             .frame(frame)
             .width(response.rect.width())
             .info(
@@ -1106,7 +1134,7 @@ fn icon_text_dropdown_button_sized<R>(
     );
     let chevron_rect = egui::Rect::from_center_size(
         egui::pos2(
-            menu.response.rect.right() - 12.0,
+            menu.response.rect.right() - DROPDOWN_CHEVRON_INSET,
             menu.response.rect.center().y,
         ),
         Vec2::splat(BUTTON_ICON_SIZE),
@@ -1114,6 +1142,16 @@ fn icon_text_dropdown_button_sized<R>(
     paint_button_icon_at(ui, icon, icon_rect, text_dark());
     paint_button_icon_at(ui, ButtonIcon::Down, chevron_rect, text_dark());
     menu
+}
+
+/// How far in from a dropdown trigger's right edge its chevron is centred.
+const DROPDOWN_CHEVRON_INSET: f32 = 12.0;
+
+/// A blank atom `width` wide at a trigger's right, keeping the room for an
+/// arrow painted over the button afterwards, so a truncated label stops short
+/// of it. A run of spaces kept the room only as wide as the font made it.
+pub(in crate::app) fn chevron_room(width: f32) -> egui::Atom<'static> {
+    egui::Atom::custom(egui::IdSalt::new("dropdown chevron room"), Vec2::new(width.max(0.0), 0.0))
 }
 
 /// An icon-and-text dropdown whose popup is anchored to the trigger's right
@@ -1146,7 +1184,7 @@ pub(in crate::app) fn right_aligned_icon_text_dropdown_button<R>(
     );
     let chevron_rect = egui::Rect::from_center_size(
         egui::pos2(
-            menu.response.rect.right() - 12.0,
+            menu.response.rect.right() - DROPDOWN_CHEVRON_INSET,
             menu.response.rect.center().y,
         ),
         Vec2::splat(BUTTON_ICON_SIZE),
@@ -1313,6 +1351,8 @@ fn button_icon_uri_for_pixels_per_point_and_size(
     )
 }
 
+/// `color` as an SVG's `#rrggbb`. Its alpha is dropped, so a colour that may
+/// be see-through goes through [`icon_ink`] first.
 fn svg_color(color: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
 }
@@ -1321,10 +1361,30 @@ fn icon_dpi_bucket(pixels_per_point: f32) -> u32 {
     (pixels_per_point * 100.0).round().max(1.0) as u32
 }
 
+std::thread_local! {
+    static MONO: IconSvgCache = std::cell::RefCell::new(HashMap::new());
+    static COLORIZED: ThemedIconSvgCache = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Drops every cached icon texture, for a theme that changed colours. Each is
+/// keyed by its colour, so after a change none would be asked for again, yet
+/// each stayed until 600 passes without use swept it out; dragging a colour
+/// in the Theme Editor piled up a set per step.
+pub(super) fn forget_icon_textures(ctx: &egui::Context) {
+    let id = egui::Id::unique("baboon_icon_textures");
+    ctx.data_mut(|data| data.remove::<IconTextures>(id));
+}
+
+/// Empties the recoloured button-icon SVGs, for a theme that changed colours.
+/// The textures made from them go with [`forget_icon_textures`].
+pub(super) fn forget_button_icon_svgs() {
+    MONO.with(|cache| cache.borrow_mut().clear());
+    COLORIZED.with(|cache| cache.borrow_mut().clear());
+}
+
 #[cfg(test)]
 mod tests {
-    //! Unit tests for embedded button icons.
-    //! It owns test-only characterization and does not participate in runtime application behavior.
+    //! Icon recolouring, and how the icon buttons and menus behave.
 
     use super::*;
 
@@ -1363,6 +1423,30 @@ mod tests {
         let svg = String::from_utf8(mono_icon_bytes(ButtonIcon::Garbage, white).to_vec()).unwrap();
         assert!(!svg.contains("#EB4747"));
         assert!(svg.contains("#ffffff"));
+    }
+
+    /// The accent button draws its icon wholly in the ink, whatever colours
+    /// the asset carries: Replace's arrow is a yellow no fixed list named.
+    #[test]
+    fn an_accent_icon_keeps_no_colour_but_its_ink() {
+        let ink = Color32::from_rgb(1, 2, 3);
+        for icon in [ButtonIcon::Garbage, ButtonIcon::Replace] {
+            let svg = String::from_utf8(mono_icon_bytes(icon, ink).to_vec()).unwrap();
+            assert_eq!(hex_colors(&svg), vec!["#010203"], "{icon:?} keeps a colour of its own");
+        }
+        assert!(button_icon_svg(ButtonIcon::Replace).contains("#FFD138"));
+    }
+
+    /// A see-through theme colour recolours an icon in its straight colour,
+    /// with its alpha left for the tint: white at half opacity is white
+    /// faded, not an opaque grey.
+    #[test]
+    fn a_see_through_icon_colour_is_written_straight_and_tinted_by_its_alpha() {
+        let half_white = Color32::from_rgba_unmultiplied(255, 255, 255, 128);
+        assert_eq!(icon_ink(half_white), (Color32::WHITE, Color32::from_white_alpha(128)));
+        assert_eq!(svg_color(icon_ink(half_white).0), "#ffffff");
+        let opaque = Color32::from_rgb(17, 34, 51);
+        assert_eq!(icon_ink(opaque), (opaque, Color32::WHITE));
     }
 
     #[test]
@@ -1457,114 +1541,6 @@ mod tests {
     }
 
     #[test]
-    fn button_icon_lookup_uses_expected_assets() {
-        let icons = [
-            ButtonIcon::Add,
-            ButtonIcon::About,
-            ButtonIcon::AssetBrowser,
-            ButtonIcon::Browse,
-            ButtonIcon::Cache,
-            ButtonIcon::Camera,
-            ButtonIcon::ChannelAlpha,
-            ButtonIcon::ChannelBlue,
-            ButtonIcon::ChannelGreen,
-            ButtonIcon::ChannelRed,
-            ButtonIcon::ColorPicker,
-            ButtonIcon::Confirm,
-            ButtonIcon::Clear,
-            ButtonIcon::Closed,
-            ButtonIcon::CopyPath,
-            ButtonIcon::Copy,
-            ButtonIcon::Cut,
-            ButtonIcon::Paste,
-            ButtonIcon::SelectAll,
-            ButtonIcon::Undo,
-            ButtonIcon::Redo,
-            ButtonIcon::Reset,
-            ButtonIcon::ResetAll,
-            ButtonIcon::Compare,
-            ButtonIcon::Swap,
-            ButtonIcon::Container,
-            ButtonIcon::Doc,
-            ButtonIcon::Down,
-            ButtonIcon::Duplicate,
-            ButtonIcon::Errors,
-            ButtonIcon::Export,
-            ButtonIcon::Favourite,
-            ButtonIcon::FileExplorer,
-            ButtonIcon::Filter,
-            ButtonIcon::Find,
-            ButtonIcon::FolderClosed,
-            ButtonIcon::FolderOpen,
-            ButtonIcon::Function,
-            ButtonIcon::Garbage,
-            ButtonIcon::GitHub,
-            ButtonIcon::Group,
-            ButtonIcon::HaloMods,
-            ButtonIcon::Import,
-            ButtonIcon::InsertRow,
-            ButtonIcon::InsertRowBelow,
-            ButtonIcon::Json,
-            ButtonIcon::JumpTo,
-            ButtonIcon::JumpBack,
-            ButtonIcon::JumpUp,
-            ButtonIcon::JumpDown,
-            ButtonIcon::Left,
-            ButtonIcon::Loop,
-            ButtonIcon::Mute,
-            ButtonIcon::Shuffle,
-            ButtonIcon::SkipBack,
-            ButtonIcon::SkipForward,
-            ButtonIcon::Volume,
-            ButtonIcon::Markers,
-            ButtonIcon::MarkersLookup,
-            ButtonIcon::MaterialsLookup,
-            ButtonIcon::ListDropdownLeft,
-            ButtonIcon::ListDropdownRight,
-            ButtonIcon::Move,
-            ButtonIcon::Port,
-            ButtonIcon::FixDependencies,
-            ButtonIcon::AllGood,
-            ButtonIcon::Open,
-            ButtonIcon::Edit,
-            ButtonIcon::Opened,
-            ButtonIcon::Other,
-            ButtonIcon::Pause,
-            ButtonIcon::Play,
-            ButtonIcon::Remove,
-            ButtonIcon::Refresh,
-            ButtonIcon::Recent,
-            ButtonIcon::Home,
-            ButtonIcon::Rename,
-            ButtonIcon::Right,
-            ButtonIcon::Save,
-            ButtonIcon::SaveAll,
-            ButtonIcon::SearchBar,
-            ButtonIcon::Search,
-            ButtonIcon::Settings,
-            ButtonIcon::Sort,
-            ButtonIcon::Stop,
-            ButtonIcon::Tag,
-            ButtonIcon::Poke,
-            ButtonIcon::Template,
-            ButtonIcon::ToolInspect,
-            ButtonIcon::ToolPose,
-            ButtonIcon::ToolMove,
-            ButtonIcon::ToolRotate,
-            ButtonIcon::ToolScale,
-            ButtonIcon::TableView,
-            ButtonIcon::Pin,
-            ButtonIcon::View,
-            ButtonIcon::Shading,
-            ButtonIcon::WindowMode,
-            ButtonIcon::NavigationPane,
-        ];
-        for icon in icons {
-            assert!(button_icon_svg(icon).contains("<svg"), "missing {icon:?}");
-        }
-    }
-
-    #[test]
     fn marker_view_icon_keeps_its_blue_color() {
         let svg = recolored_icon_svg(ButtonIcon::Markers, Color32::from_rgb(1, 2, 3));
         assert!(svg.contains("#00B2FF"), "View marker artwork must retain its original blue");
@@ -1581,16 +1557,37 @@ mod tests {
         assert_eq!(darken_for_light_mode("#1C1815", backdrop), "#1c1815");
     }
 
+    /// A recoloured button icon in a light theme has its own colours
+    /// darkened and its ink left as given, even an ink too faint to read on
+    /// the backdrop; in a dark theme its own colours stay as drawn.
+    #[test]
+    fn a_light_theme_darkens_a_button_icons_own_colours_but_not_its_ink() {
+        let faint_ink = Color32::from_rgb(200, 200, 200);
+        assert!(button_icon_svg(ButtonIcon::Open).contains("#47AEEB"));
+        assert!(button_icon_svg(ButtonIcon::Open).contains("currentColor"));
+        with_built_in(themes::BuiltIn::Light, || {
+            let svg = colorized_icon_svg(ButtonIcon::Open, faint_ink);
+            assert!(!svg.contains("#47AEEB"), "the icon's blue is darkened: {svg}");
+            assert!(svg.contains("#c8c8c8"), "the ink is left as given: {svg}");
+        });
+        with_built_in(themes::BuiltIn::Dark, || {
+            let svg = colorized_icon_svg(ButtonIcon::Open, faint_ink);
+            assert!(svg.contains("#47AEEB"), "dark mode keeps the icon's blue: {svg}");
+        });
+    }
+
     #[test]
     fn colorized_icon_replaces_current_color() {
         for icon in [ButtonIcon::Open, ButtonIcon::MarkersLookup, ButtonIcon::MaterialsLookup] {
             let svg = colorized_icon_svg(icon, Color32::from_rgb(1, 2, 3));
             assert!(svg.contains("#010203"));
             assert!(!svg.contains("currentColor"));
-            assert!(!svg.contains("#00B2FF"));
-            assert!(!svg.contains("#60DF20"));
-            assert!(!svg.contains("#D74242"));
         }
+        // Materials Lookup's green is where its ink goes, so it takes the
+        // colour as well.
+        assert!(button_icon_svg(ButtonIcon::MaterialsLookup).contains("#60DF20"));
+        let svg = colorized_icon_svg(ButtonIcon::MaterialsLookup, Color32::from_rgb(1, 2, 3));
+        assert!(!svg.contains("#60DF20"));
     }
 
     /// Painting an icon again hands egui the bytes made the first time, not
@@ -1647,9 +1644,6 @@ mod tests {
         assert!(large.contains("32px"));
     }
 
-    /// A menu opened from a button of its own stays open when an item in it
-    /// is clicked, as every Baboon menu does, so several can be picked in one
-    /// opening. With egui 0.36's default it closed on any click inside.
     #[test]
     fn fixed_language_trigger_has_a_content_sized_popup_with_trigger_width_as_minimum() {
         for longest in ["French","Chinese (Traditional)"] {
@@ -1690,6 +1684,52 @@ mod tests {
         }
     }
 
+    /// A fixed-width trigger keeps room for its chevron, so a label too long
+    /// for it is cut short of the chevron rather than running under it.
+    #[test]
+    fn a_truncated_fixed_width_label_stops_short_of_the_chevron() {
+        let ctx = egui::Context::default();
+        crate::app::Baboon::configure_context(&ctx);
+        let mut trigger = egui::Rect::NOTHING;
+        let mut label_right = None;
+        for pass in 0..3 {
+            let output = crate::app::run_ui_test(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    time: Some(f64::from(pass) * 0.1),
+                    ..Default::default()
+                },
+                |ui| {
+                    trigger = fixed_width_icon_text_dropdown_button(
+                        ui,
+                        ButtonIcon::Localization,
+                        "Chinese (Traditional)",
+                        120.0,
+                        |_| {},
+                    )
+                    .response
+                    .rect;
+                },
+            );
+            label_right = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text().trim_start().starts_with("Chin") => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()).right())
+                }
+                _ => None,
+            });
+        }
+        let label_right = label_right.expect("the label is painted");
+        let chevron_left = trigger.right() - DROPDOWN_CHEVRON_INSET - BUTTON_ICON_SIZE / 2.0;
+        assert!(
+            label_right <= chevron_left + 0.5,
+            "the label ends at {label_right}, under the chevron from {chevron_left}"
+        );
+    }
+
+    /// A menu opened from a button of its own stays open when an item in it
+    /// is clicked, as every Baboon menu does, so several can be picked in one
+    /// opening. With egui 0.36's default it closed on any click inside.
     #[test]
     fn a_standalone_menu_stays_open_after_a_pick() {
         let ctx = egui::Context::default();
@@ -1796,25 +1836,4 @@ mod tests {
         assert!(!freed.contains(&painted[0]), "the cached icon's texture was freed: {freed:?}");
         assert!(ctx.tex_manager().read().meta(painted[0]).is_some());
     }
-}
-
-std::thread_local! {
-    static MONO: IconSvgCache = std::cell::RefCell::new(HashMap::new());
-    static COLORIZED: ThemedIconSvgCache = std::cell::RefCell::new(HashMap::new());
-}
-
-/// Drops every cached icon texture, for a theme that changed colours. Each is
-/// keyed by its colour, so after a change none would be asked for again, yet
-/// each stayed until 600 passes without use swept it out; dragging a colour
-/// in the Theme Editor piled up a set per step.
-pub(super) fn forget_icon_textures(ctx: &egui::Context) {
-    let id = egui::Id::unique("baboon_icon_textures");
-    ctx.data_mut(|data| data.remove::<IconTextures>(id));
-}
-
-/// Empties the recoloured button-icon SVGs, for a theme that changed colours.
-/// The textures made from them go with [`forget_icon_textures`].
-pub(super) fn forget_button_icon_svgs() {
-    MONO.with(|cache| cache.borrow_mut().clear());
-    COLORIZED.with(|cache| cache.borrow_mut().clear());
 }

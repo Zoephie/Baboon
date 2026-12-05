@@ -18,7 +18,9 @@ impl Dialog for ToolCommandsUiState {
         self.follow_kit(cx.model.active_kit_id());
         let prefs = &cx.model.prefs;
         let mut left_width = prefs.tool_commands_left_width;
-        let mut collapsed = prefs.tool_commands_collapsed_categories.clone();
+        let collapsed = &prefs.tool_commands_collapsed_categories;
+        // A category header clicked this frame; the saved set is copied only then.
+        let mut toggled_category: Option<String> = None;
         let mut saved_pos = prefs.tool_commands_window_pos;
         let mut saved_size = prefs.tool_commands_window_size;
 
@@ -126,7 +128,7 @@ impl Dialog for ToolCommandsUiState {
                             .id_salt("tool_command_list")
                             .max_height(list_height)
                             .show(ui, |ui| {
-                                draw_tool_command_list(ui, self, &mut collapsed);
+                                toggled_category = draw_tool_command_list(ui, self, collapsed);
                             });
                     },
                 );
@@ -172,13 +174,17 @@ impl Dialog for ToolCommandsUiState {
             saved_size = Some(rect.size());
         }
         if left_width != prefs.tool_commands_left_width
-            || collapsed != prefs.tool_commands_collapsed_categories
+            || toggled_category.is_some()
             || saved_pos != prefs.tool_commands_window_pos
             || saved_size != prefs.tool_commands_window_size
         {
             cx.edit_prefs(move |prefs| {
                 prefs.tool_commands_left_width = left_width;
-                prefs.tool_commands_collapsed_categories = collapsed;
+                if let Some(category) = toggled_category
+                    && !prefs.tool_commands_collapsed_categories.remove(&category)
+                {
+                    prefs.tool_commands_collapsed_categories.insert(category);
+                }
                 prefs.tool_commands_window_pos = saved_pos;
                 prefs.tool_commands_window_size = saved_size;
             });
@@ -187,31 +193,20 @@ impl Dialog for ToolCommandsUiState {
     }
 }
 
-fn draw_tool_command_list(ui: &mut Ui, state: &mut ToolCommandsUiState, collapsed_categories: &mut HashSet<String>) {
-    let mut categories = Vec::<String>::new();
-    for command in &state.commands {
-        if !categories
-            .iter()
-            .any(|category| category == &command.category)
-        {
-            categories.push(command.category.clone());
-        }
-    }
-    categories.sort_by_key(|category| {
-        (
-            category.eq_ignore_ascii_case("Advanced / Unknown"),
-            category.clone(),
-        )
-    });
-
+/// The command list, by category. Returns the category whose header was
+/// clicked, to be collapsed or expanded.
+fn draw_tool_command_list(
+    ui: &mut Ui,
+    state: &mut ToolCommandsUiState,
+    collapsed_categories: &HashSet<String>,
+) -> Option<String> {
+    let mut toggled = None;
     let header_color = ui.visuals().hyperlink_color;
-    for (index, category) in categories.into_iter().enumerate() {
+    for (index, (category, commands)) in state.categories.iter().enumerate() {
         if index > 0 {
             ui.add_space(6.0);
         }
-        let collapsed = collapsed_categories
-            .contains(&category);
-        let mut toggle_clicked = false;
+        let collapsed = collapsed_categories.contains(category);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let (icon_rect, icon_response) =
@@ -228,47 +223,33 @@ fn draw_tool_command_list(ui: &mut Ui, state: &mut ToolCommandsUiState, collapse
             );
             let label_response = ui.add(
                 egui::Label::new(
-                    RichText::new(&category)
+                    RichText::new(category)
                         .color(header_color)
                         .strong()
                         .size(13.0),
                 )
                 .sense(Sense::click()),
             );
-            toggle_clicked = icon_response.clicked() || label_response.clicked();
-        });
-        if toggle_clicked {
-            if collapsed {
-                collapsed_categories
-                    .remove(&category);
-            } else {
-                collapsed_categories
-                    .insert(category.clone());
+            if icon_response.clicked() || label_response.clicked() {
+                toggled = Some(category.clone());
             }
-        }
-        if collapsed_categories
-            .contains(&category)
-        {
+        });
+        // The click shows next frame, once the preferences hold it.
+        if collapsed {
             continue;
         }
-        let commands = state
-            .commands
-            .iter()
-            .filter(|command| command.category == category)
-            .map(|command| command.name.clone())
-            .collect::<Vec<_>>();
-        ui.indent(("tool_command_category", &category), |ui| {
-            for command_name in commands {
-                let selected =
-                    state.selected.as_deref() == Some(command_name.as_str());
-                if ui.selectable_label(selected, &command_name).clicked() {
-                    state.selected = Some(command_name);
+        ui.indent(("tool_command_category", category), |ui| {
+            for &command_index in commands {
+                let command_name = &state.commands[command_index].name;
+                let selected = state.selected.as_deref() == Some(command_name.as_str());
+                if ui.selectable_label(selected, command_name).clicked() {
+                    state.selected = Some(command_name.clone());
                     state.values.clear();
-                    state.optional_open = false;
                 }
             }
         });
     }
+    toggled
 }
 
 /// The selected command's arguments, preview and Run. Returns whether it was
@@ -280,7 +261,11 @@ fn draw_selected_tool_command(
     terminal_running: bool,
 ) -> bool {
     let mut ran = false;
-    let Some(command) = state.selected_command().cloned() else {
+    let ToolCommandsUiState { commands, selected, values, .. } = state;
+    let Some(command) = selected
+        .as_deref()
+        .and_then(|selected| commands.iter().find(|command| command.name == selected))
+    else {
         ui.label(RichText::new("Select a command").color(subtle_dark()));
         return false;
     };
@@ -305,23 +290,26 @@ fn draw_selected_tool_command(
         ui.label(RichText::new("Arguments").color(text_dark()).strong());
         ui.add_space(3.0);
         for arg in required {
-            draw_tool_command_arg(cx, ui, state, &command, arg);
+            draw_tool_command_arg(cx, ui, values, command, arg);
         }
     }
     if !optional.is_empty() {
         ui.add_space(4.0);
+        // Salted with the command, so each command's optional arguments start
+        // collapsed and keep their own open state: under the bare label every
+        // command shared one, and the first one opened stayed open for all.
         egui::CollapsingHeader::new("Optional arguments")
-            .default_open(state.optional_open)
+            .id_salt(("tool_command_optional", &command.name))
+            .default_open(false)
             .show(ui, |ui| {
-                state.optional_open = true;
                 for arg in optional {
-                    draw_tool_command_arg(cx, ui, state, &command, arg);
+                    draw_tool_command_arg(cx, ui, values, command, arg);
                 }
             });
     }
 
     ui.add_space(12.0);
-    let preview = tool_command_preview(&command, &state.values);
+    let preview = tool_command_preview(command, values);
     ui.label(RichText::new("Preview").color(text_dark()).strong());
     let mut preview_text = preview.clone();
     ui.add(
@@ -331,15 +319,24 @@ fn draw_selected_tool_command(
             .interactive(false),
     );
     ui.add_space(8.0);
-    let missing = tool_command_missing_required(&command, &state.values);
+    let missing = tool_command_missing_required(command, values);
+    // Refused here on what the terminal would refuse it for, so Run never
+    // closes the window, and the arguments typed into it, for nothing.
+    let refusal = terminal_run_refusal(
+        cx.model,
+        terminal_running,
+        cx.model.editing_kit_root().is_some(),
+    );
     ui.horizontal(|ui| {
-        if ui
-            .add_enabled(
-                missing.is_none() && !terminal_running,
-                egui::Button::new("Run").min_size(Vec2::new(80.0, 24.0)),
-            )
-            .clicked()
-        {
+        let run = ui.add_enabled(
+            missing.is_none() && refusal.is_none(),
+            egui::Button::new("Run").min_size(Vec2::new(80.0, 24.0)),
+        );
+        let run = match refusal {
+            Some(reason) => run.on_disabled_hover_text(reason),
+            None => run,
+        };
+        if run.clicked() {
             cx.send(KitsCommand::RunToolCommand(preview.clone()));
             ran = true;
         }
@@ -360,13 +357,12 @@ const NO_ENUM_VALUE: &str = "(none)";
 fn draw_tool_command_arg(
     cx: &Ctx,
     ui: &mut Ui,
-    state: &mut ToolCommandsUiState,
+    values: &mut HashMap<String, String>,
     command: &ToolCommand,
     arg: &ToolCommandArg,
 ) {
     let key = tool_arg_key("", arg);
-    let mut value = state
-        .values
+    let mut value = values
         .get(&key)
         .cloned()
         .unwrap_or_else(|| default_arg_value(arg));
@@ -433,7 +429,7 @@ fn draw_tool_command_arg(
                     })
                     .flatten();
                 let before = value.clone();
-                let edit = singleline_text_edit_with_error(ui, &mut value, is_invalid)
+                let edit = singleline_text_edit_with_error(&mut value, is_invalid)
                     .desired_width(300.0)
                     .font(egui::TextStyle::Monospace);
                 add_completing(
@@ -465,7 +461,7 @@ fn draw_tool_command_arg(
     if browse_clicked && let Some(path) = pick_tool_command_path(cx.model, arg) {
         value = path;
     }
-    state.values.insert(key, value);
+    values.insert(key, value);
     if !arg.description.is_empty() {
         ui.label(RichText::new(&arg.description).color(subtle_dark()));
     }
@@ -496,15 +492,16 @@ impl ToolCommandsUiState {
             Ok(commands) => {
                 self.error = None;
                 self.commands = commands;
+                self.categories = tool_command_categories(&self.commands);
                 self.selected = self
                     .commands
                     .first()
                     .map(|command| command.name.clone());
                 self.values.clear();
-                self.optional_open = false;
             }
             Err(error) => {
                 self.commands.clear();
+                self.categories.clear();
                 self.selected = None;
                 self.values.clear();
                 self.error = Some(error);
@@ -522,13 +519,6 @@ impl ToolCommandsUiState {
         }
     }
 
-    pub(in crate::app) fn selected_command(&self) -> Option<&ToolCommand> {
-        let selected = self.selected.as_deref()?;
-        self
-            .commands
-            .iter()
-            .find(|command| command.name == selected)
-    }
 }
 
 /// Ask for a path for the tool command argument `arg`, starting in the

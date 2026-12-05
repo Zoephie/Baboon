@@ -21,16 +21,18 @@ impl Baboon {
                     self.handle_browser_bulk_finished(stamp, result.map(|outcome| *outcome), ctx)
                 }
                 WorkerMessage::TerminalLine(line) => self.handle_terminal_line(line),
+                WorkerMessage::TerminalRunLine { run_id, line } => self.handle_terminal_run_line(run_id, line),
                 WorkerMessage::TerminalLogError(error) => self.handle_terminal_log_error(error),
                 WorkerMessage::TerminalDone { run_id } => self.handle_terminal_done(run_id),
-                WorkerMessage::UpdateCheckFinished { silent, result } => {
-                    self.handle_update_check_finished(silent, result)
+                WorkerMessage::UpdateCheckFinished { silent, channel, result } => {
+                    self.handle_update_check_finished(silent, channel, result)
                 }
                 WorkerMessage::FieldValueSearchFinished {
                     stamp,
+                    request,
                     query,
                     result,
-                } => self.handle_field_value_search_finished(stamp, &query, result),
+                } => self.handle_field_value_search_finished(stamp, request, &query, result),
                 WorkerMessage::ScenarioPalettesRead { game, palettes } => {
                     let table = palettes.map_or(PaletteTable::Unreadable, PaletteTable::Ready);
                     self.kit_tools.kit_tool_drag.palettes.insert(game, table);
@@ -62,6 +64,7 @@ impl Baboon {
                     request_id,
                     occurrences,
                     unreadable,
+                    error,
                 } => {
                     if self.model.resolve_stamp(stamp) == Some(self.model.active)
                         && self.search.find.open && self.search.find.all_requested
@@ -79,8 +82,10 @@ impl Baboon {
                         if unreadable > 0 {
                             let _ = write!(self.model.status, "; {unreadable} {} could not be read", if unreadable == 1 { "tag" } else { "tags" });
                         }
+                        if let Some(error) = error {
+                            self.model.status = format!("Find stopped: {error}");
+                        }
                         self.search.find.all_closed_occurrences = occurrences;
-                        self.search.find.unreadable = unreadable;
                         self.search.find.searching = false;
                         self.search.find.progress = None;
                     } else if request_id == self.search.find.all_request_id {
@@ -94,8 +99,8 @@ impl Baboon {
                     }
                     false
                 }
-                WorkerMessage::SourceListingReady { stamp, results } => {
-                    self.handle_source_listing_ready(stamp, results)
+                WorkerMessage::SourceListingReady { stamp, request, results } => {
+                    self.handle_source_listing_ready(stamp, request, results)
                 }
                 WorkerMessage::ReverseDependenciesBuilt {
                     stamp,
@@ -168,8 +173,8 @@ impl Baboon {
                     target,
                     result,
                 } => self.handle_ref_jump_occurrences(kit, index, &key, &target, result),
-                WorkerMessage::BitmapReimportFinished { kit, key, result } => {
-                    self.handle_bitmap_reimport_finished(kit, &key, result.map(|tag| *tag))
+                WorkerMessage::BitmapReimportFinished { run_id, kit, key, result } => {
+                    self.handle_bitmap_reimport_finished(run_id, kit, &key, result.map(|tag| *tag))
                 }
                 WorkerMessage::BlamImportProgress {
                     stamp,
@@ -273,7 +278,7 @@ impl Baboon {
                     self.handle_cache_import_conflicts(stamp, conflicts)
                 }
                 WorkerMessage::ImportSourceResolved { input, result } => {
-                    self.handle_import_source_resolved(input, result)
+                    self.handle_import_source_resolved(input, result, ctx)
                 }
                 WorkerMessage::CopyImportChecked { key, result } => {
                     self.handle_copy_import_checked(&key, result)
@@ -400,7 +405,6 @@ mod tests {
     #[test]
     fn a_source_load_that_panics_releases_its_kit() {
         let folder = crate::core::test_kits::unique_temp_dir("panicking-load");
-        std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("rifle.weapon");
         type Begin = fn(&mut Baboon, PathBuf, &egui::Context);
         let loaders: [(&str, Begin, PathBuf); 5] = [
@@ -485,7 +489,9 @@ mod tests {
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
-            complete_scan: false,
+            // Scanned, and empty: work that waits for a loose folder's full
+            // entry set (the field index) starts at once.
+            complete_scan: true,
             chosen_kit_layout: None,
         });
     }
@@ -502,6 +508,7 @@ mod tests {
         assert!(app.model.kits[0].field_index.is_building());
 
         assert!(apply_next_worker_message(&mut app), "the build answered");
+        let _ = std::fs::remove_dir_all(&root);
         assert!(!app.model.kits[0].field_index.is_building());
         assert!(app.model.status.contains("crashed"), "{}", app.model.status);
     }
@@ -576,8 +583,8 @@ mod tests {
     fn a_stale_field_index_build_lets_the_index_build_again() {
         let mut app = Baboon::for_test();
         let ctx = egui::Context::default();
-        app.model.kits[0].field_index.mark_building();
         let stamp = stale_stamp(&app);
+        app.model.kits[0].field_index.mark_building(stamp.generation);
         app.apply_worker_message(WorkerMessage::FieldIndexBuilt { stamp, blobs: Ok(Vec::new()) }, &ctx);
         assert!(!app.model.kits[0].field_index.is_building());
     }

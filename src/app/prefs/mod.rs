@@ -19,14 +19,88 @@ fn legacy_prefs_path() -> PathBuf {
     crate::core::storage::legacy_installed_path("prefs.json")
 }
 
-fn read_prefs_text() -> Option<String> {
-    fs::read_to_string(prefs_path())
-        .or_else(|_| fs::read_to_string(legacy_prefs_path()))
-        .ok()
+/// What reading the preferences file gave: its path and text, nothing at
+/// all, or the file that could not be read and why.
+type PrefsRead = Result<Option<(PathBuf, String)>, (PathBuf, std::io::Error)>;
+
+/// The stored preferences text and the file it came from, or `None` when
+/// there is no preferences file yet.
+///
+/// The legacy file is read only when the current one is missing. Any other
+/// failure (permission denied, or a file another program holds open on
+/// Windows) is returned as an error naming the file: falling back then loaded
+/// a years-old legacy file, or nothing, and the next automatic save wrote that
+/// over the current preferences.
+fn read_prefs_text_at(current: &Path, legacy: &Path) -> PrefsRead {
+    for path in [current, legacy] {
+        match fs::read_to_string(path) {
+            Ok(text) => return Ok(Some((path.to_path_buf(), text))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err((path.to_path_buf(), error)),
+        }
+    }
+    Ok(None)
 }
 
-pub(super) fn load_first_run_complete() -> bool {
-    first_run_complete_from_text(read_prefs_text().as_deref())
+/// Everything startup reads from `prefs.json`, which is read and parsed once.
+pub(super) struct StoredPrefs {
+    pub(super) prefs: GuiPrefs,
+    /// A line for the status bar when the file could not be used and defaults
+    /// are in use instead: without it, the only sign that every setting had
+    /// reset was the settings themselves.
+    pub(super) notice: Option<String>,
+    pub(super) terminal_open_games: HashSet<String>,
+    pub(super) first_run_complete: bool,
+    /// The file exists but could not be read. Automatic saves are held back
+    /// for the session, so defaults are never written over a file that may
+    /// still be intact.
+    pub(super) writes_blocked: bool,
+}
+
+pub(super) fn load_stored_prefs() -> StoredPrefs {
+    stored_prefs_from_text(read_prefs_text_at(&prefs_path(), &legacy_prefs_path()))
+}
+
+fn stored_prefs_from_text(read: PrefsRead) -> StoredPrefs {
+    let defaults = |notice: Option<String>, first_run_complete: bool, writes_blocked: bool| StoredPrefs {
+        prefs: GuiPrefs::default(),
+        notice,
+        terminal_open_games: HashSet::new(),
+        first_run_complete,
+        writes_blocked,
+    };
+    let (path, text) = match read {
+        Ok(Some(read)) => read,
+        Ok(None) => return defaults(None, false, false),
+        Err((path, error)) => {
+            let notice = format!(
+                "Preferences in {} could not be read ({error}); defaults are in use and will not be saved over it",
+                path.display()
+            );
+            eprintln!("{notice}");
+            // The file exists, so this is not a first launch.
+            return defaults(Some(notice), true, true);
+        }
+    };
+    let first_run_complete = first_run_complete_from_text(Some(&text));
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        let kept = set_aside_unreadable_prefs(&path);
+        return defaults(Some(unreadable_prefs_notice(&path, kept.as_deref())), first_run_complete, false);
+    };
+    let prefs = prefs_from_value(&value);
+    if let Some(migrated) = editing_kit_migration(&value, &prefs)
+        && let Ok(text) = serde_json::to_string_pretty(&migrated)
+        && let Err(error) = write_text_atomic(&prefs_path(), &text, "preferences")
+    {
+        eprintln!("Could not save editing-kit migration: {error}");
+    }
+    StoredPrefs {
+        terminal_open_games: terminal_open_games_from_value(&value),
+        prefs,
+        notice: None,
+        first_run_complete,
+        writes_blocked: false,
+    }
 }
 
 fn first_run_complete_from_text(text: Option<&str>) -> bool {
@@ -42,31 +116,6 @@ fn first_run_complete_from_text(text: Option<&str>) -> bool {
         .get("first_run_complete")
         .and_then(Value::as_bool)
         .unwrap_or(true)
-}
-
-/// The stored preferences, and a line for the status bar when the file could
-/// not be read and defaults are in use instead: without it, the only sign that
-/// every setting had reset was the settings themselves.
-pub(super) fn load_gui_prefs() -> (GuiPrefs, Option<String>) {
-    let Some(text) = read_prefs_text() else {
-        return (GuiPrefs::default(), None);
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        let path = [prefs_path(), legacy_prefs_path()]
-            .into_iter()
-            .find(|path| path.exists())
-            .unwrap_or_else(prefs_path);
-        let kept = set_aside_unreadable_prefs(&path);
-        return (GuiPrefs::default(), Some(unreadable_prefs_notice(&path, kept.as_deref())));
-    };
-    let prefs = prefs_from_value(&value);
-    if let Some(migrated) = editing_kit_migration(&value, &prefs)
-        && let Ok(text) = serde_json::to_string_pretty(&migrated)
-        && let Err(error) = write_text_atomic(&prefs_path(), &text, "preferences")
-    {
-        eprintln!("Could not save editing-kit migration: {error}");
-    }
-    (prefs, None)
 }
 
 /// What the status bar says when the preferences file could not be read.
@@ -125,15 +174,11 @@ fn editing_kit_migration(value: &Value, prefs: &GuiPrefs) -> Option<Value> {
     let object = migrated.as_object_mut()?;
     object.remove("editing_kit_paths");
     object.remove("custom_editing_kit_profiles");
-    let mut profiles = custom_editing_kit_profiles_value(&prefs.custom_editing_kit_profiles);
-    profiles.extend(prefs.unusable_kit_entries.profiles.iter().cloned());
+    let profiles = stored_profile_values(prefs, &prefs.custom_editing_kit_profiles);
     object.insert("editing_kit_profiles".to_owned(), Value::Array(profiles));
     (&migrated != value).then_some(migrated)
 }
 
-/// Decodes stored preferences, falling back to the default for anything the
-/// file does not carry — which is how a file written before a preference
-/// existed keeps working.
 /// A theme slot's id as the preferences file holds it: lowercase. Before
 /// theme files there were two light looks, kept as `"warm"` and
 /// `"classic"`; they read as the built-ins they became. A missing value is
@@ -151,6 +196,9 @@ fn theme_id(value: Option<&Value>, slot: crate::app::ui_kit::themes::BuiltIn) ->
     }
 }
 
+/// Decodes stored preferences, falling back to the default for anything the
+/// file does not carry — which is how a file written before a preference
+/// existed keeps working.
 fn prefs_from_value(value: &Value) -> GuiPrefs {
     let saved_scope = value.get("browser_search_scope");
     let mut browser_search_scope = BrowserSearchScope {
@@ -378,9 +426,11 @@ fn prefs_from_value(value: &Value) -> GuiPrefs {
                 }
             },
         },
-        kit_shortcut_layouts: value.get("kit_shortcut_layouts").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
-        shortcut_order: value.get("shortcut_order").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
-        shortcut_overrides: value.get("shortcut_overrides").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
+        kit_shortcut_layouts: load_map_entries(value, "kit_shortcut_layouts"),
+        shortcut_order: value.get("shortcut_order").and_then(Value::as_array)
+            .map(|keys| keys.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default(),
+        shortcut_overrides: load_map_entries(value, "shortcut_overrides"),
         hidden_shortcuts: load_string_set(value, "hidden_shortcuts"),
         blender_shortcut_migrated: value.get("blender_shortcut_migrated").and_then(Value::as_bool).unwrap_or(false),
         app_shortcuts: value.get("app_shortcuts").and_then(Value::as_array)
@@ -409,10 +459,10 @@ fn prefs_from_value(value: &Value) -> GuiPrefs {
         recent_folders: load_path_list(value, "recent_folders"),
         editing_kit_favorites: load_editing_kit_favorites(value),
         editing_kit_recents: load_kit_path_lists(value, "editing_kit_recents").into_iter().map(|kit| {
-            EditingKitRecents { tags_root: kit.tags_root, tags: kit.tags.into_iter().take(5).collect() }
+            EditingKitRecents { tags_root: kit.tags_root, tags: kit.tags.into_iter().take(MAX_RECENT_CLOSED_TAGS).collect() }
         }).filter(|kit| !kit.tags.is_empty()).collect(),
         recents_handled_session: value.get("recents_handled_session").and_then(Value::as_str).map(str::to_owned),
-        browser_section_states: value.get("browser_section_states").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
+        browser_section_states: load_map_entries(value, "browser_section_states"),
         custom_color_swatches: load_custom_color_swatches(value),
         palette_last_dir: value
             .get("palette_last_dir")
@@ -427,9 +477,93 @@ fn prefs_from_value(value: &Value) -> GuiPrefs {
             ),
             aliases: entries_for_unsupported_games(value.get("ek_folder_aliases")),
         },
+        unknown: UnknownPrefs {
+            keys: unknown_top_level_keys(value),
+            profile_fields: unknown_profile_fields(value),
+        },
     };
     crate::app::shell::shortcuts::migrate_blender_shortcut(&mut prefs);
     prefs
+}
+
+/// Keys an older build wrote that this one reads, if at all, only to upgrade
+/// from, and deliberately does not write back.
+const RETIRED_PREF_KEYS: [&str; 5] = [
+    "auto_restore_last_session",
+    "custom_editing_kit_profiles",
+    "editing_kit_paths",
+    "model_preview_size",
+    // Never read: the storage mode is the folder that holds prefs.json.
+    "storage_mode",
+];
+
+/// The profile fields this build reads and writes.
+const PROFILE_KEYS: [&str; 10] = [
+    "id", "read_only", "git_tracked", "name", "game", "root", "icon", "recovery", "tags_folder", "data_folder",
+];
+
+/// The stored top-level keys this build neither writes nor retires, such as a
+/// preference a newer build added. The writer rebuilds the file from what it
+/// knows, so without these one save from an older build deleted them.
+fn unknown_top_level_keys(value: &Value) -> serde_json::Map<String, Value> {
+    let Some(stored) = value.as_object() else {
+        return serde_json::Map::new();
+    };
+    // What the writer produces is what this build knows, so a new preference
+    // needs no second list kept in step with it.
+    let written = prefs_to_value(&GuiPrefs::default(), &HashSet::new(), true);
+    let known = written.as_object();
+    stored
+        .iter()
+        .filter(|(key, _)| {
+            !RETIRED_PREF_KEYS.contains(&key.as_str()) && !known.is_some_and(|known| known.contains_key(key.as_str()))
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+/// The fields of each stored profile this build doesn't read, by profile id,
+/// so a field a newer build added to a supported kit survives a save. A
+/// profile for an unsupported game is kept whole elsewhere.
+fn unknown_profile_fields(value: &Value) -> HashMap<String, serde_json::Map<String, Value>> {
+    value
+        .get("editing_kit_profiles")
+        .or_else(|| value.get("custom_editing_kit_profiles"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| saved_game(entry).is_some())
+        .filter_map(|entry| {
+            let id = entry.get("id")?.as_str()?.trim();
+            let fields: serde_json::Map<String, Value> = entry
+                .as_object()?
+                .iter()
+                .filter(|(key, _)| !PROFILE_KEYS.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            (!fields.is_empty()).then(|| (id.to_owned(), fields))
+        })
+        .collect()
+}
+
+/// Adds the fields in `extra` that `object` doesn't already have.
+fn keep_unknown_fields(object: &mut Value, extra: Option<&serde_json::Map<String, Value>>) {
+    if let (Some(object), Some(extra)) = (object.as_object_mut(), extra) {
+        for (key, value) in extra {
+            object.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+}
+
+/// The stored profile array: the usable profiles with any fields this build
+/// doesn't read, then the profiles for games it doesn't support.
+fn stored_profile_values(prefs: &GuiPrefs, profiles: &[CustomEditingKitProfile]) -> Vec<Value> {
+    let mut values = custom_editing_kit_profiles_value(profiles);
+    for (value, profile) in values.iter_mut().zip(profiles) {
+        keep_unknown_fields(value, prefs.unknown.profile_fields.get(&profile.id));
+    }
+    values.extend(prefs.unusable_kit_entries.profiles.iter().cloned());
+    values
 }
 
 /// The entries of a profile or alias array whose `game` this build does not
@@ -445,17 +579,60 @@ fn entries_for_unsupported_games(entries: Option<&Value>) -> Vec<Value> {
         .map(|entries| {
             entries
                 .iter()
-                .filter(|entry| {
-                    entry
-                        .get("game")
-                        .and_then(Value::as_str)
-                        .and_then(|game| game_for_saved_id(game.trim()))
-                        .is_none()
-                })
+                .filter(|entry| saved_game(entry).is_none())
                 .cloned()
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The supported game a stored profile or alias names, read the same way by
+/// every reader: the profile and alias loaders and the keeper of unsupported
+/// entries. They once disagreed on surrounding spaces, so a padded id was
+/// supported to one and rejected by the other, kept by neither, and deleted by
+/// the next save.
+fn saved_game(entry: &Value) -> Option<GameId> {
+    entry.get("game").and_then(Value::as_str).and_then(|game| game_for_saved_id(game.trim()))
+}
+
+/// A stored object decoded entry by entry. Decoded whole, one entry this
+/// build could not read (an override missing its name, say) emptied the map
+/// for every kit, and the next save wrote it back empty.
+fn load_map_entries<T: serde::de::DeserializeOwned>(value: &Value, key: &str) -> HashMap<String, T> {
+    value
+        .get(key)
+        .and_then(Value::as_object)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|(key, entry)| T::deserialize(entry).ok().map(|entry| (key.clone(), entry)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Serializes a map in key order. The preferences file is written whole on
+/// every change, and a hash map's order differs from one run to the next, so
+/// the file reordered itself on every save: noise for anyone keeping a
+/// portable install under version control.
+pub(in crate::app) fn serialize_sorted_map<K, V, S>(map: &HashMap<K, V>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    K: Ord + serde::Serialize,
+    V: serde::Serialize,
+    S: serde::Serializer,
+{
+    serializer.collect_map(map.iter().collect::<std::collections::BTreeMap<_, _>>())
+}
+
+/// [`serialize_sorted_map`] for a set.
+pub(in crate::app) fn serialize_sorted_set<T, S>(set: &HashSet<T>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    T: Ord + serde::Serialize,
+    S: serde::Serializer,
+{
+    let mut items: Vec<&T> = set.iter().collect();
+    items.sort();
+    serializer.collect_seq(items)
 }
 
 fn load_pos2(value: &Value, key: &str) -> Option<egui::Pos2> {
@@ -551,50 +728,8 @@ fn load_kit_path_lists(value: &Value, field: &str) -> Vec<EditingKitFavorites> {
             continue;
         };
         let root = clean_recent_path(&PathBuf::from(root));
-        let mut relative_paths: Vec<PathBuf> = Vec::new();
-        for tag in kit
-            .get("tags")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let Some(path) = tag
-                .as_str()
-                .map(str::trim)
-                .filter(|path| !path.is_empty())
-                .and_then(|path| clean_favorite_relative_path(PathBuf::from(path)))
-            else {
-                continue;
-            };
-            if !relative_paths
-                .iter()
-                .any(|existing| same_recent_path(existing, &path))
-            {
-                relative_paths.push(path);
-            }
-        }
-        let mut folder_paths: Vec<PathBuf> = Vec::new();
-        for folder in kit
-            .get("folders")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let Some(path) = folder
-                .as_str()
-                .map(str::trim)
-                .filter(|path| !path.is_empty())
-                .and_then(|path| clean_favorite_relative_path(PathBuf::from(path)))
-            else {
-                continue;
-            };
-            if !folder_paths
-                .iter()
-                .any(|existing| same_recent_path(existing, &path))
-            {
-                folder_paths.push(path);
-            }
-        }
+        let relative_paths = relative_path_list(kit, "tags");
+        let folder_paths = relative_path_list(kit, "folders");
         if relative_paths.is_empty() && folder_paths.is_empty() {
             continue;
         }
@@ -602,24 +737,8 @@ fn load_kit_path_lists(value: &Value, field: &str) -> Vec<EditingKitFavorites> {
             .iter_mut()
             .find(|existing| same_recent_path(&existing.tags_root, &root))
         {
-            for path in relative_paths {
-                if !existing
-                    .tags
-                    .iter()
-                    .any(|current| same_recent_path(current, &path))
-                {
-                    existing.tags.push(path);
-                }
-            }
-            for path in folder_paths {
-                if !existing
-                    .folders
-                    .iter()
-                    .any(|current| same_recent_path(current, &path))
-                {
-                    existing.folders.push(path);
-                }
-            }
+            merge_unique(&mut existing.tags, relative_paths);
+            merge_unique(&mut existing.folders, folder_paths);
         } else {
             favorites.push(EditingKitFavorites {
                 tags_root: root,
@@ -629,6 +748,32 @@ fn load_kit_path_lists(value: &Value, field: &str) -> Vec<EditingKitFavorites> {
         }
     }
     favorites
+}
+
+/// A kit's stored list of tag or folder paths under `key`: trimmed, safely
+/// relative, and without repeats.
+fn relative_path_list(kit: &Value, key: &str) -> Vec<PathBuf> {
+    let paths = kit
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| clean_favorite_relative_path(PathBuf::from(path)));
+    let mut unique = Vec::new();
+    merge_unique(&mut unique, paths);
+    unique
+}
+
+/// Appends each of `from` that `into` doesn't already hold.
+fn merge_unique(into: &mut Vec<PathBuf>, from: impl IntoIterator<Item = PathBuf>) {
+    for path in from {
+        if !into.iter().any(|existing| same_recent_path(existing, &path)) {
+            into.push(path);
+        }
+    }
 }
 
 pub(super) fn clean_favorite_relative_path(path: PathBuf) -> Option<PathBuf> {
@@ -660,12 +805,12 @@ fn load_custom_color_swatches(value: &Value) -> Vec<Option<ColorPaletteSwatch>> 
     };
     for (index, item) in items.iter().take(CUSTOM_COLOR_SWATCH_COUNT).enumerate() {
         swatches[start + index] = if let Some(text) = item.as_str() {
-            parse_pref_rgba(text).map(ColorPaletteSwatch::unnamed)
+            ColorPaletteSwatch::parse_rgba_hex(text).map(ColorPaletteSwatch::unnamed)
         } else {
             let rgba = item
                 .get("rgba")
                 .and_then(Value::as_str)
-                .and_then(parse_pref_rgba);
+                .and_then(ColorPaletteSwatch::parse_rgba_hex);
             rgba.map(|rgba| {
                 let name = item.get("name").and_then(Value::as_str).unwrap_or_default();
                 ColorPaletteSwatch::named(rgba, name)
@@ -675,31 +820,35 @@ fn load_custom_color_swatches(value: &Value) -> Vec<Option<ColorPaletteSwatch>> 
     swatches
 }
 
-fn parse_pref_rgba(text: &str) -> Option<[u8; 4]> {
-    let hex = text.trim().strip_prefix('#').unwrap_or(text.trim());
-    if hex.len() != 8 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some([
-        u8::from_str_radix(&hex[0..2], 16).ok()?,
-        u8::from_str_radix(&hex[2..4], 16).ok()?,
-        u8::from_str_radix(&hex[4..6], 16).ok()?,
-        u8::from_str_radix(&hex[6..8], 16).ok()?,
-    ])
-}
-
+/// `path` without a Windows verbatim prefix (`\\?\C:\…`, `\\?\UNC\…`), the
+/// spelling `canonicalize` returns. Done on path components rather than on
+/// the displayed text, which replaced any bytes that weren't valid UTF-8, so
+/// such a path no longer named its folder.
 pub(super) fn clean_recent_path(path: &Path) -> PathBuf {
-    let text = path.display().to_string();
     #[cfg(windows)]
-    let text = if text
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
     {
-        format!(r"\\{}", &text[8..])
-    } else {
-        text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
-    };
-    PathBuf::from(text)
+        use std::path::{Component, Prefix};
+        let mut components = path.components();
+        if let Some(Component::Prefix(prefix)) = components.next() {
+            let plain = match prefix.kind() {
+                Prefix::VerbatimDisk(letter) => Some(PathBuf::from(format!("{}:", char::from(letter)))),
+                Prefix::VerbatimUNC(server, share) => {
+                    let mut unc = std::ffi::OsString::from(r"\\");
+                    unc.push(server);
+                    unc.push(r"\");
+                    unc.push(share);
+                    Some(PathBuf::from(unc))
+                }
+                _ => None,
+            };
+            if let Some(mut plain) = plain {
+                // The rest starts at the root, which keeps the new prefix.
+                plain.push(components.as_path());
+                return plain;
+            }
+        }
+    }
+    path.to_path_buf()
 }
 
 pub(super) fn same_recent_path(a: &Path, b: &Path) -> bool {
@@ -727,13 +876,12 @@ fn load_ek_folder_aliases(value: &Value) -> Vec<EkFolderAlias> {
                 .iter()
                 .filter_map(|alias| {
                     let folder_name = alias.get("folder_name")?.as_str()?.trim();
-                    let game = alias.get("game")?.as_str()?.trim();
                     if folder_name.is_empty() {
                         return None;
                     }
                     Some(EkFolderAlias {
                         folder_name: folder_name.to_owned(),
-                        game: game_for_saved_id(game)?.as_str().to_owned(),
+                        game: saved_game(alias)?.as_str().to_owned(),
                     })
                 })
                 .collect()
@@ -771,11 +919,7 @@ fn load_custom_editing_kit_profiles(value: &Value) -> Vec<CustomEditingKitProfil
         else {
             continue;
         };
-        let Some(game) = entry
-            .get("game")
-            .and_then(Value::as_str)
-            .and_then(game_for_saved_id)
-        else {
+        let Some(game) = saved_game(entry) else {
             continue;
         };
         let Some(root) = entry
@@ -876,10 +1020,6 @@ pub(super) fn save_gui_prefs(
     first_run_complete: bool,
 ) -> Result<(), String> {
     let path = prefs_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("Could not create preferences folder: {error}"))?;
-    }
     let value = prefs_to_value(prefs, terminal_open_games, first_run_complete);
     let text = serde_json::to_string_pretty(&value)
         .map_err(|error| format!("Could not encode preferences: {error}"))?;
@@ -936,10 +1076,7 @@ fn prefs_to_value(
                 "game": alias.game,
             })
         }).chain(prefs.unusable_kit_entries.aliases.iter().cloned()).collect::<Vec<_>>(),
-        "editing_kit_profiles": custom_editing_kit_profiles_value(&profiles)
-            .into_iter()
-            .chain(prefs.unusable_kit_entries.profiles.iter().cloned())
-            .collect::<Vec<_>>(),
+        "editing_kit_profiles": stored_profile_values(prefs, &profiles),
         "tool_commands_window_pos": prefs.tool_commands_window_pos.map(|pos| vec![pos.x, pos.y]),
         "tool_commands_window_size": prefs.tool_commands_window_size.map(|size| vec![size.x, size.y]),
         "tool_commands_left_width": prefs.tool_commands_left_width,
@@ -954,8 +1091,7 @@ fn prefs_to_value(
         }).collect::<Vec<_>>(),
         "custom_color_swatches": prefs.custom_color_swatches.iter().map(|swatch| {
             swatch.as_ref().map(|swatch| {
-                let rgba = swatch.rgba;
-                let encoded = format!("#{:02X}{:02X}{:02X}{:02X}", rgba[0], rgba[1], rgba[2], rgba[3]);
+                let encoded = swatch.rgba_hex();
                 match swatch.name.as_deref() {
                     Some(name) => json!({ "rgba": encoded, "name": name }),
                     None => Value::String(encoded),
@@ -963,7 +1099,6 @@ fn prefs_to_value(
             })
         }).collect::<Vec<_>>(),
         "palette_last_dir": prefs.palette_last_dir.as_ref().map(|path| path.display().to_string()),
-        "storage_mode": crate::core::storage::active_mode().map(crate::core::storage::StorageMode::as_str),
         "first_run_complete": first_run_complete,
         "terminal_open_games": games,
     });
@@ -985,11 +1120,15 @@ fn prefs_to_value(
             "tags": kit.tags.iter().map(|path| path.display().to_string()).collect::<Vec<_>>() })
     }).collect::<Vec<_>>());
     value["recents_handled_session"] = json!(prefs.recents_handled_session);
-    value["kit_shortcut_layouts"] = json!(prefs.kit_shortcut_layouts);
+    // Maps and sets go out in key order, so an unchanged preference never
+    // moves in the file.
+    value["kit_shortcut_layouts"] = json!(prefs.kit_shortcut_layouts.iter().collect::<std::collections::BTreeMap<_, _>>());
     value["shortcut_order"] = json!(prefs.shortcut_order);
-    value["shortcut_overrides"] = json!(prefs.shortcut_overrides);
-    value["browser_section_states"] = json!(prefs.browser_section_states);
-    value["hidden_shortcuts"] = json!(prefs.hidden_shortcuts);
+    value["shortcut_overrides"] = json!(prefs.shortcut_overrides.iter().collect::<std::collections::BTreeMap<_, _>>());
+    value["browser_section_states"] = json!(prefs.browser_section_states.iter().collect::<std::collections::BTreeMap<_, _>>());
+    let mut hidden_shortcuts: Vec<&String> = prefs.hidden_shortcuts.iter().collect();
+    hidden_shortcuts.sort();
+    value["hidden_shortcuts"] = json!(hidden_shortcuts);
     value["blender_shortcut_migrated"] = json!(prefs.blender_shortcut_migrated);
     value["follow_system_theme"] = Value::Bool(prefs.follow_system_theme);
     value["light_theme"] = json!(prefs.light_theme);
@@ -1003,6 +1142,8 @@ fn prefs_to_value(
         "folders": prefs.browser_search_scope.folders,
         "keywords": prefs.browser_search_scope.keywords,
     });
+    // Keys a newer build wrote go back after the ones this build knows.
+    keep_unknown_fields(&mut value, Some(&prefs.unknown.keys));
     value
 }
 
@@ -1013,9 +1154,15 @@ pub(in crate::app) fn write_text_atomic(path: &Path, text: &str, what: &str) -> 
     write_bytes_atomic(path, text.as_bytes(), what)
 }
 
-/// [`write_text_atomic`] for bytes.
+/// [`write_text_atomic`] for bytes. The folder is created first: the
+/// temporary file is made beside the target, so a missing folder failed every
+/// write to it, such as the editing-kit upgrade of preferences read from the
+/// legacy location before the current folder existed.
 pub(in crate::app) fn write_bytes_atomic(path: &Path, bytes: &[u8], what: &str) -> Result<(), String> {
     use std::io::Write as _;
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|error| format!("Could not create the folder for {what}: {error}"))?;
+    }
     let mut file = atomic_write_file::AtomicWriteFile::open(path)
         .map_err(|error| format!("Could not save {what}: {error}"))?;
     file.write_all(bytes)
@@ -1024,15 +1171,8 @@ pub(in crate::app) fn write_bytes_atomic(path: &Path, bytes: &[u8], what: &str) 
         .map_err(|error| format!("Could not install {what}: {error}"))
 }
 
-/// Load the set of game identifiers for which the terminal should auto-open.
-/// Reads the same prefs.json as `load_gui_prefs`.
-pub(super) fn load_terminal_open_games() -> HashSet<String> {
-    let Some(text) = read_prefs_text() else {
-        return HashSet::new();
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return HashSet::new();
-    };
+/// The game identifiers for which the terminal should auto-open.
+fn terminal_open_games_from_value(value: &Value) -> HashSet<String> {
     value
         .get("terminal_open_games")
         .and_then(Value::as_array)
@@ -1044,11 +1184,6 @@ pub(super) fn load_terminal_open_games() -> HashSet<String> {
         .unwrap_or_default()
 }
 
-/// Read `last_session.json`.
-///
-/// Version 3 stores an array of kits. Versions 1 and 2 stored a single source
-/// and are upgraded in place to a one-kit session, so a session file written
-/// by any earlier build still restores rather than being silently dropped.
 /// The browser view enums travel as strings in both `prefs.json` and
 /// `last_session.json`. Mapped in one place so the two files cannot drift.
 pub(in crate::app) fn browser_mode_from_str(text: Option<&str>) -> Option<BrowserMode> {
@@ -1102,11 +1237,6 @@ pub(in crate::app) fn browser_sort_str(sort: BrowserSort) -> &'static str {
     }
 }
 
-
-
-
-
-
 impl Baboon {
     pub(in crate::app) fn current_prefs(&self) -> GuiPrefs {
         GuiPrefs {
@@ -1124,6 +1254,9 @@ impl Baboon {
 
     /// Write prefs if they changed; whether a write failed.
     pub(in crate::app) fn try_persist_prefs(&mut self) -> bool {
+        if self.shell.prefs_writes_blocked {
+            return false;
+        }
         let Some(first_run_complete) = automatic_prefs_write(
             self.shell.first_run_pending,
             crate::core::storage::active_mode(),
@@ -1226,6 +1359,18 @@ mod tests {
         assert_eq!(swatches[51], None);
     }
 
+    /// Preferences and palette files share one `#RRGGBBAA` form, so what one
+    /// writes the other reads.
+    #[test]
+    fn a_swatch_colour_round_trips_through_its_hex_form() {
+        let swatch = ColorPaletteSwatch::unnamed([1, 0xAB, 0xFF, 0x80]);
+        assert_eq!(swatch.rgba_hex(), "#01ABFF80");
+        assert_eq!(ColorPaletteSwatch::parse_rgba_hex(" #01abff80 "), Some(swatch.rgba));
+        assert_eq!(ColorPaletteSwatch::parse_rgba_hex("01ABFF80"), Some(swatch.rgba));
+        assert_eq!(ColorPaletteSwatch::parse_rgba_hex("#01ABFF"), None);
+        assert_eq!(ColorPaletteSwatch::parse_rgba_hex("#01ABFFZZ"), None);
+    }
+
     #[test]
     fn named_color_swatches_load_from_preferences() {
         let value = serde_json::json!({
@@ -1297,6 +1442,16 @@ mod tests {
             clean_recent_path(Path::new(r"D:\Games\H4EK")),
             PathBuf::from(r"D:\Games\H4EK")
         );
+    }
+
+    /// A path whose name isn't valid UTF-8 comes back exactly: going through
+    /// its displayed text replaced those bytes, and it named no folder.
+    #[cfg(unix)]
+    #[test]
+    fn clean_recent_path_keeps_a_path_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/kits/h3\xffek/tags"));
+        assert_eq!(clean_recent_path(path), path);
     }
 
     #[test]
@@ -1619,7 +1774,7 @@ mod tests {
             stored["ek_folder_aliases"],
             "the alias for an unknown game is kept"
         );
-        assert!(prefs_from_value(&resaved) == unknown, "stable once written");
+        assert_eq!(prefs_from_value(&resaved), unknown, "stable once written");
 
         // Before unified profiles: `editing_kit_paths`, one standard kit per game.
         let legacy = prefs_from_value(&compat_json("prefs/prefs.legacy_editing_kit_paths.json"));
@@ -1653,6 +1808,169 @@ mod tests {
         let text = std::fs::read_to_string(compat_samples().join("prefs/prefs.malformed.json")).unwrap();
         assert!(first_run_complete_from_text(Some(&text)));
         assert!(!first_run_complete_from_text(None));
+    }
+
+    /// The legacy file stands in only for a missing one. A current file that
+    /// exists but can't be read (here a folder in its place) is reported, not
+    /// swapped for the legacy file, whose stale contents the next automatic
+    /// save would have written over it.
+    #[test]
+    fn a_prefs_file_that_cannot_be_read_never_falls_back_to_the_legacy_one() {
+        let dir = crate::core::test_kits::unique_temp_dir("baboon-prefs-read-error");
+        let current = dir.join("prefs.json");
+        let legacy = dir.join("legacy-prefs.json");
+        std::fs::write(&legacy, r#"{"expert_mode": true}"#).unwrap();
+
+        let missing = read_prefs_text_at(&current, &legacy).unwrap().unwrap();
+        assert_eq!(missing.0, legacy, "a missing file still falls back");
+
+        std::fs::create_dir_all(&current).unwrap();
+        let read = read_prefs_text_at(&current, &legacy);
+        assert!(matches!(&read, Err((path, _)) if *path == current), "{read:?}");
+        let stored = stored_prefs_from_text(read);
+        assert!(stored.writes_blocked);
+        assert!(stored.first_run_complete, "the file exists: not a first launch");
+        assert!(!stored.prefs.expert_mode, "the legacy file's value was not loaded");
+        assert!(stored.notice.is_some_and(|notice| notice.contains(&current.display().to_string())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A profile whose game id carries spaces is a profile for that game, to
+    /// the loader and the keeper of unsupported entries alike. The loader
+    /// rejected it while the keeper called it supported, so neither kept it
+    /// and the next save deleted it.
+    #[test]
+    fn a_padded_game_id_is_one_reading_for_every_profile_reader() {
+        let value = json!({"editing_kit_profiles": [{
+            "id": "11111111-1111-4111-8111-111111111111",
+            "name": "Padded", "game": " halo3_mcc ", "root": "C:/Kits/H3EK",
+            "recovery": { "name": "padded" }
+        }]});
+        let prefs = prefs_from_value(&value);
+        assert_eq!(
+            prefs.custom_editing_kit_profiles.iter().map(|p| (p.name.as_str(), p.game.as_str())).collect::<Vec<_>>(),
+            [("Padded", "halo3_mcc")]
+        );
+        assert!(prefs.unusable_kit_entries.profiles.is_empty(), "no entry is both");
+    }
+
+    /// A preference a newer build added, and a field it added to a supported
+    /// kit's profile, survive a save from this one. Retired keys, which this
+    /// build reads only to upgrade from, do not come back.
+    #[test]
+    fn keys_and_profile_fields_this_build_does_not_know_survive_a_save() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let stored = json!({
+            "future_pref": 1,
+            "storage_mode": "portable",
+            "auto_restore_last_session": true,
+            "editing_kit_profiles": [{
+                "id": id, "name": "H3", "game": "halo3_mcc", "root": "C:/Kits/H3EK",
+                "recovery": { "name": "h3" }, "future_field": 2
+            }]
+        });
+        let prefs = prefs_from_value(&stored);
+        let written = prefs_to_value(&prefs, &HashSet::new(), true);
+        assert_eq!(written["future_pref"], json!(1));
+        assert_eq!(written["editing_kit_profiles"][0]["future_field"], json!(2));
+        assert!(written.get("storage_mode").is_none(), "never read, so not written");
+        assert!(written.get("auto_restore_last_session").is_none());
+        assert_eq!(prefs_from_value(&written), prefs, "stable once written");
+        // A file without them writes none.
+        let plain = prefs_to_value(&GuiPrefs::default(), &HashSet::new(), true);
+        assert!(plain.get("future_pref").is_none() && plain.get("storage_mode").is_none());
+    }
+
+    /// One override this build can't read (no name or path) drops only itself:
+    /// the other kits' layouts, overrides and section states still load.
+    #[test]
+    fn one_unreadable_shortcut_entry_drops_only_itself() {
+        let shortcut = json!({ "id": "a", "name": "Tool", "path": "/tool" });
+        let prefs = prefs_from_value(&json!({
+            "kit_shortcut_layouts": {
+                "profile:good": { "order": ["builtin:sapien"] },
+                "profile:bad": { "order": 7 }
+            },
+            "shortcut_overrides": {
+                "builtin:sapien": shortcut,
+                "builtin:tag_test": { "id": "b" }
+            },
+            "shortcut_order": ["builtin:sapien", 3, "builtin:tag_test"],
+            "browser_section_states": {
+                "profile:good": { "favorites": true },
+                "profile:bad": "expanded"
+            }
+        }));
+        assert_eq!(prefs.kit_shortcut_layouts.keys().collect::<Vec<_>>(), ["profile:good"]);
+        assert_eq!(prefs.kit_shortcut_layouts["profile:good"].order, ["builtin:sapien"]);
+        assert_eq!(prefs.shortcut_overrides.keys().collect::<Vec<_>>(), ["builtin:sapien"]);
+        assert_eq!(prefs.shortcut_order, ["builtin:sapien", "builtin:tag_test"]);
+        assert_eq!(prefs.browser_section_states.keys().collect::<Vec<_>>(), ["profile:good"]);
+        assert!(prefs.browser_section_states["profile:good"].favorites);
+    }
+
+    /// Maps and sets are written in key order, so the same preferences always
+    /// produce the same file, however the hash maps happen to be laid out.
+    #[test]
+    fn maps_and_sets_are_written_in_key_order() {
+        let keys: Vec<String> = (0..32).map(|index| format!("key{index:02}")).collect();
+        let layout = crate::app::shell::shortcuts::ShortcutLayout {
+            hidden: keys.iter().cloned().collect(),
+            ..Default::default()
+        };
+        let prefs = GuiPrefs {
+            hidden_shortcuts: keys.iter().cloned().collect(),
+            browser_section_states: keys.iter().map(|key| (key.clone(), BrowserSectionState::default())).collect(),
+            kit_shortcut_layouts: keys.iter().map(|key| (key.clone(), layout.clone())).collect(),
+            ..GuiPrefs::default()
+        };
+        let written = prefs_to_value(&prefs, &HashSet::new(), true);
+        let strings = |value: &Value| value.as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let object_keys = |value: &Value| value.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(strings(&written["hidden_shortcuts"]), keys);
+        assert_eq!(object_keys(&written["browser_section_states"]), keys);
+        assert_eq!(object_keys(&written["kit_shortcut_layouts"]), keys);
+        assert_eq!(strings(&written["kit_shortcut_layouts"]["key00"]["hidden"]), keys);
+    }
+
+    /// An atomic write makes its folder first, so preferences read from the
+    /// legacy location can be written to the current one before anything
+    /// else has created it.
+    #[test]
+    fn an_atomic_write_creates_the_folder_it_writes_into() {
+        let dir = crate::core::test_kits::unique_temp_dir("baboon-atomic-write-folder");
+        let path = dir.join("not yet made").join("prefs.json");
+        write_text_atomic(&path, "{}", "preferences").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While the file could not be read, the throttled check writes nothing,
+    /// however the live preferences change.
+    #[test]
+    fn an_automatic_save_is_held_back_while_the_prefs_file_could_not_be_read() {
+        let mut app = Baboon::for_test();
+        app.saved_prefs = app.current_prefs();
+        app.shell.prefs_writes_blocked = true;
+        app.model.prefs.expert_mode = true;
+        assert!(!app.try_persist_prefs(), "nothing was attempted, so nothing failed");
+        assert!(!app.saved_prefs.expert_mode, "nothing was written");
+    }
+
+    /// One read yields the preferences, the terminal games and the setup
+    /// state, which startup used to read and parse three times over.
+    #[test]
+    fn one_read_yields_the_prefs_the_terminal_games_and_the_setup_state() {
+        let stored = stored_prefs_from_text(Ok(Some((
+            PathBuf::from("prefs.json"),
+            r#"{"expert_mode": true, "terminal_open_games": ["halo3_mcc"], "first_run_complete": false, "editing_kit_profiles": []}"#.to_owned(),
+        ))));
+        assert!(stored.prefs.expert_mode);
+        assert_eq!(stored.terminal_open_games, HashSet::from(["halo3_mcc".to_owned()]));
+        assert!(!stored.first_run_complete);
+        assert!(!stored.writes_blocked && stored.notice.is_none());
+        let none = stored_prefs_from_text(Ok(None));
+        assert!(!none.first_run_complete && none.notice.is_none() && !none.writes_blocked);
     }
 
     #[test]
@@ -2074,7 +2392,7 @@ mod tests {
         assert_eq!(aliases.len(), 2);
 
         // Written back and read again, nothing changes.
-        assert!(prefs_from_value(&written) == prefs);
+        assert_eq!(prefs_from_value(&written), prefs);
     }
 
     /// The unsupported kit never gets a recovery name, so the file always
@@ -2185,10 +2503,7 @@ mod tests {
             ..GuiPrefs::default()
         };
         let app = app_with(&prefs);
-        assert!(
-            app.current_prefs() == prefs,
-            "a loaded preference did not survive"
-        );
+        assert_eq!(app.current_prefs(), prefs, "a loaded preference did not survive");
     }
 
     /// A value out of range in the file is brought into range once, and that is
@@ -2209,10 +2524,7 @@ mod tests {
             written.tool_commands_left_width,
             MIN_TOOL_COMMANDS_LEFT_WIDTH
         );
-        assert!(
-            written != app.saved_prefs,
-            "the correction is written back once"
-        );
+        assert_ne!(written, app.saved_prefs, "the correction is written back once");
     }
 
     /// A change made through the live prefs is what gets written.

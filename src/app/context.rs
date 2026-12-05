@@ -276,29 +276,22 @@ impl From<PokeCommand> for Command {
 
 impl Baboon {
     /// Apply every command queued this frame, in the order sent. A command
-    /// may queue more; those run in the same pass rather than a frame late.
+    /// may queue more; those run in the same frame rather than a frame late.
     /// Drawing has already happened by now, so a command that changed
     /// something repaints. Some are sent every frame something is open and
     /// usually change nothing; repainting for those would draw the next
     /// frame, which sends them again, for as long as it stays open.
     pub(in crate::app) fn apply_commands(&mut self, ctx: &egui::Context) {
-        loop {
-            let commands = self.commands.take();
-            if commands.is_empty() {
-                return;
-            }
-            let mut changed = false;
-            for command in commands {
-                changed |= self.apply_command(command, ctx);
-            }
-            if changed {
-                ctx.request_repaint();
-            }
+        let repaint = run_command_passes(self, |app| app.commands.take(), |app, command| app.apply_command(command, ctx));
+        if repaint {
+            ctx.request_repaint();
         }
     }
 
     /// Apply one command, returning whether it may have changed what the
-    /// next frame draws.
+    /// next frame draws. Only the editor and Chimp commands can tell; every
+    /// other command reports a change, so a draw must send those only when
+    /// something actually changes, or the frame it causes sends them again.
     fn apply_command(&mut self, command: Command, ctx: &egui::Context) -> bool {
         match command {
             Command::Editor(command) => return self.apply_editor_command(command, ctx),
@@ -328,10 +321,69 @@ impl Baboon {
     }
 }
 
+/// How many rounds of commands queued by commands one frame applies.
+const MAX_COMMAND_PASSES: usize = 32;
+
+/// Runs the queued commands through `apply`, then any they queued, until none
+/// are left; whether the next frame should be drawn. A command that queues
+/// itself again, or two that queue each other, would otherwise hang the UI
+/// thread here; past [`MAX_COMMAND_PASSES`] the rest are left queued for the
+/// next frame instead, which is drawn so they still run.
+fn run_command_passes<S, C>(
+    state: &mut S,
+    mut take: impl FnMut(&mut S) -> Vec<C>,
+    mut apply: impl FnMut(&mut S, C) -> bool,
+) -> bool {
+    let mut changed = false;
+    for _ in 0..MAX_COMMAND_PASSES {
+        let commands = take(state);
+        if commands.is_empty() {
+            return changed;
+        }
+        for command in commands {
+            changed |= apply(state, command);
+        }
+    }
+    eprintln!("Commands were still queuing more after {MAX_COMMAND_PASSES} passes; the rest wait for the next frame");
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::help::HelpWindow;
+
+    /// A command that queues itself again stops after a bounded number of
+    /// passes, leaving the latest one queued and asking for a frame to run
+    /// it, instead of looping forever on the UI thread.
+    #[test]
+    fn a_command_that_requeues_itself_cannot_hang_the_frame() {
+        let mut queue = vec![0_usize];
+        let repaint = run_command_passes(&mut queue, std::mem::take, |queue, pass| {
+            queue.push(pass + 1);
+            false
+        });
+        assert!(repaint, "the leftover command needs another frame");
+        assert_eq!(queue, [MAX_COMMAND_PASSES], "the rest are left queued");
+    }
+
+    /// Commands that queue a bounded chain run it all in one frame, and a
+    /// frame that changed nothing asks for no repaint.
+    #[test]
+    fn a_bounded_chain_of_commands_runs_in_one_frame() {
+        let mut queue = vec![0_usize];
+        let mut applied = Vec::new();
+        let repaint = run_command_passes(&mut queue, std::mem::take, |queue, step| {
+            applied.push(step);
+            if step < 3 {
+                queue.push(step + 1);
+            }
+            false
+        });
+        assert!(!repaint);
+        assert_eq!(applied, [0, 1, 2, 3]);
+        assert!(queue.is_empty());
+    }
 
     /// A draw's request changes nothing until the frame applies it — which is
     /// what lets every draw in a frame see the same model.

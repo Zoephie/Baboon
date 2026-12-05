@@ -157,10 +157,16 @@ impl KitView {
     pub(in crate::app) fn tabs_from_tree(&self) -> Vec<String> {
         let tiles = &self.tag_tree.tiles;
         let mut keys = Vec::new();
+        // Panes the walk reached, by tile: comparing tag keys, which share
+        // long prefixes, was quadratic in the number of tabs, every frame.
+        let mut reached = HashSet::new();
         let mut stack: Vec<egui_tiles::TileId> = self.tag_tree.root().into_iter().collect();
         while let Some(id) = stack.pop() {
             match tiles.get(id) {
-                Some(egui_tiles::Tile::Pane(key)) => keys.push(key.clone()),
+                Some(egui_tiles::Tile::Pane(key)) => {
+                    reached.insert(id);
+                    keys.push(key.clone());
+                }
                 Some(egui_tiles::Tile::Container(container)) => {
                     stack.extend(container.children_vec().into_iter().rev());
                 }
@@ -169,8 +175,9 @@ impl KitView {
         }
         // A pane the root no longer reaches is still laid out until the tree
         // is simplified; keep it listed rather than dropping its document.
-        for tile in tiles.tiles() {
+        for (id, tile) in tiles.iter() {
             if let egui_tiles::Tile::Pane(key) = tile
+                && !reached.contains(id)
                 && !keys.contains(key)
             {
                 keys.push(key.clone());
@@ -210,10 +217,11 @@ impl KitView {
 
     /// The current pane once `tile` is no longer in front: whatever is now
     /// shown in the nearest group above it that is on screen.
-    fn pane_covering(&self, tile: egui_tiles::TileId) -> Option<String> {
+    /// `active` is the tree's `active_tiles()`, worked out once by the caller.
+    fn pane_covering(&self, tile: egui_tiles::TileId, active: &[egui_tiles::TileId]) -> Option<String> {
         let mut node = tile;
         while let Some(parent) = self.tag_tree.tiles.parent_of(node) {
-            if self.is_shown(parent) {
+            if active.contains(&parent) {
                 return self.front_of(parent);
             }
             node = parent;
@@ -225,6 +233,12 @@ impl KitView {
     /// on screen.
     fn first_shown_pane(&self) -> Option<String> {
         self.tag_tree.root().and_then(|root| self.front_of(root))
+    }
+
+    /// Whether a tab for `key` is open and on screen: in a split, or the tab
+    /// in front of its group.
+    pub(in crate::app) fn shows_pane(&self, key: &str) -> bool {
+        self.tile_for_key(key).is_some_and(|tile| self.is_shown(tile))
     }
 
     /// Whether a tab for `key` is open, shown or not.
@@ -300,8 +314,17 @@ impl<'a> KitMut<'a> {
         }
     }
 
-    /// Everything [`Self::drop_document`] forgets for one key.
-    fn forget_document(&mut self, key: &str) {
+    /// Everything [`Self::drop_document`] forgets for one key, and what a
+    /// discard of the key's edits forgets: the document, the read in flight,
+    /// the banner about its file and everything drawn from it.
+    pub(in crate::app) fn forget_document(&mut self, key: &str) {
+        // A restored project's undo history, and an Expand/Collapse all,
+        // queued for a tab whose read had not finished: closed first, they
+        // would reach the same tag opened later from disk, whose bytes the
+        // project's history need no longer match.
+        self.kit.restore.pending_history.remove(key);
+        self.kit.restore.pending_history_identity.remove(key);
+        self.view.pending_expand.remove(key);
         self.kit.parsed_tags.remove(key);
         self.kit.loading_tags.remove(key);
         self.kit.disk.forget(key);
@@ -423,7 +446,9 @@ impl<'a> KitMut<'a> {
     fn sync_open_tabs_after_close(&mut self, closed_from: Option<egui_tiles::TileId>) -> bool {
         let open_tabs = self.view.tabs_from_tree();
         let mut changed = open_tabs != self.kit.open_tabs;
-        self.kit.open_tabs = open_tabs;
+        if changed {
+            self.kit.open_tabs = open_tabs;
+        }
         if self.kit.open_tabs.is_empty() {
             if self.view.navigation_hidden {
                 self.view.navigation_hidden = false;
@@ -444,11 +469,13 @@ impl<'a> KitMut<'a> {
             _ => {}
         }
         if let Some(current) = self.kit.current_pane.as_deref() {
+            // Built once here rather than once per question asked of it.
+            let active = self.view.tag_tree.active_tiles();
             let next = match self.view.tile_for_key(current) {
-                Some(tile) if self.view.is_shown(tile) => Some(current.to_owned()),
-                Some(tile) => self.view.pane_covering(tile),
+                Some(tile) if active.contains(&tile) => Some(current.to_owned()),
+                Some(tile) => self.view.pane_covering(tile, &active),
                 None => match closed_from {
-                    Some(group) if self.view.is_shown(group) => self.view.front_of(group),
+                    Some(group) if active.contains(&group) => self.view.front_of(group),
                     _ => self.view.first_shown_pane(),
                 },
             };
@@ -621,6 +648,34 @@ mod tests {
         assert_eq!(app.views[id].browser.mode, BrowserMode::Groups);
         assert!(app.views[id].browser.filter.is_empty());
         assert!(app.views[id].pending_expand.is_empty());
+    }
+
+    /// Closing a tab before its read finished forgets the undo history a
+    /// restored project staged for it, and any queued expand, so the same
+    /// tag opened again later does not pick them up.
+    #[test]
+    fn closing_a_still_loading_tab_forgets_what_was_staged_for_it() {
+        let mut app = Baboon::for_test();
+        let id = app.model.kits[0].id;
+        let (closed, kept) = ("file:/tags/a.weapon", "file:/tags/b.weapon");
+        for key in [closed, kept] {
+            app.model.kits[0]
+                .restore
+                .pending_history
+                .insert(key.to_owned(), crate::app::mods::TagHistory::default());
+            app.model.kits[0]
+                .restore
+                .pending_history_identity
+                .insert(key.to_owned(), key.to_owned());
+            app.views[id].pending_expand.insert(key.to_owned(), true);
+        }
+        app.kit_and_view(0).drop_document(closed);
+        let kit = &app.model.kits[0];
+        assert!(!kit.restore.pending_history.contains_key(closed));
+        assert!(!kit.restore.pending_history_identity.contains_key(closed));
+        assert!(!app.views[id].pending_expand.contains_key(closed));
+        assert!(kit.restore.pending_history.contains_key(kept));
+        assert!(app.views[id].pending_expand.contains_key(kept));
     }
 
     // The selection is what Save, Undo and Ctrl+W act on. It has to stay on a

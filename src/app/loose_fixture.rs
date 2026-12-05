@@ -37,9 +37,7 @@ pub(in crate::app) fn group_tag(game: &str, group: &str) -> u32 {
         .get("tag")
         .and_then(Value::as_str)
         .expect("the definition names its group tag");
-    let mut bytes = [b' '; 4];
-    bytes[..tag.len()].copy_from_slice(tag.as_bytes());
-    u32::from_be_bytes(bytes)
+    parse_group_tag(tag).expect("a group tag of at most 4 characters")
 }
 
 fn ek_folder(game: &str) -> &'static str {
@@ -114,12 +112,15 @@ pub(in crate::app) fn ctx() -> egui::Context {
     egui::Context::default()
 }
 
+/// How long a test waits for real worker jobs to land. Generous, because on
+/// a loaded machine or a shared CI runner the full suite runs several times
+/// slower, and a 30-second budget timed out under load while passing on its
+/// own. Not a timing assertion: only a bound on a hang.
+pub(in crate::app) const WORKER_WAIT: Duration = Duration::from_secs(180);
+
 /// Apply worker messages as frames would, until `done` holds.
 pub(in crate::app) fn pump_until(app: &mut Baboon, what: &str, mut done: impl FnMut(&Baboon) -> bool) {
-    // Generous, because the wait is for a real worker job: on a loaded machine
-    // or a shared CI runner the full suite runs several times slower, and a
-    // 30-second budget timed out under load while passing on its own.
-    let deadline = Instant::now() + Duration::from_secs(180);
+    let deadline = Instant::now() + WORKER_WAIT;
     let ctx = ctx();
     while !done(app) {
         assert!(
@@ -135,6 +136,11 @@ pub(in crate::app) fn pump_until(app: &mut Baboon, what: &str, mut done: impl Fn
 }
 
 /// Apply whatever worker messages arrive within `quiet` of each other.
+///
+/// A best-effort settle only: a message slower than `quiet` arrives after it
+/// returns. Never put it before an assertion that something did *not*
+/// happen, which would then pass without the work having run; wait on the
+/// work's own completion with [`pump_until`] instead.
 pub(in crate::app) fn drain_messages(app: &mut Baboon, quiet: Duration) {
     let ctx = ctx();
     while let Ok(message) = app.rx.recv_timeout(quiet) {
@@ -148,6 +154,9 @@ pub(in crate::app) struct LooseKit {
     pub(in crate::app) base: PathBuf,
     pub(in crate::app) root: PathBuf,
     pub(in crate::app) game: &'static str,
+    /// The game's group names, read once: every key, scan and open needs
+    /// them, and each read parsed the definitions' metadata file again.
+    names: TagNameIndex,
 }
 
 impl LooseKit {
@@ -158,7 +167,9 @@ impl LooseKit {
         let base = fs::canonicalize(crate::core::test_kits::unique_temp_dir(name)).unwrap();
         let root = base.join(ek_folder(game)).join("tags");
         fs::create_dir_all(&root).unwrap();
-        Self { base, root, game }
+        let names = TagNameIndex::load_game(&locate_definitions_root(), GameId::from_id(game).unwrap())
+            .expect("load group names");
+        Self { base, root, game, names }
     }
 
     /// The file a tag path names in this kit: `objects\props\crate.model`.
@@ -167,7 +178,7 @@ impl LooseKit {
     }
 
     pub(in crate::app) fn names(&self) -> TagNameIndex {
-        TagNameIndex::load_game(&locate_definitions_root(), GameId::from_id(self.game).unwrap()).expect("load group names")
+        self.names.clone()
     }
 
     /// Write an MCC tag of `group` at `rel` (no extension), shaped by `edit`.

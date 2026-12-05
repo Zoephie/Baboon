@@ -111,11 +111,12 @@ impl ThemeState {
         match resolved {
             Ok(resolved) => {
                 install(&resolved.colors);
+                let files = self.watch_list(id, resolved.files);
                 self.applied = Some(Applied {
                     id: id.to_owned(),
                     slot,
                     reports: resolved.reports,
-                    files: fingerprinted(resolved.files),
+                    files,
                     failed: None,
                     colors: resolved.colors,
                 });
@@ -126,18 +127,48 @@ impl ThemeState {
                     "The theme {id} could not be applied ({report}); showing {}",
                     slot.name()
                 ));
+                // The whole chain: the failure is usually in a parent, and
+                // fixing that file has to be noticed.
+                let chain = self.library().chain_files(id);
+                let files = self.watch_list(id, chain);
                 self.applied = Some(Applied {
                     id: id.to_owned(),
                     slot,
                     reports: Vec::new(),
-                    // The whole chain: the failure is usually in a parent,
-                    // and fixing that file has to be noticed.
-                    files: fingerprinted(self.library().chain_files(id)),
+                    files,
                     failed: Some(report),
                     colors: slot.colors(),
                 });
             }
         }
+    }
+
+    /// `files` with their fingerprints, and, when `id`'s chain names a theme
+    /// the folder lacks, what would show that theme arriving: the file it
+    /// would most likely be, recorded as missing, and the folder itself,
+    /// whose modified time moves when any file is added or renamed. A theme
+    /// or parent missing when resolved was otherwise never watched, and
+    /// adding it later did nothing.
+    fn watch_list(&mut self, id: &str, mut files: Vec<PathBuf>) -> Vec<(PathBuf, Option<Fingerprint>)> {
+        if BuiltIn::from_id(id).is_none() {
+            for path in self.missing_link_watch(id) {
+                if !files.contains(&path) {
+                    files.push(path);
+                }
+            }
+        }
+        fingerprinted(files)
+    }
+
+    /// The paths [`Self::watch_list`] adds for `id`'s missing link, if any.
+    fn missing_link_watch(&mut self, id: &str) -> Vec<PathBuf> {
+        let Some(missing) = self.library().missing_link(id) else {
+            return Vec::new();
+        };
+        let Some(folder) = self.folder.clone() else {
+            return Vec::new();
+        };
+        vec![folder.join(format!("{missing}.json")), folder]
     }
 
     fn files_changed(&self) -> bool {
@@ -171,9 +202,10 @@ impl ThemeState {
         match self.library().resolve(&applied.id) {
             Ok(resolved) => {
                 install(&resolved.colors);
+                let files = self.watch_list(&applied.id, resolved.files);
                 self.applied = Some(Applied {
                     reports: resolved.reports,
-                    files: fingerprinted(resolved.files),
+                    files,
                     failed: None,
                     colors: resolved.colors,
                     ..applied
@@ -190,9 +222,15 @@ impl ThemeState {
                 // and the folder is not re-read every second.
                 let chain = self.library().chain_files(&applied.id);
                 let files = if chain.is_empty() {
-                    fingerprinted(applied.files.iter().map(|(path, _)| path.clone()).collect())
+                    let mut files: Vec<PathBuf> = applied.files.iter().map(|(path, _)| path.clone()).collect();
+                    for path in self.missing_link_watch(&applied.id) {
+                        if !files.contains(&path) {
+                            files.push(path);
+                        }
+                    }
+                    fingerprinted(files)
                 } else {
-                    fingerprinted(chain)
+                    self.watch_list(&applied.id, chain)
                 };
                 self.applied = Some(Applied {
                     failed: Some(report),
@@ -331,9 +369,10 @@ pub(in crate::app) fn with_state<R>(f: impl FnOnce(&mut ThemeState) -> R) -> R {
     })
 }
 
-/// Points the UI thread's theme state at `folder`, for a test that applies
-/// themes from it.
-#[cfg(test)]
+/// Points the UI thread's theme state at `folder`: once setup has chosen
+/// where Baboon keeps its state (the folder was fixed at startup, before the
+/// choice), and for a test that applies themes from it. The next frame
+/// applies the chosen theme again from there.
 pub(in crate::app) fn use_folder(folder: PathBuf) {
     STATE.with(|state| *state.borrow_mut() = Some(ThemeState::new(Some(folder))));
 }
@@ -348,7 +387,7 @@ mod tests {
     /// and raised the status again, once a second for good.
     #[test]
     fn a_deleted_theme_file_is_not_reloaded_every_check() {
-        let _lock = super::super::tests::INSTALL_LOCK.lock().unwrap();
+        let _lock = super::super::install_lock();
         let before = installed();
         let folder = crate::core::test_kits::unique_temp_dir("baboon-theme-deleted");
         let path = folder.join("child.json");
@@ -398,6 +437,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(scans(), before + 2, "a new file is read");
         assert_eq!(after.len(), first.len() + 1);
+    }
+
+    /// A theme whose parent, or whose own file, is missing when applied is
+    /// reloaded once the file appears.
+    #[test]
+    fn a_theme_file_added_after_it_was_missing_is_noticed() {
+        let _lock = super::super::install_lock();
+        let before = installed();
+        let folder = crate::core::test_kits::unique_temp_dir("baboon-theme-missing");
+        std::fs::write(
+            folder.join("child.json"),
+            r##"{ "name": "Child", "extends": "parent", "colors": {} }"##,
+        )
+        .unwrap();
+        let mut state = ThemeState::new(Some(folder.clone()));
+        let now = Instant::now();
+        state.apply("child", BuiltIn::Dark, now);
+        let parent_missing = !state.files_changed();
+        std::fs::write(
+            folder.join("parent.json"),
+            r##"{ "name": "Parent", "extends": "baboon-dark", "colors": { "accent": "#FF8800" } }"##,
+        )
+        .unwrap();
+        let parent_noticed = state.files_changed();
+
+        state.apply("absent", BuiltIn::Dark, now);
+        let _ = state.take_status();
+        let absent_missing = !state.files_changed();
+        std::fs::write(
+            folder.join("absent.json"),
+            r##"{ "name": "Absent", "extends": "baboon-dark", "colors": {} }"##,
+        )
+        .unwrap();
+        let absent_noticed = state.files_changed();
+        let _ = std::fs::remove_dir_all(&folder);
+        install(&before);
+        assert!(parent_missing, "nothing changed before the parent was added");
+        assert!(parent_noticed, "adding the missing parent is a change");
+        assert!(absent_missing, "nothing changed before the theme was added");
+        assert!(absent_noticed, "adding the missing theme is a change");
     }
 
     /// A theme that fails in its parent watches the parent, so fixing the

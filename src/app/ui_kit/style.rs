@@ -1,5 +1,4 @@
 //! Baboon colors, typography, spacing, and reusable egui style helpers.
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 
 use super::*;
 
@@ -311,6 +310,14 @@ fn cjk_font_fallbacks() -> &'static [(String, std::sync::Arc<FontData>)] {
 }
 
 pub(in crate::app) fn foundation_fonts() -> FontDefinitions {
+    // Read from disk once: the glyph fallback alone is some 22 MB on macOS,
+    // and the test suite asks for the fonts about a hundred times. The face
+    // data are shared `Arc`s, so a clone copies only the tables.
+    static FONTS: std::sync::OnceLock<FontDefinitions> = std::sync::OnceLock::new();
+    FONTS.get_or_init(read_foundation_fonts).clone()
+}
+
+fn read_foundation_fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     for path in [
         r"C:\Windows\Fonts\micross.ttf",
@@ -521,6 +528,11 @@ pub(in crate::app) fn is_dark_mode() -> bool {
 /// changed. Gives back a status line to show, when the theme could not be
 /// applied or reloaded.
 pub(in crate::app) fn apply_theme(id: &str, slot: themes::BuiltIn) -> Option<String> {
+    // App tests run frames on many threads, and each thread's first apply
+    // installs into the global theme; the theme tests that read it back
+    // would see it change under them.
+    #[cfg(test)]
+    let _lock = themes::install_lock();
     themes::state::with_state(|state| {
         state.apply(id, slot, std::time::Instant::now());
         state.take_status()
@@ -538,6 +550,27 @@ pub(in crate::app) fn with_built_in<R>(built_in: themes::BuiltIn, f: impl FnOnce
 /// it: the darkest of [`icon_backdrops`], so an icon reads on all of them.
 /// `None` in dark mode, which leaves icons as drawn.
 pub(in crate::app) fn icon_backdrop() -> Option<Color32> {
+    #[cfg(test)]
+    if themes::has_test_colors() {
+        return build_icon_backdrop();
+    }
+    // Asked for by every icon drawn, every frame, and it changes only with
+    // the theme: kept per theme change, as egui's visuals are.
+    std::thread_local! {
+        static BUILT: std::cell::Cell<Option<(u64, Option<Color32>)>> = const { std::cell::Cell::new(None) };
+    }
+    let generation = themes::generation();
+    BUILT.with(|built| match built.get() {
+        Some((at, backdrop)) if at == generation => backdrop,
+        _ => {
+            let backdrop = build_icon_backdrop();
+            built.set(Some((generation, backdrop)));
+            backdrop
+        }
+    })
+}
+
+fn build_icon_backdrop() -> Option<Color32> {
     if is_dark_mode() {
         return None;
     }
@@ -587,9 +620,6 @@ pub(in crate::app) fn active_tab_text() -> Color32 {
     themes::color(themes::Token::TabActiveText)
 }
 
-/// Fill for the selected tab in every tiled tab rack. In dark mode this must
-/// sit visibly above the surrounding 31-55 gray fills; the old menu-bar gray
-/// was actually darker than document tabs, which hid the active selection.
 /// The lines between the window's frame and the workspace: under the menu
 /// bar and over the status bar. Light mode draws them in the focused
 /// tab's border colour; dark mode keeps its divider.
@@ -974,11 +1004,6 @@ pub(in crate::app) fn egui_theme() -> egui::Theme {
     if is_dark_mode() { egui::Theme::Dark } else { egui::Theme::Light }
 }
 
-/// [`focused_tab_border`] for the visuals `ui` paints with.
-pub(in crate::app) fn focused_tab_border_in(_ui: &Ui) -> Color32 {
-    focused_tab_border()
-}
-
 // Diffs and edited tags.
 
 /// Colour for a tag that this workspace created, with no counterpart in the
@@ -1065,8 +1090,6 @@ pub(in crate::app) fn unused_value_text() -> Color32 {
 // Badges, highlights and markers.
 
 /// The four-character group badge beside a tag in the tree.
-// A tag group's badge in Groups view: slate in dark mode, a pale slate in
-// light mode.
 pub(in crate::app) fn group_badge_fill() -> Color32 {
     themes::color(themes::Token::BadgeBackground)
 }
@@ -1847,9 +1870,6 @@ mod tests {
             assert_eq!(selection.stroke.color, Color32::from_rgb(38, 63, 78));
         });
     }
-
-    // Unit tests for shared visual-style helpers.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     #[test]
     fn material_text_for_bg_chooses_contrasting_foreground() {

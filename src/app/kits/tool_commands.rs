@@ -43,7 +43,28 @@ pub(in crate::app) struct ToolCommandsUiState {
     /// and two kits of one game share a catalog, so the game alone does not
     /// say when paths picked under one kit's folders stop meaning anything.
     pub(in crate::app) values_kit: Option<KitId>,
-    pub(in crate::app) optional_open: bool,
+    /// The catalog's categories in list order, each with the indices of its
+    /// commands in `commands`. Worked out once per catalog, not per frame.
+    pub(in crate::app) categories: Vec<(String, Vec<usize>)>,
+}
+
+/// `commands` grouped by category: categories in name order with "Advanced /
+/// Unknown" last, each holding its commands' indices in catalog order.
+pub(in crate::app) fn tool_command_categories(commands: &[ToolCommand]) -> Vec<(String, Vec<usize>)> {
+    let mut categories: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut by_name: HashMap<&str, usize> = HashMap::new();
+    for (index, command) in commands.iter().enumerate() {
+        let slot = *by_name.entry(command.category.as_str()).or_insert_with(|| {
+            categories.push((command.category.clone(), Vec::new()));
+            categories.len() - 1
+        });
+        categories[slot].1.push(index);
+    }
+    categories.sort_by(|(a, _), (b, _)| {
+        (a.eq_ignore_ascii_case("Advanced / Unknown"), a)
+            .cmp(&(b.eq_ignore_ascii_case("Advanced / Unknown"), b))
+    });
+    categories
 }
 
 pub(in crate::app) fn load_tool_commands(game: GameId) -> Result<Vec<ToolCommand>, String> {
@@ -217,6 +238,60 @@ pub(in crate::app) fn path_arg_from_picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(name: &str, category: &str) -> ToolCommand {
+        ToolCommand {
+            name: name.to_owned(),
+            category: category.to_owned(),
+            description: String::new(),
+            example: String::new(),
+            args: Vec::new(),
+        }
+    }
+
+    /// The list's grouping: categories in name order with "Advanced /
+    /// Unknown" last, each command under its own category in catalog order.
+    #[test]
+    fn commands_are_grouped_by_category_with_advanced_last() {
+        let commands = [
+            named("lightmaps", "Lighting"),
+            named("mystery", "Advanced / Unknown"),
+            named("bitmaps", "Bitmaps"),
+            named("lightmaps-farm", "Lighting"),
+            named("bitmap", "Bitmaps"),
+        ];
+        let categories = tool_command_categories(&commands);
+        let names: Vec<(&str, Vec<&str>)> = categories
+            .iter()
+            .map(|(category, indices)| {
+                (category.as_str(), indices.iter().map(|&index| commands[index].name.as_str()).collect())
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Bitmaps", vec!["bitmaps", "bitmap"]),
+                ("Lighting", vec!["lightmaps", "lightmaps-farm"]),
+                ("Advanced / Unknown", vec!["mystery"]),
+            ]
+        );
+    }
+
+    /// Run is refused in the window for what the terminal would refuse it
+    /// for, so a click never closes the window on a run that cannot start.
+    #[test]
+    fn the_tool_commands_window_refuses_run_for_what_the_terminal_refuses() {
+        let app = crate::app::loose_fixture::app();
+        assert_eq!(
+            terminal_run_refusal(&app.model, false, false),
+            Some("Run requires a loaded editing-kit folder")
+        );
+        assert_eq!(
+            terminal_run_refusal(&app.model, true, true),
+            Some("A command is already running")
+        );
+        assert_eq!(terminal_run_refusal(&app.model, false, true), None);
+    }
 
     /// Values entered for one kit are not carried to another of the same game.
     #[test]

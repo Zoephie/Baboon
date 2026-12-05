@@ -39,7 +39,7 @@ pub(in crate::app) mod scenario_palettes;
 pub(in crate::app) use scenario_palettes::*;
 pub(in crate::app) mod terminal;
 pub(in crate::app) use terminal::{
-    create_terminal_log_file, run_terminal_command_for_reimport, trim_terminal_lines,
+    run_terminal_command_for_reimport, terminal_run_refusal, trim_terminal_lines,
 };
 pub(in crate::app) mod detect;
 pub(in crate::app) use detect::*;
@@ -101,6 +101,8 @@ pub(in crate::app) enum KitsCommand {
     StopTerminal,
     /// Close the focused kit's terminal, remembering that for its game.
     CloseTerminal,
+    /// Clear the terminal's output.
+    ClearTerminal,
 }
 
 impl Baboon {
@@ -120,6 +122,7 @@ impl Baboon {
             KitsCommand::RunToolCommand(command) => self.submit_terminal_command(&command, &ctx.clone()),
             KitsCommand::RunTerminalInput => self.begin_terminal_command(&ctx.clone()),
             KitsCommand::StopTerminal => self.stop_terminal_command(),
+            KitsCommand::ClearTerminal => self.kit_tools.terminal.lines.clear(),
             KitsCommand::CloseTerminal => {
                 let active = self.model.kits[self.model.active].id;
                 self.views[active].terminal.open = false;

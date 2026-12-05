@@ -263,6 +263,27 @@ impl ThemeLibrary {
         files
     }
 
+    /// The first theme `id`'s `extends` chain names that neither the folder
+    /// nor the built-ins hold, `id` itself included: the theme whose file
+    /// arriving would change what `id` resolves to. `None` when every link
+    /// is there, or the chain stops first at an unreadable file or a loop.
+    pub(in crate::app) fn missing_link(&self, id: &str) -> Option<String> {
+        let mut current = id.to_owned();
+        for _ in 0..=MOST_CHAIN_LINKS + 1 {
+            if BuiltIn::from_id(&current).is_some() {
+                return None;
+            }
+            let Some(listed) = self.themes.get(current.as_str()) else {
+                return Some(current);
+            };
+            match &listed.parsed {
+                Ok((file, _)) => current.clone_from(file.extends.as_ref()?),
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
     /// The theme `id` resolved, or why it cannot be applied.
     pub(in crate::app) fn resolve(&self, id: &str) -> Result<Resolved, Report> {
         self.resolve_with_renames(id, RENAMES)

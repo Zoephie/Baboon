@@ -1,5 +1,5 @@
 //! Ending a browser drag on Sapien's or Guerilla's window: the gate on what may go, the feedback while hovering, and the hand-over itself.
-//! It owns application actions and workflow coordination; the Win32 delivery belongs to `kit_tool_drop` and the palette table to `scenario_palettes`.
+//! It owns application actions and workflow coordination; the Win32 delivery belongs to [`super::tool_drop_delivery`] and the palette table to [`super::scenario_palettes`].
 
 use super::*;
 
@@ -79,16 +79,20 @@ impl Baboon {
     }
 
     /// Undo the hover feedback: the drag left the tool's window, ended
-    /// somewhere else, or is about to drop. The interrupted status comes back
-    /// only if it would still be showing had nothing interrupted it.
+    /// somewhere else, or is about to drop. The hover message always goes,
+    /// since releasing over Baboon does something else; the interrupted
+    /// status comes back in its place only if it would still be showing had
+    /// nothing interrupted it.
     fn end_kit_tool_hover(&mut self, ctx: &egui::Context) {
         let left_a_tool = self.kit_tools.kit_tool_drag.hover.take().is_some();
-        if let Some((saved, shown_at)) = self.kit_tools.kit_tool_drag.saved_status.take()
-            && left_a_tool
-            && ctx.input(|input| input.time) - shown_at < STATUS_LINGER_SECS
-        {
-            self.model.status = saved;
+        let saved = self.kit_tools.kit_tool_drag.saved_status.take();
+        if !left_a_tool {
+            return;
         }
+        self.model.status = match saved {
+            Some((saved, shown_at)) if ctx.input(|input| input.time) - shown_at < STATUS_LINGER_SECS => saved,
+            _ => String::new(),
+        };
     }
 
     /// Every reason the drop cannot or should not happen, or the plan for it.
@@ -160,13 +164,7 @@ impl Baboon {
             .first()
             .map(|palette| palette.name.clone());
         if palette.is_none() {
-            let extension = file
-                .extension()
-                .map(|extension| extension.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "this".to_owned());
-            return Err(format!(
-                "Sapien has no scenario palette for .{extension} tags; it takes objects such as weapons, vehicles, bipeds, crates and scenery"
-            ));
+            return Err(no_palette_message(&file));
         }
         Ok(KitToolDropPlan { file, palette })
     }
@@ -222,6 +220,18 @@ impl Baboon {
             Err(error) => error,
         }
     }
+}
+
+/// Why Sapien refuses a tag none of its scenario palettes takes, naming the
+/// tag's type by its extension when it has one.
+fn no_palette_message(file: &Path) -> String {
+    let kind = match file.extension() {
+        Some(extension) => format!(".{} tags", extension.to_string_lossy()),
+        None => "this tag".to_owned(),
+    };
+    format!(
+        "Sapien has no scenario palette for {kind}; it takes objects such as weapons, vehicles, bipeds, crates and scenery"
+    )
 }
 
 fn hover_message(tool: KitTool, plan: &KitToolDropPlan) -> String {
@@ -310,6 +320,49 @@ mod tests {
             cursor_after(Some(egui::CursorIcon::NotAllowed)),
             egui::CursorIcon::NotAllowed
         );
+    }
+
+    /// A tag file with no extension is named as "this tag", not ".this".
+    #[test]
+    fn a_tag_with_no_extension_is_refused_without_a_made_up_one() {
+        assert_eq!(
+            no_palette_message(Path::new("/kits/h3ek/tags/objects/thing")),
+            "Sapien has no scenario palette for this tag; it takes objects such as weapons, vehicles, bipeds, crates and scenery"
+        );
+        assert!(no_palette_message(Path::new("/kits/h3ek/tags/a.sound")).contains("for .sound tags;"));
+    }
+
+    /// Leaving a tool's window without dropping takes the hover message off
+    /// the status line even when there is nothing recent to put back, since
+    /// releasing over Baboon does something else.
+    #[test]
+    fn leaving_a_kit_tool_clears_the_hover_message_when_nothing_recent_comes_back() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        app.kit_tools.kit_tool_drag.hover = Some(KitToolDropTarget::for_tests(
+            KitTool::Sapien,
+            Path::new("/kits/h3ek"),
+            true,
+            true,
+            0,
+        ));
+        app.kit_tools.kit_tool_drag.saved_status = Some((String::new(), -100.0));
+        app.model.status = "Release to add rifle.weapon to Sapien's weapons palette".to_owned();
+        app.end_kit_tool_hover(&ctx);
+        assert_eq!(app.model.status, "");
+
+        // A status shown just before the hover comes back.
+        app.kit_tools.kit_tool_drag.hover = Some(KitToolDropTarget::for_tests(
+            KitTool::Sapien,
+            Path::new("/kits/h3ek"),
+            true,
+            true,
+            0,
+        ));
+        app.kit_tools.kit_tool_drag.saved_status = Some(("Saved rifle.weapon".to_owned(), 0.0));
+        app.model.status = "Release to add rifle.weapon to Sapien's weapons palette".to_owned();
+        app.end_kit_tool_hover(&ctx);
+        assert_eq!(app.model.status, "Saved rifle.weapon");
     }
 
     /// Every objection, in the order a drop meets them, and the plans that

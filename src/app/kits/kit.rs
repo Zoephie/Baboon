@@ -398,6 +398,19 @@ impl Baboon {
         // Port Tags belongs to its kit: there is nothing left to port into,
         // and its staged conversion goes with it.
         self.dialogs.close_where::<crate::app::import::TagImportDialog>(|dialog| dialog.kit == id);
+        // So does the Export Mod review, which compares against this kit's
+        // containers and writes from its stash; and the Import Cache Folder
+        // window reading this cache, unless a run is under way, which holds
+        // what it needs and reports through its stamp.
+        self.dialogs.close_where::<crate::app::mods::ModExportDialog>(|dialog| dialog.kit == id);
+        self.dialogs
+            .close_where::<crate::app::import::CacheImportDialog>(|dialog| dialog.kit == id && !dialog.running);
+        // A reveal waiting for this kit's browser would never be taken now,
+        // and while it waits it holds following the active tab back in
+        // every other kit.
+        if self.browser.reveal_target.as_ref().is_some_and(|request| request.kit == id) {
+            self.browser.reveal_target = None;
+        }
         let closing_active = self.model.active == index;
         self.model.kits.remove(index);
         self.views.remove(id);
@@ -498,7 +511,9 @@ impl Baboon {
                 pending: pending_project,
                 held_open: None,
             },
-            ..Kit::empty(id, self.model.default_names.clone())
+            // `names` above replaces the base's, so the base takes an empty
+            // index rather than a second copy of the defaults.
+            ..Kit::empty(id, TagNameIndex::default())
         };
         self.start_folder_watch(index);
     }
@@ -684,6 +699,12 @@ pub(in crate::app) struct IndexJobs {
     /// change, so its result is patched with these before it replaces the
     /// index, rather than reverting them. See [`Kit::set_tag_references`].
     pub(in crate::app) references_changed_during_build: HashMap<String, Option<Vec<DependencyRef>>>,
+    /// The generation a full scan failed at. The panes that need the full
+    /// index ask for it every frame while it is missing, so without this a
+    /// failed scan restarted at once, forever, and its error was overwritten
+    /// within a frame. Asked again only once the generation moves (a
+    /// refresh, a reload) or the user refreshes.
+    pub(in crate::app) scan_failed_generation: Option<u64>,
 }
 
 impl Model {
@@ -772,6 +793,23 @@ mod tests {
     use crate::core::source::{LoadedSourceData, TagEntry, TagEntryLocation, TagSource, build_tree};
     use std::collections::HashMap;
     use std::path::Path;
+
+    /// Closing a kit drops a reveal still waiting for its browser, which
+    /// would otherwise hold back following the active tab in every other kit.
+    #[test]
+    fn closing_a_kit_drops_its_waiting_reveal() {
+        let mut app = Baboon::for_test();
+        let second = app.add_kit();
+        app.browser.reveal_target = Some(crate::app::browser::RevealRequest {
+            kit: second,
+            key: "file:a.model".to_owned(),
+            ancestors: Vec::new(),
+            folder: false,
+            align: None,
+        });
+        app.remove_kit(second);
+        assert!(app.browser.reveal_target.is_none());
+    }
     use std::path::PathBuf;
     use super::EditingKitProfileIdentity;
     use super::{Kit, KitId, TagDocument, active_after_removal, kit_has_dirty_documents};
@@ -1031,13 +1069,11 @@ mod tests {
     #[test]
     fn a_second_source_in_a_kit_never_reuses_a_generation() {
         let mut app = crate::app::Baboon::for_test();
+        let ctx = egui::Context::default();
+        // Single files, so loading starts no folder scan or watch.
         let source = |label: &str| LoadedSourceData {
             label: label.to_owned(),
-            source: TagSource::LooseFolder {
-                root: PathBuf::from(format!("/{label}")),
-                game: None,
-                definitions_root: PathBuf::new(),
-            },
+            source: TagSource::SingleFile { path: PathBuf::from(format!("{label}.model")) },
             names: TagNameIndex::default(),
             game: None,
             entries: Vec::new().into(),
@@ -1050,19 +1086,17 @@ mod tests {
             complete_scan: false,
             chosen_kit_layout: None,
         };
-        let mut seen = Vec::new();
+        let kit = app.model.active_kit_id();
+        let mut seen = std::collections::HashSet::new();
         let mut stamps = Vec::new();
         for label in ["first", "second", "third"] {
-            app.install_loaded_source(source(label));
-            // The load handler moves the generation on once more after
-            // installing; mirror it so the test sees what jobs see.
-            app.model.kits[app.model.active].generation = app.model.kits[app.model.active].generation.wrapping_add(1);
-            seen.push(app.model.kits[app.model.active].generation);
-            stamps.push(app.model.kit_stamp());
+            // Through the load handler itself, so every bump it makes counts.
+            app.handle_source_loaded(kit, Ok(source(label)), None, &ctx);
+            let index = app.model.kit_index(kit).expect("the kit stays open");
+            let generation = app.model.kits[index].generation;
+            assert!(seen.insert(generation), "generation {generation} was used before");
+            stamps.push(KitStamp { kit, generation });
         }
-        let mut unique = seen.clone();
-        unique.dedup();
-        assert_eq!(unique, seen, "generations {seen:?} repeat");
         assert!(app.model.resolve_stamp(stamps[0]).is_none(), "a stale stamp is refused");
         assert!(app.model.resolve_stamp(stamps[2]).is_some());
     }

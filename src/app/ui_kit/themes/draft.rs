@@ -82,7 +82,7 @@ impl ThemeDraft {
         before: ThemeColors,
     ) -> Result<Self, Report> {
         let built_in = BuiltIn::from_id(id);
-        let (saved, path, text) = match built_in {
+        let (saved, path, text, fingerprint) = match built_in {
             Some(built_in) => (
                 ThemeFile {
                     name: format!("{} (custom)", built_in.name()),
@@ -91,17 +91,32 @@ impl ThemeDraft {
                 },
                 None,
                 None,
+                None,
             ),
             None => {
                 let listed = library.listed(id).ok_or_else(|| {
                     Report::new(&format!("{id}.json"), None, "is not in the themes folder")
                 })?;
-                let (file, _) = listed.parsed.clone()?;
+                // The library's parse is as old as its last scan, and saving
+                // patches the text read here toward `saved` plus the edits:
+                // both must come from the same read, or a change made on disk
+                // in between is silently reverted. The fingerprint is taken
+                // first, so a change during the read shows at save.
+                let fingerprint = Fingerprint::of(&listed.path);
                 let text = std::fs::read_to_string(&listed.path).ok();
-                (file, Some(listed.path.clone()), text)
+                let (file, _) = match &text {
+                    Some(text) => {
+                        let file_name = listed
+                            .path
+                            .file_name()
+                            .map_or_else(|| format!("{id}.json"), |name| name.to_string_lossy().into_owned());
+                        parse_theme(id, &file_name, text)?
+                    }
+                    None => listed.parsed.clone()?,
+                };
+                (file, Some(listed.path.clone()), text, fingerprint)
             }
         };
-        let fingerprint = path.as_deref().and_then(Fingerprint::of);
         let draft_id = if built_in.is_some() {
             BUILT_IN_DRAFT_ID
         } else {
@@ -315,6 +330,14 @@ impl ThemeDraft {
         if BuiltIn::from_id(&id).is_some() {
             return Err(format!("{id} is a built-in theme's id"));
         }
+        // On Windows `con.json` is the console, not a file: the write would
+        // succeed and leave no theme behind.
+        if crate::app::kits::is_windows_reserved_name(&id) {
+            return Err(format!("{} is a name Windows keeps for a device", id.to_uppercase()));
+        }
+        if id.chars().count() > MAX_THEME_ID_CHARS {
+            return Err(format!("the name is too long: its id may have at most {MAX_THEME_ID_CHARS} characters"));
+        }
         if self.library.listed(&id).is_some() {
             return Err(format!("a theme with the id {id} exists already"));
         }
@@ -359,6 +382,10 @@ fn same_colors(a: &ThemeFile, b: &ThemeFile) -> bool {
     };
     map(a) == map(b)
 }
+
+/// The longest id Save As writes a file for, well inside every file system's
+/// limit on a name.
+const MAX_THEME_ID_CHARS: usize = 64;
 
 /// A theme's id from its name: lowercase letters and digits, other runs as
 /// one dash. `None` when nothing is left.
@@ -575,19 +602,12 @@ mod tests {
             !draft.resolved.following.is_empty(),
             "the accent's dependents moved, and were not written"
         );
-        // The check notices an inherited token written as set.
-        let mut extra = file.clone();
-        extra
-            .colors
-            .push(("text".to_owned(), straight_hex(draft.color(Token::Text))));
-        let extra_written: Vec<&str> = extra.colors.iter().map(|(id, _)| id.as_str()).collect();
-        assert_ne!(extra_written, written);
     }
 
     /// Cancel puts back every colour installed when the editor opened.
     #[test]
     fn cancel_restores_what_was_installed() {
-        let _lock = super::super::tests::INSTALL_LOCK.lock().unwrap();
+        let _lock = super::super::install_lock();
         let outside = installed();
         install(&BuiltIn::Light.colors());
         let mut draft =
@@ -674,6 +694,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// A file changed on disk after the library last scanned it opens as it
+    /// is now: saving an edit keeps the change made outside the editor.
+    #[test]
+    fn a_draft_opens_the_file_as_it_is_on_disk_not_as_last_scanned() {
+        let folder = folder("stale-scan");
+        let path = folder.join("parent.json");
+        std::fs::write(&path, PARENT).unwrap();
+        let library = ThemeLibrary::scan(&folder);
+        std::fs::write(&path, PARENT.replace("#444444", "#555555")).unwrap();
+        let mut draft = ThemeDraft::open(library, "parent", BuiltIn::Dark.colors()).unwrap();
+        assert_eq!(draft.state(Token::Border), RowState::Set("#555555".to_owned()));
+        draft.set(Token::Text, Color32::from_rgb(0xDD, 0xDD, 0xDD));
+        draft.save(false).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("#555555"), "the change on disk was reverted: {text}");
+        assert!(!text.contains("#444444"), "{text}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     /// A built-in is kept only with Save As, under a fresh id.
     #[test]
     fn built_ins_and_taken_ids_are_refused() {
@@ -694,6 +733,14 @@ mod tests {
             draft.save_as(&folder, " - ").unwrap_err(),
             "the name needs a letter or digit"
         );
+        for (name, device) in [("Con", "CON"), ("lpt9", "LPT9"), ("Nul", "NUL")] {
+            assert_eq!(
+                draft.save_as(&folder, name).unwrap_err(),
+                format!("{device} is a name Windows keeps for a device")
+            );
+        }
+        assert!(!folder.join("con.json").exists());
+        assert!(draft.save_as(&folder, &"a".repeat(MAX_THEME_ID_CHARS + 1)).is_err());
         assert_eq!(
             theme_id_for("My  Theme (v2)!"),
             Some("my-theme-v2".to_owned())

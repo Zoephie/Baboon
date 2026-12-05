@@ -1,4 +1,5 @@
-//! About, documentation, and map-name help window.
+//! The Help window: About, documentation, tutorials, HaloScript docs, tag
+//! compatibility and map names.
 //! It owns immediate-mode presentation and request collection; tag mutation, persistence, and source I/O belong to their owning subsystems.
 
 use super::*;
@@ -126,9 +127,6 @@ fn draw_script_doc_tab(ui: &mut Ui, docs: &mut ScriptDocsUiState) {
         return;
     }
 
-    let old_game = docs.game.clone();
-    let old_category = docs.category;
-    let old_network_filter = docs.network_filter;
     ui.horizontal(|ui| {
         ui.label(RichText::new("Game").color(subtle_dark()));
         crate::app::ui_kit::ValueComboBox::from_id_salt("script_docs_game")
@@ -196,22 +194,15 @@ fn draw_script_doc_tab(ui: &mut Ui, docs: &mut ScriptDocsUiState) {
                 });
         }
     });
-    let search_changed = ui
-        .add(
-            crate::app::ui_kit::singleline_text_edit(&mut docs.search)
-                .hint_text(placeholder_text(
-                    "Search names, signatures, descriptions, types, or examples...",
-                ))
-                .desired_width(f32::INFINITY),
-        )
-        .changed();
-    if old_game != docs.game
-        || old_category != docs.category
-        || old_network_filter != docs.network_filter
-        || search_changed
-    {
-        docs.invalidate();
-    }
+    ui.add(
+        crate::app::ui_kit::singleline_text_edit(&mut docs.search)
+            .hint_text(placeholder_text(
+                "Search names, signatures, descriptions, types, or examples...",
+            ))
+            .desired_width(f32::INFINITY),
+    );
+    // `refresh` notices any change of game, category, filter or search
+    // itself, and keeps the selection when only the search or filter moved.
     docs.refresh();
     ui.add_space(6.0);
     ui.separator();
@@ -334,6 +325,25 @@ enum TagCompatRequest {
     ExportSheet,
 }
 
+/// Shown when the compatibility database holds no profile pairs at all.
+const NO_COMPAT_PAIRS_MESSAGE: &str = "The tag compatibility database covers no profile pairs. \
+     Rebuild it with `cargo run --bin build_tag_compat`.";
+
+const LOSSES_ONLY_TOOLTIP: &str = "Hide every field that transfers unchanged. There are tens \
+     of thousands of those, and they are not what you came to find out.";
+
+/// A group row's hover text: the verdict's explanation, then its counts on
+/// a line of their own.
+fn compat_group_tooltip(row: &CompatGroupRow) -> String {
+    format!(
+        "{}\n{} struct(s) change size · {} field(s) dropped · {} left at default",
+        row.verdict.explain(),
+        row.size_diff_structs,
+        row.source_only_fields,
+        row.target_only_fields,
+    )
+}
+
 /// The tab body. Free-standing and doing no I/O, so a test can lay it out
 /// without a whole `Baboon`.
 fn draw_tag_compat_body(ui: &mut Ui, state: &mut TagCompatUiState) -> Option<TagCompatRequest> {
@@ -347,7 +357,7 @@ fn draw_tag_compat_body(ui: &mut Ui, state: &mut TagCompatUiState) -> Option<Tag
     if state.pairs.is_empty() {
         doc_load_error(
             ui,
-            "The tag compatibility database covers no profile pairs. Rebuild it with              `cargo run --bin build_tag_compat`.",
+            NO_COMPAT_PAIRS_MESSAGE,
         );
         return None;
     }
@@ -366,7 +376,7 @@ fn draw_tag_compat_body(ui: &mut Ui, state: &mut TagCompatUiState) -> Option<Tag
         ui.separator();
         ui.baboon_checkbox(&mut state.losses_only, "Only what is lost")
             .on_hover_text(
-                "Hide every field that transfers unchanged. There are tens of thousands                  of those, and they are not what you came to find out.",
+                LOSSES_ONLY_TOOLTIP,
             );
         ui.separator();
         ui.add(
@@ -429,14 +439,7 @@ fn draw_tag_compat_body(ui: &mut Ui, state: &mut TagCompatUiState) -> Option<Tag
                         let response = match &row.blocked_reason {
                             Some(reason) => response.on_hover_text(reason),
                             None => response.on_hover_ui(|ui| {
-                                ui.label(format!(
-                                    "{}
-{} struct(s) change size · {} field(s) dropped ·                                  {} left at default",
-                                    row.verdict.explain(),
-                                    row.size_diff_structs,
-                                    row.source_only_fields,
-                                    row.target_only_fields,
-                                ));
+                                ui.label(compat_group_tooltip(row));
                             }),
                         };
                         if response.clicked() {
@@ -492,10 +495,18 @@ fn draw_tag_compat_body(ui: &mut Ui, state: &mut TagCompatUiState) -> Option<Tag
                             .on_hover_text(&row.struct_key);
                     });
                     table_row.col(|ui| {
-                        ui.label(field_cell(&row.source_name, &row.source_type));
+                        ui.label(field_cell(
+                            row.source_name.as_deref(),
+                            row.source_type.as_deref(),
+                            row.target_type.as_deref(),
+                        ));
                     });
                     table_row.col(|ui| {
-                        ui.label(field_cell(&row.target_name, &row.target_type));
+                        ui.label(field_cell(
+                            row.target_name.as_deref(),
+                            row.target_type.as_deref(),
+                            row.source_type.as_deref(),
+                        ));
                     });
                     table_row.col(|ui| {
                         let mut text = row.verdict.label().to_owned();
@@ -506,8 +517,7 @@ fn draw_tag_compat_body(ui: &mut Ui, state: &mut TagCompatUiState) -> Option<Tag
                         ui.label(RichText::new(text).color(row.verdict.color()).small())
                             .on_hover_ui(|ui| {
                                 ui.label(format!(
-                                    "{}
-matched by: {}",
+                                    "{}\nmatched by: {}",
                                     row.verdict.explain(),
                                     row.rule,
                                 ));
@@ -534,10 +544,14 @@ pub(in crate::app) fn draw_tag_compat_body_for_tests(ui: &mut Ui, state: &mut Ta
 
 /// One side of a field row: its name, with the type underneath when the two
 /// sides disagree about it.
-fn field_cell(name: &Option<String>, type_name: &Option<String>) -> RichText {
+/// sides disagree about it. The generator stores both types on every row, so
+/// showing them unconditionally would repeat an unchanged type on each side.
+fn field_cell(name: Option<&str>, type_name: Option<&str>, other_type: Option<&str>) -> RichText {
     match (name, type_name) {
-        (Some(name), Some(type_name)) => RichText::new(format!("{name}\n{type_name}")).small(),
-        (Some(name), None) => RichText::new(name.clone()).small(),
+        (Some(name), Some(type_name)) if Some(type_name) != other_type => {
+            RichText::new(format!("{name}\n{type_name}")).small()
+        }
+        (Some(name), _) => RichText::new(name).small(),
         _ => RichText::new("—").color(subtle_dark()).small(),
     }
 }
@@ -612,7 +626,11 @@ fn draw_script_doc_detail(ui: &mut Ui, detail: &ScriptDocDetail) {
                 );
             }
         }
-        ScriptDocDetail::Type { name, usages } => {
+        ScriptDocDetail::Type {
+            name,
+            usages,
+            total,
+        } => {
             ui.heading(RichText::new(name).color(foundation_blue()));
             ui.label(
                 RichText::new(
@@ -620,6 +638,9 @@ fn draw_script_doc_detail(ui: &mut Ui, detail: &ScriptDocDetail) {
                 )
                 .color(subtle_dark()),
             );
+            if let Some(notice) = type_usage_cap_notice(usages.len(), *total) {
+                ui.label(RichText::new(notice).color(subtle_dark()));
+            }
             ui.add_space(8.0);
             for usage in usages {
                 ui.horizontal(|ui| {
@@ -638,6 +659,13 @@ fn draw_script_doc_detail(ui: &mut Ui, detail: &ScriptDocDetail) {
             }
         }
     }
+}
+
+/// Said above a type's usages when the list stops short of all of them, so
+/// the roles past the cut are not taken for absent.
+fn type_usage_cap_notice(shown: usize, total: i64) -> Option<String> {
+    (i64::try_from(shown).unwrap_or(i64::MAX) < total)
+        .then(|| format!("Showing the first {shown} of {total} usages."))
 }
 
 fn script_code(ui: &mut Ui, code: &str) {
@@ -1062,6 +1090,63 @@ fn doc_load_error(ui: &mut Ui, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_opened_from_the_menu_after_an_about_button_no_longer_floats_above_dialogs() {
+        let mut app = Baboon::for_test();
+        app.apply_help_command(HelpCommand::ShowDocSection(STRING_EDITOR_HELP_SECTION));
+        assert!(app.dialogs.get::<HelpWindow>().unwrap().above_dialogs);
+        app.apply_help_command(HelpCommand::Open(HelpPanelTab::Doc));
+        assert!(!app.dialogs.get::<HelpWindow>().unwrap().above_dialogs);
+        app.apply_help_command(HelpCommand::ShowDocSection(STRING_EDITOR_HELP_SECTION));
+        app.apply_help_command(HelpCommand::ShowTagCompat {
+            source_game: "haloreach_mcc".to_owned(),
+            target_game: "haloce_evolved".to_owned(),
+            group: "sound_looping".to_owned(),
+        });
+        assert!(!app.dialogs.get::<HelpWindow>().unwrap().above_dialogs);
+    }
+
+    #[test]
+    fn a_field_cell_shows_the_type_only_when_the_two_sides_disagree() {
+        let text = |name, type_name, other| field_cell(name, type_name, other).text().to_owned();
+        assert_eq!(text(Some("scale"), Some("real"), Some("real")), "scale");
+        assert_eq!(text(Some("scale"), Some("real"), Some("short")), "scale\nreal");
+        assert_eq!(text(Some("scale"), Some("real"), None), "scale\nreal");
+        assert_eq!(text(None, None, Some("real")), "—");
+    }
+
+    #[test]
+    fn a_capped_type_detail_says_how_many_usages_it_leaves_out() {
+        assert_eq!(type_usage_cap_notice(3, 3), None);
+        assert_eq!(
+            type_usage_cap_notice(500, 2285).as_deref(),
+            Some("Showing the first 500 of 2285 usages.")
+        );
+    }
+
+    #[test]
+    fn compat_messages_carry_no_source_indentation_and_break_lines_with_a_newline() {
+        for message in [NO_COMPAT_PAIRS_MESSAGE, LOSSES_ONLY_TOOLTIP] {
+            assert!(!message.contains("  "), "{message:?}");
+            assert!(!message.contains('\n'), "{message:?}");
+        }
+        let row = CompatGroupRow {
+            group: "sound".to_owned(),
+            verdict: CompatVerdict::SourceOnly,
+            size_diff_structs: 1,
+            source_only_fields: 2,
+            target_only_fields: 3,
+            blocked_reason: None,
+        };
+        let tooltip = compat_group_tooltip(&row);
+        let (explanation, counts) = tooltip.split_once('\n').expect("two lines");
+        assert_eq!(explanation, CompatVerdict::SourceOnly.explain());
+        assert_eq!(
+            counts,
+            "1 struct(s) change size · 2 field(s) dropped · 3 left at default"
+        );
+    }
 
     #[test]
     fn reopening_help_retries_failed_documentation_after_files_are_repaired() {
