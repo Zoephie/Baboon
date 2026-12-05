@@ -1369,7 +1369,7 @@ mod tests {
                 1,
                 &entries,
                 ScopedSearch {
-                    query: query,
+                    query,
                     groups: false,
                     folder: Path::new(""),
                     root: None,

@@ -429,8 +429,10 @@ pub(in crate::app) fn draw_folder_browser_pane(
                     kit_index,
                     pane_key,
                     &pane,
-                    &pane.filter_cache.entries,
-                    pane.filter_cache.signature(),
+                    AssetGridRows {
+                        entries: &pane.filter_cache.entries,
+                        signature: pane.filter_cache.signature(),
+                    },
                     AssetLibraries { bitmaps: bitmap_library, models: model_library },
                 );
                 if let Some(state) = end_multi(ui) { pane.selection = state.selection; }

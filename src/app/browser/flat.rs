@@ -754,7 +754,7 @@ mod tests {
                         generation: 1,
                         is_loose: false,
                         is_container: false,
-                        scanning: scanning,
+                        scanning,
                         scan_failure: None,
                         selected: None,
                         show_prefixes: false,

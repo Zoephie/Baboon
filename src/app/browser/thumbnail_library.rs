@@ -609,6 +609,15 @@ pub(super) fn asset_grid_order(
 
 /// A mixed folder grid using the same cells, caches, workers and commands as
 /// the standalone bitmap and model libraries: a folder pane's Asset Browser.
+/// The entries a folder's Asset Browser lays out, and the signature of the
+/// result set they are (see [`FilterCache::signature`]), which keys the
+/// grid's cached order; `None` while a search is still answering.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct AssetGridRows<'a> {
+    pub(in crate::app) entries: &'a [TagEntry],
+    pub(in crate::app) signature: Option<u64>,
+}
+
 /// The kit's two thumbnail libraries, whose caches and workers a folder's
 /// Asset Browser shares.
 pub(in crate::app) struct AssetLibraries<'a> {
@@ -622,10 +631,10 @@ pub(in crate::app) fn draw_folder_asset_grid(
     kit_index: usize,
     pane_key: &str,
     pane: &FolderBrowserState,
-    entries: &[TagEntry],
-    entries_signature: Option<u64>,
+    rows: AssetGridRows<'_>,
     libraries: AssetLibraries<'_>,
 ) {
+    let AssetGridRows { entries, signature: entries_signature } = rows;
     let AssetLibraries { bitmaps, models } = libraries;
     let order = asset_grid_order(ui, cx.model.kits[kit_index].id, pane_key, pane, entries, entries_signature);
     let visible: Vec<&TagEntry> = order.iter().map(|&index| &entries[index]).collect();
@@ -1684,8 +1693,7 @@ mod tests {
                             0,
                             "test",
                             &pane,
-                            &entries,
-                            None,
+                            AssetGridRows { entries: &entries, signature: None },
                             AssetLibraries {
                                 bitmaps: &mut view.bitmap_browser,
                                 models: &mut view.model_browser,
