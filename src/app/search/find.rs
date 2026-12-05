@@ -742,7 +742,7 @@ fn narrow_find_occurrences(wider: &[FindOccurrence], query: &str, match_case: bo
 }
 
 /// How long a frame spends on a Current Tag or Open Tags search.
-const FIND_SLICE: std::time::Duration = std::time::Duration::from_millis(8);
+pub(super) const FIND_SLICE: std::time::Duration = std::time::Duration::from_millis(8);
 
 /// How long typing must pause, in a tag whose last search took more than a
 /// slice, before the next search starts (seconds).
@@ -960,7 +960,7 @@ impl Baboon {
             return true;
         };
         let limit = (!self.search.find.full_results)
-            .then(|| self.search.find.typing_limit.unwrap_or(FIND_TYPING_LIMIT));
+            .then(|| self.search.find.typing_limit());
         let tags = self.find_run_tags();
         self.step_find_run_over(ctx, key, tags, limit)
     }
@@ -1023,7 +1023,7 @@ impl Baboon {
             self.search.find.run = Some(run);
             return false;
         }
-        let deadline = std::time::Instant::now() + self.search.find.slice.unwrap_or(FIND_SLICE);
+        let deadline = std::time::Instant::now() + self.search.find.slice();
         run.slices += 1;
         let groups = self.active_group_hierarchy();
         let query = self.search.find.query.clone();

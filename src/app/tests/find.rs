@@ -13,7 +13,7 @@ fn find_searches_a_large_tag_over_frames_and_reveals_the_first_match() {
     let key = fixture::open_document(&mut h.app, SCENARIO, tag);
     h.idle(3);
     // Stopping at every chance: too large for a frame, on any machine.
-    h.app.search.find.slice = Some(Duration::ZERO);
+    h.app.search.find.tuning.slice = Some(Duration::ZERO);
     h.app.open_find();
     h.idle(2);
     h.frame(vec![egui::Event::Text("0".to_owned())]);
@@ -68,7 +68,7 @@ fn find_keeps_the_first_matches_while_typing_and_the_rest_on_enter() {
     pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
     fixture::open_document(&mut h.app, SCENARIO, tag);
     h.idle(3);
-    h.app.search.find.typing_limit = Some(3);
+    h.app.search.find.tuning.typing_limit = Some(3);
     h.app.open_find();
     h.idle(2);
     h.frame(vec![egui::Event::Text("0".to_owned())]);
@@ -103,7 +103,7 @@ fn stepping_back_from_the_first_capped_match_lands_on_the_last_of_all() {
     pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
     fixture::open_document(&mut h.app, SCENARIO, tag);
     h.idle(3);
-    h.app.search.find.typing_limit = Some(3);
+    h.app.search.find.tuning.typing_limit = Some(3);
     h.app.open_find();
     h.idle(2);
     h.frame(vec![egui::Event::Text("0".to_owned())]);
@@ -136,7 +136,7 @@ fn replace_never_acts_on_the_matches_typing_capped() {
     pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
     fixture::open_document(&mut h.app, SCENARIO, tag);
     h.idle(3);
-    h.app.search.find.typing_limit = Some(3);
+    h.app.search.find.tuning.typing_limit = Some(3);
     h.app.open_find();
     h.idle(2);
     h.frame(vec![egui::Event::Text("0".to_owned())]);

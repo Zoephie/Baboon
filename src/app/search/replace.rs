@@ -1771,7 +1771,7 @@ mod tests {
         fixture.open(&mut app, "level.scenario");
         let ctx = egui::Context::default();
         // Stopping at every chance: too large for a frame, on any machine.
-        app.search.find.slice = Some(std::time::Duration::ZERO);
+        app.search.find.tuning.slice = Some(std::time::Duration::ZERO);
         app.open_find();
         app.search.find.query = "0".into();
         app.set_find_mode(true, &ctx);
