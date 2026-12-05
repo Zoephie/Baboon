@@ -46,6 +46,7 @@ pub(super) fn h2_compact_parameter_row(
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        inert: None,
     })
 }
 
@@ -89,6 +90,7 @@ pub(super) fn h2_raw_parameter_rows(root: TagStruct<'_>) -> Vec<ShaderGridRow> {
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        inert: None,
     }]
 }
 
@@ -217,6 +219,7 @@ pub(super) fn h2_shader_row_from_field(
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        inert: None,
     })
 }
 

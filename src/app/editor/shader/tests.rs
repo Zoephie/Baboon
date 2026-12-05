@@ -988,12 +988,23 @@ fn removing_a_custom_bitmap_argument_can_be_cancelled_and_preserves_other_argume
     assert_eq!(grid.count("p0_0_translation_x"), 1);
 }
 
+/// Point the overridden bitmap parameter `p0_0` at a bitmap, as typed into
+/// its path box: its sampler overrides only take effect (and are offered)
+/// once it names one.
+fn name_p0_0_bitmap(grid: &mut Grid) {
+    let path = rightmost_on_row(grid, "p0_0", "NONE");
+    grid.click_at(path.center());
+    grid.type_text("shaders\\textures\\rock.bitmap");
+    grid.apply();
+}
+
 #[test]
 fn removing_a_custom_sampler_warns_and_reenabling_starts_at_the_default() {
     let mut grid = Grid::new(1);
     grid.idle(2);
     grid.click("Override Default", 0);
     grid.apply();
+    name_p0_0_bitmap(&mut grid);
     grid.right_click_at(grid.find("p0_0", 0).center());
     grid.click("filter mode", 0);
     grid.apply();

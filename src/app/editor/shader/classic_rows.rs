@@ -179,5 +179,6 @@ pub(super) fn empty_shader_grid_row() -> ShaderGridRow {
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        inert: None,
     }
 }

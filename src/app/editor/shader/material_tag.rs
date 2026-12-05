@@ -265,6 +265,7 @@ fn material_shader_row(shader_path: &str) -> ShaderGridRow {
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        inert: None,
     }
 }
 
@@ -692,6 +693,7 @@ fn value_row(
                 create_anim_op: Some(create_action),
                 constant_function_view: None,
                 template: None,
+                inert: None,
             }
         }
     }
@@ -739,6 +741,7 @@ fn function_value_row(
             create_anim_op: None,
             constant_function_view: None,
             template: None,
+            inert: None,
         };
         row.constant_function_view = Some(view);
         return row;
