@@ -461,7 +461,7 @@ impl TagSource {
             .archive
             .read(rel_path)
             .map_err(|e| anyhow!("failed to read {rel_path} from container: {e}"))?;
-        TagFile::read_from_bytes(&bytes).map_err(|e| anyhow!("failed to parse {rel_path}: {e}"))
+        parse_container_tag(&bytes, rel_path)
     }
 }
 
