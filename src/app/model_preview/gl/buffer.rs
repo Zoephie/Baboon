@@ -49,6 +49,75 @@ pub(in crate::app::model_preview) unsafe fn stream_objects(
     }
 }
 
+/// A vertex array streaming from one buffer of packed floats, attribute `i`
+/// of the pass's program reading `sizes[i]` of them in turn.
+pub(in crate::app::model_preview) struct FloatStream {
+    pub(in crate::app::model_preview) vertex_array: eframe::glow::NativeVertexArray,
+    pub(in crate::app::model_preview) buffer: eframe::glow::NativeBuffer,
+}
+
+impl FloatStream {
+    /// The vertex array and buffer for a pass whose `program` has just
+    /// linked, laid out as `sizes` and left bound. When either cannot be
+    /// made, what was made is deleted, the program with it
+    /// ([`stream_objects`]).
+    ///
+    /// # Safety
+    ///
+    /// `gl` must be current, and `program` one of its programs that nothing
+    /// else holds yet.
+    pub(in crate::app::model_preview) unsafe fn new(
+        gl: &eframe::glow::Context,
+        program: eframe::glow::NativeProgram,
+        sizes: &[i32],
+    ) -> Option<Self> {
+        // SAFETY: the caller has `gl` current and hands over `program`.
+        unsafe {
+            let (vertex_array, buffer) = stream_objects(gl, program)?;
+            Self::lay_out(gl, vertex_array, buffer, sizes);
+            Some(Self {
+                vertex_array,
+                buffer,
+            })
+        }
+    }
+
+    /// Binds `vertex_array` and `buffer`, attribute `i` reading `sizes[i]`
+    /// floats, packed one after another, and leaves them bound.
+    ///
+    /// # Safety
+    ///
+    /// `gl` must be current, and the two objects its own.
+    pub(in crate::app::model_preview) unsafe fn lay_out(
+        gl: &eframe::glow::Context,
+        vertex_array: eframe::glow::NativeVertexArray,
+        buffer: eframe::glow::NativeBuffer,
+        sizes: &[i32],
+    ) {
+        use eframe::glow::{self, HasContext as _};
+        let float = std::mem::size_of::<f32>() as i32;
+        let stride = sizes.iter().sum::<i32>() * float;
+        // SAFETY: the caller has `gl` current.
+        unsafe {
+            gl.bind_vertex_array(Some(vertex_array));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+            let mut offset = 0;
+            for (attribute, &size) in sizes.iter().enumerate() {
+                gl.enable_vertex_attrib_array(attribute as u32);
+                gl.vertex_attrib_pointer_f32(
+                    attribute as u32,
+                    size,
+                    glow::FLOAT,
+                    false,
+                    stride,
+                    offset,
+                );
+                offset += size * float;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

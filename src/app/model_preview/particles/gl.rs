@@ -2,7 +2,7 @@
 
 use super::super::gen3::pipeline::probe_particle_light;
 use super::super::gen3::shaders::Gen3Blend;
-use super::super::gl::buffer::{slice_bytes, stream_objects};
+use super::super::gl::buffer::{FloatStream, slice_bytes};
 use super::super::gl::glsl::{VIEW_DEPTH, fill};
 use super::super::{ModelGpuCamera, clip_position, gen3, link_pass_program, scene_depth_terms};
 use crate::app::model_preview::particles;
@@ -266,23 +266,10 @@ pub(in crate::app::model_preview) unsafe fn gen3_particle_gl(
         let program = link_pass_program(gl, main, PARTICLE_VERTEX, &particle_fragment())
             .map_err(|error| eprintln!("model preview: {error}"))
             .ok()?;
-        let (vertex_array, buffer) = stream_objects(gl, program)?;
-        gl.bind_vertex_array(Some(vertex_array));
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-        let stride = (PARTICLE_FLOATS * size_of::<f32>()) as i32;
-        let mut offset = 0;
-        for (attribute, size) in [4, 2, 2, 2, 4, 3, 4, 3].into_iter().enumerate() {
-            gl.enable_vertex_attrib_array(attribute as u32);
-            gl.vertex_attrib_pointer_f32(
-                attribute as u32,
-                size,
-                glow::FLOAT,
-                false,
-                stride,
-                offset,
-            );
-            offset += size * size_of::<f32>() as i32;
-        }
+        let FloatStream {
+            vertex_array,
+            buffer,
+        } = FloatStream::new(gl, program, &[4, 2, 2, 2, 4, 3, 4, 3])?;
         gl.use_program(Some(program));
         for (unit, name) in ["u_base", "u_alpha", "u_palette", "u_scene_depth", "u_base2"]
             .into_iter()
