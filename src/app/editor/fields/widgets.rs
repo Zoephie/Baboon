@@ -698,15 +698,16 @@ pub(in crate::app) fn foundation_value_width(ui: &Ui, value: &str, available: f3
     (text_width + 2.0 * VALUE_PADDING + 2.0).max(180.0).min(available.max(1.0))
 }
 
-pub(in crate::app) fn flag_value_parts(value: &TagFieldData) -> Option<(u64, Vec<(u32, String)>)> {
+/// A flags value's bits and its option names, borrowed from the value (block
+/// flags carry no names of their own).
+pub(in crate::app) fn flag_value_parts(value: &TagFieldData) -> Option<(u64, &[(u32, String)])> {
     match value {
-        TagFieldData::ByteFlags { value, names } => Some((*value as u64, names.clone())),
-
-        TagFieldData::WordFlags { value, names } => Some((*value as u64, names.clone())),
-        TagFieldData::LongFlags { value, names } => Some((*value as u32 as u64, names.clone())),
-        TagFieldData::ByteBlockFlags(value) => Some((*value as u64, Vec::new())),
-        TagFieldData::WordBlockFlags(value) => Some((*value as u64, Vec::new())),
-        TagFieldData::LongBlockFlags(value) => Some((*value as u32 as u64, Vec::new())),
+        TagFieldData::ByteFlags { value, names } => Some((*value as u64, names)),
+        TagFieldData::WordFlags { value, names } => Some((*value as u64, names)),
+        TagFieldData::LongFlags { value, names } => Some((*value as u32 as u64, names)),
+        TagFieldData::ByteBlockFlags(value) => Some((*value as u64, &[])),
+        TagFieldData::WordBlockFlags(value) => Some((*value as u64, &[])),
+        TagFieldData::LongBlockFlags(value) => Some((*value as u32 as u64, &[])),
         _ => None,
     }
 }

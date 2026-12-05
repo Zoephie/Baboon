@@ -897,8 +897,8 @@ fn flag_names(field: &TagField<'_>, value: &TagFieldData) -> Vec<(u32, String)> 
             .map(|option| (option.bit, display_field_name(option.name)))
             .collect(),
         _ => names()
-            .into_iter()
-            .map(|(bit, name)| (bit, display_field_name(&name)))
+            .iter()
+            .map(|(bit, name)| (*bit, display_field_name(name)))
             .collect(),
     }
 }
