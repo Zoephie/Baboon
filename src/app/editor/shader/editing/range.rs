@@ -399,10 +399,13 @@ pub(super) fn draw_shader_range_values(
         format!("{}|range:{}:0", edit.tag_key, row.label),
         format!("{}|range:{}:1", edit.tag_key, row.label),
     ];
-    let commit_control = control.clone();
-    let range_commit = DraftCommit::new(edit.tag_key, keys.to_vec(), move |texts| {
-        shader_range_values_ops(&commit_control, texts[0], texts[1])
-    });
+    // Built only while a box differs, not every frame.
+    let range_commit = || {
+        let commit_control = control.clone();
+        DraftCommit::new(edit.tag_key, keys.to_vec(), move |texts| {
+            shader_range_values_ops(&commit_control, texts[0], texts[1])
+        })
+    };
     for (index, (label, value)) in [("start:", &mut start), ("end:", &mut end)]
         .into_iter()
         .enumerate()
@@ -420,10 +423,10 @@ pub(super) fn draw_shader_range_values(
         );
         let input =
             egui::Rect::from_min_max(line.left_top() + Vec2::new(46.0, 0.0), line.right_bottom());
-        let key = format!("{}|range:{}:{index}", edit.tag_key, row.label);
-        let id = edit.widget_id(("shader_range_value", &key));
+        let key = &keys[index];
+        let id = edit.widget_id(("shader_range_value", key));
         let current = format_shader_float(*value);
-        let draft = edit.buffers.draft_mut(&key, &current);
+        let draft = edit.buffers.draft_mut(key, &current);
         shader_cell_scope(ui, input, |ui| {
             ui.visuals_mut().extreme_bg_color = foundation_input();
             let response = ui.add_enabled(
@@ -450,7 +453,7 @@ pub(super) fn draw_shader_range_values(
                     }
                 }
             }
-            draft.keep_commit(|| range_commit.clone());
+            draft.keep_commit(range_commit);
         });
     }
     if changed {
