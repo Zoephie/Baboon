@@ -129,38 +129,40 @@ impl ObjectLoad<'_> {
                         reader, model_tag, path, left, owner, ik, preview,
                     )
                 };
-                let attached = feature_into(notes, "a held weapon", preview, attach);
-                if attached.is_none() {
-                    notes.push(format!("the weapon {path} could not be attached"));
+                // Outer `None` is a crash, which `feature_into` has already
+                // noted under the weapon's name: one note per failure.
+                let what = format!("the weapon {path}");
+                let attached = feature_into(notes, &what, preview, |preview| Some(attach(preview)));
+                if let Some(attached) = attached {
+                    if attached.is_none() {
+                        notes.push(format!("the weapon {path} could not be attached"));
+                    }
+                    data.attached.extend(attached);
                 }
-                data.attached.extend(attached);
             }
             data.weapons = Some(weapons);
         }
     }
 }
 
-/// `.weapon` tags of a loose folder, by path without the extension.
+/// `.weapon` tags of a loose folder, by path without the extension. The
+/// extension matches in any letter case, as Windows names files, and linked
+/// folders are not followed, so a link back up the tree cannot loop.
 pub(in crate::app::model_preview) fn loose_weapon_paths(root: &std::path::Path) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut folders = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        for path in std::fs::read_dir(folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-        {
-            if path.is_dir() {
-                folders.push(path);
-            } else if path
+    walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .filter(|entry| {
+            entry
+                .path()
                 .extension()
-                .is_some_and(|extension| extension == "weapon")
-            {
-                let inner = path.strip_prefix(root).unwrap_or(&path).with_extension("");
-                found.push(inner.to_string_lossy().replace('/', "\\"));
-            }
-        }
-    }
-    found
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("weapon"))
+        })
+        .filter_map(|entry| {
+            let inner = entry.path().strip_prefix(root).ok()?.with_extension("");
+            Some(crate::core::tag_path::relative_tag_path(&inner))
+        })
+        .collect()
 }

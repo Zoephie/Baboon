@@ -10,7 +10,8 @@ use super::{
 };
 use blam_tags::TagStruct;
 
-/// `set_shader_update_state`'s three, each off without a physics controller.
+/// A swarm's `update_particles_flocking` parameters: separation, cohesion and
+/// alignment (0 to 4), then the speed and acceleration limits (6 to 8).
 #[derive(Debug)]
 pub(in crate::app::model_preview) struct ParticleFlock {
     separation_distance: ParticleProperty,
@@ -157,12 +158,7 @@ impl ParticleCollider {
         dt: f32,
     ) {
         for particle in particles.iter_mut().filter(|particle| !particle.resting) {
-            let state = ParticleState {
-                age: particle.age,
-                seeds: particle.seeds,
-                rotation: particle.rotation,
-                ..state
-            };
+            let state = particle.state(state);
             let (elasticity, friction) =
                 (self.elasticity.scalar(&state), self.friction.scalar(&state));
             match bounce(
@@ -177,7 +173,12 @@ impl ParticleCollider {
                     particle.position = place;
                     particle.velocity = velocity;
                     particle.rotation_rate *= 1.0 - friction;
-                    particle.landed = plane.0[2] > 0.8;
+                    // Whether it came down on something it can stand on.
+                    // The preview's one surface is level ground, so every
+                    // hit is one. `plane` is in the particles' own frame,
+                    // and for a local system turned off upright its z says
+                    // nothing about the ground's slope.
+                    particle.landed = true;
                     if !particle.colliding {
                         hits.push((particle.id, place, velocity));
                         particle.colliding = true;
@@ -210,14 +211,7 @@ impl ParticlePhysics {
     /// `c_particle_controller::update_particles_physics`.
     pub(super) fn update(&self, particles: &mut [Particle], state: ParticleState, dt: f32) {
         for particle in particles.iter_mut().filter(|particle| !particle.resting) {
-            let state = ParticleState {
-                age: particle.age,
-                seeds: particle.seeds,
-                system_seeds: particle.system_seeds,
-                emission_time: particle.emission_time,
-                rotation: particle.rotation,
-                ..state
-            };
+            let state = particle.state(state);
             let read = |property: &Option<ParticleProperty>| {
                 property.as_ref().map(|property| property.scalar(&state))
             };
@@ -251,12 +245,7 @@ impl ParticleFlock {
             .enumerate()
             .filter(|(_, particle)| !particle.on_card)
         {
-            let state = ParticleState {
-                age: particle.age,
-                seeds: particle.seeds,
-                rotation: particle.rotation,
-                ..base
-            };
+            let state = particle.state(base);
             let distance_to = |other: &([f32; 3], [f32; 3])| {
                 let delta = minus(other.0, particle.position);
                 dot(delta, delta)
@@ -315,6 +304,7 @@ impl ParticleFlock {
     }
 }
 
+/// `set_shader_update_state`'s three, each off without a physics controller.
 #[derive(Debug)]
 pub(in crate::app::model_preview) struct ParticlePhysics {
     pub(super) gravity: Option<ParticleProperty>,

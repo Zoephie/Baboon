@@ -288,7 +288,7 @@ fn first_map_digits(root: TagStruct<'_>) -> Option<CeNumeric> {
             .read_tag_ref_path("map")
             .filter(|path| !path.is_empty())?,
         count: 0,
-        limit: root.read_int_any("numeric counter limit").unwrap_or(0) as i32,
+        limit: i32::try_from(root.read_int_any("numeric counter limit").unwrap_or(0)).unwrap_or(0),
         digit: 0,
         place: 0,
         timer: has_flag(root, "extra flags", "numeric countdown timer"),
@@ -357,12 +357,37 @@ const GENERIC_FIRST_MAP_TYPES: [&str; 4] = [
     "viewer-centered cube map",
 ];
 
+/// `shader_transparent_generic`'s stage limit.
+const MAXIMUM_GENERIC_STAGES: usize = 7;
+
+/// Why a pass was not made: the kit's shader source, which the footer words
+/// as a source problem, or the tag itself, which no shaders folder fixes.
+enum PassError {
+    Source(String),
+    Tag(String),
+}
+
+impl From<String> for PassError {
+    fn from(error: String) -> Self {
+        Self::Source(error)
+    }
+}
+
+impl PassError {
+    fn message(self, directory: &std::path::Path) -> String {
+        match self {
+            Self::Source(error) => source_error(directory, &error),
+            Self::Tag(error) => error,
+        }
+    }
+}
+
 fn generic_pass(
     directory: &std::path::Path,
     root: TagStruct<'_>,
     flags: &ShaderFlags<'_>,
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
-) -> Result<Dx9DrawPass, String> {
+) -> Result<Dx9DrawPass, PassError> {
     let first_map = option_index(root, "first map type", &GENERIC_FIRST_MAP_TYPES);
     let maps = root.field("maps").and_then(|field| field.as_block());
     let (textures, maps) = read_transparent_maps(maps.as_ref(), first_map != 0, bitmap);
@@ -372,7 +397,12 @@ fn generic_pass(
         (0..16).map(|register| (register, [0.0; 4])).collect();
     let mut colors = Vec::new();
     let stages = root.field("stages").and_then(|field| field.as_block());
-    let count = stages.as_ref().map_or(0, |stages| stages.len());
+    // Each stage's colors take a register in each half of the 16, so a tag
+    // edited past the definition's 7 stages draws its first 7.
+    let count = stages
+        .as_ref()
+        .map_or(0, |stages| stages.len())
+        .min(MAXIMUM_GENERIC_STAGES);
     if count == 0 {
         let mut values = [0; 26];
         (values[0], values[2], values[8]) = (5, 1, 1);
@@ -389,7 +419,7 @@ fn generic_pass(
         let enums = enum_values(stage, "color0 animation function");
         let values: [i32; 26] = enums
             .try_into()
-            .map_err(|_| "A stage has the wrong number of options.".to_owned())?;
+            .map_err(|_| PassError::Tag("A stage has the wrong number of options.".to_owned()))?;
         let has = |flag: &str| has_flag(stage, "flags", flag);
         macros.push((
             format!("S{index}_CONFIGURATION"),
@@ -468,8 +498,8 @@ fn chicago_pass(
             continue;
         };
         *slot = (
-            map.read_int_any("color function").unwrap_or(0) as i32,
-            map.read_int_any("alpha function").unwrap_or(0) as i32,
+            i32::try_from(map.read_int_any("color function").unwrap_or(0)).unwrap_or(0),
+            i32::try_from(map.read_int_any("alpha function").unwrap_or(0)).unwrap_or(0),
         );
         replicate[index] = f32::from(u8::from(has_flag(map, "flags", "alpha replicate")));
     }
@@ -531,14 +561,19 @@ fn chicago_pass(
 
 /// A transparent shader's passes: its extra layers, then itself. Empty for
 /// any other group, or outside a loose kit; why, when its own shader could
-/// not be translated. An extra layer that cannot be is left out.
+/// not be translated. An extra layer that cannot be is left out, and why is
+/// added to `layer_errors`, for the footer to say.
 pub(in crate::app::model_preview) fn ce_transparent_passes(
     reader: &TagReader,
     root: TagStruct<'_>,
     group: [u8; 4],
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
+    layer_errors: &mut Vec<String>,
 ) -> Result<Vec<Dx9DrawPass>, String> {
-    ce_transparent_passes_walking(reader, root, group, bitmap, &mut LayerWalk::default())
+    let mut walk = LayerWalk::default();
+    let passes = ce_transparent_passes_walking(reader, root, group, bitmap, &mut walk);
+    layer_errors.append(&mut walk.errors);
+    passes
 }
 
 /// Which extra layers are already on the way here, and how deep that way is.
@@ -555,6 +590,8 @@ pub(in crate::app::model_preview) fn ce_transparent_passes(
 struct LayerWalk {
     seen: HashSet<(String, &'static str)>,
     depth: usize,
+    /// Why each extra layer left out was.
+    errors: Vec<String>,
 }
 
 impl LayerWalk {
@@ -637,16 +674,16 @@ fn ce_transparent_passes_walking(
         };
         for (extension, layer_group) in LAYER_GROUPS {
             if !walk.enter(&path, extension) {
-                eprintln!(
-                    "model preview: {path}: extra layers deeper than {} or back to themselves",
+                walk.errors.push(format!(
+                    "{path}: extra layers deeper than {} or back to themselves",
                     LayerWalk::LIMIT,
-                );
+                ));
                 continue;
             }
             if let Ok(tag) = reader.load(&path, extension, *layer_group) {
                 match ce_transparent_passes_walking(reader, tag.root(), *layer_group, bitmap, walk) {
                     Ok(layer) => passes.extend(layer),
-                    Err(error) => eprintln!("model preview: {path}: {error}"),
+                    Err(error) => walk.errors.push(format!("{path}: {error}")),
                 }
                 walk.leave(&path, extension);
                 break;
@@ -657,10 +694,11 @@ fn ce_transparent_passes_walking(
     let flags = ShaderFlags::of(root);
     let pass = match &group {
         b"sotr" => generic_pass(&directory, root, &flags, bitmap),
-        b"schi" => chicago_pass(&directory, root, &flags, "maps", bitmap),
-        _ => chicago_pass(&directory, root, &flags, "4 stage maps", bitmap),
+        b"schi" => chicago_pass(&directory, root, &flags, "maps", bitmap).map_err(PassError::Source),
+        _ => chicago_pass(&directory, root, &flags, "4 stage maps", bitmap)
+            .map_err(PassError::Source),
     };
-    passes.push(pass.map_err(|error| source_error(&directory, &error))?);
+    passes.push(pass.map_err(|error| error.message(&directory))?);
     Ok(passes)
 }
 

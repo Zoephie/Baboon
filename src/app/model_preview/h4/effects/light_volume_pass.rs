@@ -81,6 +81,9 @@ pub(in crate::app::model_preview) unsafe fn draw_h4_light_volume(
             .bind_textures(gl, material, buffer, &draw.states, None, depth, placeholder)
             .is_none()
         {
+            // `begin` has set the effect's blend, mask and culling: put them
+            // back as a drawn one does, as the particle pass does.
+            state.end(gl);
             return;
         }
         let functions = material_functions(frame, material, object);

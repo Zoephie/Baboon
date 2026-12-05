@@ -280,7 +280,9 @@ impl H2PointLight {
 
     /// Whether it changes with nothing but time.
     pub(crate) fn animates(&self) -> bool {
-        self.light.color_animation.is_some() || self.light.brightness_animation.is_some()
+        self.light.color_animation.is_some()
+            || self.light.brightness_animation.is_some()
+            || self.effect.as_ref().is_some_and(H2EffectLight::moves)
     }
 
     /// What `sub_947870` hands the passes this frame, if the light is on.
@@ -327,16 +329,21 @@ impl H2PointLight {
 impl H2Frustum {
     /// `sub_8E84F0` and `sub_946960` at `size`, for a marker's `position`.
     /// `falloff geometry` directional; gel animation rests at no offset.
+    /// None with no distance between falloff and cutoff, which the rows
+    /// divide by: the light reaches nothing then.
     pub(super) fn rows(
         &self,
         position: [f32; 3],
         forward: [f32; 3],
         up: [f32; 3],
         size: f32,
-    ) -> H2GelRows {
+    ) -> Option<H2GelRows> {
         let tan_x = self.half_view.tan();
         let tan_y = tan_x * self.stretch;
         let (falloff, cutoff) = (self.falloff * size, self.cutoff * size);
+        if cutoff <= falloff {
+            return None;
+        }
         let behind = self.near_width / tan_x * 0.5;
         let apex = std::array::from_fn(|axis| position[axis] - forward[axis] * behind);
         let left = cross(forward, up);
@@ -345,7 +352,7 @@ impl H2Frustum {
         let along = |axis: usize| (forward[axis] + up[axis] / tan_y) * scale * 0.5;
         let reach = forward.map(|axis| axis * scale);
         let edge = (cutoff - falloff) * 0.5 / NEAR_EDGE_DIVISOR;
-        H2GelRows {
+        Some(H2GelRows {
             apex,
             rows: [
                 [across(0), across(1), across(2), 0.0],
@@ -358,7 +365,7 @@ impl H2Frustum {
                     edge * scale * (behind + NEAR_EDGE_BIAS) + 0.5,
                 ],
             ],
-        }
+        })
     }
 }
 
@@ -368,7 +375,9 @@ impl H2GelLight {
     }
 
     pub(crate) fn animates(&self) -> bool {
-        self.light.brightness_animation.is_some() || self.light.color_animation.is_some()
+        self.light.brightness_animation.is_some()
+            || self.light.color_animation.is_some()
+            || self.effect.as_ref().is_some_and(H2EffectLight::moves)
     }
 
     pub(crate) fn gel(&self) -> Option<&Arc<Image>> {
@@ -397,7 +406,7 @@ impl H2GelLight {
         let brightness = light.shining(value, time);
         let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
         let (_, up) = posed_on(self.node, self.position, self.up, bones);
-        let rows = self.frustum.rows(position, forward, up, size);
+        let rows = self.frustum.rows(position, forward, up, size)?;
         let color = diffuse.map(|channel| (channel * brightness).min(BRIGHTEST));
         let specular = rgb_colors_interpolate(
             light.interpolation,

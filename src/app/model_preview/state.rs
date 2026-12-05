@@ -18,7 +18,6 @@ pub(in crate::app) struct ModelPreviewState {
     /// Identifies the base geometry/variant build currently running. A newer
     /// request replaces it; late worker replies are ignored by id.
     pub(in crate::app) preview_load_id: Option<u64>,
-    pub(in crate::app) render_model_path: Option<String>,
     pub(in crate::app) data: Option<Result<ModelPreviewData, String>>,
     /// The model as it was before a settings change (Game Shaders, a weapon)
     /// began loading it again: the page keeps drawing from it, and only the
@@ -55,9 +54,9 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) show_errors: bool,
     /// Include reports carrying the import tool's non-critical flag.
     pub(in crate::app) show_non_critical_errors: bool,
-    /// Draw the model skeleton over the preview, with hoverable bone names.
     /// The hand pose: joints dragged in the viewport (`pose`).
     pub(in crate::app) pose: super::pose::PoseEdit,
+    /// Draw the model skeleton over the preview, with hoverable bone names.
     pub(in crate::app) show_armature: bool,
     /// Draw the object's bounding sphere, for a tag that has one.
     pub(in crate::app) show_bounding_sphere: bool,
@@ -233,7 +232,6 @@ impl Default for ModelPreviewState {
             edits_seen: None,
             edits_checked: None,
             settling: None,
-            render_model_path: None,
             data: None,
             active_tab: ModelTagPanelTab::Fields,
             new_variant_name: String::new(),
@@ -434,12 +432,8 @@ impl ModelPreviewState {
         state
     }
 
-    /// [`Self::loaded_empty_for_test`], drawing a part with each of
-    /// `shaders`, `(group, path)`, under its own region.
-    #[cfg(test)]
     /// The Material Editor open on the first material the preview lists, as
     /// picking it from the dropdown leaves it.
-    #[cfg(test)]
     pub(in crate::app) fn open_material_editor_for_test(&mut self) {
         let first = match &self.data {
             Some(Ok(data)) => super::material_editor::editor_materials(&data.preview).first().map(|material| material.key.clone()),
@@ -448,6 +442,8 @@ impl ModelPreviewState {
         self.material_editor = Some(super::material_editor::MaterialEditorState { selected: first, ..Default::default() });
     }
 
+    /// [`Self::loaded_empty_for_test`], drawing a part with each of
+    /// `shaders`, `(group, path)`, under its own region.
     pub(in crate::app) fn loaded_with_shaders_for_test(entry_key: &str, shaders: &[(&[u8; 4], &str)]) -> Self {
         let mut state = Self::loaded_empty_for_test(entry_key);
         let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
@@ -761,6 +757,8 @@ mod tests {
 
     #[test]
     fn model_render_modes_select_expected_passes() {
+        // Non-critical import errors are opt-in.
+        assert!(!ModelPreviewState::default().show_non_critical_errors);
         assert!(ModelRenderMode::Solid.draws_shading());
         assert!(!ModelRenderMode::Solid.draws_wireframe());
         assert!(!ModelRenderMode::Solid.uses_textures());
@@ -796,14 +794,6 @@ mod tests {
             ModelRenderMode::Wireframe.without_textures(),
             ModelRenderMode::Wireframe
         );
-    }
-
-    #[test]
-    fn non_critical_errors_are_opt_in() {
-        let mut state = ModelPreviewState::default();
-        assert!(!state.show_non_critical_errors);
-        state.show_non_critical_errors = true;
-        assert!(state.show_non_critical_errors);
     }
 }
 

@@ -279,12 +279,19 @@ impl ClothField {
             |cloth: &ClothAt| posed_on(cloth.center.0, cloth.center.1, [1.0, 0.0, 0.0], bones).0;
         self.frames += 1;
         if self.running.len() != cloths.len() || self.time.is_none_or(|last| time < last) {
-            self.running = cloths
-                .iter()
-                .map(|cloth| Self::created(cloth, &pins_of(cloth), center_of(cloth)))
-                .collect();
-            // It settles before it is seen.
-            self.time = Some(time - SETTLE);
+            // The whole field starts again, winds and tick count with the
+            // sheets, so a replay after scrubbing back blows as the first
+            // run did. This call is its first frame.
+            *self = Self {
+                running: cloths
+                    .iter()
+                    .map(|cloth| Self::created(cloth, &pins_of(cloth), center_of(cloth)))
+                    .collect(),
+                // It settles before it is seen.
+                time: Some(time - SETTLE),
+                frames: 1,
+                ..Self::default()
+            };
         }
         let mut now = resume_point(self.time.unwrap_or(time), time, SETTLE);
         let game = cloths.first().map_or(ClothGame::Halo3, |cloth| cloth.game);

@@ -81,7 +81,7 @@ pub(in crate::app::model_preview) fn draw_setup_body(
     let key = data.geometry_id;
     super::super::functions::settle_event_effects(&events, key, &mut state.function_inputs);
     if !events.is_empty() || (own.effects.has)(data) {
-        let changed = held_inputs(state, key, &events, true) || (own.effects.changed)(data, state);
+        let changed = held_inputs(state, key, &events) || (own.effects.changed)(data, state);
         if setup_section(ui, "Effects", changed, |ui, part| {
             if part == BoxPart::Body {
                 let mut rows = CardRows::default();
@@ -97,13 +97,12 @@ pub(in crate::app::model_preview) fn draw_setup_body(
                 }
             }
         }) {
-            release_inputs(state, key, &events, true);
+            release_inputs(state, key, &events);
             (own.effects.reset)(data, state);
         }
     }
     if !sliders.is_empty() || (own.functions.has)(data) {
-        let changed =
-            held_inputs(state, key, &events, false) || (own.functions.changed)(data, state);
+        let changed = held_inputs(state, key, &sliders) || (own.functions.changed)(data, state);
         if setup_section(ui, "Object Functions", changed, |ui, part| {
             if part != BoxPart::Body {
                 return;
@@ -113,7 +112,9 @@ pub(in crate::app::model_preview) fn draw_setup_body(
                 .as_ref()
                 .filter(|_| !sliders.is_empty())
             {
-                let time = ui.input(|input| input.time) as f32;
+                // The viewport's own clock, so the card shows what the frame
+                // draws however long the session has run.
+                let time = frame::preview_clock(ui);
                 let values = frame::object_function_values(data, &state.function_inputs, time);
                 super::super::functions::draw_function_controls(
                     ui,
@@ -129,16 +130,12 @@ pub(in crate::app::model_preview) fn draw_setup_body(
                 (own.functions.draw)(ui, data, state);
             }
         }) {
-            release_inputs(state, key, &events, false);
+            release_inputs(state, key, &sliders);
             (own.functions.reset)(data, state);
         }
     }
 }
 
-/// A card titled `title`, boxed like a tag block and open until collapsed,
-/// with a Reset at the right of its header that is enabled when `changed`;
-/// `contents` draws its other header controls and its body. Whether Reset
-/// was pressed.
 /// The Materials card: room for the Material Editor, which the tag pane
 /// draws there once its own drawing is done. Open, the editor is; closed,
 /// it lets go of the shaders it holds that have no unsaved edits. Only for a
@@ -197,6 +194,10 @@ fn draw_materials_card(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPr
     }
 }
 
+/// A card titled `title`, boxed like a tag block and open until collapsed,
+/// with a Reset at the right of its header that is enabled when `changed`;
+/// `contents` draws its other header controls and its body. Whether Reset
+/// was pressed.
 pub(in crate::app::model_preview) fn setup_section(
     ui: &mut Ui,
     title: &str,
@@ -252,28 +253,15 @@ fn reset_weapons(data: &ModelPreviewData, state: &mut ModelPreviewState) {
     }
 }
 
-/// Whether the panel holds any of the object's inputs: its event effects'
-/// (`events_only`) or the rest.
-pub(in crate::app::model_preview) fn held_inputs(
-    state: &ModelPreviewState,
-    key: u64,
-    events: &[&str],
-    events_only: bool,
-) -> bool {
-    state
-        .function_inputs
-        .names_of(key)
-        .any(|name| events.contains(&name) == events_only)
+/// Whether the panel holds any of the object's inputs that a card shows as
+/// `rows` (its event effects, or its sliders) off its rest. A name only an
+/// earlier load read, carried through a reload, has no row and counts for
+/// neither card, so a Reset is never lit for nothing the card shows.
+pub(in crate::app::model_preview) fn held_inputs(state: &ModelPreviewState, key: u64, rows: &[&str]) -> bool {
+    state.function_inputs.names_of(key).any(|name| rows.contains(&name))
 }
 
 /// Lets go of the inputs [`held_inputs`] finds.
-pub(in crate::app::model_preview) fn release_inputs(
-    state: &mut ModelPreviewState,
-    key: u64,
-    events: &[&str],
-    events_only: bool,
-) {
-    state
-        .function_inputs
-        .retain_of(key, |name| events.contains(&name) != events_only);
+pub(in crate::app::model_preview) fn release_inputs(state: &mut ModelPreviewState, key: u64, rows: &[&str]) {
+    state.function_inputs.retain_of(key, |name| !rows.contains(&name));
 }

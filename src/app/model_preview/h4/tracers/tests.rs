@@ -79,11 +79,14 @@ fn a_beam_has_two_profiles_at_least_and_a_strip_at_most() {
 /// distances; with neither value set it is 1 near and 0 far.
 #[test]
 fn the_far_lod_ramps_between_its_distances() {
+    let [start_value, end_value] = TracerLod::defaulted(0.0, 0.0);
+    assert_eq!([start_value, end_value], [1.0, 0.0], "neither value set");
+    assert_eq!(TracerLod::defaulted(0.5, 0.0), [0.5, 0.0], "one set stays");
     let lod = TracerLod {
         start: 10.0,
         end: 20.0,
-        start_value: 1.0,
-        end_value: 0.0,
+        start_value,
+        end_value,
     };
     assert_eq!(lod.at(5.0), 1.0);
     assert_eq!(lod.at(15.0), 0.5);
@@ -280,6 +283,13 @@ fn a_frame_lays_down_no_more_than_its_allowance() {
     let mut spawned = 0;
     running.place_to(&tracer, &state, [5.0, 0.0, 0.0], &mut spawned);
     assert_eq!(spawned, 10);
+    // The counter is bumped before anything is laid, so what was laid is
+    // checked too: the allowance, and at most the one leading profile.
+    assert!(
+        (10..=11).contains(&running.count()),
+        "{} profiles",
+        running.count()
+    );
     let mut late = RunningTracer {
         random: 1,
         placed_real: true,
@@ -288,6 +298,7 @@ fn a_frame_lays_down_no_more_than_its_allowance() {
     let mut spawned = 30;
     late.place_to(&tracer, &state, [5.0, 0.0, 0.0], &mut spawned);
     assert_eq!(spawned, 32);
+    assert!((2..=3).contains(&late.count()), "{} profiles", late.count());
 }
 
 /// A row goes as a whole once its longest lifespan has run; until then a

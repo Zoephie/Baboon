@@ -450,7 +450,7 @@ fn gel_at(rows: &H2GelRows, point: [f32; 3]) -> [f32; 4] {
 fn a_frustum_projects_its_gel_from_a_point_behind_the_near_plane() {
     let frustum = gel_frustum();
     let (forward, up) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
-    let rows = frustum.rows([2.0, 0.0, 0.0], forward, up, 1.0);
+    let rows = frustum.rows([2.0, 0.0, 0.0], forward, up, 1.0).unwrap();
     let behind = 0.3 / frustum.half_view.tan();
     assert!((rows.apex[0] - (2.0 - behind)).abs() < 1e-5);
     let ahead = |distance: f32| [2.0 - behind + distance, 0.0, 0.0];
@@ -474,6 +474,17 @@ fn a_frustum_projects_its_gel_from_a_point_behind_the_near_plane() {
     // The near edge takes a surface past it and leaves one behind it.
     assert!(gel_at(&rows, ahead(behind + 0.1))[3] > 0.5);
     assert!(gel_at(&rows, ahead(behind - 0.1))[3] < 0.5);
+}
+
+/// Falloff and cutoff at one distance (both left at 0, say) leave nothing to
+/// divide by: the light is out, rather than infinite rows reaching the pass.
+#[test]
+fn a_frustum_with_no_falloff_span_lights_nothing() {
+    let mut frustum = gel_frustum();
+    frustum.cutoff = frustum.falloff;
+    let (forward, up) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    assert!(frustum.rows([0.0; 3], forward, up, 1.0).is_none());
+    assert!(gel_frustum().rows([0.0; 3], forward, up, 0.0).is_none());
 }
 
 #[test]

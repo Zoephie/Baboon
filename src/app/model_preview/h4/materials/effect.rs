@@ -104,12 +104,13 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
             let count = tag
                 .as_ref()
                 .map_or(1, |tag| elements(tag.root(), "bitmaps*").len().max(1));
-            (0..count)
-                .filter_map(|at| {
-                    read_gen3_bitmap(reader, &texture.bitmap, at as i16, SamplerKind::Texture2D)
-                })
-                .map(|(image, ..)| image)
-                .collect()
+            super::resolve::bitmap_frames(
+                reader,
+                &texture.bitmap,
+                count,
+                SamplerKind::Texture2D,
+                &image,
+            )
         } else {
             Vec::new()
         };

@@ -183,7 +183,9 @@ impl Gen3VolumeProperty {
         }
     }
 
-    /// `get_max` over the mean of `get_min` and it, sampled.
+    /// `get_max` over the mean of `get_min` and it, sampled. 1, no peak,
+    /// for a function whose mean is nothing (0 everywhere, say), whose ratio
+    /// would otherwise be NaN and carry into every profile's alpha.
     pub(super) fn peak_over_mean(&self) -> f32 {
         let sample = |at: usize| {
             let t = at as f32 / 16.0;
@@ -197,7 +199,11 @@ impl Gen3VolumeProperty {
             least = least.min(value);
             most = most.max(value);
         }
-        most / ((least + most) * 0.5)
+        let mean = (least + most) * 0.5;
+        if mean.abs() < f32::EPSILON {
+            return 1.0;
+        }
+        most / mean
     }
 
     pub(in crate::app::model_preview) fn color(&self, state: &Gen3VolumeState) -> [f32; 3] {

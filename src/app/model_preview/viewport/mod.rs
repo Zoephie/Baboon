@@ -216,10 +216,12 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
             let Some(&Some(joint)) = projected.get(index) else {
                 continue;
             };
-            if node.parent >= 0 {
-                let Some(&Some(parent)) = projected.get(node.parent as usize) else {
-                    continue;
-                };
+            // The bone only where its parent projects; the joint is drawn
+            // and hovered whatever its parent, as a press can still take it.
+            if let Some(&Some(parent)) = usize::try_from(node.parent)
+                .ok()
+                .and_then(|parent| projected.get(parent))
+            {
                 painter.line_segment(
                     [parent, joint],
                     Stroke::new(3.5_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 180)),
@@ -316,12 +318,11 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
         } else {
             None
         };
-        let marker_filter = state.marker_filter.trim().to_ascii_lowercase();
+        let marker_filter = state.marker_filter.trim();
         for marker in &data.preview.markers {
-            // Name filter (case-insensitive substring; empty = show all).
-            if !marker_filter.is_empty()
-                && !marker.name.to_ascii_lowercase().contains(&marker_filter)
-            {
+            // Name filter (case-insensitive substring; empty = show all),
+            // without lowercasing every name every frame.
+            if !crate::app::browser::contains_ignore_ascii_case(&marker.name, marker_filter) {
                 continue;
             }
             let (position, axes) = animated_marker_transform(marker, skinning_rows);
@@ -518,8 +519,7 @@ fn pose_drag(
                 // Where on the line or plane the press took the handle.
                 grabbed: pointer
                     .and_then(|pointer| {
-                        let (origin, direction) = camera.ray(pointer);
-                        lock.target(positions[joint], origin, direction, &axes)
+                        pose_gizmo::locked_target(&camera, lock, positions[joint], pointer, &axes)
                     })
                     .map_or([0.0; 3], |at| std::array::from_fn(|axis| at[axis] - positions[joint][axis])),
                 joint,
@@ -646,9 +646,11 @@ fn pose_drag(
         };
         let target = match drag.lock {
             Some(lock) => {
-                let (origin, direction) = camera.ray(pointer);
-                // Edge on, the line or plane picks nothing: the joint waits.
-                let Some(target) = lock.target(drag.anchor, origin, direction, &drag.axes) else {
+                // Edge on, or past the horizon, the line or plane picks
+                // nothing: the joint waits.
+                let Some(target) =
+                    pose_gizmo::locked_target(&camera, lock, drag.anchor, pointer, &drag.axes)
+                else {
                     return true;
                 };
                 std::array::from_fn(|axis| target[axis] - drag.grabbed[axis])
@@ -779,7 +781,10 @@ fn follow_snapshot(ctx: &egui::Context, state: &mut ModelPreviewState) {
     use super::snapshot::SnapshotPhase;
     match &state.snapshot {
         SnapshotPhase::Drawing(request) => match request.take_result() {
-            Some(Ok(image)) => state.snapshot = SnapshotPhase::Copying(super::snapshot::copy_to_clipboard(image, ctx)),
+            Some(Ok(image)) => {
+                let notes = request.take_notes();
+                state.snapshot = SnapshotPhase::Copying(super::snapshot::copy_to_clipboard(image, notes, ctx));
+            }
             Some(Err(error)) => {
                 state.snapshot_message = Some(format!("Could not snapshot the preview: {error}"));
                 state.snapshot = SnapshotPhase::Idle;

@@ -133,3 +133,8 @@ pub(in crate::app::model_preview) fn take_feedback_loops() -> Vec<String> {
 pub(in crate::app::model_preview) fn take_gl_log() -> Vec<String> {
     Vec::new()
 }
+
+/// Runs `f`; this context logs nothing, so there is nothing to leave out.
+pub(in crate::app::model_preview) fn unlogged<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}

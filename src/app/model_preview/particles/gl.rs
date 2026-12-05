@@ -2,7 +2,7 @@
 
 use super::super::gen3::pipeline::probe_particle_light;
 use super::super::gen3::shaders::Gen3Blend;
-use super::super::gl::buffer::slice_bytes;
+use super::super::gl::buffer::{slice_bytes, stream_objects};
 use super::super::gl::glsl::{VIEW_DEPTH, fill};
 use super::super::{ModelGpuCamera, clip_position, gen3, link_pass_program, scene_depth_terms};
 use crate::app::model_preview::particles;
@@ -60,11 +60,15 @@ fn particle_fragment() -> String {
     )
 }
 
+/// A vertex's floats as the particle program takes them.
 const PARTICLE_FLOATS: usize = 24;
 
-/// A run of vertices as the particle program takes them.
 /// A gen3 sprite shader's base, alpha, palette and second maps, each with
 /// its own sampler.
+///
+/// # Safety
+///
+/// `gl` must be current; the textures it makes are the caller's to delete.
 pub(in crate::app::model_preview) unsafe fn sprite_maps(
     gl: &glow::Context,
     look: &particles::SpriteShader,
@@ -85,6 +89,18 @@ pub(in crate::app::model_preview) unsafe fn sprite_maps(
     })
 }
 
+/// How far, in half the screen, a corner's distortion leans toward `reach`:
+/// the two clip positions' difference after the divide. A point at or behind
+/// the eye has no place on the screen, so the lean there is none rather than
+/// a division by zero or a flip through the eye.
+fn screen_lean([a, b, d]: [f32; 3], [x, y, _, w]: [f32; 4]) -> [f32; 2] {
+    const NEAREST: f32 = 1e-6;
+    if d <= NEAREST || w <= NEAREST {
+        return [0.0; 2];
+    }
+    [(x / w - a / d) * 0.5, (y / w - b / d) * 0.5]
+}
+
 pub(in crate::app::model_preview) fn particle_floats(
     camera: &ModelGpuCamera,
     drawn: &[particles::ParticleCorner],
@@ -98,8 +114,7 @@ pub(in crate::app::model_preview) fn particle_floats(
             let [o, p, q] = vertex.extra;
             let lean = vertex.lean.map(|side| {
                 let reach: [f32; 3] = std::array::from_fn(|axis| vertex.place[axis] + side[axis]);
-                let [x, y, _, w] = clip_position(camera, reach);
-                [(x / w - a / d) * 0.5, (y / w - b / d) * 0.5]
+                screen_lean([a, b, d], clip_position(camera, reach))
             });
             let [[r, s], [t, u]] = lean;
             let [v, w, x] = vertex.normal;
@@ -251,8 +266,7 @@ pub(in crate::app::model_preview) unsafe fn gen3_particle_gl(
         let program = link_pass_program(gl, main, PARTICLE_VERTEX, &particle_fragment())
             .map_err(|error| eprintln!("model preview: {error}"))
             .ok()?;
-        let vertex_array = gl.create_vertex_array().ok()?;
-        let buffer = gl.create_buffer().ok()?;
+        let (vertex_array, buffer) = stream_objects(gl, program)?;
         gl.bind_vertex_array(Some(vertex_array));
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
         let stride = (PARTICLE_FLOATS * size_of::<f32>()) as i32;
@@ -322,5 +336,15 @@ mod tests {
             "particle",
             &[("vert", PARTICLE_VERTEX), ("frag", &particle_fragment())],
         );
+    }
+
+    /// A distortion corner leans by the clip positions' difference in front
+    /// of the eye, and not at all at or behind it.
+    #[test]
+    fn a_lean_through_the_eye_is_none() {
+        assert_eq!(screen_lean([0.0, 0.0, 1.0], [1.0, 0.5, 0.0, 1.0]), [0.5, 0.25]);
+        assert_eq!(screen_lean([0.0, 0.0, 1.0], [1.0, 0.5, 0.0, 0.0]), [0.0; 2]);
+        assert_eq!(screen_lean([0.0, 0.0, 1.0], [1.0, 0.5, 0.0, -2.0]), [0.0; 2]);
+        assert_eq!(screen_lean([0.0, 0.0, -1.0], [1.0, 0.5, 0.0, 1.0]), [0.0; 2]);
     }
 }

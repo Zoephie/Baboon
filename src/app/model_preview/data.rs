@@ -212,7 +212,8 @@ pub(super) const MODEL_ERROR_FALLBACK_COLOR: [u8; 4] = [255, 55, 45, 255];
 
 #[derive(Debug, Clone)]
 pub(crate) struct ModelErrorPrimitive {
-    pub label: String,
+    /// Shared by every primitive of one report category.
+    pub label: std::sync::Arc<str>,
     pub non_critical: bool,
     /// Authored debug-view color as RGBA bytes.
     pub color: [u8; 4],

@@ -36,7 +36,9 @@ pub(super) fn read_flare(reader: &TagReader, path: &str) -> Option<CeFlare> {
     let mut reflections = Vec::new();
     for reflection in elements(root, "reflections") {
         let index = reflection.read_int_any("bitmap index").unwrap_or(0).max(0) as usize;
-        let image = indices
+        // A reflection whose image won't decode is left out, not the whole
+        // flare with it: the others still draw.
+        let Some(image) = indices
             .iter()
             .position(|known| *known == index)
             .or_else(|| {
@@ -44,7 +46,10 @@ pub(super) fn read_flare(reader: &TagReader, path: &str) -> Option<CeFlare> {
                 images.push(Arc::new(image));
                 indices.push(index);
                 Some(images.len() - 1)
-            })?;
+            })
+        else {
+            continue;
+        };
         let radius = reflection.read_real_bounds("radius");
         let brightness = reflection.read_fraction_bounds("brightness");
         reflections.push(CeReflection {

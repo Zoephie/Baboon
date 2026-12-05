@@ -38,10 +38,23 @@ fn a_halo_2_set_builds_its_models_and_sprites() {
     assert!(!halo2.records.is_empty());
     let placed: usize = (0..set.types.len()).map(|index| set.placed(index)).sum();
     assert_eq!(placed, halo2.records.len());
+    // The Layout card's count reads the same records, not the later games'
+    // empty placements.
+    assert_eq!(set.placed_total(), halo2.records.len());
+    let each: Vec<usize> = (0..set.types.len()).map(|index| set.placed(index)).collect();
+    assert_eq!(set.placed_counts(), each, "one pass counts as a pass per type does");
     assert!(!data.preview.batches.is_empty());
+    // A batch names a (shader, slot) material, of which there can be more
+    // than there are shaders, and each material draws one of the set's.
     for batch in &data.preview.batches {
-        assert!((batch.material_index as usize) < halo2.shaders.len());
+        assert!((batch.material_index as usize) < data.preview.materials.len());
     }
+    assert!(
+        data.preview
+            .materials
+            .iter()
+            .all(|material| halo2.shaders.contains(&material.shader_path))
+    );
     assert!(
         data.preview
             .materials
@@ -153,4 +166,15 @@ fn a_halo_2_bake_keeps_fades_and_follows_the_light() {
             .sum::<f32>()
     };
     assert!(brightness(&dim) < brightness(&lit));
+}
+
+/// A tint over 1 holds at the brightest byte, rather than wrapping round to a
+/// dark one; one under 0 holds at black.
+#[test]
+fn a_vertex_colour_over_one_saturates_rather_than_wrapping() {
+    let [r, g, b, a] = super::geometry::vertex_color([1.5, -0.5, 0.5]);
+    assert_eq!(r, 1.0);
+    assert_eq!(g, 0.0);
+    assert!((b - 127.0 / 255.0).abs() < 1e-6, "{b}");
+    assert_eq!(a, 0.0);
 }

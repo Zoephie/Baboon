@@ -69,6 +69,11 @@ impl CeMapAnimation {
         time: f32,
         outputs: &[f32; 4],
     ) {
+        [rows[self.row], rows[self.row + 1]] = self.transform(time, outputs);
+    }
+
+    /// The two rows of its transform at `time`, wherever they go.
+    fn transform(&self, time: f32, outputs: &[f32; 4]) -> [[f32; 4]; 2] {
         let [u, v, r] =
             std::array::from_fn(|axis| self.waves[axis].value(self.sources[axis], time, outputs));
         let (offset_u, offset_v) = (
@@ -81,18 +86,20 @@ impl CeMapAnimation {
         } else {
             turn.to_radians().sin_cos()
         };
-        rows[self.row] = [
-            cos * self.scale[0],
-            -sin * self.scale[1],
-            0.0,
-            cos * offset_u - sin * offset_v + self.center[0],
-        ];
-        rows[self.row + 1] = [
-            sin * self.scale[0],
-            cos * self.scale[1],
-            0.0,
-            cos * offset_v + sin * offset_u + self.center[1],
-        ];
+        [
+            [
+                cos * self.scale[0],
+                -sin * self.scale[1],
+                0.0,
+                cos * offset_u - sin * offset_v + self.center[0],
+            ],
+            [
+                sin * self.scale[0],
+                cos * self.scale[1],
+                0.0,
+                cos * offset_v + sin * offset_u + self.center[1],
+            ],
+        ]
     }
 }
 
@@ -113,8 +120,13 @@ pub(super) struct CeColorAnimation {
 }
 
 impl CeColorAnimation {
+    /// Whether it runs on the clock: one that follows `A out` ignores its
+    /// function, and moves only as the output does (`reads_outputs`).
     fn moves(&self) -> bool {
-        self.function != PERIODIC_ONE && self.function != PERIODIC_ZERO && self.lower != self.upper
+        !self.follows_output
+            && self.function != PERIODIC_ONE
+            && self.function != PERIODIC_ZERO
+            && self.lower != self.upper
     }
 
     fn apply(
@@ -273,11 +285,13 @@ impl PassAnimation for CeModelAnimation {
     }
 
     /// Whether it moves by itself while `outputs` hold: plasma's noise always
-    /// runs, but there is nothing to see of it at no intensity.
+    /// runs, but there is nothing to see of it at no intensity; and a map an
+    /// output scales scrolls on the clock while that output is not 0.
     fn moves_with(&self, outputs: &[f32; 4]) -> bool {
         self.plasma
             .as_ref()
             .is_some_and(|plasma| plasma.intensity(outputs) > 0.0)
+            || self.maps.iter().any(|map| map.moves(outputs))
     }
 
     /// Which of the object's outputs this reads.
@@ -420,13 +434,7 @@ impl CeMapAnimation {
         time: f32,
         outputs: &[f32; 4],
     ) -> [[f32; 4]; 2] {
-        let mut rows = [[0.0; 4]; DX9_TEXTURE_ROWS];
-        let at = Self {
-            row: 0,
-            ..self.clone()
-        };
-        at.apply(&mut rows, time, outputs);
-        [rows[0], rows[1]]
+        self.transform(time, outputs)
     }
 }
 

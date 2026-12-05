@@ -15,6 +15,7 @@ use super::{
     EffectOnsets, FunctionValues, Gen3StripAt, ViewFrame, clamped_unit, cross, dot, high_bits,
     lcg_step, minus,
 };
+use crate::app::model_preview::functions::object_value;
 use std::sync::Arc;
 
 /// `real_internal_random_range`'s generator, seeded so a preview repeats.
@@ -200,6 +201,9 @@ pub(super) struct RunningEmitter {
 #[derive(Debug, Default)]
 pub(crate) struct ParticleField {
     time: Option<f32>,
+    /// The systems it last ran, held so a list swapped for another of the
+    /// same length still starts afresh rather than running the old emitters.
+    systems: Vec<Arc<ParticleSystem>>,
     /// Per system, per emitter.
     pub(super) running: Vec<Vec<RunningEmitter>>,
     /// Per system, what particles have started of it.
@@ -297,6 +301,13 @@ fn step_location(
             game_time: particle_game_time(system.look.later_look, now),
             ..Default::default()
         };
+        // The system's seeds are known before its frame is placed, so a
+        // `relative direction` or `translational offset` that reads them
+        // sees them, as the births and steps below do.
+        let state = state.map(|state| ParticleState {
+            system_seeds: running.system_seeds,
+            ..state
+        });
         let frame = emitter_frame(emitter, origin, axes, state.as_ref().unwrap_or(&rest));
         let home = if system.world { origin } else { [0.0; 3] };
         // Deaths and hits are reported where the particle lived: for a local
@@ -312,8 +323,7 @@ fn step_location(
                 frame.0[2] - ground,
             )
         };
-        if let Some(mut state) = state {
-            state.system_seeds = running.system_seeds;
+        if let Some(state) = state {
             emitter.pulse(
                 &system.look,
                 state,
@@ -392,17 +402,9 @@ pub(super) fn system_state(
     time: f32,
     since: f32,
 ) -> Option<ParticleState> {
-    let read = |name: &str| {
-        if name.is_empty() {
-            1.0
-        } else {
-            values
-                .and_then(|values| values.get(name))
-                .copied()
-                .unwrap_or(0.0)
-        }
-    };
-    let effect_a = read(&system.scale_by);
+    // The object's own function lookup, so `one` reads full here as it does
+    // for the cheap emitters and the evaluator.
+    let effect_a = object_value(values, &system.scale_by);
     if effect_a <= 0.0 {
         return None;
     }
@@ -410,7 +412,7 @@ pub(super) fn system_state(
         system_age: system.times.age(system.event, since)?,
         game_time: particle_game_time(system.look.later_look, time),
         effect_a,
-        effect_b: read(&system.secondary_by),
+        effect_b: object_value(values, &system.secondary_by),
         location_seed: system.location_seed,
         ..Default::default()
     })
@@ -447,6 +449,15 @@ fn system_state_stepped(
             .begins_within(system.event, since - dt, since)?;
         system_state(system, values, time, inside)
     })
+}
+
+/// A particle's id within its system: how many its emitter has made, over
+/// the emitter's place in the system. Sixteen bits keep the emitters of any
+/// system the tags can hold apart, so followers and carried lifetimes find
+/// their own particle.
+pub(super) fn particle_id(made: u64, emitter: usize) -> u64 {
+    debug_assert!(emitter <= 0xFFFF, "emitter {emitter} past the id's 16 bits");
+    made << 16 | (emitter as u64 & 0xFFFF)
 }
 
 impl Emitter {
@@ -550,7 +561,7 @@ impl Emitter {
                 })
             };
             running.made += 1;
-            let id = running.made << 8 | at as u64;
+            let id = particle_id(running.made, at);
             started.push((id, placed, to_world(velocity)));
             let ahead = (1.0 - along) * dt;
             let (position, velocity) = if world {
@@ -665,8 +676,12 @@ impl Emitter {
                 // `set_shader_update_state` gives a processor emitter's no physics.
                 return self.card_frame(particle, state, dt, [0.0; 3], turbulence, ended);
             }
+            // A persistent emitter's ages wrap, so one at 1 or past before
+            // this step was killed (the collider's `dies on structure
+            // collision`) and is not brought back round.
+            let killed = particle.age >= 1.0;
             particle.age += particle.inverse_lifespan * dt;
-            if self.persistent {
+            if self.persistent && !killed {
                 particle.age = particle.age.fract();
             }
             if let Some(terms) = &self.update_terms {
@@ -676,13 +691,16 @@ impl Emitter {
                 ended.push((particle.id, particle.position, particle.velocity));
                 return false;
             }
+            // A particle at rest moves no more, and its velocity (which the
+            // draw's facing and stretch still read) stays as it came to rest,
+            // as the physics and collider leave it.
+            if particle.resting {
+                return true;
+            }
             let state = particle.state(state);
             let acceleration = self.acceleration.around(&state);
             for axis in 0..3 {
                 particle.velocity[axis] += acceleration[axis] * dt;
-            }
-            if particle.resting {
-                return true;
             }
             if comes_to_rest(particle.landed, particle.velocity) {
                 particle.resting = true;
@@ -835,7 +853,17 @@ impl ParticleField {
         ground: f32,
         time: f32,
     ) {
-        if self.running.len() != systems.len() || self.time.is_none_or(|last| time < last) {
+        let same_systems = self.systems.len() == systems.len()
+            && self
+                .systems
+                .iter()
+                .zip(systems)
+                .all(|(held, system)| Arc::ptr_eq(held, system));
+        if !same_systems
+            || self.running.len() != systems.len()
+            || self.time.is_none_or(|last| time < last)
+        {
+            self.systems = systems.to_vec();
             self.running = systems
                 .iter()
                 .enumerate()
@@ -955,11 +983,7 @@ impl ParticleField {
                     events,
                     tracks,
                 );
-                let off = !system.scale_by.is_empty()
-                    && !scope
-                        .as_ref()
-                        .and_then(|values| values.get(&system.scale_by))
-                        .is_some_and(|value| *value > 0.0);
+                let off = object_value(scope, &system.scale_by) <= 0.0;
                 if system.die_with_effect && (off || system.times.is_over(now - onset)) {
                     self.running[index]
                         .iter_mut()

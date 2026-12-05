@@ -85,7 +85,6 @@ impl H4TracerAt {
     }
 
     /// `SetMaterialState`'s overall state around `states`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_of(
         &self,
         state: &TracerState,

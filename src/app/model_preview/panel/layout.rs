@@ -135,14 +135,15 @@ pub(in crate::app) fn draw_model_preview_panel(
         });
         return;
     };
-    let mut restore_data = Some(data_result);
-    let data = match restore_data.as_ref().expect("preview data just set") {
+    // Held by value while the page draws (the cards take `state` whole), and
+    // put back in one place below: a load the cards asked for drops it.
+    let mut data = match data_result {
         Ok(data) => data,
         Err(error) => {
             in_rect(ui, page, "model_preview_error", |ui| {
-                ui.colored_label(crate::app::ui_kit::panel_error_text(), error);
+                ui.colored_label(crate::app::ui_kit::panel_error_text(), &error);
             });
-            state.data = restore_data.take();
+            state.data = Some(Err(error));
             return;
         }
     };
@@ -152,7 +153,7 @@ pub(in crate::app) fn draw_model_preview_panel(
         source_game,
         supports_textures,
         own_view,
-        data,
+        data: &data,
         reloading: false,
     };
 
@@ -166,7 +167,7 @@ pub(in crate::app) fn draw_model_preview_panel(
     let now = ui.input(|input| input.time);
     let settling = state.settling.take().and_then(|mut settling| {
         settling.since.get_or_insert(now);
-        (!state.page_settled(&settling, data, now)).then_some(settling)
+        (!state.page_settled(&settling, &data, now)).then_some(settling)
     });
     if let Some(settling) = &settling {
         let held = PreviewPanel {
@@ -187,13 +188,8 @@ pub(in crate::app) fn draw_model_preview_panel(
     if requests.mutation {
         state.invalidate_load();
     } else if !requests.reload {
-        state.data = match restore_data.take() {
-            Some(Ok(mut data)) => {
-                relayout_in_place(&mut data, state);
-                Some(Ok(data))
-            }
-            other => other,
-        };
+        relayout_in_place(&mut data, state);
+        state.data = Some(Ok(data));
     }
 }
 

@@ -6,7 +6,7 @@ use super::super::super::{
 };
 use super::super::render::Gen3Game;
 use super::lighting::{
-    DOMINANT_DIRECTION, DOMINANT_INTENSITY, EXPOSURE, dominant_light, frame_probe,
+    DOMINANT_DIRECTION, DOMINANT_INTENSITY, H3_RENDER_EXPOSURE, dominant_light, frame_probe,
     lighting_constants,
 };
 use super::{
@@ -103,7 +103,12 @@ pub(in crate::app::model_preview) fn frame_value(
         .or_else(|| name.strip_prefix("v_lighting_constant_"))
         .and_then(|index| index.parse::<usize>().ok())
     {
-        return floats(lighting_constants(&frame_probe(frame))[index]);
+        // The index is the kit shader's, so one past the ten rows is unset
+        // rather than a panic.
+        return lighting_constants(&frame_probe(frame))
+            .get(index)
+            .copied()
+            .and_then(floats);
     }
     let eye = eye_position(&frame.camera);
     match name {
@@ -124,8 +129,8 @@ pub(in crate::app::model_preview) fn frame_value(
         "Camera_Position_PS" => floats([eye[0], eye[1], eye[2], 0.0]),
         // `setup_render_target_globals_with_exposure`, at the default
         // `camera_fx_settings`' stops.
-        "g_exposure" => floats([EXPOSURE, 128.0, 1.0, 1.0]),
-        "g_alt_exposure" => floats([1.0, EXPOSURE, 0.0, 0.0]),
+        "g_exposure" => floats([H3_RENDER_EXPOSURE, 128.0, 1.0, 1.0]),
+        "g_alt_exposure" => floats([1.0, H3_RENDER_EXPOSURE, 0.0, 0.0]),
         // `compute_scattering` skips the atmosphere below zero.
         "v_atmosphere_constant_1" => floats([0.0, 0.0, 0.0, -1.0]),
         "dynamic_environment_blend" => floats([1.0, 0.0, 0.0, 0.0]),
@@ -216,9 +221,15 @@ pub(in crate::app::model_preview) unsafe fn set_value(
             (Type::Array(element, Some(length)), Gen3Value::FloatArray(rows))
                 if **element == Type::Vector(Scalar::Float, 4) =>
             {
-                let mut data = rows.clone();
-                data.resize(*length, [0.0; 4]);
-                gl.uniform_4_f32_slice(location, data.as_flattened());
+                // Uploaded in place when it fills the array; only a short one
+                // is copied, to pad it out.
+                if let Some(rows) = rows.get(..*length) {
+                    gl.uniform_4_f32_slice(location, rows.as_flattened());
+                } else {
+                    let mut data = rows.clone();
+                    data.resize(*length, [0.0; 4]);
+                    gl.uniform_4_f32_slice(location, data.as_flattened());
+                }
             }
             _ => {}
         }
@@ -369,12 +380,13 @@ impl Gen3State {
         location: Option<&glow::NativeUniformLocation>,
         ty: &Type,
     ) {
-        let Type::Array(_, Some(nodes)) = ty else {
+        let Type::Array(element, Some(nodes)) = ty else {
             return;
         };
-        let Type::Array(element, _) = ty else {
+        // A zero-length array has no node to hold the spare.
+        if *nodes == 0 {
             return;
-        };
+        }
         let rows = match &**element {
             Type::Array(_, Some(rows)) => *rows,
             _ => 3,

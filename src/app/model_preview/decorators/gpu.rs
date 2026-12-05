@@ -166,8 +166,10 @@ pub(in crate::app::model_preview) struct DecoratorBuffers {
     layout: InstanceLayout,
     /// The main program's `a_position`, `a_texcoord` and `a_normal`.
     locations: [Option<u32>; 3],
-    /// What writes the stipple's pattern, made the first time a fade asks.
-    stipple: Option<StippleWriter>,
+    /// What writes the stipple's pattern, made the first time a fade asks;
+    /// `Some(None)` once it has failed to link, so it is not tried again
+    /// every frame.
+    stipple: Option<Option<StippleWriter>>,
     /// The wind, run on to the frame being drawn.
     wind: WindClock,
 }
@@ -197,17 +199,23 @@ impl DecoratorBuffers {
             .as_ref()
             .is_none_or(|buffers| buffers.mesh_id != frame.mesh_id)
         {
-            let built = match held.take() {
-                Some(mut buffers) => {
-                    unsafe { buffers.upload(gl, frame.mesh_id, frame.preview.game, set, locations) }
-                        .then_some(buffers)
-                }
-                None => unsafe { Self::new(gl) }.and_then(|mut buffers| {
-                    unsafe { buffers.upload(gl, frame.mesh_id, frame.preview.game, set, locations) }
-                        .then_some(buffers)
-                }),
+            let buffers = match held.take() {
+                Some(buffers) => Some(buffers),
+                None => unsafe { Self::new(gl) },
             };
-            *held = built;
+            // Buffers the program cannot lay out are deleted, not dropped
+            // with their GL objects still alive.
+            *held = buffers.and_then(|mut buffers| {
+                let uploaded = unsafe {
+                    buffers.upload(gl, frame.mesh_id, frame.preview.game, set, locations)
+                };
+                if uploaded {
+                    Some(buffers)
+                } else {
+                    unsafe { buffers.destroy(gl) };
+                    None
+                }
+            });
         }
         let buffers = held.as_mut()?;
         if buffers.locations != locations && locations[0].is_some() {
@@ -222,9 +230,9 @@ impl DecoratorBuffers {
             (&set.detail, &set.stipple, set.layout.fade && frame.camera.perspective > 0.0)
         {
             if buffers.stipple.is_none() {
-                buffers.stipple = unsafe { StippleWriter::new(gl) };
+                buffers.stipple = Some(unsafe { StippleWriter::new(gl) });
             }
-            if let Some(writer) = &mut buffers.stipple {
+            if let Some(Some(writer)) = &mut buffers.stipple {
                 let (test, _) = lod::stipple(detail.rule, 1.0, false);
                 unsafe { writer.write(gl, stipple, test.mask, frame.time) };
             }
@@ -232,13 +240,40 @@ impl DecoratorBuffers {
         Some(buffers)
     }
 
+    /// Its vertex array, both buffers and the stipple writer, deleted.
+    ///
+    /// # Safety
+    ///
+    /// `gl` must be the context they were made in, and current.
+    pub(in crate::app::model_preview) unsafe fn destroy(self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_vertex_array(self.vertex_array);
+            gl.delete_buffer(self.vertex_buffer);
+            gl.delete_buffer(self.instance_buffer);
+            if let Some(Some(stipple)) = self.stipple {
+                stipple.destroy(gl);
+            }
+        }
+    }
+
     unsafe fn new(gl: &glow::Context) -> Option<Self> {
         unsafe {
+            // What was made before a failure is deleted with it.
+            let vertex_array = gl.create_vertex_array().ok()?;
+            let Ok(vertex_buffer) = gl.create_buffer() else {
+                gl.delete_vertex_array(vertex_array);
+                return None;
+            };
+            let Ok(instance_buffer) = gl.create_buffer() else {
+                gl.delete_buffer(vertex_buffer);
+                gl.delete_vertex_array(vertex_array);
+                return None;
+            };
             Some(Self {
                 mesh_id: 0,
-                vertex_array: gl.create_vertex_array().ok()?,
-                vertex_buffer: gl.create_buffer().ok()?,
-                instance_buffer: gl.create_buffer().ok()?,
+                vertex_array,
+                vertex_buffer,
+                instance_buffer,
                 meshes: Vec::new(),
                 packed: PackedInstances::default(),
                 blocks: Vec::new(),
@@ -343,7 +378,9 @@ impl DecoratorBuffers {
         // Orthographic views have no eye to measure a distance from.
         let eye = (camera.perspective > 0.0).then(|| eye_position(camera));
         let detail = set.detail.as_ref().filter(|_| set.layout.fade).zip(eye);
-        let stippled = set.stipple.is_some();
+        // A pattern only stands in the stencil when the writer linked; with
+        // none, the levels draw whole rather than test a stencil never set.
+        let stippled = set.stipple.is_some() && matches!(self.stipple, Some(Some(_)));
         let mut stenciled = false;
         unsafe {
             gl.bind_vertex_array(Some(self.vertex_array));

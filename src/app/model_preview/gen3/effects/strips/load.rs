@@ -6,6 +6,7 @@ use super::{
     high24_over_2_24, lcg_step, part_frame, read_ends, read_part_placement, read_sprite_shader,
     slerped, tag_function_at,
 };
+use crate::app::model_preview::effects::part_is_made;
 use blam_tags::{TagFunction, TagStruct};
 use std::sync::Arc;
 
@@ -596,7 +597,9 @@ pub(in crate::app::model_preview) fn read_carried_strips(
             let Some((group, path)) = part.read_tag_ref_with_group("type") else {
                 continue;
             };
-            if group != contrail_group || path.is_empty() {
+            // Filtered as every other part reader filters: environment,
+            // violence, camera and the debugging drop.
+            if group != contrail_group || path.is_empty() || !part_is_made(part, group) {
                 continue;
             }
             let Ok(tag) = reader.load(&path, "contrail_system", *b"cntl") else {

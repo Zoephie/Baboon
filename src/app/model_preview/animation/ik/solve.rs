@@ -258,7 +258,10 @@ pub(crate) fn two_bone_ik(
             reach
         };
         let longest = 0.98 * (upper + lower);
-        let shortest = longest.min(1.02 * (upper - lower).abs());
+        // Bones of one length fold flat, so a target on the base joint would
+        // ask for no distance at all and the law of cosines below would
+        // divide by zero. Keep the hand a hair off the base instead.
+        let shortest = longest.min(1.02 * (upper - lower).abs()).max(1e-4);
         let distance = length.clamp(shortest, longest);
         let hand_at = plus(a_at, scaled(toward, distance));
         let bend_up = up_of_forward_left(reach, toward_pole);
@@ -419,7 +422,61 @@ mod tests {
             (distance(place_of(&worlds[4]), place_of(&worlds[3])) - 0.5).abs() < 1e-4,
             "the finger goes with the hand"
         );
-        assert_eq!(place_of(&worlds[0]), [0.0; 3], "the root stays");
+    }
+
+    #[test]
+    fn a_target_on_the_shoulder_of_an_even_arm_gives_finite_matrices() {
+        let (nodes, mut worlds) = arm();
+        two_bone_ik(&nodes, &mut worlds, 3, at([0.0; 3]), 1.0, None);
+        for (index, world) in worlds.iter().enumerate() {
+            let values = [
+                place_of(world),
+                axis_of(world, 0),
+                axis_of(world, 1),
+                axis_of(world, 2),
+            ];
+            assert!(
+                values.iter().flatten().all(|value| value.is_finite()),
+                "node {index}: {values:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_base_that_is_the_root_keeps_its_matrix_and_its_other_children() {
+        let nodes = vec![
+            node("upper", -1),
+            node("fore", 0),
+            node("hand", 1),
+            node("side", 0),
+        ];
+        let mut worlds = vec![
+            at([0.0; 3]),
+            at([1.0, 0.0, 0.0]),
+            at([2.0, 0.0, 0.0]),
+            at([0.0, 0.0, 1.0]),
+        ];
+        two_bone_ik(&nodes, &mut worlds, 2, at([1.2, 0.8, 0.3]), 1.0, None);
+        assert!(
+            distance(place_of(&worlds[2]), [1.2, 0.8, 0.3]) < 1e-4,
+            "the hand still reaches: {:?}",
+            place_of(&worlds[2])
+        );
+        assert_eq!(place_of(&worlds[0]), [0.0; 3], "the root stays put");
+        for axis in 0..3 {
+            let mut unit = [0.0; 3];
+            unit[axis] = 1.0;
+            assert!(
+                distance(axis_of(&worlds[0], axis), unit) < 1e-5,
+                "the root keeps its turn on axis {axis}: {:?}",
+                axis_of(&worlds[0], axis)
+            );
+        }
+        assert!(
+            distance(place_of(&worlds[3]), [0.0, 0.0, 1.0]) < 1e-5,
+            "the root's other child is left alone: {:?}",
+            place_of(&worlds[3])
+        );
     }
 
     #[test]

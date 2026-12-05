@@ -275,11 +275,15 @@ impl Gen3Sources {
         // Reach materials that differ only where a shared stage looks away
         // compile the same pass.
         let options_of = |stage| definition.stage_options(options, entry, stage);
+        // By the definition's whole path: two of one file name in different
+        // folders compile different passes.
         let key = (
-            definition.name.clone(),
+            definition.path.clone(),
             [options_of(Stage::Vertex), options_of(Stage::Pixel)],
             entry.to_owned(),
-            own_albedo,
+            // Only Halo 3's compile reads it (`stage`), so Reach materials
+            // that differ in it alone share their pass.
+            own_albedo && self.dialect == RenderMethodDialect::Halo3,
         );
         if let Some(pass) = self.passes.get(&key) {
             return pass.clone().map_err(|error| error.to_string());

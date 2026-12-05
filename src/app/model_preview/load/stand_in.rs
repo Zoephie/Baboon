@@ -2,7 +2,7 @@
 //! Halo 3's and ODST's `lod_render_model`. It is drawn in the render model's
 //! place, on its own layer, while the Other menu's LOD Model is ticked.
 
-use super::super::{ModelPreviewLayer, RenderModelPreview, TagFile};
+use super::super::{ModelErrorPoint, ModelErrorShape, ModelPreviewLayer, RenderModelPreview, TagFile};
 use super::render_model::build_render_preview;
 use super::{TagReader, merge_preview_append};
 
@@ -97,9 +97,23 @@ pub(super) fn append_stand_in(
     for batch in &mut stand_in.batches {
         batch.layer = layer;
     }
-    // Its import errors show with it, not with the model.
+    // Its import errors show with it, not with the model, skinned by the
+    // model's nodes of the same names as its vertices are. -1 stays none.
+    let remap = |point: &mut ModelErrorPoint| {
+        for index in &mut point.node_indices {
+            if let Ok(own) = usize::try_from(*index) {
+                *index = node_of.get(own).map_or(0, |&node| node as i16);
+            }
+        }
+    };
     for error in &mut stand_in.errors {
         error.layer = layer;
+        match &mut error.shape {
+            ModelErrorShape::Point(point) | ModelErrorShape::Vector { point, .. } => remap(point),
+            ModelErrorShape::Polyline(points) | ModelErrorShape::Face(points) => {
+                points.iter_mut().for_each(remap);
+            }
+        }
     }
     merge_preview_append(preview, &stand_in);
 }
@@ -109,6 +123,40 @@ mod tests {
     use crate::app::model_preview::ModelPreviewLayer;
     use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
     use crate::core::game::GameId;
+
+    #[test]
+    fn a_stand_ins_error_points_bind_to_the_models_nodes_by_name() {
+        use crate::app::model_preview::{
+            ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, RenderModelPreview,
+            RenderModelPreviewNode,
+        };
+        let node = |name: &str| RenderModelPreviewNode { name: name.to_owned(), ..Default::default() };
+        let mut preview = RenderModelPreview {
+            nodes: vec![node("root"), node("hand")],
+            ..Default::default()
+        };
+        let stand_in = RenderModelPreview {
+            nodes: vec![node("HAND")],
+            errors: vec![ModelErrorPrimitive {
+                label: "open edge".into(),
+                non_critical: false,
+                color: [255; 4],
+                layer: ModelPreviewLayer::Render,
+                shape: ModelErrorShape::Point(ModelErrorPoint {
+                    position: [0.0; 3],
+                    node_indices: [0, -1, -1, -1],
+                    node_weights: [1.0, 0.0, 0.0, 0.0],
+                }),
+            }],
+            ..Default::default()
+        };
+        super::append_stand_in(&mut preview, stand_in, ModelPreviewLayer::LodModel);
+        let ModelErrorShape::Point(point) = &preview.errors[0].shape else {
+            panic!("a point");
+        };
+        assert_eq!(point.node_indices, [1, -1, -1, -1]);
+        assert_eq!(preview.errors[0].layer, ModelPreviewLayer::LodModel);
+    }
 
     /// Halo 3's Covenant cruiser names an LOD render model: it loads on its
     /// own layer, bound to the cruiser's nodes, and counts apart.

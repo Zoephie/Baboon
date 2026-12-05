@@ -17,6 +17,10 @@ pub(crate) const GAME_FAR: f32 = 10240.0;
 /// clears to 254 and `(raw + 32) >> 6` takes to the last class.
 const NOTHING_CLASS: usize = 4;
 
+/// What a zeroed `vision_mode`'s divisors are floored at, so the shader gets
+/// numbers rather than infinities.
+const SMALLEST: f32 = 1e-4;
+
 /// `hud_camera_view`'s table by object type, and `game_team_is_friend` against
 /// the player. A preview has no scenario, so no team but the player's own is
 /// anyone's ally or enemy, and what has no `default team` of its own is on none.
@@ -68,7 +72,8 @@ impl H3Vision {
 
     /// `(radius + width) / speed + delay`: one sweep and its pause, in seconds.
     fn period(&self) -> f32 {
-        ((self.radius + self.width + self.delay * self.speed) / self.speed).max(0.01)
+        ((self.radius + self.width + self.delay * self.speed) / self.speed.max(SMALLEST))
+            .max(0.01)
     }
 
     /// `seconds` is how long it has been on.
@@ -80,18 +85,18 @@ impl H3Vision {
         } else {
             1.0 + turns.fract()
         };
-        let span = self.speed * self.delay + self.width + self.radius;
+        let span = (self.speed * self.delay + self.width + self.radius).max(SMALLEST);
         let reached = span * turns;
         let tinted =
             |color: [f32; 3], intensity: f32| color.map(|channel| channel * amount * intensity);
         let [red, green, blue] = tinted(self.color, self.intensity);
         let [ping_red, ping_green, ping_blue] = tinted(self.ping_color, self.ping_intensity);
         H3VisionConstants {
-            falloff: 8f32.powf(0.125) / self.radius,
+            falloff: 8f32.powf(0.125) / self.radius.max(SMALLEST),
             ping: [
                 reached - (reached / span).floor() * span,
                 reached.min(self.radius),
-                -1.0 / self.width,
+                -1.0 / self.width.max(SMALLEST),
             ],
             color: [red, green, blue, amount * self.alpha],
             ping_color: [ping_red, ping_green, ping_blue, self.dimming],
@@ -120,21 +125,21 @@ pub(in crate::app::model_preview) fn read_h3_vision(
     let tag = reader.load(&path, "vision_mode", *b"vmdx").ok()?;
     let root = tag.root();
     let class = vision_class(object);
-    let real = |name: String| root.read_real(&name).unwrap_or(0.0);
+    let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let mask = root
         .read_tag_ref_path("mask bitmap")
         .filter(|path| !path.is_empty())?;
     Some(H3Vision {
-        radius: real("on_foot_radius".into()),
-        speed: real("on_foot ping speed".into()),
-        width: real("on_foot ping width".into()),
-        delay: real("on_foot ping delay".into()),
+        radius: real("on_foot_radius"),
+        speed: real("on_foot ping speed"),
+        width: real("on_foot ping width"),
+        delay: real("on_foot ping delay"),
         color: color_of(root, &format!("default color {class}"))?,
         ping_color: color_of(root, &format!("ping color {class}"))?,
-        alpha: real(format!("alpha {class}")),
-        intensity: real(format!("intensity {class}")),
-        ping_intensity: real(format!("ping intensity {class}")),
-        dimming: real(format!("overlapping dimming factor {class}")),
+        alpha: real(&format!("alpha {class}")),
+        intensity: real(&format!("intensity {class}")),
+        ping_intensity: real(&format!("ping intensity {class}")),
+        dimming: real(&format!("overlapping dimming factor {class}")),
         mask: read_gen3_bitmap(reader, &mask, 0, SamplerKind::Texture2D),
     })
 }
@@ -223,6 +228,23 @@ mod tests {
             ping_intensity: 10.0,
             dimming: 0.05,
             mask: None,
+        }
+    }
+
+    /// A zeroed `vision_mode` still hands the shader finite constants.
+    #[test]
+    fn a_zeroed_vision_mode_gives_finite_constants() {
+        let zeroed = H3Vision {
+            radius: 0.0,
+            speed: 0.0,
+            width: 0.0,
+            delay: 0.0,
+            ..vision()
+        };
+        for seconds in [0.0, 0.5, 10.0] {
+            let constants = zeroed.constants(1.0, seconds);
+            assert!(constants.falloff.is_finite());
+            assert!(constants.ping.iter().all(|value| value.is_finite()), "{constants:?}");
         }
     }
 

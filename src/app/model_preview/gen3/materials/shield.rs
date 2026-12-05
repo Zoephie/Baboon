@@ -103,10 +103,17 @@ pub(in crate::app::model_preview) fn read_shield_settings(
             "shield_impact_noise_texture2",
         ),
     ] {
-        let bitmap = root
+        // A noise texture unset or unreadable leaves its sampler to the
+        // placeholder, as other unbound maps are, rather than losing the
+        // whole shield.
+        let Some(image) = root
             .read_tag_ref_path(field)
-            .filter(|bitmap| !bitmap.is_empty())?;
-        let image = Arc::new(decode_image(reader, &bitmap, SamplerKind::Texture2D, 0)?);
+            .filter(|bitmap| !bitmap.is_empty())
+            .and_then(|bitmap| decode_image(reader, &bitmap, SamplerKind::Texture2D, 0))
+        else {
+            continue;
+        };
+        let image = Arc::new(image);
         textures.push(Gen3Texture {
             uniform: uniform.to_owned(),
             image,

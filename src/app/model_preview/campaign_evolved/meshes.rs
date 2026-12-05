@@ -5,7 +5,7 @@ use super::super::{ModelVariantPreview, TagReader, read_model_variants};
 use super::MountedContainer;
 use super::export::{CEV_CV, CEV_HV};
 use super::index::{
-    ActorRef, CEV_CLASSES, cev_find_character_root, cev_mesh_sync_index, is_first_person_model,
+    CEV_CLASSES, cev_find_character_root, cev_mesh_sync_index, is_first_person_model,
 };
 use super::metahuman::{cev_add_metahuman_head, cev_head_node_name};
 use super::packages::{
@@ -21,6 +21,16 @@ use blam_tags::jms::{UeMeshPart, UeStaticPart, UeWorldPart};
 use std::io::Cursor;
 use std::sync::Arc;
 use std::fmt::Write as _;
+
+/// A model package's key below its `tags/` folder, from its lowercased,
+/// `/`-separated path: cut at the first whole `tags` segment, so a folder
+/// that only ends in `tags` (`dogtags/`) does not shorten the key, which is
+/// matched as a suffix and would then match other models.
+pub(super) fn cev_model_key(stem: &str) -> &str {
+    stem.match_indices("tags/")
+        .find(|&(at, _)| at == 0 || stem[..at].ends_with('/'))
+        .map_or(stem, |(at, matched)| &stem[at + matched.len()..])
+}
 
 /// A Campaign Evolved model's skeleton and Unreal render geometry, resolved
 /// the one way both its preview and its JMS export need.
@@ -55,7 +65,7 @@ pub(super) fn resolve_ce_model_meshes(
     };
     let stem = rel_path.to_ascii_lowercase().replace('\\', "/");
     let stem = stem.strip_suffix(".ubulk").unwrap_or(&stem);
-    let model_key = stem.rsplit("tags/").next().unwrap_or(stem).to_string();
+    let model_key = cev_model_key(stem).to_owned();
 
     // 3. Read the hlmt variants (region→permutation): the set of
     //    (region, perm) pairs any variant activates.
@@ -75,9 +85,13 @@ pub(super) fn resolve_ce_model_meshes(
     //    skeletal body + bone-attached static pieces. Fall back to the
     //    folder-scan heuristic (skeletal only) if that can't be found.
     let mut skipped = Vec::new();
-    let (meshes, render_path) = match cev_load_meshsync_regions(containers, &model_key, &mut skipped)
-    {
-        Some(regions) => {
+    let found = cev_load_meshsync_regions(containers, &model_key, &mut skipped);
+    // Actors import the model only as a first-person representation: the
+    // folder scan must not stand in, as it would load that folder's meshes
+    // into the world preview, the very leak the world filter keeps out.
+    let non_world_only = matches!(found, MeshSyncFound::NonWorldOnly);
+    let (meshes, render_path) = match found {
+        MeshSyncFound::World(regions) => {
             // The variants only pick what shows first; the geometry loaded is
             // every permutation the mesh-sync data binds, so the picker's
             // other permutations draw and an extraction carries them all.
@@ -89,9 +103,12 @@ pub(super) fn resolve_ce_model_meshes(
                 format!("meshsync:{model_key}"),
             )
         }
-        None => (CevMeshes::default(), String::new()),
+        MeshSyncFound::NonWorldOnly | MeshSyncFound::Nothing => (CevMeshes::default(), String::new()),
     };
     let (mut meshes, render_path) = if meshes.is_empty() {
+        if non_world_only {
+            return Err(FIRST_PERSON_MODEL.to_owned());
+        }
         let char_root = cev_find_character_root(containers, &model_key).ok_or_else(|| {
             // First-person hand/body models (GameGlobals FirstPersonHands /
             // FirstPersonBody) are a separate representation: no world
@@ -99,9 +116,7 @@ pub(super) fn resolve_ce_model_meshes(
             // sourced through the FirstPerson weapon/equipment actors — which
             // this world-model reconstruction doesn't rebuild.
             if is_first_person_model(&model_key) {
-                "First-person hand/body models can't be rebuilt here — their geometry is \
-                 provided by the first-person weapon actors, not the world mesh-sync path."
-                    .to_owned()
+                FIRST_PERSON_MODEL.to_owned()
             } else {
                 "No MeshSynchronization data asset references this model — cannot locate its UE meshes."
                     .to_owned()
@@ -280,31 +295,43 @@ pub(super) fn cev_mesh_materials(hdr: &FZenPackageHeader, overrides: &[(String, 
 /// resolved once into a cached [`CevMeshSyncIndex`]; this just decodes the few
 /// relevant actors' world regions and merges them.
 /// An actor that would not read or decode goes into `skipped` with why.
+/// Why a first-person model has no world preview.
+const FIRST_PERSON_MODEL: &str = "First-person hand/body models can't be rebuilt here — their geometry is \
+     provided by the first-person weapon actors, not the world mesh-sync path.";
+
+/// What the mesh-sync lookup found for a model.
+enum MeshSyncFound {
+    /// The world actors' regions, merged.
+    World(MeshSyncRegions),
+    /// Actors import the model, but every component read is a first-person
+    /// (non-world) one.
+    NonWorldOnly,
+    /// No actor imports it, or none could be read.
+    Nothing,
+}
+
 fn cev_load_meshsync_regions(
     containers: &[MountedContainer],
     model_key: &str,
     skipped: &mut Vec<String>,
-) -> Option<MeshSyncRegions> {
+) -> MeshSyncFound {
     let index = cev_mesh_sync_index(containers);
     // The actors whose DA's ModelTag is this model (suffix match, preserving the
     // resolver's long-standing `ends_with` semantics). Several DAs can name the
     // same model (a world biped's DA plus the first-person arms/legs DAs), so
     // gather all their actors and let the `is_world` filter below select.
-    let mut refs: Vec<&ActorRef> = index
-        .by_model
-        .iter()
-        .filter(|(m, _)| m.ends_with(model_key))
-        .flat_map(|(_, a)| a.iter())
-        .collect();
-    refs.sort_by(|a, b| (a.container, &a.path).cmp(&(b.container, &b.path)));
-    refs.dedup_by(|a, b| a.container == b.container && a.path == b.path);
+    let refs = index.actors_for(model_key);
     if refs.is_empty() {
-        return None;
+        return MeshSyncFound::Nothing;
     }
 
     let (_, comp_class, comp_base_class) = *CEV_CLASSES;
-    let usmap = Usmap::meteorite().ok()?;
+    // Parsed once for the process: the bundled mappings are 2.4 MB.
+    let Some(usmap) = Usmap::meteorite_shared() else {
+        return MeshSyncFound::Nothing;
+    };
     let mut merged = MeshSyncRegions::default();
+    let (mut world, mut non_world) = (false, false);
     for r in refs {
         let Some(c) = containers.get(r.container) else {
             continue;
@@ -336,23 +363,30 @@ fn cev_load_meshsync_regions(
         else {
             continue;
         };
-        let start = hdr.summary.header_size as usize + comp.cooked_serial_offset as usize;
-        let end = start + comp.cooked_serial_size as usize;
-        let Some(export) = bytes.get(start..end) else {
+        let Some(export) = hdr.export_bytes(&bytes, comp) else {
             skipped.push(format!("{}: its mesh-sync component runs past the package", r.path));
             continue;
         };
         let names = hdr.name_map.copy_raw_names();
-        match MeshSyncRegions::from_component_export(export, &names, &usmap) {
+        match MeshSyncRegions::from_component_export(export, &names, usmap) {
             // Only world representation — the first-person pawn's arms/legs
             // components (`is_world() == false`) also reference the same model
             // and must not leak into the world preview.
-            Ok(regions) if regions.is_world() => cev_merge_regions(&mut merged, regions),
-            Ok(_) => {}
+            Ok(regions) if regions.is_world() => {
+                world = true;
+                cev_merge_regions(&mut merged, regions);
+            }
+            Ok(_) => non_world = true,
             Err(error) => skipped.push(format!("{}: {error}", r.path)),
         }
     }
-    (!merged.regions.is_empty()).then_some(merged)
+    if !merged.regions.is_empty() {
+        MeshSyncFound::World(merged)
+    } else if non_world && !world {
+        MeshSyncFound::NonWorldOnly
+    } else {
+        MeshSyncFound::Nothing
+    }
 }
 
 /// Merge one actor's world `RuntimeRegions` into the accumulator, deduping
@@ -466,7 +500,7 @@ impl CevMeshes {
 /// Strip the material-instance/material asset prefix (`MI_`/`MIP_`/`M_`) so the
 /// emitted JMS material name is the clean shader name a `tool.exe` shader tag
 /// binds to.
-fn strip_material_prefix(name: &str) -> String {
+pub(super) fn strip_material_prefix(name: &str) -> String {
     for p in ["MIP_", "MI_", "M_"] {
         if let Some(rest) = name.strip_prefix(p) {
             return rest.to_string();
@@ -499,7 +533,10 @@ pub(super) fn cev_effective_materials(
 ) -> Vec<String> {
     let mut mats = default_materials.to_vec();
     for (slot, over) in overrides {
-        if let Some(pos) = mats.iter().position(|m| m.eq_ignore_ascii_case(slot)) {
+        // Slots are named by their default material: looked up among the
+        // defaults, not the list being rewritten, so an override that names
+        // another slot's default cannot be taken for that slot.
+        if let Some(pos) = default_materials.iter().position(|m| m.eq_ignore_ascii_case(slot)) {
             mats[pos].clone_from(over);
         }
         // A slot name that matches no default import means a renamed slot we

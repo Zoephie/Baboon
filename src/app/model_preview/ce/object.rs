@@ -49,7 +49,7 @@ impl super::super::ModelPreviewData {
 pub(in crate::app::model_preview) fn read_ce_object_features(
     reader: &TagReader,
     model_tag: &TagFile,
-    attached: Option<&super::super::ce::weapons::CeAttachedObject>,
+    attached: Option<&super::weapons::CeAttachedObject>,
     picks: &HashMap<String, ModelRegionSelection>,
     preview: &mut RenderModelPreview,
 ) {
@@ -77,29 +77,29 @@ pub(in crate::app::model_preview) fn read_ce_object_features(
     // skips a hidden object's model alone, so a held weapon with none still
     // lights and draws its widgets.
     for (object, owner, markers) in objects.clone() {
-        let lights = super::super::ce::lights::read_ce_lights(reader, object, owner, markers);
+        let lights = super::lights::read_ce_lights(reader, object, owner, markers);
         preview.ce.lights.extend(lights);
         read_ce_features(reader, object, owner, markers, &mut preview.ce);
     }
     // What each names for its events, which the panel plays: the weapon's on
     // the weapon, as `weapon_effect_new` makes them, or on the unit when the
     // weapon is hidden.
-    let events = super::super::ce::effects::read_ce_event_effects(reader, model_tag, 0, &own);
+    let events = super::effects::read_ce_event_effects(reader, model_tag, 0, &own);
     preview.ce.effects.extend(events);
     if let Some((weapon, markers, hidden)) = &held {
         let (on, at) = if *hidden { (0, &own) } else { (1, markers) };
         preview
             .ce
             .effects
-            .extend(super::super::ce::effects::read_ce_event_effects(
+            .extend(super::effects::read_ce_event_effects(
                 reader, weapon, on, at,
             ));
     }
     let own_firing =
-        super::super::ce::firing::read_ce_weapon_firing(model_tag, 0, 0, &preview.ce.effects);
+        super::firing::read_ce_weapon_firing(model_tag, 0, 0, &preview.ce.effects);
     let held_firing = held.as_ref().and_then(|(weapon, _, hidden)| {
         let effects_on = if *hidden { 0 } else { 1 };
-        super::super::ce::firing::read_ce_weapon_firing(weapon, 1, effects_on, &preview.ce.effects)
+        super::firing::read_ce_weapon_firing(weapon, 1, effects_on, &preview.ce.effects)
     });
     preview.ce.firing = own_firing.into_iter().chain(held_firing).collect();
     read_flags(reader, objects, preview);
@@ -113,7 +113,7 @@ fn read_flags<'a>(
 ) {
     preview.ce.flags.clear();
     for (object, owner, markers) in objects {
-        let flags = super::super::ce::flags::read_ce_flags(reader, object, owner, markers, preview);
+        let flags = super::flags::read_ce_flags(reader, object, owner, markers, preview);
         preview.ce.flags.extend(flags);
     }
 }
@@ -126,31 +126,31 @@ fn read_ce_features(
     object: &TagFile,
     owner: u8,
     markers: &CeObjectMarkers,
-    ce: &mut super::super::ce::CeFeatures,
+    ce: &mut super::CeFeatures,
 ) {
     ce.antennas
         .extend(super::antennas::read_ce_antennas(reader, object, markers));
     ce.effects
-        .extend(super::super::ce::effects::read_ce_effects(
+        .extend(super::effects::read_ce_effects(
             reader, object, owner, markers,
         ));
     ce.contrails
-        .extend(super::super::ce::contrails::read_ce_contrails(
+        .extend(super::contrails::read_ce_contrails(
             reader, object, owner, markers,
         ));
     ce.light_volumes
-        .extend(super::super::ce::widgets::read_ce_light_volumes(
+        .extend(super::widgets::read_ce_light_volumes(
             reader, object, owner, markers,
         ));
     ce.lightning
-        .extend(super::super::ce::widgets::read_ce_lightning(
+        .extend(super::widgets::read_ce_lightning(
             reader, object, owner, markers,
         ));
-    ce.glows.extend(super::super::ce::widgets::read_ce_glows(
+    ce.glows.extend(super::widgets::read_ce_glows(
         reader, object, owner, markers,
     ));
     ce.particle_systems.extend(
-        super::super::ce::particle_systems::read_ce_particle_systems(
+        super::particle_systems::read_ce_particle_systems(
             reader, object, owner, markers,
         ),
     );

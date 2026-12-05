@@ -67,7 +67,10 @@ pub(super) fn system_quads(
                 _ => fade = 1.0,
             }
             let sequence = current.sequence + i32::from(kind.rotational);
-            let count = current.sheet.count(sequence);
+            let count = current
+                .sheet
+                .as_ref()
+                .map_or(0, |(sheet, _)| sheet.count(sequence));
             if count == 0 {
                 continue;
             }
@@ -90,6 +93,15 @@ pub(super) fn system_quads(
                 if fade <= 0.01 {
                     continue;
                 }
+                // The frame picked once, fitted to each state's own sequence:
+                // the next state's may have fewer frames than this one's.
+                let frames = state.sheet.as_ref().map_or(0, |(sheet, _)| {
+                    sheet.count(state.sequence + i32::from(kind.rotational))
+                });
+                if frames == 0 {
+                    continue;
+                }
+                let sprite = (sprite as i32).rem_euclid(frames as i32) as usize;
                 // The second sits a thousandth nearer, in view space.
                 let center: [f32; 3] = std::array::from_fn(|axis| {
                     particle.position[axis] - view.forward[axis] * nudge
@@ -167,7 +179,10 @@ impl Shown<'_> {
         system: usize,
         quads: &mut Vec<CePctlQuad>,
     ) {
-        let Some((image, corners)) = self.state.sheet.corners(
+        let Some((sheet, sheet_index)) = &self.state.sheet else {
+            return;
+        };
+        let Some((image, corners)) = sheet.corners(
             sequence,
             sprite,
             self.center,
@@ -195,7 +210,7 @@ impl Shown<'_> {
         quads.push(CePctlQuad {
             system,
             group: self.group,
-            sheet: self.state.sheet_index,
+            sheet: *sheet_index,
             image,
             blend: self.state.blend,
             nonlinear_tint: self.state.nonlinear_tint,
@@ -230,7 +245,9 @@ impl Shown<'_> {
         system: usize,
         quads: &mut Vec<CePctlQuad>,
     ) {
-        let sheet = &self.state.sheet;
+        let Some((sheet, _)) = &self.state.sheet else {
+            return;
+        };
         let first = self.state.sequence;
         let toward = unit_or_unchanged(std::array::from_fn(|axis| {
             self.center[axis] - view.eye[axis]

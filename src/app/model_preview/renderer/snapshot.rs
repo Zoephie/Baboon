@@ -66,14 +66,23 @@ pub(in crate::app::model_preview) fn paint_snapshot(
     let result = MODEL_GL_RENDERER.with(|cell| {
         let mut cached = cell.borrow_mut();
         cached_renderer(&mut cached, gl);
-        let Some(CachedModelGlRenderer { renderer: Ok(renderer), .. }) = cached.as_mut() else {
+        let Some(CachedModelGlRenderer { renderer: Ok(renderer), failed, .. }) = cached.as_mut() else {
             return Err("the preview has no renderer to draw the snapshot with".to_owned());
         };
+        // A model whose drawing crashed is not drawn again, here as in the
+        // viewport: the snapshot says why instead of crashing three times.
+        if let Some(panic) = failed.get(&request.frame.geometry_id) {
+            return Err(format!("this model crashed while drawing, so it has no snapshot: {panic}"));
+        }
         let scope = unsafe { PostScope::capture(gl) };
         let texture_of = |id| painter.texture(id);
+        // The viewport's notes are kept aside, so what the snapshot's draws
+        // note is the snapshot's own and goes back with its image.
+        let viewport_notes = std::mem::take(&mut renderer.core.notes);
         let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             draw_snapshot(gl, &texture_of, renderer, request)
         }));
+        request.set_notes(std::mem::replace(&mut renderer.core.notes, viewport_notes));
         unsafe {
             renderer.core.frame_texels = Texels::RGBA8;
             // Unconditionally: a tile that panicked left its bloom window and
@@ -313,8 +322,9 @@ unsafe fn draw_on(
         gl.disable(glow::SCISSOR_TEST);
         gl.color_mask(true, true, true, true);
         gl.depth_mask(true);
-        // Alpha 0, as the scene target is cleared in the viewport's frame:
-        // the passes that read destination alpha read none of it as cover.
+        // Alpha 0 reaches only the plain path, which reads no destination
+        // alpha: with Game Shaders, whose dx9 and gen3 passes do read it,
+        // `begin_scene` clears the scene target to alpha 1 first.
         gl.clear_color(background, background, background, 0.0);
         gl.clear_depth_f32(1.0);
         gl.clear_stencil(0);
@@ -357,9 +367,23 @@ unsafe fn draw_helpers(
                 return;
             }
         };
-        let array = gl.create_vertex_array().expect("a vertex array");
-        let vertices = gl.create_buffer().expect("a buffer");
-        let indices = gl.create_buffer().expect("a buffer");
+        // A failed create draws no helpers, deleting what was made, rather
+        // than panicking in the paint callback.
+        let (array, vertices, indices) =
+            match (gl.create_vertex_array(), gl.create_buffer(), gl.create_buffer()) {
+                (Ok(array), Ok(vertices), Ok(indices)) => (array, vertices, indices),
+                (array, vertices, indices) => {
+                    if let Ok(array) = array {
+                        gl.delete_vertex_array(array);
+                    }
+                    for buffer in [vertices, indices].into_iter().flatten() {
+                        gl.delete_buffer(buffer);
+                    }
+                    gl.delete_program(program);
+                    eprintln!("model preview: the snapshot helpers' buffers were not made");
+                    return;
+                }
+            };
         gl.use_program(Some(program));
         gl.uniform_2_f32(gl.get_uniform_location(program, "screen_points").as_ref(), points[0], points[1]);
         let [x0, y0, x1, y1] = window;
@@ -410,11 +434,28 @@ unsafe fn draw_helpers(
 unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) -> Result<SnapshotImage, String> {
     let [width, height] = black.size;
     unsafe {
+        // Linked for this call alone, so every way out deletes it, and the
+        // target and vertex array made after it.
         let program = crate::app::model_preview::gl::screen::screen_program(gl, MATTE_FRAGMENT)
             .ok_or("the snapshot's matte shader did not build")?;
-        let target = ColorTarget::new(gl, [width, height], Texels::RGBA8, Sampling::NEAREST_CLAMPED)
-            .ok_or("the snapshot's image target was not made")?;
-        let array = gl.create_vertex_array().expect("a vertex array");
+        let Some(target) = ColorTarget::new(gl, [width, height], Texels::RGBA8, Sampling::NEAREST_CLAMPED) else {
+            gl.delete_program(program);
+            return Err("the snapshot's image target was not made".to_owned());
+        };
+        let array = match gl.create_vertex_array() {
+            Ok(array) => array,
+            Err(error) => {
+                target.delete(gl);
+                gl.delete_program(program);
+                return Err(format!("the snapshot's matte vertex array was not made: {error}"));
+            }
+        };
+        let release = || {
+            gl.bind_vertex_array(None);
+            gl.delete_vertex_array(array);
+            target.delete(gl);
+            gl.delete_program(program);
+        };
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
         gl.viewport(0, 0, width, height);
         gl.disable(glow::SCISSOR_TEST);
@@ -433,6 +474,7 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
         let bytes = width as usize * height as usize * 4;
         let mut rgba = Vec::new();
         if rgba.try_reserve_exact(bytes).is_err() {
+            release();
             return Err(format!("there is not the memory for a {width} × {height} snapshot"));
         }
         rgba.resize(bytes, 0u8);
@@ -445,9 +487,7 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
             glow::UNSIGNED_BYTE,
             glow::PixelPackData::Slice(Some(&mut rgba)),
         );
-        gl.bind_vertex_array(None);
-        gl.delete_vertex_array(array);
-        target.delete(gl);
+        release();
         Ok(SnapshotImage { width: width as usize, height: height as usize, rgba })
     }
 }

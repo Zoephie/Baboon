@@ -205,6 +205,18 @@ fn a_switch_reads_its_switch_function_and_makes_its_export() {
     }
 }
 
+/// A switch's export gets its own row beside the functions', so it can be
+/// seen and set as a script would.
+#[test]
+fn the_panel_lists_a_switch_export_beside_the_function_exports() {
+    let functions = ObjectFunctions {
+        functions: vec![function("red", "red_out"), function("blue", "red_out")],
+        switches: vec![switch("pick", "color", &[([0.0, 1.0], "red_out")])],
+        ..Default::default()
+    };
+    assert_eq!(functions.panel_exports(), ["red_out", "color"]);
+}
+
 /// With `BLAM_TEST_H4EK`: Cortana's hologram colors come from switches.
 #[test]
 fn halo_4_cortana_reads_her_function_switches() {
@@ -482,11 +494,16 @@ fn always_exports_value_keeps_its_value_while_off() {
 fn a_range_name_feeds_the_curves_range() {
     // A curve whose output is its range: a constant of 0 below, 1 above.
     let mut ranged = blam_tags::tag_function::H2Function::new(FunctionType::Constant);
+    // A Halo 2 constant reads its range only with RANGE set; without it the
+    // curve is 0 at every range.
+    ranged.set_ranged(true);
     ranged.set_clamp_range(0.0, 1.0).unwrap();
     let encoding = blam_tags::tag_function::FunctionEncoding::H2;
     let curve = TagFunction::parse_encoded(encoding, &ranged.to_bytes()).unwrap();
     let low = curve.evaluate(0.5, 0.0);
     let high = curve.evaluate(0.5, 1.0);
+    // Two ranges that drew alike would let a range that never arrives pass.
+    assert_ne!(low.clamp(0.0, 1.0), high.clamp(0.0, 1.0), "the fixture's range must matter");
     let function = ObjectFunction {
         range: "heat".to_owned(),
         function: Arc::new(curve),
@@ -505,6 +522,36 @@ fn a_range_name_feeds_the_curves_range() {
         gen3(vec![function], "glow", &[("speed", 0.5), ("heat", 1.0)]).0,
         high.clamp(0.0, 1.0)
     );
+}
+
+/// The panel offers a range name as an input, and what it sets there
+/// reaches the curve through `values`, as the game's value would.
+#[test]
+fn a_range_name_is_an_input_the_panel_sets() {
+    let mut ranged = blam_tags::tag_function::H2Function::new(FunctionType::Constant);
+    ranged.set_ranged(true);
+    ranged.set_clamp_range(0.0, 1.0).unwrap();
+    let encoding = blam_tags::tag_function::FunctionEncoding::H2;
+    let curve = TagFunction::parse_encoded(encoding, &ranged.to_bytes()).unwrap();
+    let functions = ObjectFunctions {
+        functions: vec![ObjectFunction {
+            range: "heat".to_owned(),
+            function: Arc::new(curve.clone()),
+            ..function("speed", "glow")
+        }],
+        ..Default::default()
+    };
+    assert!(functions.imports().contains(&"heat"));
+    assert!(functions.reaching(&["glow".to_owned()]).iter().any(|name| name == "heat"));
+    let glow = |heat: f32| {
+        let mut inputs = FunctionInputs::new();
+        inputs.insert(0, "speed", 0.5);
+        inputs.insert(0, "heat", heat);
+        functions.values(&inputs, 0, &[], 0.0, 0)["glow"]
+    };
+    assert_eq!(glow(0.0), curve.evaluate(0.5, 0.0).clamp(0.0, 1.0));
+    assert_eq!(glow(1.0), curve.evaluate(0.5, 1.0).clamp(0.0, 1.0));
+    assert_ne!(glow(0.0), glow(1.0), "the range moves the curve");
 }
 
 #[test]

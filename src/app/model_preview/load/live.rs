@@ -93,7 +93,7 @@ impl Baboon {
             .parsed_tags
             .get(&document)
             .filter(|document| document.dirty.is_set() || draft.is_some())
-            .and_then(|document| document.tag.write_to_bytes().ok());
+            .map(|document| document.tag.write_to_bytes().map_err(|error| error.to_string()));
         let group = material.group;
         let preview = Arc::clone(&data.preview);
         let textures_id = data.textures_id;
@@ -121,22 +121,21 @@ impl Baboon {
                     crate::core::source::TagSource::LooseFolder { definitions_root, .. } => definitions_root.clone(),
                     _ => crate::core::bundled::locate_definitions_root(),
                 };
-                let shader = bytes.and_then(|bytes| {
-                    let tag = crate::core::source::read_tag_from_bytes(&bytes, source.game(), Some(&definitions_root), group).ok()?;
-                    let Some(ops) = draft else { return Some(Arc::new(tag)) };
-                    // The draft made on a copy, as OK will make it on the
-                    // document.
-                    let mut copy = crate::core::document::TagDocument::clean(tag);
-                    // The same game the tag was read with, so a reference the
-                    // preview drafts resolves to the group OK will write.
-                    crate::core::document::apply::apply_deferred_ops(
-                        &mut copy,
-                        ops,
-                        "Material Editor preview",
-                        source.game(),
-                    );
-                    Some(Arc::new(copy.tag))
-                });
+                let shader = match edited_shader(bytes, draft, source.game(), &definitions_root, group) {
+                    Ok(shader) => shader,
+                    // Not drawn from the file in its place: that would show
+                    // the saved shader as though it were the edit.
+                    Err(error) => {
+                        return WorkerMessage::MaterialsResolved {
+                            stamp: stamp_of_kit,
+                            key,
+                            textures_id,
+                            document,
+                            drawn: stamp,
+                            textures: Err(error),
+                        };
+                    }
+                };
                 let mut caches = caches.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let textures = resolve_model_materials(
                     &source,
@@ -154,7 +153,7 @@ impl Baboon {
                     textures_id,
                     document,
                     drawn: stamp,
-                    textures: Some(textures),
+                    textures: Ok(textures),
                 }
             },
             move |_| WorkerMessage::MaterialsResolved {
@@ -163,7 +162,7 @@ impl Baboon {
                 textures_id,
                 document: panic_document,
                 drawn: stamp,
-                textures: None,
+                textures: Err("resolving it crashed".to_owned()),
             },
         );
         true
@@ -215,7 +214,8 @@ impl Baboon {
 
     /// Applies `WorkerMessage::MaterialsResolved`: the materials of
     /// `document`'s shader, resolved from it as `drawn` says, in place of
-    /// those drawn, unless the model loaded again meanwhile.
+    /// those drawn, unless the model loaded again meanwhile. An error says
+    /// why the edit could not be drawn, as a note on the preview.
     pub(in crate::app) fn handle_materials_resolved(
         &mut self,
         stamp: KitStamp,
@@ -223,7 +223,7 @@ impl Baboon {
         textures_id: u64,
         document: String,
         drawn: DrawnFrom,
-        textures: Option<Vec<MaterialTextures>>,
+        textures: Result<Vec<MaterialTextures>, String>,
     ) -> bool {
         let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
             return true;
@@ -239,15 +239,58 @@ impl Baboon {
         if stale || data.textures_id != textures_id {
             return true;
         }
-        // A resolve that failed outright leaves the materials as they were,
-        // noted as drawn so it isn't tried again until the shader changes.
-        if let Some(textures) = textures {
-            let game_shaders = data.textures_game_shaders;
-            data.set_textures(textures, game_shaders);
+        // A resolve that failed leaves the materials as they were, noted as
+        // drawn so it isn't tried again until the shader changes, and says
+        // why in one note per shader, kept while its edit cannot be drawn.
+        let prefix = undrawn_note_prefix(&document);
+        data.notes.retain(|note| !note.starts_with(&prefix));
+        match textures {
+            Ok(textures) => {
+                let game_shaders = data.textures_game_shaders;
+                data.set_textures(textures, game_shaders);
+            }
+            Err(error) => data.notes.push(format!("{prefix}{error}")),
         }
         state.material_live.drawn.insert(document, drawn);
         true
     }
+}
+
+/// How a note that `document`'s edit is not drawn begins.
+fn undrawn_note_prefix(document: &str) -> String {
+    format!("The Material Editor's edit to {document} is not drawn: ")
+}
+
+/// The shader a live resolve draws with: the editor's document read back
+/// from `bytes`, with `draft`'s edits made on a copy, as OK will make them on
+/// the document. `Ok(None)` for a clean document, drawn from its file. `Err`
+/// says why the edit cannot be drawn: the document would not write or read
+/// back, or the draft's edits were refused.
+fn edited_shader(
+    bytes: Option<Result<Vec<u8>, String>>,
+    draft: Option<crate::core::document::apply::DeferredOps>,
+    game: Option<crate::core::game::GameId>,
+    definitions_root: &std::path::Path,
+    group: u32,
+) -> Result<Option<Arc<blam_tags::TagFile>>, String> {
+    let Some(bytes) = bytes else { return Ok(None) };
+    let bytes = bytes.map_err(|error| format!("it would not write: {error}"))?;
+    let tag = crate::core::source::read_tag_from_bytes(&bytes, game, Some(definitions_root), group)
+        .map_err(|error| format!("it would not read back: {error}"))?;
+    let Some(ops) = draft else { return Ok(Some(Arc::new(tag))) };
+    let mut copy = crate::core::document::TagDocument::clean(tag);
+    // The same game the tag was read with, so a reference the preview drafts
+    // resolves to the group OK will write.
+    let applied = crate::core::document::apply::apply_deferred_ops(&mut copy, ops, "Material Editor preview", game);
+    let refused: Vec<String> = applied
+        .outcomes
+        .iter()
+        .filter_map(|outcome| outcome.result.as_ref().err().map(|error| format!("{}: {error}", outcome.path)))
+        .collect();
+    if !refused.is_empty() {
+        return Err(format!("its edits were refused ({})", refused.join("; ")));
+    }
+    Ok(Some(Arc::new(copy.tag)))
 }
 
 /// What the editor's caches belong to: the load the drawn textures came
@@ -256,5 +299,22 @@ fn data_basis(state: &super::super::ModelPreviewState) -> u64 {
     match &state.data {
         Some(Ok(data)) => data.geometry_id,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::edited_shader;
+
+    /// A clean document is drawn from its file; an edited one that will not
+    /// write or read back is an error, never the file in its place.
+    #[test]
+    fn an_edit_that_will_not_read_back_is_an_error_not_the_saved_shader() {
+        let definitions = crate::core::bundled::locate_definitions_root();
+        assert!(matches!(edited_shader(None, None, None, &definitions, 0), Ok(None)));
+        let unwritten = edited_shader(Some(Err("disk full".to_owned())), None, None, &definitions, 0);
+        assert!(unwritten.is_err_and(|error| error.contains("disk full")));
+        let garbage = edited_shader(Some(Ok(vec![0xAB; 16])), None, None, &definitions, u32::from_be_bytes(*b"rmsh"));
+        assert!(garbage.is_err_and(|error| error.contains("read back")));
     }
 }

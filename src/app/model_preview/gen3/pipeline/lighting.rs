@@ -21,8 +21,8 @@ pub(in crate::app::model_preview) const DEFAULT_PROBE: [[f32; 9]; 3] = [
     ],
 ];
 
-/// `get_render_exposure` at no stops and a white point of one.
-pub(in crate::app) const EXPOSURE: f32 = 0.669_432_94;
+/// Halo 3's `get_render_exposure` at no stops and a white point of one.
+pub(in crate::app) const H3_RENDER_EXPOSURE: f32 = 0.669_432_94;
 
 /// `setup_default_lighting`'s light straight down, in white.
 pub(super) const DOMINANT_DIRECTION: [f32; 4] = [0.0, 0.0, -1.0, 1.0];

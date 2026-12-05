@@ -1,7 +1,7 @@
 //! Reach's IK chains (`apply_ik_chains`), which Halo 4 solves too: after a
 //! data-driven graph's animation, each chain's hand or foot is solved to a
 //! marker, mostly the held weapon's, at the offset and weight its animation
-//! carries for it. See `docs/reach-preview-research/ik.md`.
+//! carries for it.
 
 use std::sync::Arc;
 
@@ -11,17 +11,11 @@ use blam_tags::{Skeleton, TagFile};
 use crate::app::model_preview::animation::ik::solve::{
     IkHolder, IkMarker, PoseSolver, transform_point, two_bone_ik, unscaled,
 };
-use crate::app::model_preview::common::fields::elements;
+use crate::app::model_preview::common::fields::{elements, has_flag};
 use blam_tags::math::{Matrix4, RealPoint3d, RealQuaternion};
 
 use crate::app::model_preview::RenderModelPreviewNode;
 
-/// `e_animation_ik_chain_event_usage`: whose markers a target names.
-const USAGE_SELF: i128 = 2;
-const USAGE_PRIMARY_WEAPON: i128 = 4;
-const USAGE_SECONDARY_WEAPON: i128 = 5;
-/// `disable ik chains`, of an animation's `user flags`.
-const DISABLE_IK_CHAINS: i128 = 1 << 11;
 /// `apply_ik_chains` solves ranks 0 to 3.
 const MOST_RANKS: usize = 4;
 const SMALLEST_WEIGHT: f32 = 1e-4;
@@ -123,10 +117,7 @@ pub(crate) fn read_reach_ik_tracks(
     }) else {
         return Vec::new();
     };
-    if clip
-        .read_int_any("user flags")
-        .is_some_and(|flags| flags & DISABLE_IK_CHAINS != 0)
-    {
+    if has_flag(clip, "user flags", "disable ik chains") {
         return Vec::new();
     }
     let Some(shared) = elements(clip, "shared animation data").first().copied() else {
@@ -172,10 +163,11 @@ pub(crate) fn read_reach_ik_tracks(
         if chain.rank >= MOST_RANKS {
             continue;
         }
-        let holder = match event.read_int_any("chain usage") {
-            Some(USAGE_SELF) => IkHolder::Unit,
-            Some(USAGE_PRIMARY_WEAPON) => IkHolder::Weapon(1),
-            Some(USAGE_SECONDARY_WEAPON) => IkHolder::Weapon(2),
+        // `e_animation_ik_chain_event_usage`: whose markers a target names.
+        let holder = match event.read_enum_option("chain usage").as_deref() {
+            Some("self") => IkHolder::Unit,
+            Some("primary weapon") => IkHolder::Weapon(1),
+            Some("secondary weapon") => IkHolder::Weapon(2),
             // World, parent and assassination targets have nothing to find
             // in a preview.
             _ => continue,
@@ -274,9 +266,7 @@ pub(crate) fn apply_reach_ik(
         let Some(((qa, ta), (qb, tb))) = sampled(&track.effector_frames, a, b) else {
             continue;
         };
-        let offset = (0..3)
-            .map(|axis| ta[axis] + (tb[axis] - ta[axis]) * blend)
-            .collect::<Vec<_>>();
+        let offset: [f32; 3] = std::array::from_fn(|axis| ta[axis] + (tb[axis] - ta[axis]) * blend);
         let point = RealPoint3d {
             x: offset[0],
             y: offset[1],

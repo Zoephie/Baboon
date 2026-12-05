@@ -228,6 +228,10 @@ impl Antenna {
         let (mut origin, mut direction) = posed_on(self.node, self.position, self.forward, bones);
         let mut points = vec![origin];
         if let Some(curve) = &self.curve {
+            // The curve's length is the tag's, so it runs along the marker's
+            // unit direction: a node posed with scale moves the antenna but
+            // does not grow it, as Halo 2's links and Reach's spring do not.
+            let (origin, direction) = self.marker(bones);
             let end = curve.rest(origin, direction);
             points = curve.points(
                 origin,
@@ -380,14 +384,19 @@ fn read_antenna(
         ending_bend: root.read_real("ending bend").unwrap_or(0.0),
     });
     let mut vertices = Vec::new();
+    let mut image_index = None;
     for vertex in elements(root, "vertices") {
         let sequence = vertex.read_int_any("sequence index").unwrap_or(0).max(0) as usize;
-        let AntennaSprite {
-            rect,
-            registration,
-            covered,
-            ..
-        } = antenna_sprite(&bitmap, sequence, ANTENNA_TRIM)?;
+        // A sprite with no pixels draws nothing, but its link still runs on
+        // so the vertices after it hang where they should: its rect is empty,
+        // which folds its quad onto the link's start.
+        let sprite = antenna_sprite(&bitmap, sequence, ANTENNA_TRIM);
+        if let Some(sprite) = &sprite {
+            image_index.get_or_insert(sprite.index);
+        }
+        let (rect, registration, covered) = sprite.map_or(([0.0; 4], [0.0; 2], 1.0), |sprite| {
+            (sprite.rect, sprite.registration, sprite.covered)
+        });
         let length = vertex.read_real("length").unwrap_or(0.0);
         let angles = vertex.read_euler2d("angles");
         let [red, green, blue, own_alpha] = argb(vertex, "color");
@@ -402,15 +411,24 @@ fn read_antenna(
             color: [red, green, blue, alpha],
             rect,
             registration,
-            scale: length / covered,
+            scale: if sprite.is_some() { length / covered } else { 0.0 },
             covered,
             hermite_t: vertex.read_real("hermite t").unwrap_or(0.0),
             width: None,
         });
     }
-    let image = decode_image(reader, &bitmap_path, SamplerKind::Texture2D, 0)?;
-    let gen3_bitmap =
-        curve.and_then(|_| read_gen3_bitmap(reader, &bitmap_path, 0, SamplerKind::Texture2D));
+    // Each sprite's rect is across its own image, so the image decoded is
+    // the one the sprites are cut from, as Reach's reader takes it.
+    let image_index = image_index.unwrap_or(0);
+    let image = decode_image(reader, &bitmap_path, SamplerKind::Texture2D, image_index)?;
+    let gen3_bitmap = curve.and_then(|_| {
+        read_gen3_bitmap(
+            reader,
+            &bitmap_path,
+            i16::try_from(image_index).ok()?,
+            SamplerKind::Texture2D,
+        )
+    });
     Some(Antenna {
         node: marker.node_index.max(0) as usize,
         position: marker.position,
@@ -418,7 +436,7 @@ fn read_antenna(
         vertices,
         curve,
         spring: None,
-        only_under: None,
+        only_under: marker.only_under.clone(),
         gen3_bitmap,
         image: Arc::new(image),
     })
@@ -505,6 +523,15 @@ mod tests {
         // Faster off the marker than a straight line through the tag's `t`.
         assert!((points[1][2] - 0.05 * 0.25).abs() > 0.001, "{points:?}");
         assert!((points[1][2] - 0.015243).abs() < 0.00001, "{points:?}");
+    }
+
+    #[test]
+    fn a_spring_antenna_keeps_the_view_drawing_and_a_stiff_one_does_not() {
+        use crate::app::model_preview::common::features::Feature;
+        let springy = reach_antenna([None, None]);
+        assert!(springy.moves());
+        let stiff = Antenna { spring: None, ..springy };
+        assert!(!stiff.moves());
     }
 
     /// The warthog's antenna, sequence 0's sprite on each of two vertices.
@@ -609,6 +636,31 @@ mod tests {
             h3_across[1] < 0.0,
             "Halo 3 takes its side away: {h3_across:?}"
         );
+    }
+
+    /// A Halo 3 antenna on a node posed at twice its size is moved by the
+    /// node but keeps the tag's length, as Halo 2's and Reach's do.
+    #[test]
+    fn a_halo_3_antenna_keeps_its_length_on_a_scaled_node() {
+        let halo3 = Antenna {
+            spring: None,
+            ..reach_antenna([None; 2])
+        };
+        let doubled = [
+            [2.0, 0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0, 0.0],
+            [0.0, 0.0, 2.0, 0.0],
+        ];
+        let plain = halo3.quads(None, &side_view(), None);
+        let scaled = halo3.quads(Some(&doubled), &side_view(), None);
+        for (plain, scaled) in plain.iter().zip(&scaled) {
+            for (a, b) in plain.corners.iter().zip(&scaled.corners) {
+                assert!(
+                    (0..5).all(|axis| (a[axis] - b[axis]).abs() < 1e-5),
+                    "{a:?} against {b:?}"
+                );
+            }
+        }
     }
 
     fn curve_point(antenna: &Antenna, t: f32) -> [f32; 3] {

@@ -107,7 +107,10 @@ fn as_dx9_stage(source: &str) -> String {
     let mut defaults = String::new();
     for (semantic, varying, default) in VARYINGS {
         let kind = if varying == "v_fog" { "float" } else { "vec4" };
-        let written = source.contains(&format!("out vec4 {semantic};"));
+        // Renamed only when declared as the pass reads it: fog is a float, so
+        // a float fog keeps its value, and an output of another type is left
+        // to its default rather than failing the link.
+        let written = source.contains(&format!("out {kind} {semantic};"));
         if written {
             source = source.replace(semantic, varying);
         } else {
@@ -145,5 +148,16 @@ mod tests {
             "defaults first, so the body's own writes stand"
         );
         assert!(!stage.contains("v_COLOR0"));
+    }
+
+    /// The emitter declares a float output as `float`, so a classification's
+    /// fog keeps its value, and is not declared a second time.
+    #[test]
+    fn a_translated_float_fog_keeps_its_value() {
+        let translated = "#version 410 core\nout float v_FOG;\nvoid main() {\n    v_FOG = 0.25;\n}\n";
+        let stage = as_dx9_stage(translated);
+        assert!(stage.contains("v_fog = 0.25;"), "{stage}");
+        assert_eq!(stage.matches("out float v_fog;").count(), 1, "{stage}");
+        assert!(!stage.contains("v_fog = 1.0;"), "{stage}");
     }
 }

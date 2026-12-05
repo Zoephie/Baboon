@@ -41,7 +41,6 @@ pub(in crate::app::model_preview) struct WeaponPick {
 /// A row of `label` and a dropdown of `weapons`, or of none yet, while
 /// `None`: they are listed once it first opens. `held` is the held weapon's
 /// path, shown by its tag's name until the list has its own.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app::model_preview) fn weapon_dropdown(
     ui: &mut Ui,
     rows: &mut CardRows,

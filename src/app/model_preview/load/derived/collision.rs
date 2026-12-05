@@ -34,10 +34,12 @@ pub(super) fn append_collision_jms(
     let mut cells: Vec<(String, String, String, Vec<RenderModelPreviewVertex>)> = Vec::new();
 
     for triangle in &jms.triangles {
-        let label = jms
-            .materials
-            .get(triangle.material.max(0) as usize)
-            .map(|material| MaterialLabel::parse(&material.material_name));
+        // A negative material is a face with none: it keeps the plain
+        // collision colour rather than taking material 0's name and colour.
+        let material = usize::try_from(triangle.material)
+            .ok()
+            .and_then(|index| jms.materials.get(index));
+        let label = material.map(|material| MaterialLabel::parse(&material.material_name));
         let (region_name, permutation_name) = if let Some(label) = label
             .as_ref()
             .filter(|label| label.region != "default" || label.permutation != "default")
@@ -55,11 +57,8 @@ pub(super) fn append_collision_jms(
             let label = label.unwrap_or_else(|| MaterialLabel::parse("default default"));
             (label.region, label.permutation)
         };
-        let surface = jms
-            .materials
-            .get(triangle.material.max(0) as usize)
-            .map(|material| material.name.clone())
-            .unwrap_or_default();
+        // Borrowed to find the face's cell; owned only by a new cell.
+        let surface = material.map_or("", |material| material.name.as_str());
         let corners = triangle.v.map(|index| jms.vertices.get(index as usize));
         let [Some(a), Some(b), Some(c)] = corners else {
             continue;
@@ -71,11 +70,11 @@ pub(super) fn append_collision_jms(
         });
         let normal = face_normal(positions[0], positions[1], positions[2]);
         let cell = if let Some(index) = cells.iter().position(|(region, permutation, material, _)| {
-            region == &region_name && permutation == &permutation_name && material == &surface
+            region == &region_name && permutation == &permutation_name && material == surface
         }) {
             &mut cells[index].3
         } else {
-            cells.push((region_name, permutation_name, surface, Vec::new()));
+            cells.push((region_name, permutation_name, surface.to_owned(), Vec::new()));
             &mut cells.last_mut().expect("just pushed collision cell").3
         };
         for (source, position) in source_vertices.into_iter().zip(positions) {

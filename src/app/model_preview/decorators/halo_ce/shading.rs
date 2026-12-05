@@ -23,6 +23,7 @@ use crate::core::h2_pixel_shader::SamplerKind;
 use crate::core::hlsl::emit::{Stage, translate};
 use crate::core::hlsl::parse::parse;
 use crate::core::hlsl::pre::{Lines, Preprocessor};
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -119,11 +120,12 @@ fn clamped_colors(vertex: &str) -> String {
     let Some(end) = vertex.rfind('}') else {
         return vertex.to_owned();
     };
-    let clamps: String = ["v_COLOR0", "v_COLOR1"]
-        .iter()
-        .filter(|name| vertex.contains(&format!("out vec4 {name};")))
-        .map(|name| format!("    {name} = clamp({name}, 0.0, 1.0);\n"))
-        .collect();
+    let mut clamps = String::new();
+    for name in ["v_COLOR0", "v_COLOR1"] {
+        if vertex.contains(&format!("out vec4 {name};")) {
+            let _ = writeln!(clamps, "    {name} = clamp({name}, 0.0, 1.0);");
+        }
+    }
     format!("{}{clamps}{}", &vertex[..end], &vertex[end..])
 }
 
@@ -132,9 +134,9 @@ fn clamped_colors(vertex: &str) -> String {
 /// takes it whole and reads its first components; its sampler is the dx9
 /// pass's first, `s0`.
 fn pixel_reading(pixel: &str, vertex: &str) -> Result<String, String> {
-    let mut pixel = pixel.to_owned();
-    // The lines are read from a snapshot: the loop rewrites `pixel` as it goes.
-    let source = pixel.clone();
+    // The lines are read from the input as given while the copy is rewritten.
+    let source = pixel;
+    let mut pixel = source.to_owned();
     for line in source.lines() {
         let Some((width, name)) = line
             .strip_prefix("in vec")

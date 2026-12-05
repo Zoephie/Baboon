@@ -363,3 +363,12 @@ fn reach_types_that_align_at_random_tumble() {
     let tilt = grass.types.iter().map(|kind| kind.tilt[1]).fold(0.0_f32, f32::max);
     assert!(lowest_up(&grass) >= tilt.to_radians().cos() - 1e-4, "the grass keeps within its tilt");
 }
+
+/// A short start or count past 32,767 reads back negative, and stands for
+/// the unsigned index its bits hold rather than 0.
+#[test]
+fn a_negative_short_start_or_count_reads_as_its_unsigned_bits() {
+    assert_eq!(super::read::unsigned_short(12), 12);
+    assert_eq!(super::read::unsigned_short(-32_768), 32_768);
+    assert_eq!(super::read::unsigned_short(-1), 65_535);
+}

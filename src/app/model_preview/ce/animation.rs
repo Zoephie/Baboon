@@ -152,12 +152,16 @@ pub(in crate::app::model_preview) fn decode_ce_animation(
     // `unit_preprocess_node_orientations` applies an action or overlay to the
     // pose the unit's state already holds: `replacement_animation_apply` and
     // `overlay_animation_apply` write only the nodes the clip animates.
-    let beneath = ce_idle_beneath(&animations, animation)
-        .map(|idle| ce_inverted_clip(idle).pose(&skeleton, Some(&rest)));
+    // Posed only for an overlay or replacement, the clips that read it.
+    let beneath = || {
+        ce_idle_beneath(&animations, animation)
+            .map(|idle| ce_inverted_clip(idle).pose(&skeleton, Some(&rest)))
+    };
     // Each frame composes over that frame of the idle, so only the one row
     // is composed: building the whole clip per frame to keep a row cost the
     // clip's length squared.
     let over = |compose: &dyn Fn(&[NodeTransform], usize) -> Vec<NodeTransform>| {
+        let beneath = beneath();
         let frames = (0..clip.frame_count.max(1) as usize).map(|frame| match &beneath {
             Some(idle) if !idle.frames.is_empty() => {
                 compose(&idle.frames[frame % idle.frames.len()], frame)

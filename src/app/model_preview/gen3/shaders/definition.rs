@@ -66,6 +66,9 @@ pub(super) struct Gen3SharedStages {
 pub(crate) struct Gen3Definition {
     /// The family: `shader`, `terrain`..
     pub(crate) name: String,
+    /// The tag path it was read from: what tells two definitions of one
+    /// file name in different folders apart.
+    pub(super) path: String,
     dialect: RenderMethodDialect,
     /// The file it compiles, as an `#include` names it: Halo 3's `shader.fx`,
     /// Reach's `templated\shader.fx`.
@@ -165,6 +168,7 @@ pub(crate) fn read_h3_definition(reader: &TagReader, path: &str) -> Option<Gen3D
         .unwrap_or(0);
     Some(Gen3Definition {
         name,
+        path: path.to_owned(),
         dialect,
         source_file,
         automatic_macros,
@@ -336,6 +340,7 @@ mod stage_option_tests {
     fn definition(automatic_macros: bool, shared: &[(&str, Gen3SharedStages)]) -> Gen3Definition {
         Gen3Definition {
             name: "shader".to_owned(),
+            path: "shaders\\shader".to_owned(),
             dialect: RenderMethodDialect::Reach,
             source_file: "templated\\shader.fx".to_owned(),
             automatic_macros,

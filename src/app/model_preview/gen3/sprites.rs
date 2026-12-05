@@ -109,12 +109,10 @@ impl Gen3State {
                 distortions: pass.sorted(&*game, SpriteStage::Distortions, uploaded),
             });
             if matches!(stage, SpriteStage::Distortions) {
-                let mut distorted = 0;
                 for &(_, sprite) in &queue.distortions {
-                    distorted += 1;
                     pass.draw_sorted(game, uploaded, &mut core.distortion_copy, sprite);
                 }
-                self.distorted = distorted > 0;
+                self.distorted = !queue.distortions.is_empty();
             } else {
                 while let Some(sprite) = queue.next_farther_than(stage_limit(stage)) {
                     pass.draw_sorted(game, uploaded, &mut core.distortion_copy, sprite);
@@ -651,9 +649,9 @@ pub(in crate::app::model_preview) struct Gen3Sprites<'a> {
 mod tests {
     use super::*;
 
-    /// Today's staged draw before the queue: each call sorted the whole list
-    /// again, skipped the `cursor` already drawn, and drew while not nearer
-    /// than the limit.
+    /// The pre-queue cursor algorithm, kept as the oracle: each call sorted the
+    /// whole list again, skipped the `cursor` already drawn, and drew while
+    /// not nearer than the limit.
     fn drawn_by_cursor(
         sorted: &[(f32, SortedSprite)],
         cursor: &mut usize,

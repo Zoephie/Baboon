@@ -52,11 +52,6 @@ enum Spacing {
 pub(crate) struct H2Volume {
     count: usize,
     fuzzy: bool,
-    /// `scaled by marker`, read off the first volume for them all.
-    scaled_by_marker: bool,
-    /// `not scaled by event duration`, likewise: an effect's volume keeps
-    /// its color over its event (`sub_515280`).
-    not_scaled_by_duration: bool,
     spacing: Spacing,
     offset: TagFunction,
     radius: TagFunction,
@@ -83,9 +78,22 @@ pub(crate) struct H2LightVolume {
     /// color tints it, if any.
     marker_scale: f32,
     change_color: Option<usize>,
+    /// `not scaled by event duration`, read off the tag's first volume for
+    /// them all: an effect's volume keeps its color over its event
+    /// (`sub_515280`).
+    not_scaled_by_duration: bool,
     volumes: Arc<Vec<H2Volume>>,
     /// The effect part that makes it, if it is no attachment of its own.
     effect: Option<H2EffectPart>,
+}
+
+/// A flag of the tag's first volume, which speaks for them all: read from
+/// the tag, so a first volume that fails to read doesn't hand it on to the
+/// second.
+fn first_volume_flag(volumes: &[TagStruct<'_>], wanted: &str) -> bool {
+    volumes
+        .first()
+        .is_some_and(|volume| has_flag(*volume, "flags", wanted))
 }
 
 fn function_of(holder: TagStruct<'_>, name: &str) -> Option<TagFunction> {
@@ -138,17 +146,16 @@ fn read_volume(
         tolerance: setting("x-delta max error").clamp(0.001, 0.1),
     };
     let solver = Solver {
-        max_iterations: (integer("x-buffer max iterations") as usize)
-            .max(solver.min_iterations)
-            .min(256),
+        // Clamped before the cast, as its neighbours are: a negative count
+        // would otherwise wrap to the most iterations.
+        max_iterations: (integer("x-buffer max iterations").clamp(1, 256) as usize)
+            .max(solver.min_iterations),
         ..solver
     };
     let forced = |wanted: &str| flagged(wanted);
     Some(H2Volume {
         count,
         fuzzy: flagged("fuzzy"),
-        scaled_by_marker: flagged("scaled by marker"),
-        not_scaled_by_duration: flagged("not scaled by event duration"),
         spacing: postprocessed_spacing(
             &radius,
             count,
@@ -226,13 +233,12 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
         let root = tag.root();
         let real = |name: &str| root.read_real(name).unwrap_or(0.0);
         let volumes = elements(root, "volumes");
+        let scaled_by_marker = first_volume_flag(&volumes, "scaled by marker");
+        let not_scaled_by_duration = first_volume_flag(&volumes, "not scaled by event duration");
         let volumes: Vec<H2Volume> = volumes
             .iter()
             .filter_map(|volume| read_volume(reader, *volume, glow.as_ref()))
             .collect();
-        let scaled_by_marker = volumes
-            .first()
-            .is_some_and(|volume| volume.scaled_by_marker);
         let volumes = Arc::new(volumes);
         let name = marker_name(attachment, "marker");
         // `sub_86F0D0`: none, or one of the four. A light's own volume is white.
@@ -261,6 +267,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
                     1.0
                 },
                 change_color,
+                not_scaled_by_duration,
                 volumes: Arc::clone(&volumes),
                 effect: None,
             });
@@ -277,6 +284,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
         let root = tag.root();
         let real = |name: &str| root.read_real(name).unwrap_or(0.0);
         let volumes = elements(root, "volumes");
+        let not_scaled_by_duration = first_volume_flag(&volumes, "not scaled by event duration");
         let volumes: Vec<H2Volume> = volumes
             .iter()
             .filter_map(|volume| read_volume(reader, *volume, glow.as_ref()))
@@ -298,6 +306,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
                 scale_by: part.effect.scale_by.clone(),
                 marker_scale: 1.0,
                 change_color: None,
+                not_scaled_by_duration,
                 volumes: Arc::clone(&volumes),
                 effect: Some(H2EffectPart::new(&part)),
             });
@@ -412,6 +421,7 @@ fn solve_offsets(
             vec![0.0f32; last + 1],
             vec![0.0f32; last + 1],
         );
+        let mut solved = false;
         for pass in 0..solver.max_iterations {
             let mut worst = 0.0f32;
             let mut done = false;
@@ -434,6 +444,7 @@ fn solve_offsets(
                 }
             }
             if done {
+                solved = true;
                 break;
             }
             for at in 0..=last {
@@ -444,6 +455,13 @@ fn solve_offsets(
                     solver.min_fraction
                 };
                 sum[at] = r[at] + if at > 0 { sum[at - 1] } else { 0.0 };
+            }
+        }
+        // One pass only lays the samples out even, and the finished check
+        // is never reached, so they are the offsets as they stand.
+        if !solved {
+            for (sprite, entry) in table.iter_mut().enumerate() {
+                entry[range] = x[sprite * solver.spacing];
             }
         }
     }
@@ -518,6 +536,12 @@ impl H2Volume {
 }
 
 impl H2LightVolume {
+    /// Whether it changes with time alone: an effect's volume fades with its
+    /// event; an attachment's draws still at rest.
+    pub(crate) fn moves(&self) -> bool {
+        self.effect.as_ref().is_some_and(H2EffectPart::moves)
+    }
+
     #[cfg(test)]
     pub(crate) fn effect_part(&self) -> Option<&H2EffectPart> {
         self.effect.as_ref()
@@ -560,11 +584,7 @@ impl H2LightVolume {
             ));
         };
         let lit = part.light(&self.scale_by, values, time, onset)?;
-        let kept = self
-            .volumes
-            .first()
-            .is_some_and(|volume| volume.not_scaled_by_duration);
-        let fade = if lit.lasts && !kept { lit.fade } else { 1.0 };
+        let fade = if lit.lasts && !self.not_scaled_by_duration { lit.fade } else { 1.0 };
         Some(([fade; 3], lit.brightness))
     }
 
@@ -703,6 +723,27 @@ mod tests {
     use crate::app::model_preview::harness::kit::kit_root;
     use crate::core::game::GameId;
 
+    /// With one pass the samples stay where they start, even, and those are
+    /// the offsets, not a table left at 0.
+    #[test]
+    fn a_single_pass_solve_spaces_the_sprites_evenly() {
+        use blam_tags::tag_function::{FunctionEncoding, FunctionType, H2Function};
+        let function = H2Function::new(FunctionType::Identity);
+        let radius = TagFunction::parse_encoded(FunctionEncoding::H2, &function.to_bytes()).unwrap();
+        let solver = Solver {
+            min_fraction: 0.25,
+            spacing: 2,
+            min_iterations: 1,
+            max_iterations: 1,
+            tolerance: 0.01,
+        };
+        let table = solve_offsets(&radius, 5, &solver, (0.0, 1.0));
+        for (sprite, entry) in table.iter().enumerate() {
+            let even = sprite as f32 / 4.0;
+            assert!((entry[0] - even).abs() < 1e-6 && (entry[1] - even).abs() < 1e-6, "{table:?}");
+        }
+    }
+
     /// A held weapon's firing-effect volume answers its owner's panel under
     /// the weapon's name, as its flares and lights do; a volume an ordinary
     /// function scales stays with the weapon.
@@ -718,6 +759,7 @@ mod tests {
             scale_by: scale_by.to_owned(),
             marker_scale: 1.0,
             change_color: None,
+            not_scaled_by_duration: false,
             volumes: Arc::new(Vec::new()),
             effect: None,
         };

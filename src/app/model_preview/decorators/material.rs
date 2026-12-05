@@ -115,17 +115,9 @@ fn game_material(
     texture: &str,
     caches: &mut ResolveCaches,
 ) -> Result<Gen3Material, String> {
-    let name = set.root().read_enum_option("render shader");
-    let shader = match &name {
-        Some(name) => DecoratorShader::from_option_name(name),
-        None => Some(DecoratorShader::first_option(reader.source.game())),
-    };
-    let shader = shader.ok_or_else(|| {
-        format!(
-            "no decorator shader is named \"{}\"",
-            name.unwrap_or_default()
-        )
-    })?;
+    let name = super::read::render_shader_name(set.root(), reader.source.game());
+    let shader = DecoratorShader::from_option_name(&name)
+        .ok_or_else(|| format!("no decorator shader is named \"{name}\""))?;
     let (lit, dialect) = if reader.source.game() == Some(GameId::Halo4) {
         let lit = halo_4_pass(reader, shader.source_file())?;
         (

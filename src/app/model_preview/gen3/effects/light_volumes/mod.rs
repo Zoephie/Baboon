@@ -16,7 +16,7 @@ use super::super::super::gen3::materials::{Gen3Bitmap, read_gen3_bitmap, resolve
 use super::super::super::gen3::pipeline::stops_alt_exposure;
 use super::super::super::particles::inline_real;
 use super::super::effects::strips::EPSILON;
-use super::super::pipeline::EXPOSURE as FIXED_EXPOSURE;
+use super::super::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use super::super::shaders::{Gen3Blend, read_h3_definition};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::image::Sampler;

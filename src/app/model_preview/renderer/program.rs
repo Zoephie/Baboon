@@ -140,7 +140,21 @@ pub(super) unsafe fn bind_preview_vertex_layout(
     Ok(())
 }
 
-/// Above the attributes the main program takes, which it numbers itself.
+/// The main program's attributes at the locations it is linked with. GL
+/// numbers unbound attributes as the driver likes, so they are bound here,
+/// below the decorator stream's and the PRT streams', which passes bind to
+/// fixed locations of their own.
+pub(in crate::app::model_preview) const MAIN_ATTRIBUTES: [(u32, &str); 7] = [
+    (0, "a_position"),
+    (1, "a_normal"),
+    (2, "a_texcoord"),
+    (3, "a_tangent"),
+    (4, "a_binormal"),
+    (5, "a_node_indices"),
+    (6, "a_node_weights"),
+];
+
+/// Above the attributes the main program takes ([`MAIN_ATTRIBUTES`]).
 pub(in crate::app::model_preview) const PRT_CLUSTER_ATTRIBUTE: u32 = 14;
 
 pub(in crate::app::model_preview) const PRT_WEIGHTS_ATTRIBUTE: u32 = 15;
@@ -155,15 +169,7 @@ pub(in crate::app::model_preview) unsafe fn link_pass_program(
 ) -> Result<glow::NativeProgram, String> {
     unsafe {
         let mut attributes = Vec::new();
-        for name in [
-            "a_position",
-            "a_normal",
-            "a_texcoord",
-            "a_tangent",
-            "a_binormal",
-            "a_node_indices",
-            "a_node_weights",
-        ] {
+        for (_, name) in MAIN_ATTRIBUTES {
             if let Some(location) = gl.get_attrib_location(main, name) {
                 attributes.push((location, name));
             }
@@ -188,7 +194,8 @@ pub(in crate::app::model_preview) unsafe fn link_pass_program(
             (glow::VERTEX_SHADER, vertex_source),
             (glow::FRAGMENT_SHADER, fragment_source),
         ];
-        link(gl, &stages, &attributes).map_err(|error| format!("Halo 2 pass: {error}"))
+        // Every game's passes link here, so the error names none of them.
+        link(gl, &stages, &attributes).map_err(|error| format!("pass program: {error}"))
     }
 }
 
@@ -204,11 +211,20 @@ mod tests {
     use super::super::super::RenderModelPreviewVertex;
     use super::*;
 
-    /// `both_shader_dialects_declare_what_the_renderer_binds` reads the GLSL
-    /// as text; a compile error would still
-    /// only surface at runtime, as a preview that draws nothing. With
-    /// `glslangValidator` on PATH (`brew install glslang`), compile every
-    /// dialect egui can hand the renderer; without it, skip by name.
+    /// A pass binds the decorator and PRT streams to fixed locations beside
+    /// the main program's, so none may share one with a main attribute.
+    #[test]
+    fn the_main_attributes_sit_below_every_pass_stream() {
+        let passes = super::super::super::decorators::DECORATOR_STREAM_ATTRIBUTES
+            .iter()
+            .map(|&(location, _)| location)
+            .chain([PRT_CLUSTER_ATTRIBUTE, PRT_WEIGHTS_ATTRIBUTE]);
+        let lowest = passes.min().unwrap();
+        for (location, name) in MAIN_ATTRIBUTES {
+            assert!(location < lowest, "{name} at {location}");
+        }
+    }
+
     #[test]
     fn pass_support_reads_the_context_version() {
         assert!(
@@ -220,6 +236,11 @@ mod tests {
         assert!(!pass_context_supported(3, 3, true), "OpenGL ES");
     }
 
+    /// `both_shader_dialects_declare_what_the_renderer_binds` reads the GLSL
+    /// as text; a compile error would still
+    /// only surface at runtime, as a preview that draws nothing. With
+    /// `glslangValidator` on PATH (`brew install glslang`), compile every
+    /// dialect egui can hand the renderer; without it, skip by name.
     #[test]
     fn every_shader_dialect_compiles_under_glslang() {
         if std::process::Command::new("glslangValidator")
@@ -257,6 +278,8 @@ mod tests {
                 );
             }
         }
+        // Only once every dialect compiled: a failure leaves the sources.
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -303,14 +326,6 @@ mod tests {
             }
             assert!(fragment.contains("uniform vec4 u_have_b;"));
             assert!(fragment.contains("uniform vec4 u_uv_scale_b;"));
-            // The environment term must stay behind the ambient-strength gate: a
-            // shader that asks for none of it has to light exactly as it did
-            // before the term existed.
-
-            // A surface with no specular mask must reflect LESS, not more.
-            // Having that backwards buried dervish's bare skin — which carries
-            // no mask — under a flat wash of environment tint.
-
             // The detail normal adds to the base one rather than replacing it.
             assert!(
                 fragment.contains("tn = vec3(tn.xy + dn, tn.z);"),
@@ -429,7 +444,8 @@ mod tests {
 
     /// Both dialects of the model shader, as every caller builds them,
     /// through the shader dump (`BABOON_SHADER_DUMP`): the shots draw only
-    /// the modern one.
+    /// the modern one. A dump hook, not a check: it asserts nothing, and runs
+    /// with the suite so a dump run collects every dialect.
     #[test]
     fn both_model_shader_dialects_go_through_the_shader_dump() {
         use crate::app::model_preview::gl::glsl::record_source;

@@ -232,12 +232,7 @@ pub(in crate::app) fn editor_materials(preview: &RenderModelPreview) -> Vec<Edit
         }
         let key = MaterialKey::new(material.shader_group, &material.shader_path);
         let at = *listed.entry(key.clone()).or_insert_with(|| {
-            let label = material
-                .shader_path
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or(&material.shader_path)
-                .to_owned();
+            let label = crate::core::tag_path::name(&material.shader_path).to_owned();
             list.push(EditorMaterial {
                 key,
                 path: material.shader_path.clone(),

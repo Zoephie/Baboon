@@ -9,7 +9,9 @@ use blam_tags::{TagFile, TagFunction, TagStruct};
 use super::super::super::common::fields::{elements, has_flag, has_flag_labelled};
 use super::super::super::common::named_function::tag_function_at;
 use super::super::super::common::view::{ViewFrame, posed_on};
-use super::super::super::effects::{EffectOnsets, EffectTimes, for_each_attached_part};
+use super::super::super::effects::{
+    EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
+};
 use super::super::super::functions::FunctionValues;
 use super::super::super::{
     RenderModelPreview, RenderModelPreviewMarker, RenderModelPreviewMaterial, TagReader,
@@ -487,7 +489,7 @@ fn read_screen_shader(
     let tag = reader.load(&path, "shader_screen", *b"rmss").ok()?;
     let root = tag.root();
     let layer = ScreenLayer::read(root);
-    let order = root.read_int_any("sort order").unwrap_or(0) as i32;
+    let order = i32::try_from(root.read_int_any("sort order").unwrap_or(0)).unwrap_or(0);
     Some((path, layer, order))
 }
 
@@ -609,13 +611,14 @@ impl Gen3ScreenEffectAt {
         &self.scale_by
     }
 
-    /// The object functions its object falloffs read.
+    /// Whether any of it turns on ODST's VISR.
     pub(crate) fn turns_on_vision(&self) -> bool {
         self.definitions
             .iter()
             .any(|definition| definition.settings.vision > 0.0)
     }
 
+    /// Whether any of it pulls the view with the motion suck.
     pub(crate) fn sucks(&self) -> bool {
         self.definitions
             .iter()
@@ -633,6 +636,7 @@ impl Gen3ScreenEffectAt {
         })
     }
 
+    /// The object functions its object falloffs read.
     pub(crate) fn object_inputs(&self) -> impl Iterator<Item = &str> {
         let falloffs = self
             .definitions
@@ -669,8 +673,13 @@ pub(in crate::app::model_preview) fn read_h3_screen_effects(
         if definitions.is_empty() {
             return;
         }
+        // Placed as every other part is: `never attached to object` lets go
+        // of the node, and the part's own offset moves it.
+        let (offset, yaw, pitch) = read_part_placement(part.part);
         for marker in &part.effect.locations(markers, &part.marker, &frame) {
             let (place, node) = frame(marker);
+            let (place, node) = part.placed(place, node);
+            let place = part_frame(&place, offset, yaw, pitch);
             effects.push(Gen3ScreenEffectAt {
                 object: owner,
                 node,

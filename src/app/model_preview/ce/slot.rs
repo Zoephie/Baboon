@@ -211,15 +211,35 @@ pub(in crate::app::model_preview) struct CeSlot {
     textures_for: Option<u64>,
     pub(in crate::app::model_preview) simulations: CeSimulations,
     pub(in crate::app::model_preview) textures: CeTextures,
+    /// Where particles land, found once per upload: it depends on the mesh
+    /// alone, and three draws a frame ask for it.
+    ground: Option<f32>,
+    /// The lights the effects have made this frame, by effect and light:
+    /// worked out once as the frame prepares, for the passes' point lights
+    /// and then the flares.
+    pub(in crate::app::model_preview) frame_lights: Vec<(usize, usize, crate::app::model_preview::ce::lights::CeLight)>,
 }
 
 impl GameSlot for CeSlot {
     fn restart(&mut self) {
         self.simulations = CeSimulations::default();
+        self.ground = None;
+        self.frame_lights.clear();
     }
 }
 
 impl CeSlot {
+    /// [`particle_ground`](crate::app::model_preview::renderer::particle_ground)
+    /// of `preview`, the slot's uploaded mesh, worked out on first ask.
+    pub(in crate::app::model_preview) fn ground(
+        &mut self,
+        preview: &crate::app::model_preview::RenderModelPreview,
+    ) -> f32 {
+        *self
+            .ground
+            .get_or_insert_with(|| crate::app::model_preview::renderer::particle_ground(preview))
+    }
+
     /// The maps of what `frame`'s geometry draws, uploaded once per geometry.
     pub(in crate::app::model_preview) unsafe fn sync_textures(
         &mut self,

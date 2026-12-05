@@ -40,11 +40,6 @@ pub(in crate::app::model_preview) fn fold_attached(
         name: Some(name),
     };
     read_attached_features(&cx, &attached, preview);
-    // The per-vertex streams stay parallel: the attached object's own where
-    // its game keeps them per object, else none.
-    for stream in super::super::load::vertex_streams() {
-        stream.append_attached(preview, &attached, attached.vertices.len());
-    }
     merge_attached(preview, attached, parent, child, owner, name);
     // Its functions and change colors are Game Shaders' alone
     // (`TagReader::game_shaders`): without, it has none, as the opened
@@ -56,7 +51,10 @@ pub(in crate::app::model_preview) fn fold_attached(
             change_colors: change_colors_for(&Default::default(), variant),
         });
     }
-    let functions = super::super::functions::read_object_functions(object, Some(model))?;
+    // Its geometry is already merged and drawn, so functions that do not
+    // read leave it with none rather than calling it unattached.
+    let functions =
+        super::super::functions::read_object_functions(object, Some(model)).unwrap_or_default();
     // `object_set_initial_change_colors`: each object its own, from its own tag.
     let change_colors = change_colors_for(&read_change_colors(object), variant);
     Some(AttachedObject {

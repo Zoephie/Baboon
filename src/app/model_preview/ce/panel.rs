@@ -186,7 +186,8 @@ pub(in crate::app::model_preview) fn draw_ce_function_controls(
         if values != before {
             set.insert(key, values);
         }
-        let time = object_time(ui.input(|input| input.time) as f32, key.1);
+        // The viewport's clock, so the values shown are the ones drawn.
+        let time = object_time(frame::preview_clock(ui), key.1);
         let outputs = functions.outputs(&functions.with_fired(values, fired), time);
         for (index, name) in outputs_named.iter().enumerate() {
             // What the function makes: shown, not set.

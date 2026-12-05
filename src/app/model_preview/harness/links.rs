@@ -69,7 +69,7 @@ fn reach_shield_passes_link() {
             !pass
                 .vertex
                 .contains("GlobalTexture_shield_impact_noise_texture"),
-            "the vertex stage reads oscillation"
+            "the vertex stage reads oscillation, not the impact noise texture"
         );
         unsafe {
             let stages = [
@@ -236,14 +236,7 @@ fn h4_effect_passes_link() {
                     if !gl.get_shader_compile_status(shader) {
                         let log = gl.get_shader_info_log(shader);
                         let line = log.lines().next().unwrap_or("").to_owned();
-                        let at = line
-                            .split(':')
-                            .nth(2)
-                            .and_then(|n| n.trim().parse::<usize>().ok())
-                            .unwrap_or(0);
-                        let bad = text
-                            .lines()
-                            .nth(at.saturating_sub(1))
+                        let bad = super::logged_source_line(&log, text)
                             .unwrap_or("")
                             .to_owned();
                         failures.push(format!(

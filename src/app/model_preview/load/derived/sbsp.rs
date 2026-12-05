@@ -20,10 +20,12 @@ use std::collections::HashMap;
 /// A structure BSP's geometry, per engine: H3-family and H2 through the ASS
 /// scene builders, H1 through its JMS render/collision extractors.
 /// `render_only` drops the collision/portal/weather layers — the scenario
-/// composite wants just the visible world.
+/// composite wants just the visible world. A layer that will not decode,
+/// though the BSP draws, goes into `notes`.
 pub(in crate::app::model_preview) fn build_sbsp_preview(
     tag: &TagFile,
     render_only: bool,
+    notes: &mut Vec<String>,
 ) -> Result<RenderModelPreview, String> {
     let mut preview = match blam_tags::game::Game::of(tag) {
         blam_tags::game::Game::Halo1 => {
@@ -32,15 +34,17 @@ pub(in crate::app::model_preview) fn build_sbsp_preview(
                 Ok(jms) => append_jms_triangles(&mut preview, &jms, "render", None, true),
                 Err(error) => return Err(error.to_string()),
             }
-            if !render_only && let Ok(jms) = JmsFile::from_scenario_structure_bsp_ce_collision(tag)
-            {
-                append_jms_triangles(
-                    &mut preview,
-                    &jms,
-                    COLLISION_REGION,
-                    Some(COLLISION_COLOR),
-                    false,
-                );
+            if !render_only {
+                match JmsFile::from_scenario_structure_bsp_ce_collision(tag) {
+                    Ok(jms) => append_jms_triangles(
+                        &mut preview,
+                        &jms,
+                        COLLISION_REGION,
+                        Some(COLLISION_COLOR),
+                        false,
+                    ),
+                    Err(error) => notes.push(format!("the collision BSP: {error}")),
+                }
             }
             preview
         }
@@ -329,8 +333,9 @@ fn append_sbsp_mesh(
         if start >= end {
             continue;
         }
-        let slot = (part.material_index as usize).min(render_indices.len().saturating_sub(1));
-        let Some(indices) = render_indices.get_mut(slot) else {
+        // A part naming no material of the BSP is left out, rather than
+        // drawn with whichever shader happens to come last.
+        let Some(indices) = render_indices.get_mut(part.material_index as usize) else {
             continue;
         };
         for triangle in mesh.indices[start..end].as_chunks::<3>().0.iter() {
@@ -397,10 +402,11 @@ fn append_sbsp_collision(root: &TagStruct<'_>, preview: &mut RenderModelPreview)
 /// Walk one collision BSP's surfaces: each surface rings its edges (an edge
 /// belongs to two surfaces; which side it is on decides start-vs-end vertex
 /// and forward-vs-reverse continuation), then fan-triangulates the ring.
+/// Returns how many surfaces closed their ring.
 pub(super) fn append_collision_bsp_triangles(
     bsp: &TagStruct<'_>,
     triples: &mut Vec<([f32; 3], [f32; 3])>,
-) {
+) -> usize {
     let (Some(surfaces), Some(edges), Some(vertices)) = (
         bsp.field_path("surfaces")
             .and_then(|field| field.as_block()),
@@ -408,7 +414,7 @@ pub(super) fn append_collision_bsp_triangles(
         bsp.field_path("vertices")
             .and_then(|field| field.as_block()),
     ) else {
-        return;
+        return 0;
     };
     // The later games keep these in 16 bits that index past 32767 (Reach's
     // edges run to `UNSIGNED_SHORT_MAX`); only 0xFFFF is none.
@@ -419,7 +425,6 @@ pub(super) fn append_collision_bsp_triangles(
             _ => entry.read_int_any(name).unwrap_or(-1),
         }
     };
-    type EdgeRow = (i128, i128, i128, i128, i128, i128);
     let read_edge = |at: i128| -> Option<EdgeRow> {
         let edge = edges.element(usize::try_from(at).ok()?)?;
         Some((
@@ -431,42 +436,28 @@ pub(super) fn append_collision_bsp_triangles(
             index(&edge, "right surface"),
         ))
     };
+    let read_vertex = |at: i128| -> Option<[f32; 3]> {
+        let vertex = vertices.element(usize::try_from(at).ok()?)?;
+        Some(point(&vertex.read_point3d("point")))
+    };
+    // Malformed rings never terminate; the step bound is the bail-out.
+    let max_steps = edges.len() * 2 + 8;
+    let mut closed = 0;
     for (surface_index, surface) in surfaces.iter().enumerate() {
         let first_edge = index(&surface, "first edge");
         if first_edge < 0 {
             continue;
         }
-        let si = surface_index as i128;
-        let mut ring: Vec<[f32; 3]> = Vec::new();
-        let mut edge_index = first_edge;
-        // Malformed rings never terminate; the step bound is the bail-out.
-        let max_steps = edges.len() * 2 + 8;
-        for _ in 0..max_steps {
-            let Some((start, end, forward, reverse, left, right)) = read_edge(edge_index) else {
-                ring.clear();
-                break;
-            };
-            let (vertex_index, next) = if left == si {
-                (start, forward)
-            } else if right == si {
-                (end, reverse)
-            } else {
-                ring.clear();
-                break;
-            };
-            let Some(vertex) = usize::try_from(vertex_index)
-                .ok()
-                .and_then(|vi| vertices.element(vi))
-            else {
-                ring.clear();
-                break;
-            };
-            ring.push(point(&vertex.read_point3d("point")));
-            if next == first_edge {
-                break;
-            }
-            edge_index = next;
-        }
+        let Some(ring) = surface_ring(
+            surface_index as i128,
+            first_edge,
+            max_steps,
+            read_edge,
+            read_vertex,
+        ) else {
+            continue;
+        };
+        closed += 1;
         for k in 1..ring.len().saturating_sub(1) {
             let normal = face_normal(ring[0], ring[k], ring[k + 1]);
             triples.push((ring[0], normal));
@@ -474,4 +465,40 @@ pub(super) fn append_collision_bsp_triangles(
             triples.push((ring[k + 1], normal));
         }
     }
+    closed
+}
+
+/// A collision edge's start and end vertices, forward and reverse edges, and
+/// left and right surfaces, as indices with -1 for none.
+pub(super) type EdgeRow = (i128, i128, i128, i128, i128, i128);
+
+/// The corners of surface `surface`, walked edge by edge from `first_edge`,
+/// or `None` when the walk breaks off or never comes back to `first_edge`
+/// within `max_steps`: an unclosed ring is not a face, and fanning it would
+/// draw garbage across the BSP.
+pub(super) fn surface_ring(
+    surface: i128,
+    first_edge: i128,
+    max_steps: usize,
+    read_edge: impl Fn(i128) -> Option<EdgeRow>,
+    read_vertex: impl Fn(i128) -> Option<[f32; 3]>,
+) -> Option<Vec<[f32; 3]>> {
+    let mut ring = Vec::new();
+    let mut edge_index = first_edge;
+    for _ in 0..max_steps {
+        let (start, end, forward, reverse, left, right) = read_edge(edge_index)?;
+        let (vertex_index, next) = if left == surface {
+            (start, forward)
+        } else if right == surface {
+            (end, reverse)
+        } else {
+            return None;
+        };
+        ring.push(read_vertex(vertex_index)?);
+        if next == first_edge {
+            return Some(ring);
+        }
+        edge_index = next;
+    }
+    None
 }

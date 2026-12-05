@@ -28,8 +28,14 @@ pub(in crate::app::model_preview) struct ReachGame {
     panes: SlotSurfaces<ReachPane>,
     /// The final composite's program.
     pub(super) composite_program: Option<glow::NativeProgram>,
-    /// `rasterizer_globals`' screen noise, uploaded on first use.
-    pub(super) noise: Option<glow::NativeTexture>,
+    /// `rasterizer_globals`' screen noise and the image it was uploaded
+    /// from, so a preview with another image (another kit, or an edited
+    /// `rasterizer_globals`) uploads its own; a failed upload keeps its image
+    /// with no texture, so it is not tried again every frame.
+    pub(super) noise: Option<(
+        std::sync::Arc<super::super::common::image::Image>,
+        Option<glow::NativeTexture>,
+    )>,
     /// The composites drawn, for the noise's frame-to-frame offset.
     pub(super) noise_frame: u32,
 }
@@ -118,7 +124,7 @@ impl Gen3Game for ReachGame {
     unsafe fn screen_lights(&mut self, cx: &mut Gen3Cx<'_>, accumulation: glow::NativeFramebuffer) {
         let lit = std::mem::take(&mut self.lit);
         unsafe {
-            self.draw_screen_lights(cx, &lit, accumulation);
+            Self::draw_screen_lights(cx, &lit, accumulation);
             cx.core.bind_slot_vertices(cx.gl, cx.slot);
             gen3_set_cull(cx.gl, cx.frame);
             cx.gl.depth_func(glow::LEQUAL);

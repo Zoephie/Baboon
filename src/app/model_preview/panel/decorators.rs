@@ -140,7 +140,7 @@ fn draw_level_rows(
 ) {
     let name = |model: usize| {
         let path = detail.models.get(model).map_or("", String::as_str);
-        let leaf = path.rsplit(['\\', '/']).next().unwrap_or(path);
+        let leaf = crate::core::tag_path::name(path);
         format!("{}: {leaf}", model + 1)
     };
     let width = name_column_width(ui, ["Shown level"], ui.available_width().max(1.0));
@@ -222,17 +222,25 @@ fn draw_type_rows(ui: &mut Ui, set: &DecoratorSet, state: &mut ModelPreviewState
         names.iter().map(String::as_str),
         ui.available_width().max(1.0),
     );
+    let counts = set.placed_counts();
     let mut rows = CardRows::default();
+    // A still page draws the old set's types: shown, they must not add to
+    // the live selections.
+    let live = ui.is_enabled();
     for (index, name) in names.iter().enumerate() {
-        let placed = set.placed(index);
+        let placed = counts.get(index).copied().unwrap_or(0);
         let drawn = set.draws_type(index);
-        let selection = state
-            .region_selections
-            .entry(name.clone())
-            .or_insert_with(|| ModelRegionSelection {
-                enabled: true,
-                permutation: super::super::decorators::PERMUTATION.to_owned(),
-            });
+        let fresh = || ModelRegionSelection {
+            enabled: true,
+            permutation: super::super::decorators::PERMUTATION.to_owned(),
+        };
+        let mut scratch;
+        let selection = if live {
+            state.region_selections.entry(name.clone()).or_insert_with(fresh)
+        } else {
+            scratch = state.region_selections.get(name).cloned().unwrap_or_else(fresh);
+            &mut scratch
+        };
         rows.row(ui, |ui| {
             ui.add_enabled_ui(drawn, |ui| ui.baboon_checkbox(&mut selection.enabled, ""));
             name_cell(ui, name, width);
@@ -265,8 +273,9 @@ fn draw_layout_rows(ui: &mut Ui, set: &DecoratorSet, layout: &mut Layout) {
         name_cell(ui, names[1], width);
         draw_count(ui, &mut layout.count)
             .on_hover_text("How many decorators the patch tries to stand; fewer fit where types keep their distance");
-        if set.placements.len() < layout.count && set.layout == *layout {
-            ui.label(RichText::new(format!("{} fit", set.placements.len())).color(subtle_dark()).font(row_font()));
+        let placed = set.placed_total();
+        if placed < layout.count && set.layout == *layout {
+            ui.label(RichText::new(format!("{placed} fit")).color(subtle_dark()).font(row_font()));
         }
     });
     rows.row(ui, |ui| {

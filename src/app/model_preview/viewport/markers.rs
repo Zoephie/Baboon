@@ -1,4 +1,5 @@
-//! Marker axes and the armature, drawn where the animated pose puts them.
+//! Marker axes, drawn where the animated pose puts them. The armature is
+//! drawn beside them in the viewport's own module.
 
 use super::super::{PreviewCamera, RenderModelPreviewMarker};
 use super::screen::{point_segment_distance, screen_edge_length};
@@ -24,21 +25,18 @@ pub(in crate::app::model_preview) fn animated_marker_transform(
     let Some(matrix) = rows.get(start..start + 3) else {
         return (marker.position, marker.axes);
     };
-    let transform_point = |point: [f32; 3]| {
-        matrix
-            .iter()
-            .map(|row| row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3])
-            .collect::<Vec<_>>()
-            .try_into()
-            .unwrap_or(point)
+    // Three rows, as the slice above took: arrays, not a Vec per point.
+    let transform_point = |point: [f32; 3]| -> [f32; 3] {
+        std::array::from_fn(|axis| {
+            let row = matrix[axis];
+            row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3]
+        })
     };
     let transform_axis = |axis: [f32; 3]| {
-        let transformed: [f32; 3] = matrix
-            .iter()
-            .map(|row| row[0] * axis[0] + row[1] * axis[1] + row[2] * axis[2])
-            .collect::<Vec<_>>()
-            .try_into()
-            .unwrap_or(axis);
+        let transformed: [f32; 3] = std::array::from_fn(|index| {
+            let row = matrix[index];
+            row[0] * axis[0] + row[1] * axis[1] + row[2] * axis[2]
+        });
         let length = transformed.iter().map(|v| v * v).sum::<f32>().sqrt();
         if length > 0.0001 {
             transformed.map(|v| v / length)

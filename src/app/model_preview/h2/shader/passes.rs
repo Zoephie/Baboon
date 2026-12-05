@@ -22,6 +22,12 @@ pub(super) const FRAME_COPY: &str = "GLOBAL active camo";
 
 pub(super) const WATER_REFRACTION: &str = "GLOBAL water refraction";
 
+/// Whether the extern `name` is drawn from the preview's copy of the frame.
+/// One list, for what binds the copy and what lets a pass draw with it.
+pub(super) fn reads_frame_copy(name: &str) -> bool {
+    name == FRAME_COPY || name == WATER_REFRACTION
+}
+
 /// What a live camera feeds, which a preview has none of: a dark screen.
 pub(super) const CAMERA_FEEDS: [&str; 2] = ["GLOBAL texture camera", "FIRST-PERSON scope"];
 
@@ -440,7 +446,7 @@ pub(in crate::app) fn h2_pass_needs_frame_texture(pass: &Dx9Pass, has_texaccum: 
                 if name != VECTOR_NORMALIZATION
                     && name != LIGHT_FALLOFF
                     && name != LIGHT_GEL
-                    && name != FRAME_COPY
+                    && !reads_frame_copy(name)
                     && name != ACTIVE_CAMO_BUMP
                     && !CAMERA_FEEDS.contains(&name.as_str())
                     && !(has_texaccum && name == TEXACCUM_TARGET)

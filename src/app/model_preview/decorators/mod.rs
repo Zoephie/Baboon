@@ -183,6 +183,7 @@ impl DecoratorSet {
     }
 
     /// How many of type `index` the patch stands.
+    #[cfg(test)]
     pub(crate) fn placed(&self, index: usize) -> usize {
         if let Some(set) = &self.halo2 {
             return set
@@ -202,6 +203,47 @@ impl DecoratorSet {
             .iter()
             .filter(|placement| placement.type_index == index)
             .count()
+    }
+
+    /// [`Self::placed`] for every type, in one pass over the placements: a
+    /// card listing the types would otherwise walk them once per type.
+    pub(crate) fn placed_counts(&self) -> Vec<usize> {
+        let mut counts = vec![0usize; self.types.len()];
+        let types: Vec<usize> = if let Some(set) = &self.halo2 {
+            // Each class's first type, as `type_index` sums them.
+            let mut first = Vec::with_capacity(set.classes.len());
+            let mut sum = 0;
+            for class in &set.classes {
+                first.push(sum);
+                sum += class.permutations.len();
+            }
+            set.records
+                .iter()
+                .filter_map(|record| Some(first.get(record.class)? + record.permutation))
+                .collect()
+        } else if let Some(collection) = &self.halo_ce {
+            collection.instances.iter().map(|instance| instance.type_index).collect()
+        } else {
+            self.placements.iter().map(|placement| placement.type_index).collect()
+        };
+        for index in types {
+            if let Some(count) = counts.get_mut(index) {
+                *count += 1;
+            }
+        }
+        counts
+    }
+
+    /// How many the patch stands in all, from whichever game's placements
+    /// it keeps: Halo 2's records, Halo CE's instances or the later games'.
+    pub(crate) fn placed_total(&self) -> usize {
+        if let Some(set) = &self.halo2 {
+            return set.records.len();
+        }
+        if let Some(collection) = &self.halo_ce {
+            return collection.instances.len();
+        }
+        self.placements.len()
     }
 
     /// Whether type `index` has anything to draw.

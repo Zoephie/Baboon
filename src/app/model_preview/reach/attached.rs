@@ -64,6 +64,19 @@ pub(in crate::app::model_preview) fn read_reach_attached_features<
     );
     preview.gen3.screen_effects.extend(screens);
     super::super::gen3::effects::screen::add_screen_shader_materials(preview);
+    // The final composite's noise map, which only an area screen effect
+    // that adds bright or dark noise reads. Every object's screen effects
+    // come through here, held weapons' and variant children's too, so it is
+    // read once whichever of them first adds noise.
+    if preview.reach.screen_noise.is_none()
+        && preview
+            .gen3
+            .screen_effects
+            .iter()
+            .any(|effect| effect.adds_noise())
+    {
+        preview.reach.screen_noise = super::composite::read_reach_screen_noise(reader);
+    }
     preview
         .antennas
         .extend(super::super::reach::antennas::read_reach_antennas(

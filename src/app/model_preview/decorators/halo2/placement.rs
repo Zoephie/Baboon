@@ -17,7 +17,8 @@ use super::Halo2Set;
 pub(crate) struct Record {
     pub class: usize,
     pub permutation: usize,
-    /// Sixteenths of a turn.
+    /// Fifteenths of a turn: 15 is a whole turn, the same as 0, as
+    /// `sub_6AFBB0` decodes it.
     pub yaw: u8,
     /// Sevenths of the way from `tint 1` to `tint 2`.
     pub tint: u8,

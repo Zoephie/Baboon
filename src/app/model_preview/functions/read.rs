@@ -266,6 +266,15 @@ pub(crate) struct ObjectFunctions {
     pub(super) exports: Option<Arc<dyn TypeExporter>>,
 }
 
+impl ObjectFunctions {
+    /// Whether it holds nothing: no functions, no switches and no exporter,
+    /// as an attached object without Game Shaders is given.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.functions.is_empty() && self.switches.is_empty() && self.exports.is_none()
+    }
+}
+
 /// An object's functions, or none on a tag with no such block. An empty block
 /// still counts: its shaders can read what the object's type exports. `model`
 /// is the object's, whose damage info and variants some exports report.

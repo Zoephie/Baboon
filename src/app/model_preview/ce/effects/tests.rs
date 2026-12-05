@@ -212,3 +212,16 @@ fn spawned_effects_are_numbered_after_the_objects_own_without_a_copy() {
     let none: [i32; 0] = [];
     assert_eq!(super::sim::Chained::new(&none, &spawned).get(1), Some(&21));
 }
+
+/// A particle's effect carries its velocity per tick; what it makes inherits
+/// it per second, systems and particles alike.
+#[test]
+fn a_spawned_effect_hands_on_its_velocity_per_second() {
+    let spawn = super::place::CeSpawn {
+        scales: [1.0; 2],
+        color: [1.0; 3],
+        velocity: [0.1, 0.0, -0.2],
+    };
+    let [x, y, z] = spawn.velocity_per_second();
+    assert!((x - 3.0).abs() < 1e-4 && y == 0.0 && (z + 6.0).abs() < 1e-4);
+}

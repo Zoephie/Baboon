@@ -78,13 +78,10 @@ pub(crate) fn probe_lightmap_tint() -> [f32; 3] {
 /// many stops down, and the final composite brings it back.
 const HDR_TARGET_STOPS: f32 = 3.0;
 
-/// What the stops bring light down by: `2^HDR_TARGET_STOPS`.
-pub(in crate::app::model_preview) const HDR_DIVISOR: f32 = 8.0;
 
-/// `get_render_exposure` at the default `camera_fx_settings`' 0 stops and a
-/// white point of 1 (the 360's 0x8272B0F8; MCC's not located).
+/// Reach's `get_render_exposure` at the default `camera_fx_settings`' 0 stops
+/// and a white point of 1 (the 360's 0x8272B0F8; MCC's not located).
 pub(in crate::app::model_preview) const DEFAULT_RENDER_EXPOSURE: f32 = 1.0;
-use DEFAULT_RENDER_EXPOSURE as EXPOSURE;
 
 /// `globals\defaults\default.camera_fx_settings`' `self illum preferred` and
 /// `self illum scale`, both fixed.
@@ -96,7 +93,7 @@ const SELF_ILLUM_SCALE: f32 = 0.3;
 /// `setup_camera_fx_parameters` before the scene draws: `2^stops` up on the
 /// default's, with no adaptation.
 fn render_exposure(stops: f32) -> f32 {
-    EXPOSURE * 2f32.powf(stops)
+    DEFAULT_RENDER_EXPOSURE * 2f32.powf(stops)
 }
 
 /// `get_illum_render_scale` (the 360's 0x8272B198): self-illumination moves
@@ -152,6 +149,9 @@ mod tests {
     fn the_lit_target_is_three_stops_down_and_comes_back_up_by_as_much() {
         let dark = 2f32.powf(HDR_TARGET_STOPS);
         assert_eq!(dark, REACH_DARK_MULTIPLIER);
-        assert_eq!(EXPOSURE / dark * REACH_DARK_MULTIPLIER, EXPOSURE);
+        assert_eq!(
+            DEFAULT_RENDER_EXPOSURE / dark * REACH_DARK_MULTIPLIER,
+            DEFAULT_RENDER_EXPOSURE
+        );
     }
 }

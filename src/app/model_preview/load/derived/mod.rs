@@ -65,6 +65,16 @@ fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
     }
 }
 
+/// The layer a derived region draws on: collision and physics as the
+/// translucent overlays, whichever path (tag or ASS scene) built them.
+fn region_layer(region_name: &str) -> ModelPreviewLayer {
+    match region_name {
+        COLLISION_REGION => ModelPreviewLayer::Collision,
+        PHYSICS_REGION => ModelPreviewLayer::Physics,
+        _ => ModelPreviewLayer::Render,
+    }
+}
+
 /// Append `(position, normal)` triples — three per triangle, world units —
 /// as one region with one batch in `color`. The region gets a single
 /// `default` permutation, which is what makes the existing region list its
@@ -108,11 +118,7 @@ fn push_derived_batch(
         index_start,
         index_count: triples.len() as u32,
         flat_color: color,
-        layer: match region_name {
-            COLLISION_REGION => ModelPreviewLayer::Collision,
-            PHYSICS_REGION => ModelPreviewLayer::Physics,
-            _ => ModelPreviewLayer::Render,
-        },
+        layer: region_layer(region_name),
         outline: Default::default(),
         sort_position: None,
     });

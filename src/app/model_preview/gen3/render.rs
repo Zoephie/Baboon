@@ -311,9 +311,8 @@ impl<G: Gen3Game> GameRender for Gen3Pipeline<G> {
                 .draw_slot_batches(cx.gl, frame, cx.slot, &|core, material| {
                     core.gen3_material(frame, material).is_some()
                 });
-            let order = cx.frame.visible_batches.clone();
             let (state, game) = self.parts();
-            state.draw(cx.core, game, cx.gl, cx.frame, cx.slot, &order);
+            state.draw(cx.core, game, cx.gl, frame, cx.slot, &frame.visible_batches);
         }
     }
 

@@ -21,8 +21,8 @@ attached_feature!(values super::lights::H2PointLight, moves: |at| at.animates(),
 
 attached_feature!(values super::lights::H2GelLight, moves: |at| at.animates(), inputs: |at| vec![at.scale_name()]);
 
-// Halo 2's light volumes draw still at rest.
-attached_feature!(sprite super::light_volumes::H2LightVolume, moves: |_at| false, inputs: |at| at.input_names().into_iter().collect());
+// Halo 2's light volumes draw still at rest, unless an effect's event fades them.
+attached_feature!(sprite super::light_volumes::H2LightVolume, moves: |at| at.moves(), inputs: |at| at.input_names().into_iter().collect());
 
 attached_feature!(sprite super::contrails::H2ContrailAt, moves: |_at| true, inputs: |at| vec![at.scale_name()]);
 

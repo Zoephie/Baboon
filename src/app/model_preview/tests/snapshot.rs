@@ -3,6 +3,7 @@
 //! linearly, so two renders give each pixel's colour and cover.
 
 use super::super::harness::gl::headless_gl;
+use super::super::harness::kit::kit_source;
 use super::super::harness::shot::{SHOT_SIZE, Shot, ShotFrame, ShotOptions, shot_frame};
 use super::super::renderer::ModelGlRenderer;
 use crate::core::game::GameId;
@@ -10,30 +11,17 @@ use crate::core::source::TagSource;
 use std::sync::Arc;
 
 /// An object of each game whose kit is set, and its kind.
-const MODELS: &[(&str, GameId, &str, &str)] = &[
-    ("BLAM_TEST_HCEEK", GameId::HaloCe, "vehicles\\scorpion\\scorpion", "vehicle"),
-    ("BLAM_TEST_HCEEK", GameId::HaloCe, "characters\\cyborg\\cyborg", "biped"),
-    ("BLAM_TEST_H2EK", GameId::Halo2, "objects\\characters\\masterchief\\masterchief", "biped"),
-    ("BLAM_TEST_H3EK", GameId::Halo3, "objects\\characters\\masterchief\\masterchief", "biped"),
-    ("BLAM_TEST_HREK", GameId::HaloReach, "objects\\characters\\spartans\\spartans", "biped"),
-    ("BLAM_TEST_HREK", GameId::HaloReach, "objects\\vehicles\\human\\warthog\\warthog", "vehicle"),
-    ("BLAM_TEST_H4EK", GameId::Halo4, "objects\\characters\\storm_masterchief\\storm_masterchief", "biped"),
+const MODELS: &[(GameId, &str, &str)] = &[
+    (GameId::HaloCe, "vehicles\\scorpion\\scorpion", "vehicle"),
+    (GameId::HaloCe, "characters\\cyborg\\cyborg", "biped"),
+    (GameId::Halo2, "objects\\characters\\masterchief\\masterchief", "biped"),
+    (GameId::Halo3, "objects\\characters\\masterchief\\masterchief", "biped"),
+    (GameId::HaloReach, "objects\\characters\\spartans\\spartans", "biped"),
+    (GameId::HaloReach, "objects\\vehicles\\human\\warthog\\warthog", "vehicle"),
+    (GameId::Halo4, "objects\\characters\\storm_masterchief\\storm_masterchief", "biped"),
     // A hologram: its own surface, bloom and combine.
-    ("BLAM_TEST_H4EK", GameId::Halo4, "objects\\characters\\storm_cortana\\storm_cortana", "biped"),
+    (GameId::Halo4, "objects\\characters\\storm_cortana\\storm_cortana", "biped"),
 ];
-
-/// The kit source for `variable`'s game, when it is set.
-fn source(variable: &str, game: GameId) -> Option<TagSource> {
-    let Ok(root) = std::env::var(variable) else {
-        eprintln!("skipping {game:?}: {variable} is not set");
-        return None;
-    };
-    Some(TagSource::LooseFolder {
-        root: root.into(),
-        game: Some(game),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
-    })
-}
 
 fn shot(model: &str, kind: &str, shaders: bool) -> Shot {
     Shot { model: model.to_owned(), shaders, lights: true, yaw: 0.6, pitch: 0.25, kind: Some(kind.to_owned()) }
@@ -79,8 +67,8 @@ fn every_games_frame_is_linear_in_its_background() {
     let size = SHOT_SIZE.map(|edge| edge as i32);
     let mut ran = 0;
     let mut failures = Vec::new();
-    for (variable, game, model, kind) in MODELS {
-        let Some(source) = source(variable, *game) else { continue };
+    for (game, model, kind) in MODELS {
+        let Some(source) = kit_source(*game) else { continue };
         for shaders in [false, true] {
             let mut options = ShotOptions::new(*game);
             options.bloom = true;
@@ -128,7 +116,7 @@ fn every_games_frame_is_linear_in_its_background() {
 /// Halo 3's Master Chief, whose bloom spreads past his outline: the snapshot
 /// of him, with `bloom` on or off, and his renders on black and white.
 fn halo_3_chief(bloom: bool) -> Option<(crate::app::model_preview::snapshot::SnapshotImage, Vec<f32>, Vec<f32>)> {
-    let source = source("BLAM_TEST_H3EK", GameId::Halo3)?;
+    let source = kit_source(GameId::Halo3)?;
     let size = SHOT_SIZE.map(|edge| edge as i32);
     let mut options = ShotOptions::new(GameId::Halo3);
     options.bloom = bloom;
@@ -136,7 +124,13 @@ fn halo_3_chief(bloom: bool) -> Option<(crate::app::model_preview::snapshot::Sna
     let ShotFrame { frame, .. } = shot_frame(&source, &shot("objects\\characters\\masterchief\\masterchief", "biped", true), &options);
     let gl = Arc::new(headless_gl());
     let mut renderer = ModelGlRenderer::new(&gl).unwrap();
-    let request = crate::app::model_preview::snapshot::SnapshotRequest::new(frame.clone(), size, Vec::new(), size.map(|edge| edge as f32), 1.0);
+    let request = crate::app::model_preview::snapshot::SnapshotRequest::new(
+        frame.clone(),
+        size,
+        Vec::new(),
+        size.map(|edge| edge as f32),
+        1.0,
+    );
     let image = unsafe { super::super::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot");
     let [black, white] = [(0.0, false), (1.0, true)].map(|(background, held)| unsafe {
         super::super::renderer::draw_floats(&gl, &mut renderer, &frame, size, background, held)
@@ -270,8 +264,8 @@ fn after(source: &TagSource, game: GameId, model: &str, kind: &str, next: f32, b
 fn a_snapshot_leaves_the_simulations_where_the_frame_on_screen_left_them() {
     let mut ran = 0;
     let mut moving = 0;
-    for (variable, game, model, kind) in MODELS {
-        let Some(source) = source(variable, *game) else { continue };
+    for (game, model, kind) in MODELS {
+        let Some(source) = kit_source(*game) else { continue };
         let plain = after(&source, *game, model, kind, 1.6, Between::Nothing);
         let snapped = after(&source, *game, model, kind, 1.6, Between::Snapshot);
         let label = format!("{game:?} {model}");
@@ -294,8 +288,8 @@ fn a_snapshot_leaves_the_simulations_where_the_frame_on_screen_left_them() {
 #[test]
 fn the_snapshots_render_is_the_viewports_frame() {
     let size = SHOT_SIZE.map(|edge| edge as i32);
-    for (variable, game, model, kind) in MODELS {
-        let Some(source) = source(variable, *game) else { continue };
+    for (game, model, kind) in MODELS {
+        let Some(source) = kit_source(*game) else { continue };
         for shaders in [false, true] {
             let mut options = ShotOptions::new(*game);
             options.time = 1.5;
@@ -308,6 +302,9 @@ fn the_snapshots_render_is_the_viewports_frame() {
             let gl = Arc::new(headless_gl());
             let mut renderer = ModelGlRenderer::new(&gl).unwrap();
             let floats = unsafe { super::super::renderer::draw_floats(&gl, &mut renderer, &frame, size, 0.0, false) };
+            // `zip` stops at the shorter side, so an empty or short draw would compare nothing and pass.
+            assert!(!viewport.is_empty(), "{game:?} {model} shaders {shaders}: the viewport drew nothing");
+            assert_eq!(floats.len(), viewport.len(), "{game:?} {model} shaders {shaders}: the two draws differ in size");
             let worst = viewport
                 .iter()
                 .zip(&floats)
@@ -326,7 +323,7 @@ fn the_snapshots_render_is_the_viewports_frame() {
 /// over an empty corner of the viewport is there in its own colour, whole.
 #[test]
 fn the_snapshot_has_the_helpers_shown_over_the_frame() {
-    let Some(source) = source("BLAM_TEST_H3EK", GameId::Halo3) else { return };
+    let Some(source) = kit_source(GameId::Halo3) else { return };
     let size = SHOT_SIZE.map(|edge| edge as i32);
     let mut options = ShotOptions::new(GameId::Halo3);
     options.time = 1.5;
@@ -369,7 +366,10 @@ fn the_snapshot_has_the_helpers_shown_over_the_frame() {
 }
 
 /// A snapshot of `frame` at `size`.
-fn snapshot_of(frame: &crate::app::model_preview::frame::ModelGpuFrame, size: [i32; 2]) -> crate::app::model_preview::snapshot::SnapshotImage {
+fn snapshot_of(
+    frame: &crate::app::model_preview::frame::ModelGpuFrame,
+    size: [i32; 2],
+) -> crate::app::model_preview::snapshot::SnapshotImage {
     let gl = Arc::new(headless_gl());
     let mut renderer = ModelGlRenderer::new(&gl).unwrap();
     let request = crate::app::model_preview::snapshot::SnapshotRequest::new(
@@ -412,8 +412,8 @@ fn halved(image: &crate::app::model_preview::snapshot::SnapshotImage) -> Vec<[f3
 fn a_snapshot_at_twice_the_size_is_the_same_picture() {
     let size = SHOT_SIZE.map(|edge| edge as i32);
     let mut failures = Vec::new();
-    for (variable, game, model, kind) in MODELS {
-        let Some(source) = source(variable, *game) else { continue };
+    for (game, model, kind) in MODELS {
+        let Some(source) = kit_source(*game) else { continue };
         for shaders in [false, true] {
             let mut options = ShotOptions::new(*game);
             options.time = 1.5;
@@ -430,6 +430,11 @@ fn a_snapshot_at_twice_the_size_is_the_same_picture() {
                         .map(|png| png.save(folder.join(format!("{name}_{suffix}.png"))));
                 }
             }
+            // An empty or wrongly sized image would make the mean NaN and the
+            // glow sums zero, which passes.
+            let what = format!("{game:?} {model} shaders {shaders}");
+            assert_eq!((one.width, one.height), (size[0] as usize, size[1] as usize), "{what}: 1x size");
+            assert_eq!((two_whole.width, two_whole.height), (2 * one.width, 2 * one.height), "{what}: 2x size");
             let two = halved(&two_whole);
             let premultiplied = |at: usize| {
                 let alpha = one.rgba[at * 4 + 3] as f32 / 255.0;
@@ -473,8 +478,8 @@ fn a_snapshot_at_twice_the_size_is_the_same_picture() {
 fn a_snapshot_drawn_in_tiles_is_the_snapshot_drawn_whole() {
     let size = SHOT_SIZE.map(|edge| edge as i32 * 2);
     let mut failures = Vec::new();
-    for (variable, game, model, kind) in MODELS {
-        let Some(source) = source(variable, *game) else { continue };
+    for (game, model, kind) in MODELS {
+        let Some(source) = kit_source(*game) else { continue };
         for shaders in [false, true] {
             let mut options = ShotOptions::new(*game);
             options.time = 1.5;
@@ -494,17 +499,26 @@ fn a_snapshot_drawn_in_tiles_is_the_snapshot_drawn_whole() {
                     .expect("a snapshot")
             };
             let (whole, tiled) = (draw(16384), draw(1024));
+            let label = format!("{game:?} {model} shaders {shaders}");
+            // `zip` truncates, and an empty pair makes the mean NaN, which
+            // passes every bound below.
+            let wanted = (size[0] as usize, size[1] as usize);
+            assert_eq!((whole.width, whole.height), wanted, "{label}: whole size");
+            assert_eq!((tiled.width, tiled.height), wanted, "{label}: tiled size");
+            assert_eq!(tiled.rgba.len(), whole.rgba.len(), "{label}: tiled bytes");
             let differences: Vec<u8> = whole.rgba.iter().zip(&tiled.rgba).map(|(a, b)| a.abs_diff(*b)).collect();
             let mean = differences.iter().map(|&d| d as f64).sum::<f64>() / differences.len() as f64;
             let worst = differences.iter().copied().max().unwrap_or(0);
-            let label = format!("{game:?} {model} shaders {shaders}");
             // Where the differences are: on the tiles' seams, or anywhere.
             let tiles = super::super::renderer::snapshot_tiles(size, 1024, 64).unwrap();
             let on_seam = |x: i32, y: i32| {
                 tiles.iter().any(|tile| {
                     let [kx, ky, kw, kh] = tile.kept;
                     let near = |a: i32, b: i32| (a - b).abs() <= 2;
-                    (near(x, kx) && kx > 0) || (near(y, ky) && ky > 0) || (near(x, kx + kw) && kx + kw < size[0]) || (near(y, ky + kh) && ky + kh < size[1])
+                    (near(x, kx) && kx > 0)
+                        || (near(y, ky) && ky > 0)
+                        || (near(x, kx + kw) && kx + kw < size[0])
+                        || (near(y, ky + kh) && ky + kh < size[1])
                 })
             };
             let (mut big, mut big_on_seams) = (0, 0);

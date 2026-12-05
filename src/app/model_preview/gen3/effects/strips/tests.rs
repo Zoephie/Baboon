@@ -1,6 +1,6 @@
 use super::super::super::super::gen3::pipeline::{stops_alt_exposure, stops_exposure};
 use super::super::super::super::{TagSource, load_referenced_tag_from_source};
-use super::super::super::pipeline::EXPOSURE as FIXED_EXPOSURE;
+use super::super::super::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use super::super::super::shaders::Gen3Blend;
 use super::contrail::RunningContrail;
 use super::geometry::*;
@@ -414,6 +414,21 @@ fn reach_holds_a_contrails_emission_rate_down() {
     };
     assert_eq!(laid(&reach_look(None)), 1, "only the tip");
     assert_eq!(laid(&look(None)), 5);
+}
+
+/// Halo 3 leaves the emission rate uncapped, so a long step can owe more
+/// profiles than an `f32` counts down by ones: the count stops once the
+/// contrail is full, as every profile after would be refused.
+#[test]
+fn an_uncapped_rate_over_a_long_step_stops_once_the_contrail_is_full() {
+    let contrail = contrail(1.0e9, 10.0);
+    let mut running = RunningContrail {
+        initialized: true,
+        ..Default::default()
+    };
+    running.pulse(&contrail, &look(None), &StripState::default(), [1.0, 0.0, 0.0], 1.0);
+    assert_eq!(running.profiles.len(), MOST_PROFILES);
+    assert!(running.accumulator < 1.0, "{}", running.accumulator);
 }
 
 fn reach_kit() -> Option<TagSource> {

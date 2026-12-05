@@ -110,7 +110,7 @@ impl H4Game {
                 else {
                     continue;
                 };
-                let linked = state.with_program(core, gl, &pass, |_, this, program| {
+                let _ = state.with_program(core, gl, &pass, |_, this, program| {
                     gl.blend_equation(match light.blend() {
                         H4LightBlend::Add => glow::FUNC_ADD,
                         H4LightBlend::Subtract => glow::FUNC_REVERSE_SUBTRACT,
@@ -158,9 +158,6 @@ impl H4Game {
                     });
                     gl.draw_arrays(glow::TRIANGLES, 0, 3);
                 });
-                if linked.is_none() {
-                    continue;
-                }
             }
             Gen3State::end_screen_lights(gl);
         }

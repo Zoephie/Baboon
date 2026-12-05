@@ -135,7 +135,9 @@ pub(crate) struct H4LensFlare {
     pub(super) near_fade: [f32; 2],
     /// `near fade distance`, `far fade distance`.
     pub(super) far_fade: [f32; 2],
-    pub(super) occlusion_reflection: usize,
+    /// The reflection the occlusion patch is sized by, as an index into
+    /// the reflections kept; `None` when the tag's own was left out.
+    pub(super) occlusion_reflection: Option<usize>,
     pub(super) occlusion_offset: f32,
     pub(super) offset_direction: OcclusionOffset,
     pub(super) inner_scale: f32,
@@ -172,6 +174,17 @@ fn block_function(root: TagStruct<'_>, block: &str) -> Option<Arc<TagFunction>> 
     tag_function_at(&first, "function").map(Arc::new)
 }
 
+/// The kept reflection a tag reflection index names: a negative index is the
+/// first, one past the tag's reflections stays past them (the draw then takes
+/// the last, as the game does), and one that was left out names none.
+pub(super) fn kept_reflection(kept: &[Option<usize>], index: i128) -> Option<usize> {
+    let index = usize::try_from(index.max(0)).unwrap_or(usize::MAX);
+    match kept.get(index) {
+        Some(place) => *place,
+        None => Some(usize::MAX),
+    }
+}
+
 pub(crate) fn read_h4_lens_flare(reader: &TagReader, path: &str) -> Option<H4LensFlare> {
     let tag = reader.load(path, "lens_flare", *b"lens").ok()?;
     let root = tag.root();
@@ -182,7 +195,11 @@ pub(crate) fn read_h4_lens_flare(reader: &TagReader, path: &str) -> Option<H4Len
         .filter(|path| !path.is_empty());
     let mut images: Vec<(String, i16, Gen3Bitmap)> = Vec::new();
     let mut reflections = Vec::new();
+    // Each tag reflection's place among those kept, so the tag's occlusion
+    // index still names the reflection it meant once some are left out.
+    let mut kept: Vec<Option<usize>> = Vec::new();
     for reflection in elements(root, "reflections") {
+        kept.push(None);
         let curve = |name: &str| {
             reflection
                 .descend(name)
@@ -195,7 +212,19 @@ pub(crate) fn read_h4_lens_flare(reader: &TagReader, path: &str) -> Option<H4Len
         let Some(path) = override_map.or_else(|| bitmap.clone()) else {
             continue;
         };
-        let index = reflection.read_int_any("bitmap index").unwrap_or(0) as i16;
+        // The curves first, so a reflection left out for want of one leaves
+        // no bitmap behind that nothing draws.
+        let (Some(radius), Some(scale_x), Some(scale_y), Some(brightness)) = (
+            curve("radius curve"),
+            curve("scale curve X"),
+            curve("scale curve Y"),
+            curve("brightness curve"),
+        ) else {
+            continue;
+        };
+        let Ok(index) = i16::try_from(reflection.read_int_any("bitmap index").unwrap_or(0)) else {
+            continue;
+        };
         let image = match images
             .iter()
             .position(|(known, at, _)| *known == path && *at == index)
@@ -209,14 +238,6 @@ pub(crate) fn read_h4_lens_flare(reader: &TagReader, path: &str) -> Option<H4Len
                 images.push((path, index, read));
                 images.len() - 1
             }
-        };
-        let (Some(radius), Some(scale_x), Some(scale_y), Some(brightness)) = (
-            curve("radius curve"),
-            curve("scale curve X"),
-            curve("scale curve Y"),
-            curve("brightness curve"),
-        ) else {
-            continue;
         };
         let color = match curve("color curve") {
             Some(curve) => H4ReflectionColor::Curve(curve),
@@ -240,6 +261,9 @@ pub(crate) fn read_h4_lens_flare(reader: &TagReader, path: &str) -> Option<H4Len
             modulation: reflection.read_real("modulation factor").unwrap_or(0.0),
             tint_power: reflection.read_real("tint power").unwrap_or(0.0),
         });
+        if let Some(place) = kept.last_mut() {
+            *place = Some(reflections.len() - 1);
+        }
     }
     if reflections.is_empty() {
         return None;
@@ -253,10 +277,10 @@ pub(crate) fn read_h4_lens_flare(reader: &TagReader, path: &str) -> Option<H4Len
             real("near fade end distance"),
         ],
         far_fade: [real("near fade distance"), real("far fade distance")],
-        occlusion_reflection: root
-            .read_int_any("occlusion reflection index")
-            .unwrap_or(0)
-            .max(0) as usize,
+        occlusion_reflection: kept_reflection(
+            &kept,
+            root.read_int_any("occlusion reflection index").unwrap_or(0),
+        ),
         occlusion_offset: real("occlusion offset distance"),
         offset_direction: OcclusionOffset::read(root),
         inner_scale: real("occlusion inner radius scale"),

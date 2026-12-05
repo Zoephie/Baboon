@@ -113,12 +113,10 @@ fn read_reach_antenna<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
     };
     let image_index = image_index.unwrap_or(0);
     let image = decode_image(reader, &bitmap_path, SamplerKind::Texture2D, image_index)?;
-    let gen3_bitmap = read_gen3_bitmap(
-        reader,
-        &bitmap_path,
-        image_index as i16,
-        SamplerKind::Texture2D,
-    );
+    // An image past what an `i16` can name is no image the card can read.
+    let gen3_bitmap = i16::try_from(image_index).ok().and_then(|index| {
+        read_gen3_bitmap(reader, &bitmap_path, index, SamplerKind::Texture2D)
+    });
     let (place, node) = frame(marker);
     Some(Antenna {
         node,

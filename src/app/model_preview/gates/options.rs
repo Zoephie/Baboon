@@ -9528,8 +9528,15 @@ fn read_both(
             // A struct can hold several fields of one name (a shader's own
             // `flags` beside its kind's); the one with the option is read.
             // `name#n` is the nth field of that name.
+            // A `#n` that is not a number is a mistake in the table, not a
+            // reason to fall back to the name search.
             let (path, nth) = match path.split_once('#') {
-                Some((name, n)) => (name, n.parse::<usize>().ok()),
+                Some((name, n)) => (
+                    name,
+                    Some(n.parse::<usize>().unwrap_or_else(|_| {
+                        panic!("option row path {name}#{n}: `#` takes a field ordinal")
+                    })),
+                ),
                 None => (path, None),
             };
             let named: Vec<_> = holder
@@ -9540,8 +9547,8 @@ fn read_both(
                 Some(n) => named.get(n).copied(),
                 None => named
                     .iter()
-                    .find(|field| row.labels().any(|label| field.flag(label).is_some()))
-                    .or(named.first())
+                    .find(|field| row.labels().any(|label| field.option_index(label).is_some()))
+                    .or_else(|| named.first())
                     .copied(),
             };
             let Some(field) = field else {
@@ -9595,10 +9602,13 @@ fn read_both(
                 Old::Value(_) => old,
                 Old::Prefix(_) => false,
             };
-            let label = row.labels().find(|label| field.flag(label).is_some());
-            let found = label
-                .and_then(|label| field.flag(label))
-                .map(|option| option.bit() + u32::from(row.after));
+            // `option_index` covers flags and enums alike; `flag` is for flags
+            // fields only, and enum rows read a value index, not a bit.
+            let named_option = row
+                .labels()
+                .find_map(|label| field.option_index(label).map(|index| (label, index)));
+            let label = named_option.map(|(label, _)| label);
+            let found = named_option.map(|(_, index)| index + u32::from(row.after));
             let set = |index: u32| {
                 options
                     .get(index as usize)
@@ -9630,6 +9640,21 @@ fn read_both(
     }
 }
 
+/// What one row of [`OPTION_ROWS`] found over its group's tags.
+#[derive(Clone, Default)]
+struct RowTally {
+    /// Tags that hold the row's field at all.
+    tags: usize,
+    /// Elements read, across those tags.
+    reads: usize,
+    /// Tags where the name and the number read differently.
+    disagree: Vec<String>,
+    /// Tags that hold the bit or value but whose list lacks the name.
+    missing: Vec<String>,
+    /// The other options the name resolves to.
+    elsewhere: Vec<u32>,
+}
+
 /// G-opt: each option in [`OPTION_ROWS`] reads the same by name as by number
 /// over every tag of its group in its kit, and its name is in the list of
 /// every tag that holds its bit or value. For a bit, "by number" is the raw
@@ -9656,19 +9681,11 @@ fn gate_options() {
             .iter()
             .filter(|row| row.kit == kit && row.extension == extension)
             .collect();
-        // Per row: tags, elements, disagreeing tags, tags missing the name,
-        // and the other options the name resolves to.
-        let mut tallies = vec![
-            (
-                0usize,
-                0usize,
-                Vec::<String>::new(),
-                Vec::<String>::new(),
-                Vec::<u32>::new()
-            );
-            rows.len()
-        ];
+        let mut tallies = vec![RowTally::default(); rows.len()];
         let suffix = format!(".{extension}");
+        // Tags that will not read or decode are counted and named, so a
+        // layout change that breaks some of a group shows as lost coverage.
+        let mut unread: Vec<String> = Vec::new();
         for entry in walkdir::WalkDir::new(&root)
             .into_iter()
             .filter_map(Result::ok)
@@ -9678,6 +9695,7 @@ fn gate_options() {
                 continue;
             }
             let Ok(bytes) = std::fs::read(path) else {
+                unread.push(path.display().to_string());
                 continue;
             };
             // A classic tag's layout follows its header's group, which Halo 2
@@ -9685,6 +9703,7 @@ fn gate_options() {
             let group = blam_tags::classic::ClassicHeader::parse(&bytes)
                 .map_or(0, |(header, _)| u32::from_be_bytes(header.group_tag));
             let Ok(tag) = read_tag_from_bytes(&bytes, Some(game), Some(&definitions), group) else {
+                unread.push(path.display().to_string());
                 continue;
             };
             let name = path
@@ -9698,24 +9717,34 @@ fn gate_options() {
                 if read.is_empty() {
                     continue;
                 }
-                tally.0 += 1;
-                tally.1 += read.len();
+                tally.tags += 1;
+                tally.reads += read.len();
                 for (old, named) in &read {
                     match named {
-                        Named::Missing => tally.3.push(name.clone()),
-                        Named::Elsewhere(index) if !tally.4.contains(index) => tally.4.push(*index),
-                        Named::Elsewhere(_) => {}
-                        Named::Read(named) if named != old => tally.2.push(name.clone()),
-                        Named::Read(_) => {}
+                        Named::Missing => tally.missing.push(name.clone()),
+                        Named::Elsewhere(index) if !tally.elsewhere.contains(index) => {
+                            tally.elsewhere.push(*index);
+                        }
+                        Named::Read(named) if named != old => tally.disagree.push(name.clone()),
+                        _ => {}
                     }
                 }
-                tally.2.dedup();
-                tally.3.dedup();
+                tally.disagree.dedup();
+                tally.missing.dedup();
             }
         }
-        for (row, (tags, elements, disagree, missing, elsewhere)) in rows.iter().zip(&tallies) {
+        if !unread.is_empty() {
             eprintln!(
-                "{game:?} {extension} {} {:?} {:?}: {tags} tags, {elements} reads, {} disagree, {} missing, elsewhere {elsewhere:?}",
+                "{game:?} {extension}: {} tags would not read or decode, such as {}",
+                unread.len(),
+                unread.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+            );
+        }
+        for (row, tally) in rows.iter().zip(&tallies) {
+            let RowTally { tags, reads, disagree, missing, elsewhere } = tally;
+            eprintln!(
+                "{game:?} {extension} {} {:?} {:?}: {tags} tags, {reads} reads, \
+                 {} disagree, {} missing, elsewhere {elsewhere:?}",
                 row.path,
                 row.old,
                 row.name,
@@ -9744,8 +9773,15 @@ fn gate_options() {
                 .any(fired)
             {
                 failures.push(format!(
-                    "{game:?} {extension} {} {:?} {:?}: {tags} tags; disagree {} ({}); missing {} ({}); resolves to {elsewhere:?}",
-                    row.path, row.old, row.name, disagree.len(), first(disagree), missing.len(), first(missing)
+                    "{game:?} {extension} {} {:?} {:?}: {tags} tags; disagree {} ({}); \
+                     missing {} ({}); resolves to {elsewhere:?}",
+                    row.path,
+                    row.old,
+                    row.name,
+                    disagree.len(),
+                    first(disagree),
+                    missing.len(),
+                    first(missing)
                 ));
             }
         }

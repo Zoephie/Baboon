@@ -42,10 +42,9 @@ pub(in crate::app::model_preview) fn draw_loading_section_body(ui: &mut Ui, heig
 }
 
 /// Draw the panel's cards, and loading rings where the sidebar's will be,
-/// before any model parsing
-/// begins. The post-pane worker hook starts the actual build after this
-/// frame, so a tab switch never has to wait for a complex render model or BSP
-/// to be walked.
+/// before any model parsing begins. The post-pane worker hook starts the
+/// actual build after this frame, so a tab switch never has to wait for a
+/// complex render model or BSP to be walked.
 pub(in crate::app::model_preview) fn draw_model_preview_loading_shells(
     ui: &mut Ui,
     rects: &PanelRects,
@@ -124,7 +123,6 @@ pub(in crate::app) fn draw_model_preview_section_with_header_wrap(
     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
         let width = ui.available_width().max(1.0);
         let animation_header = title == "Animation Player";
-        // Cards whose header holds a picker and controls after the title.
         // Cards whose header holds a picker and controls after the title; an
         // untitled card's start at its left.
         let leading_header = animation_header

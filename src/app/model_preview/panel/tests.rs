@@ -233,18 +233,11 @@ fn variant_row_keeps_save_and_delete_beside_the_picker() {
 #[test]
 fn setup_card_header_wraps_its_controls_under_the_title_when_narrow() {
     use crate::app::editor::fields::{BoxPart, draw_foundation_box};
-    let data = model_preview_data(
-        String::new(),
-        String::new(),
-        RenderModelPreview::default(),
-        Vec::new(),
-    );
     let mut wrapped_at = Vec::new();
     for width in [MIN_MODEL_SETUP_WIDTH, 300.0, 360.0, 520.0, 900.0] {
         let context = egui::Context::default();
         context.set_fonts(foundation_fonts());
         context.set_global_style(foundation_style());
-        let mut state = ModelPreviewState::default();
         let (mut card, mut controls, mut reset) = (
             egui::Rect::NOTHING,
             egui::Rect::NOTHING,
@@ -272,7 +265,6 @@ fn setup_card_header_wraps_its_controls_under_the_title_when_narrow() {
                                     BoxPart::Controls => {
                                         // A picker between arrows, as a
                                         // header's controls might be.
-                                        let _ = (&data, &mut state);
                                         ui.add_sized(
                                             Vec2::new(24.0, BUTTON_HEIGHT),
                                             egui::Button::new("<"),
@@ -1633,22 +1625,34 @@ fn halo_ce_effects_reset_forgets_this_objects_plays() {
 fn effects_and_functions_reset_their_own_inputs() {
     use super::functions::{held_inputs, release_inputs};
     let mut state = ModelPreviewState::default();
-    let events = ["fire"];
+    let (events, sliders) = (["fire"], ["speed"]);
     state.function_inputs.insert(7, "fire", 1.0);
     state.function_inputs.insert(7, "speed", 0.3);
     state.function_inputs.insert(8, "fire", 1.0);
-    assert!(held_inputs(&state, 7, &events, true));
-    assert!(held_inputs(&state, 7, &events, false));
-    release_inputs(&mut state, 7, &events, true);
-    assert!(!held_inputs(&state, 7, &events, true));
+    assert!(held_inputs(&state, 7, &events));
+    assert!(held_inputs(&state, 7, &sliders));
+    release_inputs(&mut state, 7, &events);
+    assert!(!held_inputs(&state, 7, &events));
     assert!(
-        held_inputs(&state, 7, &events, false),
+        held_inputs(&state, 7, &sliders),
         "the slider went with the effect"
     );
     assert!(state.function_inputs.contains(8, "fire"));
-    release_inputs(&mut state, 7, &events, false);
-    assert!(!held_inputs(&state, 7, &events, false));
+    release_inputs(&mut state, 7, &sliders);
+    assert!(!held_inputs(&state, 7, &sliders));
     assert_eq!(state.function_inputs.len(), 1);
+}
+
+/// A name an earlier load set, carried through a reload into geometry that
+/// reads no such input, lights neither card's Reset: no row shows it.
+#[test]
+fn a_carried_input_no_row_shows_leaves_the_cards_at_rest() {
+    use super::functions::held_inputs;
+    let mut state = ModelPreviewState::default();
+    let (events, sliders) = (["fire"], ["speed"]);
+    state.function_inputs.insert(7, "old_weapon_heat", 0.8);
+    assert!(!held_inputs(&state, 7, &events));
+    assert!(!held_inputs(&state, 7, &sliders), "the carried name has no slider here");
 }
 
 /// A region's permutations are a dropdown: it opens on a search field that
@@ -2503,7 +2507,7 @@ fn posing_with_the_armature_hidden_still_takes_a_joint() {
     };
     let data = model_preview_data("test".into(), "test".into(), preview, vec![]);
     let mut state = ModelPreviewState::default();
-    // As the mode menu's Pose leaves them: posing, the joints shown.
+    // Posing, with the joints hidden.
     state.pose.on = true;
     state.show_armature = false;
     let context = egui::Context::default();
@@ -2672,4 +2676,34 @@ fn the_preview_header_never_overlaps_itself() {
             }
         }
     }
+}
+
+/// A still page (the held one, drawn disabled while the next model loads)
+/// shows the old model's regions without adding them to the live
+/// selections; drawn live, the same rows do.
+#[test]
+fn a_still_page_adds_nothing_to_the_live_region_selections() {
+    let preview = RenderModelPreview {
+        regions: vec![RenderModelPreviewRegion {
+            name: "old_region".into(),
+            permutations: vec!["base".into()],
+        }],
+        ..RenderModelPreview::default()
+    };
+    let data = model_preview_data(String::new(), String::new(), preview, Vec::new());
+    let drawn = |enabled: bool| {
+        let context = egui::Context::default();
+        let mut state = ModelPreviewState::default();
+        let _ = crate::app::run_ui_test(&context, egui::RawInput::default(), |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    let mut rows = super::rows::CardRows::default();
+                    draw_variant_controls(ui, &data, &mut state, &mut rows);
+                });
+            });
+        });
+        state.region_selections
+    };
+    assert!(drawn(false).is_empty(), "the still page wrote a selection");
+    assert!(drawn(true).contains_key("old_region"));
 }

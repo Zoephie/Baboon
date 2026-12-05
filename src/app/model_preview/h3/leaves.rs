@@ -10,7 +10,7 @@ use super::super::cloth::{SharedWind, away_from_pole, turned_about};
 use super::super::common::fields::{elements, object_block};
 use super::super::effects::marker_name;
 use super::super::gen3::materials::read_gen3_bitmap;
-use super::super::gen3::pipeline::EXPOSURE as FIXED_EXPOSURE;
+use super::super::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use super::super::gen3::shaders::Gen3Blend;
 use super::super::particles::{ParticleCorner, SpriteShader};
 use super::super::{RenderModelPreviewMarker, TagReader, frame_steps, resume_point};
@@ -135,7 +135,7 @@ fn unpacked(words: [i16; 4]) -> [[f32; 3]; 3] {
 }
 
 /// `normals_interpolate`.
-pub(in crate::app::model_preview) fn normals_between(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+fn normals_between(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let angle = dot(a, b).clamp(-1.0, 1.0).acos();
     let (from, axis, by) = if t <= 0.5 {
         (a, cross(a, b), angle * t)
@@ -449,7 +449,11 @@ impl RunningLeaves {
             let Some(leaf) = slot else {
                 continue;
             };
-            let kind = &system.types[leaf.kind];
+            // The kind was the system's when the leaf fell; a system swapped
+            // under it since may have fewer.
+            let Some(kind) = system.types.get(leaf.kind) else {
+                continue;
+            };
             let mut axes = unpacked(leaf.orientation);
             let place = system.place_of(leaf.position);
             let facing = unit_or_unchanged(leaf.velocity);
@@ -606,7 +610,11 @@ impl H3LeafField {
             let Some(leaf) = leaf else {
                 continue;
             };
-            let kind = &system.types[leaf.kind];
+            // The kind was the system's when the leaf fell; a system swapped
+            // under it since may have fewer.
+            let Some(kind) = system.types.get(leaf.kind) else {
+                continue;
+            };
             let axes = unpacked(leaf.orientation);
             let place = system.place_of(leaf.position);
             let mut random = (at as u32).wrapping_mul(2_362_187);
@@ -620,18 +628,16 @@ impl H3LeafField {
             } else {
                 0.02
             };
-            let places: Vec<[f32; 3]> = VERTICES
-                .iter()
-                .map(|[y, z]| {
-                    let depth = (next() * 2.0 - 1.0) * size * DEPTH_OF_WIDTH;
-                    std::array::from_fn(|axis| {
-                        place[axis]
-                            + axes[0][axis] * depth
-                            + axes[1][axis] * y * size
-                            + axes[2][axis] * z * size
-                    })
+            // An array, mapped in order so the random draws come as before.
+            let places: [[f32; 3]; VERTICES.len()] = VERTICES.map(|[y, z]| {
+                let depth = (next() * 2.0 - 1.0) * size * DEPTH_OF_WIDTH;
+                std::array::from_fn(|axis| {
+                    place[axis]
+                        + axes[0][axis] * depth
+                        + axes[1][axis] * y * size
+                        + axes[2][axis] * z * size
                 })
-                .collect();
+            });
             let [left, right, top, bottom] = kind.bounds;
             for corner in TRIANGLES.iter().flatten() {
                 let [y, z] = VERTICES[*corner];
@@ -687,17 +693,17 @@ mod tests {
         }
     }
 
-    fn run(system: &Arc<H3LeavesAt>, seconds: f32) -> H3LeafField {
+    /// A fresh field brought to time 0, which replays its pre-roll.
+    fn run(system: &Arc<H3LeavesAt>) -> H3LeafField {
         let mut field = H3LeafField::default();
         field.advance(std::slice::from_ref(system), 0.0);
-        field.advance(std::slice::from_ref(system), seconds);
         field
     }
 
     #[test]
     fn leaves_let_go_near_their_point_and_fall() {
         let system = Arc::new(system());
-        let field = run(&system, 0.0);
+        let field = run(&system);
         let leaves: Vec<_> = field.running[0].leaves.iter().flatten().collect();
         assert!(!leaves.is_empty());
         assert!(
@@ -731,16 +737,20 @@ mod tests {
         assert_eq!(running.leaves.iter().flatten().count(), 0);
     }
 
+    /// Any word lands inside the cylinder, so being inside proves nothing:
+    /// what shows the physics ran is a leaf come down to its floor.
     #[test]
-    fn leaves_stay_within_their_cylinder() {
+    fn leaves_fall_to_the_floor_of_a_small_cylinder() {
         let mut system = system();
         system.cylinder = 0.5;
         let system = Arc::new(system);
-        let field = run(&system, 0.0);
-        for leaf in field.running[0].leaves.iter().flatten() {
-            let place = system.place_of(leaf.position);
-            assert!((0..3).all(|axis| (place[axis] - system.origin[axis]).abs() <= 0.5 + 1e-4));
-        }
+        let field = run(&system);
+        let leaves: Vec<_> = field.running[0].leaves.iter().flatten().collect();
+        assert!(!leaves.is_empty());
+        assert!(
+            leaves.iter().any(|leaf| leaf.position[2] == 0),
+            "no leaf reached the floor in the pre-roll"
+        );
     }
 
     fn fall_after(friction: f32, ticks: usize) -> f32 {
@@ -844,7 +854,7 @@ mod tests {
     #[test]
     fn a_leaf_is_fourteen_triangles_of_its_sprite() {
         let system = Arc::new(system());
-        let field = run(&system, 0.0);
+        let field = run(&system);
         let count = field.running[0].leaves.iter().flatten().count();
         let lighting = [[1.0; 4]; 10];
         let drawn = field.vertices(0, &system, &lighting);

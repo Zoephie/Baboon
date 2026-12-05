@@ -246,8 +246,8 @@ impl H4FlareAt {
         let opacity = transition_function_evaluate(flare.falloff_function, 1.0);
         // Past the last, the last.
         let reflection = flare
-            .reflections
-            .get(flare.occlusion_reflection)
+            .occlusion_reflection
+            .and_then(|at| flare.reflections.get(at))
             .or(flare.reflections.last())?;
         let parameters = self.parameters(
             reflection, scale, tint, position, forward, center, opacity, values, view, time,

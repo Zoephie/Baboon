@@ -213,8 +213,13 @@ impl RunningTracer {
     /// the rest age, move and take their properties (`tracer_update.fx`),
     /// each by its buffer slot's place.
     pub(super) fn update(&mut self, tracer: &TracerDefinition, state: &TracerState, dt: f32) {
+        // Lifespans can fall over time, so the newest row, which holds the
+        // temporary leading profile, may run out before an older one. With
+        // it gone the newest slot left is a real profile, which a temporary
+        // must not be written over.
+        let newest_expires = self.rows.last().is_some_and(|row| row.timer < 0.0);
         self.rows.retain(|row| row.timer >= 0.0);
-        if self.rows.is_empty() {
+        if newest_expires || self.rows.is_empty() {
             self.leading_temporary = false;
         }
         let count = self.count();
@@ -260,7 +265,6 @@ pub(crate) struct H4TracerField {
 impl H4TracerField {
     /// Run the trailing tracers up to `time`, their locations where `bones`
     /// has them: `PulseAll`, then each one's update.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn advance<'v>(
         &mut self,
         tracers: &[H4TracerAt],

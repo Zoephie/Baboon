@@ -33,9 +33,9 @@ impl CeNumeric {
 
     /// The pass's numeric digits, if it is a numeric display's.
     pub(in crate::app::model_preview) fn of(
-        numeric: &Option<std::sync::Arc<dyn PassVisibility>>,
+        numeric: Option<&std::sync::Arc<dyn PassVisibility>>,
     ) -> Option<&Self> {
-        numeric.as_ref()?.as_any().downcast_ref()
+        numeric?.as_any().downcast_ref()
     }
 }
 

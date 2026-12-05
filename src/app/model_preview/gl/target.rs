@@ -197,6 +197,11 @@ impl<'a> Made<'a> {
         unsafe {
             let texture = self.texture(size, texels, sampling)?;
             let framebuffer = self.framebuffer(&[(glow::COLOR_ATTACHMENT0, texture)])?;
+            // A format the driver will not draw into must fail here, as
+            // `SceneTarget::new` does, not draw nothing later.
+            if !self.complete(&[framebuffer]) {
+                return None;
+            }
             Some(ColorTarget {
                 framebuffer,
                 texture,
@@ -376,7 +381,8 @@ impl SceneTarget {
 
 /// How the framebuffer `framebuffer` stores its colour: half floats if its
 /// first colour attachment holds floats (a snapshot's frame, which must not
-/// clamp), else bytes. The window's own framebuffer is bytes.
+/// clamp), else bytes. The window's own framebuffer is bytes. The read
+/// binding is put back as it was.
 pub(in crate::app::model_preview) unsafe fn framebuffer_texels(
     gl: &glow::Context,
     framebuffer: Option<glow::NativeFramebuffer>,
@@ -385,12 +391,15 @@ pub(in crate::app::model_preview) unsafe fn framebuffer_texels(
         return Texels::RGBA8;
     }
     let kind = unsafe {
+        let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, framebuffer);
-        gl.get_framebuffer_attachment_parameter_i32(
+        let kind = gl.get_framebuffer_attachment_parameter_i32(
             glow::READ_FRAMEBUFFER,
             glow::COLOR_ATTACHMENT0,
             glow::FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE,
-        )
+        );
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
+        kind
     };
     if kind as u32 == glow::FLOAT { Texels::RGBA16F } else { Texels::RGBA8 }
 }
@@ -419,12 +428,14 @@ pub(in crate::app::model_preview) unsafe fn copy_frame(
             old.delete(gl);
         }
         if copy.is_none() {
-            *copy = Some(ColorTarget::new(
-                gl,
-                [width, height],
-                texels,
-                Sampling::LINEAR_CLAMPED,
-            )?);
+            // Making the target binds its framebuffer; one that fails must
+            // still leave the frame being drawn bound.
+            let Some(made) = ColorTarget::new(gl, [width, height], texels, Sampling::LINEAR_CLAMPED)
+            else {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, drawn_to);
+                return None;
+            };
+            *copy = Some(made);
         }
         let made = copy.as_ref()?;
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, drawn_to);
@@ -492,6 +503,30 @@ mod gl_tests {
             assert_eq!(held(&gl), 2, "a kept set stays");
             target.delete(&gl);
             assert_eq!(held(&gl), 0);
+        }
+    }
+
+    /// Asking a framebuffer's colour format leaves the read binding alone.
+    #[test]
+    fn reading_a_framebuffers_texels_puts_the_read_binding_back() {
+        use crate::app::model_preview::gl::target::{
+            ColorTarget, Sampling, Texels, framebuffer_texels,
+        };
+        let gl = headless_gl();
+        unsafe {
+            let float = ColorTarget::new(&gl, [4, 4], Texels::RGBA16F, Sampling::NEAREST_CLAMPED)
+                .expect("a half-float target");
+            let bytes = ColorTarget::new(&gl, [4, 4], Texels::RGBA8, Sampling::NEAREST_CLAMPED)
+                .expect("a byte target");
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(bytes.framebuffer));
+            assert_eq!(framebuffer_texels(&gl, Some(float.framebuffer)), Texels::RGBA16F);
+            assert_eq!(
+                gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING),
+                Some(bytes.framebuffer)
+            );
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            float.delete(&gl);
+            bytes.delete(&gl);
         }
     }
 }

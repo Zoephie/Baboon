@@ -1,7 +1,7 @@
 //! The cheap particle program Reach and Halo 4 draw their cheap particles with.
 
 use super::super::super::gen3::shaders::Gen3Blend;
-use super::super::super::gl::buffer::slice_bytes;
+use super::super::super::gl::buffer::{slice_bytes, stream_objects};
 use super::super::super::{gen3, link_pass_program};
 use crate::app::model_preview::particles;
 use eframe::glow::{self, HasContext as _};
@@ -62,6 +62,8 @@ impl CheapGl {
             gl.depth_func(glow::LEQUAL);
             gl.depth_mask(false);
             gen3::pipeline::gen3_set_blend(gl, Gen3Blend::PreMultiplied);
+            // The sprite pass before this leaves alpha writes off.
+            gl.color_mask(true, true, true, true);
             gl.draw_arrays(glow::TRIANGLES, 0, vertices.len() as i32);
             gl.bind_texture(glow::TEXTURE_2D_ARRAY, None);
             gl.color_mask(true, true, true, false);
@@ -78,8 +80,7 @@ pub(in crate::app::model_preview) unsafe fn link_cheap_gl(
         let program = link_pass_program(gl, main, CHEAP_PARTICLE_VERTEX, CHEAP_PARTICLE_FRAGMENT)
             .map_err(|error| eprintln!("model preview: {error}"))
             .ok()?;
-        let vertex_array = gl.create_vertex_array().ok()?;
-        let buffer = gl.create_buffer().ok()?;
+        let (vertex_array, buffer) = stream_objects(gl, program)?;
         gl.bind_vertex_array(Some(vertex_array));
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
         let stride = (CHEAP_FLOATS * size_of::<f32>()) as i32;

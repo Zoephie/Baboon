@@ -7,8 +7,8 @@ use super::tag_function_at;
 use blam_tags::{TagFunction, TagStruct};
 use std::sync::Arc;
 
-/// `game_state_type_enum`, by option name. Those with a `{` carry another
-/// name after it, which a tag's own schema may spell the first way only.
+/// `game_state_type_enum`, by option name as `read_enum_option` gives it,
+/// with any `{alias}` already taken off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ParticleInput {
     Age,
@@ -39,7 +39,7 @@ pub(super) enum ParticleInput {
 
 impl ParticleInput {
     pub(super) fn named(name: &str) -> Self {
-        match name.split('{').next().unwrap_or_default() {
+        match name {
             "particle age" => Self::Age,
             "system age" | "emitter age" => Self::SystemAge,
             "particle random" => Self::Random,

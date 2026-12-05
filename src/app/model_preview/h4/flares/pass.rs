@@ -1,8 +1,7 @@
 //! Halo 4's lens flares on the lit frame (`lens_flares_render`, X360
 //! 0x82A708D0, MCC 0x1408D1030): after the transparents, before the bloom,
 //! each flare's occlusion patch counted against the depth, then its
-//! reflections added through explicit shader 46. See
-//! `docs/h4-preview-research/lights.md` §4.
+//! reflections added through explicit shader 46.
 
 use super::super::super::gen3::state::Gen3State;
 use super::super::render::H4Game;
@@ -158,15 +157,7 @@ impl H4Game {
                         gl.begin_query(glow::SAMPLES_PASSED, flares.queries[0]);
                         gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
                         gl.end_query(glow::SAMPLES_PASSED);
-                        // As `sprite_occlusion`: the core entry point, no
-                        // query buffer bound, so the offset is the destination.
-                        let mut samples = 0_u64;
-                        let result = &raw mut samples as usize;
-                        gl.get_query_parameter_u64_with_offset(
-                            flares.queries[0],
-                            glow::QUERY_RESULT,
-                            result,
-                        );
+                        let samples = super::super::super::gl::query::samples_passed(gl, flares.queries[0]);
                         (samples as f32, patch.expected)
                     });
                 let visibility = at.visibility(passed);
@@ -178,10 +169,9 @@ impl H4Game {
             core.sprite_gl = Some(Some(flares));
             gl.color_mask(true, true, true, false);
             gl.disable(glow::DEPTH_TEST);
-            if drawn.is_empty() {
-                return;
-            }
-            let linked = state.with_program(core, gl, &pass, |state, this, program| {
+            // Whether or not any flare draws, or its program links, the
+            // patches' program and vertex array are put back below.
+            let _ = (!drawn.is_empty()).then(|| state.with_program(core, gl, &pass, |state, this, program| {
                 // `draw_textured_screen_quad`'s corners and texture coordinates.
                 let (vertex_array, buffer) = match self.flare_geometry {
                     Some(geometry) => geometry,
@@ -212,7 +202,7 @@ impl H4Game {
                     .targets
                     .as_ref()
                     .map_or([1, 1], |targets| targets.size);
-                let textures = this.slots[slot].flare_textures.clone();
+                let textures = &this.slots[slot].flare_textures;
                 let first = frame.preview.gen3.flares.len();
                 for (index, draws) in drawn {
                     let images = textures.get(first + index);
@@ -284,10 +274,7 @@ impl H4Game {
                         }
                     }
                 }
-            });
-            if linked.is_none() {
-                return;
-            }
+            }));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
             gl.use_program(Some(core.program));

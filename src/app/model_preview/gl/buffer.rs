@@ -21,6 +21,34 @@ pub(in crate::app::model_preview) fn slice_bytes<T>(slice: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), std::mem::size_of_val(slice)) }
 }
 
+/// A vertex array and the buffer it streams from, for a pass whose
+/// `program` has just linked. When either cannot be made, what was made is
+/// deleted, the program with it, so a failed setup leaks nothing.
+///
+/// # Safety
+///
+/// `gl` must be current, and `program` one of its programs that nothing else
+/// holds yet.
+pub(in crate::app::model_preview) unsafe fn stream_objects(
+    gl: &eframe::glow::Context,
+    program: eframe::glow::NativeProgram,
+) -> Option<(eframe::glow::NativeVertexArray, eframe::glow::NativeBuffer)> {
+    use eframe::glow::HasContext as _;
+    // SAFETY: the caller has `gl` current and hands over `program`.
+    unsafe {
+        let Ok(vertex_array) = gl.create_vertex_array() else {
+            gl.delete_program(program);
+            return None;
+        };
+        let Ok(buffer) = gl.create_buffer() else {
+            gl.delete_vertex_array(vertex_array);
+            gl.delete_program(program);
+            return None;
+        };
+        Some((vertex_array, buffer))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

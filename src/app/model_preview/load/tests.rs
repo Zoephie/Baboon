@@ -40,8 +40,6 @@ use std::time::{Duration, Instant};
 //
 // Skips silently when the corresponding tag set is absent.
 
-/// Root of an extracted MCC tag set, via `BLAM_TEST_<KIT>_TAGS` or the
-/// conventional local layout.
 /// A kit's `tags` folder by its short name, through the shared harness
 /// helper.
 fn kit_tags(kit: &str) -> Option<PathBuf> {
@@ -291,13 +289,8 @@ fn single_object_tag_still_yields_one_region() {
     );
 }
 
-/// Drive the real UI entry point, not the builder underneath it.
-///
-/// `load_model_preview` is what the panel calls, and it derives the
-/// object-naming stem from `entry.display_path` rather than being handed
-/// one. Asserting through it is what catches a stem derivation that
-/// silently yields `""` (every object would become `_1`, `_2`, …) or
-/// keeps the `.particle_model` extension.
+/// Reach's meshes bake quadratic transfer, which it lights by spherical
+/// harmonics, and its ambient transfer keeps the client's 0..1 clamp.
 #[test]
 fn reach_lights_quadratic_meshes_by_sh_and_clamps_its_ambient_transfer() {
     let Some(tags) = kit_tags("haloreach") else {
@@ -327,6 +320,13 @@ fn reach_lights_quadratic_meshes_by_sh_and_clamps_its_ambient_transfer() {
     // nothing here can show it.
 }
 
+/// Drive the real UI entry point, not the builder underneath it.
+///
+/// `load_model_preview` is what the panel calls, and it derives the
+/// object-naming stem from `entry.display_path` rather than being handed
+/// one. Asserting through it is what catches a stem derivation that
+/// silently yields `""` (every object would become `_1`, `_2`, …) or
+/// keeps the `.particle_model` extension.
 #[test]
 fn load_model_preview_derives_object_names_from_the_entry() {
     let Some(tags) = kit_tags("haloreach") else {
@@ -1135,10 +1135,12 @@ fn gbxmodel() -> TagFile {
     tag
 }
 
+/// An entry for the file at `display_path`, whose display path is spelled
+/// as real entries spell tag paths, with `\`.
 fn entry(display_path: &str, tag: &TagFile, location: TagEntryLocation) -> TagEntry {
     TagEntry {
         key: format!("file:{display_path}"),
-        display_path: display_path.to_owned(),
+        display_path: crate::core::tag_path::relative_tag_path(Path::new(display_path)),
         group_tag: tag.header.group_tag,
         group_name: display_path
             .rsplit_once('.')
@@ -1228,7 +1230,7 @@ fn a_gbxmodel_previews_itself() {
     let tag = gbxmodel();
     let data = load(&tag, "objects/thing/thing.gbxmodel", None).expect("the gbxmodel previews");
     assert_eq!(data.source_key, "file:objects/thing/thing.gbxmodel");
-    assert_eq!(data.render_model_path, "objects/thing/thing.gbxmodel");
+    assert_eq!(data.render_model_path, "objects\\thing\\thing.gbxmodel");
     assert_eq!(
         crate::app::editor::render_model_reference(&data.render_model_path),
         Some((
@@ -1505,8 +1507,8 @@ fn a_gbxmodel_preview_loads_on_a_worker() {
         }
         let state = &app.views[app.model.kits[0].id].caches.model_previews[&entry.key];
         assert!(state.preview_load_id.is_none(), "the request is answered");
-        assert_eq!(state.render_model_path.as_deref(), Some(relative));
         let data = state.data.as_ref().unwrap().as_ref().expect("it loads");
+        assert_eq!(data.render_model_path, crate::core::tag_path::relative_tag_path(Path::new(relative)));
         assert_eq!(data.preview.vertices.len(), 3);
         let apex = if edited {
             [1.0, 4.0, 5.0]
@@ -1529,4 +1531,35 @@ fn a_gbxmodel_preview_loads_on_a_worker() {
         assert!(state.preview_load_id.is_some(), "the level's load never started");
         assert_eq!(state.loaded_detail_level, Some(0));
     }
+}
+
+#[test]
+fn loose_weapons_are_found_in_any_letter_case_as_tag_paths() {
+    let root = std::env::temp_dir().join(format!("baboon-loose-weapons-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("objects/weapons/rifle")).unwrap();
+    std::fs::write(root.join("objects/weapons/rifle/Rifle.Weapon"), b"").unwrap();
+    std::fs::write(root.join("objects/weapons/rifle/smg.weapon"), b"").unwrap();
+    std::fs::write(root.join("objects/weapons/rifle/rifle.model"), b"").unwrap();
+    let mut found = loose_weapon_paths(&root);
+    std::fs::remove_dir_all(&root).ok();
+    found.sort();
+    assert_eq!(
+        found,
+        ["objects\\weapons\\rifle\\Rifle", "objects\\weapons\\rifle\\smg"]
+    );
+}
+
+#[test]
+fn a_particle_model_stem_drops_only_its_last_extension() {
+    let entry = |display_path: &str| TagEntry {
+        key: "k".to_owned(),
+        display_path: display_path.to_owned(),
+        group_tag: u32::from_be_bytes(*b"pmdf"),
+        group_name: Some("particle_model".to_owned()),
+        location: TagEntryLocation::LooseFile(PathBuf::from("k")),
+    };
+    let stem = |path: &str| super::render_model::preview_tag_stem(&entry(path));
+    assert_eq!(stem("fx\\spark.v2.particle_model"), "spark.v2");
+    assert_eq!(stem("fx\\spark.particle_model"), "spark");
+    assert_eq!(stem(""), "particle_model");
 }

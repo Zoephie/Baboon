@@ -12,6 +12,8 @@ use super::super::super::common::math::{
 use super::super::super::{RenderModelPreview, RenderModelPreviewMarker};
 
 /// Clips the game runs without weapon IK, by the last word of their names.
+/// Halo CE's rule, whose clip names are space-separated: Halo 2 and later
+/// split on `:` and go through `UnitWeapons::ik_runs_through` instead.
 /// `unit_animation_weapon_ik` turns it off for an action, a soft ping, and
 /// the states of `unit_animation_set_state` these play in.
 const NO_WEAPON_IK: &[&str] = &[
@@ -80,7 +82,8 @@ pub(in crate::app::model_preview) fn clip_runs_weapon_ik(clip: &str) -> bool {
 #[derive(Debug, Clone)]
 pub(crate) struct WeaponIk {
     /// Which clips hold it: a Halo CE weapon class, the second word of their
-    /// names, or a Halo 2 mode, the first.
+    /// space-separated names. Halo 2 and later choose their clips through
+    /// `UnitWeapons::ik_runs_through`, not [`Self::runs_through`].
     pub(in crate::app::model_preview) scope: String,
     pub(in crate::app::model_preview) hand: usize,
     pub(in crate::app::model_preview) elbow: usize,
@@ -100,7 +103,8 @@ impl WeaponIk {
         self.hand
     }
 
-    /// Whether a clip is one of the held weapon's, played with IK on.
+    /// Whether a clip is one of the held weapon's, played with IK on, by
+    /// Halo CE's space-separated clip names.
     pub(in crate::app::model_preview) fn runs_through(&self, clip: &str) -> bool {
         clip.split(' ')
             .any(|word| word.eq_ignore_ascii_case(&self.scope))

@@ -154,3 +154,14 @@ fn visibility_counts_a_glimpse_as_ten_samples_and_expects_at_least_ten() {
     };
     assert_eq!(untested.visibility(None), 1.0);
 }
+
+/// The tag's occlusion index still names its reflection once an earlier one
+/// is left out, names none when its own was, and stays past the end past it.
+#[test]
+fn the_occlusion_index_follows_its_reflection_past_those_left_out() {
+    let kept = [None, Some(0), Some(1)];
+    assert_eq!(read::kept_reflection(&kept, 2), Some(1));
+    assert_eq!(read::kept_reflection(&kept, 0), None);
+    assert_eq!(read::kept_reflection(&kept, -3), None);
+    assert_eq!(read::kept_reflection(&kept, 7), Some(usize::MAX));
+}

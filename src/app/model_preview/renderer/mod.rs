@@ -141,7 +141,15 @@ pub(in crate::app::model_preview) fn paint_model_gl(
                 eprintln!("model preview: {note}");
             }
         }
-        notes.insert(frame.geometry_id, frame_notes);
+        if frame_notes.is_empty() {
+            notes.remove(&frame.geometry_id);
+        } else {
+            notes.insert(frame.geometry_id, frame_notes);
+        }
+        // Every load takes a new geometry id: keep notes only for geometry
+        // still resident, and this frame's, so reloads do not pile them up.
+        let resident = &renderer.core.lru;
+        notes.retain(|&id, _| id == frame.geometry_id || resident.holds(id));
         if let Err(panic) = painted {
             unsafe {
                 state.restore(gl);

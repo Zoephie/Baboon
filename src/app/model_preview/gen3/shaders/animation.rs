@@ -127,7 +127,9 @@ impl Gen3Animation {
             Gen3Animated::First => value[0] = output,
             Gen3Animated::Second => value[1] = output,
             Gen3Animated::Third => value[2] = output,
-            _ => value[3] = output,
+            Gen3Animated::Fourth => value[3] = output,
+            // Written above; and a frame picks an image, no constant.
+            Gen3Animated::Color | Gen3Animated::Frame => {}
         }
     }
 
@@ -139,6 +141,10 @@ impl Gen3Animation {
         owner: u8,
         values: Option<&FunctionValues>,
     ) -> usize {
+        // A bitmap with no images has only the first to name.
+        if count == 0 {
+            return 0;
+        }
         let (input, range) = self.sample(time, owner, values);
         let frame = (self.function.evaluate(input, range) % count as f32).floor() as isize;
         frame.clamp(0, count as isize - 1) as usize
@@ -159,5 +165,32 @@ impl Gen3Animation {
             return !(self.clock == Gen3Clock::PeriodicIndexShift && self.input == "unique_id" && !periodic);
         }
         self.input.is_empty() && self.range.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bitmap with no images names the first rather than clamping into an
+    /// empty range, which panics.
+    #[test]
+    fn a_frame_among_no_images_is_the_first() {
+        use blam_tags::tag_function::{FunctionEncoding, H2Function};
+        let function = H2Function::new(FunctionType::Identity);
+        let animation = Gen3Animation {
+            uniform: String::new(),
+            writes: Gen3Animated::Frame,
+            function: blam_tags::TagFunction::parse_encoded(
+                FunctionEncoding::H2,
+                &function.to_bytes(),
+            )
+            .unwrap(),
+            input: String::new(),
+            range: String::new(),
+            period: 1.0,
+            clock: Gen3Clock::IndexShift,
+        };
+        assert_eq!(animation.frame(0, 0.5, 0, None), 0);
     }
 }

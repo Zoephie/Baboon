@@ -15,10 +15,11 @@ use super::{
 use blam_tags::TagStruct;
 use std::sync::Arc;
 
-/// `model_common.h` translated, or `None` where the kit has no shaders.
+/// `model_common.h` translated.
 pub(in crate::app::model_preview) type CeModelCommon = Arc<TranslatedFxShader>;
 
-/// The kit's `shaders/fx` folder, beside `tags`.
+/// `model_common.h` from the kit's `shaders\fx` folder, under the kit root,
+/// or why it can't be.
 pub(super) fn read_common(reader: &TagReader) -> Result<CeModelCommon, String> {
     let directory = shader_directory(reader)
         .ok_or_else(|| "the shader source is read from an editing kit's folder".to_owned())?;

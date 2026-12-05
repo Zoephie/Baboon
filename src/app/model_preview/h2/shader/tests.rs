@@ -246,6 +246,12 @@ fn frame_textures_other_than_normalization_are_refused() {
         &pass(VECTOR_NORMALIZATION),
         false
     ));
+    // What the draw binds the frame copy for, a pass may read.
+    assert!(!h2_pass_needs_frame_texture(
+        &pass("GLOBAL water refraction"),
+        false
+    ));
+    assert!(!h2_pass_needs_frame_texture(&pass("GLOBAL active camo"), false));
 }
 
 /// With `BLAM_TEST_H2EK`: a change-color shader fills texaccum on its

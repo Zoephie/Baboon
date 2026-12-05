@@ -29,17 +29,22 @@ use std::rc::Rc;
 /// the pass targets, the frame copy, the gel, bloom and the self shadow. The
 /// core owns it, not a `Dx9Pipeline`, because Halo 3's shadow draws through it.
 pub(in crate::app::model_preview) struct Dx9Gl {
-    /// Linked pass programs, by vertex stage and then by fragment source. An
-    /// error records a failure, so it is not retried every frame and the
-    /// material keeps drawing as it did, and the panel can say why. Keyed in
-    /// two levels so a lookup borrows the pass's fragment rather than copying
-    /// several kilobytes of GLSL into a key, as it runs per pass per batch
-    /// per layer every frame.
+    /// Linked pass programs, by vertex stage and the source of a stage
+    /// translated from its tag, then by fragment source. An error records a
+    /// failure, so it is not retried every frame and the material keeps
+    /// drawing as it did, and the panel can say why. Keyed in two levels so a
+    /// lookup borrows the pass's fragment rather than copying several
+    /// kilobytes of GLSL into a key, as it runs per pass per batch per layer
+    /// every frame. The vertex source is in the key because two decorator
+    /// shaders can share a stage and a fragment but not their source.
     pub(in crate::app::model_preview) pass_programs:
-        HashMap<Dx9VertexStage, HashMap<String, Result<Rc<Linked>, String>>>,
+        HashMap<PassProgramKey, HashMap<String, Result<Rc<Linked>, String>>>,
     pub(in crate::app::model_preview) normalization_cube: Option<glow::NativeTexture>,
     pub(in crate::app::model_preview) texaccum_target: Option<SceneTarget>,
     pub(in crate::app::model_preview) frame_copy: Option<SceneTarget>,
+    /// The size and texels each of those last failed to be made at, so it is
+    /// tried again only when they change, not every frame.
+    pub(in crate::app::model_preview) target_failures: TargetFailures,
     /// The gel and `H2GelRows` of the frustum light drawing now.
     pub(in crate::app::model_preview) gel_now: Option<(Option<glow::NativeTexture>, [[f32; 4]; 4])>,
     /// Made on first use; `Some(None)` once making it failed, so a driver
@@ -51,6 +56,13 @@ pub(in crate::app::model_preview) struct Dx9Gl {
     pub(in crate::app::model_preview) shadow: Option<ShadowStyle>,
 }
 
+/// Where a pass target last failed to be made: its size and texels.
+#[derive(Debug, Default)]
+pub(in crate::app::model_preview) struct TargetFailures {
+    texaccum: Option<([i32; 2], crate::app::model_preview::gl::target::Texels)>,
+    frame_copy: Option<([i32; 2], crate::app::model_preview::gl::target::Texels)>,
+}
+
 impl Dx9Gl {
     pub(in crate::app::model_preview) unsafe fn new(gl: &glow::Context) -> Self {
         Self {
@@ -58,6 +70,7 @@ impl Dx9Gl {
             normalization_cube: unsafe { upload_normalization_cube(gl) },
             texaccum_target: None,
             frame_copy: None,
+            target_failures: TargetFailures::default(),
             gel_now: None,
             shadow_map: None,
             shadow: None,
@@ -276,8 +289,18 @@ impl Dx9Gl {
         &self,
         pass: &Dx9DrawPass,
     ) -> Option<&Result<Rc<Linked>, String>> {
-        self.pass_programs.get(&pass.stage)?.get(pass.fragment.as_str())
+        self.pass_programs
+            .get(&pass_program_key(pass))?
+            .get(pass.fragment.as_str())
     }
+}
+
+/// What a pass's program is linked by, besides its fragment.
+pub(in crate::app::model_preview) type PassProgramKey =
+    (Dx9VertexStage, Option<std::sync::Arc<str>>);
+
+fn pass_program_key(pass: &Dx9DrawPass) -> PassProgramKey {
+    (pass.stage, pass.vertex_source.clone())
 }
 
 impl RenderCore {
@@ -373,7 +396,7 @@ impl RenderCore {
                     .inspect_err(|error| eprintln!("model preview: {error}"));
                 self.dx9
                     .pass_programs
-                    .entry(pass.stage)
+                    .entry(pass_program_key(pass))
                     .or_default()
                     .insert(pass.fragment.clone(), program);
             }
@@ -407,11 +430,13 @@ impl RenderCore {
         unsafe {
             let state = PostScope::capture(gl);
             let size = state.size();
+            let wanted = (size, self.frame_texels);
             if self
                 .dx9
                 .texaccum_target
                 .as_ref()
                 .is_none_or(|target| target.size != size || target.texels != self.frame_texels)
+                && self.dx9.target_failures.texaccum != Some(wanted)
             {
                 if let Some(old) = self.dx9.texaccum_target.take() {
                     old.delete(gl);
@@ -421,6 +446,8 @@ impl RenderCore {
                         self.note(format!("the texaccum target was not made: {error}"))
                     })
                     .ok();
+                self.dx9.target_failures.texaccum =
+                    self.dx9.texaccum_target.is_none().then_some(wanted);
             }
             if let Some(target) = &self.dx9.texaccum_target {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
@@ -458,14 +485,20 @@ impl RenderCore {
         frame: &ModelGpuFrame,
         order: &[usize],
     ) {
+        // Only the layers this frame draws: every CE model shader carries a
+        // camo pass reading the copy, which draws only with Active Camo on.
+        let camo = self.dx9_camo_on(frame);
         let needed = order.iter().any(|&index| {
             frame.preview.batches.get(index).is_some_and(|batch| {
                 let material = batch.material_index as usize;
-                Dx9Layer::ALL.iter().any(|layer| {
-                    Self::dx9_passes_of(frame, material, *layer)
-                        .iter()
-                        .any(|pass| pass.textures.iter().any(|texture| texture.frame_copy))
-                })
+                Dx9Layer::ALL
+                    .iter()
+                    .filter(|layer| camo || **layer != Dx9Layer::ActiveCamo)
+                    .any(|layer| {
+                        Self::dx9_passes_of(frame, material, *layer)
+                            .iter()
+                            .any(|pass| pass.textures.iter().any(|texture| texture.frame_copy))
+                    })
             })
         });
         let Some(scene) = self.scene.as_ref().filter(|_| needed) else {
@@ -478,6 +511,7 @@ impl RenderCore {
                 .frame_copy
                 .as_ref()
                 .is_none_or(|copy| copy.size != [width, height] || copy.texels != scene_texels)
+                && self.dx9.target_failures.frame_copy != Some(([width, height], scene_texels))
             {
                 if let Some(old) = self.dx9.frame_copy.take() {
                     old.delete(gl);
@@ -485,6 +519,11 @@ impl RenderCore {
                 self.dx9.frame_copy = SceneTarget::new(gl, width, height, scene_texels)
                     .map_err(|error| self.note(format!("the frame copy was not made: {error}")))
                     .ok();
+                self.dx9.target_failures.frame_copy = self
+                    .dx9
+                    .frame_copy
+                    .is_none()
+                    .then_some(([width, height], scene_texels));
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             }
             if let Some(copy) = &self.dx9.frame_copy {
@@ -507,7 +546,8 @@ impl RenderCore {
         }
     }
 
-    /// Draw Halo 2 materials through their passes, in `order`. Leaves the GL
+    /// Draw the dx9 passes of `layer` (Halo 2's and Halo CE's materials, and
+    /// the shadow passes Halo 3 and ODST borrow), in `order`. Leaves the GL
     /// state the wireframe pass and the UI expect.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::app::model_preview) unsafe fn draw_dx9_layer(
@@ -869,6 +909,7 @@ mod tests {
             normalization_cube: None,
             texaccum_target: None,
             frame_copy: None,
+            target_failures: TargetFailures::default(),
             gel_now: None,
             shadow_map: None,
             shadow: None,
@@ -876,10 +917,14 @@ mod tests {
         let pass = Dx9DrawPass::new(Dx9VertexStage::CeMeter, "void main() {}".to_owned(), depth);
         assert!(dx9.pass_program(&pass).is_none(), "nothing is linked yet");
         dx9.pass_programs
-            .entry(Dx9VertexStage::CeMeter)
+            .entry(pass_program_key(&pass))
             .or_default()
             .insert(pass.fragment.clone(), Err("did not link".to_owned()));
         assert!(matches!(dx9.pass_program(&pass), Some(Err(error)) if error == "did not link"));
+        // A stage translated from another source is another program.
+        let mut translated = pass.clone();
+        translated.vertex_source = Some(std::sync::Arc::from("void main() { /* other */ }"));
+        assert!(dx9.pass_program(&translated).is_none());
         let other_stage = Dx9DrawPass::new(Dx9VertexStage::Default, pass.fragment, depth);
         assert!(dx9.pass_program(&other_stage).is_none());
         let other_fragment = Dx9DrawPass::new(Dx9VertexStage::CeMeter, String::new(), depth);

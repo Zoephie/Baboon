@@ -278,6 +278,13 @@ fn read_frames(
     plate_frames(&tag, first, offset, start, one_shot)
 }
 
+/// The sprite a starting frame `start` (a fraction of `count`) lands on,
+/// wrapped into `0..len`. A negative start counts back from the end, so it is
+/// wrapped as a signed number rather than cast to a huge index first.
+pub(super) fn starting_sprite(count: usize, start: f32, len: usize) -> usize {
+    ((count as f32 * start).floor() as i64).rem_euclid(len.max(1) as i64) as usize
+}
+
 /// [`read_frames`] from the plate itself.
 pub(in crate::app::model_preview) fn plate_frames(
     tag: &TagFile,
@@ -297,7 +304,7 @@ pub(in crate::app::model_preview) fn plate_frames(
             sprites.len()
         };
         if count > 0 {
-            let sprite = &sprites[(count as f32 * start).floor() as i32 as usize % sprites.len()];
+            let sprite = &sprites[starting_sprite(count, start, sprites.len())];
             rect = sprite.rect();
             center = sprite.registration_point;
         }

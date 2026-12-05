@@ -459,6 +459,12 @@ impl Feature for super::super::antennas::Antenna {
     fn only_under(&self) -> Option<&(String, String)> {
         super::attached::Attached::only_under(self)
     }
+
+    /// A spring antenna swings tick by tick on the frame's clock: without
+    /// repaints it would freeze mid-swing once nothing else moves.
+    fn moves(&self) -> bool {
+        self.has_spring()
+    }
 }
 
 impl Feature for super::super::cloth::ClothAt {
@@ -536,7 +542,7 @@ mod tests {
     /// Every object the load gate loads, by game.
     fn gate_objects() -> Vec<(String, ModelPreviewData)> {
         let mut loaded = Vec::new();
-        for (_, game, objects) in crate::app::model_preview::gates::LOAD_SET {
+        for (game, objects) in crate::app::model_preview::gates::LOAD_SET {
             let Some(root) = crate::app::model_preview::harness::kit::kit_root(*game) else {
                 continue;
             };
@@ -645,6 +651,18 @@ mod tests {
         }
         // The drawing code reads the frame's `shown` only through the
         // constants: no call of its `is` or `list` with a string literal.
+        // rustfmt splits most calls across lines (`frame\n.shown\n.is(..)`,
+        // `.is(\n "..."`), so the text is searched with its whitespace taken
+        // out. Built in pieces, so this file's own text holds neither.
+        let spelled = [concat!("shown", ".is(\""), concat!("shown", ".list(\"")];
+        let spells_by_hand = |text: &str| {
+            let squeezed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+            spelled.iter().any(|spelled| squeezed.contains(spelled))
+        };
+        // The check sees a call split as rustfmt splits it.
+        let split = concat!("frame\n    .shown\n    .", "is(\n        \"h4.lights\",\n    index)");
+        assert!(spells_by_hand(split), "a split call goes unseen");
+        assert!(!spells_by_hand("frame\n    .shown\n    .is(paths::H4_LIGHTS, index)"));
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/model_preview");
         let mut stack = vec![root];
         while let Some(folder) = stack.pop() {
@@ -654,14 +672,7 @@ mod tests {
                     stack.push(path);
                 } else if path.extension().is_some_and(|extension| extension == "rs") {
                     let text = std::fs::read_to_string(&path).expect("a source file");
-                    // Built in pieces, so this file's own text holds neither.
-                    for spelled in [concat!("shown", ".is(\""), concat!("shown", ".list(\"")] {
-                        assert!(
-                            !text.contains(spelled),
-                            "{}: a path spelled by hand",
-                            path.display()
-                        );
-                    }
+                    assert!(!spells_by_hand(&text), "{}: a path spelled by hand", path.display());
                 }
             }
         }

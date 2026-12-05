@@ -161,11 +161,7 @@ fn draw_model_error_shape<'a>(
             length,
         } => {
             let start_world = animated_error_point(point, skinning_rows);
-            let end_world = [
-                start_world[0] + normal[0] * length,
-                start_world[1] + normal[1] * length,
-                start_world[2] + normal[2] * length,
-            ];
+            let end_world = animated_error_vector_end(point, *normal, *length, skinning_rows);
             let (start, end) = (camera.project(start_world), camera.project(end_world));
             if !start.in_front || !end.in_front {
                 return;
@@ -267,6 +263,22 @@ fn project_error_points(
         .collect()
 }
 
+/// Where an error vector from `point` along `normal` ends as posed: its
+/// bind-pose end skinned by the start's own nodes, so the vector turns with
+/// the part it reports rather than keeping its bind-pose direction.
+fn animated_error_vector_end(
+    point: &ModelErrorPoint,
+    normal: [f32; 3],
+    length: f32,
+    skinning_rows: Option<&[[f32; 4]]>,
+) -> [f32; 3] {
+    let end = ModelErrorPoint {
+        position: std::array::from_fn(|axis| point.position[axis] + normal[axis] * length),
+        ..point.clone()
+    };
+    animated_error_point(&end, skinning_rows)
+}
+
 fn animated_error_point(point: &ModelErrorPoint, skinning_rows: Option<&[[f32; 4]]>) -> [f32; 3] {
     let Some(rows) = skinning_rows else {
         return point.position;
@@ -309,6 +321,23 @@ mod tests {
     use eframe::egui::Color32;
 
     #[test]
+    fn an_error_vector_turns_with_the_node_it_is_skinned_to() {
+        let point = ModelErrorPoint {
+            position: [1.0, 0.0, 0.0],
+            node_indices: [0, -1, -1, -1],
+            node_weights: [1.0, 0.0, 0.0, 0.0],
+        };
+        // Node 0 turned a quarter about z.
+        let rows = [[0.0, -1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let start = animated_error_point(&point, Some(&rows));
+        let end = animated_error_vector_end(&point, [1.0, 0.0, 0.0], 2.0, Some(&rows));
+        let along: Vec<f32> = (0..3).map(|axis| end[axis] - start[axis]).collect();
+        assert!((along[0]).abs() < 1e-6 && (along[1] - 2.0).abs() < 1e-6, "{along:?}");
+        let unposed = animated_error_vector_end(&point, [1.0, 0.0, 0.0], 2.0, None);
+        assert_eq!(unposed, [3.0, 0.0, 0.0]);
+    }
+
+    #[test]
     fn error_face_hover_detects_inside_and_outside_points() {
         let face = [
             egui::pos2(10.0, 10.0),
@@ -331,7 +360,7 @@ mod tests {
     #[test]
     fn error_overlay_uses_the_primitives_authored_color() {
         let error = ModelErrorPrimitive {
-            label: "open edge".to_owned(),
+            label: "open edge".into(),
             non_critical: false,
             color: [12, 34, 56, 78],
             layer: ModelPreviewLayer::Collision,

@@ -183,13 +183,8 @@ pub(super) fn read_definition(
     let (bitmap, sampler) = if circular.is_some() {
         (None, None)
     } else {
-        let parameters = elements(shader, "parameters");
-        let base = parameters.iter().find(|parameter| {
-            parameter.read_string_id("parameter name").as_deref() == Some("base_map")
-        })?;
-        let map = base
-            .read_tag_ref_path("bitmap")
-            .filter(|path| !path.is_empty())?;
+        // The resolved method first: it also holds a map the shader leaves
+        // at its option's default, which its own parameters don't list.
         let baked = resolved.as_ref().and_then(|resolved| {
             super::super::super::super::gen3::materials::read_resolved_map(
                 reader, resolved, "base_map",
@@ -197,10 +192,19 @@ pub(super) fn read_definition(
         });
         match baked {
             Some((bitmap, sampler)) => (Some(bitmap), Some(sampler)),
-            None => (
-                Some(read_gen3_bitmap(reader, &map, 0, SamplerKind::Texture2D)?),
-                None,
-            ),
+            None => {
+                let parameters = elements(shader, "parameters");
+                let base = parameters.iter().find(|parameter| {
+                    parameter.read_string_id("parameter name").as_deref() == Some("base_map")
+                })?;
+                let map = base
+                    .read_tag_ref_path("bitmap")
+                    .filter(|path| !path.is_empty())?;
+                (
+                    Some(read_gen3_bitmap(reader, &map, 0, SamplerKind::Texture2D)?),
+                    None,
+                )
+            }
         }
     };
     let blend = definition.blend(&options);

@@ -7,22 +7,12 @@ use blam_tags::animation::{Animation, AnimationGroup};
 use blam_tags::math::{RealPoint3d, RealQuaternion};
 use blam_tags::{NodeTransform, OverlayDelta, Pose, Skeleton, TagFile, TagStruct};
 
-use super::super::common::fields::elements;
+use super::super::common::fields::{elements, has_flag};
 use super::super::common::math::{cross, dot, minus};
 use super::super::common::named_function::tag_function_at;
 
 /// The weights' `EPS`.
 const EPS: f32 = 0.0001;
-/// `private flags`: the graph mixes on its data-driven board.
-const DATA_DRIVEN: i128 = 1 << 3;
-/// A screen's `flags`.
-const ACTIVE_ONLY_WHEN_WEAPON_DOWN: i128 = 1;
-const ATTEMPT_PIECEWISE: i128 = 1 << 1;
-/// A blend screen item's `flags`.
-const ITEM_DISABLED: i128 = 1;
-/// `blend_screen_weight_sources`.
-const WEIGHT_NONE: i128 = 0;
-const WEIGHT_OBJECT_FUNCTION: i128 = 1;
 
 /// A screen's layout of frames over yaw and pitch.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,12 +85,14 @@ impl BlendScreenData {
             )
         };
         let ((low_yaw, high_yaw), (low_pitch, high_pitch)) = (bound(0), bound(1));
-        if low_yaw > high_yaw {
-            return (yaw, pitch);
-        }
+        // An axis whose points are all NaN folds to an inverted range, which
+        // `clamp` would panic on: leave that axis as asked.
+        let within = |value: f32, low: f32, high: f32| {
+            if low > high { value } else { value.clamp(low, high) }
+        };
         (
-            yaw.clamp(low_yaw, high_yaw),
-            pitch.clamp(low_pitch, high_pitch),
+            within(yaw, low_yaw, high_yaw),
+            within(pitch, low_pitch, high_pitch),
         )
     }
 
@@ -472,10 +464,7 @@ fn screens(graph: &TagFile, clip: usize, nodes: usize) -> Vec<Screen> {
     let functions = elements(definitions, "functions");
     let mut out = Vec::new();
     for item in elements(group, "blend screens") {
-        if item
-            .read_int_any("flags")
-            .is_some_and(|flags| flags & ITEM_DISABLED != 0)
-        {
+        if has_flag(item, "flags", "disable") {
             continue;
         }
         let Some(screen) = usize::try_from(item.read_block_index("blend screen"))
@@ -484,13 +473,18 @@ fn screens(graph: &TagFile, clip: usize, nodes: usize) -> Vec<Screen> {
         else {
             continue;
         };
-        let flags = screen.read_int_any("flags").unwrap_or(0);
-        if flags & ACTIVE_ONLY_WHEN_WEAPON_DOWN != 0 {
+        if has_flag(*screen, "flags", "active only when weapon down") {
             continue;
         }
-        let input = match screen.read_int_any("weight source") {
-            Some(WEIGHT_NONE) | Some(WEIGHT_OBJECT_FUNCTION) => 1.0,
-            _ => 0.0,
+        // At rest only these two read 1; every other source (speed, damage,
+        // a state function) reads 0 on a still preview.
+        let weight_source = screen.field("weight source");
+        let input = if weight_source
+            .is_some_and(|source| source.enum_is("none") || source.enum_is("object function"))
+        {
+            1.0
+        } else {
+            0.0
         };
         let function = usize::try_from(screen.read_block_index("weight function"))
             .ok()
@@ -517,7 +511,7 @@ fn screens(graph: &TagFile, clip: usize, nodes: usize) -> Vec<Screen> {
         let mask = usize::try_from(item.read_block_index("node mask")).ok();
         out.push(Screen {
             animation,
-            piecewise: flags & ATTEMPT_PIECEWISE != 0,
+            piecewise: has_flag(*screen, "flags", "attempt piece-wise blending"),
             weight,
             mask: node_mask(definitions, mask, nodes),
         });
@@ -638,8 +632,7 @@ pub(crate) fn lay_blend_screens(
     let data_driven = graph
         .root()
         .descend("definitions")
-        .and_then(|definitions| definitions.read_int_any("private flags"))
-        .is_some_and(|flags| flags & DATA_DRIVEN != 0);
+        .is_some_and(|definitions| has_flag(definitions, "private flags", "uses data driven animation"));
     if !data_driven {
         return;
     }
@@ -774,6 +767,16 @@ mod tests {
 
     fn close(a: [f32; 3], b: [f32; 3]) -> bool {
         a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4)
+    }
+
+    #[test]
+    fn a_screen_whose_pitches_are_all_nan_clamps_yaw_without_panicking() {
+        let screen = BlendScreenData {
+            kind: 1,
+            points: vec![[-1.0, f32::NAN], [1.0, f32::NAN]],
+            elements: Vec::new(),
+        };
+        assert_eq!(screen.clamped(3.0, 0.25), (1.0, 0.25));
     }
 
     #[test]

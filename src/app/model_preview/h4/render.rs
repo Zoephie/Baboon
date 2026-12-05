@@ -65,10 +65,11 @@ pub(in crate::app::model_preview) struct H4Pane {
     pub(super) hologram_window: Option<(glow::NativeProgram, crate::app::model_preview::gl::target::ColorTarget)>,
     /// The colour grading lookup and the image it was uploaded from. Holding
     /// the image keeps its address from going to a later preview's, so a new
-    /// load always uploads its own.
+    /// load always uploads its own. A failed upload keeps its image with no
+    /// texture, so it is not tried again every frame.
     pub(super) grading: Option<(
         std::sync::Arc<super::super::common::image::Image>,
-        glow::NativeTexture,
+        Option<glow::NativeTexture>,
     )>,
 }
 

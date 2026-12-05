@@ -86,27 +86,40 @@ pub(in crate::app::model_preview) fn resting_aim(
     let (Some(seat_label), Some(class)) = (words.next(), words.next()) else {
         return Vec::new();
     };
+    // As `weapon_hold`, the last seat and weapon that match stand, so the
+    // screens come from the entry that holds the weapon: the last seat
+    // with the weapon, or the last seat without one when none has it.
     let seats = elements(graph.root(), "UNITS");
     let is_seat = |seat: &&TagStruct<'_>| {
         seat.read_string("label")
             .is_some_and(|label| label.eq_ignore_ascii_case(seat_label))
     };
-    let Some(seat) = seats.iter().find(is_seat) else {
-        return Vec::new();
+    let weapon_in = |seat| {
+        elements(seat, "weapons").into_iter().rev().find(|weapon| {
+            weapon
+                .read_string("name")
+                .is_some_and(|name| name.eq_ignore_ascii_case(class))
+        })
+    };
+    let held = seats
+        .iter()
+        .rev()
+        .filter(is_seat)
+        .find_map(|seat| Some((*seat, weapon_in(*seat)?)));
+    let (seat, weapon) = match held {
+        Some((seat, weapon)) => (seat, Some(weapon)),
+        None => match seats.iter().rev().find(is_seat) {
+            Some(seat) => (*seat, None),
+            None => return Vec::new(),
+        },
     };
     let clip_at = |holder: TagStruct<'_>, slot: usize| {
         let entry = *elements(holder, "animations").get(slot)?;
         usize::try_from(entry.read_block_index("animation")).ok()
     };
-    let weapons = elements(*seat, "weapons");
-    let weapon = weapons.iter().find(|weapon| {
-        weapon
-            .read_string("name")
-            .is_some_and(|name| name.eq_ignore_ascii_case(class))
-    });
     let aim =
-        weapon.and_then(|weapon| Some((clip_at(*weapon, screen)?, resting_screen_frame(*weapon))));
-    let look = clip_at(*seat, LOOK).map(|look| (look, resting_screen_frame(*seat)));
+        weapon.and_then(|weapon| Some((clip_at(weapon, screen)?, resting_screen_frame(weapon))));
+    let look = clip_at(seat, LOOK).map(|look| (look, resting_screen_frame(seat)));
     aim.into_iter().chain(look).collect()
 }
 
@@ -361,13 +374,13 @@ pub(in crate::app::model_preview) fn clip_after_listing(
     weapons: &CeBipedWeapons,
     clips: &[PreviewAnimationEntry],
     clip: &str,
-    held: Option<&String>,
+    held: Option<&str>,
 ) -> Option<usize> {
     let held = weapons
         .equippable
         .iter()
         .flatten()
-        .find(|weapon| Some(&weapon.path) == held);
+        .find(|weapon| Some(weapon.path.as_str()) == held);
     let class = held.map_or(UNARMED, |weapon| weapon.class.as_str());
     clip_after_weapon_change(clips, &weapons.hidden_clips, clip, class)
 }

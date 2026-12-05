@@ -3,6 +3,7 @@
 use super::super::TagReader;
 use super::elements;
 use super::object::ObjectEffect;
+use super::parts::{part_disabled, part_made, part_runs};
 use blam_tags::TagStruct;
 
 pub(super) const WORLD_AXES: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -58,8 +59,12 @@ pub(super) fn with_nested_effects(
                 };
                 let location = usize::try_from(part.read_block_index("location")).ok();
                 let location = location.and_then(|location| locations.get(location));
-                if let (true, false, Some(location)) =
-                    (group == effect_group, path.is_empty(), location)
+                // A nested effect's part is filtered as any other part is: not
+                // when disabled, nor where its environment or violence keeps
+                // it from being made.
+                let made = part_made(group, part_runs(part), part_disabled(part));
+                if let (true, false, Some(location), true) =
+                    (group == effect_group, path.is_empty(), location, made)
                 {
                     let marker = outer.marker_of(*location);
                     nested.push(ObjectEffect {

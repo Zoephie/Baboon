@@ -2,8 +2,7 @@
 //! `cheap_light`s an object attaches, each drawn after the static lighting as
 //! a screen-space light (`RenderSSLightInternal`, X360 0x83AE2910) through
 //! `rasterizer_globals`' explicit shader 187 `gobo_specular` (artistic) or
-//! 204 `pointphysicallycorrect`, added into the light. See
-//! `docs/h4-preview-research/lights.md`.
+//! 204 `pointphysicallycorrect`, added into the light.
 
 use super::super::common::time::TICKS_PER_SECOND;
 use std::collections::HashMap;
@@ -270,6 +269,9 @@ impl H4Light {
         // through `EvaluateFunction` when it names a driver.
         let age = (time * TICKS_PER_SECOND - ATTACHED_CREATION_TICK) / TICKS_PER_SECOND;
         let named = !tag.intensity.input.is_empty() || !tag.intensity.range.is_empty();
+        // `light_update_state` hands `EvaluateIntensity` the light's age, and
+        // `GetFunctionInput` (X360 0x84BCA380) reads an unnamed input as the
+        // game time less that: the creation time, which stays put.
         let mut intensity = if named {
             tag.intensity.evaluate(time, age, 0.5)
         } else {
@@ -453,7 +455,9 @@ impl H4LitLight {
                 .fold(0.0f32, |most, channel| most.max(channel.abs()));
             (1.0, (brightest / PI).sqrt())
         } else {
-            (1.0 / (self.end - self.start), self.end)
+            // A tag whose start is at or past its end has no ramp; held
+            // short of a divide by zero, as Reach's tag lights are.
+            (1.0 / (self.end - self.start).max(SMALLEST), self.end)
         };
         let (outer, inner) = if self.spot {
             (self.outer, self.inner)
@@ -653,6 +657,19 @@ mod tests {
             outer: 60f32.to_radians(),
             inner: 30f32.to_radians(),
         }
+    }
+
+    /// An artistic light whose start is at its end still hands the shader
+    /// finite constants, rather than infinities that turn to NaN there.
+    #[test]
+    fn an_artistic_light_with_no_ramp_has_finite_constants() {
+        let light = H4LitLight {
+            start: 5.0,
+            end: 5.0,
+            ..lit(false, true)
+        };
+        let c = light.constants(&IDENTITY, [0.0; 3], 0.5);
+        assert!(c.iter().flatten().all(|value| value.is_finite()), "{c:?}");
     }
 
     fn attached(tag: H4LightTag) -> H4Light {

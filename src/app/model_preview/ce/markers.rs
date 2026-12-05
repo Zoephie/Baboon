@@ -184,8 +184,9 @@ impl CeObjectMarkers {
 }
 
 /// Which permutation each region a pick could move a marker in shows, as a
-/// load resolved the object's markers with: those with more than one
-/// permutation, under which any marker sits. `None` for a region not shown.
+/// load resolved the object's markers with: those under which any marker
+/// sits, even with one permutation, as unticking a region hides its markers
+/// too. `None` for a region not shown.
 pub(in crate::app::model_preview) type CeMarkerPicks = Vec<(String, Option<String>)>;
 
 /// The picks `markers` depend on, as `picks` has them.
@@ -196,7 +197,6 @@ pub(in crate::app::model_preview) fn marker_picks(
 ) -> CeMarkerPicks {
     regions
         .iter()
-        .filter(|region| region.permutations.len() > 1)
         .filter(|region| {
             markers.iter().any(|marker| {
                 marker
@@ -325,5 +325,17 @@ mod tests {
         assert_eq!(loaded, [("body".to_owned(), Some("base".to_owned()))]);
         assert!(picks_match(&loaded, &picks("base")));
         assert!(!picks_match(&loaded, &picks("damaged")));
+    }
+
+    /// Unticking a region of one permutation hides its markers as well, so
+    /// the load records it and the untick no longer matches.
+    #[test]
+    fn unticking_a_one_permutation_region_with_markers_no_longer_matches() {
+        let markers = [marker("light", "arm", "base", 0, 1.0)];
+        let loaded = marker_picks(&markers, &regions(), &picks("base"));
+        assert_eq!(loaded, [("arm".to_owned(), Some("base".to_owned()))]);
+        let mut unticked = picks("base");
+        unticked.get_mut("arm").unwrap().enabled = false;
+        assert!(!picks_match(&loaded, &unticked));
     }
 }

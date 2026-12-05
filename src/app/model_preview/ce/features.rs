@@ -16,8 +16,9 @@ features!(super::CeFeatures {
     skip firing
 });
 
-// Halo CE's read no Halo 2 function names; an effect runs at rest only when
-// no event plays it.
+// Halo CE's features take their inputs from the object's A to D outputs, not
+// from Halo 2's function names; an effect runs at rest only when no event
+// plays it.
 impl Feature for super::antennas::CeAntenna {
     const SPRITE: bool = true;
 }

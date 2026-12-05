@@ -1,8 +1,8 @@
-//! The vertex stage for Halo 2's transparent passes.
+//! The vertex stages the dx9 passes draw with: Halo 2's and Halo CE's, each a
+//! [`Dx9VertexStage`] written out here.
 //!
-//! Every transparent pass a model uses names one of five vertex shaders, and
-//! they are variations on one program, written out here: a Fresnel tint in
-//! `color0`, fog in `color1`, and texture coordinates through per-stage 2D
+//! Halo 2's transparent stages are variations on one program: a Fresnel tint
+//! in `color0`, fog in `color1`, and texture coordinates through per-stage 2D
 //! transforms. The preview has no fog, and the pixel shaders scale the scene
 //! by `color1.a`, so `color1` is left at 1.
 

@@ -9,6 +9,7 @@ use super::{
 };
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFile, TagStruct};
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
 use std::sync::Arc;
 
 impl super::super::functions::ReadsOutputs for CeGlow {
@@ -107,7 +108,7 @@ pub(crate) struct CeGlow {
     pub(crate) image: Arc<Image>,
 }
 
-/// The `n`th field named `name`, as an integer.
+/// The real bounds field `name`, or 0 to 0 without one.
 fn read_bounds(root: TagStruct<'_>, name: &str) -> [f32; 2] {
     match root.field(name).and_then(|field| field.value()) {
         Some(blam_tags::TagFieldData::RealBounds(bounds)) => [bounds.lower, bounds.upper],
@@ -176,11 +177,11 @@ fn read_glow(
     )?);
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let attachment = |n: usize| {
-        function_slot(
-            root.fields()
-                .filter(|field| field.name() == "attachment")
-                .nth(n),
-        )
+        function_slot(crate::app::model_preview::common::fields::nth_field(
+            root,
+            "attachment",
+            n,
+        ))
     };
     let [color_low, color_high] = [argb(root, "color_bound_0"), argb(root, "color_bound_1")];
     Some(CeGlow {
@@ -639,7 +640,7 @@ impl RunningGlow {
         let speed = trailing_speed(glow.trailing_velocity);
         particle.initial_velocity = particle.initial_velocity.map(|axis| axis * speed);
         particle.initial_size = self.random.range(glow.size[0], glow.size[1]) / glow.dimension;
-        particle.lifetime = (glow.lifetime * 30.0) as i32;
+        particle.lifetime = (glow.lifetime * TICKS_PER_SECOND) as i32;
         let at = self.random.range(0.0, 1.0);
         particle.color = std::array::from_fn(|channel| {
             (glow.colors[1][channel] - glow.colors[0][channel]) * at + glow.colors[0][channel]
@@ -651,7 +652,7 @@ impl RunningGlow {
 /// A trailing particle's speed per game tick, from the tag's
 /// `velocity of trailing particles` in world units a second.
 fn trailing_speed(per_second: f32) -> f32 {
-    per_second * (1.0 / 30.0)
+    per_second * (1.0 / TICKS_PER_SECOND)
 }
 
 /// Move a trailing particle by its per-tick velocity over `ticks` game ticks.
@@ -703,7 +704,7 @@ impl CeGlowField {
         let last = resume_point(self.time.unwrap_or(time), time, 0.0);
         let seconds = (time - last).max(0.0);
         // `game_time_get_elapsed`, in ticks.
-        let ticks = ((time * 30.0).floor() - (last * 30.0).floor()).max(0.0) as i32;
+        let ticks = ((time * TICKS_PER_SECOND).floor() - (last * TICKS_PER_SECOND).floor()).max(0.0) as i32;
         self.time = Some(time);
         // `glow_initialize`'s array, shared by every glow's particles.
         let mut used: usize = self
@@ -758,9 +759,13 @@ impl CeGlowField {
                 } else {
                     1.0
                 };
-                if glow.flags.trailing_shrink {
-                    particle.present_size = left * particle.initial_size;
-                }
+                // Its size bounds hold without the shrink too; left at 0 it
+                // would draw a texel to a pixel.
+                particle.present_size = if glow.flags.trailing_shrink {
+                    left * particle.initial_size
+                } else {
+                    particle.initial_size
+                };
                 let velocity = if glow.flags.trailing_slow {
                     particle.initial_velocity.map(|axis| axis * left)
                 } else {
@@ -771,7 +776,7 @@ impl CeGlowField {
             });
             running.particles = particles;
             if glow.generation > 0.01 && ticks > 0 {
-                let period = (30.0 / glow.generation).max(1.0);
+                let period = (TICKS_PER_SECOND / glow.generation).max(1.0);
                 while running.accumulated_ticks as f32 > period {
                     if used + running.particles.len() < MOST_GLOW_PARTICLES {
                         let particle = running.trailing_particle(glow, &markers);

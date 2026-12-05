@@ -1,7 +1,6 @@
 //! Reach's object self shadow on the GPU (`render_fullscreen_shadow_buffer`):
 //! the object's depth from the light through its materials' `shadow_generate`,
-//! then `shadow_apply` into the mask the static pass reads. See
-//! `docs/reach-preview-research/shadow.md`.
+//! then `shadow_apply` into the mask the static pass reads.
 
 use eframe::glow::{self, HasContext};
 

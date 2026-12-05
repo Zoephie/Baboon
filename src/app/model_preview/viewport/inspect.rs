@@ -59,6 +59,10 @@ fn skinned_position(position: [f32; 3], indices: [f32; 4], weights: [f32; 4], ro
 /// physics draw both sides, so theirs never are, and nor are the batches in
 /// `two_sided`, whose materials draw both sides. A physics model's outline
 /// (index pairs, not faces) is never picked.
+///
+/// Faces are picked whole: a face cut out by its material's alpha (CE base
+/// map alpha, MCC A8 masks) is still picked where the picture shows what is
+/// behind it, and so is a face the render mode draws as lines or points.
 #[cfg(test)]
 fn face_under(
     preview: &RenderModelPreview,
@@ -130,6 +134,9 @@ fn line_meets_box(origin: [f32; 3], direction: [f32; 3], near: f32, (low, high):
     true
 }
 
+/// [`face_under`] against a mesh already placed, with the same limits:
+/// alpha cut-outs and faces drawn as lines or points are picked whole.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn face_under_placed(
     preview: &RenderModelPreview,
@@ -141,6 +148,21 @@ fn face_under_placed(
     cull_backs: bool,
     two_sided: &[usize],
 ) -> Option<InspectedFace> {
+    face_hit_under_placed(preview, placed, batches, camera, pointer, cull_backs, two_sided)
+        .and_then(|(batch, face)| projected_face(preview, camera, rows, batch, face))
+}
+
+/// The nearest face under the pointer, as its batch and vertex indices:
+/// what a pick caches, so the outline can be placed again as the pose moves.
+fn face_hit_under_placed(
+    preview: &RenderModelPreview,
+    placed: &PlacedMesh,
+    batches: &[usize],
+    camera: &PreviewCamera,
+    pointer: Pos2,
+    cull_backs: bool,
+    two_sided: &[usize],
+) -> Option<(usize, [u32; 3])> {
     // A ray from the pointer into the view, tested against each face in view
     // space. Projecting the corners and testing on screen dropped every face
     // with a corner behind the eye -- the big floors and walls under the pointer
@@ -183,15 +205,24 @@ fn face_under_placed(
             }
         }
     }
-    // The outline joins the corners on screen. A corner behind the eye lands
-    // where `project` clamps it: the outline is then approximate, the pick is not.
-    nearest.map(|(_, batch, face)| {
-        let corner = |index: u32| {
-            let vertex = &preview.vertices[index as usize];
-            camera.project(skinned_position(vertex.position, vertex.node_indices, vertex.node_weights, rows)).pos
-        };
-        InspectedFace { batch, corners: [corner(face[0]), corner(face[1]), corner(face[2])] }
-    })
+    nearest.map(|(_, batch, face)| (batch, face))
+}
+
+/// A face's corners on screen as the pose places them now. The outline joins
+/// them; a corner behind the eye lands where `project` clamps it, so the
+/// outline is then approximate, the pick is not.
+fn projected_face(
+    preview: &RenderModelPreview,
+    camera: &PreviewCamera,
+    rows: Option<&[[f32; 4]]>,
+    batch: usize,
+    face: [u32; 3],
+) -> Option<InspectedFace> {
+    let corner = |index: u32| {
+        let vertex = preview.vertices.get(index as usize)?;
+        Some(camera.project(skinned_position(vertex.position, vertex.node_indices, vertex.node_weights, rows)).pos)
+    };
+    Some(InspectedFace { batch, corners: [corner(face[0])?, corner(face[1])?, corner(face[2])?] })
 }
 
 /// Where the line `origin + direction * t` meets the triangle `a b c`, as
@@ -227,24 +258,29 @@ fn ray_hit(origin: [f32; 3], direction: [f32; 3], a: [f32; 3], b: [f32; 3], c: [
 /// What a pick was made against: the mesh, the batches drawn, the view,
 /// the pose (hashed) and the pointer, to the whole point (a sub-point move
 /// finds the same face). The same again finds the same face.
-#[derive(Clone, PartialEq)]
+///
+/// The batch lists are kept as hashes: a scenario draws thousands of
+/// batches, and copying both lists into the key every hovered frame, then
+/// cloning the last key to compare it, allocated on every frame the pointer
+/// rested on the model.
+#[derive(Clone, Copy, PartialEq)]
 struct PickKey {
     mesh: u64,
-    batches: Vec<usize>,
+    batches: u64,
     view: [u32; 12],
     perspective: bool,
     cull_backs: bool,
     /// The batches whose materials draw both sides, which change with the
     /// resolved textures and Game Shaders.
-    two_sided: Vec<usize>,
+    two_sided: u64,
     pointer: [i32; 2],
     pose: u64,
 }
 
 impl PickKey {
     /// Everything the placed mesh depends on: all but the pointer and culling.
-    fn placement(&self) -> (u64, &[usize], [u32; 12], bool, u64) {
-        (self.mesh, &self.batches, self.view, self.perspective, self.pose)
+    fn placement(&self) -> (u64, u64, [u32; 12], bool, u64) {
+        (self.mesh, self.batches, self.view, self.perspective, self.pose)
     }
 }
 
@@ -256,11 +292,13 @@ struct LastPlacement {
     placed: std::sync::Arc<PlacedMesh>,
 }
 
-/// The last pick, its key, and when it was made.
-#[derive(Clone)]
+/// The last pick, its key, and when it was made. The face is kept as its
+/// batch and vertices, not its corners: reused under a moving pose, it is
+/// projected again each frame, or its outline trailed the face.
+#[derive(Clone, Copy)]
 struct LastPick {
     key: PickKey,
-    face: Option<InspectedFace>,
+    face: Option<(usize, [u32; 3])>,
     at: f64,
 }
 
@@ -268,7 +306,7 @@ struct LastPick {
 /// put: an animation repaints every frame, but its outline needs no more.
 const POSE_REPICK_SECONDS: f64 = 0.1;
 
-/// The face under the pointer ([`face_under_placed`]), made again only when something it depends on changed:
+/// The face under the pointer ([`face_hit_under_placed`], projected), made again only when something it depends on changed:
 /// a still pointer over a still model costs nothing, and a playing
 /// animation repicks a few times a second rather than every frame.
 #[allow(clippy::too_many_arguments)]
@@ -289,10 +327,15 @@ pub(in crate::app::model_preview) fn face_under_cached(
     for row in rows.unwrap_or_default() {
         row.map(f32::to_bits).hash(&mut pose);
     }
+    let list_hash = |list: &[usize]| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        list.hash(&mut hasher);
+        hasher.finish()
+    };
     let rect = camera.rect;
     let key = PickKey {
         mesh,
-        batches: batches.to_vec(),
+        batches: list_hash(batches),
         view: [
             rect.min.x, rect.min.y, rect.max.x, rect.max.y,
             camera.center[0], camera.center[1], camera.center[2],
@@ -301,16 +344,16 @@ pub(in crate::app::model_preview) fn face_under_cached(
         .map(f32::to_bits),
         perspective: camera.perspective,
         cull_backs,
-        two_sided: two_sided.to_vec(),
+        two_sided: list_hash(two_sided),
         pointer: [pointer.x.round() as i32, pointer.y.round() as i32],
         pose: pose.finish(),
     };
     let now = ui.input(|input| input.time);
     let last: Option<LastPick> = ui.data(|data| data.get_temp(id));
     if let Some(last) = &last {
-        let only_posed = PickKey { pose: key.pose, ..last.key.clone() } == key;
+        let only_posed = PickKey { pose: key.pose, ..last.key } == key;
         if last.key == key || (only_posed && now - last.at < POSE_REPICK_SECONDS) {
-            return last.face;
+            return last.face.and_then(|(batch, face)| projected_face(preview, camera, rows, batch, face));
         }
     }
     // The mesh is placed again only when the view, pose or batches moved; a
@@ -325,12 +368,12 @@ pub(in crate::app::model_preview) fn face_under_cached(
         .map(|last| last.placed);
     let placed = reused.unwrap_or_else(|| {
         let placed = std::sync::Arc::new(PlacedMesh::new(preview, batches, camera, rows));
-        ui.data_mut(|data| data.insert_temp(placement_id, LastPlacement { key: key.clone(), counts, placed: placed.clone() }));
+        ui.data_mut(|data| data.insert_temp(placement_id, LastPlacement { key, counts, placed: placed.clone() }));
         placed
     });
-    let face = face_under_placed(preview, &placed, batches, camera, rows, pointer, cull_backs, two_sided);
+    let face = face_hit_under_placed(preview, &placed, batches, camera, pointer, cull_backs, two_sided);
     ui.data_mut(|data| data.insert_temp(id, LastPick { key, face, at: now }));
-    face
+    face.and_then(|(batch, face)| projected_face(preview, camera, rows, batch, face))
 }
 
 /// The hovered face's outline in its layer's colour (the render model's

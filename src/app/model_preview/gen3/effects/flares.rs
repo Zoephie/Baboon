@@ -10,7 +10,8 @@ use blam_tags::{TagFile, TagFunction, TagStruct};
 use super::super::super::common::fields::{elements, has_flag, object_block};
 use super::super::super::common::view::{ViewFrame, posed_on};
 use super::super::super::effects::{
-    EffectTimes, for_each_attached_part, marker_name, part_markers,
+    EffectTimes, for_each_attached_part, marker_name, part_frame, part_markers,
+    read_part_placement,
 };
 use super::super::super::functions::FunctionValues;
 use crate::app::model_preview::common::flares::FlareSprite;
@@ -21,7 +22,7 @@ use super::super::super::common::image::Image;
 use super::super::super::common::named_function::tag_function_at;
 use super::super::super::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
 use super::super::super::{RenderModelPreviewMarker, TagReader};
-use super::super::pipeline::EXPOSURE;
+use super::super::pipeline::H3_RENDER_EXPOSURE;
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::math::{SMALLEST, cross, dot, unit_by_reciprocal};
 use crate::core::h2_pixel_shader::SamplerKind;
@@ -81,7 +82,7 @@ impl FlareInner {
     /// The patch's share of `radius`, for a flare `pixels` wide plus high.
     fn share(self, pixels: f32) -> f32 {
         match self {
-            Self::Halved(times) => 1.0 / 2f32.powi(times as i32),
+            Self::Halved(times) => 1.0 / 2f32.powi(i32::try_from(times).unwrap_or(i32::MAX)),
             Self::Fraction(inner) => {
                 let size = (pixels / INNER_OCCLUSION_PIXELS).clamp(0.0, 1.0);
                 inner + (1.0 - inner) * (1.0 - size)
@@ -176,6 +177,17 @@ pub(crate) struct Gen3FlareAt {
     flare: Arc<Gen3Flare>,
     /// A light's own flare: the light, whose state colors and scales it.
     light: Option<Arc<dyn FlareLight>>,
+    /// `use parent position but world orientation`: its forward does not
+    /// turn with the node, as its light's does not.
+    world_oriented: bool,
+}
+
+/// What an attached effect's part gives a flare it draws.
+struct FlarePart {
+    scale: Gen3EffectScale,
+    times: Arc<EffectTimes>,
+    event: usize,
+    world_oriented: bool,
 }
 
 /// A light with a flare of its own (`light_submit_lens_flares`), which its
@@ -201,6 +213,8 @@ pub(in crate::app::model_preview) struct FlareLightAt {
     pub(in crate::app::model_preview) forward: [f32; 3],
     pub(in crate::app::model_preview) only_under: Option<(String, String)>,
     pub(in crate::app::model_preview) scale_by: String,
+    /// The light's `use parent position but world orientation`.
+    pub(in crate::app::model_preview) world_oriented: bool,
 }
 
 /// `effect_generate_lens_flares`' use of the attachment's scale.
@@ -370,8 +384,7 @@ pub(in crate::app::model_preview) fn read_h3_flares(
          found: Vec<RenderModelPreviewMarker>,
          scale_by: String,
          secondary_by: String,
-         by_effect: Option<Gen3EffectScale>,
-         event: Option<(Arc<EffectTimes>, usize)>,
+         part: Option<FlarePart>,
          placed: &dyn Fn(MarkerFrame, usize) -> (MarkerFrame, usize)| {
             let Some(flare) = read_h3_flare(reader, path).map(Arc::new) else {
                 return;
@@ -391,8 +404,9 @@ pub(in crate::app::model_preview) fn read_h3_flares(
                     } else {
                         String::new()
                     },
-                    by_effect,
-                    event: event.clone(),
+                    by_effect: part.as_ref().map(|part| part.scale),
+                    event: part.as_ref().map(|part| (Arc::clone(&part.times), part.event)),
+                    world_oriented: part.as_ref().is_some_and(|part| part.world_oriented),
                     flare: Arc::clone(&flare),
                     light: None,
                 });
@@ -417,18 +431,27 @@ pub(in crate::app::model_preview) fn read_h3_flares(
                 scale_by,
                 secondary_by,
                 None,
-                None,
                 &|place, node| (place, node),
             );
         }
     }
     for_each_attached_part(reader, object, |part| {
         if part.group == flare_group {
-            let by_effect = Some(Gen3EffectScale {
-                scaled: part.scaled,
+            let effect_part = Some(FlarePart {
+                scale: Gen3EffectScale {
+                    scaled: part.scaled,
+                },
+                times: Arc::clone(&part.times),
+                event: part.event,
+                world_oriented: part.world_oriented,
             });
-            let event = Some((Arc::clone(&part.times), part.event));
-            let placed = |place, node| part.placed(place, node);
+            // The part's own offset and turn, as every other part reader
+            // places it (`effect_get_part_to_node`).
+            let (offset, yaw, pitch) = read_part_placement(part.part);
+            let placed = |place, node| {
+                let (place, node) = part.placed(place, node);
+                (part_frame(&place, offset, yaw, pitch), node)
+            };
             let scale_by = part.effect.scale_by.clone();
             let found = part.effect.locations(markers, &part.marker, &frame);
             place_flare(
@@ -436,8 +459,7 @@ pub(in crate::app::model_preview) fn read_h3_flares(
                 found,
                 scale_by,
                 String::new(),
-                by_effect,
-                event,
+                effect_part,
                 &placed,
             );
         }
@@ -464,6 +486,7 @@ pub(in crate::app::model_preview) fn light_flare(
         event: None,
         flare,
         light: Some(light),
+        world_oriented: at.world_oriented,
     }
 }
 
@@ -491,6 +514,13 @@ impl Gen3EffectScale {
 }
 
 impl Gen3FlareAt {
+    /// Where it is and which way it faces, posed: a world-oriented flare
+    /// keeps its forward as its light does.
+    fn posed(&self, bones: Option<&[[f32; 4]]>) -> ([f32; 3], [f32; 3]) {
+        let (position, turned) = posed_on(self.node, self.position, self.forward, bones);
+        (position, if self.world_oriented { self.forward } else { turned })
+    }
+
     pub(crate) fn scale_name(&self) -> &str {
         &self.scale_by
     }
@@ -546,8 +576,13 @@ impl Gen3FlareAt {
                 .as_ref()
                 .is_some_and(|function| function.as_constant().is_none())
         };
+        // A time color that names no input runs on the clock too.
+        let tinting = self.flare.time_color.as_ref().is_some_and(|color| {
+            color.input.is_empty() && color.function.as_constant().is_none()
+        });
         moving(&self.flare.time_brightness)
             || moving(&self.flare.time_rotation)
+            || tinting
             || self.event.as_ref().is_some_and(|(times, _)| times.moves())
     }
 
@@ -593,7 +628,6 @@ impl Gen3FlareAt {
     /// `lens_flare_render_occlusion`'s patch, or none for a flare without one.
     /// `light` is its light's `state`, for a light's own flare. `pixels` is
     /// how many pixels wide plus high a flare of a radius is at a point.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn occlusion_patch(
         &self,
         light: Option<([f32; 3], f32)>,
@@ -608,7 +642,7 @@ impl Gen3FlareAt {
         if !flare.tests_occlusion || scale <= 0.0 {
             return None;
         }
-        let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
+        let (position, forward) = self.posed(bones);
         let offset = match flare.occlusion_offset_direction {
             OcclusionOffset::TowardViewer => {
                 unit_by_reciprocal(std::array::from_fn(|axis| view.eye[axis] - position[axis]))
@@ -656,7 +690,7 @@ impl Gen3FlareAt {
         if scale <= 0.0 || occlusion <= 0.0 {
             return None;
         }
-        let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
+        let (position, forward) = self.posed(bones);
         let to_flare: [f32; 3] = std::array::from_fn(|axis| position[axis] - view.eye[axis]);
         let distance = dot(view.forward, to_flare);
         if distance <= 0.0 {
@@ -744,7 +778,7 @@ impl Gen3FlareAt {
             rotation,
             color,
             // `lens_flare.hlsl` lights itself by `ILLUM_EXPOSURE`.
-            alpha: brightness * EXPOSURE,
+            alpha: brightness * H3_RENDER_EXPOSURE,
             image,
             highlight: None,
             tint: Some([flare.modulation, flare.tint_power]),

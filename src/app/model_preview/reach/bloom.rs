@@ -3,7 +3,7 @@
 //! bloom curve, that a quarter and a sixteenth again, each level blurred and
 //! added into the one above. Every pass stores light down three stops and
 //! clamps where the game's shaders do. The final composite adds the top level
-//! at eight times. See `docs/reach-preview-research/bloom.md`.
+//! at eight times.
 
 use super::super::gl::chain::{ScreenChain, divided};
 use super::super::gl::target::{ColorTarget, Made, Sampling, Texels};

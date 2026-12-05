@@ -32,13 +32,12 @@ pub(crate) struct AntennaSpring {
     pub(crate) physics: Option<PointPhysics>,
 }
 
-/// One antenna's two points as they stand: `point[0]` is where the marker
-/// was, `point[1]` the far end.
+/// One antenna's two points as they stand: `point[0]` is the marker itself,
+/// set afresh every tick, so only `point[1]`, the far end, is kept.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RunningAntenna {
     /// Where `antenna_update_attachment` last found the marker.
     attach: [f32; 3],
-    near: [f32; 3],
     far: [f32; 3],
     velocity: [f32; 3],
 }
@@ -50,7 +49,6 @@ impl RunningAntenna {
     fn at_rest(marker: [f32; 3], forward: [f32; 3], spring: &AntennaSpring) -> Self {
         Self {
             attach: marker,
-            near: marker,
             far: plus(marker, scaled(forward, spring.length)),
             velocity: [0.0; 3],
         }
@@ -61,14 +59,12 @@ impl RunningAntenna {
     fn step(&mut self, marker: [f32; 3], forward: [f32; 3], spring: &AntennaSpring) {
         let moved = minus(marker, self.attach);
         if moved.iter().any(|axis| axis.abs() > TELEPORT) {
-            self.near = plus(self.near, moved);
             self.far = plus(self.far, moved);
         }
         self.attach = marker;
-        // `point[0]`: the marker, and the rest its far end is pulled to. The
-        // game swings `global_up · length` onto the forward, which for a unit
-        // forward is this.
-        self.near = marker;
+        // `point[0]` is the marker; the rest its far end is pulled to is
+        // the game's `global_up · length` swung onto the forward, which for a
+        // unit forward is this.
         let rest = plus(marker, scaled(forward, spring.length));
         // `point[1]`.
         let mut place = self.far;

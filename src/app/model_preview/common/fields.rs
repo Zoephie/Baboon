@@ -227,6 +227,19 @@ pub(in crate::app::model_preview) fn read_named_string_exact(
     None
 }
 
+/// The `n`th field of `holder` named `name`, matched as every lookup here
+/// is, by clean name, so markup in the definitions doesn't hide it.
+pub(in crate::app::model_preview) fn nth_field<'a>(
+    holder: TagStruct<'a>,
+    name: &str,
+    n: usize,
+) -> Option<blam_tags::TagField<'a>> {
+    holder
+        .fields()
+        .filter(|field| field_name_matches(field.name(), name))
+        .nth(n)
+}
+
 pub(in crate::app::model_preview) fn field_name_matches(actual: &str, expected: &str) -> bool {
     actual.eq_ignore_ascii_case(expected)
         || clean_field_name(actual).eq_ignore_ascii_case(expected)

@@ -284,13 +284,11 @@ fn a_narrow_sprite_narrows_and_a_wide_plate_widens() {
     assert_eq!(wide, [-2.0, -1.0, 4.0, 2.0]);
 }
 
+/// Inputs read by either spelling, as `read_enum_option` gives them.
 #[test]
-fn inputs_read_by_their_names_with_or_without_the_second_spelling() {
-    assert_eq!(
-        ParticleInput::named("system age{emitter age}"),
-        ParticleInput::SystemAge
-    );
+fn inputs_read_by_either_of_their_names() {
     assert_eq!(ParticleInput::named("system age"), ParticleInput::SystemAge);
+    assert_eq!(ParticleInput::named("emitter age"), ParticleInput::SystemAge);
     assert_eq!(
         ParticleInput::named("particle correlation 3"),
         ParticleInput::Seed(2)
@@ -348,8 +346,12 @@ fn a_one_shot_stops_short_of_wrapping_and_a_single_frame_never_moves() {
 #[test]
 fn the_same_seed_runs_the_same() {
     let (mut a, mut b) = (Random(3), Random(3));
-    assert_eq!(a.next(), b.next());
-    assert_ne!(a.next(), Random(4).next());
+    let (mut c, mut d) = (Random(3), Random(4));
+    for _ in 0..4 {
+        assert_eq!(a.next(), b.next());
+        // Draw for draw, a neighbouring seed runs differently.
+        assert_ne!(c.next(), d.next());
+    }
 }
 
 /// `decide_whether_cpu_or_gpu`: forcing the processor wins, then forcing
@@ -1416,4 +1418,87 @@ fn kit_reach_swarm_emits_from_a_flattened_plane_with_turbulence() {
     assert_eq!(plane.update, ParticleUpdate::Gpu);
     let turbulence = plane.turbulence.as_ref().expect("its turbulence");
     assert!(turbulence.image.width > 0 && turbulence.image.whole());
+}
+
+/// A negative starting frame counts back from the end on any sprite count,
+/// not only on a power of two where a wrapped cast happens to agree.
+#[test]
+fn a_negative_starting_frame_counts_back_from_the_last_sprite() {
+    assert_eq!(look::starting_sprite(3, -0.25, 3), 2);
+    assert_eq!(look::starting_sprite(3, 0.5, 3), 1);
+    assert_eq!(look::starting_sprite(3, 1.0, 3), 0);
+    assert_eq!(look::starting_sprite(2, 0.75, 3), 1);
+}
+
+/// A resting particle's velocity does not keep growing under its emitter's
+/// self-acceleration, though it never moves again.
+#[test]
+fn a_resting_particle_gathers_no_velocity_from_its_acceleration() {
+    let emitter = Emitter {
+        update: ParticleUpdate::Cpu,
+        acceleration: ParticleProperty::fixed_vector([0.0, 0.0, -9.0]).unwrap(),
+        ..test_emitter(EmissionShape::Sprayer)
+    };
+    let particle = Particle {
+        resting: true,
+        velocity: [0.0, 0.0, 0.001],
+        ..test_particle()
+    };
+    let (mut particles, mut ended) = (vec![particle], Vec::new());
+    for _ in 0..3 {
+        emitter.step(
+            ParticleState::default(),
+            &mut particles,
+            1.0 / 60.0,
+            [0.0; 3],
+            &mut ended,
+            None,
+            false,
+        );
+    }
+    assert_eq!(particles[0].velocity, [0.0, 0.0, 0.001]);
+    assert_eq!(particles[0].position, [0.0; 3]);
+}
+
+/// A system with 256 or more emitters still gives each particle its own id.
+#[test]
+fn particles_of_emitters_256_apart_have_their_own_ids() {
+    assert_ne!(sim::particle_id(1, 0), sim::particle_id(0, 256));
+    assert_ne!(sim::particle_id(2, 3), sim::particle_id(1, 259));
+    assert_eq!(sim::particle_id(1, 4), sim::particle_id(1, 4));
+}
+
+/// A persistent emitter's particle that the collider killed (age set to 1)
+/// dies, rather than having its age wrapped back round.
+#[test]
+fn a_killed_particle_of_a_persistent_emitter_stays_dead() {
+    let emitter = Emitter {
+        update: ParticleUpdate::Cpu,
+        persistent: true,
+        ..test_emitter(EmissionShape::Sprayer)
+    };
+    let living = Particle {
+        age: 0.95,
+        inverse_lifespan: 6.0,
+        ..test_particle()
+    };
+    let killed = Particle {
+        id: 2,
+        age: 1.0,
+        ..test_particle()
+    };
+    let (mut particles, mut ended) = (vec![living, killed], Vec::new());
+    emitter.step(
+        ParticleState::default(),
+        &mut particles,
+        1.0 / 60.0,
+        [0.0; 3],
+        &mut ended,
+        None,
+        false,
+    );
+    assert_eq!(particles.len(), 1, "the killed one ends");
+    assert_eq!(particles[0].id, 1);
+    assert!(particles[0].age < 0.1, "the living one wraps: {}", particles[0].age);
+    assert_eq!(ended.len(), 1);
 }

@@ -298,8 +298,11 @@ impl CeParticleField {
                 continue;
             }
             for _ in made..wanted {
+                // Full, every play fired now is dropped, as the game fails to
+                // allocate it: the later effects' counts still catch up
+                // above, or their plays would come out late once room frees.
                 if self.spawned.len() >= MOST_SPAWNED {
-                    return;
+                    break;
                 }
                 let spawn = CeSpawn {
                     scales: plays.scales,
@@ -551,6 +554,10 @@ impl CeParticleField {
     ) -> Vec<CeParticleQuad> {
         let effects = EffectList::new(effects, &self.spawned);
         let mut quads = Vec::new();
+        // Each quad's kind's second map, beside it, so the pass below needn't
+        // find the quad's effect again.
+        let mut secondaries: Vec<Option<Arc<super::CeSecondaryMap>>> =
+            Vec::new();
         // `render_particles` gives a particle's shader the average radius of
         // its kind drawn with it: sum and count, by effect and kind.
         let mut radii: std::collections::HashMap<(usize, usize), (f32, f32)> =
@@ -612,11 +619,16 @@ impl CeParticleField {
                 };
             }
             let [alpha, red, green, blue] = particle.color;
+            // Held to [0, 1], as the pctl and contrail paths are: a particle
+            // with final sequences lives past its lifespan, where the fade
+            // out goes negative, and a negative alpha brightens double
+            // multiply rather than hiding it.
             let shown_alpha = if def.blend != FramebufferBlend::AlphaBlend && !def.nonlinear_tint {
                 fade
             } else {
                 alpha * fade
-            };
+            }
+            .clamp(0.0, 1.0);
             let size = def.image_widths.get(sprite.image).copied().unwrap_or(1.0) * scale;
             let [left, right, top, bottom] = sprite.rect;
             let center_uv = [left + sprite.registration[0], top + sprite.registration[1]];
@@ -637,6 +649,7 @@ impl CeParticleField {
                 });
                 [place[0], place[1], place[2], u, v]
             };
+            secondaries.push(def.secondary.clone());
             quads.push(CeParticleQuad {
                 effect: def_key(&effect.def),
                 def: particle.def,
@@ -656,19 +669,8 @@ impl CeParticleField {
         }
         // Then each kind's second map, with what its kind's sprites average.
         let time = self.tick as f32 * STEP;
-        for quad in &mut quads {
-            let Some(effect) = effects
-                .iter()
-                .find(|effect| def_key(&effect.def) == quad.effect)
-            else {
-                continue;
-            };
-            let Some(map) = effect
-                .def
-                .particles
-                .get(quad.def)
-                .and_then(|def| def.secondary.as_ref())
-            else {
+        for (quad, secondary) in quads.iter_mut().zip(&secondaries) {
+            let Some(map) = secondary else {
                 continue;
             };
             let (sum, count) = radii
@@ -925,7 +927,10 @@ pub(super) fn generate_systems(
                 let (sine, cosine) = angle.sin_cos();
                 direction = rotate_about(direction, random.direction(), sine, cosine);
             }
-            let inherited = effect.spawn.map_or([0.0; 3], |spawn| spawn.velocity);
+            // Per second, as the system's own speed is: the spawn's is per tick.
+            let inherited = effect
+                .spawn
+                .map_or([0.0; 3], |spawn| spawn.velocity_per_second());
             let velocity: [f32; 3] =
                 std::array::from_fn(|axis| direction[axis] * speed + inherited[axis]);
             let [red, green, blue] = running.color;
@@ -960,7 +965,7 @@ pub(super) fn generate_particles(
         running.time / running.duration
     };
     let event = &def.events[running.event];
-    for (at, entry) in event.particles.iter().enumerate() {
+    'entries: for (at, entry) in event.particles.iter().enumerate() {
         let count = running.counts.get(at).copied().unwrap_or(0.0);
         let due = (integral(entry.distribution, fraction) * count) as i32
             - (integral(entry.distribution, running.last_fraction) * count) as i32;
@@ -973,8 +978,11 @@ pub(super) fn generate_particles(
         let particle_def = &def.particles[entry.def];
         for location in instances {
             for _ in 0..due {
+                // A full pool refuses the rest, but the fraction still moves
+                // on below, or what it refused would all come out at once
+                // when room frees up.
                 if particles.len() >= MOST_PARTICLES {
-                    return;
+                    break 'entries;
                 }
                 let [lower, delta] = scaled(
                     entry.distribution_radius,
@@ -1014,7 +1022,7 @@ pub(super) fn generate_particles(
                 // Each particle goes with the effect too, which moves per tick.
                 let inherited = effect
                     .spawn
-                    .map_or([0.0; 3], |spawn| spawn.velocity.map(|axis| axis * 30.0));
+                    .map_or([0.0; 3], |spawn| spawn.velocity_per_second());
                 let velocity: [f32; 3] =
                     std::array::from_fn(|axis| direction[axis] * speed + inherited[axis]);
                 let attached = entry.flags.stay_attached;

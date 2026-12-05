@@ -115,13 +115,18 @@ fn read_antenna(reader: &TagReader, path: &str, markers: &CeObjectMarkers) -> Op
     let mut segments = Vec::new();
     for vertex in elements(root, "vertices") {
         let sequence = vertex.read_int_any("sequence index").unwrap_or(0).max(0) as usize;
-        let AntennaSprite {
+        // A vertex whose sprite won't read is left out, as Reach's path
+        // does, rather than the whole antenna with it.
+        let Some(AntennaSprite {
             rect,
             registration,
             index,
             covered,
             ..
-        } = antenna_sprite(&bitmap, sequence, ANTENNA_TRIM)?;
+        }) = antenna_sprite(&bitmap, sequence, ANTENNA_TRIM)
+        else {
+            continue;
+        };
         image_index.get_or_insert(index);
         let length = vertex.read_real("length").unwrap_or(0.0);
         segments.push(CeAntennaSegment {

@@ -40,6 +40,9 @@ fn a_halo_ce_collection_stands_its_sprites_on_the_lattice() {
     assert!(!data.preview.batches.is_empty());
     let placed: usize = (0..set.types.len()).map(|index| set.placed(index)).sum();
     assert_eq!(placed, collection.instances.len());
+    assert_eq!(set.placed_total(), collection.instances.len());
+    let each: Vec<usize> = (0..set.types.len()).map(|index| set.placed(index)).collect();
+    assert_eq!(set.placed_counts(), each, "one pass counts as a pass per type does");
 }
 
 /// With `BLAM_TEST_HCEEK`: every kit collection reads and builds without a
@@ -83,6 +86,10 @@ fn every_halo_ce_collection_reads() {
                     .map_err(|error| error.to_string())?;
                 let mut collection = super::read_halo_ce_collection(&tag, Some(&reader))?;
                 collection.instances = super::scatter_halo_ce(&collection, Default::default());
+                let built = super::bake_halo_ce(&collection, Default::default());
+                if !collection.instances.is_empty() && built.batches.is_empty() {
+                    return Err("stood instances but built no batch".to_owned());
+                }
                 Ok::<_, String>(collection.instances.len())
             }));
             match read {
@@ -99,4 +106,21 @@ fn every_halo_ce_collection_reads() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+/// A patch as wide as the size field allows has more lattice points than an
+/// i64 can count; laying it out still stands what was asked for.
+#[test]
+fn a_patch_past_what_an_i64_counts_still_lays_out() {
+    let collection = super::HaloCeCollection {
+        types: vec![super::DetailType::default()],
+        ..Default::default()
+    };
+    let layout = super::super::Layout {
+        size: f32::MAX,
+        count: 3,
+        ..Default::default()
+    };
+    let instances = super::scatter_halo_ce(&collection, layout);
+    assert_eq!(instances.len(), 3);
 }

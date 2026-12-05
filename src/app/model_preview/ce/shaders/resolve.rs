@@ -16,7 +16,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(in crate::app::model_preview) struct CeResolveCaches {
     /// The camouflage, read once.
-    pub(in crate::app::model_preview) camo: Option<Option<super::CeCamoSettings>>,
+    pub(in crate::app::model_preview) camo: Option<Result<super::CeCamoSettings, String>>,
     /// How many images a bitmap holds.
     pub(in crate::app::model_preview) image_counts: HashMap<String, usize>,
     /// The kit's model shader as GLSL, or why it could not be read, read
@@ -64,7 +64,7 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
         let image_index = ce_image_index(reader, &path, permutation, &mut caches.ce.image_counts);
         let binding = SlotBitmap {
             path,
-            image_index: image_index as i16,
+            image_index: i16::try_from(image_index).unwrap_or(i16::MAX),
             repeat_x: true,
             repeat_y: true,
             scale,
@@ -146,21 +146,35 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
                 source_error = Some(error);
                 Vec::new()
             });
-    let transparent = ce_transparent_passes(reader, root, group, &mut bitmap)
+    let mut layer_errors = Vec::new();
+    let transparent = ce_transparent_passes(reader, root, group, &mut bitmap, &mut layer_errors)
         .unwrap_or_else(|error| {
             source_error.get_or_insert(error);
             Vec::new()
         });
+    // An extra layer left out still draws the rest, so it is said in the
+    // footer rather than failing the material.
+    layer_errors.dedup();
+    if source_error.is_none() && !layer_errors.is_empty() {
+        source_error = Some(format!("extra layers left out: {}", layer_errors.join("; ")));
+    }
     textures.game_shaders_error.clone_from(&source_error);
     if matches!(&group, b"soso" | b"senv") {
         let settings = caches
             .ce
             .camo
             .get_or_insert_with(|| read_ce_camo_settings(reader));
-        if let Some(settings) = settings {
-            let two_sided = flags.has("two-sided");
-            textures.dx9_layers[Dx9Layer::ActiveCamo as usize] =
-                vec![ce_camo_pass(settings, two_sided, &mut bitmap)];
+        match settings {
+            Ok(settings) => {
+                let two_sided = flags.has("two-sided");
+                textures.dx9_layers[Dx9Layer::ActiveCamo as usize] =
+                    vec![ce_camo_pass(settings, two_sided, &mut bitmap)];
+            }
+            // Active Camo then draws the plain model; the footer says why,
+            // unless the shader's own passes already did.
+            Err(error) => {
+                textures.game_shaders_error.get_or_insert_with(|| error.clone());
+            }
         }
     }
     textures.dx9_layers[Dx9Layer::Transparent as usize] =
@@ -197,7 +211,7 @@ fn expand_ce_digits(
 ) -> Vec<Dx9DrawPass> {
     let mut expanded = Vec::with_capacity(passes.len());
     for pass in passes {
-        let Some(numeric) = CeNumeric::of(&pass.numeric).cloned() else {
+        let Some(numeric) = CeNumeric::of(pass.numeric.as_ref()).cloned() else {
             expanded.push(pass);
             continue;
         };

@@ -99,35 +99,45 @@ pub(super) struct ClothLink {
     pub(super) length: f32,
 }
 
+/// Where the link between `a` and `b` is, either way round.
+#[cfg(test)]
 pub(super) fn find_link(links: &[ClothLink], a: usize, b: usize) -> Option<usize> {
     links
         .iter()
         .position(|link| link.ends == [a, b] || link.ends == [b, a])
 }
 
-/// `cloth_add_link`.
-fn add_link(links: &mut Vec<ClothLink>, places: &[[f32; 3]], a: usize, b: usize) {
-    links.push(ClothLink {
-        ends: [a, b],
-        length: distance(places[a], places[b]),
-    });
+/// The links as they are made, in order (relaxation runs them in it), with
+/// each pair of ends kept beside them so asking for one is not a scan.
+#[derive(Default)]
+struct LinkSet {
+    links: Vec<ClothLink>,
+    by_ends: std::collections::HashMap<[usize; 2], usize>,
 }
 
-/// `cloth_add_link_if_short`: what stiffens the sheet, up to `longest_rod`
-/// of the link it grew from.
-fn add_short_link(
-    links: &mut Vec<ClothLink>,
-    places: &[[f32; 3]],
-    longest: f32,
-    a: usize,
-    b: usize,
-    scale: f32,
-) {
-    if a != b
-        && find_link(links, a, b).is_none()
-        && longest >= distance(places[a], places[b]) * scale
-    {
-        add_link(links, places, a, b);
+impl LinkSet {
+    fn find(&self, a: usize, b: usize) -> Option<usize> {
+        self.by_ends.get(&[a.min(b), a.max(b)]).copied()
+    }
+
+    /// `cloth_add_link`.
+    fn add(&mut self, places: &[[f32; 3]], a: usize, b: usize) {
+        self.by_ends.entry([a.min(b), a.max(b)]).or_insert(self.links.len());
+        self.links.push(ClothLink {
+            ends: [a, b],
+            length: distance(places[a], places[b]),
+        });
+    }
+
+    /// `cloth_add_link_if_short`: what stiffens the sheet, up to
+    /// `longest_rod` of the link it grew from.
+    fn add_short(&mut self, places: &[[f32; 3]], longest: f32, a: usize, b: usize, scale: f32) {
+        if a != b
+            && self.find(a, b).is_none()
+            && longest >= distance(places[a], places[b]) * scale
+        {
+            self.add(places, a, b);
+        }
     }
 }
 
@@ -138,19 +148,19 @@ pub(super) fn generate_links(
     indices: &[usize],
     longest: f32,
 ) -> Vec<ClothLink> {
-    let mut links = Vec::new();
+    let mut links = LinkSet::default();
     for triangle in indices.as_chunks::<3>().0.iter() {
         for edge in 0..3 {
             let (a, b) = (triangle[edge], triangle[(edge + 1) % 3]);
-            let Some(found) = find_link(&links, a, b) else {
-                add_link(&mut links, places, a, b);
+            let Some(found) = links.find(a, b) else {
+                links.add(places, a, b);
                 continue;
             };
             let across = triangle[(edge + 2) % 3];
             let ClothLink {
                 ends: [first, second],
                 length,
-            } = links[found];
+            } = links.links[found];
             let other = indices.as_chunks::<3>().0.iter().find_map(|triangle| {
                 (0..3).find_map(|at| {
                     let (near, far) = (triangle[at], triangle[(at + 1) % 3]);
@@ -160,26 +170,26 @@ pub(super) fn generate_links(
                 })
             });
             if let Some(other) = other {
-                add_short_link(&mut links, places, longest, across, other, length.recip());
+                links.add_short(places, longest, across, other, length.recip());
             }
         }
     }
-    for at in 0..links.len() {
+    for at in 0..links.links.len() {
         let ClothLink {
             ends: [a, b],
             length,
-        } = links[at];
+        } = links.links[at];
         for (from, not) in [(a, b), (b, a)] {
             for triangle in indices.as_chunks::<3>().0.iter() {
                 if triangle.contains(&from) && !triangle.contains(&not) {
                     for corner in triangle {
-                        add_short_link(&mut links, places, longest, from, *corner, length.recip());
+                        links.add_short(places, longest, from, *corner, length.recip());
                     }
                 }
             }
         }
     }
-    links
+    links.links
 }
 
 /// What pins the sheet: a vertex to a marker.

@@ -63,7 +63,7 @@ impl H4Game {
             let grading = frame.preview.h4.color_grading.as_ref();
             let image = grading.map(|(image, ..)| image);
             if !grading_is_current(self.pane.grading.as_ref().map(|(known, _)| known), image) {
-                if let Some((_, texture)) = self.pane.grading.take() {
+                if let Some((_, Some(texture))) = self.pane.grading.take() {
                     gl.delete_texture(texture);
                 }
                 // Sampler 8: bilinear, clamped.
@@ -71,10 +71,11 @@ impl H4Game {
                     address: [BitmapAddressMode::Clamp; 2],
                     filter: BitmapFilterMode::Bilinear,
                 };
-                let uploaded = image.and_then(|image| {
-                    upload_image_linear(gl, image, ImageTexels::Linear, None, Some(sampler))
+                self.pane.grading = image.map(|image| {
+                    let uploaded =
+                        upload_image_linear(gl, image, ImageTexels::Linear, None, Some(sampler));
+                    (Arc::clone(image), uploaded)
                 });
-                self.pane.grading = image.cloned().zip(uploaded);
             }
             let size = match grading.map(|(image, ..)| &**image) {
                 Some(Image::Volume {
@@ -88,8 +89,9 @@ impl H4Game {
             let (scale, offset) = super::composite::h4_grading_scale_offset(size);
             self.pane.grading
                 .as_ref()
-                .map(|(_, texture)| super::bloom::H4BloomGrading {
-                    texture: *texture,
+                .and_then(|(_, texture)| *texture)
+                .map(|texture| super::bloom::H4BloomGrading {
+                    texture,
                     scale,
                     offset,
                 })
@@ -146,7 +148,7 @@ impl H4Game {
             );
             let filmic = super::lighting::h4_filmic_params(super::lighting::H4_FILMIC_CURVE, false);
             gl.uniform_1_f32_slice(gl.get_uniform_location(program, "filmic").as_ref(), &filmic);
-core.set_composite_window(gl, program, screen.view_scale(HALF_LENS));
+            core.set_composite_window(gl, program, screen.view_scale(HALF_LENS));
             premultiplied_over(state.empty_array(gl)).apply(gl);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             PassState::new().enable(glow::DEPTH_TEST).apply(gl);

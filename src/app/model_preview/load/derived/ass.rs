@@ -1,7 +1,7 @@
 //! ASS scenes as preview geometry: one region per layer, instances placed.
 
 use super::super::super::{
-    ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
+    RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
     RenderModelPreviewVertex,
 };
 use super::{
@@ -156,7 +156,7 @@ pub(super) fn ass_to_preview(ass: &AssFile, render_only: bool) -> RenderModelPre
                 index_start,
                 index_count,
                 flat_color: color,
-                layer: ModelPreviewLayer::Render,
+                layer: super::region_layer(region),
                 outline: Default::default(),
                 sort_position: None,
             });

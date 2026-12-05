@@ -218,30 +218,29 @@ pub(in crate::app::model_preview) fn read_pctl_def(
             })
             .collect();
         let mut particle_states = Vec::new();
+        // Every state is kept, drawn or not: the state machine steps
+        // through them by index, so leaving one out would renumber the rest
+        // and lose its time.
         for state in elements(entry, "particle states") {
-            let Some(bitmap) = state
+            let sheet_index = state
                 .read_tag_ref_path("bitmaps")
                 .filter(|path| !path.is_empty())
-            else {
-                continue;
-            };
-            let sheet_index = match sheet_paths.iter().position(|known| *known == bitmap) {
-                Some(at) => at,
-                None => {
-                    let Some(sheet) = read_sprite_sheet(reader, &bitmap) else {
-                        continue;
-                    };
-                    sheets.push(Arc::new(sheet));
-                    sheet_paths.push(bitmap);
-                    sheets.len() - 1
-                }
-            };
+                .and_then(|bitmap| {
+                    match sheet_paths.iter().position(|known| *known == bitmap) {
+                        Some(at) => Some(at),
+                        None => {
+                            let sheet = read_sprite_sheet(reader, &bitmap)?;
+                            sheets.push(Arc::new(sheet));
+                            sheet_paths.push(bitmap);
+                            Some(sheets.len() - 1)
+                        }
+                    }
+                });
             let real = |name: &str| state.read_real(name).unwrap_or(0.0);
             particle_states.push(CeParticleState {
                 duration: bounds_of(state, "duration bounds"),
                 transition: bounds_of(state, "transition time bounds"),
-                sheet: sheets[sheet_index].clone(),
-                sheet_index,
+                sheet: sheet_index.map(|at| (Arc::clone(&sheets[at]), at)),
                 sequence: state.read_int_any("sequence index").unwrap_or(0) as i32,
                 scale: bounds_of(state, "scale"),
                 animation_rate: bounds_of(state, "animation rate"),

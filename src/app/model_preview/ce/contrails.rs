@@ -424,8 +424,9 @@ fn point_look(point: &Point, states: &[PointState]) -> (f32, [f32; 4]) {
 
 #[derive(Debug, Clone)]
 struct RunningContrail {
-    /// Newest first, per marker, as the game links them.
-    points: Vec<Vec<Point>>,
+    /// Newest first, per marker, as the game links them: a deque, as a point
+    /// joins at the front.
+    points: Vec<std::collections::VecDeque<Point>>,
     /// Time to the next point: `contrail_compute_new_point_count`.
     until_next: f32,
     density: f32,
@@ -498,7 +499,7 @@ impl CeContrailField {
                 .enumerate()
                 .map(|(at, contrail)| {
                     let mut running = RunningContrail {
-                        points: vec![Vec::new(); contrail.markers.len()],
+                        points: vec![std::collections::VecDeque::new(); contrail.markers.len()],
                         until_next: 0.0,
                         density: 0.0,
                         on: false,
@@ -590,7 +591,7 @@ impl CeContrailField {
                     // `contrail_update_points` drops the last point only once the
                     // one before it is done too, so a done point anchors the tail.
                     while line.len() > 1 && line[line.len() - 1].done && line[line.len() - 2].done {
-                        line.pop();
+                        line.pop_back();
                     }
                     if line.len() == 1 && line[0].done {
                         line.clear();
@@ -707,9 +708,14 @@ impl CeContrailField {
                         [red * tint[0], green * tint[1], blue * tint[2], alpha],
                     )
                 };
+                // Each interior vertex is worked out once, carried from one
+                // quad to the next.
+                let mut current = vertex(0);
                 for at in 0..last {
-                    let (top, bottom, near) = vertex(at);
-                    let (next_top, next_bottom, far) = vertex(at + 1);
+                    let (top, bottom, near) = current;
+                    let next = vertex(at + 1);
+                    current = next;
+                    let (next_top, next_bottom, far) = next;
                     let [near, far] =
                         [near, far].map(|color| color.map(|channel| channel.clamp(0.0, 1.0)));
                     let colors = [near, far, near, far];
@@ -752,7 +758,7 @@ fn add_points(
         // `contrail_add_points` spreads what one frame adds along the way
         // from the last head point to the marker; the last lands on it.
         let head = line
-            .first()
+            .front()
             .map(|point| (point.place, point.velocity, point.density));
         for added in 1..=count {
             if line.len() >= MOST_POINTS {
@@ -793,8 +799,7 @@ fn add_points(
                 }
                 None => (origin, velocity, density),
             };
-            line.insert(
-                0,
+            line.push_front(
                 Point {
                     place,
                     velocity,

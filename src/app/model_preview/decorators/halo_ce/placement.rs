@@ -36,7 +36,9 @@ pub(in crate::app::model_preview) fn scatter_halo_ce(
     let mut random = Random(layout.seed);
     let steps = ((layout.size / LATTICE) as i64).max(1);
     let half = steps / 2;
-    let points = (steps * steps) as usize;
+    // The patch-size field runs to f32::MAX, which is more lattice points
+    // than an i64 can count; past that every point is as good as unbounded.
+    let points = usize::try_from(steps.saturating_mul(steps)).unwrap_or(usize::MAX);
     let mut taken = std::collections::HashSet::new();
     let mut instances = Vec::with_capacity(layout.count.min(points));
     while instances.len() < layout.count.min(points) {

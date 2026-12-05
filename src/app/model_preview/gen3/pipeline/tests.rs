@@ -198,3 +198,24 @@ fn a_screen_shader_overlay_is_the_old_map_and_copies_only_for_an_animation() {
     assert!(screen_overlay(&frame, 0, &animated, None).is_none(), "no screen shader draws, so there is no alpha to overlay");
     assert_eq!(function_value_copies(), before, "a skipped overlay still copied the map");
 }
+
+/// The row comes from the uniform's name in the kit's shader, so one past
+/// the ten lighting constants is left unset rather than panicking.
+#[test]
+fn a_lighting_constant_past_the_tenth_row_is_unset() {
+    use super::super::super::{
+        ModelPreviewState, RenderModelPreview, frame::build_frame, model_preview_data,
+    };
+    let preview = RenderModelPreview {
+        game: Some(crate::core::game::GameId::Halo3),
+        ..Default::default()
+    };
+    let data = model_preview_data(String::new(), String::new(), preview, Vec::new());
+    let rect = eframe::egui::Rect::from_min_size(
+        eframe::egui::Pos2::ZERO,
+        eframe::egui::vec2(64.0, 64.0),
+    );
+    let frame = build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
+    assert!(frame_value(&frame, "p_lighting_constant_9", [64, 64]).is_some());
+    assert!(frame_value(&frame, "p_lighting_constant_10", [64, 64]).is_none());
+}

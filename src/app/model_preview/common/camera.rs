@@ -112,22 +112,24 @@ pub(in crate::app::model_preview) struct ProjectedPoint {
     pub(in crate::app::model_preview) in_front: bool,
 }
 
-/// The camera's zoom bounds. Wide on purpose: 5× was plenty for a vehicle but
-/// nothing on a structure BSP, where inspecting a doorway on a whole level
-/// needs a couple hundred times the fitted view.
 /// How far the view pulls back: half its shorter side, in world units. The
 /// same for every model, whose own size only sets where zoom 1× is.
 pub(in crate::app::model_preview) const WIDEST_PREVIEW_VIEW: f32 = 10_000.0;
 
+/// The camera's zoom bounds. Wide on purpose: 5× was plenty for a vehicle but
+/// nothing on a structure BSP, where inspecting a doorway on a whole level
+/// needs a couple hundred times the fitted view.
 pub(in crate::app) const MAX_PREVIEW_SCALE: f32 = 500.0;
 
-/// A preview's bounds center and bounding-sphere radius — the fit every
-/// camera computation derives from.
+/// The least zoom: the one that pulls the view back to [`WIDEST_PREVIEW_VIEW`]
+/// around the model, never past 1×.
 pub(in crate::app) fn min_preview_scale(preview: &RenderModelPreview) -> f32 {
     let (_, radius) = preview_center_radius(preview);
     (radius * 1.1 / WIDEST_PREVIEW_VIEW).min(1.0)
 }
 
+/// A preview's bounds center and bounding-sphere radius — the fit every
+/// camera computation derives from.
 pub(in crate::app::model_preview) fn preview_center_radius(
     preview: &RenderModelPreview,
 ) -> ([f32; 3], f32) {
@@ -671,12 +673,6 @@ mod tests {
         assert!(camera(scale, false).project(behind).in_front);
     }
 
-    /// The attribute offsets in `RenderCore::new` are hand-written against
-    /// this layout, and nothing else checks them — a reordered or resized field
-    /// would silently feed the shader the wrong bytes and show as a model that
-    /// renders but looks wrong.
-    /// A malformed shader disables the whole preview and reports it only on
-    /// stderr, so these check the structure no GPU is here to check.
     /// The pan and zoom-to-cursor math turns screen deltas back into world
     /// moves through `unrotate_view_vector`; if it drifts from the forward
     /// rotation, panning smears diagonally and zoom-to-cursor orbits away

@@ -79,6 +79,15 @@ pub(super) enum H2FlareEffect {
     Part(H2EffectPart),
 }
 
+impl H2FlareEffect {
+    fn moves(&self) -> bool {
+        match self {
+            Self::Light(light) => light.moves(),
+            Self::Part(part) => part.moves(),
+        }
+    }
+}
+
 /// A flare at one of the markers an object attaches it to.
 #[derive(Debug, Clone)]
 pub(crate) struct H2FlareAt {
@@ -125,7 +134,9 @@ pub(super) fn read_h2_flare(reader: &TagReader, path: &str) -> Option<H2Flare> {
     let mut reflections = Vec::new();
     for reflection in elements(root, "reflections") {
         let index = reflection.read_int_any("bitmap index").unwrap_or(0).max(0) as usize;
-        let image = indices
+        // A reflection whose image won't decode is left out, not the whole
+        // flare with it: the others still draw.
+        let Some(image) = indices
             .iter()
             .position(|known| *known == index)
             .or_else(|| {
@@ -133,7 +144,10 @@ pub(super) fn read_h2_flare(reader: &TagReader, path: &str) -> Option<H2Flare> {
                 images.push(Arc::new(image));
                 indices.push(index);
                 Some(images.len() - 1)
-            })?;
+            })
+        else {
+            continue;
+        };
         let radius = reflection.read_real_bounds("radius");
         let brightness = reflection.read_fraction_bounds("brightness");
         let color = reflection.read_rgb("color");
@@ -272,11 +286,20 @@ impl H2FlareAt {
             .light
             .as_ref()
             .is_some_and(|light| light.color_animation.is_some());
-        light || self.flare.animates()
+        light
+            || self.flare.animates()
+            || self.effect.as_ref().is_some_and(H2FlareEffect::moves)
     }
 
+    /// Where it is and which way it faces, posed. The skinning rows carry the
+    /// node's scale, so the direction is made a unit again, as Halo 4's is:
+    /// the cone, the occlusion offset and the corona's turn read it as one.
     fn posed(&self, bones: Option<&[[f32; 4]]>) -> ([f32; 3], [f32; 3]) {
-        posed_on(self.node, self.position, self.forward, bones)
+        let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
+        (
+            position,
+            crate::app::model_preview::common::math::unit_unless_under_micro(forward),
+        )
     }
 
     /// A light passes `lens_flare_submit` a scale of 1, whatever its marker's.

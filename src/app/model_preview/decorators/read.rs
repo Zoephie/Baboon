@@ -4,6 +4,7 @@ use super::super::common::fields::{elements, has_flag};
 use super::super::load::TagReader;
 use super::lod::{self, Decimation, DetailLevels, LodRule};
 use super::{DecoratorMesh, DecoratorSet, DecoratorShader, DecoratorType, Stipple, WindDefinition};
+use crate::core::game::GameId;
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 use std::sync::Arc;
 
@@ -25,12 +26,7 @@ pub(in crate::app::model_preview) fn read_decorator_set(
 ) -> Result<DecoratorSet, String> {
     let root = tag.root();
     let game = reader.and_then(|reader| reader.source.game());
-    // An older layout has no `render shader`: the game's version upgrade
-    // leaves it 0, its first option.
-    let shader_name = match root.field("render shader") {
-        Some(_) => root.read_enum_option("render shader").unwrap_or_default(),
-        None => DecoratorShader::first_option(game).name().to_owned(),
-    };
+    let shader_name = render_shader_name(root, game);
     let shader = DecoratorShader::from_option_name(&shader_name);
     if shader.is_none() {
         notes.push(format!(
@@ -77,7 +73,9 @@ pub(in crate::app::model_preview) fn read_decorator_set(
                 Err(error) if models.is_empty() => return Err(error),
                 Err(error) => notes.push(format!("Its {name} model: {error}")),
             },
-            Err(error) if slot == 0 && models.is_empty() => {
+            // The first model it names that fails to load, whichever slot it
+            // is in, is why the set has none: say so, not that it names none.
+            Err(error) if models.is_empty() => {
                 return Err(format!("Could not load {path}.render_model: {error}"));
             }
             Err(error) => notes.push(format!("Its {name} model, {path}, did not load: {error}")),
@@ -127,6 +125,17 @@ pub(in crate::app::model_preview) fn read_decorator_set(
 /// The set's levels as `s_decorator_set::postprocess` leaves them, `valid`
 /// saying which slots' models loaded, and the throttle the game scales
 /// their distances by.
+/// The set's `render shader` option name. An older layout has no such
+/// field: the game's version upgrade leaves it 0, its first option. A field
+/// whose value names no option reads empty, which no shader answers to, so
+/// the set and its material both call it unknown.
+pub(super) fn render_shader_name(root: TagStruct<'_>, game: Option<GameId>) -> String {
+    match root.field("render shader") {
+        Some(_) => root.read_enum_option("render shader").unwrap_or_default(),
+        None => DecoratorShader::first_option(game).name().to_owned(),
+    }
+}
+
 fn read_detail_levels(
     root: TagStruct<'_>,
     reader: &TagReader,
@@ -338,16 +347,24 @@ fn decorator_strips(model: &TagFile) -> Option<Vec<Vec<u32>>> {
         subparts
             .iter()
             .map(|subpart| {
-                // Halo 3 declares `index start` a short, so past 32,767 it
-                // reads back negative.
-                let start = subpart.read_int_any("index start").unwrap_or(0);
-                let start = if start < 0 { start as i16 as u16 as usize } else { start as usize };
-                let count = subpart.read_int_any("index count").unwrap_or(0).max(0) as usize;
+                let start = unsigned_short(subpart.read_int_any("index start").unwrap_or(0));
+                let count = unsigned_short(subpart.read_int_any("index count").unwrap_or(0));
                 let end = (start + count).min(indices.len());
                 indices.get(start..end).unwrap_or_default().to_vec()
             })
             .collect(),
     )
+}
+
+/// A start or count the tags declare a short but use as an index into a
+/// buffer of `u16`s: past 32,767 it reads back negative, and stands for the
+/// unsigned value its bits hold.
+pub(super) fn unsigned_short(value: i128) -> usize {
+    if value < 0 {
+        value as i16 as u16 as usize
+    } else {
+        usize::try_from(value).unwrap_or(usize::MAX)
+    }
 }
 
 /// The elements of the block at `path` below `holder`.

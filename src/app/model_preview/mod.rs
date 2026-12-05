@@ -67,8 +67,6 @@ pub(in crate::app) mod weapons;
 pub(in crate::app) use animation::{
     DecodedAnimationPose, PreviewAnimationEntry, PreviewAnimationPlayback,
 };
-// Re-exported up to `crate::app`: the preview state and the worker message
-// both name these, and neither lives under this module.
 // Re-exported for the Model Library (`model_browser`), whose worker rasterizes
 // the same geometry with the same flat palette into grid thumbnails.
 pub(in crate::app) use load::build_render_preview;

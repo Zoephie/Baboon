@@ -82,21 +82,33 @@ pub(in crate::app::model_preview) fn kit_preview_with(
     group: [u8; 4],
     settings: &PreviewLoadSettings,
 ) -> ModelPreviewData {
+    try_kit_preview_with(root, game, path, extension, group, settings)
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// [`kit_preview_with`], with a tag that will not read or load as an error
+/// naming it rather than a panic: a gate that covers many objects reports the
+/// one that failed and goes on.
+pub(in crate::app::model_preview) fn try_kit_preview_with(
+    root: impl AsRef<Path>,
+    game: GameId,
+    path: &str,
+    extension: &str,
+    group: [u8; 4],
+    settings: &PreviewLoadSettings,
+) -> Result<ModelPreviewData, String> {
     let root = root.as_ref();
+    let definitions_root = crate::core::bundled::locate_definitions_root();
+    let names = TagNameIndex::load_game(&definitions_root, game)
+        .map_err(|error| format!("{game:?} tag names: {error}"))?;
     let source = TagSource::LooseFolder {
         root: root.to_path_buf(),
         game: Some(game),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
+        definitions_root,
     };
-    let TagSource::LooseFolder {
-        definitions_root, ..
-    } = &source
-    else {
-        unreachable!()
-    };
-    let names = TagNameIndex::load_game(definitions_root, game).unwrap();
-    let tag = load_referenced_tag_from_source(&source, path, extension, group).unwrap();
     let key = format!("{path}.{extension}");
+    let tag = load_referenced_tag_from_source(&source, path, extension, group)
+        .map_err(|error| format!("{game:?} {key}: {error}"))?;
     let entry = TagEntry {
         key: key.clone(),
         display_path: key.clone(),
@@ -104,5 +116,6 @@ pub(in crate::app::model_preview) fn kit_preview_with(
         group_name: Some(extension.to_owned()),
         location: TagEntryLocation::LooseFile(root.join(key.replace('\\', "/"))),
     };
-    load_model_preview(&tag, &entry, &names, Some(&source), settings).unwrap()
+    load_model_preview(&tag, &entry, &names, Some(&source), settings)
+        .map_err(|error| format!("{game:?} {key}: {error}"))
 }

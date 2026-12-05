@@ -66,10 +66,13 @@ impl Gen3StripField {
                         follower.pulse(contrail, &strip.look, &state, place, dt);
                     }
                 }
+                // A set, so finding which followers lost their particle is
+                // not a scan of the particles per follower.
+                let live: std::collections::HashSet<u64> = live.iter().map(|(id, _)| *id).collect();
                 for (id, (born, follower)) in carried.iter_mut() {
                     let state = strip.state(None, time, *born).unwrap_or_default();
                     follower.update(contrail, &state, dt);
-                    if !live.iter().any(|(known, _)| known == id) {
+                    if !live.contains(id) {
                         follower.location = None;
                     }
                 }

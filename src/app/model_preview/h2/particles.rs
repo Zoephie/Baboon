@@ -115,8 +115,6 @@ fn h2_particle_pass(template: &str) -> Option<(ParticleAlbedo, Gen3Blend, bool)>
     )
 }
 
-/// A Halo 2 `.particle`, and the two properties of a quad that Halo 3 moved to
-/// its emitters.
 /// A Halo 2 system's look and emitters, for the particle reader's table.
 pub(in crate::app::model_preview) fn read_h2_system_parts(
     reader: &TagReader,
@@ -147,6 +145,8 @@ pub(in crate::app::model_preview) fn h2_baked_lod_of(
     h2_baked_lod(raw, any_camera, rates)
 }
 
+/// A Halo 2 `.particle`, and the two properties of a quad that Halo 3 moved to
+/// its emitters.
 pub(in crate::app::model_preview) fn read_h2_look(
     reader: &TagReader,
     path: &str,
@@ -391,7 +391,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn halo_2_passes_come_from_their_templates_and_distortion_has_none() {
+    fn halo_2_passes_come_from_their_templates_and_distortion_reads_the_frame() {
         let pass = |name: &str| {
             h2_particle_pass(&format!("shaders\\shader_templates\\transparent\\{name}"))
         };

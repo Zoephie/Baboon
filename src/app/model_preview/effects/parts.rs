@@ -3,7 +3,6 @@
 use super::super::TagReader;
 use super::events::{NO_NODE, WORLD_AXES};
 use super::object::{ObjectEffect, object_effects};
-use super::placement::marker_name;
 use super::times::{
     AIR, ANYWHERE, DISABLED, EffectTimes, ONLY_FIRST_PERSON, ONLY_NONVIOLENT, PART_SCALE,
 };
@@ -76,7 +75,7 @@ pub(in crate::app::model_preview) fn part_runs_by(
 
 /// `disabled for debugging`, which the cache build's `s_effect_scrubber::scrub`
 /// drops.
-fn part_disabled(part: TagStruct<'_>) -> bool {
+pub(super) fn part_disabled(part: TagStruct<'_>) -> bool {
     has_flag(part, "flags", DISABLED)
 }
 
@@ -94,6 +93,12 @@ pub(super) fn part_made(group: u32, generated: bool, disabled: bool) -> bool {
     } else {
         generated
     }
+}
+
+/// Whether the effect part `part`, of `group`, is made: [`part_made`] on
+/// what the part says. One place, for every reader of an effect's parts.
+pub(in crate::app::model_preview) fn part_is_made(part: TagStruct<'_>, group: u32) -> bool {
+    part_made(group, part_runs(part), part_disabled(part))
 }
 
 /// Every part of every effect `object` attaches, with its effect held open.
@@ -116,7 +121,7 @@ pub(in crate::app::model_preview) fn for_each_attached_part(
                 };
                 let location = usize::try_from(part.read_block_index("location")).ok();
                 let location = location.and_then(|location| locations.get(location));
-                let made = part_made(group, part_runs(part), part_disabled(part));
+                let made = part_is_made(part, group);
                 let (false, Some(location), true) = (path.is_empty(), location, made) else {
                     continue;
                 };
@@ -125,7 +130,7 @@ pub(in crate::app::model_preview) fn for_each_attached_part(
                     usize::try_from(part.read_block_index("secondary location (beams)")).ok();
                 let secondary_marker = secondary
                     .and_then(|at| locations.get(at))
-                    .map(|at| marker_name(*at, "marker name"));
+                    .map(|at| object_effect.marker_of(*at));
                 let unattached = has_flag(part, "flags", "never attached to object");
                 let scaled = has_flag(part, "A scales values", PART_SCALE);
                 let b_scaled = has_flag(part, "B scales values", PART_SCALE);

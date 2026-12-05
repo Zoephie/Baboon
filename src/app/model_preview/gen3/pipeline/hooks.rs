@@ -41,7 +41,6 @@ pub(in crate::app::model_preview) trait Gen3PassHooks:
 
     /// A matrix the game's passes read by a name of their own, set ahead
     /// of every value; whether it set `name`.
-    #[allow(clippy::too_many_arguments)]
     unsafe fn set_matrix(
         &self,
         _gl: &glow::Context,

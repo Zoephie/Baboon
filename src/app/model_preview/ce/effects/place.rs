@@ -25,6 +25,14 @@ pub(super) struct CeSpawn {
     pub(super) velocity: [f32; 3],
 }
 
+impl CeSpawn {
+    /// Its velocity per second, as what it makes moves: one place for the
+    /// conversion, so its particles and its systems inherit the same.
+    pub(super) fn velocity_per_second(&self) -> [f32; 3] {
+        self.velocity.map(|axis| axis / super::super::ticks::STEP)
+    }
+}
+
 /// An effect hung on the object by one of its `attachments`, one the object
 /// names for an event, or made by a particle on its own.
 #[derive(Debug, Clone)]

@@ -30,16 +30,22 @@ impl ReachGame {
         let state = &mut *cx.state;
         let noise = cx.frame.preview.reach.screen_noise.as_ref();
         unsafe {
-            if self.noise.is_none()
-                && let Some((image, texels, mips)) = noise
-            {
+            let held = self.noise.as_ref().map(|(image, _)| std::sync::Arc::as_ptr(image));
+            if held != noise.map(|(image, ..)| std::sync::Arc::as_ptr(image)) {
+                if let Some((_, Some(texture))) = self.noise.take() {
+                    gl.delete_texture(texture);
+                }
                 // Sampler 7: wrapped, point.
                 let sampler = Sampler {
                     address: [BitmapAddressMode::Wrap; 2],
                     filter: BitmapFilterMode::Point,
                 };
-                self.noise = upload_image_linear(gl, image, *texels, mips.as_deref().map(Vec::as_slice), Some(sampler));
+                self.noise = noise.map(|(image, texels, mips)| {
+                    let uploaded = upload_image_linear(gl, image, *texels, mips.as_deref().map(Vec::as_slice), Some(sampler));
+                    (std::sync::Arc::clone(image), uploaded)
+                });
             }
+            let noise_texture = self.noise.as_ref().and_then(|(_, texture)| *texture);
             if self.composite_program.is_none() {
                 self.composite_program = screen_program(gl, REACH_COMPOSITE_FRAGMENT);
             }
@@ -55,7 +61,7 @@ impl ReachGame {
                 .sampler(
                     3,
                     glow::TEXTURE_2D,
-                    self.noise.or(core.black_flat),
+                    noise_texture.or(core.black_flat),
                     at("noise"),
                 )
                 .active_texture(glow::TEXTURE0)
@@ -70,7 +76,7 @@ impl ReachGame {
             let gamma = reach_composite_gamma(screen.gamma());
             gl.uniform_1_f32(gl.get_uniform_location(program, "gamma").as_ref(), gamma);
             // With no map to read, no noise.
-            let [bright, dark] = if self.noise.is_some() {
+            let [bright, dark] = if noise_texture.is_some() {
                 screen.noise()
             } else {
                 [0.0; 2]

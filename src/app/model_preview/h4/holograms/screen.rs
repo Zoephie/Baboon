@@ -17,6 +17,9 @@ const BOUNDS_EXPAND: f32 = 0.0;
 /// X360 0x83AFD0A0). `hologram_composite` undoes the view's.
 pub(super) const IDENTITY_CURVE: [f32; 5] = [0.0, 1.0, 0.0, 0.0, 1.0];
 
+/// One screen material's textures, by sampler name.
+type ScreenTextures = HashMap<String, glow::NativeTexture>;
+
 /// The surfaces: `_surface_hologram_bias` (62) with its depth (63), and
 /// `_surface_hologram_temp` (61), all RGBA8 at the picture's size.
 pub(in crate::app::model_preview) struct H4Holograms {
@@ -29,7 +32,9 @@ pub(in crate::app::model_preview) struct H4Holograms {
     /// The screen materials' bitmaps, and the post they were uploaded from.
     /// Holding the post keeps its address from going to a later preview's,
     /// so a new load always uploads its own.
-    pub(super) uploaded: Option<(Arc<H4HologramPost>, HashMap<String, glow::NativeTexture>)>,
+    /// One map per screen material, combine then composite, since the two
+    /// may name a sampler alike with different bitmaps.
+    pub(super) uploaded: Option<(Arc<H4HologramPost>, [ScreenTextures; 2])>,
 }
 
 impl H4Holograms {
@@ -69,7 +74,8 @@ impl H4Holograms {
             for texture in self
                 .uploaded
                 .into_iter()
-                .flat_map(|(_, map)| map.into_values())
+                .flat_map(|(_, maps)| maps)
+                .flat_map(HashMap::into_values)
             {
                 gl.delete_texture(texture);
             }

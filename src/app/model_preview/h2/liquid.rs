@@ -42,7 +42,7 @@ struct LiquidCore {
 /// One of a `liquid`'s `arcs`.
 #[derive(Debug, Clone)]
 pub(crate) struct LiquidArc {
-    /// `4 << sprite count`.
+    /// The number its `sprite count` option names (`16 sprites` is 16).
     sprites: usize,
     relative_up: bool,
     length: f32,

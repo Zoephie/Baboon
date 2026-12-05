@@ -12,7 +12,7 @@ use crate::core::source::TagEntryLocation;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use super::merge::merge_preview_append;
-use super::overlays::{Overlay, hlmt_collision_overlay, hlmt_physics_overlay};
+use super::overlays::{Overlay, OverlaySkeleton, hlmt_collision_overlay, hlmt_physics_overlay};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -106,31 +106,43 @@ impl Baboon {
         // overlays never arrive.
         let reads = self.model_preview_reads(kit_index, key);
         let (key, panic_key) = (key.to_owned(), key.to_owned());
-        let build = move || -> Option<(Overlay, Overlay)> {
-            let model = super::super::load::read_opened_tag(&source, &entry, edits).ok()?;
+        // A model that will not read again (changed since the base load) is
+        // a note, not silently no overlays.
+        let build = move || -> Result<Option<(Overlay, Overlay)>, String> {
+            let model = super::super::load::read_opened_tag(&source, &entry, edits)
+                .map_err(|error| format!("the collision and physics overlays: {error}"))?;
             // The overlays are a load of their own.
             let reader = super::super::load::TagReader::new(&source);
             if let Some(overlays) = super::games::own_object_overlays(&model, &reader) {
-                return Some(overlays);
+                return Ok(Some(overlays));
             }
             let model = super::super::load::preview_model_tag(&source, &model)
-                .ok()?
+                .map_err(|error| format!("the collision and physics overlays: {error}"))?
                 .unwrap_or(model);
             // Classic models only: a Campaign Evolved hlmt previews
             // through Unreal geometry and hides the overlay toggles.
-            model.root().read_tag_ref_with_group("render model")?;
-            Some((
-                hlmt_collision_overlay(&model, &reader),
-                hlmt_physics_overlay(&model, &reader),
-            ))
+            if model.root().read_tag_ref_with_group("render model").is_none() {
+                return Ok(None);
+            }
+            let skeleton = OverlaySkeleton::new();
+            Ok(Some((
+                hlmt_collision_overlay(&model, &reader, &skeleton),
+                hlmt_physics_overlay(&model, &reader, &skeleton),
+            )))
         };
         spawn_worker(
             &self.tx,
             ctx,
             move || {
                 let _recording = crate::core::source::reads::record_reads(&reads);
-                let (collision, physics) = build().unwrap_or((Ok(None), Ok(None)));
                 let mut notes = Vec::new();
+                let (collision, physics) = match build() {
+                    Ok(overlays) => overlays.unwrap_or((Ok(None), Ok(None))),
+                    Err(error) => {
+                        notes.push(error);
+                        (Ok(None), Ok(None))
+                    }
+                };
                 let mut kept = |overlay: Overlay| {
                     overlay.unwrap_or_else(|error| {
                         notes.push(error);
@@ -153,13 +165,15 @@ impl Baboon {
                     merged: merged.map(Box::new),
                 }
             },
-            move |_| WorkerMessage::ModelOverlaysBuilt {
+            move |panic| WorkerMessage::ModelOverlaysBuilt {
                 stamp,
                 key: panic_key,
                 geometry_id,
                 collision: None,
                 physics: None,
-                notes: vec!["the collision and physics overlays: the builder crashed".to_owned()],
+                notes: vec![format!(
+                    "the collision and physics overlays: the builder crashed ({panic})"
+                )],
                 merged: None,
             },
         );
@@ -414,6 +428,14 @@ impl Default for PreviewLoadSettings {
 
 impl PreviewLoadSettings {
     fn of(state: &ModelPreviewState) -> Self {
+        // A unit's weapon list is read from its graph and every weapon in the
+        // kit, so a reload a change to one of those caused lists them again:
+        // the picker asks afresh, and the listing's files are watched anew.
+        let relist = state.reads_changed;
+        let mut ce = super::super::ce::weapons::CeLoadSettings::of(state.data.as_ref(), &state.region_selections);
+        if relist {
+            ce.equippable = None;
+        }
         Self {
             campaign_evolved: super::super::campaign_evolved::CampaignEvolvedLoad::of(
                 state.campaign_evolved,
@@ -422,16 +444,13 @@ impl PreviewLoadSettings {
             weapon: state.weapon.clone(),
             secondary_weapon: state.secondary_weapon.clone(),
             equippable: match &state.data {
-                Some(Ok(data)) => data
+                Some(Ok(data)) if !relist => data
                     .weapons
                     .as_ref()
                     .and_then(|weapons| weapons.equippable.clone()),
                 _ => None,
             },
-            ce: super::super::ce::weapons::CeLoadSettings::of(
-                state.data.as_ref(),
-                &state.region_selections,
-            ),
+            ce,
             game_shaders: state.game_shaders,
             kit_root: None,
             detail_level: state.detail_level,
@@ -566,7 +585,6 @@ impl Baboon {
         } else {
             None
         };
-        state.render_model_path = None;
         // A fresh base load orphans any overlay, material, or animation work
         // keyed to the old geometry. Their request hooks re-arm after this
         // worker result is accepted.
@@ -606,11 +624,13 @@ impl Baboon {
                 request_id,
                 result: load().map(Box::new),
             },
-            move |_| WorkerMessage::ModelPreviewLoaded {
+            move |panic| WorkerMessage::ModelPreviewLoaded {
                 stamp,
                 key: panic_key,
                 request_id,
-                result: Err("Render model preview crashed while parsing this tag.".to_owned()),
+                result: Err(format!(
+                    "Render model preview crashed while parsing this tag: {panic}"
+                )),
             },
         );
         true
@@ -651,7 +671,6 @@ impl Baboon {
             .filter(|_| result.is_ok())
             .map(|page| super::super::state::SettlingPreview { page, since: None });
         if let Ok(data) = &result {
-            state.render_model_path = Some(data.render_model_path.clone());
             // The LOD Model swap only holds while there is one to swap in.
             if !data
                 .preview
@@ -927,6 +946,26 @@ pub(in crate::app::model_preview) fn read_opened_tag(
 mod tests {
     use super::*;
     use crate::app::model_preview::{ModelPreviewLayer, RenderModelPreviewBatch};
+
+    /// A weapon list is carried into a reload a setting caused, and listed
+    /// again for one a changed file caused: the files it was read from.
+    #[test]
+    fn a_reload_for_a_changed_file_lists_the_weapons_again() {
+        let mut state = ModelPreviewState::loaded_empty_for_test("characters\\cyborg\\cyborg.biped");
+        if let Some(Ok(data)) = state.data.as_mut() {
+            data.ce.weapons = Some(crate::app::model_preview::ce::weapons::CeBipedWeapons {
+                equippable: Some(vec![crate::app::model_preview::ce::weapons::CeEquippable::for_test(
+                    "weapons\\rifle\\rifle",
+                )]),
+                hidden_clips: Default::default(),
+            });
+        }
+        assert!(PreviewLoadSettings::of(&state).ce.equippable.is_some(), "a setting's reload keeps the list");
+        state.reads_changed = true;
+        let settings = PreviewLoadSettings::of(&state);
+        assert!(settings.ce.equippable.is_none(), "a read file's reload lists again");
+        assert!(settings.equippable.is_none());
+    }
 
     /// A reply for geometry a reload replaced leaves the reload's own overlay
     /// request in flight, and the current geometry's overlays merge once

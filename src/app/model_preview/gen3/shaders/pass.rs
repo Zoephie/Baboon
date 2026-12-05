@@ -23,7 +23,6 @@ pub(crate) struct Gen3Pass {
 /// last kept spare.
 const NODE_SLOTS: usize = MAX_PREVIEW_BONES + 1;
 
-/// A skinned vertex without weights rides the spare node, which holds still.
 /// Direct3D lets a stage write less of a semantic than the next reads, as
 /// `cortana.fx`'s `static_sh_vs` does with `COLOR1`, the rest reading 0; GLSL
 /// will not link that. The vertex stage writes them all instead.
@@ -94,18 +93,19 @@ pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
             textures.push(texture);
         }
     }
-    // Flat in the source, three rows to a node.
     // The albedo pass lays depth that later passes test equal against, from
     // other shaders' arithmetic: Direct3D's `precise` positions, in GLSL terms.
     let invariant = vertex
         .source
         .replacen('\n', "\ninvariant gl_Position;\n", 1);
+    // Flat in the source, three rows to a node.
     let source = widen_varyings(&invariant, &pixel.source)
         .replace("Nodes[210]", &format!("Nodes[{}]", NODE_SLOTS * 3))
         .replace(
             "vs_model_skinning_matrices[210]",
             &format!("vs_model_skinning_matrices[{}]", NODE_SLOTS * 3),
         );
+    // A skinned vertex without weights rides the spare node, which holds still.
     let source = source.replace(
         "hlsl_p0.node_weights = a_BLENDWEIGHT;",
         "hlsl_p0.node_weights = a_BLENDWEIGHT;

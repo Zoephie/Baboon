@@ -73,6 +73,7 @@ impl ShieldChannel {
             "shield_intensity" => state.intensity,
             "render_time" => state.time,
             "event_time" => 0.0,
+            "shield_vitality" if state.vitality.is_some() => state.vitality?,
             other => state
                 .values
                 .and_then(|values| values.get(other))
@@ -123,6 +124,19 @@ pub(crate) struct ShieldState<'a> {
     intensity: f32,
     time: f32,
     values: Option<&'a FunctionValues>,
+    /// `shield_vitality`, when the caller answers it rather than the object.
+    vitality: Option<f32>,
+}
+
+impl ShieldState<'_> {
+    /// The same, with `shield_vitality` read as `vitality` whatever the
+    /// object's functions say.
+    pub(crate) fn with_vitality(self, vitality: f32) -> Self {
+        Self {
+            vitality: Some(vitality),
+            ..self
+        }
+    }
 }
 
 /// A `shield_impact` as `s_shield_parameters::postprocess` leaves it.
@@ -260,6 +274,7 @@ impl ShieldSettings {
             intensity,
             time,
             values,
+            vitality: None,
         }
     }
 
@@ -557,5 +572,25 @@ mod tests {
             (state.intensity - 1.5).abs() < 1e-6,
             "0.5 recent and 1 current"
         );
+    }
+
+    /// A vitality the caller answers is read over the object's, which is
+    /// otherwise what `shield_vitality` reads.
+    #[test]
+    fn a_given_vitality_answers_over_the_objects_functions() {
+        let mut values = FunctionValues::default();
+        values.insert("shield_vitality".to_owned(), 0.25);
+        let state = ShieldState {
+            recent: 0.0,
+            current: 0.0,
+            intensity: 0.0,
+            time: 0.0,
+            values: Some(&values),
+            vitality: None,
+        };
+        assert_eq!(ShieldChannel::lookup("shield_vitality", &state), Some(0.25));
+        let state = state.with_vitality(1.0);
+        assert_eq!(ShieldChannel::lookup("shield_vitality", &state), Some(1.0));
+        assert_eq!(ShieldChannel::lookup("other", &state), Some(0.0));
     }
 }

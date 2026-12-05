@@ -13,7 +13,7 @@ use super::super::gen3::state::Gen3State;
 use super::super::gl::screen::screen_program;
 use super::super::gl::texture::upload_image_linear;
 use super::render::H3Game;
-use super::vision::{GAME_FAR, GAME_NEAR, H3MotionBlur, H3Vision, inverted};
+use super::vision::{GAME_FAR, GAME_NEAR, H3MotionBlur, H3VisionConstants, inverted};
 
 /// `displacement_motion_blur`'s `default_ps`, with the previous frame's view
 /// being this one's with the world moved by `moved`. Every fragment here has
@@ -95,15 +95,15 @@ impl H3Game {
             let Some(mask) = mask else {
                 return;
             };
+            let constants = vision.constants(screen.vision(), on_for);
             self.draw_vision(
                 cx.gl,
                 cx.state,
                 cx.frame,
-                &vision,
-                screen.vision(),
-                on_for,
+                &constants,
                 copies.depth_copy,
                 mask,
+                cx.core.bloom_window,
             );
         }
     }
@@ -162,13 +162,13 @@ impl H3Game {
         gl: &glow::Context,
         state: &mut Gen3State,
         frame: &ModelGpuFrame,
-        vision: &H3Vision,
-        amount: f32,
-        on_for: f32,
+        constants: &H3VisionConstants,
         depth: glow::NativeTexture,
         mask: glow::NativeTexture,
+        // Where this draw sits in the whole picture (`RenderCore::bloom_window`),
+        // so a tiled snapshot lays the mask over the picture, not each tile.
+        window: [f32; 4],
     ) {
-        let constants = vision.constants(amount, on_for);
         let matrix = view_projection(&frame.camera);
         let Some(to_world) = inverted(&matrix) else {
             return;
@@ -198,6 +198,7 @@ impl H3Game {
             gl.uniform_3_f32_slice(spot("ping").as_ref(), &constants.ping);
             gl.uniform_4_f32_slice(spot("default_color").as_ref(), &constants.color);
             gl.uniform_4_f32_slice(spot("ping_color").as_ref(), &constants.ping_color);
+            gl.uniform_4_f32_slice(spot("window").as_ref(), &window);
             // `_alpha_blend_multiply_add`, which is premultiplied.
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);

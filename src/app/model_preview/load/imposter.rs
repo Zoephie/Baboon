@@ -5,7 +5,8 @@
 use super::super::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
 use super::super::{
     ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
-    RenderModelPreviewRegion, RenderModelPreviewVertex, TagEntry, TagFile, model_preview_data,
+    RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex, TagEntry,
+    TagFile, model_preview_data,
 };
 use super::render_model::{point3_to_array, vector3_to_array};
 use super::stand_in::StandIn;
@@ -137,9 +138,13 @@ pub(in crate::app::model_preview) fn build_imposter_preview(
     let meshes =
         extract_render_geometry_meshes_at(&root, GEOMETRY).map_err(|error| error.to_string())?;
     let colors = baked_colors(tag, &meshes);
+    // One material of its own, which every batch names: merged into its
+    // model, the batches then point at a slot of theirs, not at the next
+    // object attached after them.
     let mut preview = RenderModelPreview {
         bounds_min: [f32::INFINITY; 3],
         bounds_max: [f32::NEG_INFINITY; 3],
+        materials: vec![RenderModelPreviewMaterial::default()],
         ..Default::default()
     };
     let regions = root.field("regions").and_then(|field| field.as_block());
@@ -372,6 +377,12 @@ mod tests {
         assert_eq!(imposter.triangles, preview.indices.len() / 3);
         let on_layer = |layer| model.preview.batches.iter().filter(move |batch| batch.layer == layer);
         assert!(on_layer(ModelPreviewLayer::Imposter).count() > 0);
+        // Every imposter batch names a material that exists, its own.
+        assert!(preview.batches.iter().all(|batch| usize::from(batch.material_index) < preview.materials.len()));
+        assert!(
+            on_layer(ModelPreviewLayer::Imposter)
+                .all(|batch| usize::from(batch.material_index) < model.preview.materials.len())
+        );
         assert!(on_layer(ModelPreviewLayer::Render).count() > 0);
         assert!(
             !model.preview.regions.iter().any(|region| region.name.starts_with("region_")),

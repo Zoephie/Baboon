@@ -38,9 +38,10 @@ pub(super) struct TypeState {
 pub(super) struct CeParticleState {
     pub(super) duration: [f32; 2],
     pub(super) transition: [f32; 2],
-    pub(super) sheet: Arc<CeSpriteSheet>,
-    /// Which of the system's sheets it is, for the textures.
-    pub(super) sheet_index: usize,
+    /// Its sprite sheet, and which of the system's sheets it is, for the
+    /// textures. None for a state with no bitmap, or one that won't read:
+    /// it draws nothing, but keeps its place and time in the state list.
+    pub(super) sheet: Option<(Arc<CeSpriteSheet>, usize)>,
     pub(super) sequence: i32,
     pub(super) scale: [f32; 2],
     pub(super) animation_rate: [f32; 2],

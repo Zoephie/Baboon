@@ -16,21 +16,6 @@ pub(in crate::app::model_preview) use visibility::*;
 mod functions;
 pub(in crate::app::model_preview) use functions::*;
 
-/// The batches the current toggles and region selections draw.
-///
-/// The overlay toggles are draw-time filters: the collision and physics
-/// layers sit merged in the geometry from the moment the worker delivers
-/// them, and showing or hiding them costs one batch-list rebuild — not the
-/// tag re-reads that froze the frame when the toggles re-merged the preview.
-/// Gated on `overlays_loaded` so a standalone collision/physics tag — whose
-/// MAIN content uses these region names — is never filtered.
-///
-/// An overlay region shares its selection with the render region of the same
-/// name, so it follows the variant when its permutations are named like the
-/// render model's. When they aren't — a Halo CE gbxmodel names its monitor
-/// permutations `monitor`/`lightning-100` while the collision model's only
-/// one is `__base` — the selected name matches no overlay batch, and the
-/// overlay draws its region's first permutation instead of vanishing.
 /// The frame `state` shows of `data` in `rect` at `time` over `background`,
 /// with `forced` exports set over what the functions make. The app and the
 /// headless harness both build their frames here.

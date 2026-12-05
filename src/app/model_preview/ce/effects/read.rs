@@ -141,10 +141,7 @@ pub(crate) struct CeParticleDef {
 
 /// The path of the `n`th field named `name` that has one.
 fn nth_field_path(holder: TagStruct<'_>, name: &str, n: usize) -> Option<String> {
-    let field = holder
-        .fields()
-        .filter(|field| field.name() == name)
-        .nth(n)?;
+    let field = crate::app::model_preview::common::fields::nth_field(holder, name, n)?;
     Some(format!("{name}#{}", field.ordinal()))
 }
 

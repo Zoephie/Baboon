@@ -73,6 +73,18 @@ impl StippleWriter {
         }
     }
 
+    /// Its program and vertex array, deleted.
+    ///
+    /// # Safety
+    ///
+    /// `gl` must be the context they were made in, and current.
+    pub(in crate::app::model_preview) unsafe fn destroy(self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_program(self.program);
+            gl.delete_vertex_array(self.array);
+        }
+    }
+
     /// `stipple` in the bound target's stencil, within `mask`, unless this
     /// frame already gave it; the state it changes put back.
     pub(in crate::app::model_preview) unsafe fn write(
@@ -111,6 +123,16 @@ impl StippleWriter {
             let mut color_write = [0; 4];
             gl.get_parameter_i32_slice(glow::COLOR_WRITEMASK, &mut color_write);
             let stencil_write = gl.get_parameter_i32(glow::STENCIL_WRITEMASK) as u32;
+            // The front-face test and operations, which the pattern's draws
+            // set for themselves.
+            let stencil_func = [glow::STENCIL_FUNC, glow::STENCIL_REF, glow::STENCIL_VALUE_MASK]
+                .map(|name| gl.get_parameter_i32(name));
+            let stencil_op = [
+                glow::STENCIL_FAIL,
+                glow::STENCIL_PASS_DEPTH_FAIL,
+                glow::STENCIL_PASS_DEPTH_PASS,
+            ]
+            .map(|name| gl.get_parameter_i32(name) as u32);
             let program = gl.get_parameter_program(glow::CURRENT_PROGRAM);
             let array = gl.get_parameter_vertex_array(glow::VERTEX_ARRAY_BINDING);
 
@@ -152,7 +174,10 @@ impl StippleWriter {
             let [red, green, blue, alpha] = color_write.map(|channel| channel != 0);
             gl.color_mask(red, green, blue, alpha);
             gl.stencil_mask(stencil_write);
-            gl.stencil_func(glow::ALWAYS, 0, !0);
+            let [func, reference, value_mask] = stencil_func;
+            gl.stencil_func(func as u32, reference, value_mask as u32);
+            let [fail, depth_fail, pass] = stencil_op;
+            gl.stencil_op(fail, depth_fail, pass);
             gl.use_program(program);
             gl.bind_vertex_array(array);
         }

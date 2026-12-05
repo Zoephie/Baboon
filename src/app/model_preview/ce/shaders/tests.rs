@@ -61,6 +61,24 @@ fn every_model_shader_links_with_its_stage() {
     }
 }
 
+/// A kit with no globals says why it has no camouflage, for the footer,
+/// rather than leaving Active Camo to draw the plain model unexplained.
+#[test]
+fn camo_without_globals_says_why() {
+    let kit = crate::core::test_kits::unique_temp_dir("ce_camo_no_globals");
+    let tags = kit.join("tags");
+    std::fs::create_dir_all(&tags).unwrap();
+    let source = TagSource::LooseFolder {
+        root: tags,
+        game: Some(crate::core::game::GameId::HaloCe),
+        definitions_root: crate::core::bundled::locate_definitions_root(),
+    };
+    let Err(error) = read_ce_camo_settings(&crate::app::model_preview::load::TagReader::new(&source)) else {
+        panic!("no globals, no camo");
+    };
+    assert!(error.contains("globals"), "{error}");
+}
+
 /// With `BLAM_TEST_HCEEK`: the kit's camouflage reads and links.
 #[test]
 fn active_camo_links_with_its_stage() {
@@ -163,6 +181,7 @@ fn every_transparent_shader_links_with_its_stage() {
                     SamplerKind::Volume => None,
                     SamplerKind::Texture2D => Some(flat(WHITE)),
                 },
+                &mut Vec::new(),
             )
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             assert!(!passes.is_empty(), "{} has no passes", path.display());
@@ -259,6 +278,16 @@ fn scrolling_moves_and_an_input_that_rests_does_not() {
     animation.sources[0] = Some(0);
     assert!(!animation.moves(&[0.0; 4]));
     assert!(animation.moves(&[1.0, 0.0, 0.0, 0.0]));
+
+    // A pass asks with the outputs as they stand, so an output resting
+    // away from 0 keeps its map scrolling.
+    let pass = CeModelAnimation {
+        maps: vec![animation],
+        ..Default::default()
+    };
+    assert!(!PassAnimation::moves(&pass));
+    assert!(pass.moves_with(&[0.5, 0.0, 0.0, 0.0]));
+    assert!(!pass.moves_with(&[0.0; 4]));
 }
 
 /// With `BLAM_TEST_HCEEK`: the blink reads `A out`, so eyes with no object

@@ -13,9 +13,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 /// Heuristic: is this a first-person hand/body model (`spartans_fp`,
 /// `.../fp_body`)? Those are `FirstPersonHands`/`FirstPersonBody`
 /// representations sourced outside the world mesh-sync path.
+///
+/// `model_key` is lowercased already and always ends in `<name>-model`, so
+/// the first-person marks are looked for in its folders.
 pub(super) fn is_first_person_model(model_key: &str) -> bool {
-    let k = model_key.to_ascii_lowercase();
-    k.contains("_fp/") || k.contains("/fp_") || k.contains("fp_body") || k.ends_with("_fp")
+    model_key.contains("_fp/") || model_key.contains("/fp_") || model_key.contains("fp_body")
 }
 
 /// Find a character's UE asset root by locating the `*MeshSynchronization`
@@ -27,8 +29,14 @@ pub(super) fn cev_find_character_root(
 ) -> Option<String> {
     let index = cev_path_index(containers);
     for (norm, container, entry) in &index.mesh_sync {
-        let c = &containers[*container];
-        let e = &c.archive.entries()[*entry];
+        // Positions come from a cache keyed by the files' stat: one that no
+        // longer fits the mounted archives is skipped, not indexed past.
+        let Some(c) = containers.get(*container) else {
+            continue;
+        };
+        let Some(e) = c.archive.entries().get(*entry) else {
+            continue;
+        };
         let Ok(bytes) = c.archive.read(&e.path) else {
             continue;
         };
@@ -106,6 +114,24 @@ pub(super) struct CevMeshSyncIndex {
     /// it`. Matched against a previewed model by suffix, preserving the exact
     /// `ends_with` semantics the resolver has always used.
     pub(super) by_model: Vec<(String, Vec<ActorRef>)>,
+}
+
+impl CevMeshSyncIndex {
+    /// Every actor rendering a model whose key ends with `model_key`, each
+    /// once and in container-then-path order: several keys can match the
+    /// suffix, and the index is built from a hash map, so without the sort
+    /// which actor comes first would change from run to run.
+    pub(super) fn actors_for(&self, model_key: &str) -> Vec<&ActorRef> {
+        let mut refs: Vec<&ActorRef> = self
+            .by_model
+            .iter()
+            .filter(|(model, _)| model.ends_with(model_key))
+            .flat_map(|(_, actors)| actors.iter())
+            .collect();
+        refs.sort_by(|a, b| (a.container, &a.path).cmp(&(b.container, &b.path)));
+        refs.dedup_by(|a, b| a.container == b.container && a.path == b.path);
+        refs
+    }
 }
 
 /// Cache of the mesh-sync index, one per mounted container set

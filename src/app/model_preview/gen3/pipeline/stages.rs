@@ -663,7 +663,10 @@ impl Gen3State {
     }
 
     /// The albedo pass, into its own target. It lays depth down for the lit
-    /// pass to meet exactly; the preview's own draw rounds differently.
+    /// pass to meet exactly. The depth it shares with the scene is kept: the
+    /// plain draw before it skips the batches these passes replace, so what
+    /// it holds is only the parts drawn plain, which should hide what lies
+    /// behind them.
     unsafe fn albedo_pass(&mut self, core: &mut RenderCore, drawing: &Gen3Frame<'_>) {
         let Gen3Frame {
             gl, frame, slot, ..
@@ -671,8 +674,7 @@ impl Gen3State {
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(drawing.albedo_target));
             gl.clear_color(0.0, 0.0, 0.0, 0.0);
-            gl.clear_depth_f32(1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            gl.clear(glow::COLOR_BUFFER_BIT);
             for (batch, material) in &drawing.batches {
                 if let Some(pass) = material.albedo.as_ref() {
                     self.draw_pass(core, gl, frame, slot, batch, material, pass, None);
@@ -715,7 +717,6 @@ impl Gen3State {
                 self.draw_pass(core, gl, frame, slot, batch, material, &material.lit, None);
             }
             gl.blend_equation(glow::FUNC_ADD);
-            gl.color_mask(true, true, true, true);
             gl.color_mask(true, true, true, true);
             gl.disable(glow::POLYGON_OFFSET_FILL);
             gl.disable(glow::BLEND);

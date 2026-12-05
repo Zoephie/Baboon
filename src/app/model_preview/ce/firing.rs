@@ -195,7 +195,9 @@ impl CeWeaponShots {
         ));
         let state = &mut self.triggers[trigger];
         state.last = Some((now, rate));
-        let count = definition.effects.len() as i32;
+        // The game marks the effects it has used in a 16-bit word, so a
+        // trigger edited past 16 effects picks among its first 16.
+        let count = definition.effects.len().min(16) as i32;
         if count == 0 {
             return None;
         }
@@ -221,8 +223,10 @@ impl CeWeaponShots {
                 state.current = index as i16;
                 let [lower, upper] = definition.effects[index as usize].0;
                 // `seed_random_range`: from the lower bound, short of the upper.
-                let span = i32::from(upper) - i32::from(lower);
-                state.left = ((span * self.random.bits() as i32) >> 16) as i16 + lower;
+                // Widened, as bounds far apart overflow the product in 32 bits.
+                let span = i64::from(upper) - i64::from(lower);
+                state.left =
+                    (((span * i64::from(self.random.bits())) >> 16) + i64::from(lower)) as i16;
                 if state.left > 0 || state.current == start {
                     break;
                 }
@@ -422,6 +426,34 @@ mod tests {
             .map(|shot| shots.fire(&weapon, 0, 1.0, shot as f32).unwrap())
             .collect();
         assert_eq!(picks, [1, 1, 2, 0, 1, 1]);
+    }
+
+    /// A trigger edited past the game's 16 effects neither overflows its
+    /// used-effects word nor picks past the 16th.
+    #[test]
+    fn a_trigger_with_more_than_sixteen_effects_picks_among_the_first_sixteen() {
+        let effects = (0..17).map(|index| ([1, 1], Some(index))).collect();
+        let weapon = rifle(effects, false);
+        let mut shots = CeWeaponShots::default();
+        let picks: Vec<_> = (0..40)
+            .map(|shot| shots.fire(&weapon, 0, 1.0, shot as f32).unwrap())
+            .collect();
+        assert!(picks.iter().all(|&pick| pick < 16), "{picks:?}");
+        assert!(picks.contains(&15) && picks.contains(&0), "{picks:?}");
+    }
+
+    /// Shot-count bounds further apart than an `i16` holds halfway still give
+    /// a count inside them.
+    #[test]
+    fn wide_shot_count_bounds_give_a_count_inside_them() {
+        let weapon = rifle(vec![([-30000, 30000], Some(0)), ([1, 1], Some(1))], true);
+        let mut shots = CeWeaponShots::default();
+        for shot in 0..20 {
+            shots.fire(&weapon, 0, 1.0, shot as f32);
+            let state = shots.triggers[0];
+            // One below the lower bound, for the shot just taken.
+            assert!((-30001..30000).contains(&state.left), "{}", state.left);
+        }
     }
 
     /// Heat adds up shot by shot, cools between, and an actor's weapon stops

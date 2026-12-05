@@ -58,12 +58,7 @@ pub(in crate::app::model_preview) fn advance_ce_effects(
             change_colors: state.map_or([[1.0; 3]; 4], |state| state.change_colors),
         }
     };
-    let lowest = frame
-        .preview
-        .vertices
-        .iter()
-        .map(|vertex| vertex.position[2]);
-    let ground = lowest.fold(0.0, f32::min);
+    let ground = ce.ground(&frame.preview);
     let others = ce.simulations.pctl.particle_count();
     let effects = &frame.preview.ce.effects;
     ce.simulations.particles.advance(
@@ -240,12 +235,7 @@ pub(in crate::app::model_preview) fn ce_groups(
     let camera = &frame.camera;
     let effects = &frame.preview.ce.effects;
     let states = &frame.ce.objects;
-    let lowest = frame
-        .preview
-        .vertices
-        .iter()
-        .map(|vertex| vertex.position[2]);
-    let ground = lowest.fold(0.0, f32::min);
+    let ground = ce.ground(&frame.preview);
     let mut viewport = [0; 4];
     unsafe { gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport) };
     let half_width = viewport[2].max(1) as f32 * 0.5;

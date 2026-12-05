@@ -6,7 +6,7 @@ use super::super::super::{
 };
 use super::super::merge::merge_preview_append;
 use super::super::overlays::hlmt_collision_overlay;
-use super::super::scenario::{bsp_display_name, rebrand_preview_region};
+use super::super::scenario::{bsp_display_name, bsp_region_name, rebrand_preview_region};
 use super::ass::ass_to_preview;
 use super::*;
 use crate::app::model_preview::harness::kit::kit_root;
@@ -43,6 +43,7 @@ fn an_overlay_that_will_not_load_says_why() {
     let overlay = hlmt_collision_overlay(
         &model,
         &crate::app::model_preview::load::TagReader::new(&source),
+        &Default::default(),
     );
     std::fs::remove_dir_all(&root).ok();
     let error = overlay.expect_err("a missing collision model is an error, not no overlay");
@@ -58,6 +59,10 @@ fn a_collision_bsp_past_32767_edges_keeps_every_surface() {
     };
     let path =
         std::path::Path::new(&root).join("levels/dlc/sidewinder/sidewinder.scenario_structure_bsp");
+    if !path.is_file() {
+        eprintln!("skipping: BLAM_TEST_H3EK has no {}", path.display());
+        return;
+    }
     let tag = blam_tags::TagFile::read(&path).unwrap();
     let block = tag
         .root()
@@ -78,11 +83,39 @@ fn a_collision_bsp_past_32767_edges_keeps_every_surface() {
         .len();
     assert!(edges > 32768, "{edges} edges");
     let mut triples = Vec::new();
-    append_collision_bsp_triangles(&bsp, &mut triples);
-    assert!(
-        triples.len() / 3 >= surfaces,
-        "{} triangles for {surfaces} surfaces",
-        triples.len() / 3
+    // Counted ring by ring: a triangle total would let large rings hide
+    // surfaces that were dropped.
+    let closed = append_collision_bsp_triangles(&bsp, &mut triples);
+    assert_eq!(closed, surfaces, "surfaces whose ring closed");
+}
+
+/// Surface 0's ring: edge 0 leads to 1, 1 to 2, and 2 back to 1, so the walk
+/// circles without ever returning to its first edge.
+fn ring_edges(last_forward: i128) -> impl Fn(i128) -> Option<EdgeRow> {
+    move |at| match at {
+        0 => Some((0, 1, 1, -1, 0, 1)),
+        1 => Some((1, 2, 2, -1, 0, 1)),
+        2 => Some((2, 0, last_forward, -1, 0, 1)),
+        _ => None,
+    }
+}
+
+fn ring_vertex(at: i128) -> Option<[f32; 3]> {
+    [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        .get(usize::try_from(at).ok()?)
+        .copied()
+}
+
+#[test]
+fn a_surface_ring_that_skips_its_first_edge_draws_nothing() {
+    assert_eq!(surface_ring(0, 0, 14, ring_edges(1), ring_vertex), None);
+}
+
+#[test]
+fn a_surface_ring_that_comes_back_to_its_first_edge_keeps_every_corner() {
+    assert_eq!(
+        surface_ring(0, 0, 14, ring_edges(0), ring_vertex),
+        Some(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
     );
 }
 
@@ -210,6 +243,34 @@ fn collision_cells_keep_variant_names_and_remap_bones_by_name() {
     assert_eq!(preview.vertices[0].node_weights[0], 1.0);
 }
 
+/// A face with no material (a negative index) has no surface name: it does
+/// not take material 0's name and colour.
+#[test]
+fn a_collision_face_with_no_material_takes_no_surface() {
+    let jms = JmsFile {
+        materials: vec![JmsMaterial {
+            name: "metal".to_owned(),
+            material_name: "default default".to_owned(),
+        }],
+        vertices: vec![
+            jms_vertex(0.0, 0.0, 0.0),
+            jms_vertex(100.0, 0.0, 0.0),
+            jms_vertex(0.0, 100.0, 0.0),
+        ],
+        triangles: vec![JmsTriangle {
+            material: -1,
+            v: [0, 1, 2],
+            region: 0,
+        }],
+        ..Default::default()
+    };
+    let mut preview = empty_preview();
+    append_collision_jms(&mut preview, &jms, None);
+    assert_eq!(preview.batches.len(), 1);
+    let material = preview.batches[0].material_index as usize;
+    assert_eq!(preview.materials[material].surface, "", "not material 0's name");
+}
+
 #[test]
 fn collision_error_points_follow_the_same_bind_pose_as_the_mesh() {
     let half_turn = std::f32::consts::FRAC_1_SQRT_2;
@@ -251,7 +312,7 @@ fn collision_error_points_follow_the_same_bind_pose_as_the_mesh() {
         node_weights: [1.0, 0.0, 0.0, 0.0],
     };
     let mut errors = vec![ModelErrorPrimitive {
-        label: "open edge".to_owned(),
+        label: "open edge".into(),
         non_critical: false,
         color: MODEL_ERROR_FALLBACK_COLOR,
         layer: ModelPreviewLayer::Collision,
@@ -584,6 +645,14 @@ fn the_ass_collision_layer_becomes_the_collision_region() {
     let preview = ass_to_preview(&ass, false);
     assert_eq!(preview.regions.len(), 1);
     assert_eq!(preview.regions[0].name, COLLISION_REGION);
+    // Drawn as the collision overlay, as a tag-built BSP's collision is.
+    assert!(!preview.batches.is_empty());
+    assert!(
+        preview
+            .batches
+            .iter()
+            .all(|batch| batch.layer == ModelPreviewLayer::Collision)
+    );
 }
 
 /// Merging offsets vertices, indices, and material references — an overlay
@@ -658,6 +727,54 @@ fn merging_an_overlay_offsets_every_reference() {
     merge_preview_append(&mut dst, &overlay);
     assert_eq!(dst.regions[0].permutations, ["default"]);
     assert!(dst.bounds_max[2] >= 2.0 - 1e-4, "bounds must expand");
+}
+
+/// One triangle drawn with the second of two materials.
+fn two_material_triangle() -> RenderModelPreview {
+    let mut src = empty_preview();
+    src.materials = vec![RenderModelPreviewMaterial::default(); 2];
+    src.vertices = vec![super::super::super::RenderModelPreviewVertex::default(); 3];
+    src.indices = vec![0, 1, 2];
+    src.batches = vec![super::super::super::RenderModelPreviewBatch {
+        index_count: 3,
+        material_index: 1,
+        ..Default::default()
+    }];
+    src
+}
+
+#[test]
+fn a_merge_whose_materials_overflow_sixteen_bits_is_refused() {
+    let full = || {
+        let mut dst = empty_preview();
+        dst.materials = vec![RenderModelPreviewMaterial::default(); usize::from(u16::MAX)];
+        dst
+    };
+    let mut dst = full();
+    merge_preview_append(&mut dst, &two_material_triangle());
+    assert_eq!(dst.materials.len(), usize::from(u16::MAX), "nothing joins");
+    assert!(dst.batches.is_empty(), "no batch points at a clamped material");
+
+    let mut dst = full();
+    super::super::merge::merge_attached(
+        &mut dst,
+        two_material_triangle(),
+        crate::app::model_preview::common::marker::MarkerFrame::ORIGIN,
+        crate::app::model_preview::common::marker::MarkerFrame::ORIGIN,
+        1,
+        "gun",
+    );
+    assert_eq!(dst.materials.len(), usize::from(u16::MAX), "nothing attaches");
+    assert!(dst.batches.is_empty() && dst.vertices.is_empty());
+}
+
+#[test]
+fn a_merge_that_just_fits_sixteen_bits_keeps_its_material() {
+    let mut dst = empty_preview();
+    dst.materials = vec![RenderModelPreviewMaterial::default(); usize::from(u16::MAX) - 1];
+    merge_preview_append(&mut dst, &two_material_triangle());
+    assert_eq!(dst.batches.len(), 1);
+    assert_eq!(dst.batches[0].material_index, u16::MAX);
 }
 
 #[test]
@@ -736,6 +853,19 @@ fn a_bsp_toggle_shows_the_reference_leaf() {
         "010_jungle"
     );
     assert_eq!(bsp_display_name("010_jungle"), "010_jungle");
+}
+
+#[test]
+fn two_bsps_sharing_a_leaf_land_in_two_regions() {
+    let bsps = vec![
+        Some(r"levels\a\x\bsp".to_owned()),
+        Some(r"levels\b\x\BSP".to_owned()),
+        Some(r"levels\a\x\other".to_owned()),
+        None,
+    ];
+    assert_eq!(bsp_region_name(&bsps, 0), "levels\\a\\x\\bsp");
+    assert_eq!(bsp_region_name(&bsps, 1), "levels\\b\\x\\BSP");
+    assert_eq!(bsp_region_name(&bsps, 2), "other");
 }
 
 /// The scenario BSP selection invalidates the cached preview; the overlay
@@ -828,7 +958,7 @@ fn real_kit_collision_physics_and_bsp_tags_build_previews() {
         else {
             continue;
         };
-        if let Ok(preview) = build_sbsp_preview(&tag, false) {
+        if let Ok(preview) = build_sbsp_preview(&tag, false, &mut Vec::new()) {
             assert!(!preview.vertices.is_empty(), "{}", path.display());
             assert!(
                 preview.regions.iter().any(|region| region.name == "render"),
@@ -895,7 +1025,7 @@ fn a_real_bsps_render_layer_keeps_uvs_tangents_and_shader_paths() {
         else {
             continue;
         };
-        let Ok(preview) = build_sbsp_preview(&tag, false) else {
+        let Ok(preview) = build_sbsp_preview(&tag, false, &mut Vec::new()) else {
             continue;
         };
         let with_shader = preview
@@ -1075,6 +1205,39 @@ fn listed_weapons_land_in_the_load_that_asked_for_them() {
     pending(&mut app);
     app.handle_unit_weapons_listed(stamp, &key.clone(), geometry_id, Some(ListedWeapons::Unit(Vec::new())));
     assert_eq!(listed(&app), (false, Some(0)), "its own lands");
+}
+
+/// A pentagonal prism outlines its fifteen edges: its end caps' chords lie
+/// in three of the hull's coplanar triangles and stay hidden.
+#[test]
+fn a_pentagonal_prism_outlines_its_edges_alone() {
+    let mut corners = Vec::new();
+    for z in [-50.0, 50.0] {
+        for step in 0..5 {
+            let angle = step as f32 * std::f32::consts::TAU / 5.0;
+            corners.push(RealPoint3d {
+                x: 100.0 * angle.cos(),
+                y: 100.0 * angle.sin(),
+                z,
+            });
+        }
+    }
+    let convex = blam_tags::JmsConvex {
+        name: String::new(),
+        parent: -1,
+        material: 0,
+        rotation: RealQuaternion::IDENTITY,
+        translation: RealPoint3d {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        vertices: corners,
+    };
+    let mut triples = Vec::new();
+    push_convex(&mut triples, &convex);
+    let lines = crease_lines(&triples);
+    assert_eq!(lines.len(), 30, "15 edges × 2 points");
 }
 
 /// A box outlines its twelve edges, not the diagonals that split its sides.

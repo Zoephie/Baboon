@@ -44,14 +44,4 @@ pub(in crate::app::model_preview) fn read_reach_object_features(
         name: None,
     };
     super::super::reach::attached::read_reach_attached_features(&cx, center, preview);
-    // The final composite's noise map, which only an area screen effect
-    // that adds bright or dark noise reads.
-    if preview
-        .gen3
-        .screen_effects
-        .iter()
-        .any(|effect| effect.adds_noise())
-    {
-        preview.reach.screen_noise = super::composite::read_reach_screen_noise(reader);
-    }
 }

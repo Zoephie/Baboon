@@ -6,8 +6,8 @@ use super::super::super::dx9::passes::{
     Dx9RowForm, PASS_GLSL_VERSION, fill_components, identity_rows,
 };
 use super::passes::{
-    ACTIVE_CAMO_AMOUNT, ACTIVE_CAMO_BUMP, CAMERA_FEEDS, FRAME_COPY, LIGHT_FALLOFF, LIGHT_GEL,
-    TEXACCUM_TARGET, VECTOR_NORMALIZATION, WATER_REFRACTION, change_color_channel,
+    ACTIVE_CAMO_AMOUNT, ACTIVE_CAMO_BUMP, CAMERA_FEEDS, LIGHT_FALLOFF, LIGHT_GEL,
+    TEXACCUM_TARGET, VECTOR_NORMALIZATION, change_color_channel, reads_frame_copy,
 };
 use super::template::{Dx9ParameterValue, Dx9Pass};
 use super::{
@@ -194,7 +194,15 @@ fn pixel_constants(
     let mut light_colors = Vec::new();
     let mut camo_amounts = Vec::new();
     for binding in bindings {
-        let value = lookup(&binding.source).map_or([0.0, 0.0, 0.0, 1.0], |value| {
+        // Looked up once a binding, not once a component.
+        let found = lookup(&binding.source);
+        let extern_name = match found {
+            Some(Dx9ParameterValue::Extern(name)) => Some(name.as_str()),
+            _ => None,
+        };
+        let animations = animations_of(pass, &binding.source);
+        let animated = animations.iter().any(|animation| !animation.is_transform());
+        let value = found.map_or([0.0, 0.0, 0.0, 1.0], |value| {
             parameter_vector(value, specular_brightness)
         });
         let at = constants
@@ -212,19 +220,18 @@ fn pixel_constants(
                 _ => 3,
             };
             constants[at].1[index] = value[index];
-            let animations = animations_of(pass, &binding.source);
-            if animations.iter().any(|animation| !animation.is_transform()) {
-                animated_constants.push((binding.register, index, animations));
+            if animated {
+                animated_constants.push((binding.register, index, animations.clone()));
             }
-            if let Some(Dx9ParameterValue::Extern(source)) = lookup(&binding.source)
+            if let Some(source) = extern_name
                 && let Some(channel) = change_color_channel(source)
                 && index < 3
             {
                 change_colors.push((binding.register, index, channel));
             }
-            if let Some(Dx9ParameterValue::Extern(source)) = lookup(&binding.source)
+            if let Some(source) = extern_name
                 && matches!(
-                    source.as_str(),
+                    source,
                     "LIGHT diffuse color"
                         | "LIGHT specular color"
                         | "LIGHTMAP object direct color"
@@ -235,9 +242,7 @@ fn pixel_constants(
             {
                 light_colors.push((binding.register, index));
             }
-            if matches!(lookup(&binding.source), Some(Dx9ParameterValue::Extern(name)) if name == ACTIVE_CAMO_AMOUNT)
-                && index < 4
-            {
+            if extern_name == Some(ACTIVE_CAMO_AMOUNT) {
                 camo_amounts.push((binding.register, index));
             }
         }
@@ -310,8 +315,7 @@ fn draw_textures(
                 gel,
                 frame_copy: matches!(
                     value,
-                    Some(Dx9ParameterValue::Extern(name))
-                        if name == FRAME_COPY || name == WATER_REFRACTION
+                    Some(Dx9ParameterValue::Extern(name)) if reads_frame_copy(name)
                 ),
                 falloff,
             }

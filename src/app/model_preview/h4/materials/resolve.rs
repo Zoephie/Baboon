@@ -16,6 +16,7 @@ use super::{
 use blam_tags::material::{BakedMaterial, Material, MaterialShader, bake, shader_flags};
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use std::collections::HashMap;
+use crate::app::model_preview::common::image::Image;
 use std::sync::Arc;
 
 /// What a resolve keeps of Halo 4's across a model's materials.
@@ -25,9 +26,10 @@ pub(in crate::app::model_preview) struct H4ResolveCaches {
     pub(in crate::app::model_preview) shaders: HashMap<String, Result<super::H4Shader, Arc<str>>>,
     /// Bitmaps by path: whether each exists, and is a cube.
     pub(in crate::app::model_preview) bitmap_kinds: HashMap<String, Option<bool>>,
-    /// `rasterizer_globals`' two hologram screen materials, read once.
+    /// `rasterizer_globals`' two hologram screen materials, read once, or
+    /// why they could not be.
     pub(in crate::app::model_preview) hologram_post:
-        Option<Option<Arc<super::submit::H4HologramPost>>>,
+        Option<Result<Arc<super::submit::H4HologramPost>, Arc<str>>>,
     /// `globals`' `camo distortion texture`, read once.
     pub(in crate::app::model_preview) camo_texture: Option<Option<String>>,
 }
@@ -53,10 +55,23 @@ fn screen_material(
         .load(path, "material", *b"mat ")
         .map_err(|error| error.to_string())?;
     let material = Material::from_tag(&tag);
+    // Taken out of the cache while it is borrowed alongside the caches, and
+    // put back either way, a failure too, so the next material that names
+    // it neither reads nor parses it again.
     let shader = match caches.h4.shaders.remove(&material.shader) {
-        Some(known) => known.map_err(|error| error.to_string()),
-        None => read_shader(reader, &material.shader),
-    }?;
+        Some(known) => known,
+        None => read_shader(reader, &material.shader).map_err(Arc::<str>::from),
+    };
+    let shader = match shader {
+        Ok(shader) => shader,
+        Err(error) => {
+            caches
+                .h4
+                .shaders
+                .insert(material.shader.clone(), Err(Arc::clone(&error)));
+            return Err(error.to_string());
+        }
+    };
     let pixel = translate_pass(&shader.program, "", "screen", Stage::Pixel);
     let baked = {
         let lookup = std::cell::RefCell::new(|path: &str| bitmap_kind(reader, path, caches));
@@ -114,7 +129,10 @@ fn screen_material(
 
 /// `rasterizer_globals`' explicit shaders 22 ("postprocess hologram") and 24
 /// ("hologram composite"), whose pixel shaders are `material`s, read once.
-fn hologram_post(reader: &TagReader, caches: &mut ResolveCaches) -> Option<Arc<H4HologramPost>> {
+fn hologram_post(
+    reader: &TagReader,
+    caches: &mut ResolveCaches,
+) -> Result<Arc<H4HologramPost>, Arc<str>> {
     const POSTPROCESS_HOLOGRAM: usize = 22;
     const HOLOGRAM_COMPOSITE: usize = 24;
     if let Some(known) = &caches.h4.hologram_post {
@@ -123,22 +141,46 @@ fn hologram_post(reader: &TagReader, caches: &mut ResolveCaches) -> Option<Arc<H
     let post = (|| {
         let globals = reader
             .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
-            .ok()?;
+            .map_err(|error| format!("rasterizer_globals: {error}"))?;
         let explicit = elements(globals.root(), "explicit shaders");
         let path = |index: usize| {
             explicit
-                .get(index)?
-                .read_tag_ref_path("explicit pixel shader")
+                .get(index)
+                .and_then(|shader| shader.read_tag_ref_path("explicit pixel shader"))
                 .filter(|path| !path.is_empty())
+                .ok_or_else(|| format!("rasterizer_globals names no explicit shader {index}"))
         };
         let (combine, composite) = (path(POSTPROCESS_HOLOGRAM)?, path(HOLOGRAM_COMPOSITE)?);
-        Some(Arc::new(H4HologramPost {
-            combine: screen_material(reader, &combine, caches).ok()?,
-            composite: screen_material(reader, &composite, caches).ok()?,
+        Ok::<_, String>(Arc::new(H4HologramPost {
+            combine: screen_material(reader, &combine, caches)
+                .map_err(|error| format!("{combine}: {error}"))?,
+            composite: screen_material(reader, &composite, caches)
+                .map_err(|error| format!("{composite}: {error}"))?,
         }))
-    })();
+    })()
+    .map_err(Arc::<str>::from);
     caches.h4.hologram_post = Some(post.clone());
     post
+}
+
+/// Each of a bitmap's `count` images, in its own slot: an image that does
+/// not read is stood in for by `first`, so the images after it keep their
+/// places for the frame index (and a texture array its layers).
+pub(super) fn bitmap_frames(
+    reader: &TagReader,
+    path: &str,
+    count: usize,
+    kind: SamplerKind,
+    first: &Arc<Image>,
+) -> Vec<Arc<Image>> {
+    (0..count)
+        .map(|at| {
+            i16::try_from(at)
+                .ok()
+                .and_then(|at| read_gen3_bitmap(reader, path, at, kind))
+                .map_or_else(|| Arc::clone(first), |(image, ..)| image)
+        })
+        .collect()
 }
 
 /// The pass's sampler for a parameter. Parameter names are string ids, which
@@ -236,7 +278,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
     // A decal shader's one technique (`techniques_decals.fxh`) writes the
     // albedo target, ahead of the lights unless the material puts it after
     // (`materialFlags` bit 1, `decal post lighting`).
-    let decal = shader.shader.flags & blam_tags::material::shader_flags::IS_DECAL != 0;
+    let decal = shader.shader.flags & shader_flags::IS_DECAL != 0;
     let hologram = shader.shader.flags & shader_flags::IS_HOLOGRAM != 0;
     let blended_hologram = shader.shader.flags & shader_flags::IS_BLENDED_HOLOGRAM != 0;
     // `c_render_hologram::render_object_callback` (X360 0x83B2CCD8): outside a
@@ -295,7 +337,17 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
             // `handle_object_part` clips a blended hologram below full alpha.
             let clip =
                 (hologram || blended_hologram).then_some(if blended_hologram { 1.0 } else { 0.0 });
-            let post = clip.and_then(|_| hologram_post(reader, caches));
+            // A hologram whose screen materials do not read draws in the
+            // ordinary scene, opaque; the panel says why.
+            let post = match clip.map(|_| hologram_post(reader, caches)) {
+                Some(Ok(post)) => Some(post),
+                Some(Err(error)) => {
+                    textures.error =
+                        Some(format!("hologram screen materials not read: {error}"));
+                    None
+                }
+                None => None,
+            };
             let submit =
                 H4Submit::new(baked.clone(), ENTRY_ALBEDO, lit_entry, clip).with_post(post);
             let values = submit.baked_values();
@@ -356,12 +408,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                         if count > 1 {
                             submit_frames.push((uniform.clone(), function, count));
                         }
-                        (0..count)
-                            .filter_map(|at| {
-                                read_gen3_bitmap(reader, &texture.bitmap, at as i16, kind)
-                            })
-                            .map(|(image, ..)| image)
-                            .collect()
+                        bitmap_frames(reader, &texture.bitmap, count, kind, &image)
                     }
                     None => Vec::new(),
                 };

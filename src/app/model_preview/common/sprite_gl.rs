@@ -65,7 +65,7 @@ pub(in crate::app::model_preview) fn sprite_quad(
             center[axis] + view.right[axis] * right + view.up[axis] * up
         });
         let clip = clip_position(camera, corner);
-        let scale = depth[3] / clip[3];
+        let scale = corner_scale(depth[3], clip[3]);
         [
             clip[0] * scale,
             clip[1] * scale,
@@ -75,6 +75,14 @@ pub(in crate::app::model_preview) fn sprite_quad(
             1.0 - v,
         ]
     })
+}
+
+/// What brings a corner at clip `w` of `corner_w` to the center's `w`. A
+/// sprite wider than its distance from the eye puts a corner at or behind
+/// the eye plane, where dividing by its `w` would give an infinite or
+/// mirrored corner; it is held at the near limit the camera keeps instead.
+fn corner_scale(center_w: f32, corner_w: f32) -> f32 {
+    center_w / corner_w.max(super::camera::PERSPECTIVE_NEAR_FRACTION)
 }
 
 /// How much of `patch` the model leaves showing, if any of it is on screen.
@@ -103,14 +111,7 @@ pub(in crate::app::model_preview) unsafe fn sprite_occlusion(
             gl.begin_query(glow::SAMPLES_PASSED, query);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             gl.end_query(glow::SAMPLES_PASSED);
-            // glow's plain reads take the EXT entry point below GL 4.5,
-            // which panics on a Mac. This one checks the core entry
-            // point, and with no query buffer bound its offset is
-            // where the result goes.
-            let mut passed = 0_u64;
-            let result = &raw mut passed as usize;
-            gl.get_query_parameter_u64_with_offset(query, glow::QUERY_RESULT, result);
-            *sample = passed as f32;
+            *sample = super::super::gl::query::samples_passed(gl, query) as f32;
         }
         gl.disable(glow::DEPTH_TEST);
         gl.color_mask(true, true, true, false);
@@ -161,8 +162,29 @@ pub(in crate::app::model_preview) unsafe fn link_sprite_gl(
         let program = link_pass_program(gl, main, SPRITE_VERTEX, &sprite_fragment())
             .map_err(|error| eprintln!("model preview: {error}"))
             .ok()?;
-        let vertex_array = gl.create_vertex_array().ok()?;
-        let buffer = gl.create_buffer().ok()?;
+        // Each step that fails deletes what the earlier ones made, so a
+        // failed link leaves nothing behind.
+        let Ok(vertex_array) = gl.create_vertex_array() else {
+            gl.delete_program(program);
+            return None;
+        };
+        let Ok(buffer) = gl.create_buffer() else {
+            gl.delete_vertex_array(vertex_array);
+            gl.delete_program(program);
+            return None;
+        };
+        let queries = match (gl.create_query(), gl.create_query()) {
+            (Ok(first), Ok(second)) => [first, second],
+            (first, second) => {
+                for query in [first, second].into_iter().flatten() {
+                    gl.delete_query(query);
+                }
+                gl.delete_buffer(buffer);
+                gl.delete_vertex_array(vertex_array);
+                gl.delete_program(program);
+                return None;
+            }
+        };
         gl.bind_vertex_array(Some(vertex_array));
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
         gl.enable_vertex_attrib_array(0);
@@ -181,7 +203,7 @@ pub(in crate::app::model_preview) unsafe fn link_sprite_gl(
             fade: gl.get_uniform_location(program, "u_fade"),
             depth: gl.get_uniform_location(program, "u_depth"),
             scene_depth: gl.get_uniform_location(program, "u_scene_depth"),
-            queries: [gl.create_query().ok()?, gl.create_query().ok()?],
+            queries,
         })
     }
 }
@@ -189,6 +211,14 @@ pub(in crate::app::model_preview) unsafe fn link_sprite_gl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_corner_at_or_behind_the_eye_is_held_finite_and_unmirrored() {
+        assert_eq!(corner_scale(2.0, 1.0), 2.0);
+        assert!(corner_scale(1.0, 0.0).is_finite());
+        assert!(corner_scale(1.0, -0.5) > 0.0, "a corner behind the eye is not mirrored");
+        assert_eq!(corner_scale(1.0, -0.5), corner_scale(1.0, 0.0));
+    }
     use crate::app::model_preview::gl::glslang::assert_compiles_under_glslang;
 
     /// The flare program, which Reach's light volumes' disc and depth fade

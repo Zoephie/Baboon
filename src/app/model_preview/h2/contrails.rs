@@ -17,7 +17,7 @@ use super::super::{RenderModelPreviewMarker, TagReader, frame_steps, resume_poin
 use super::lights::attachment_value;
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::marker::MarkerFrame;
-use crate::app::model_preview::common::math::{checked_unit, cross};
+use crate::app::model_preview::common::math::{checked_unit, cross, unit_unless_under_micro};
 use crate::app::model_preview::common::random::{high16_over_65536, lcg_step};
 use crate::app::model_preview::common::sprites::AntennaQuad;
 use crate::core::h2_pixel_shader::SamplerKind;
@@ -103,7 +103,9 @@ pub(crate) struct H2ContrailAt {
     rate: f32,
     speed: [f32; 2],
     cone: f32,
-    render_type: String,
+    /// `render type`, as the ribbon draws it; none for the types the game
+    /// logs as unsupported and draws nothing for.
+    shape: Option<ContrailShape>,
     repeats: f32,
     repeats_v: f32,
     fade_first: bool,
@@ -111,6 +113,27 @@ pub(crate) struct H2ContrailAt {
     blend: Gen3Blend,
     states: Arc<Vec<PointState>>,
     bitmap: Option<Arc<Image>>,
+}
+
+/// Which way a contrail's ribbon lies across its points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContrailShape {
+    Vertical,
+    /// `horizontal orientation`, and `media mapped`, which lies the same way.
+    Horizontal,
+    ViewerFacing,
+}
+
+impl ContrailShape {
+    /// The shape of the `render type` option `name`.
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "vertical orientation" => Some(Self::Vertical),
+            "horizontal orientation" | "media mapped" => Some(Self::Horizontal),
+            "viewer facing" => Some(Self::ViewerFacing),
+            _ => None,
+        }
+    }
 }
 
 fn read_state(reader: &TagReader, state: TagStruct<'_>) -> Option<PointState> {
@@ -145,13 +168,16 @@ fn read_state(reader: &TagReader, state: TagStruct<'_>) -> Option<PointState> {
     })
 }
 
-/// What `framebuffer blend function` names.
+/// What `framebuffer blend function` names. `subtract`, `component min` and
+/// the two constant color blends have no blend here, and draw as alpha blend.
 fn blend_named(name: &str) -> Gen3Blend {
     match name {
         "add" => Gen3Blend::Additive,
         "multiply" => Gen3Blend::Multiply,
         "double multiply" => Gen3Blend::DoubleMultiply,
         "alpha-multiply add" => Gen3Blend::PreMultiplied,
+        "component max" => Gen3Blend::Maximum,
+        "none" => Gen3Blend::Opaque,
         _ => Gen3Blend::AlphaBlend,
     }
 }
@@ -214,7 +240,10 @@ pub(in crate::app::model_preview) fn read_h2_contrails(
                 rate: root.read_real("point generation rate").unwrap_or(0.0),
                 speed: [speed.lower, speed.upper],
                 cone: root.read_real("point velocity cone angle").unwrap_or(0.0),
-                render_type: root.read_enum_option("render type").unwrap_or_default(),
+                shape: root
+                    .read_enum_option("render type")
+                    .as_deref()
+                    .and_then(ContrailShape::named),
                 repeats: root.read_real("texture repeats u").unwrap_or(1.0),
                 repeats_v: root.read_real("texture repeats v").unwrap_or(1.0),
                 fade_first: !flagged("first point unfaded"),
@@ -271,8 +300,9 @@ fn next_random(random: &mut u32) -> f32 {
 
 #[derive(Debug, Clone, Default)]
 struct RunningContrail {
-    /// Newest first, as the game links them.
-    points: Vec<Point>,
+    /// Newest first, as the game links them: a deque, as a point joins at
+    /// the front every spawn.
+    points: std::collections::VecDeque<Point>,
     owed: f32,
     random: u32,
 }
@@ -397,7 +427,7 @@ impl H2ContrailField {
         // What each contrail spawns at, read once for the frame: it is the frame's function
         // value and the contrail's own name, so every step in the loop below would answer the
         // same question -- and a field that has just reset replays its pre-roll, which is
-        // `PRE_ROLL / (1/60)` = 240 steps (the audit's WP15-01). `values` scans the objects
+        // `PRE_ROLL / (1/60)` = 240 steps. `values` scans the objects
         // attached to the frame, so the repetition was a scan per contrail per step.
         let scales: Vec<f32> = contrails
             .iter()
@@ -418,9 +448,16 @@ impl H2ContrailField {
                 }
                 let (origin, forward) =
                     posed_on(contrail.node, contrail.position, contrail.forward, bones);
+                // A unit again: a scaled node's rows would throw every point
+                // that much faster.
+                let forward = unit_unless_under_micro(forward);
                 while running.owed >= 1.0 {
                     running.owed -= 1.0;
+                    // A full pool refuses the point, and the debt with it:
+                    // kept, it would be paid back as points expire, long
+                    // after the contrail's function turned it off.
                     if running.points.len() >= MOST_POINTS {
+                        running.owed = running.owed.fract();
                         break;
                     }
                     // `random_vector3d_in_cone`, near enough for what is mostly a narrow one.
@@ -436,17 +473,18 @@ impl H2ContrailField {
                     let speed = contrail.speed[0]
                         + (contrail.speed[1] - contrail.speed[0])
                             * next_random(&mut running.random);
-                    running.points.insert(
-                        0,
-                        Point::new(origin, direction.map(|axis| axis * speed), scale),
-                    );
+                    running.points.push_front(Point::new(
+                        origin,
+                        direction.map(|axis| axis * speed),
+                        scale,
+                    ));
                 }
                 let RunningContrail { points, random, .. } = running;
                 for point in points {
                     step_point(point, &contrail.states, step, random);
                 }
-                while running.points.last().is_some_and(|point| point.done) {
-                    running.points.pop();
+                while running.points.back().is_some_and(|point| point.done) {
+                    running.points.pop_back();
                 }
             }
         }
@@ -468,15 +506,9 @@ impl H2ContrailField {
             return Vec::new();
         };
         // The game logs the rest as unsupported, and draws nothing.
-        let shapes = [
-            "vertical orientation",
-            "horizontal orientation",
-            "media mapped",
-            "viewer facing",
-        ];
-        if !shapes.contains(&contrail.render_type.as_str()) {
+        let Some(shape) = contrail.shape else {
             return Vec::new();
-        }
+        };
         let points = &running.points;
         let last = points.len() - 1;
         let across_at = |at: usize| -> Option<[f32; 3]> {
@@ -487,12 +519,10 @@ impl H2ContrailField {
             };
             let along: [f32; 3] = std::array::from_fn(|axis| b.place[axis] - a.place[axis]);
             let to_eye: [f32; 3] = std::array::from_fn(|axis| view.eye[axis] - a.place[axis]);
-            match contrail.render_type.as_str() {
-                "vertical orientation" => Some([0.0, 0.0, 1.0]),
-                "horizontal orientation" | "media mapped" => {
-                    checked_unit([along[1], -along[0], 0.0])
-                }
-                _ => checked_unit(cross(along, to_eye)),
+            match shape {
+                ContrailShape::Vertical => Some([0.0, 0.0, 1.0]),
+                ContrailShape::Horizontal => checked_unit([along[1], -along[0], 0.0]),
+                ContrailShape::ViewerFacing => checked_unit(cross(along, to_eye)),
             }
         };
         let vertex = |at: usize| {
@@ -537,8 +567,7 @@ mod tests {
 
     /// A contrail's scale is the frame's function value, read per contrail -- not per
     /// contrail per step. A field that has just reset replays `PRE_ROLL` of its own history,
-    /// which is 240 steps, and each one used to ask the frame again (the audit's WP15-01, on
-    /// top of WP13a-03's copy of the whole map).
+    /// which is 240 steps, and each one used to ask the frame again.
     #[test]
     fn a_contrail_step_reads_the_frames_values_once_per_contrail() {
         use std::cell::Cell;
@@ -585,7 +614,7 @@ mod tests {
         let scales: Vec<f32> = field
             .running
             .iter()
-            .filter_map(|running| running.points.last())
+            .filter_map(|running| running.points.back())
             .map(|point| point.scale)
             .collect();
         assert!(
@@ -597,7 +626,7 @@ mod tests {
         let without: Vec<f32> = quiet
             .running
             .iter()
-            .filter_map(|running| running.points.last())
+            .filter_map(|running| running.points.back())
             .map(|point| point.scale)
             .collect();
         assert_ne!(
@@ -630,6 +659,59 @@ mod tests {
         }
     }
 
+    /// A contrail held at its point cap owes nothing for what the cap
+    /// refused, so once its function turns it off it lets go of nothing more.
+    #[test]
+    fn a_saturated_contrail_turned_off_spawns_no_backlog() {
+        let mut fast = contrail(0, "on");
+        fast.rate = 10_000.0;
+        fast.states = Arc::new(vec![state(0.05, 0.0), state(0.0, 0.0)]);
+        let contrails = vec![fast];
+        let on = FunctionValues::from([("on".to_owned(), 1.0)]);
+        let off = FunctionValues::from([("on".to_owned(), 0.0)]);
+        let mut field = H2ContrailField::default();
+        field.advance(&contrails, |_| Some(&on), None, 0.5);
+        assert!(!field.running[0].points.is_empty(), "it was spawning");
+        field.advance(&contrails, |_| Some(&off), None, 2.0);
+        assert!(
+            field.running[0].points.is_empty(),
+            "{} points let go after the contrail was turned off",
+            field.running[0].points.len()
+        );
+    }
+
+    /// A contrail lets go of its rate a second, newest first, over the
+    /// pre-roll a fresh field replays; time run back starts it over.
+    #[test]
+    fn a_contrail_spawns_at_its_rate_newest_first_and_starts_over_when_time_runs_back() {
+        let mut slow = contrail(0, "");
+        slow.rate = 10.0;
+        slow.states = Arc::new(vec![state(100.0, 0.0), state(0.0, 0.0)]);
+        let contrails = vec![slow];
+        let mut field = H2ContrailField::default();
+        field.advance(&contrails, |_| None, None, 0.5);
+        let count = field.running[0].points.len();
+        assert!((38..=42).contains(&count), "{count} points over the 4 s pre-roll");
+        let points = &field.running[0].points;
+        assert!(
+            points.front().unwrap().age <= points.back().unwrap().age,
+            "the newest point is first"
+        );
+        // A 9.5 s jump is a stall: it picks up at `resume_point`, one frame
+        // gap past the pre-roll before 10 s, and spawns at the rate from there.
+        field.advance(&contrails, |_| None, None, 10.0);
+        let resumed = resume_point(0.5, 10.0, PRE_ROLL);
+        let owed = ((10.0 - resumed) * 10.0) as usize;
+        let after = field.running[0].points.len();
+        assert!(
+            (count + owed - 2..=count + owed + 2).contains(&after),
+            "{after} points after resuming at {resumed} s from {count}"
+        );
+        field.advance(&contrails, |_| None, None, 0.5);
+        let again = field.running[0].points.len();
+        assert!((38..=42).contains(&again), "{again} points after time ran back");
+    }
+
     /// A contrail at `object`, scaled by `scale_by` if it has one.
     fn contrail(object: u8, scale_by: &str) -> H2ContrailAt {
         let states = Arc::new(vec![state(1.0, 0.2), state(0.0, 0.0)]);
@@ -643,7 +725,7 @@ mod tests {
             rate: 30.0,
             speed: [1.0, 1.0],
             cone: 0.0,
-            render_type: String::new(),
+            shape: None,
             repeats: 1.0,
             repeats_v: 1.0,
             fade_first: false,
@@ -770,10 +852,25 @@ mod tests {
     }
 
     #[test]
+    fn a_shape_comes_from_its_render_type_and_the_unsupported_have_none() {
+        assert_eq!(ContrailShape::named("vertical orientation"), Some(ContrailShape::Vertical));
+        assert_eq!(ContrailShape::named("media mapped"), Some(ContrailShape::Horizontal));
+        assert_eq!(ContrailShape::named("viewer facing"), Some(ContrailShape::ViewerFacing));
+        assert_eq!(ContrailShape::named("parallel orientation"), None);
+    }
+
+    #[test]
     fn a_blend_comes_from_its_option_name() {
         assert_eq!(blend_named("add"), Gen3Blend::Additive);
         assert_eq!(blend_named("alpha blend"), Gen3Blend::AlphaBlend);
         assert_eq!(blend_named("alpha-multiply add"), Gen3Blend::PreMultiplied);
+        assert_eq!(blend_named("multiply"), Gen3Blend::Multiply);
+        assert_eq!(blend_named("double multiply"), Gen3Blend::DoubleMultiply);
+        assert_eq!(blend_named("component max"), Gen3Blend::Maximum);
+        assert_eq!(blend_named("none"), Gen3Blend::Opaque);
+        for unmatched in ["subtract", "component min", "constant color blend", "inverse constant color blend"] {
+            assert_eq!(blend_named(unmatched), Gen3Blend::AlphaBlend, "{unmatched}");
+        }
     }
 
     #[test]

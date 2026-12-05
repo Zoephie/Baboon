@@ -80,15 +80,9 @@ pub(in crate::app::model_preview) fn draw_function_controls(
                           the preview does not have, such as an effect's particles.";
     let reached = functions.reaching(shader_inputs);
     let drawn = |name: &str| reached.iter().any(|known| known == name);
-    // What the functions make, each once, but those the type exports: their
-    // names answer to the sliders for the inputs.
-    let mut exports: Vec<&str> = Vec::new();
-    for function in &functions.functions {
-        let export = function.export.as_str();
-        if !export.is_empty() && !exports.contains(&export) && !functions.type_exports(export) {
-            exports.push(export);
-        }
-    }
+    // What the functions and switches make, each once, but those the type
+    // exports: their names answer to the sliders for the inputs.
+    let exports = functions.panel_exports();
     let mut rows = CardRows::default();
     let row_width = ui.available_width().max(1.0);
     // Names are long here: up to the column's widest, leaving the slider

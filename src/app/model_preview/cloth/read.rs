@@ -104,10 +104,21 @@ pub(super) fn read_cloth_tag(
         ..Default::default()
     };
     let (middle, middle_node) = frame(&middle);
+    let attach_name = marker_name(root, "marker attachment name");
+    // The game finds markers only on shown permutations, so a sheet hung on
+    // one goes with it.
+    let under = markers
+        .iter()
+        .find(|marker| marker.name.eq_ignore_ascii_case(&attach_name))
+        .and_then(|marker| marker.only_under.clone());
+    // The preview's markers are every permutation's at once; the sheet takes
+    // those of the one it hangs on, and those every permutation shares.
     let placed = |name: &str| -> Vec<(usize, [f32; 3])> {
-        let named = markers
-            .iter()
-            .filter(|marker| !name.is_empty() && marker.name.eq_ignore_ascii_case(name));
+        let named = markers.iter().filter(|marker| {
+            !name.is_empty()
+                && marker.name.eq_ignore_ascii_case(name)
+                && (marker.only_under.is_none() || marker.only_under == under)
+        });
         named
             .map(|marker| {
                 let (place, node) = frame(marker);
@@ -115,17 +126,10 @@ pub(super) fn read_cloth_tag(
             })
             .collect()
     };
-    let attach_name = marker_name(root, "marker attachment name");
     let attach = placed(&attach_name);
     if attach.is_empty() {
         return None;
     }
-    // The game finds markers only on shown permutations, so a sheet hung on
-    // one goes with it.
-    let under = markers
-        .iter()
-        .find(|marker| marker.name.eq_ignore_ascii_case(&attach_name))
-        .and_then(|marker| marker.only_under.clone());
     let secondary = placed(&marker_name(root, "secondary axis attachment name"))
         .first()
         .copied();

@@ -283,9 +283,6 @@ fn armature_holds_a_muted_node_where_the_skin_does() {
     }
 }
 
-/// Halfway between two frames, the pose is a blend of them; with
-/// interpolation off it is the first frame exactly, which is how an
-/// overlay animation is read frame by frame.
 /// The game plays a looping clip to its last frame, holds it, then
 /// continues from the loop frame (0 restarts it); the preview blended the
 /// last frame into frame 0 and always restarted at 0.
@@ -334,6 +331,9 @@ fn a_looping_clip_holds_its_last_frame_then_continues_from_the_loop_frame() {
     );
 }
 
+/// Halfway between two frames, the pose is a blend of them; with
+/// interpolation off it is the first frame exactly, which is how an
+/// overlay animation is read frame by frame.
 #[test]
 fn without_interpolation_the_pose_holds_each_frame() {
     let nodes = test_nodes();
@@ -505,8 +505,6 @@ fn a_reach_skeleton_past_the_old_bone_budget_lists_and_decodes() {
     }
 }
 
-/// Point `BABOON_MODEL_KIT` at an H3-family kit's `tags` folder to decode a
-/// real animation end to end; absent, this self-skips.
 /// The game retargets a Halo 3 replacement's object-space entries onto
 /// the named node's animated children only, so every bone the
 /// animation doesn't animate stays on the base pose. The export
@@ -592,6 +590,8 @@ fn a_halo3_replacement_leaves_unanimated_bones_on_the_base() {
     assert!(unanimated > 0, "{name} animates every bone");
 }
 
+/// Point `BABOON_MODEL_KIT` at an H3-family kit's `tags` folder to decode a
+/// real animation end to end; absent, this self-skips.
 #[test]
 fn a_real_kits_animation_decodes_into_frames() {
     let Some(tags_root) = std::env::var_os("BABOON_MODEL_KIT").map(std::path::PathBuf::from) else {

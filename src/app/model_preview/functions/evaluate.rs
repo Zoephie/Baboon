@@ -115,6 +115,20 @@ impl ObjectFunctions {
         !self.type_exports(name) && self.exports_named().any(|export| export == name)
     }
 
+    /// What the Object Functions card lists as made here: every name a
+    /// function or switch exports, each once, but those the type exports,
+    /// whose names answer to the input sliders. The same names `values`
+    /// takes a script's value for.
+    pub(super) fn panel_exports(&self) -> Vec<&str> {
+        let mut exports: Vec<&str> = Vec::new();
+        for export in self.exports_named() {
+            if !export.is_empty() && !exports.contains(&export) && !self.type_exports(export) {
+                exports.push(export);
+            }
+        }
+        exports
+    }
+
     /// Every name a function or switch here exports.
     fn exports_named(&self) -> impl Iterator<Item = &str> {
         let functions = self
@@ -124,8 +138,8 @@ impl ObjectFunctions {
         functions.chain(self.switches.iter().map(|switch| switch.export.as_str()))
     }
 
-    /// What `name` is made from here: a function's import, scale and
-    /// `turn off with`, or a switch's switch function and cases.
+    /// What `name` is made from here: a function's import, scale, `turn off
+    /// with` and range, or a switch's switch function and cases.
     fn sources_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         let functions = self
             .functions
@@ -136,6 +150,7 @@ impl ObjectFunctions {
                 &function.import,
                 &function.scale_by,
                 &function.turn_off_with,
+                &function.range,
             ]
         });
         let switches = self
@@ -196,8 +211,8 @@ impl ObjectFunctions {
         }
     }
 
-    /// The names the panel can set: what a function reads, and what scales or
-    /// turns it off, unless another function here makes that.
+    /// The names the panel can set: what a function reads, and what scales,
+    /// ranges or turns it off, unless another function here makes that.
     pub(super) fn imports(&self) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
         for export in self.exports_named() {

@@ -19,15 +19,21 @@ pub(in crate::app::model_preview) fn merge_preview_append(
     ) else {
         return;
     };
-    let material_base = dst.materials.len();
+    let Some(material_base) = material_base(dst.materials.len(), src.materials.len()) else {
+        return;
+    };
     dst.materials.extend(src.materials.iter().cloned());
     dst.errors.extend(src.errors.iter().cloned());
     for vertex in &src.vertices {
         expand_preview_bounds_local(&mut dst.bounds_min, &mut dst.bounds_max, vertex.position);
         dst.vertices.push(*vertex);
     }
-    // The per-vertex streams stay parallel to the vertices: overlays have none.
-    super::pad_vertex_streams(dst, src.vertices.len());
+    // The per-vertex streams stay parallel to the vertices: `src`'s own
+    // where it has them (a stand-in is a whole render model, PRT and all),
+    // else padding, as overlays have none.
+    for stream in super::vertex_streams() {
+        stream.append_attached(dst, src, src.vertices.len());
+    }
     for batch in &src.batches {
         let start = batch.index_start as usize;
         let end = start
@@ -45,8 +51,7 @@ pub(in crate::app::model_preview) fn merge_preview_append(
         dst.batches.push(RenderModelPreviewBatch {
             region_name: batch.region_name.clone(),
             permutation_name: batch.permutation_name.clone(),
-            material_index: (batch.material_index as usize + material_base).min(u16::MAX as usize)
-                as u16,
+            material_index: batch.material_index.saturating_add(material_base),
             index_start,
             index_count: (end - start) as u32,
             flat_color: batch.flat_color,
@@ -69,6 +74,15 @@ pub(in crate::app::model_preview) fn merge_preview_append(
     }
 }
 
+/// Where `adding` materials start when appended to `existing`, or `None`
+/// when the last of them would not fit the batches' 16-bit material index:
+/// a merge refuses rather than point batches at the wrong material.
+fn material_base(existing: usize, adding: usize) -> Option<u16> {
+    let base = u16::try_from(existing).ok()?;
+    u16::try_from(existing + adding.saturating_sub(1)).ok()?;
+    Some(base)
+}
+
 /// Add `other` to `preview`, moved onto `parent` and owned by object `owner`.
 pub(in crate::app::model_preview) fn merge_attached(
     preview: &mut RenderModelPreview,
@@ -85,8 +99,17 @@ pub(in crate::app::model_preview) fn merge_attached(
     ) else {
         return;
     };
+    let Some(material_base) = material_base(preview.materials.len(), other.materials.len()) else {
+        return;
+    };
+    // The per-vertex streams stay parallel: the attached object's own where
+    // its game keeps them per object, else none. Appended here, past the
+    // refusals, so a caller cannot forget them or add them for vertices
+    // that never arrive.
+    for stream in super::vertex_streams() {
+        stream.append_attached(preview, &other, other.vertices.len());
+    }
     let index_base = preview.indices.len() as u32;
-    let material_base = preview.materials.len() as u16;
     let bound = [f32::from(parent.node), 0.0, 0.0, 0.0];
     for vertex in &mut other.vertices {
         vertex.position = attach_point(&parent, &child, vertex.position);
@@ -112,7 +135,7 @@ pub(in crate::app::model_preview) fn merge_attached(
     let node = usize::try_from(parent.node).unwrap_or(0);
     for mut batch in other.batches {
         batch.index_start += index_base;
-        batch.material_index += material_base;
+        batch.material_index = batch.material_index.saturating_add(material_base);
         batch.region_name = label(&batch.region_name);
         // Moved and bound as its vertices are.
         batch.sort_position = batch

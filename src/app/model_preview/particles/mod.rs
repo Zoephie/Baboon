@@ -22,7 +22,7 @@ use super::gen3::effects::strips::{Gen3StripAt, read_carried_strips};
 use super::gen3::materials::{
     Gen3Bitmap, read_gen3_bitmap, read_resolved_map, resolve_embedded_method,
 };
-use super::gen3::pipeline::EXPOSURE as FIXED_EXPOSURE;
+use super::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use super::gen3::pipeline::{
     probe_lightmap_tint, probe_particle_light, stops_alt_exposure, stops_exposure,
 };

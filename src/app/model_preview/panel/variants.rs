@@ -71,15 +71,22 @@ pub(in crate::app::model_preview) fn draw_region_rows(
     let fixed = 2.0 * ICON_BUTTON_SIZE.x + 20.0 + 4.0 * 6.0 + 60.0;
     let name_width = name_column_width(ui, regions.iter().map(|(_, name)| *name), row_width)
         .min((row_width - fixed).max(30.0));
+    // A still page (a held one, while the next loads) draws the old model's
+    // regions: shown, they must not add to the live selections.
+    let live = ui.is_enabled();
     for &(index, label) in regions {
         let region = &data.preview.regions[index];
-        let selection = state
-            .region_selections
-            .entry(region.name.clone())
-            .or_insert_with(|| ModelRegionSelection {
-                enabled: !region.permutations.is_empty(),
-                permutation: default_permutation(region),
-            });
+        let fresh = || ModelRegionSelection {
+            enabled: !region.permutations.is_empty(),
+            permutation: default_permutation(region),
+        };
+        let mut scratch;
+        let selection = if live {
+            state.region_selections.entry(region.name.clone()).or_insert_with(fresh)
+        } else {
+            scratch = state.region_selections.get(&region.name).cloned().unwrap_or_else(fresh);
+            &mut scratch
+        };
         let current = region
             .permutations
             .iter()
@@ -285,8 +292,11 @@ pub(in crate::app::model_preview) fn draw_variant_selector(
     // show the matching variant, or "(custom)" when the live selection matches
     // none. When it lands exactly on a variant, adopt it so Update/Drop target
     // the shown variant.
+    // Not from a still page: its variants are the old model's.
     let active_variant = detect_active_variant(data, state);
-    if let Some(choice) = active_variant {
+    if let Some(choice) = active_variant
+        && ui.is_enabled()
+    {
         state.selected_variant = choice;
     }
     rows.row(ui, |ui| {
@@ -343,12 +353,10 @@ fn draw_variant_stepper(
             reset_model_preview_selection(state, data, choice);
         }
         if let Some(delta) = wheel_delta {
-            let current = state
-                .selected_variant
-                .map(|index| index as i32 + 1)
-                .unwrap_or(0);
+            // Entry 0 is "no variant", so variant i sits at i + 1.
+            let current = state.selected_variant.map_or(0, |index| index + 1);
             if let Some(next) =
-                combo_scroll_next_index(current as usize, data.variants.len() + 1, delta)
+                combo_scroll_next_index(current, data.variants.len() + 1, delta)
             {
                 let selected_variant = if next == 0 { None } else { Some(next - 1) };
                 reset_model_preview_selection(state, data, selected_variant);

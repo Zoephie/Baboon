@@ -1,7 +1,6 @@
 //! Reach's shield impact: the model's `shield_impact` with both its explicit
 //! passes, translated to read the preview's depth. The settings and constants
-//! it shares with Halo 4 are in `gen3::shield`. See
-//! `docs/reach-preview-research/shield.md`.
+//! it shares with Halo 4 are in `gen3::shield`.
 
 use crate::app::model_preview::load::TagReader;
 use std::sync::Arc;

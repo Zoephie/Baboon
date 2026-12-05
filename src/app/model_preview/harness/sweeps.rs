@@ -143,12 +143,11 @@ fn h3_sweep() {
                                     failed = true;
                                     let log = gl.get_shader_info_log(shader);
                                     let first = log.lines().next().unwrap_or("").to_owned();
-                                    if let Some(line) = first
-                                        .split(':')
-                                        .nth(2)
-                                        .and_then(|n| n.trim().parse::<usize>().ok())
+                                    // Every error is keyed and printed, those
+                                    // naming no line (driver and resource
+                                    // limits) with no source beside them.
                                     {
-                                        let bad = text.lines().nth(line - 1).unwrap_or("");
+                                        let bad = super::logged_source_line(&log, text).unwrap_or("");
                                         let key: String = first
                                             .chars()
                                             .skip(8)
@@ -285,12 +284,7 @@ fn h4_sweep() {
             let log = gl.get_shader_info_log(shader);
             gl.delete_shader(shader);
             let first = log.lines().next().unwrap_or("").to_owned();
-            let bad = first
-                .split(':')
-                .nth(2)
-                .and_then(|line| line.trim().parse::<usize>().ok())
-                .and_then(|line| text.lines().nth(line - 1))
-                .unwrap_or("");
+            let bad = super::logged_source_line(&log, text).unwrap_or("");
             Err(format!("{first} || {}", bad.trim()))
         }
     };
@@ -310,6 +304,10 @@ fn h4_sweep() {
         return;
     }
     let (mut good, mut parse_failed, mut translation, mut driver) = (0, 0, 0, 0);
+    // (technique, vertex pass) pairs left unlinked because their pixel stage
+    // failed: their vertex stage is still translated and compiled, so its
+    // own errors show, and the summary counts every pair.
+    let mut unpaired = 0;
     for tag in tags.iter().take(limit) {
         let program = match H4ShaderSource::read(
             &crate::app::model_preview::load::TagReader::new(&source),
@@ -332,19 +330,18 @@ fn h4_sweep() {
             {
                 continue;
             }
-            let pixel = match translate_pass(&program, technique, "_default", Stage::Pixel) {
-                Ok(pixel) => pixel,
+            let pixel_shader = match translate_pass(&program, technique, "_default", Stage::Pixel) {
+                Ok(pixel) => compile(glow::FRAGMENT_SHADER, &pixel.source)
+                    .map_err(|error| {
+                        driver += 1;
+                        note("GL", tag, &format!("{technique} ps"), &error);
+                    })
+                    .ok(),
                 Err(error) => {
                     translation += 1;
                     note("TR", tag, &format!("{technique} ps"), &error);
-                    continue;
+                    None
                 }
-            };
-            let Ok(pixel_shader) = compile(glow::FRAGMENT_SHADER, &pixel.source).map_err(|error| {
-                driver += 1;
-                note("GL", tag, &format!("{technique} ps"), &error);
-            }) else {
-                continue;
             };
             for pass in ["rigid", "skinned", "rigid_boned"] {
                 let vertex = match translate_pass(&program, technique, pass, Stage::Vertex) {
@@ -362,6 +359,11 @@ fn h4_sweep() {
                         note("GL", tag, &format!("{technique} {pass}"), &error);
                         continue;
                     }
+                };
+                let Some(pixel_shader) = pixel_shader else {
+                    unpaired += 1;
+                    unsafe { gl.delete_shader(vertex_shader) };
+                    continue;
                 };
                 unsafe {
                     let linked = gl.create_program().unwrap();
@@ -383,7 +385,9 @@ fn h4_sweep() {
                     gl.delete_shader(vertex_shader);
                 }
             }
-            unsafe { gl.delete_shader(pixel_shader) };
+            if let Some(pixel_shader) = pixel_shader {
+                unsafe { gl.delete_shader(pixel_shader) };
+            }
         }
     }
     let mut common: Vec<_> = seen.into_iter().collect();
@@ -392,7 +396,8 @@ fn h4_sweep() {
         eprintln!("NOTE TOP {count} {error}");
     }
     eprintln!(
-        "NOTE SWEEP {} tags: good {good} parse {parse_failed} translation {translation} driver {driver}",
+        "NOTE SWEEP {} tags: good {good} pairs, {unpaired} pairs without a pixel stage; \
+         stage errors: parse {parse_failed} translation {translation} driver {driver}",
         tags.len().min(limit)
     );
 }
@@ -460,16 +465,20 @@ fn h4_pass_inputs() {
 
 /// Every Halo 4 `.model` through the shot harness, each caught on its own,
 /// or with `H4_KIT_OBJECTS=1` every object tag by its kind. Set
-/// `H4_KIT=<limit>`, `H2_SHOT_H4=1` and `BLAM_TEST_H2EK` to the tags folder;
-/// translation and link failures print as `h3 program failed`.
+/// `H4_KIT=<limit>` and `BLAM_TEST_H4EK` to the tags folder. Translation and
+/// link failures print as `h3 program:` and do not stop the draw, so the
+/// closing tally's "drew" counts every model that did not panic.
 #[test]
 fn h4_kit_sweep() {
-    let (Ok(limit), Ok(root)) = (std::env::var("H4_KIT"), std::env::var("BLAM_TEST_H2EK")) else {
+    let Ok(limit) = std::env::var("H4_KIT") else {
+        return;
+    };
+    let Some(root) = super::kit::kit_root(GameId::Halo4) else {
         return;
     };
     let limit: usize = limit.parse().unwrap();
     let source = TagSource::LooseFolder {
-        root: root.clone().into(),
+        root: root.clone(),
         game: Some(GameId::Halo4),
         definitions_root: crate::core::bundled::locate_definitions_root(),
     };
@@ -490,7 +499,7 @@ fn h4_kit_sweep() {
         ("projectile", "projectile"),
     ];
     let mut models: Vec<(String, Option<String>)> = Vec::new();
-    let mut stack = vec![std::path::PathBuf::from(&root)];
+    let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).unwrap().flatten() {
             let path = entry.path();
@@ -541,13 +550,19 @@ fn h4_kit_sweep() {
                     detail.chars().take(200).collect::<String>()
                 );
                 failed.push(model.clone());
-                // A panic mid-frame can leave state bound; start clean.
+                // A panic mid-frame can leave state bound and errors raised;
+                // start clean, so the next model is not failed for this one.
+                for _ in 0..8 {
+                    if unsafe { gl.get_error() } == glow::NO_ERROR {
+                        break;
+                    }
+                }
                 renderer = ModelGlRenderer::new(&gl).unwrap();
             }
         }
     }
     eprintln!(
-        "NOTE KIT {} models: good {good}, failed {}",
+        "NOTE KIT {} models: drew {good}, panicked {}",
         models.len().min(limit),
         failed.len()
     );

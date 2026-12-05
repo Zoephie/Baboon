@@ -44,6 +44,11 @@ fn a_ratio_nothing_gave_comes_from_how_far_a_function_peaks() {
     };
     assert_eq!(ranged(0.5, 0.5).peak_over_mean(), 1.0);
     assert_eq!(ranged(0.0, 1.0).peak_over_mean(), 2.0);
+    assert_eq!(
+        ranged(0.0, 0.0).peak_over_mean(),
+        1.0,
+        "a function at 0 everywhere has no peak, not a NaN one"
+    );
 }
 
 fn property(input: Gen3VolumeInput, range: Gen3VolumeInput) -> Gen3VolumeProperty {

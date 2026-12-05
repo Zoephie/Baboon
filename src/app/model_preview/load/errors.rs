@@ -1,5 +1,7 @@
 //! Import-tool error report extraction for model preview overlays.
 
+use std::sync::Arc;
+
 use super::super::common::fields::field_name_matches;
 use super::super::{
     MODEL_ERROR_FALLBACK_COLOR, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape,
@@ -25,6 +27,9 @@ pub(in crate::app::model_preview) fn append_model_errors(
         let category_name = read_string(&category, "name")
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| "Model error".into());
+        // One allocation per category, shared by its every primitive: a BSP
+        // report runs to thousands.
+        let category_label: Arc<str> = Arc::from(category_name.as_str());
         let category_severity = read_report_severity(&category, "report type");
         let Some(reports) = error_field(&category, "reports").and_then(|field| field.as_block())
         else {
@@ -34,7 +39,7 @@ pub(in crate::app::model_preview) fn append_model_errors(
             // Hover shows the concise report category ("open edge",
             // "duplicate triangle", …), not the often long per-instance log
             // sentence. Comment primitives are the one exception below.
-            let label = category_name.clone();
+            let label = Arc::clone(&category_label);
             let severity = read_report_severity(&report, "type")
                 .or(category_severity)
                 .unwrap_or_default();
@@ -73,7 +78,7 @@ pub(in crate::app::model_preview) fn append_model_errors(
 fn append_point_block(
     report: &TagStruct<'_>,
     field_name: &str,
-    label: &str,
+    label: &Arc<str>,
     non_critical: bool,
     layer: ModelPreviewLayer,
     preview: &mut RenderModelPreview,
@@ -83,7 +88,7 @@ fn append_point_block(
     };
     preview.errors.extend(block.iter().filter_map(|entry| {
         read_error_point(&entry).map(|point| ModelErrorPrimitive {
-            label: label.to_owned(),
+            label: Arc::clone(label),
             non_critical,
             color: read_error_color(&entry),
             layer,
@@ -94,7 +99,7 @@ fn append_point_block(
 
 fn append_comment_block(
     report: &TagStruct<'_>,
-    fallback_label: &str,
+    fallback_label: &Arc<str>,
     non_critical: bool,
     layer: ModelPreviewLayer,
     preview: &mut RenderModelPreview,
@@ -106,7 +111,7 @@ fn append_comment_block(
         let point = read_error_point(&entry)?;
         let label = read_data_text(&entry, "text")
             .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| fallback_label.to_owned());
+            .map_or_else(|| Arc::clone(fallback_label), Arc::from);
         Some(ModelErrorPrimitive {
             label,
             non_critical,
@@ -119,7 +124,7 @@ fn append_comment_block(
 
 fn append_vector_block(
     report: &TagStruct<'_>,
-    label: &str,
+    label: &Arc<str>,
     non_critical: bool,
     layer: ModelPreviewLayer,
     preview: &mut RenderModelPreview,
@@ -135,7 +140,7 @@ fn append_vector_block(
             _ => 0.1,
         };
         Some(ModelErrorPrimitive {
-            label: label.to_owned(),
+            label: Arc::clone(label),
             non_critical,
             color: read_error_color(&entry),
             layer,
@@ -152,7 +157,7 @@ fn append_point_array_block(
     report: &TagStruct<'_>,
     field_name: &str,
     face: bool,
-    label: &str,
+    label: &Arc<str>,
     non_critical: bool,
     layer: ModelPreviewLayer,
     preview: &mut RenderModelPreview,
@@ -170,7 +175,7 @@ fn append_point_array_block(
             return None;
         }
         Some(ModelErrorPrimitive {
-            label: label.to_owned(),
+            label: Arc::clone(label),
             non_critical,
             color: read_error_color(&entry),
             layer,
@@ -302,34 +307,29 @@ enum ReportSeverity {
 }
 
 fn read_report_severity(value: &TagStruct<'_>, field_name: &str) -> Option<ReportSeverity> {
-    let (numeric, name) = match error_field(value, field_name)?.value()? {
-        TagFieldData::CharEnum { value, name } => (value as i64, name),
-        TagFieldData::ShortEnum { value, name } => (value as i64, name),
-        TagFieldData::LongEnum { value, name } => (value as i64, name),
+    // By the option's name, as every game's definitions spell it
+    // (`error_report_types`: silent, comment, warning, error).
+    let name = match error_field(value, field_name)?.value()? {
+        TagFieldData::CharEnum { name, .. }
+        | TagFieldData::ShortEnum { name, .. }
+        | TagFieldData::LongEnum { name, .. } => name?,
         _ => return None,
     };
-    match name.as_deref().map(str::trim).map(str::to_ascii_lowercase) {
-        Some(name) if name == "silent" => Some(ReportSeverity::Silent),
-        Some(name) if name == "comment" => Some(ReportSeverity::Comment),
-        Some(name) if name == "warning" => Some(ReportSeverity::Warning),
-        Some(name) if name == "error" => Some(ReportSeverity::Error),
-        _ => match numeric {
-            0 => Some(ReportSeverity::Silent),
-            1 => Some(ReportSeverity::Comment),
-            2 => Some(ReportSeverity::Warning),
-            3 => Some(ReportSeverity::Error),
-            _ => None,
-        },
-    }
+    let name = blam_tags::option_display_name(&name);
+    [
+        ("silent", ReportSeverity::Silent),
+        ("comment", ReportSeverity::Comment),
+        ("warning", ReportSeverity::Warning),
+        ("error", ReportSeverity::Error),
+    ]
+    .into_iter()
+    .find(|(option, _)| name.eq_ignore_ascii_case(option))
+    .map(|(_, severity)| severity)
 }
 
+/// The report's `non-critical` flag, by name (`error_report_flags`).
 fn read_non_critical_flag(value: &TagStruct<'_>) -> Option<bool> {
-    match error_field(value, "flags")?.value()? {
-        TagFieldData::ByteFlags { value, .. } => Some(value & (1 << 2) != 0),
-        TagFieldData::WordFlags { value, .. } => Some(value & (1 << 2) != 0),
-        TagFieldData::LongFlags { value, .. } => Some(value & (1 << 2) != 0),
-        _ => None,
-    }
+    Some(error_field(value, "flags")?.flag("non-critical")?.is_set())
 }
 
 /// H2A definitions retain editor annotations in field names (`errors*`,
@@ -365,12 +365,6 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions")
     }
 
-    fn installed_tags(env_var: &str, default: &str) -> PathBuf {
-        std::env::var_os(env_var)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(default))
-    }
-
     /// The kit's `tags` folder, or a path that does not exist, so each
     /// test's own "is the tag there" check skips it.
     fn h3_tags_root() -> PathBuf {
@@ -385,11 +379,11 @@ mod tests {
             .unwrap_or_else(|| PathBuf::from("<set BLAM_TEST_H2EK>"))
     }
 
+    /// Halo 2 Anniversary's kit `tags` folder from its usual variable, or a
+    /// path that does not exist, so each test's own check skips it.
     fn h2r_tags_root() -> PathBuf {
-        installed_tags(
-            "BLAM_TEST_H2R",
-            r"C:\Program Files (x86)\Steam\steamapps\common\H2R\tags",
-        )
+        crate::app::model_preview::harness::kit::kit_root(GameId::Halo2Amp)
+            .unwrap_or_else(|| PathBuf::from("<set BLAM_TEST_H2AEK>"))
     }
 
     fn read_h2_tag(path: &Path, definition: &str) -> TagFile {
@@ -423,7 +417,8 @@ mod tests {
     fn model_entry(path: PathBuf, display_path: &str) -> TagEntry {
         TagEntry {
             key: file_entry_key(&path),
-            display_path: display_path.to_owned(),
+            // Spelled as real entries spell tag paths.
+            display_path: crate::core::tag_path::relative_tag_path(Path::new(display_path)),
             group_tag: u32::from_be_bytes(*b"hlmt"),
             group_name: Some("model".to_owned()),
             location: TagEntryLocation::LooseFile(path),
@@ -551,6 +546,7 @@ mod tests {
         let preview = hlmt_collision_overlay(
             &read_h2_tag(&path, "model.json"),
             &crate::app::model_preview::load::TagReader::new(&h2_source(root)),
+            &Default::default(),
         )
         .unwrap()
         .expect("resolve collision preview through the Halo 2 model wrapper");
@@ -608,7 +604,7 @@ mod tests {
             );
             return;
         }
-        let preview = build_sbsp_preview(&read_h2r_tag(&path, *b"sbsp"), false)
+        let preview = build_sbsp_preview(&read_h2r_tag(&path, *b"sbsp"), false, &mut Vec::new())
             .expect("build H2R structure BSP preview");
         assert!(!preview.errors.is_empty());
         assert!(preview.errors.iter().all(|error| {

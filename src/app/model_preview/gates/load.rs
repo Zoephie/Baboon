@@ -1,15 +1,16 @@
 //! G-load: each object of [`LOAD_SET`] loads to what it did before.
 
 use super::*;
+use super::super::harness::kit::try_kit_preview_with;
 
-/// A kit's environment variable, its game, and its objects by path, group and tag.
-pub(in crate::app::model_preview) type LoadGate = (&'static str, GameId, &'static [(&'static str, &'static str, &'static [u8; 4])]);
+/// A game, whose kit [`kit_root`](super::super::harness::kit::kit_root)
+/// finds, and its objects by path, group and tag.
+pub(in crate::app::model_preview) type LoadGate = (GameId, &'static [(&'static str, &'static str, &'static [u8; 4])]);
 
 /// The objects each game loads: a biped, weapons and vehicles, chosen to reach
 /// as many of the preview's features as one load can.
 pub(in crate::app::model_preview) const LOAD_SET: &[LoadGate] = &[
     (
-        "BLAM_TEST_HCEEK",
         GameId::HaloCe,
         &[
             ("characters\\cyborg\\cyborg", "biped", b"bipd"),
@@ -20,7 +21,6 @@ pub(in crate::app::model_preview) const LOAD_SET: &[LoadGate] = &[
         ],
     ),
     (
-        "BLAM_TEST_H2EK",
         GameId::Halo2,
         &[
             (
@@ -39,7 +39,6 @@ pub(in crate::app::model_preview) const LOAD_SET: &[LoadGate] = &[
         ],
     ),
     (
-        "BLAM_TEST_H3EK",
         GameId::Halo3,
         &[
             (
@@ -63,7 +62,6 @@ pub(in crate::app::model_preview) const LOAD_SET: &[LoadGate] = &[
         ],
     ),
     (
-        "BLAM_TEST_ODSTEK",
         GameId::Halo3Odst,
         &[
             ("objects\\characters\\odst\\odst", "biped", b"bipd"),
@@ -86,7 +84,6 @@ pub(in crate::app::model_preview) const LOAD_SET: &[LoadGate] = &[
         ],
     ),
     (
-        "BLAM_TEST_HREK",
         GameId::HaloReach,
         &[
             ("objects\\characters\\spartans\\spartans", "biped", b"bipd"),
@@ -114,7 +111,6 @@ pub(in crate::app::model_preview) const LOAD_SET: &[LoadGate] = &[
         ],
     ),
     (
-        "BLAM_TEST_H4EK",
         GameId::Halo4,
         &[
             (
@@ -224,15 +220,25 @@ fn gate_load() {
         return;
     };
     let mut failures = Vec::new();
-    for (variable, game, objects) in LOAD_SET {
-        let Ok(root) = std::env::var(variable) else {
-            eprintln!("skipping {game:?}: {variable} is not set");
+    for (game, objects) in LOAD_SET {
+        let Some(root) = super::super::harness::kit::kit_root(*game) else {
             continue;
         };
         let mut snapshot = String::new();
+        // An object that will not load is reported with the rest, and keeps
+        // its game from blessing half a set.
+        let mut unloaded = Vec::new();
         for (path, extension, group) in *objects {
+            eprintln!("{game:?} {path}.{extension}: loading");
             let started = std::time::Instant::now();
-            let data = kit_preview(&root, *game, path, extension, **group);
+            let settings = super::super::load::PreviewLoadSettings::default();
+            let data = match try_kit_preview_with(&root, *game, path, extension, **group, &settings) {
+                Ok(data) => data,
+                Err(error) => {
+                    unloaded.push(format!("{game:?} {path}: {error}"));
+                    continue;
+                }
+            };
             let loaded = started.elapsed();
             // Each line names its object, so a report says whose field moved.
             let object = path.rsplit('\\').next().unwrap_or(path);
@@ -243,6 +249,10 @@ fn gate_load() {
                 "{path}: load {loaded:.1?}, snapshot {:.1?}",
                 started.elapsed() - loaded
             );
+        }
+        if !unloaded.is_empty() {
+            failures.extend(unloaded);
+            continue;
         }
         if let Err(report) =
             bless_or_compare(&dir.join("load"), &format!("{game:?}.txt"), &snapshot)
@@ -263,7 +273,7 @@ fn every_flag_name_the_preview_reads_resolves_in_some_loaded_object() {
     let mut resolved = std::collections::BTreeSet::new();
     let mut unresolved = std::collections::BTreeMap::new();
     let mut loaded = 0;
-    for (_, game, objects) in LOAD_SET {
+    for (game, objects) in LOAD_SET {
         let Some(root) = super::super::harness::kit::kit_root(*game) else {
             continue;
         };

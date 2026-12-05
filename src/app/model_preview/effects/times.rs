@@ -356,8 +356,15 @@ impl EffectTimes {
 /// When each attachment's function last came on: `attachments_update` makes
 /// the effect then, so its events run from there. What was on from the first
 /// frame has run all along.
+///
+/// Kept by object, then by name, so the per-frame lookup borrows the name
+/// rather than allocating a key every call. Ordered maps, so two fields that
+/// hold the same onsets print alike: the gates compare simulations by their
+/// printed state.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct EffectOnsets(std::collections::BTreeMap<(u8, String), (bool, f32)>);
+pub(crate) struct EffectOnsets(
+    std::collections::BTreeMap<u8, std::collections::BTreeMap<String, (bool, f32)>>,
+);
 
 impl EffectOnsets {
     pub(crate) fn of(
@@ -373,7 +380,13 @@ impl EffectOnsets {
         let on = values
             .and_then(|values| values.get(name))
             .is_some_and(|value| *value > 0.0);
-        let seen = self.0.entry((object, name.to_owned())).or_insert((on, 0.0));
+        let names = self.0.entry(object).or_default();
+        if !names.contains_key(name) {
+            names.insert(name.to_owned(), (on, 0.0));
+        }
+        let Some(seen) = names.get_mut(name) else {
+            return 0.0;
+        };
         if on && !seen.0 {
             seen.1 = time;
         }

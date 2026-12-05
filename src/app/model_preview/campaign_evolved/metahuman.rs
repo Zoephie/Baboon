@@ -3,7 +3,7 @@
 use super::MountedContainer;
 use super::export::{CEV_CV, CEV_HV};
 use super::index::{
-    ActorRef, CevSetCache, cev_cached_for_set, cev_mesh_sync_index, cev_path_index,
+    CevSetCache, cev_cached_for_set, cev_mesh_sync_index, cev_path_index,
     cev_read_header,
 };
 use super::meshes::{
@@ -95,8 +95,15 @@ fn cev_find_uasset_by_basename(
         .ok_or_else(|| format!("{basename}: not in the mounted containers"))?;
     let mut last_error = None;
     for &(container, entry) in candidates.iter().rev() {
-        let c = &containers[container];
-        match c.archive.read(&c.archive.entries()[entry].path) {
+        // Positions from the stat-keyed cache that no longer fit the mounted
+        // archives are skipped rather than indexed past.
+        let Some((c, path)) = containers
+            .get(container)
+            .and_then(|c| Some((c, &c.archive.entries().get(entry)?.path)))
+        else {
+            continue;
+        };
+        match c.archive.read(path) {
             Ok(bytes) => return Ok(bytes),
             Err(error) => last_error = Some(format!("{basename}: {error}")),
         }
@@ -106,9 +113,7 @@ fn cev_find_uasset_by_basename(
 
 /// The first export's serial byte slice within a package.
 fn cev_export0_bytes<'a>(bytes: &'a [u8], hdr: &FZenPackageHeader) -> Option<&'a [u8]> {
-    let ex = hdr.export_map.first()?;
-    let start = hdr.summary.header_size as usize + ex.cooked_serial_offset as usize;
-    bytes.get(start..start + ex.cooked_serial_size as usize)
+    hdr.export_bytes(bytes, hdr.export_map.first()?)
 }
 
 /// Recover a Blueprint DataTable's row-struct layout from its
@@ -236,14 +241,10 @@ fn cev_decode_helmet_table(
 /// (`BPC_MetaHumanCreator`). Non-human actors return `None`.
 fn cev_metahuman_character_key(containers: &[MountedContainer], model_key: &str) -> Option<String> {
     let index = cev_mesh_sync_index(containers);
-    let refs: Vec<&ActorRef> = index
-        .by_model
-        .iter()
-        .filter(|(m, _)| m.ends_with(model_key))
-        .flat_map(|(_, a)| a.iter())
-        .collect();
-    for r in refs {
-        let c = containers.get(r.container)?;
+    for r in index.actors_for(model_key) {
+        let Some(c) = containers.get(r.container) else {
+            continue;
+        };
         let Some(hdr) = cev_read_header(&c.archive, &r.path) else {
             continue;
         };
@@ -271,10 +272,6 @@ fn cev_metahuman_character_key(containers: &[MountedContainer], model_key: &str)
     None
 }
 
-/// Resolve and append a human model's MetaHuman head (face + facial hair) to
-/// `out`, bound to the classic `head` node for every needed head-region
-/// permutation. A no-op for non-human models (no MetaHuman actor / no matching
-/// DT row).
 /// The skeleton's head node name — CE human rigs use `head_m` (midline `_m`
 /// suffix), but resolve it from the skeleton so a differently-named rig still
 /// binds. Falls back to `head_m`.
@@ -300,6 +297,10 @@ pub(super) fn cev_head_node_name(skel: &TagFile) -> String {
     "head_m".to_string()
 }
 
+/// Resolve and append a human model's MetaHuman head (face + facial hair) to
+/// `out`, bound to the classic `head` node for every needed head-region
+/// permutation. A no-op for non-human models (no MetaHuman actor / no matching
+/// DT row).
 pub(super) fn cev_add_metahuman_head(
     mount: CevMount<'_>,
     model_key: &str,
@@ -350,8 +351,8 @@ pub(super) fn cev_add_metahuman_head(
     let head_row = tables.heads.get(&key).or_else(|| {
         // Gender from the character key or the model path (`.../marine_female/...`
         // or `crewman_female`) — the game's `bIsFemale`/`bUseFemaleHeads`. Checking
-        // both survives the non-deterministic actor→key pick when several actors
-        // share a model. Default male.
+        // both holds whichever of several actors sharing a model gave the key.
+        // Default male.
         let female = key.contains("female") || model_key.to_ascii_lowercase().contains("female");
         let want_type = if female { "female" } else { "male" };
         tables
@@ -363,12 +364,13 @@ pub(super) fn cev_add_metahuman_head(
     });
     if let Some(row) = head_row {
         let head_perms = perms_for("head");
-        let mut refs: Vec<&(String, String)> = Vec::new();
+        // The face first, marked as the face: only its anchor seats the hat.
+        let mut refs: Vec<(&(String, String), bool)> = Vec::new();
         if let Some(h) = &row.head {
-            refs.push(h);
+            refs.push((h, true));
         }
-        refs.extend(row.hair.iter());
-        for (i, (pkg, asset)) in refs.iter().enumerate() {
+        refs.extend(row.hair.iter().map(|hair| (hair, false)));
+        for ((pkg, asset), is_face) in refs {
             let mesh = match cev_read_skeletal_mesh(mount, pkg) {
                 Ok(mesh) => mesh,
                 Err(error) => {
@@ -377,9 +379,14 @@ pub(super) fn cev_add_metahuman_head(
                 }
             };
             // Each mesh's own `head` bone world position anchors it to the classic
-            // head node; the face's (first ref) also marks the hat below.
-            let anchor = cev_metahuman_head_anchor(&mesh).unwrap_or([0.0; 3]);
-            if i == 0 {
+            // head node; the face's also marks the hat below. One with no head
+            // bone has nowhere to sit, and is left out rather than placed by a
+            // made-up origin.
+            let Some(anchor) = cev_metahuman_head_anchor(&mesh) else {
+                out.skipped.push(format!("{asset}: it has no head bone to seat it on the head node"));
+                continue;
+            };
+            if is_face {
                 head_anchor = Some(anchor);
             }
             let mats = cev_read_default_materials(mount, pkg);
@@ -422,6 +429,13 @@ pub(super) fn cev_add_metahuman_head(
                         ));
                     }
                 }
+            } else if head_anchor.is_none() {
+                // A hat is authored at the face rig's head socket. With no
+                // face to anchor it, it would be placed as a bone-local
+                // mesh-sync part instead, somewhere else entirely.
+                out.skipped.push(format!(
+                    "{asset}: a hat needs the face's head bone to sit on, and there is no face"
+                ));
             } else if let Ok(mesh) = cev_read_static_mesh(mount, pkg, high_detail, &mut out.skipped)
                     .map_err(|error| out.skipped.push(error))
             {
@@ -444,16 +458,18 @@ pub(super) fn cev_add_metahuman_head(
 
 /// The MetaHuman face rig's `head` bone world position (UE cm) — the anchor a
 /// hat/helmet is authored relative to. `None` if the mesh has no head bone.
+/// Whether a bone name has `head` as one of its `_`-separated words: a
+/// substring would also take a face rig's `FACIAL_C_Forehead`.
+pub(super) fn names_the_head(name: &str) -> bool {
+    name.split('_').any(|word| word.eq_ignore_ascii_case("head"))
+}
+
 fn cev_metahuman_head_anchor(face: &SkeletalMesh) -> Option<[f32; 3]> {
     let idx = face
         .bones
         .iter()
         .position(|b| b.name.eq_ignore_ascii_case("head"))
-        .or_else(|| {
-            face.bones
-                .iter()
-                .position(|b| b.name.to_ascii_lowercase().contains("head"))
-        })?;
+        .or_else(|| face.bones.iter().position(|b| names_the_head(&b.name)))?;
     let world = blam_tags::jms::ue_bind_world(&face.bones);
     let m = world.get(idx)?;
     Some([m.m[0][3], m.m[1][3], m.m[2][3]])

@@ -27,6 +27,12 @@ impl H2EffectLight {
         }
     }
 
+    /// Whether its effect's events move it with time alone: it comes on with
+    /// its event, falls off over its duration and goes out after.
+    pub(crate) fn moves(&self) -> bool {
+        self.times.moves()
+    }
+
     /// The scale `sub_8ED2A0` reads, or none while the light does not exist.
     /// Without a duration it takes the upper colors and brightness whatever
     /// the scale, and only its size follows; that differs only when the effect
@@ -77,6 +83,12 @@ pub(crate) struct H2PartLight {
 const SHORTEST_FADING_EVENT: f32 = 0.033_433_337;
 
 impl H2EffectPart {
+    /// Whether its effect's events move it with time alone: it fades as its
+    /// event ages.
+    pub(crate) fn moves(&self) -> bool {
+        self.times.moves()
+    }
+
     pub(in crate::app::model_preview) fn new(part: &super::super::effects::EffectPart<'_>) -> Self {
         Self {
             times: Arc::clone(&part.times),

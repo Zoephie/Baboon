@@ -383,6 +383,16 @@ impl PoseEdit {
     }
 }
 
+/// The parent of node `index`, taken only where it comes before the node,
+/// as the games store skeletons: a malformed parent list then reads as a
+/// root rather than a loop, and every walk of the hierarchy agrees on it.
+fn parent_of(nodes: &[RenderModelPreviewNode], index: usize) -> Option<usize> {
+    nodes
+        .get(index)
+        .and_then(|node| usize::try_from(node.parent).ok())
+        .filter(|&parent| parent < index)
+}
+
 /// Whether `node` is `ancestor` or hangs anywhere below it.
 pub(crate) fn descends(nodes: &[RenderModelPreviewNode], node: usize, ancestor: usize) -> bool {
     let mut at = node;
@@ -391,7 +401,7 @@ pub(crate) fn descends(nodes: &[RenderModelPreviewNode], node: usize, ancestor: 
         if at == ancestor {
             return true;
         }
-        match nodes.get(at).and_then(|node| usize::try_from(node.parent).ok()).filter(|&parent| parent < at) {
+        match parent_of(nodes, at) {
             Some(parent) => at = parent,
             None => return false,
         }
@@ -425,10 +435,8 @@ pub(in crate::app::model_preview) fn apply(
         return;
     }
     let before = matrices.to_vec();
-    for (index, node) in nodes.iter().enumerate().take(matrices.len()) {
-        let parent = usize::try_from(node.parent)
-            .ok()
-            .filter(|&parent| parent < index);
+    for index in 0..nodes.len().min(matrices.len()) {
+        let parent = parent_of(nodes, index);
         // Its transform relative to its parent, as posed beneath.
         let local = match parent {
             Some(parent) => before[parent].inverse() * before[index],
@@ -480,10 +488,8 @@ pub(crate) fn twist(
     let Some(at) = matrices.get(joint).map(Matrix4::translation) else {
         return;
     };
-    let child = nodes
-        .iter()
-        .position(|node| usize::try_from(node.parent).ok() == Some(joint));
-    let parent = usize::try_from(nodes[joint].parent).ok();
+    let child = (0..nodes.len()).find(|&index| parent_of(nodes, index) == Some(joint));
+    let parent = parent_of(nodes, joint);
     let bone = match (child, parent) {
         (Some(child), _) => sub(matrices[child].translation(), at),
         (None, Some(parent)) => sub(at, matrices[parent].translation()),
@@ -526,7 +532,7 @@ pub(crate) fn rotate(
         return;
     }
     let along = RealVector3d { i: axis[0], j: axis[1], k: axis[2] };
-    let parent = usize::try_from(nodes[joint].parent).ok();
+    let parent = parent_of(nodes, joint);
     edit.turn_by(
         joint,
         parent.and_then(|parent| matrices.get(parent)),
@@ -568,11 +574,7 @@ pub(crate) fn chain_above(
     let mut chain = Vec::new();
     let mut at = joint;
     while chain.len() < links {
-        let Some(parent) = nodes
-            .get(at)
-            .and_then(|node| usize::try_from(node.parent).ok())
-            .filter(|&parent| parent < nodes.len())
-        else {
+        let Some(parent) = parent_of(nodes, at) else {
             break;
         };
         chain.push(parent);
@@ -995,8 +997,7 @@ pub(in crate::app::model_preview) fn read_joint_limits(physics: &TagFile, game: 
         .iter()
         .map(|node| node.read_string_id("name").unwrap_or_default())
         .collect();
-    let real =
-        |holder: &TagStruct<'_>, name: &str| holder.read_real(name).unwrap_or(0.0).to_radians();
+    let real = |holder: &TagStruct<'_>, name: &str| limit_radians(holder.read_real(name));
     let ordered = |low: f32, high: f32| [low.min(high), low.max(high)];
     let negated = |low: f32, high: f32| ordered(-low, -high);
     // Reach's and Halo 4's: a quarter turn at most either side of straight,
@@ -1036,6 +1037,15 @@ pub(in crate::app::model_preview) fn read_joint_limits(physics: &TagFile, game: 
         limits.extend(read_bodies(&constraint, &names, kind));
     }
     limits
+}
+
+/// A limit's degrees in radians, 0 for one missing or not finite: a NaN
+/// bound would make every `clamp` on the limit panic mid-drag.
+fn limit_radians(degrees: Option<f32>) -> f32 {
+    degrees
+        .filter(|degrees| degrees.is_finite())
+        .unwrap_or(0.0)
+        .to_radians()
 }
 
 /// A constraint's `constraint bodies`: its two nodes and their frames.
@@ -1280,6 +1290,29 @@ mod tests {
     use super::*;
     use blam_tags::math::RealPoint3d;
 
+    #[test]
+    fn a_chain_stops_at_a_parent_that_does_not_come_before_its_child() {
+        // Node 2 names node 3 as its parent, and node 3 names node 2: a loop
+        // the walks that pose the skeleton read as two roots.
+        let nodes: Vec<RenderModelPreviewNode> = [-1, 0, 3, 2]
+            .iter()
+            .enumerate()
+            .map(|(index, &parent)| RenderModelPreviewNode { name: format!("node {index}"), parent, ..Default::default() })
+            .collect();
+        assert_eq!(chain_above(&nodes, 2, 8), Vec::<usize>::new());
+        assert_eq!(chain_above(&nodes, 3, 8), [2]);
+        assert_eq!(chain_above(&nodes, 1, 8), [0]);
+        assert!(!descends(&nodes, 2, 3));
+    }
+
+    #[test]
+    fn a_limit_that_is_not_a_number_reads_as_straight() {
+        assert_eq!(limit_radians(Some(f32::NAN)), 0.0);
+        assert_eq!(limit_radians(Some(f32::INFINITY)), 0.0);
+        assert_eq!(limit_radians(None), 0.0);
+        assert!((limit_radians(Some(90.0)) - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+    }
+
     /// A point as the math types take it.
     fn point(position: [f32; 3]) -> RealPoint3d {
         RealPoint3d {
@@ -1356,13 +1389,16 @@ mod tests {
     }
 
     /// A stock character's nodes, bind pose and limits, read as its game
-    /// reads them; none without the game's kit.
+    /// reads them; none without the game's kit. With the kit set, a physics
+    /// model that will not load fails the test rather than skipping it.
     fn stock_limits(game: GameId, path: &str) -> Option<(Vec<RenderModelPreviewNode>, Vec<Matrix4>, Vec<ResolvedLimit>)> {
         use crate::app::model_preview::harness::kit::{kit_preview, kit_root, kit_source};
         use crate::app::model_preview::load::TagReader;
         use crate::app::model_preview::{ModelPreviewState, pose_beneath};
         let (root, source) = (kit_root(game)?, kit_source(game)?);
-        let physics = TagReader::new(&source).load(path, "physics_model", *b"phmo").ok()?;
+        let physics = TagReader::new(&source)
+            .load(path, "physics_model", *b"phmo")
+            .unwrap_or_else(|error| panic!("{game:?} {path}.physics_model: {error}"));
         let data = kit_preview(&root, game, path, "render_model", *b"mode");
         let base = pose_beneath(&data, &ModelPreviewState::default());
         let limits = resolve_limits(&data.preview.nodes, &read_joint_limits(&physics, Some(game)));
@@ -1386,9 +1422,11 @@ mod tests {
     /// each joint's child first, which the hold turns, not the parent.
     #[test]
     fn every_games_elbows_and_knees_bend_the_way_they_bend() {
-        let mut tried = 0;
         for (game, path) in stock_characters() {
             let Some((nodes, base, limits)) = stock_limits(game, path) else { continue };
+            // Counted per game: one game's two elbows and two knees must not
+            // stand in for another whose limits resolve none.
+            let mut tried = 0;
             for limit in &limits {
                 let LimitKind::Hinge { .. } = limit.kind else { continue };
                 let name = nodes[limit.moving].name.to_ascii_lowercase();
@@ -1438,9 +1476,7 @@ mod tests {
                 );
                 tried += 1;
             }
-        }
-        if tried > 0 {
-            assert!(tried >= 4, "the elbows and knees were found: {tried}");
+            assert!(tried >= 4, "{game:?}: the elbows and knees were found: {tried}");
         }
     }
 

@@ -1,11 +1,11 @@
 //! Reach's screen-space lights on the lit frame (`c_lights_view::render`):
 //! cheap lights, then each screen-space `light`, added through its
 //! `light_apply` explicit shader. The inline lights go to the static pass as
-//! `simple_lights` instead. See `docs/reach-preview-research/lights.md`.
+//! `simple_lights` instead.
 
 use eframe::glow::{self, HasContext};
 
-use super::super::gen3::pipeline::{DEFAULT_RENDER_EXPOSURE, HDR_DIVISOR};
+use super::super::gen3::pipeline::stops_exposure;
 use super::super::gen3::pipeline::{set_value, view_projection};
 use super::super::gen3::render::Gen3Cx;
 use super::super::gen3::screen_lights::screen_to_relative_world;
@@ -38,6 +38,11 @@ impl Gen3Sources {
             textures: Vec::new(),
             attributes: Vec::new(),
         };
+        // `pass_of` merges the stages' uniforms and textures, which the
+        // pixel stage alone has here, but it also rewrites the vertex source
+        // as the object passes need it (an invariant position, varyings
+        // widened to the pixel stage's, node slots); the full-screen
+        // triangle takes none of that, so its own source goes back in.
         let mut pass = pass_of(vertex, pixel);
         SCREEN_VERTEX.clone_into(&mut pass.vertex);
         pass.fullscreen = true;
@@ -122,7 +127,6 @@ impl ReachGame {
     /// `light`s, into `accumulation_target`. Its depth is copied first, for the
     /// pass to read.
     pub(super) unsafe fn draw_screen_lights(
-        &mut self,
         cx: &mut Gen3Cx<'_>,
         lit: &[ReachLitLight],
         accumulation_target: glow::NativeFramebuffer,
@@ -170,15 +174,9 @@ impl ReachGame {
                 if fade <= 1e-4 {
                     continue;
                 }
-                let linked = state.with_program(core, gl, &pass, |state, _, program| {
+                let _ = state.with_program(core, gl, &pass, |state, _, program| {
                     gl.use_program(Some(program.program));
-                    // Tag lights come down by the HDR target's stops; cheap
-                    // lights only by exposure (`render_cheap_screenspace_lights`).
-                    let exposure = if light.cheap {
-                        DEFAULT_RENDER_EXPOSURE
-                    } else {
-                        DEFAULT_RENDER_EXPOSURE / HDR_DIVISOR
-                    };
+                    let exposure = screen_light_exposure(light.cheap, state.stops);
                     let [r, g, b] = light.color.map(|channel| channel * exposure * fade);
                     let to_light: [f32; 3] =
                         std::array::from_fn(|axis| light.origin[axis] - eye[axis]);
@@ -237,18 +235,34 @@ impl ReachGame {
                     });
                     gl.draw_arrays(glow::TRIANGLES, 0, 3);
                 });
-                if linked.is_none() {
-                    continue;
-                }
             }
             Gen3State::end_screen_lights(gl);
         }
     }
 }
 
+/// The exposure a screen-space light folds into its colour at `stops`: tag
+/// lights take `g_exposure.r`, brought down by the HDR target's stops, and
+/// cheap lights the exposure whole (`render_cheap_screenspace_lights`), so
+/// both follow an area screen effect's stops as the lit model does.
+fn screen_light_exposure(cheap: bool, stops: f32) -> f32 {
+    let [scaled, _, whole, _] = stops_exposure(stops);
+    if cheap { whole } else { scaled }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At 0 stops a tag light is an eighth as bright as a cheap one; a stop
+    /// up doubles both.
+    #[test]
+    fn screen_lights_follow_the_frames_exposure_stops() {
+        assert_eq!(screen_light_exposure(true, 0.0), 1.0);
+        assert_eq!(screen_light_exposure(false, 0.0), 1.0 / 8.0);
+        assert_eq!(screen_light_exposure(true, 1.0), 2.0);
+        assert_eq!(screen_light_exposure(false, 1.0), 2.0 / 8.0);
+    }
 
     #[test]
     fn a_near_fading_light_is_out_up_close_and_full_at_twice_its_distance() {
@@ -259,8 +273,6 @@ mod tests {
             origin: [0.0; 3],
             position: [0.0; 3],
             forward: [1.0, 0.0, 0.0],
-            left: [0.0, 1.0, 0.0],
-            up: [0.0, 0.0, 1.0],
             color: [1.0; 3],
             falloff_power: 5.0,
             attenuation: [1.0; 4],

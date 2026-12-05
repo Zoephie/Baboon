@@ -34,6 +34,11 @@ pub(super) struct ModelSlotLru {
 }
 
 impl ModelSlotLru {
+    /// Whether a slot holds `geometry_id`.
+    pub(super) fn holds(&self, geometry_id: u64) -> bool {
+        self.slots.iter().any(|(id, _)| *id == geometry_id)
+    }
+
     /// The slot for `geometry_id`, and whether it must be uploaded: a new
     /// slot, or one taken from the model drawn longest ago.
     pub(super) fn acquire(&mut self, geometry_id: u64, capacity: usize) -> (usize, bool) {
@@ -162,25 +167,62 @@ impl ModelGpuSlot {
         program: glow::NativeProgram,
     ) -> Result<Self, String> {
         unsafe {
-            let vertex_array = gl
-                .create_vertex_array()?;
-            let vertex_buffer = gl.create_buffer()?;
-            let prt_buffer = gl.create_buffer()?;
-            let index_buffer = gl.create_buffer()?;
-            gl.bind_vertex_array(Some(vertex_array));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertex_buffer));
-            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(index_buffer));
-            bind_preview_vertex_layout(gl, program)?;
-            gl.bind_vertex_array(None);
-
-            let grid_vertex_array = gl
-                .create_vertex_array()?;
-            let grid_vertex_buffer = gl.create_buffer()?;
-            gl.bind_vertex_array(Some(grid_vertex_array));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(grid_vertex_buffer));
-            bind_preview_vertex_layout(gl, program)?;
-            gl.bind_vertex_array(None);
-            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            // Everything is made before anything is bound, and a failure
+            // deletes what was made, so a slot that cannot be had leaves
+            // nothing behind.
+            let arrays = [gl.create_vertex_array(), gl.create_vertex_array()];
+            let buffers = [
+                gl.create_buffer(),
+                gl.create_buffer(),
+                gl.create_buffer(),
+                gl.create_buffer(),
+            ];
+            let release = |arrays: &[Result<glow::NativeVertexArray, String>],
+                           buffers: &[Result<glow::NativeBuffer, String>]| {
+                gl.bind_vertex_array(None);
+                gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                for array in arrays.iter().flatten() {
+                    gl.delete_vertex_array(*array);
+                }
+                for buffer in buffers.iter().flatten() {
+                    gl.delete_buffer(*buffer);
+                }
+            };
+            let (
+                [Ok(vertex_array), Ok(grid_vertex_array)],
+                [Ok(vertex_buffer), Ok(prt_buffer), Ok(index_buffer), Ok(grid_vertex_buffer)],
+            ) = (&arrays, &buffers)
+            else {
+                release(&arrays, &buffers);
+                let error = arrays
+                    .iter()
+                    .filter_map(|made| made.as_ref().err())
+                    .chain(buffers.iter().filter_map(|made| made.as_ref().err()))
+                    .next()
+                    .cloned()
+                    .unwrap_or_default();
+                return Err(error);
+            };
+            let (vertex_array, grid_vertex_array) = (*vertex_array, *grid_vertex_array);
+            let (vertex_buffer, prt_buffer, index_buffer, grid_vertex_buffer) =
+                (*vertex_buffer, *prt_buffer, *index_buffer, *grid_vertex_buffer);
+            let layouts = (|| {
+                gl.bind_vertex_array(Some(vertex_array));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertex_buffer));
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(index_buffer));
+                bind_preview_vertex_layout(gl, program)?;
+                gl.bind_vertex_array(None);
+                gl.bind_vertex_array(Some(grid_vertex_array));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(grid_vertex_buffer));
+                bind_preview_vertex_layout(gl, program)?;
+                gl.bind_vertex_array(None);
+                gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                Ok::<(), String>(())
+            })();
+            if let Err(error) = layouts {
+                release(&arrays, &buffers);
+                return Err(error);
+            }
             Ok(Self {
                 mesh_id: None,
                 uploads: 0,
@@ -371,16 +413,16 @@ impl ModelGpuSlot {
         }
     }
 
-    /// Start every simulation over, for a model new to this slot.
-    ///
-    /// The fields restart on their own only when their count changes or time
-    /// goes back, so a slot taken over by another model would step the last
-    /// model's particles, flags and cloth against the new model's definitions.
     /// How many models the slot has taken.
     pub(in crate::app::model_preview) fn uploads(&self) -> u64 {
         self.uploads
     }
 
+    /// Start every simulation over, for a model new to this slot.
+    ///
+    /// The fields restart on their own only when their count changes or time
+    /// goes back, so a slot taken over by another model would step the last
+    /// model's particles, flags and cloth against the new model's definitions.
     pub(super) fn restart_simulations(&mut self) {
         self.simulations = SlotSimulations::default();
     }
@@ -646,5 +688,7 @@ mod tests {
         assert_eq!(slot, 1, "model 2's slot");
         assert_eq!(lru.acquire(1, 4), (0, false), "still resident");
         assert!(lru.acquire(2, 4).1, "evicted, so uploaded again");
+        assert!(lru.holds(1) && lru.holds(2) && lru.holds(5));
+        assert!(!lru.holds(3), "the evicted geometry is not held");
     }
 }

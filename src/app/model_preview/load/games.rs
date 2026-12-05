@@ -267,7 +267,10 @@ pub(in crate::app::model_preview) fn own_clip_after_listing(
     let weapons = data.ce.weapons.as_ref()?;
     let clip = waiting.take()?;
     Some(super::super::ce::weapons::clip_after_listing(
-        weapons, clips, &clip, held,
+        weapons,
+        clips,
+        &clip,
+        held.map(String::as_str),
     ))
 }
 
@@ -310,17 +313,6 @@ pub(super) fn load_unreal_model(
         reader,
         settings.campaign_evolved.high_detail,
     )
-}
-
-/// What a render model's generation turns before it becomes a preview: Halo
-/// CE's markers.
-pub(super) fn turn_render_model(
-    generation: blam_tags::game::Game,
-    render_model: &mut blam_tags::RenderModel,
-) {
-    if generation == blam_tags::game::Game::Halo1 {
-        super::super::ce::render_model::turn_markers(render_model);
-    }
 }
 
 /// What a render model's generation keeps of its preview: Halo CE's sorting
@@ -375,9 +367,6 @@ pub(in crate::app::model_preview) fn function_rules(
     }
 }
 
-/// A shader whose game resolves it its own way: Halo 4's `material`, Halo
-/// CE's shaders, and Halo 2's template-and-parameters `shader`. `None` for a
-/// render method, which the shared resolver reads.
 /// Every lit dx9 material's and gen3 material's shadow passes: dx9's own,
 /// then Halo 2's gel mask and Halo 3's shadow apply, which draw through the
 /// same machinery.
@@ -458,8 +447,8 @@ pub(in crate::app::model_preview) fn resolve_own_shader(
             );
             // `decorator_tex` alpha-tests its base map at 128, and the decal
             // templates blend by its alpha: a decorator cuts out on it.
-            if material.h2.decorator.is_some() && textures.slots[super::super::TextureSlot::AlphaTest as usize].is_none() {
-                let base = textures.slots[super::super::TextureSlot::Base as usize].clone();
+            if material.h2.decorator.is_some() && textures.get(super::super::TextureSlot::AlphaTest).is_none() {
+                let base = textures.get(super::super::TextureSlot::Base).cloned();
                 textures.slots[super::super::TextureSlot::AlphaTest as usize] = base;
             }
             Some(textures)

@@ -32,4 +32,6 @@ pub(in crate::app::model_preview) fn assert_compiles_under_glslang(
             "{name} {stage} does not compile:\n{printed}"
         );
     }
+    // Only once every stage compiled: a failure leaves the sources to read.
+    std::fs::remove_dir_all(&dir).ok();
 }

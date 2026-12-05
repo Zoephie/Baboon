@@ -4,7 +4,6 @@ use crate::core::source::{ContainerPackageIndex, container_package_name};
 use super::*;
 use crate::core::format::TagNameIndex;
 use blam_tags::paths::tag_ref_path;
-use std::path::PathBuf;
 
 /// A package resolves by its exact name to the last-mounted copy: a mod's
 /// mesh over the game's, never a plugin's same-named file, and packages
@@ -100,23 +99,22 @@ fn a_changed_container_set_replaces_its_cached_index() {
     assert_eq!(built.as_deref(), Ok(&7), "the failure was not cached");
 }
 
-/// Runs the exact app CE-preview path against the optional `CE_PAKS`
-/// installation. `CE_MODEL` selects the tag path fragment and `CE_HD`
-/// enables Nanite detail. Skips when `CE_PAKS` is not configured.
+/// Runs the exact app CE-preview path against the Campaign Evolved install
+/// `BLAM_TEST_CE` names. `CE_MODEL` selects the tag path fragment and `CE_HD`
+/// enables Nanite detail. Skips when the install is not there.
 #[test]
 fn cev_model_real_path() {
-    let Some(paks) = std::env::var_os("CE_PAKS").map(PathBuf::from) else {
-        eprintln!("skip: set CE_PAKS to a Campaign Evolved Paks directory");
-        return;
-    };
-    if !paks.exists() {
-        eprintln!("skip: CE_PAKS does not exist: {}", paks.display());
+    let paks = crate::core::test_kits::ce_paks();
+    if !paks.is_dir() {
+        eprintln!("skipping: Campaign Evolved not present at {}", paks.display());
         return;
     }
-    let defs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("definitions");
-    let loaded =
-        crate::core::source::load_iostore_container_set(paks, &TagNameIndex::default(), &defs)
-            .expect("mount CE container set");
+    let loaded = crate::core::source::load_iostore_container_set(
+        paks,
+        &TagNameIndex::default(),
+        crate::core::test_kits::definitions(),
+    )
+    .expect("mount CE container set");
     let source = &loaded.source;
     let hlmt = u32::from_be_bytes(*b"hlmt");
     let entry = loaded
@@ -279,4 +277,116 @@ fn an_unreadable_mesh_is_named_with_its_reason() {
     let notes: Vec<String> = super::export::cev_skipped_notes(vec![missing.clone()]).collect();
     assert_eq!(notes.len(), 1);
     assert!(notes[0].contains(&missing));
+}
+
+#[test]
+fn a_model_key_cuts_at_the_tags_folder_not_a_folder_ending_in_tags() {
+    use super::meshes::cev_model_key;
+    assert_eq!(
+        cev_model_key("game/content/tags/objects/props/dogtags/dogtag-model"),
+        "objects/props/dogtags/dogtag-model"
+    );
+    assert_eq!(cev_model_key("tags/objects/a/a-model"), "objects/a/a-model");
+    assert_eq!(cev_model_key("objects/a/a-model"), "objects/a/a-model");
+}
+
+#[test]
+fn the_actors_for_a_model_come_sorted_and_once_whatever_the_index_order() {
+    use super::index::{ActorRef, CevMeshSyncIndex};
+    let actor = |container, path: &str| ActorRef { container, path: path.to_owned() };
+    let index = CevMeshSyncIndex {
+        by_model: vec![
+            ("mod/objects/a/a-model".to_owned(), vec![actor(1, "bp_b"), actor(0, "bp_z")]),
+            ("objects/a/a-model".to_owned(), vec![actor(0, "bp_a"), actor(1, "bp_b")]),
+            ("objects/other-model".to_owned(), vec![actor(0, "bp_other")]),
+        ],
+    };
+    let found: Vec<_> = index
+        .actors_for("objects/a/a-model")
+        .into_iter()
+        .map(|actor| (actor.container, actor.path.as_str()))
+        .collect();
+    assert_eq!(found, [(0, "bp_a"), (0, "bp_z"), (1, "bp_b")]);
+}
+
+#[test]
+fn overrides_name_slots_by_their_default_material_even_when_they_swap() {
+    let defaults = ["MI_A".to_owned(), "MI_B".to_owned()];
+    let overrides = [
+        ("MI_A".to_owned(), "MI_B".to_owned()),
+        ("MI_B".to_owned(), "MI_C".to_owned()),
+    ];
+    assert_eq!(
+        super::meshes::cev_effective_materials(&defaults, &overrides),
+        ["B", "C"]
+    );
+}
+
+#[test]
+fn a_head_bone_is_named_by_a_whole_word_not_a_forehead() {
+    use super::metahuman::names_the_head;
+    assert!(names_the_head("Head"));
+    assert!(names_the_head("helmet_head_socket"));
+    assert!(!names_the_head("FACIAL_C_Forehead"));
+    assert!(!names_the_head("FACIAL_L_HeadBack"));
+}
+
+#[test]
+fn first_person_models_are_told_by_their_folders() {
+    use super::index::is_first_person_model;
+    assert!(is_first_person_model("objects/characters/spartans_fp/spartans_fp-model"));
+    assert!(is_first_person_model("objects/characters/fp_body/fp_body-model"));
+    assert!(!is_first_person_model("objects/characters/spartans/spartans-model"));
+}
+
+/// A male character's folder leaves its female variants out, and a female
+/// character's folder keeps its own meshes, which all carry the token.
+#[test]
+fn a_female_characters_own_meshes_are_not_dropped_as_variants() {
+    use super::packages::cev_is_other_sex;
+    assert!(cev_is_other_sex("sk_marine_female_torso_01.uasset", "marine"));
+    assert!(!cev_is_other_sex("sk_marine_torso_01.uasset", "marine"));
+    assert!(!cev_is_other_sex("sk_marine_female_torso_01.uasset", "marine_female"));
+    assert!(!cev_is_other_sex("sk_crewman_female_anatomy.uasset", "crewman_female"));
+}
+
+/// A material's name loses its one `MIP_`, `MI_` or `M_` prefix, as the
+/// game's own material names have none; a head part keeps none either.
+#[test]
+fn a_material_name_loses_its_instance_prefix() {
+    use super::meshes::strip_material_prefix;
+    for (name, stripped) in [
+        ("MIP_Elite_Gold", "Elite_Gold"),
+        ("MI_Head_Skin", "Head_Skin"),
+        ("M_Glass", "Glass"),
+        ("Visor", "Visor"),
+        // Only the first prefix goes: a name that carries another after it
+        // keeps that.
+        ("MI_M_Odd", "M_Odd"),
+    ] {
+        assert_eq!(strip_material_prefix(name), stripped, "{name}");
+    }
+}
+
+/// The folder scan leaves out what is not a renderable piece: the skeleton's
+/// bind mesh, proxies, cloth and damage states, collision and imposters.
+#[test]
+fn the_folder_scan_leaves_out_meshes_that_are_not_pieces() {
+    use super::packages::cev_is_excluded;
+    let excluded = |path: &str| {
+        let base = path.rsplit('/').next().unwrap_or(path);
+        cev_is_excluded(path, base)
+    };
+    for path in [
+        "characters/marine/skeleton/sk_marine.uasset",
+        "characters/marine/sk_marine_shield.uasset",
+        "characters/marine/sk_marine_shadow.uasset",
+        "characters/marine/sk_marine_animdynamics.uasset",
+        "characters/marine/sk_marine_helmet_dmg.uasset",
+        "characters/marine/sk_marine_collision.uasset",
+        "characters/marine/sk_marine_imposter.uasset",
+    ] {
+        assert!(excluded(path), "{path}");
+    }
+    assert!(!excluded("characters/marine/sk_marine_torso_01.uasset"));
 }

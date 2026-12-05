@@ -38,6 +38,34 @@ pub(in crate::app::model_preview) struct H2Bloom {
     program: glow::NativeProgram,
     vertex_array: glow::NativeVertexArray,
     surfaces: Option<([ColorTarget; 2], [i32; 2])>,
+    uniforms: BloomUniforms,
+}
+
+/// The bloom program's uniforms, looked up once when it links rather than
+/// by name every frame.
+struct BloomUniforms {
+    source: Option<glow::NativeUniformLocation>,
+    mode: Option<glow::NativeUniformLocation>,
+    brightness: Option<glow::NativeUniformLocation>,
+    scale: Option<glow::NativeUniformLocation>,
+    threshold: Option<glow::NativeUniformLocation>,
+    step: Option<glow::NativeUniformLocation>,
+    window: Option<glow::NativeUniformLocation>,
+}
+
+impl BloomUniforms {
+    unsafe fn of(gl: &glow::Context, program: glow::NativeProgram) -> Self {
+        let at = |name: &str| unsafe { gl.get_uniform_location(program, name) };
+        Self {
+            source: at("u_source"),
+            mode: at("u_mode"),
+            brightness: at("u_brightness"),
+            scale: at("u_scale"),
+            threshold: at("u_threshold"),
+            step: at("u_step"),
+            window: at("u_window"),
+        }
+    }
 }
 
 impl H2Bloom {
@@ -65,6 +93,7 @@ impl H2Bloom {
                 program,
                 vertex_array,
                 surfaces: None,
+                uniforms: BloomUniforms::of(gl, program),
             })
         }
     }
@@ -110,34 +139,34 @@ impl H2Bloom {
                 return;
             };
             bloom_state(self.program, self.vertex_array).apply(gl);
-            let uniform = |name: &str| gl.get_uniform_location(self.program, name);
-            gl.uniform_1_i32(uniform("u_source").as_ref(), 0);
+            let uniforms = &self.uniforms;
+            gl.uniform_1_i32(uniforms.source.as_ref(), 0);
             let draw = |target: glow::NativeFramebuffer, source, mode: i32| {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
                 gl.bind_texture(glow::TEXTURE_2D, Some(source));
-                gl.uniform_1_i32(uniform("u_mode").as_ref(), mode);
+                gl.uniform_1_i32(uniforms.mode.as_ref(), mode);
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
             };
 
-            gl.uniform_1_f32(uniform("u_brightness").as_ref(), BRIGHTNESS);
+            gl.uniform_1_f32(uniforms.brightness.as_ref(), BRIGHTNESS);
             if !held {
                 gl.viewport(0, 0, small[0], small[1]);
-                gl.uniform_1_f32(uniform("u_scale").as_ref(), MASK_SCALE);
-                gl.uniform_1_f32(uniform("u_threshold").as_ref(), THRESHOLD);
+                gl.uniform_1_f32(uniforms.scale.as_ref(), MASK_SCALE);
+                gl.uniform_1_f32(uniforms.threshold.as_ref(), THRESHOLD);
                 draw(first.framebuffer, scene_color, 0);
                 // The nine taps reach four texels, as far as the game's blur.
                 let reach = BLUR_RADIUS / 4.0;
                 for _ in 0..BLUR_PASSES {
-                    gl.uniform_2_f32(uniform("u_step").as_ref(), reach / small[0] as f32, 0.0);
+                    gl.uniform_2_f32(uniforms.step.as_ref(), reach / small[0] as f32, 0.0);
                     draw(second.framebuffer, first.texture, 1);
-                    gl.uniform_2_f32(uniform("u_step").as_ref(), 0.0, reach / small[1] as f32);
+                    gl.uniform_2_f32(uniforms.step.as_ref(), 0.0, reach / small[1] as f32);
                     draw(first.framebuffer, second.texture, 1);
                 }
             }
 
             gl.viewport(0, 0, size[0], size[1]);
             add_state().apply(gl);
-            gl.uniform_4_f32_slice(uniform("u_window").as_ref(), &window);
+            gl.uniform_4_f32_slice(uniforms.window.as_ref(), &window);
             draw(scene_framebuffer, first.texture, 2);
             after_bloom_state(show_backfaces).apply(gl);
         }

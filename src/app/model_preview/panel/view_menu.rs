@@ -487,8 +487,12 @@ pub(in crate::app::model_preview) fn draw_mode_menu(
     compact: bool,
 ) {
     let posing = state.pose.on && has_armature;
-    let (icon, label) = if posing { (ButtonIcon::ToolPose, "Pose") } else { (ButtonIcon::ToolInspect, "Inspect") };
-    let tooltip = format!("Mode: {label}");
+    // Constant per mode: this is drawn every frame, twice when measured.
+    let (icon, label, tooltip) = if posing {
+        (ButtonIcon::ToolPose, "Pose", "Mode: Pose")
+    } else {
+        (ButtonIcon::ToolInspect, "Inspect", "Mode: Inspect")
+    };
     let mut add = |ui: &mut Ui| {
         ui.set_width(MENU_WIDTH);
         let choice = |ui: &mut Ui, icon: ButtonIcon, label: &str, selected: bool| {
@@ -522,7 +526,7 @@ This model has no armature to pose.")
         }
     };
     if compact {
-        icon_dropdown_button(ui, icon, &tooltip, &mut add);
+        icon_dropdown_button(ui, icon, tooltip, &mut add);
     } else {
         fixed_width_icon_text_menu_button(ui, icon, label, MODE_BUTTON_WIDTH, &mut add)
             .response
@@ -530,7 +534,8 @@ This model has no armature to pose.")
     }
 }
 
-const POSE_TIP: &str = "Drag a joint to pose the skeleton, over the bind pose or the animation playing; the joints above it bend to follow (how many is Follow, in the viewport's corner; [ and ] or scroll while dragging).
+const POSE_TIP: &str = "Drag a joint to pose the skeleton, over the bind pose or the animation playing; \
+the joints above it bend to follow (how many is Follow, in the viewport's corner; [ and ] or scroll while dragging).
 Click a joint for its gizmo: drag an arrow to move it along that axis alone, a square to move it within that plane.
 Shift-click to select more joints, which the gizmo then moves, turns or scales together; Shift-double-click to select a joint and everything below it.
 Alt-drag a joint to twist it about its bone. Drag the root to move the whole skeleton.
@@ -548,10 +553,16 @@ pub(in crate::app::model_preview) fn draw_pose_tools(
     most_chain: usize,
 ) {
     if limited {
-        ui.selectable_label(state.pose.limits, "Limits")
-            .on_hover_text("Keep the joints the physics model limits (shoulders, hips, elbows, knees, head) within their ragdoll limits")
+        if ui
+            .selectable_label(state.pose.limits, "Limits")
+            .on_hover_text(
+                "Keep the joints the physics model limits (shoulders, hips, elbows, knees, head) \
+                 within their ragdoll limits",
+            )
             .clicked()
-            .then(|| state.pose.limits = !state.pose.limits);
+        {
+            state.pose.limits = !state.pose.limits;
+        }
         ui.separator();
     }
     use super::super::pose::GizmoMode;
@@ -559,7 +570,13 @@ pub(in crate::app::model_preview) fn draw_pose_tools(
     for (mode, icon, label, tip) in [
         (GizmoMode::Move, ButtonIcon::ToolMove, "Move", "The selected joint's gizmo moves it: an arrow along one axis, a square within one plane"),
         (GizmoMode::Rotate, ButtonIcon::ToolRotate, "Rotate", "The selected joint's gizmo turns it: drag round a ring to turn it about that axis"),
-        (GizmoMode::Scale, ButtonIcon::ToolScale, "Scale", "The selected joint's gizmo scales it and what hangs below it, alike along every axis as the game's nodes scale: drag the circle outward to grow it, inward to shrink it"),
+        (
+            GizmoMode::Scale,
+            ButtonIcon::ToolScale,
+            "Scale",
+            "The selected joint's gizmo scales it and what hangs below it, alike along every axis \
+             as the game's nodes scale: drag the circle outward to grow it, inward to shrink it",
+        ),
     ] {
         if selectable_icon_text_button(ui, icon, label, state.pose.gizmo == mode).on_hover_text(tip).clicked() {
             state.pose.gizmo = mode;
@@ -621,7 +638,6 @@ impl ModelLayer {
         }
     }
 
-    /// The tag group whose icon the toggle shows.
     /// Its button's icon: its tag group's in `game`, or the armature's.
     fn icon(self, game: Option<GameId>) -> TagIcon {
         let group = match self {

@@ -202,16 +202,22 @@ impl TracerLod {
     /// `PostprocessCallback`: with neither value set, 1 near and 0 far.
     pub(super) fn read(root: TagStruct<'_>) -> Self {
         let real = |name: &str| root.read_real(name).unwrap_or(0.0);
-        let (mut start_value, mut end_value) =
-            (real("far lod start value"), real("far lod end value"));
-        if start_value < 1e-4 && end_value < 1e-4 {
-            (start_value, end_value) = (1.0, 0.0);
-        }
+        let [start_value, end_value] =
+            Self::defaulted(real("far lod start value"), real("far lod end value"));
         Self {
             start: real("far lod start"),
             end: real("far lod end"),
             start_value,
             end_value,
+        }
+    }
+
+    /// The start and end values, or 1 near and 0 far when neither is set.
+    pub(super) fn defaulted(start_value: f32, end_value: f32) -> [f32; 2] {
+        if start_value < 1e-4 && end_value < 1e-4 {
+            [1.0, 0.0]
+        } else {
+            [start_value, end_value]
         }
     }
 

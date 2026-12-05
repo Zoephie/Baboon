@@ -85,11 +85,11 @@ impl Baboon {
                     result: list_model_animations(&source, &entry),
                 }
             },
-            move |_| WorkerMessage::ModelAnimationsListed {
+            move |panic| WorkerMessage::ModelAnimationsListed {
                 stamp,
                 key: panic_key,
                 geometry_id,
-                result: Err("the animation graph crashed the reader".to_owned()),
+                result: Err(format!("the animation graph crashed the reader: {panic}")),
             },
         );
         true
@@ -163,12 +163,12 @@ impl Baboon {
                     result: decode_held_animation(&source, &entry, selected, &layers),
                 }
             },
-            move |_| WorkerMessage::ModelAnimationDecoded {
+            move |panic| WorkerMessage::ModelAnimationDecoded {
                 stamp,
                 key: panic_key,
                 geometry_id,
                 animation_index: selected,
-                result: Err("this animation crashed the decoder".to_owned()),
+                result: Err(format!("this animation crashed the decoder: {panic}")),
             },
         );
         true

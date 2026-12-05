@@ -493,11 +493,25 @@ fn a_halo_3_light_alone_counts_as_an_effect() {
 /// every part. The later games' batches carry no sort position.
 #[test]
 fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
-    let (Some(ce), Some(h3)) = (kit_root(GameId::HaloCe), kit_root(GameId::Halo3)) else {
-        return;
-    };
+    // Each game's half runs with its own kit, so one kit set still tests it.
+    if let Some(ce) = kit_root(GameId::HaloCe) {
+        halo_ce_parts_sort_from_their_heaviest_node(&ce);
+    }
+    if let Some(h3) = kit_root(GameId::Halo3) {
+        let chief = "objects\\characters\\masterchief\\masterchief";
+        let data = kit_preview(&h3, GameId::Halo3, chief, "biped", *b"bipd");
+        assert!(
+            data.preview
+                .batches
+                .iter()
+                .all(|batch| batch.sort_position.is_none())
+        );
+    }
+}
+
+fn halo_ce_parts_sort_from_their_heaviest_node(ce: &std::path::Path) {
     let data = kit_preview(
-        &ce,
+        ce,
         GameId::HaloCe,
         "characters\\cyborg\\cyborg",
         "biped",
@@ -515,31 +529,28 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
             .expect("every CE part knows where it sorts");
         let start = batch.index_start as usize;
         let indices = &preview.indices[start..start + batch.index_count as usize];
+        // As the postprocess weighs a part: each of its vertices once (its
+        // whole run, whether a triangle uses it or not), not once per
+        // triangle that shares it, and the first node of a tie.
+        let first = *indices.iter().min().expect("a part has triangles") as usize;
+        let last = *indices.iter().max().expect("a part has triangles") as usize;
         let mut weights = vec![0.0f32; preview.nodes.len()];
-        for vertex in indices
-            .iter()
-            .map(|index| &preview.vertices[*index as usize])
-        {
+        for vertex in &preview.vertices[first..=last] {
             for (node, weight) in vertex.node_indices.iter().zip(vertex.node_weights) {
                 weights[*node as usize] += weight;
             }
         }
-        let heaviest = (0..weights.len())
-            .max_by(|a, b| weights[*a].total_cmp(&weights[*b]))
-            .unwrap();
+        let mut heaviest = 0;
+        for (node, weight) in weights.iter().enumerate() {
+            if *weight > weights[heaviest] {
+                heaviest = node;
+            }
+        }
         assert_eq!(node, heaviest, "a part's sort node is its heaviest");
         off_the_root += usize::from(node != 0);
         assert!(point.iter().all(|axis| axis.is_finite()));
     }
     assert!(off_the_root > 0, "some part rides a node past the root");
-    let chief = "objects\\characters\\masterchief\\masterchief";
-    let data = kit_preview(&h3, GameId::Halo3, chief, "biped", *b"bipd");
-    assert!(
-        data.preview
-            .batches
-            .iter()
-            .all(|batch| batch.sort_position.is_none())
-    );
 }
 
 /// With `BLAM_TEST_HCEEK`: the cyborg's held rifle names `fire bullet`
@@ -635,27 +646,29 @@ fn a_played_firing_effect_runs_once_on_the_held_weapon() {
 #[test]
 fn a_preview_knows_its_game() {
     use blam_tags::game::Game;
-    let (Some(ce), Some(h2)) = (kit_root(GameId::HaloCe), kit_root(GameId::Halo2)) else {
-        return;
-    };
-    let cyborg = kit_preview(
-        &ce,
-        GameId::HaloCe,
-        "characters\\cyborg\\cyborg",
-        "biped",
-        *b"bipd",
-    );
-    assert_eq!(cyborg.preview.game, Some(GameId::HaloCe));
-    assert_eq!(cyborg.preview.generation, Some(Game::Halo1));
-    let blade = kit_preview(
-        &h2,
-        GameId::Halo2,
-        "objects\\weapons\\melee\\energy_blade\\energy_blade",
-        "weapon",
-        *b"weap",
-    );
-    assert_eq!(blade.preview.game, Some(GameId::Halo2));
-    assert_eq!(blade.preview.generation, Some(Game::Halo2));
+    // Each half with its own kit: one set still checks its game.
+    if let Some(ce) = kit_root(GameId::HaloCe) {
+        let cyborg = kit_preview(
+            &ce,
+            GameId::HaloCe,
+            "characters\\cyborg\\cyborg",
+            "biped",
+            *b"bipd",
+        );
+        assert_eq!(cyborg.preview.game, Some(GameId::HaloCe));
+        assert_eq!(cyborg.preview.generation, Some(Game::Halo1));
+    }
+    if let Some(h2) = kit_root(GameId::Halo2) {
+        let blade = kit_preview(
+            &h2,
+            GameId::Halo2,
+            "objects\\weapons\\melee\\energy_blade\\energy_blade",
+            "weapon",
+            *b"weap",
+        );
+        assert_eq!(blade.preview.game, Some(GameId::Halo2));
+        assert_eq!(blade.preview.generation, Some(Game::Halo2));
+    }
     if let Some(reach) = kit_root(GameId::HaloReach) {
         let spartan = kit_preview(
             &reach,
@@ -786,9 +799,11 @@ fn a_played_event_effect_does_not_loop() {
             10.0 + frame as f32 / 30.0,
             0,
         );
-        ran |= field.particle_count() > 0;
+        // Only the played copy counts: the object's own effects make particles of
+        // their own, which would say the play ran when it never did.
+        ran |= field.runs_played(effects.len());
     }
-    assert!(ran, "the play made particles");
+    assert!(ran, "the play ran");
     assert!(
         !field.runs_played(effects.len()),
         "it ran through once and was let go"
@@ -819,7 +834,9 @@ fn particle_systems_make_only_what_the_shared_array_has_room_for() {
     };
     let left = 10;
     assert!(made(0) > left, "on its own it makes more than {left}");
-    assert!(made(MOST_SYSTEM_PARTICLES - left) <= left);
+    // Some, up to the room left: none at all would pass a bare `<=`.
+    assert!((1..=left).contains(&made(MOST_SYSTEM_PARTICLES - left)));
+    assert_eq!(made(MOST_SYSTEM_PARTICLES), 0, "a full array leaves no room");
 }
 
 /// With `BLAM_TEST_HREK`: m45's holo globe hangs an area screen effect that
@@ -937,14 +954,8 @@ fn without_game_shaders_an_object_reads_no_effects_or_functions() {
             "{what}: what reads without Game Shaders"
         );
         assert!(off.object_functions.is_none() && off.ce.functions.is_none(), "{what}");
-        let none = format!(
-            "{:?}",
-            crate::app::model_preview::functions::ObjectFunctions::default()
-        );
         assert!(
-            off.attached
-                .iter()
-                .all(|held| format!("{:?}", held.functions) == none),
+            off.attached.iter().all(|held| held.functions.is_empty()),
             "{what}: a held object's functions"
         );
         assert!(off.ce.attached.iter().all(|held| held.functions.is_none()), "{what}");

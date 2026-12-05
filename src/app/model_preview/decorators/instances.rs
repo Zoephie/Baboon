@@ -3,7 +3,7 @@
 //!
 //! Halo 3's and ODST's ([`InstanceLayout::Halo3`]):
 //!
-//! - `TEXCOORD1`, four `uint16`: the position within the block's bounds
+//! - `TEXCOORD1`, four `uint16`: the position within the patch's bounds
 //!   (`instance_compression_scale` and `_offset`), and in `w` the type index
 //!   times 256 plus the motion byte, which the shader splits back apart;
 //! - `TEXCOORD2`, four `UNORM8` read as `* 2 - 1`: the rotation, `{x, y, z,
@@ -16,7 +16,7 @@
 //! Reach's ([`InstanceLayout::Reach`]), as its `compress_placement` (360
 //! 0x82ff0868) and `light_placement` write them:
 //!
-//! - `POSITION1`, one `uint`: the position within the block's bounds, 11, 11
+//! - `POSITION1`, one `uint`: the position within the patch's bounds, 11, 11
 //!   and 10 bits (`UnpackUHEND3N`);
 //! - `COLOR2`, four `UINT8` read `.wzyx`: the sun's visibility (255 is in
 //!   full sun), a spare byte, the motion byte and the type index;
@@ -28,6 +28,10 @@
 //! rotation by `√scale / √5`, clamping the scale to 5, so the vertex
 //! compression's constant scale is 5 where Halo 3's and Reach's is 2; and its
 //! light is `RGBk`, `rgb · k · 31.875` (`UnpackRGBk`).
+//!
+//! The game packs each cull block within its own bounds and sets the
+//! compression uniforms per block; the preview packs the whole patch within
+//! one, so a wide patch steps its placements more coarsely than the game.
 
 use super::Placement;
 
@@ -291,7 +295,8 @@ mod tests {
     }
 
     /// Each game's shader reads a placement back as it was laid out: Halo 3
-    /// to a 16-bit step of the patch, Reach to an 11-bit one (10 up).
+    /// to a 16-bit step of the patch, Reach and Halo 4 to an 11-bit one (10
+    /// up), with Halo 4's rotation over its own vertex scale of 5.
     #[test]
     fn a_placement_reads_back_as_each_shader_unpacks_it() {
         let placements = [
@@ -301,6 +306,7 @@ mod tests {
         for (layout, tolerance) in [
             (InstanceLayout::Halo3, 1e-3),
             (InstanceLayout::Reach, 5.0 / 2047.0),
+            (InstanceLayout::Halo4, 5.0 / 2047.0),
         ] {
             let packed = pack(
                 layout,
@@ -326,9 +332,10 @@ mod tests {
                 "the motion byte over 256"
             );
             let length_squared: f32 = read.quaternion.iter().map(|q| q * q).sum();
+            let expected_squared = 0.8 / layout.vertex_scale();
             assert!(
-                (length_squared - 0.4).abs() < 0.02,
-                "{layout:?}: |q|² is half the scale: {length_squared}"
+                (length_squared - expected_squared).abs() < 0.02,
+                "{layout:?}: |q|² is the scale over the vertex scale: {length_squared}"
             );
             assert!(
                 (read.quaternion[2] / read.quaternion[3] - (0.3_f32).tan()).abs() < 0.02,
@@ -352,21 +359,26 @@ mod tests {
                 "{:?}",
                 read.light
             );
-            let sun = if layout == InstanceLayout::Reach {
-                255.0
-            } else {
+            let sun = if layout == InstanceLayout::Halo3 {
                 0.0
+            } else {
+                255.0
             };
-            assert_eq!(read.sun, sun, "Reach's placements stand in full sun");
+            assert_eq!(read.sun, sun, "Reach's and Halo 4's placements stand in full sun");
         }
     }
 
     #[test]
     fn scale_is_clamped_to_what_a_byte_quaternion_carries() {
-        for layout in [InstanceLayout::Halo3, InstanceLayout::Reach] {
+        // Halo 4 carries up to 5, so it is shown a scale past that.
+        for (layout, scale) in [
+            (InstanceLayout::Halo3, 5.0),
+            (InstanceLayout::Reach, 5.0),
+            (InstanceLayout::Halo4, 12.0),
+        ] {
             let packed = pack(
                 layout,
-                &[placement(0, [0.0; 3], 0.0, 5.0, 0.0)],
+                &[placement(0, [0.0; 3], 0.0, scale, 0.0)],
                 |_| [1.0; 3],
                 1,
                 &[],

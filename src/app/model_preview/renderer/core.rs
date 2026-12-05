@@ -16,18 +16,20 @@ use super::super::{
     SLOT_COUNT, effects, material_color,
 };
 use super::grid::{background_is_dark, grid_line_color};
-use super::program::{SAMPLER_UNIFORMS, model_shader_sources, pass_context_supported};
+use super::program::{
+    MAIN_ATTRIBUTES, SAMPLER_UNIFORMS, model_shader_sources, pass_context_supported,
+};
 use super::slot::{MODEL_GPU_SLOTS, MaterialGlTextures, ModelSlotLru};
 use eframe::egui::Color32;
 use eframe::glow;
 use eframe::glow::HasContext as _;
 
-/// The GL state the preview draws with: the shared program, slots and
-/// targets, and, until each game's drawing moves to its own folder, every
-/// game's own state too.
 /// A draw's whole picture, as [`RenderCore::bloom_window`] has it.
 pub(in crate::app::model_preview) const WHOLE_WINDOW: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
+/// The GL state the preview draws with: the shared program, slots and
+/// targets, and, until each game's drawing moves to its own folder, every
+/// game's own state too.
 pub(in crate::app::model_preview) struct RenderCore {
     /// The gen3 targets between frames, one set per scene size lately drawn
     /// and newest last. Every gen3 pipeline draws through these, taking the
@@ -181,8 +183,8 @@ impl RenderCore {
                 (glow::VERTEX_SHADER, vertex_source.as_str()),
                 (glow::FRAGMENT_SHADER, fragment_source.as_str()),
             ];
-            let program =
-                link(gl, &stages, &[]).map_err(|error| format!("model preview shader: {error}"))?;
+            let program = link(gl, &stages, &MAIN_ATTRIBUTES)
+                .map_err(|error| format!("model preview shader: {error}"))?;
 
             let uniform = |name| {
                 gl.get_uniform_location(program, name)

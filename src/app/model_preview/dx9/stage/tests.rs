@@ -166,6 +166,9 @@ fn lightmap_stages_link_with_the_kit_shaders() {
         let source = String::from_utf8_lossy(&std::fs::read(file).unwrap()).into_owned();
         let vertex = dir.join("pass.vert");
         std::fs::write(&vertex, stage.source("#version 330\n")).unwrap();
+        // A variant that does not translate is skipped, but a pass none of
+        // whose variants translate would link nothing and pass unseen.
+        let mut translated = 0;
         for specular_type in 0..4 {
             let options = PixelShaderOptions {
                 cases: std::collections::HashMap::from([(
@@ -177,6 +180,7 @@ fn lightmap_stages_link_with_the_kit_shaders() {
             let Ok(shader) = translate(&source, "#version 330\n", &options) else {
                 continue;
             };
+            translated += 1;
             let pixel = dir.join("pass.frag");
             std::fs::write(&pixel, shader.glsl).unwrap();
             let output = std::process::Command::new("glslangValidator")
@@ -191,6 +195,7 @@ fn lightmap_stages_link_with_the_kit_shaders() {
                 String::from_utf8_lossy(&output.stdout)
             );
         }
+        assert!(translated > 0, "{pass}: no specular variant translated");
     }
 }
 

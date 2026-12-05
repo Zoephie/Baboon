@@ -6,7 +6,6 @@
 //! (`h4_tracer_pass`). A trailing tracer leaves profiles behind as its
 //! location moves, so one on an object at rest draws nothing (the game's
 //! `TracerGpu::Render` skips one profile or fewer); those are not built.
-//! See `docs/h4-preview-research/tracers.md`.
 
 use super::super::common::fields::{elements, has_flag};
 use super::super::common::named_function::tag_function_at;

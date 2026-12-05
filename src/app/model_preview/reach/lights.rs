@@ -2,7 +2,6 @@
 //! attaches. A light's `light method` decides how it draws: screen space, a
 //! pass of its own over the lit frame (`c_lights_view::render`), or inline, the
 //! `simple_lights` the static pass reads. Cheap lights draw in screen space.
-//! See `docs/reach-preview-research/lights.md`.
 
 use std::sync::Arc;
 
@@ -19,7 +18,7 @@ use super::super::{RenderModelPreviewMarker, TagReader};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::attached::{ObjectAttachment, object_attachments};
 use crate::app::model_preview::common::marker::MarkerFrame;
-use crate::app::model_preview::common::math::cross;
+use crate::app::model_preview::common::math::{cross, unit_unless_under_micro};
 
 /// `light_update_state`'s range when no function names one.
 const DEFAULT_RANGE: f32 = 0.5;
@@ -180,8 +179,6 @@ pub(crate) struct ReachLitLight {
     /// The light itself, which inline lights take.
     pub(crate) position: [f32; 3],
     pub(crate) forward: [f32; 3],
-    pub(crate) left: [f32; 3],
-    pub(crate) up: [f32; 3],
     /// The datum's colour, intensity in.
     pub(crate) color: [f32; 3],
     /// `light_colour_falloff_power.w`: the cone's falloff power.
@@ -193,8 +190,8 @@ pub(crate) struct ReachLitLight {
     pub(crate) rotation: [[f32; 3]; 3],
     /// For an inline light: `end`, `start`.
     pub(crate) range: [f32; 2],
-    /// Exposure the screen-space pass folds into the colour: tag lights take
-    /// `g_exposure.r`, cheap lights the exposure whole.
+    /// Exposure the screen-space pass folds into the colour, at the frame's
+    /// stops: tag lights take `g_exposure.r`, cheap lights the exposure whole.
     pub(crate) cheap: bool,
     /// `near fading distance`.
     pub(crate) near_fading: f32,
@@ -238,7 +235,8 @@ impl ReachLight {
     }
 
     /// Whether it changes with no one touching the object: an intensity that
-    /// runs on the light's age.
+    /// runs on the light's age. An unnamed colour input on an attached light
+    /// reads 1.0 (`object_get_function_value`'s fallback), so it never does.
     pub(crate) fn animates(&self) -> bool {
         self.tag.intensity.input.is_empty() && self.tag.intensity.function.as_constant().is_none()
     }
@@ -268,20 +266,24 @@ impl ReachLight {
                 object_value(values, name)
             }
         };
-        let color_input = object_value(values, &tag.color.input);
+        // `light_update_state` (X360 0x82B75170) reads an attached light's
+        // colour input through `object_get_function_value`, which gives 1.0
+        // for an unnamed one; only the intensity runs on the light's age.
         let color = tag
             .color
             .function
-            .evaluate_color(color_input, range(&tag.color.range));
-        let intensity_input = if tag.intensity.input.is_empty() {
-            age
-        } else {
-            object_value(values, &tag.intensity.input)
+            .evaluate_color(object_value(values, &tag.color.input), range(&tag.color.range));
+        let input = |name: &str| {
+            if name.is_empty() {
+                age
+            } else {
+                object_value(values, name)
+            }
         };
         let mut intensity = tag
             .intensity
             .function
-            .evaluate(intensity_input, range(&tag.intensity.range))
+            .evaluate(input(&tag.intensity.input), range(&tag.intensity.range))
             * tag.intensity_scale;
         let mut tint = [1.0; 3];
         if let Some(channel) = self.change_color {
@@ -303,28 +305,40 @@ impl ReachLight {
         if color.iter().all(|channel| *channel <= 0.01) || tag.end <= SMALLEST {
             return None;
         }
+        // The node's rows carry its scale; the light's packed forward and up
+        // are unit vectors the game renormalises on decode.
         let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
+        let forward = unit_unless_under_micro(forward);
         let (_, up) = posed_on(self.node, self.position, self.up, bones);
-        let left = cross(forward, up);
+        let up = unit_unless_under_micro(up);
+        // `cross(forward, up)` is the light's right, which is what fills
+        // `light_rotation`'s second row here. Halo 4 builds a left as
+        // `cross(up, forward)`; which sign the game's row takes only shows
+        // once gels are drawn, so it is kept as it was.
+        let right = cross(forward, up);
         let [cutoff, ratio] = cone(tag.frustum, tag.field_of_view, tag.hotspot);
-        // `light_build_intermediate_geometry`: a frustum's apex sits behind it.
+        // A frustum's apex sits behind it, and its rotation rows divide by
+        // the angle's tangent. The game takes the tangent of the raw angle
+        // (MCC 0x14082DE80); holding the angle off 0 and a half turn here is
+        // a guard of ours, which differs only where the game's would run to
+        // infinity.
+        let wide = tag
+            .field_of_view
+            .clamp(0.005_555_6, std::f32::consts::PI - 0.005_555_6);
         let behind = if tag.frustum {
-            let wide = tag
-                .field_of_view
-                .clamp(0.005_555_6, std::f32::consts::PI - 0.005_555_6);
             (tag.near_width.max(SMALLEST) / (wide * 0.5).tan()) * 0.5
         } else {
             0.0
         };
         let origin = std::array::from_fn(|axis| position[axis] - forward[axis] * behind);
         let rotation = if tag.frustum {
-            let cot = 1.0 / (tag.field_of_view * 0.5).tan();
+            let cot = 1.0 / (wide * 0.5).tan();
             let row = |side: [f32; 3], by: f32| {
                 std::array::from_fn(|axis| 0.5 * (forward[axis] - side[axis] * by))
             };
-            [row(up, cot / tag.height_scale), row(left, cot), forward]
+            [row(up, cot / tag.height_scale), row(right, cot), forward]
         } else {
-            [up, left, forward]
+            [up, right, forward]
         };
         Some(ReachLitLight {
             method: tag.method,
@@ -333,8 +347,6 @@ impl ReachLight {
             origin,
             position,
             forward,
-            left,
-            up,
             color,
             falloff_power: tag.falloff_speed,
             attenuation: [
@@ -406,8 +418,6 @@ impl CheapLight {
             origin: position,
             position,
             forward: [1.0, 0.0, 0.0],
-            left: [0.0, 1.0, 0.0],
-            up: [0.0, 0.0, 1.0],
             color,
             falloff_power: 5.0,
             attenuation: [radius, ratio, -2.0, 1.0],
@@ -560,8 +570,6 @@ mod tests {
             origin: [0.0, 0.0, -1.0],
             position: [0.0, 0.0, 0.0],
             forward: [0.0, 0.0, 1.0],
-            left: [0.0, 1.0, 0.0],
-            up: [1.0, 0.0, 0.0],
             color: [1.0, 0.5, 0.25],
             falloff_power: 5.0,
             attenuation: [5.0, 0.25, 0.9, 2.0],
@@ -633,6 +641,43 @@ mod tests {
             .lit(Some(&values), &[[1.0, 0.5, 0.0]; 4], None, 0.0)
             .expect("lit while its scale is on");
         assert_eq!(lit.color, [0.5, 0.25, 0.0], "tinted, then scaled");
+    }
+
+    /// A frustum light with no field of view still hands the pass finite
+    /// rotation rows, and a light on a node posed at twice its size faces
+    /// along unit axes.
+    #[test]
+    fn a_frustum_with_no_angle_and_a_scaled_node_give_finite_unit_axes() {
+        let light = ReachLight {
+            object: 0,
+            node: 0,
+            position: [0.0; 3],
+            forward: [1.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            only_under: None,
+            scale_by: String::new(),
+            force_on: false,
+            change_color: None,
+            tag: Arc::new(ReachLightTag {
+                frustum: true,
+                field_of_view: 0.0,
+                ..white_light_tag()
+            }),
+        };
+        let doubled = [
+            [2.0, 0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0, 0.0],
+            [0.0, 0.0, 2.0, 0.0],
+        ];
+        let lit = light
+            .lit(None, &[[1.0; 3]; 4], Some(&doubled), 0.0)
+            .expect("a white light gives light");
+        assert!(
+            lit.rotation.iter().flatten().all(|value| value.is_finite()),
+            "{:?}",
+            lit.rotation
+        );
+        assert_eq!(lit.forward, [1.0, 0.0, 0.0]);
     }
 
     #[test]

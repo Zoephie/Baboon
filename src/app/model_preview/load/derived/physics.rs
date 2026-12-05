@@ -258,11 +258,15 @@ pub(super) fn crease_lines(triples: &[([f32; 3], [f32; 3])]) -> Vec<([f32; 3], [
     }
     let mut lines = Vec::new();
     for (edge, a, b) in order {
+        // Flat where every face beside the edge faces one way: a convex
+        // hull gives a face of n coplanar corners every triangle across it,
+        // so a chord of a pentagon lies in three, not two.
         let normals = &faces[&edge];
-        let flat = normals.len() == 2 && {
-            let (n, m) = (normals[0], normals[1]);
-            n[0] * m[0] + n[1] * m[1] + n[2] * m[2] > 0.999
-        };
+        let flat = normals.len() >= 2
+            && normals.iter().all(|m| {
+                let n = normals[0];
+                n[0] * m[0] + n[1] * m[1] + n[2] * m[2] > 0.999
+            });
         if !flat {
             lines.push((a, [0.0, 0.0, 1.0]));
             lines.push((b, [0.0, 0.0, 1.0]));

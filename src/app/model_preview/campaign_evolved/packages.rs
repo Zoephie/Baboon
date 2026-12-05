@@ -121,7 +121,7 @@ pub(super) fn cev_load_variant_meshes(
                 continue;
             }
             let base = norm.rsplit('/').next().unwrap_or("");
-            if !base.starts_with("sk_") || cev_is_excluded(&norm, base) || base.contains("female") {
+            if !base.starts_with("sk_") || cev_is_excluded(&norm, base) || cev_is_other_sex(base, &char_name) {
                 continue;
             }
             let stem = base.strip_suffix(".uasset").unwrap_or(base).to_string();
@@ -204,9 +204,17 @@ pub(super) fn cev_load_variant_meshes(
     out
 }
 
+/// Whether the mesh `base` is a female variant kept beside a male character's
+/// meshes. A female character's own meshes all carry `female` in their names
+/// (`sk_marine_female_...`), so the token only marks a variant when the
+/// character's folder name lacks it.
+pub(super) fn cev_is_other_sex(base: &str, char_name: &str) -> bool {
+    base.contains("female") && !char_name.contains("female")
+}
+
 /// Non-renderable / overlay meshes to skip (skeleton bind mesh, shield/shadow
 /// proxies, cloth AnimDynamics, damage states, collision/physics/imposters).
-fn cev_is_excluded(norm: &str, base: &str) -> bool {
+pub(super) fn cev_is_excluded(norm: &str, base: &str) -> bool {
     norm.contains("/skeleton/")
         || [
             "shield",

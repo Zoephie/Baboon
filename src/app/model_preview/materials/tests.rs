@@ -35,10 +35,14 @@ fn loose_source(tags_root: PathBuf, game: &str) -> TagSource {
 
 /// Load a render_model and turn it into the preview's material list, the same
 /// way the preview loader does.
-fn model_materials(source: &TagSource, rel: &str) -> Option<Vec<RenderModelPreviewMaterial>> {
-    let tag = load_referenced_tag_from_source(source, rel, "render_model", *b"mode").ok()?;
-    let model = blam_tags::render_model::RenderModel::from_tag(&tag).ok()?;
-    Some(
+/// The model's materials, or which step failed to read them. Once a kit is
+/// found, a model that does not read is a failure, not a skip.
+fn model_materials(source: &TagSource, rel: &str) -> Result<Vec<RenderModelPreviewMaterial>, String> {
+    let tag = load_referenced_tag_from_source(source, rel, "render_model", *b"mode")
+        .map_err(|error| format!("{rel}.render_model did not load: {error}"))?;
+    let model = blam_tags::render_model::RenderModel::from_tag(&tag)
+        .map_err(|error| format!("{rel}.render_model did not parse: {error}"))?;
+    Ok(
         model
             .materials
             .iter()
@@ -88,10 +92,7 @@ fn a_shipped_character_resolves_to_real_textures_in_both_games() {
             continue;
         };
         let source = loose_source(root, case.game);
-        let Some(materials) = model_materials(&source, case.model) else {
-            eprintln!("skipping: could not read {}", case.model);
-            continue;
-        };
+        let materials = model_materials(&source, case.model).unwrap_or_else(|error| panic!("{error}"));
         assert!(
             !materials.is_empty(),
             "{} has no materials at all",
@@ -174,10 +175,7 @@ fn masterchiefs_body_shader_carries_diffuse_detail_and_normal() {
         return;
     };
     let source = loose_source(root, "halo3_mcc");
-    let Some(materials) = model_materials(&source, CASES[0].model) else {
-        eprintln!("skipping: could not read masterchief.render_model");
-        return;
-    };
+    let materials = model_materials(&source, CASES[0].model).unwrap_or_else(|error| panic!("{error}"));
     let resolved = resolve_model_textures(&source, None, &materials, true);
 
     // The body material is the one that has all three; the visor and light
@@ -240,10 +238,7 @@ fn dervish_resolves_a_detail_normal_on_top_of_his_bump_map() {
         return;
     };
     let source = loose_source(root, "halo3_mcc");
-    let Some(materials) = model_materials(&source, CASES[1].model) else {
-        eprintln!("skipping: could not read dervish.render_model");
-        return;
-    };
+    let materials = model_materials(&source, CASES[1].model).unwrap_or_else(|error| panic!("{error}"));
     let resolved = resolve_model_textures(&source, None, &materials, true);
 
     assert!(

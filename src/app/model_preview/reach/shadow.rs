@@ -1,6 +1,5 @@
 //! Reach's object self shadow: who casts, and the orthographic camera and
-//! hull `c_lightmap_shadows_view` renders and applies a shadow through. See
-//! `docs/reach-preview-research/shadow.md`.
+//! hull `c_lightmap_shadows_view` renders and applies a shadow through.
 
 use blam_tags::TagFile;
 

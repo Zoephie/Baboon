@@ -187,7 +187,9 @@ pub(in crate::app) fn read_h2_prt(
     let basis = reals(&info, "cluster basis*", "basis data")?;
     let raw = reals(&info, "raw_pca_data*", "raw pca data")?;
     let light_coefficients = sh_project(lights);
-    let cluster_floats = cluster_count * CLUSTER_VECTOR * (PCA_VECTORS + 1);
+    // The counts and offsets are the tag's, so the sums are checked: a
+    // corrupt one makes no PRT rather than a wrapped slice.
+    let cluster_floats = cluster_count.checked_mul(CLUSTER_VECTOR * (PCA_VECTORS + 1))?;
 
     let mut clusters = Vec::new();
     let mut all_basis = Vec::new();
@@ -197,8 +199,8 @@ pub(in crate::app) fn read_h2_prt(
     for lod_index in 0..lods.len() {
         let lod = lods.element(lod_index)?;
         let offset = usize::try_from(lod.read_int_any("cluster offset*")?).ok()?;
-        let first_cluster = lod_index * cluster_count;
-        let lod_basis = basis.get(offset..offset + cluster_floats)?;
+        let first_cluster = lod_index.checked_mul(cluster_count)?;
+        let lod_basis = basis.get(offset..offset.checked_add(cluster_floats)?)?;
         all_basis.extend_from_slice(lod_basis);
         clusters.extend(cluster_constants(lod_basis, &light_coefficients));
         let block = lod.field("section info*")?.as_block()?;
@@ -222,8 +224,10 @@ pub(in crate::app) fn read_h2_prt(
         let section = sections.get(&mesh_index);
         for vertex in 0..meshes[mesh_index].vertices.len() {
             let floats = section.and_then(|(offset, first_cluster)| {
-                let start = offset + vertex * VERTEX_FLOATS;
-                let data = raw.get(start..start + VERTEX_FLOATS)?;
+                let start = vertex
+                    .checked_mul(VERTEX_FLOATS)
+                    .and_then(|step| offset.checked_add(step))?;
+                let data = raw.get(start..start.checked_add(VERTEX_FLOATS)?)?;
                 Some([
                     data[0] + *first_cluster as f32,
                     data[1],

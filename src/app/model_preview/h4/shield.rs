@@ -44,9 +44,10 @@ impl H4Shield {
         values: Option<&FunctionValues>,
         center: [f32; 3],
     ) -> HashMap<&'static str, [f32; 4]> {
-        let mut object = values.cloned().unwrap_or_default();
-        object.insert("shield_vitality".to_owned(), 1.0);
-        let state = self.settings.state(damage, time, Some(&object));
+        let state = self
+            .settings
+            .state(damage, time, values)
+            .with_vitality(1.0);
         self.settings.values(&state, center)
     }
 }

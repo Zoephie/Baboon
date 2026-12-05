@@ -26,13 +26,17 @@ pub(in crate::app) struct SnapshotRequest {
     pub(in crate::app) helpers: Vec<egui::ClippedPrimitive>,
     /// The viewport's size in points, which `helpers` are laid out over.
     pub(in crate::app) points: [f32; 2],
-    /// Its size over the viewport's (`RenderCore::pixel_scale`).
+    /// Its size over the viewport's: how many of its pixels make one of the
+    /// viewport's, which sizes its margins and its tiles' screen share.
     pub(in crate::app) scale: f32,
     pub(in crate::app) result: Mutex<Option<Result<SnapshotImage, String>>>,
     /// Whether a paint callback has drawn it. A pass egui discards never runs
     /// its callback, so the request rides on every pass until one paints it,
     /// and only that one draws.
     painted: std::sync::atomic::AtomicBool,
+    /// What the renderer noted while drawing it that the image does not show,
+    /// such as Game Shaders left out of a tile whose target would not make.
+    notes: Mutex<Vec<String>>,
 }
 
 impl SnapshotRequest {
@@ -51,6 +55,7 @@ impl SnapshotRequest {
             scale,
             result: Mutex::new(None),
             painted: std::sync::atomic::AtomicBool::new(false),
+            notes: Mutex::new(Vec::new()),
         })
     }
 
@@ -72,6 +77,15 @@ impl SnapshotRequest {
 
     pub(in crate::app) fn set_result(&self, result: Result<SnapshotImage, String>) {
         *self.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+    }
+
+    /// The renderer's notes from drawing it, taken.
+    pub(in crate::app) fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut *self.notes.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    pub(in crate::app::model_preview) fn set_notes(&self, notes: Vec<String>) {
+        *self.notes.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = notes;
     }
 }
 
@@ -176,7 +190,7 @@ impl SnapshotPhase {
 /// Copy `image` to the clipboard on a worker, and say when it has, or why
 /// it couldn't. The clipboard stays open for the app's life: on X11 and
 /// Wayland a copy lasts only as long as its owner does.
-pub(in crate::app) fn copy_to_clipboard(image: SnapshotImage, ctx: &egui::Context) -> Arc<Mutex<Option<String>>> {
+pub(in crate::app) fn copy_to_clipboard(image: SnapshotImage, notes: Vec<String>, ctx: &egui::Context) -> Arc<Mutex<Option<String>>> {
     let done = Arc::new(Mutex::new(None));
     let (slot, ctx) = (Arc::clone(&done), ctx.clone());
     crate::app::shell::spawn_background("copying the preview to the clipboard", move || {
@@ -184,14 +198,26 @@ pub(in crate::app) fn copy_to_clipboard(image: SnapshotImage, ctx: &egui::Contex
         // A panic still says so, or the snapshot would wait on it forever.
         let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write_clipboard(image)))
             .unwrap_or_else(|panic| Err(crate::app::shell::worker::panic_detail(panic.as_ref()).to_owned()));
-        let message = match written {
-            Ok(()) => format!("Copied the preview to the clipboard ({width} × {height})"),
-            Err(error) => format!("Could not copy the preview to the clipboard: {error}"),
-        };
+        let message = copied_message(width, height, written, &notes);
         *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(message);
         ctx.request_repaint();
     });
     done
+}
+
+/// What the status bar says once a snapshot is copied, or not: with what the
+/// renderer noted while drawing it, so an image drawn without something
+/// (Game Shaders, say) says so rather than passing as the viewport's.
+fn copied_message(width: usize, height: usize, written: Result<(), String>, notes: &[String]) -> String {
+    let mut message = match written {
+        Ok(()) => format!("Copied the preview to the clipboard ({width} × {height})"),
+        Err(error) => format!("Could not copy the preview to the clipboard: {error}"),
+    };
+    for note in notes {
+        message.push_str(". ");
+        message.push_str(note);
+    }
+    message
 }
 
 #[cfg(not(test))]
@@ -275,7 +301,7 @@ pub(in crate::app) fn matte_pixel(black: [f32; 3], white: [f32; 3]) -> [f32; 4] 
 
 #[cfg(test)]
 mod tests {
-    use super::{SnapshotImage, matte_pixel, zoom_about_centre};
+    use super::{SnapshotImage, copied_message, matte_pixel, zoom_about_centre};
 
     /// A request is drawn by the first paint that runs it, and by no other,
     /// so riding on later passes after a discarded one never draws it twice.
@@ -290,6 +316,17 @@ mod tests {
         assert!(request.claim_paint());
         assert!(request.painted());
         assert!(!request.claim_paint());
+    }
+
+    /// A note the renderer raised while drawing the snapshot reaches the
+    /// message; with none, the message is the plain one.
+    #[test]
+    fn a_snapshot_drawn_without_something_says_so_when_copied() {
+        assert_eq!(copied_message(2, 1, Ok(()), &[]), "Copied the preview to the clipboard (2 × 1)");
+        let notes = ["Game Shaders off: no 4×4 scene target".to_owned()];
+        let message = copied_message(2, 1, Ok(()), &notes);
+        assert!(message.starts_with("Copied the preview to the clipboard (2 × 1)"), "{message}");
+        assert!(message.contains(&notes[0]), "{message}");
     }
 
     /// The zoom left out of a tiled snapshot's composites: at 1 nothing

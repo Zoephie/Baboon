@@ -24,7 +24,7 @@ use super::super::gen3::effects::flares::{
 use super::super::gen3::lights::SHADOWS_AND_GELS;
 use super::super::{RenderModelPreviewMarker, TagReader, decode_image};
 use crate::app::model_preview::common::attached::attached;
-use crate::app::model_preview::common::math::{SMALLEST, cross, dot};
+use crate::app::model_preview::common::math::{SMALLEST, cross, dot, unit_unless_under_micro};
 use crate::core::h2_pixel_shader::SamplerKind;
 
 /// What `add_simple_light_to_draw_list` falls back on.
@@ -117,6 +117,11 @@ pub(crate) struct H3LitLight {
 }
 
 /// `c_lights_view::initialize_simple_light`.
+/// A cone angle as `simple_light` takes it: the fallback for none.
+fn cone_or_fallback(cone: f32) -> f32 {
+    if cone > 0.0 { cone } else { FALLBACK_CONE }
+}
+
 fn simple_light(
     position: [f32; 3],
     direction: [f32; 3],
@@ -132,7 +137,7 @@ fn simple_light(
     } else {
         FALLBACK_DISTANCE
     };
-    let cone = if cone > 0.0 { cone } else { FALLBACK_CONE };
+    let cone = cone_or_fallback(cone);
     let smoothness = if smoothness > 0.0 { smoothness } else { 1.0 };
     let squared = max_distance * max_distance;
     let cos_edge = (cone * 0.5).cos();
@@ -170,10 +175,17 @@ impl H3Light {
         .map(String::as_str)
     }
 
+    /// Whether it changes with time alone: a function on the clock, or an
+    /// effect's light going on and off with its event, or out after
+    /// `destroy light after`, as [`Self::light_state`] has it.
     pub(crate) fn animates(&self) -> bool {
-        [&self.color, &self.intensity]
-            .iter()
-            .any(|channel| channel.input.is_empty() && channel.function.as_constant().is_none())
+        let timed = self.event.as_ref().is_some_and(|(times, _)| {
+            times.moves() || self.destroy_after > 0.0
+        });
+        timed
+            || [&self.color, &self.intensity]
+                .iter()
+                .any(|channel| channel.input.is_empty() && channel.function.as_constant().is_none())
     }
 
     pub(crate) fn scale_name(&self) -> &str {
@@ -189,15 +201,22 @@ impl H3Light {
         time: f32,
         onset: f32,
     ) -> Option<([f32; 3], f32)> {
-        if let Some((times, event)) = &self.event {
-            let elapsed = times.elapsed(*event, time - onset)?;
-            if self.destroy_after > 0.0 && elapsed >= self.destroy_after {
-                return None;
+        // Its functions run on its age: an effect's light from its event's
+        // start, so its curve starts over each time the event does; an
+        // attachment's on the preview's clock, as it lives as long.
+        let age = match &self.event {
+            Some((times, event)) => {
+                let elapsed = times.elapsed(*event, time - onset)?;
+                if self.destroy_after > 0.0 && elapsed >= self.destroy_after {
+                    return None;
+                }
+                elapsed
             }
-        }
-        let (input, range) = self.color.sample(values, time);
+            None => time,
+        };
+        let (input, range) = self.color.sample(values, age);
         let color = self.color.function.evaluate_color(input, range);
-        let (input, range) = self.intensity.sample(values, time);
+        let (input, range) = self.intensity.sample(values, age);
         let mut intensity = self.intensity.function.evaluate(input, range);
         let mut scale = 1.0;
         if !self.scale_by.is_empty() {
@@ -236,8 +255,13 @@ impl H3Light {
         if self.world_oriented {
             (forward, up) = (self.forward, self.up);
         }
+        // Units again, as Halo 4's are: the skinning rows carry the node's
+        // scale, which would push the apex back and skew the cone and gel.
+        let (forward, up) = (unit_unless_under_micro(forward), unit_unless_under_micro(up));
+        // The fallback resolved here too, so the origin and gel are those
+        // of the cone that is lit.
         let (cone, near) = if self.frustum {
-            (self.field_of_view, self.near_width)
+            (cone_or_fallback(self.field_of_view), self.near_width)
         } else {
             (0.0, 0.0)
         };
@@ -265,7 +289,7 @@ impl H3Light {
             self.spherical,
         );
         // `setup_shadow_camera_and_projection`'s axes, into a gel's 0 to 1.
-        let across = cross(forward, up);
+        let across = unit_unless_under_micro(cross(forward, up));
         let along = cross(across, forward);
         let aspect = if self.height_scale > 0.0 {
             self.height_scale
@@ -331,6 +355,7 @@ fn read_h3_light(reader: &TagReader, path: &str) -> Option<H3LightTag> {
 }
 
 /// A `light`, before a marker places it.
+#[derive(Clone)]
 struct H3LightTag {
     destroy_after: f32,
     frustum: bool,
@@ -434,10 +459,12 @@ pub(in crate::app::model_preview) fn read_h3_lights(
             return;
         }
         let (offset, yaw, pitch) = read_part_placement(part.part);
+        // Read once for every location, not once per marker.
+        let Some(tag) = read_h3_light(reader, &part.path) else {
+            return;
+        };
         for marker in &part.effect.locations(markers, &part.marker, &frame) {
-            let Some(tag) = read_h3_light(reader, &part.path) else {
-                return;
-            };
+            let tag = tag.clone();
             let (place, node) = frame(marker);
             let (place, node) = part.placed(place, node);
             let place = part_frame(&place, offset, yaw, pitch);
@@ -489,6 +516,7 @@ pub(in crate::app::model_preview) fn light_flares(lights: &[H3Light]) -> Vec<Gen
             forward: light.forward,
             only_under: light.only_under.clone(),
             scale_by: light.scale_by.clone(),
+            world_oriented: light.world_oriented,
         };
         let flare = Arc::clone(light.flare.as_ref()?);
         Some(light_flare(at, flare, Arc::new(light.clone())))
@@ -512,10 +540,24 @@ mod tests {
             1.0,
             0.0,
         );
-        let [_, _, _, [scale, _, offset, _], _] = rows;
-        let at = |distance: f32| (1.0 / (2.0 + distance * distance)) * scale + offset;
+        let [[_, _, _, size], _, _, [scale, _, offset, _], _] = rows;
+        assert_eq!(size, 2.0, "the size is stored in the first row");
+        let at = |distance: f32| (1.0 / (size + distance * distance)) * scale + offset;
         assert!(at(10.0).abs() < 1e-5);
-        assert!((at(0.0) - (0.5 * scale + offset)).abs() < 1e-5);
+        // Full at the light, and between there and the edge, short of full.
+        assert!((at(0.0) - 1.0).abs() < 1e-5, "{}", at(0.0));
+        let middle = at(5.0);
+        assert!(middle > 0.0 && middle < 1.0, "{middle}");
+    }
+
+    /// A frustum with no field of view lights the fallback cone, so its
+    /// origin and gel are worked out from that cone, not a sliver.
+    #[test]
+    fn a_cone_of_nothing_resolves_to_the_fallback_once() {
+        assert_eq!(cone_or_fallback(0.0), FALLBACK_CONE);
+        assert_eq!(cone_or_fallback(-1.0), FALLBACK_CONE);
+        assert_eq!(cone_or_fallback(0.25), 0.25);
+        assert_eq!(cone_or_fallback(cone_or_fallback(0.0)), FALLBACK_CONE);
     }
 
     #[test]

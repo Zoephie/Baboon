@@ -1,6 +1,5 @@
 //! Reach's active camouflage: `globals`' curves, and the constant and blend
-//! `c_render_active_camo::render_object_callback` draws an object with. See
-//! `docs/reach-preview-research/shield.md`, part B.
+//! `c_render_active_camo::render_object_callback` draws an object with.
 
 use crate::app::model_preview::load::TagReader;
 use blam_tags::TagFunction;

@@ -50,16 +50,13 @@ impl Dx9Game for CeGame {
             }
             // Halo CE's effects advance once a frame, here, before anything
             // draws or lights by them.
+            ce.frame_lights.clear();
             if !frame.preview.ce.effects.is_empty() {
                 let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
                 advance_ce_effects(ce, frame, bones);
-                let made: Vec<super::lights::CeLight> = ce
-                    .simulations
-                    .particles
-                    .lights(&frame.preview.ce.effects)
-                    .into_iter()
-                    .map(|(_, _, light)| light)
-                    .collect();
+                ce.frame_lights = ce.simulations.particles.lights(&frame.preview.ce.effects);
+                let made: Vec<super::lights::CeLight> =
+                    ce.frame_lights.iter().map(|(_, _, light)| light.clone()).collect();
                 if !made.is_empty() {
                     self.points.now = Some(frame.ce_point_lights_with(&made));
                 }
@@ -173,7 +170,7 @@ impl Dx9Game for CeGame {
                 };
                 draw_flare_sprites(gl, flares, camera, view, &sprites, textures);
             }
-            for (effect, def, light) in ce.simulations.particles.lights(&frame.preview.ce.effects) {
+            for (effect, def, light) in &ce.frame_lights {
                 let state = frame.ce.objects.get(usize::from(light.object));
                 let outputs = state.map_or([0.0; 4], |state| state.outputs);
                 let colors = state.map_or([[1.0; 3]; 4], |state| state.change_colors);
@@ -187,8 +184,8 @@ impl Dx9Game for CeGame {
                 let Some(textures) = ce
                     .textures
                     .effect_flares
-                    .get(&effect)
-                    .and_then(|lights| lights.get(def))
+                    .get(effect)
+                    .and_then(|lights| lights.get(*def))
                 else {
                     continue;
                 };
@@ -220,12 +217,7 @@ pub(in crate::app::model_preview) unsafe fn move_ce_flags(
 ) {
     let uploaded = &mut core.slots[slot];
     let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
-    let lowest = frame
-        .preview
-        .vertices
-        .iter()
-        .map(|vertex| vertex.position[2]);
-    let ground = lowest.fold(0.0, f32::min);
+    let ground = ce.ground(&frame.preview);
     let written = ce
         .simulations
         .flags

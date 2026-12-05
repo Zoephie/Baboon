@@ -75,8 +75,9 @@ pub(in crate::app::model_preview) fn preview_model_tag(
 /// object names — see `blam_tags::particle_model`). Falls back to the
 /// entry key when the display path has no usable leaf.
 pub(super) fn preview_tag_stem(entry: &TagEntry) -> String {
-    Some(tag_path::name(&entry.display_path))
-        .map(|leaf| leaf.split('.').next().unwrap_or(leaf))
+    // Only the last extension goes, as the JMI extract's file stem drops
+    // it: `spark.v2.particle_model` names its objects `spark.v2`.
+    Some(tag_path::without_extension(tag_path::name(&entry.display_path)))
         .filter(|stem| !stem.is_empty())
         .unwrap_or("particle_model")
         .to_owned()
@@ -197,7 +198,6 @@ pub(in crate::app::model_preview) fn build_render_preview_at(
         detail_level,
     );
     let generation = blam_tags::game::Game::of(render_tag);
-    super::games::turn_render_model(generation, &mut render_model);
     let mut preview = render_model_to_preview(&render_model, &render_meshes);
     preview.detail_levels = detail_levels;
     super::games::finish_render_preview(generation, render_tag, &mut preview);

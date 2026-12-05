@@ -28,6 +28,9 @@ pub(in crate::app::model_preview) struct PictureCopies {
     /// What `copy_depth` copies the scene's depth into.
     pub(in crate::app::model_preview) depth_copy: glow::NativeTexture,
     depth_copy_framebuffer: glow::NativeFramebuffer,
+    /// Whether `copy_depth` has copied it this frame: nothing drawn over the
+    /// finished picture writes depth, so once is enough for every reader.
+    depth_copied: std::cell::Cell<bool>,
 }
 
 impl PictureCopies {
@@ -64,12 +67,14 @@ impl PictureCopies {
     /// The scene's depth and stencil into `depth_copy`.
     pub(in crate::app::model_preview) unsafe fn copy_depth(&self, gl: &glow::Context) {
         unsafe {
-            blit_depth(
-                gl,
-                self.accumulation_framebuffer,
-                self.depth_copy_framebuffer,
-                self.size,
-            );
+            if !self.depth_copied.replace(true) {
+                blit_depth(
+                    gl,
+                    self.accumulation_framebuffer,
+                    self.depth_copy_framebuffer,
+                    self.size,
+                );
+            }
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.picture_framebuffer));
         }
     }
@@ -194,6 +199,7 @@ impl Gen3State {
                 accumulation_framebuffer,
                 depth_copy,
                 depth_copy_framebuffer,
+                depth_copied: std::cell::Cell::new(false),
             };
             game.before_screen_shaders(
                 &mut Gen3Cx {
@@ -222,15 +228,23 @@ impl Gen3State {
                 let Some((at, material)) = material else {
                     continue;
                 };
+                // A batch names its material in 16 bits; one past that has none.
+                let Ok(material_index) = u16::try_from(at) else {
+                    continue;
+                };
                 copies.screen_copy(gl, false);
                 gen3_set_blend(gl, material.blend);
                 self.screen_alpha = Some(shader.alpha);
                 let batch = RenderModelPreviewBatch {
-                    material_index: at as u16,
+                    material_index,
                     ..Default::default()
                 };
                 self.draw_pass(core, gl, frame, slot, &batch, material, &material.lit, None);
                 self.screen_alpha = None;
+                // `gen3_set_blend` writes alpha for a blend that adds no
+                // light; masked again, so what follows leaves the picture's
+                // coverage of the background as it was.
+                gl.color_mask(true, true, true, false);
             }
             if let Some((spread, cover)) = blur {
                 if self.blur_program.is_none() {

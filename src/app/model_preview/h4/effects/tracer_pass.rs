@@ -2,8 +2,7 @@
 //! 0x1408E9A10): a tracer's packed profiles in a buffer texture, each strip
 //! of its shape an instance of a `2N`-vertex triangle strip, through its
 //! material's `tracer` pass with `SetMaterialState`'s overall state (X360
-//! 0x829E14B0) and a strip of rows in order. See
-//! `docs/h4-preview-research/tracers.md` §4.
+//! 0x829E14B0) and a strip of rows in order.
 
 use super::super::super::h4::materials::H4EffectMaterial;
 use super::super::effects::gl::{H4EffectCx, material_functions};
@@ -102,6 +101,9 @@ pub(in crate::app::model_preview) unsafe fn draw_h4_tracer(
             .bind_textures(gl, material, buffer, &draw.states, None, depth, placeholder)
             .is_none()
         {
+            // `begin` has set the effect's blend, mask and culling: put them
+            // back as a drawn one does, as the particle pass does.
+            state.end(gl);
             return;
         }
         let functions = material_functions(frame, material, object);
