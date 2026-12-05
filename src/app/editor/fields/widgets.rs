@@ -1043,9 +1043,10 @@ pub(in crate::app) fn format_foundation_scalar_value(
 ///
 /// The shortest decimal that reads back as the same `f32`, which is both tidy
 /// (`0.3`, `70`, `50000`) and lossless, with one exception: `-0.0` is shown as
-/// `0`, which reads back as `+0.0`. A row with several boxes commits every
-/// box's text, so an untouched `-0.0` beside an edited box is written as
-/// `+0.0`; the two compare equal. It used to truncate to two decimals — and
+/// `0`, which reads back as `+0.0` when typed. A row with several boxes writes
+/// an untouched box as the stored component, not its text
+/// (`committed_component`), so an untouched `-0.0` beside an edited box stays
+/// `-0.0`. It used to truncate to two decimals — and
 /// because this same text seeds the edit box, committing a field wrote the
 /// truncation back: anything under 0.01 displayed as `0` and became `0` the moment
 /// it was touched.
@@ -1077,7 +1078,9 @@ const ANGLE_SIGNIFICANT_DIGITS: i32 = 6;
 /// Degrees are rounded to six significant digits rather than round-tripped
 /// exactly, because the conversion itself is inexact: 20° stored is
 /// `0.34906584`, which comes back as 19.999998. Six digits shows that as `20`,
-/// and repeated edits are stable. **Radians get no such rounding** — nothing is
+/// and repeated edits are stable; an untouched box of a multi-box angle row is
+/// written back as the stored radians, not this text, so editing one angle leaves
+/// its siblings' bytes alone. **Radians get no such rounding** — nothing is
 /// converted, so the shortest decimal that reads back as the same `f32` is both
 /// exact and stable, and rounding 0.15 rad to six digits of *radians* would be
 /// a precision loss with nothing to buy it.
