@@ -34,41 +34,16 @@ pub(in crate::app) struct EditedTag<'a> {
 /// The game's string editors, read once per definitions folder and game.
 /// `None` when the definitions can't be read.
 pub(in crate::app) fn string_editors(definitions_root: Option<&Path>, game: Option<GameId>) -> Option<Arc<StringEditors>> {
-    use std::sync::{Mutex, OnceLock};
-    type Editors = Option<Arc<StringEditors>>;
-    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, GameId), Editors>>> = OnceLock::new();
-    thread_local! {
-        /// The last answer, so the string-id rows a frame draws, which all ask
-        /// for the same game, compare a path instead of copying it and taking
-        /// the lock every time.
-        static LAST: RefCell<Option<(Option<PathBuf>, GameId, Editors)>> = const { RefCell::new(None) };
-    }
+    static CACHE: crate::core::game_cache::DefinitionsCache<Option<Arc<StringEditors>>> =
+        crate::core::game_cache::DefinitionsCache::new();
     let game = game?;
-    if let Some(editors) = LAST.with(|last| {
-        last.borrow()
-            .as_ref()
-            .filter(|(last_root, last_game, _)| *last_game == game && last_root.as_deref() == definitions_root)
-            .map(|(_, _, editors)| editors.clone())
-    }) {
-        return editors;
-    }
-    let bundled = crate::core::bundled::locate_definitions_root();
-    let root = definitions_root.unwrap_or(&bundled);
-    let editors = {
-        let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache
-            .entry((root.to_path_buf(), game))
-            .or_insert_with(|| match StringEditors::load(root.join(game.as_str())) {
-                Ok(editors) => Some(Arc::new(editors)),
-                Err(error) => {
-                    eprintln!("string editors for {}: {error}", game.as_str());
-                    None
-                }
-            })
-            .clone()
-    };
-    LAST.with(|last| *last.borrow_mut() = Some((definitions_root.map(Path::to_path_buf), game, editors.clone())));
-    editors
+    CACHE.get(definitions_root, game, |root| match StringEditors::load(root.join(game.as_str())) {
+        Ok(editors) => Some(Arc::new(editors)),
+        Err(error) => {
+            eprintln!("string editors for {}: {error}", game.as_str());
+            None
+        }
+    })
 }
 
 pub(in crate::app) fn is_hud_message_list(edit: &FieldEditContext<'_>) -> bool {

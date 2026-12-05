@@ -299,34 +299,16 @@ struct ListCache {
 /// read the bundled one; a game that can't be read gets only `&&` and
 /// `&U+XXXX`.
 pub(in crate::app) fn text_syntax(definitions_root: Option<&Path>, game: Option<GameId>) -> TextSyntax {
-    use std::sync::{Mutex, OnceLock};
-    // By game, then by definitions root: a hit compares paths in place, where
-    // a `(PathBuf, GameId)` key had to allocate a path on every call, hit or
-    // miss, from callers that ask once per frame.
-    type SyntaxByRoot = HashMap<GameId, Vec<(PathBuf, TextSyntax)>>;
-    static CACHE: OnceLock<Mutex<SyntaxByRoot>> = OnceLock::new();
+    static CACHE: crate::core::game_cache::DefinitionsCache<TextSyntax> = crate::core::game_cache::DefinitionsCache::new();
     let Some(game) = game else {
         return TextSyntax::unknown();
     };
-    let bundled;
-    let root = match definitions_root {
-        Some(root) => root,
-        None => {
-            bundled = crate::core::bundled::locate_definitions_root();
-            bundled.as_path()
-        }
-    };
-    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let loaded = cache.entry(game).or_default();
-    if let Some((_, syntax)) = loaded.iter().find(|(loaded_root, _)| loaded_root == root) {
-        return syntax.clone();
-    }
-    let syntax = TextSyntax::load(root.join(game.as_str())).unwrap_or_else(|error| {
-        eprintln!("string text syntax for {}: {error}", game.as_str());
-        TextSyntax::unknown()
-    });
-    loaded.push((root.to_path_buf(), syntax.clone()));
-    syntax
+    CACHE.get(definitions_root, game, |root| {
+        TextSyntax::load(root.join(game.as_str())).unwrap_or_else(|error| {
+            eprintln!("string text syntax for {}: {error}", game.as_str());
+            TextSyntax::unknown()
+        })
+    })
 }
 
 /// Draw the Strings / Tag Fields toggle for a string list tag, and the
