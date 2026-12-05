@@ -191,43 +191,6 @@ pub(in crate::app) fn draw_menu_bar(cx: &Ctx, ui: &mut egui::Ui, menu: &MenuStat
         Stroke::new(1.0, chrome_edge()));
 }
 
-#[cfg(test)]
-mod shortcut_tests {
-    use super::*;
-
-    #[test]
-    fn menu_shortcuts_share_a_right_edge_and_use_half_opacity_in_both_themes() {
-        for dark in [false, true] {
-            let ctx = egui::Context::default();
-            ctx.set_visuals(if dark { egui::Visuals::dark() } else { egui::Visuals::light() });
-            let mut expected_color = Color32::TRANSPARENT;
-            let output = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                        ui.set_width(360.0);
-                        expected_color = ui.visuals().text_color().gamma_multiply(0.5);
-                        shortcut_menu_button(ui, "New Tag...", None, egui::Modifiers::COMMAND, egui::Key::N, true);
-                        shortcut_menu_button(ui, "A much longer action label", None, egui::Modifiers::COMMAND, egui::Key::S, true);
-                    });
-                });
-            });
-            let hints: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text)
-                    if [shortcut_text(&ctx, egui::Modifiers::COMMAND, egui::Key::N),
-                        shortcut_text(&ctx, egui::Modifiers::COMMAND, egui::Key::S)]
-                        .iter().any(|hint| hint == text.galley.text()) => Some(text),
-                _ => None,
-            }).collect();
-            assert_eq!(hints.len(), 2);
-            let right = |text: &egui::epaint::TextShape| text.pos.x + text.galley.rect.right();
-            assert!((right(hints[0]) - right(hints[1])).abs() < 1.0);
-            for hint in hints {
-                assert!(hint.galley.job.sections.iter().all(|section| section.format.color == expected_color));
-            }
-        }
-    }
-}
-
 /// The File menu: loading sources, saving tags and projects, and closing.
 fn draw_file_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
     style_list_menu(ui);
@@ -1011,5 +974,37 @@ mod tests {
         let rows = app.editing_kit_rows(&egui::Context::default());
         let _ = std::fs::remove_dir_all(&root);
         assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn menu_shortcuts_share_a_right_edge_and_use_half_opacity_in_both_themes() {
+        for dark in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(if dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+            let mut expected_color = Color32::TRANSPARENT;
+            let output = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                        ui.set_width(360.0);
+                        expected_color = ui.visuals().text_color().gamma_multiply(0.5);
+                        shortcut_menu_button(ui, "New Tag...", None, egui::Modifiers::COMMAND, egui::Key::N, true);
+                        shortcut_menu_button(ui, "A much longer action label", None, egui::Modifiers::COMMAND, egui::Key::S, true);
+                    });
+                });
+            });
+            let hints: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if [shortcut_text(&ctx, egui::Modifiers::COMMAND, egui::Key::N),
+                        shortcut_text(&ctx, egui::Modifiers::COMMAND, egui::Key::S)]
+                        .iter().any(|hint| hint == text.galley.text()) => Some(text),
+                _ => None,
+            }).collect();
+            assert_eq!(hints.len(), 2);
+            let right = |text: &egui::epaint::TextShape| text.pos.x + text.galley.rect.right();
+            assert!((right(hints[0]) - right(hints[1])).abs() < 1.0);
+            for hint in hints {
+                assert!(hint.galley.job.sections.iter().all(|section| section.format.color == expected_color));
+            }
+        }
     }
 }

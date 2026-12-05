@@ -2912,6 +2912,10 @@ fn ui_scale_from_percent(percent: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::app::shell::frame::kit_banner::EditingKitMenuEntry;
+    use crate::app::shell::frame::kit_banner::visible_editing_kit_menu_entries;
+
     /// A draft holds the twenty-two fields the window edits, and its write-back says nothing
     /// about the rest: the shortcut layouts, the recents and favourites, the swatches, the
     /// editing-kit profiles, and `show_browser_prefixes`, which the View menu owns. Those keep
@@ -3006,9 +3010,6 @@ mod tests {
         assert_eq!(editing_kit_input_state(&draft, CustomEditingKitInput::Icon), InputState::Warning);
     }
 
-    use super::*;
-    use crate::app::shell::frame::kit_banner::EditingKitMenuEntry;
-    use crate::app::shell::frame::kit_banner::visible_editing_kit_menu_entries;
 
     #[test]
     fn settings_ui_scale_waits_for_apply_and_reset_changes_only_the_draft() {
