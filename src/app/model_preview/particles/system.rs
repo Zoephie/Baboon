@@ -238,13 +238,14 @@ pub(in crate::app::model_preview) fn read_particles(
                     .flat_map(|(_, path)| read_carried_strips(reader, path))
                     .map(Arc::new)
                     .collect();
+                // The same children at every marker.
+                let attached: Vec<_> = children
+                    .iter()
+                    .enumerate()
+                    .map(|(at, child)| (child.0, at + 1))
+                    .collect();
                 for marker in &object_effect.locations(markers, &name, &frame) {
                     let (place, node) = frame(marker);
-                    let attached = children
-                        .iter()
-                        .enumerate()
-                        .map(|(at, child)| (child.0, at + 1))
-                        .collect();
                     let parts = parts.clone();
                     systems.push(ParticleSystem {
                         node,
@@ -263,7 +264,7 @@ pub(in crate::app::model_preview) fn read_particles(
                         event: at,
                         look: parts.look,
                         emitters: parts.emitters,
-                        attached,
+                        attached: attached.clone(),
                         child: false,
                         world_oriented,
                         carried: carried.clone(),
