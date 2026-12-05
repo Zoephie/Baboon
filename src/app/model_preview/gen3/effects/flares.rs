@@ -3,7 +3,7 @@
 //! `lens_flare_render_internal` occludes and colors it. Halo 4 shares the
 //! occlusion offset and rotation function readers.
 
-use crate::app::model_preview::common::attached::attachments_of;
+use crate::app::model_preview::common::attached::{ObjectAttachment, object_attachments};
 use std::sync::Arc;
 
 use blam_tags::{TagFile, TagFunction, TagStruct};
@@ -11,13 +11,13 @@ use blam_tags::{TagFile, TagFunction, TagStruct};
 use super::super::super::common::fields::{elements, has_flag};
 use super::super::super::common::view::{ViewFrame, posed_on};
 use super::super::super::effects::{
-    EffectTimes, for_each_attached_part, marker_name, part_frame, part_markers,
+    EffectTimes, for_each_attached_part, part_frame, part_markers,
     read_part_placement,
 };
 use super::super::super::functions::FunctionValues;
 use crate::app::model_preview::common::flares::{
-    CoronaRotation, FlareSprite, OcclusionOffset, bitmap_aspect, block_function, corona_rotation,
-    occlusion_inner_scale,
+    CoronaRotation, FlareColorCurve, FlareSprite, OcclusionOffset, bitmap_aspect, block_function,
+    corona_rotation, occlusion_inner_scale,
 };
 use crate::app::model_preview::common::marker::MarkerFrame;
 use blam_tags::tag_function::transition_function_evaluate;
@@ -56,8 +56,8 @@ pub(crate) struct Gen3Flare {
     age_brightness: Option<Arc<TagFunction>>,
     time_rotation: Option<Arc<TagFunction>>,
     age_rotation: Option<Arc<TagFunction>>,
-    time_color: Option<Gen3FlareColor>,
-    age_color: Option<Gen3FlareColor>,
+    time_color: Option<FlareColorCurve>,
+    age_color: Option<FlareColorCurve>,
     /// `lens_flares_evaluate_corona_rotation_function`'s, and its scale in radians.
     rotation_function: CoronaRotation,
     rotation_scale: f32,
@@ -114,36 +114,6 @@ const INNER_OCCLUSION_PIXELS: f32 = 600.0;
 struct ScaleFlareCurves {
     radius: Arc<TagFunction>,
     brightness: Arc<TagFunction>,
-}
-
-/// `s_editing_function`: a color curve, and what can drive it off the object.
-#[derive(Debug, Clone)]
-struct Gen3FlareColor {
-    function: Arc<TagFunction>,
-    input: String,
-}
-
-impl Gen3FlareColor {
-    fn read(root: TagStruct<'_>, block: &str) -> Option<Self> {
-        let first = elements(root, block).into_iter().next()?;
-        Some(Self {
-            function: Arc::new(tag_function_at(&first, "function")?),
-            input: first
-                .read_string_id("input name")
-                .or_else(|| first.read_string_id("Input Variable"))
-                .unwrap_or_default(),
-        })
-    }
-
-    fn at(&self, input: f32, values: Option<&FunctionValues>) -> [f32; 3] {
-        let driven = values
-            .filter(|_| !self.input.is_empty())
-            .and_then(|values| values.get(&self.input))
-            .copied();
-        let input = driven.unwrap_or_else(|| self.function.evaluate(input, 0.0));
-        let color = self.function.evaluate_color(input, 1.0);
-        [color.red, color.green, color.blue]
-    }
 }
 
 /// A flare at a marker of the object it is attached to.
@@ -299,8 +269,8 @@ pub(in crate::app::model_preview) fn read_h3_flare(
         age_brightness: block_function(root, "age brightness"),
         time_rotation: block_function(root, "time rotation"),
         age_rotation: block_function(root, "age rotation"),
-        time_color: Gen3FlareColor::read(root, "time color"),
-        age_color: Gen3FlareColor::read(root, "age color"),
+        time_color: FlareColorCurve::read(root, "time color"),
+        age_color: FlareColorCurve::read(root, "age color"),
         rotation_function: rotation_function(root),
         rotation_scale: root.read_real("rotation function scale").unwrap_or(0.0),
         rotates_from_center: reflected("rotate from center of screen"),
@@ -358,18 +328,20 @@ pub(in crate::app::model_preview) fn read_h3_flares(
                 });
             }
         };
-    for (path, attachment) in attachments_of(object, flare_group) {
-        let name = marker_name(attachment, "marker");
-        let scale_by = attachment
-            .read_string_id("primary scale")
-            .unwrap_or_default();
+    let root_on_node_zero = reader.rules().gen3.root_flare_on_node_zero;
+    // `object_attachments` names an empty marker `root`.
+    for ObjectAttachment {
+        path,
+        marker: name,
+        scale_by,
+        secondary_by,
+        ..
+    } in object_attachments(object, &[flare_group])
+    {
         // Reach's `render_object_attachments` (0x8274f128) scales by both.
-        let secondary_by = attachment
-            .read_string_id("secondary scale")
-            .unwrap_or_default();
         place_flare(
             &path,
-            part_markers(markers, &name, false),
+            flare_attachment_markers(markers, &name, root_on_node_zero),
             scale_by,
             secondary_by,
             None,
@@ -406,6 +378,30 @@ pub(in crate::app::model_preview) fn read_h3_flares(
         }
     });
     flares
+}
+
+/// Where a lens flare attachment on `name` hangs. With `root_on_node_zero`
+/// (Halo 3's and ODST's `submit_object_attachments`, Ares
+/// `render_objects.cpp` 1793-1801), `root` (an empty name, as
+/// `object_attachments` reads it) is one placement at node 0's origin and
+/// axes, never a marker named `root`; any other name is each of its markers,
+/// at most 16, as `object_get_markers_by_string_id` finds them.
+fn flare_attachment_markers(
+    markers: &[RenderModelPreviewMarker],
+    name: &str,
+    root_on_node_zero: bool,
+) -> Vec<RenderModelPreviewMarker> {
+    if root_on_node_zero && name.eq_ignore_ascii_case("root") {
+        return vec![RenderModelPreviewMarker {
+            name: name.to_owned(),
+            node_index: 0,
+            position: [0.0; 3],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            scale: 1.0,
+            only_under: None,
+        }];
+    }
+    part_markers(markers, name, false)
 }
 
 /// `light_submit_lens_flares`: a light's `Lens Flare`, drawn where the
@@ -474,6 +470,13 @@ impl Gen3FlareAt {
         (position, if self.world_oriented { self.forward } else { turned })
     }
 
+    /// Whether it hangs on its object as an attachment of its own
+    /// (`attachment_type == 2`), not as a light's or an effect's flare: only
+    /// such a flare's colour curves read the object's functions.
+    fn object_attached(&self) -> bool {
+        self.light.is_none() && self.event.is_none()
+    }
+
     pub(crate) fn scale_name(&self) -> &str {
         &self.scale_by
     }
@@ -529,10 +532,14 @@ impl Gen3FlareAt {
                 .as_ref()
                 .is_some_and(|function| function.as_constant().is_none())
         };
-        // A time color that names no input runs on the clock too.
-        let tinting = self.flare.time_color.as_ref().is_some_and(|color| {
-            color.input.is_empty() && color.function.as_constant().is_none()
-        });
+        // A time color runs on the clock too, unless an object function
+        // drives it.
+        let object_attached = self.object_attached();
+        let tinting = self
+            .flare
+            .time_color
+            .as_ref()
+            .is_some_and(|color| color.runs_on_the_clock(object_attached));
         moving(&self.flare.time_brightness)
             || moving(&self.flare.time_rotation)
             || tinting
@@ -780,9 +787,10 @@ impl Gen3FlareAt {
             (0..3).for_each(|channel| color[channel] *= tint[channel]);
         }
         let curves = [(&flare.time_color, time), (&flare.age_color, age)];
+        let object_attached = self.object_attached();
         for (curve, input) in curves {
             if let Some(curve) = curve {
-                let tint = curve.at(input, values);
+                let tint = curve.at(input, object_attached, values);
                 (0..3).for_each(|channel| color[channel] *= tint[channel]);
             }
         }
@@ -806,6 +814,35 @@ attached!(Gen3FlareAt);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WP16a-30: Halo 3 hangs a `root` (or unnamed) flare once on node 0,
+    /// even beside a marker named `root`; Reach takes the marker.
+    #[test]
+    fn a_halo_3_root_flare_hangs_on_node_zero_not_on_a_root_marker() {
+        let root_marker = RenderModelPreviewMarker {
+            name: "root".to_owned(),
+            node_index: 3,
+            position: [1.0, 2.0, 3.0],
+            axes: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            scale: 1.0,
+            only_under: Some(("body".to_owned(), "base".to_owned())),
+        };
+        let markers = [root_marker.clone()];
+        let halo3 = flare_attachment_markers(&markers, "root", true);
+        assert_eq!(halo3.len(), 1);
+        assert_eq!(halo3[0].node_index, 0);
+        assert_eq!(halo3[0].position, [0.0; 3]);
+        assert!(halo3[0].only_under.is_none());
+        let reach = flare_attachment_markers(&markers, "root", false);
+        assert_eq!(reach.len(), 1);
+        assert_eq!(reach[0].node_index, 3, "Reach keeps the marker");
+        assert_eq!(
+            flare_attachment_markers(&[], "root", true).len(),
+            1,
+            "no markers at all still hangs on node 0"
+        );
+        assert!(flare_attachment_markers(&markers, "light", true).is_empty());
+    }
 
     #[test]
     fn a_half_hidden_flare_follows_its_falloff_table() {

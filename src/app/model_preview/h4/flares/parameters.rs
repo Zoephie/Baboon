@@ -56,9 +56,10 @@ impl H4FlareAt {
         };
         moving(&flare.time_brightness)
             || moving(&flare.time_rotation)
-            || flare.time_color.as_ref().is_some_and(|curve| {
-                curve.input.is_empty() && curve.function.as_constant().is_none()
-            })
+            || flare
+                .time_color
+                .as_ref()
+                .is_some_and(|curve| curve.runs_on_the_clock(true))
     }
 
     /// `render_object_attachments`' `lens` and `lens_flares_create_internal`
@@ -162,16 +163,9 @@ impl H4FlareAt {
         let mut tint3 = [1.0; 3];
         for (curve, input) in [(&flare.time_color, clock), (&flare.age_color, age)] {
             if let Some(curve) = curve {
-                let mut at = curve.function.evaluate(input, 0.0);
-                if !curve.input.is_empty() {
-                    at = object_value(values, &curve.input);
-                }
-                let color = curve.function.evaluate_color(at, 1.0);
-                tint3 = [
-                    tint3[0] * color.red,
-                    tint3[1] * color.green,
-                    tint3[2] * color.blue,
-                ];
+                // Every Halo 4 flare is an object's attachment.
+                let color = curve.at(input, true, values);
+                tint3 = std::array::from_fn(|channel| tint3[channel] * color[channel]);
             }
         }
         if let Some(function) = &flare.time_rotation {
