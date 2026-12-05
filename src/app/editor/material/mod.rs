@@ -116,14 +116,6 @@ pub(in crate::app) fn clean_field_name(name: &str) -> String {
     blam_tags::clean_field_name(name).into_owned()
 }
 
-pub(in crate::app) fn clean_field_name_basic(name: &str) -> String {
-    name.replace(['*', '!'], "")
-        .replace(['#', ':'], " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// Canonical form of a field PATH (or a single field name): each `/`-segment
 /// has its markup stripped and its element index / ordinal dropped. Backed by
 /// the engine's `TagFieldPath`, so names and multi-segment paths normalize
@@ -142,12 +134,10 @@ pub(in crate::app) fn clean_type_name(type_name: &str) -> String {
     type_name.replace('_', " ")
 }
 
+/// A block opened by default: `material parameters`, whatever markup its
+/// definition name carries (the engine strips it).
 pub(in crate::app) fn is_priority_section(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "material parameters" | "material parameters*"
-    )
+    blam_tags::clean_field_name(name).eq_ignore_ascii_case("material parameters")
 }
 
 pub(in crate::app) fn is_material_parameters_field(name: &str) -> bool {
@@ -315,6 +305,16 @@ mod tests {
         assert_eq!(parse_hex_channels::<4>("#01ABFF"), None);
         assert_eq!(parse_hex_channels::<3>("#01ABZZ"), None);
         assert_eq!(parse_rgb_hex("#01AB"), Err("Use #RRGGBB or RRGGBB".to_owned()));
+    }
+
+    #[test]
+    fn the_priority_section_is_found_under_any_markup() {
+        assert!(is_priority_section("material parameters"));
+        assert!(is_priority_section("Material Parameters*"));
+        assert!(is_priority_section("material parameters#the shader's parameters"));
+        assert!(is_priority_section("material parameters!"));
+        assert!(!is_priority_section("parameters"));
+        assert!(!is_priority_section("material parameters extra"));
     }
     use crate::app::editor::material::clean_field_key;
     use crate::app::editor::{H2TemplateCache, canonical_field_path, clean_field_name, format_rgb_hex, parse_rgb_hex, strip_node_indices};
