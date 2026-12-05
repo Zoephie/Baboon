@@ -94,6 +94,7 @@ pub(in crate::app) struct DiffEntry {
     /// (its blocks and entry numbers), so it stays open when the same
     /// comparison is rebuilt while the entries keep their places (one added
     /// above it passes its open state to its neighbour). Stable across a swap.
+    /// Built as 0; [`place_ids`] names every node once the tree is built.
     pub(in crate::app) id: u64,
     pub(in crate::app) before: Option<EntrySide>,
     pub(in crate::app) after: Option<EntrySide>,
@@ -509,11 +510,6 @@ impl<'n> Builder<'n> {
         self.nodes += 1;
     }
 
-    /// A placeholder: `place_ids` names entries once the tree is built.
-    fn id(&mut self) -> u64 {
-        0
-    }
-
     fn value(&self, field: &TagField<'_>) -> Option<DiffValue> {
         if let Some(data) = field.as_data() {
             return Some(DiffValue::Text(data_text(data)));
@@ -585,7 +581,7 @@ impl<'n> Builder<'n> {
                             if moved || !inner.is_empty() {
                                 self.nodes += 1;
                                 children.push(DiffNode::Entry(DiffEntry {
-                                    id: self.id(),
+                                    id: 0,
                                     before: Some(self.entry_side(Some(ea), ai)),
                                     after: Some(self.entry_side(Some(eb), bi)),
                                     moved,
@@ -612,7 +608,7 @@ impl<'n> Builder<'n> {
                                 DiffSide::Before => (Some(entry_side), None),
                             };
                             children.push(DiffNode::Entry(DiffEntry {
-                                id: self.id(),
+                                id: 0,
                                 before,
                                 after,
                                 moved: false,
@@ -643,7 +639,7 @@ impl<'n> Builder<'n> {
                     if !inner.is_empty() {
                         self.nodes += 1;
                         children.push(DiffNode::Entry(DiffEntry {
-                            id: self.id(),
+                            id: 0,
                             before: Some(self.entry_side(Some(ea), index)),
                             after: Some(self.entry_side(Some(eb), index)),
                             moved: false,
@@ -767,7 +763,7 @@ impl<'n> Builder<'n> {
                         DiffSide::After => (None, Some(entry_side)),
                     };
                     children.push(DiffNode::Entry(DiffEntry {
-                        id: self.id(),
+                        id: 0,
                         before,
                         after,
                         moved: false,
