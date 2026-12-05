@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::app::shell::{
-    FolderRefactorFinished, FolderRefactorProgress, FolderRefactorUiState, IndexingNotice,
+    FolderRefactorFinished, FolderRefactorProgress, IndexingNotice,
     ReferenceIndexProgressState, WorkerMessage, spawn_background, spawn_worker,
 };
 use crate::app::kits::{KitId, KitStamp, TerminalLineEntry};

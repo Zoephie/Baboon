@@ -223,7 +223,7 @@ impl Baboon {
                     false
                 }
                 WorkerMessage::FolderRefactorProgress(progress) => {
-                    self.handle_folder_refactor_progress(&progress)
+                    self.handle_folder_refactor_progress(progress)
                 }
                 WorkerMessage::FolderRefactorFinished { stamp, result } => {
                     self.handle_folder_refactor_finished(stamp, result, ctx)

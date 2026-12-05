@@ -712,11 +712,9 @@ pub(in crate::app) struct FolderRefactorFinished {
     pub(in crate::app) moved_folders: Vec<(PathBuf,PathBuf)>,
 }
 
-pub(in crate::app) struct FolderRefactorUiState {
-    pub(in crate::app) label: String,
-    pub(in crate::app) phase: String,
-    pub(in crate::app) progress: Option<f32>,
-}
+/// What the folder-refactor lock shows: the latest progress message, kept
+/// as it came rather than copied field by field into a twin struct.
+pub(in crate::app) type FolderRefactorUiState = FolderRefactorProgress;
 
 #[derive(Clone, Debug)]
 pub(in crate::app) struct FolderConversionProgress {
