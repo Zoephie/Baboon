@@ -1,11 +1,9 @@
 //! Reading a package's assets and its variant meshes.
 
 use super::MountedContainer;
-use super::export::{CEV_CV, CEV_HV};
 use crate::core::source::{ContainerPackageIndex, TagSource};
 use blam_tags::iostore::skeletal_mesh::SkeletalMesh;
 use blam_tags::iostore::zen::FZenPackageHeader;
-use std::io::Cursor;
 
 /// A mounted container set with its exact package-name lookup: what every
 /// Unreal package read here goes through.
@@ -182,13 +180,7 @@ pub(super) fn cev_load_variant_meshes(
                 continue;
             }
         };
-        let hdr = match FZenPackageHeader::deserialize(
-            &mut Cursor::new(&bytes[..]),
-            None,
-            CEV_CV,
-            CEV_HV,
-            None,
-        ) {
+        let hdr = match FZenPackageHeader::from_ce_bytes(&bytes[..]) {
             Ok(hdr) => hdr,
             Err(error) => {
                 skipped.push(format!("{path}: {error}"));

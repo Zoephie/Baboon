@@ -622,7 +622,7 @@ pub(super) struct ChimpRebuilt {
 /// What a finished save reports back about one package.
 /// A written package's header and export payloads, read back from its bytes.
 fn chimp_written_header_and_payloads(bytes: &[u8]) -> Result<(FZenPackageHeader, Vec<Vec<u8>>), String> {
-    let header = FZenPackageHeader::deserialize(&mut Cursor::new(bytes), None, CE_TOC_VERSION, CE_HEADER_VERSION, None)
+    let header = FZenPackageHeader::from_ce_bytes(bytes)
         .map_err(|error| format!("{error:#}"))?;
     let payloads = read_payloads(&header, bytes).map_err(|error| format!("{error:#}"))?;
     Ok((header, payloads))

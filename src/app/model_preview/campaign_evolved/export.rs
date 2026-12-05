@@ -4,14 +4,7 @@ use super::super::super::{TagEntry, TagSource};
 use super::super::{ModelPreviewData, TagReader, model_preview_data, render_model_to_preview};
 use super::meshes::{CevModelMeshes, cev_mesh_parts, resolve_ce_model_meshes};
 use super::packages::CevMount;
-use blam_tags::iostore::container_header::EIoContainerHeaderVersion;
-use blam_tags::iostore::ue_types::EIoStoreTocVersion;
 use blam_tags::{RenderModel, TagFile};
-
-pub(super) const CEV_CV: EIoStoreTocVersion = EIoStoreTocVersion::ReplaceIoChunkHashWithIoHash;
-
-pub(super) const CEV_HV: EIoContainerHeaderVersion =
-    EIoContainerHeaderVersion::SoftPackageReferences;
 
 /// Halo: Campaign Evolved model preview. Returns `None` when this isn't a CE
 /// model (caller falls through to the classic render_model path); `Some(_)`

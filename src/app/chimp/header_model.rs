@@ -385,14 +385,8 @@ fn chimp_header_survives_reopen(
 ) -> Result<(), String> {
     let (bytes, _) = write_package(header, payloads, CE_HEADER_VERSION)
         .map_err(|error| format!("The edited header could not be written: {error:#}"))?;
-    let reopened = FZenPackageHeader::deserialize(
-        &mut Cursor::new(&bytes),
-        None,
-        CE_TOC_VERSION,
-        CE_HEADER_VERSION,
-        None,
-    )
-    .map_err(|error| format!("The edited header did not reopen: {error:#}"))?;
+    let reopened = FZenPackageHeader::from_ce_bytes(&bytes)
+        .map_err(|error| format!("The edited header did not reopen: {error:#}"))?;
 
     let mut drift: Vec<String> = Vec::new();
     let mut check = |field: &str, intended: String, got: String| {
@@ -658,14 +652,8 @@ pub(super) fn chimp_public_exports_of(
     let bytes = world
         .read_provider(&provider)
         .map_err(|error| error.to_string())?;
-    let header = FZenPackageHeader::deserialize(
-        &mut Cursor::new(&bytes),
-        None,
-        CE_TOC_VERSION,
-        CE_HEADER_VERSION,
-        None,
-    )
-    .map_err(|error| format!("{package} did not parse: {error:#}"))?;
+    let header = FZenPackageHeader::from_ce_bytes(&bytes)
+        .map_err(|error| format!("{package} did not parse: {error:#}"))?;
     let mut exports: Vec<(String, u64)> = header
         .export_map
         .iter()
@@ -1389,14 +1377,8 @@ mod tests {
 
         // ...and this is what actually comes back.
         let (bytes, _) = write_package(&candidate, &document.payloads, CE_HEADER_VERSION).unwrap();
-        let reopened = FZenPackageHeader::deserialize(
-            &mut Cursor::new(&bytes),
-            None,
-            CE_TOC_VERSION,
-            CE_HEADER_VERSION,
-            None,
-        )
-        .unwrap();
+        let reopened = FZenPackageHeader::from_ce_bytes(&bytes)
+            .unwrap();
         assert_eq!(reopened.versioning_info.licensee_version, 0);
         assert_ne!(
             reopened
@@ -1461,14 +1443,8 @@ mod tests {
     }
 
     fn reopen(bytes: &[u8]) -> FZenPackageHeader {
-        FZenPackageHeader::deserialize(
-            &mut Cursor::new(bytes),
-            None,
-            CE_TOC_VERSION,
-            CE_HEADER_VERSION,
-            None,
-        )
-        .expect("the package reopens")
+        FZenPackageHeader::from_ce_bytes(bytes)
+            .expect("the package reopens")
     }
 
     /// The fixture, put through one write and reopen so its summary holds real

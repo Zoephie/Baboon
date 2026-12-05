@@ -19,24 +19,18 @@
 //! imports and a `PakSet` to fetch the bytes.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
 use blam_tags::audio::wwise::{Bnk, HircIndex, SoundSource};
-use blam_tags::iostore::container_header::EIoContainerHeaderVersion;
 use blam_tags::iostore::pak::PakSet;
-use blam_tags::iostore::ue_types::{EIoStoreTocVersion, FPackageObjectIndex};
+use blam_tags::iostore::ue_types::FPackageObjectIndex;
 use blam_tags::iostore::usmap::Usmap;
 use blam_tags::iostore::wwise_event::{EventCookedData, read_event_cooked_data};
 use blam_tags::iostore::zen::FZenPackageHeader;
 
 use super::{ContainerPackageIndex, MountedContainer};
-
-/// Container versions the CE build is cooked with.
-const TOC_VERSION: EIoStoreTocVersion = EIoStoreTocVersion::ReplaceIoChunkHashWithIoHash;
-const HEADER_VERSION: EIoContainerHeaderVersion = EIoContainerHeaderVersion::SoftPackageReferences;
 
 /// Where Wwise media is mounted inside the legacy `.pak` set. Media paths in
 /// the cooked event data are relative to this.
@@ -204,14 +198,8 @@ fn read_package(
     let (container, rel) = packages.lookup(package)?;
     let archive = &containers.get(container)?.archive;
     let bytes = archive.read(rel).ok()?;
-    let header = FZenPackageHeader::deserialize(
-        &mut Cursor::new(&bytes),
-        None,
-        TOC_VERSION,
-        HEADER_VERSION,
-        None,
-    )
-    .ok()?;
+    let header = FZenPackageHeader::from_ce_bytes(&bytes)
+        .ok()?;
     Some((header, bytes))
 }
 

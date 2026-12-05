@@ -842,7 +842,9 @@ fn draw_chimp_json_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_tags::iostore::world::CE_TOC_VERSION;
     use std::fmt::Write as _;
+    use std::io::Cursor;
 
     /// Draw `package`'s pane and apply what it sent, as a frame does.
     fn draw_pane<'a>(app: &'a mut Baboon, package: &'a str) -> impl FnMut(&mut egui::Ui) + 'a {
