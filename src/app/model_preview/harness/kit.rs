@@ -41,11 +41,17 @@ pub(in crate::app::model_preview) fn kit_root(game: GameId) -> Option<PathBuf> {
 /// `game`'s editing kit as a loose-folder source, read against this
 /// repository's definitions, or `None` as [`kit_root`] skips.
 pub(in crate::app::model_preview) fn kit_source(game: GameId) -> Option<TagSource> {
-    Some(TagSource::LooseFolder {
-        root: kit_root(game)?,
+    Some(kit_source_at(kit_root(game)?, game))
+}
+
+/// `game`'s tags folder `root` as a loose source, read with the bundled
+/// definitions.
+pub(in crate::app::model_preview) fn kit_source_at(root: impl Into<PathBuf>, game: GameId) -> TagSource {
+    TagSource::LooseFolder {
+        root: root.into(),
         game: Some(game),
         definitions_root: crate::core::bundled::locate_definitions_root(),
-    })
+    }
 }
 
 /// The preview of the kit tag at `path`, as the panel loads it.

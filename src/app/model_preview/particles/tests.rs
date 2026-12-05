@@ -1,4 +1,4 @@
-use super::super::{TagSource, load_referenced_tag_from_source};
+use super::super::load_referenced_tag_from_source;
 use super::*;
 use crate::app::model_preview::common::random::Random;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source};
@@ -420,11 +420,7 @@ fn movements_follow_the_flags_in_tools_order() {
 
 /// The first emitter of an effect's first system, from the Halo 3 kit.
 fn kit_emitter(root: &std::path::Path, path: &str) -> Arc<Emitter> {
-    let source = TagSource::LooseFolder {
-        root: root.into(),
-        game: Some(GameId::Halo3),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
-    };
+    let source = crate::app::model_preview::harness::kit::kit_source_at(root, GameId::Halo3);
     let effect = load_referenced_tag_from_source(&source, path, "effect", *b"effe").unwrap();
     let event = elements(effect.root(), "events")
         .into_iter()
