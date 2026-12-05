@@ -28,19 +28,15 @@ impl Dialog for ExportedMod {
         let files = exported_mod_files(&stem);
         let count = exported.count;
         let skipped = exported.skipped;
-        let mut open = true;
         let mut close = false;
         let mut reveal = false;
-        egui::Window::new("Mod exported")
-            .id(egui::Id::unique("exported_mod"))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(window_width(ctx, 560.0))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Mod exported", ButtonIcon::HaloMods, &mut open);
-                ui.add_space(8.0);
+        let open = crate::app::ui_kit::window_header::confirm_window(
+            ctx,
+            "Mod exported",
+            "exported_mod",
+            560.0,
+            ButtonIcon::HaloMods,
+            |ui| {
                 ui.label(
                     RichText::new(format!(
                         "{count} tag(s) exported. The base game is unchanged."
@@ -108,7 +104,8 @@ impl Dialog for ExportedMod {
                         close = true;
                     }
                 });
-            });
+            },
+        );
         if reveal {
             cx.open_folder(directory, "mod");
         }

@@ -14,19 +14,15 @@ impl Dialog for ClearStashConfirm {
         let kit = self.kit;
         let stashed = &self.stashed;
         let unsaved = self.unsaved;
-        let mut open = true;
         let mut do_clear = false;
         let mut cancel = false;
-        egui::Window::new("Clear unsaved modifications?")
-            .id(egui::Id::unique("clear_stash_confirm"))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(window_width(ctx, 520.0))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Clear unsaved modifications?", ButtonIcon::Reset, &mut open);
-                ui.add_space(8.0);
+        let open = crate::app::ui_kit::window_header::confirm_window(
+            ctx,
+            "Clear unsaved modifications?",
+            "clear_stash_confirm",
+            520.0,
+            ButtonIcon::Reset,
+            |ui| {
                 ui.label(
                     RichText::new(
                         "Every tag in this workspace goes back to the way the game ships it.",
@@ -79,7 +75,8 @@ impl Dialog for ClearStashConfirm {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
         if do_clear {
             cx.send(ModsCommand::ClearStash { kit });
         }
