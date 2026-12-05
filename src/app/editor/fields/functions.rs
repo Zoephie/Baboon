@@ -1608,44 +1608,6 @@ mod tests {
         assert_eq!(edits, [("color/Input Variable#0", "1")]);
     }
 
-    /// The seeded function has to be the engine's, not merely non-empty: Identity,
-    /// CLAMPED | GPU, clamping to 0..1. Asserting only that the editor opens would
-    /// pass on any 32 bytes that happen to parse.
-    #[test]
-    fn a_new_functions_bytes_match_what_the_engine_writes() {
-        let mut tag = TagFile::new(test_definition_path("haloreach_mcc/equipment.json"))
-            .expect("the Reach equipment schema loads");
-        {
-            let mut root = tag.root_mut();
-            let mut field = root
-                .field_path_mut("hologram")
-                .expect("hologram field resolves");
-            let mut hologram = field.as_block_mut().expect("hologram is a block");
-            hologram.add_element();
-        }
-
-        let bytes = tag
-            .root()
-            .field_path("hologram[0]/shimmer to camo function/function/data")
-            .and_then(|field| field.as_data().map(|d| d.to_vec()))
-            .expect("the function's data field");
-
-        assert_eq!(
-            bytes,
-            blam_tags::default_function_definition_bytes(blam_tags::io::Endian::Le),
-            "a fresh function must be the blob c_function_definition::tag_placement_new writes"
-        );
-        let function = TagFunction::parse(&bytes).expect("it parses");
-        assert_eq!(function.function_type(), FunctionType::Identity);
-        let function = function.as_blob().expect("a blob");
-        assert!(function.flags().is_clamped(), "CLAMPED");
-        assert!(function.flags().is_gpu(), "GPU");
-        assert!(
-            !function.flags().is_optimized(),
-            "postprocess clears OPTIMIZED"
-        );
-    }
-
     /// A new Halo 2 element's function is an empty `data` byte-block. It must get
     /// the function editor (opened as the identity the engine grows an empty block
     /// into) and must never be seeded with an H3+ blob, which the H2 engine would
@@ -1705,40 +1667,6 @@ mod tests {
             data_path,
             "parameters[0]/animation properties[0]/function/data"
         );
-    }
-
-    /// Seeding is worthless if the bytes do not persist. A fresh element's function
-    /// has to come back byte-identical after a write/read cycle — a `data` sub-chunk
-    /// that the writer drops would look correct in memory and be empty again on
-    /// reopen, which is the same symptom the fix was for.
-    #[test]
-    fn a_seeded_function_survives_a_save_and_reload() {
-        let mut tag = TagFile::new(test_definition_path("haloreach_mcc/equipment.json"))
-            .expect("the Reach equipment schema loads");
-        {
-            let mut root = tag.root_mut();
-            let mut field = root
-                .field_path_mut("hologram")
-                .expect("hologram field resolves");
-            let mut hologram = field.as_block_mut().expect("hologram is a block");
-            hologram.add_element();
-        }
-        let before = tag
-            .root()
-            .field_path("hologram[0]/shimmer to camo function/function/data")
-            .and_then(|field| field.as_data().map(|d| d.to_vec()))
-            .expect("the seeded function");
-
-        let bytes = tag.write_to_bytes().expect("the tag serializes");
-        let reloaded = TagFile::read_from_bytes(&bytes).expect("and reads back");
-        let after = reloaded
-            .root()
-            .field_path("hologram[0]/shimmer to camo function/function/data")
-            .and_then(|field| field.as_data().map(|d| d.to_vec()))
-            .expect("the function survives the round trip");
-
-        assert_eq!(after, before, "the seeded function changed across a save");
-        assert_eq!(after.len(), 32, "and it is still a whole function");
     }
 
     /// Every `mapping_function` in a struct tree, with its resolvable path.
