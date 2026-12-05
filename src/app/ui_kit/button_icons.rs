@@ -89,10 +89,6 @@ pub(in crate::app) enum ButtonIcon {
     SearchBar,
     Function,
     Garbage,
-    /// Drawn only by the browser's tests, which build a sidebar list button
-    /// with it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the browser's tests draw it"))]
-    Git,
     GitHub,
     Group,
     HaloMods,
@@ -227,7 +223,6 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
         ButtonIcon::SearchBar => include_root_str!("assets/Button Icons/Search Bar Icon.svg"),
         ButtonIcon::Function => include_root_str!("assets/Button Icons/Function.svg"),
         ButtonIcon::Garbage => include_root_str!("assets/Button Icons/Garbage.svg"),
-        ButtonIcon::Git => include_root_str!("assets/Button Icons/Git.svg"),
         ButtonIcon::GitHub => include_root_str!("assets/Button Icons/GitHub.svg"),
         ButtonIcon::Group => include_root_str!("assets/Button Icons/Group.svg"),
         ButtonIcon::HaloMods => include_root_str!("assets/Button Icons/Halo Mods.svg"),
