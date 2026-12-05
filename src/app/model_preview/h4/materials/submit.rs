@@ -518,6 +518,21 @@ mod tests {
     use crate::app::model_preview::harness::kit::kit_root;
     use crate::core::game::GameId;
 
+    /// The kit's material at `path` (under the tags folder `root`), baked
+    /// with its shader as the game bakes it, every bitmap read as 2D.
+    fn bake_kit_material(
+        root: &std::path::Path,
+        path: &str,
+    ) -> blam_tags::material::BakedMaterial {
+        let read = |path: &str| blam_tags::TagFile::read(root.join(path)).unwrap();
+        let material = blam_tags::material::Material::from_tag(&read(path));
+        let shader = blam_tags::material::MaterialShader::from_tag(&read(&format!(
+            "{}.material_shader",
+            material.shader.replace('\\', "/")
+        )));
+        blam_tags::material::bake(&material, &shader, &|_: &str| Some(false))
+    }
+
     const IDENTITY: [[f32; 4]; 3] = [
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
@@ -606,14 +621,10 @@ mod tests {
         let biped = read("objects/characters/storm_cortana/storm_cortana.biped");
         let functions =
             super::super::super::super::functions::read_object_functions(&biped, None).unwrap();
-        let material = blam_tags::material::Material::from_tag(&read(
+        let baked = bake_kit_material(
+            root,
             "objects/characters/storm_cortana/materials/storm_cortana_default/storm_cortana_default_body.material",
-        ));
-        let shader = blam_tags::material::MaterialShader::from_tag(&read(&format!(
-            "{}.material_shader",
-            material.shader.replace('\\', "/")
-        )));
-        let baked = blam_tags::material::bake(&material, &shader, &|_: &str| Some(false));
+        );
         let submit = H4Submit::new(baked, 1, 23, Some(0.0));
         let extra: Vec<String> = submit.inputs().map(str::to_owned).collect();
         let values = functions.values(&Default::default(), 0, &extra, 0.0, 0);
@@ -663,21 +674,7 @@ mod tests {
             return;
         };
         let root = std::path::Path::new(&root);
-        let submit = |path: &str| {
-            let read = |path: &str| blam_tags::TagFile::read(root.join(path)).unwrap();
-            let material = blam_tags::material::Material::from_tag(&read(path));
-            let shader = read(&format!(
-                "{}.material_shader",
-                material.shader.replace('\\', "/")
-            ));
-            let shader = blam_tags::material::MaterialShader::from_tag(&shader);
-            H4Submit::new(
-                blam_tags::material::bake(&material, &shader, &|_: &str| Some(false)),
-                1,
-                8,
-                None,
-            )
-        };
+        let submit = |path: &str| H4Submit::new(bake_kit_material(root, path), 1, 8, None);
         assert!(submit("globals/materials/final_combine_hologram.material").moves());
         let helmet = "objects/characters/storm_masterchief/materials/storm_masterchief_default/storm_masterchief_default_armor_helm.material";
         assert!(!submit(helmet).moves());
@@ -721,15 +718,10 @@ mod tests {
         };
         let root = std::path::Path::new(&root);
         let read = |path: &str| blam_tags::TagFile::read(root.join(path)).unwrap();
-        let material = blam_tags::material::Material::from_tag(&read(
+        let baked = bake_kit_material(
+            root,
             "environments/shared/materials/cinematics/screens/cin_unsc_screen_crest_anim_b.material",
-        ));
-        let shader = read(&format!(
-            "{}.material_shader",
-            material.shader.replace('\\', "/")
-        ));
-        let shader = blam_tags::material::MaterialShader::from_tag(&shader);
-        let baked = blam_tags::material::bake(&material, &shader, &|_: &str| Some(false));
+        );
         let texture = baked
             .textures
             .iter()

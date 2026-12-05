@@ -5,7 +5,7 @@ use super::super::super::shaders::Gen3Blend;
 use super::contrail::RunningContrail;
 use super::geometry::*;
 use super::*;
-use crate::app::model_preview::harness::kit::{kit_root, kit_source};
+use crate::app::model_preview::harness::kit::kit_source;
 use crate::app::model_preview::particles::ParticleDraw;
 use crate::core::game::GameId;
 use std::sync::Arc;
@@ -446,11 +446,7 @@ fn an_uncapped_rate_over_a_long_step_stops_once_the_contrail_is_full() {
 }
 
 fn reach_kit() -> Option<TagSource> {
-    let root = kit_root(GameId::HaloReach)?;
-    Some(super::super::super::super::particles::loose_kit(
-        &root,
-        GameId::HaloReach,
-    ))
+    kit_source(GameId::HaloReach)
 }
 
 fn looks_of(

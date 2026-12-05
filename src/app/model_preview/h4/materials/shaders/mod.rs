@@ -247,7 +247,7 @@ float l_sceneDepth = ((l_window_ndc - {DEPTH_DECODE}.y) / ({DEPTH_DECODE}.x - l_
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::harness::kit::{kit_root, kit_source};
+    use crate::app::model_preview::harness::kit::{kit_root, kit_source, tags_under};
     use crate::core::game::GameId;
     use crate::core::source::TagSource;
 
@@ -257,31 +257,14 @@ mod tests {
     /// waits on the effects work.
     #[test]
     fn every_kit_object_material_shader_translates() {
-        let Some(root) = kit_root(GameId::Halo4) else {
+        let Some(source) = kit_source(GameId::Halo4) else {
             return;
         };
-        let folder = root.join("shaders/material_shaders/materials");
-        let source = TagSource::LooseFolder {
-            root: root.clone(),
-            game: Some(GameId::Halo4),
-            definitions_root: crate::core::test_kits::definitions().to_path_buf(),
+        let TagSource::LooseFolder { root, .. } = &source else {
+            unreachable!("a kit is a loose folder")
         };
-        let mut tags = Vec::new();
-        let mut stack = vec![folder];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path
-                    .extension()
-                    .is_some_and(|extension| extension == "material_shader")
-                {
-                    let relative = path.strip_prefix(&root).unwrap().with_extension("");
-                    tags.push(relative.to_string_lossy().replace('/', "\\"));
-                }
-            }
-        }
+        let folder = root.join("shaders/material_shaders/materials");
+        let tags = tags_under(root, &folder, "material_shader");
         assert!(
             tags.len() > 200,
             "the kit's material shaders: {}",

@@ -238,25 +238,11 @@ fn h4_sweep() {
         definitions_root: crate::core::bundled::locate_definitions_root(),
     };
     let gl = headless_gl();
-    let mut tags = Vec::new();
-    let mut stack = vec![std::path::PathBuf::from(format!(
-        "{root}/shaders/material_shaders/{folder}"
-    ))];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == "material_shader")
-            {
-                let relative = path.strip_prefix(&root).unwrap().with_extension("");
-                tags.push(relative.to_string_lossy().replace('/', "\\"));
-            }
-        }
-    }
-    tags.sort();
+    let tags = crate::app::model_preview::harness::kit::tags_under(
+        std::path::Path::new(&root),
+        &std::path::Path::new(&root).join("shaders/material_shaders").join(&folder),
+        "material_shader",
+    );
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut note = |kind: &str, tag: &str, what: &str, error: &str| {
         let key: String = format!("{kind} {}", error.chars().take(140).collect::<String>());

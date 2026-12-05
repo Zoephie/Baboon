@@ -112,3 +112,29 @@ pub(in crate::app::model_preview) fn try_kit_preview_with(
     load_model_preview(&tag, &entry, &names, Some(&source), settings)
         .map_err(|error| format!("{game:?} {key}: {error}"))
 }
+
+/// Every tag under `folder`, inside the kit's `tags` folder `root`, whose
+/// file has `extension`: tag paths relative to `root`, `\`-separated,
+/// without the extension, sorted so a sweep reads them in one order.
+pub(in crate::app::model_preview) fn tags_under(
+    root: &Path,
+    folder: &Path,
+    extension: &str,
+) -> Vec<String> {
+    let mut tags = Vec::new();
+    let mut stack = vec![folder.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries =
+            std::fs::read_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|known| known == extension) {
+                let relative = path.strip_prefix(root).unwrap_or(&path).with_extension("");
+                tags.push(relative.to_string_lossy().replace('/', "\\"));
+            }
+        }
+    }
+    tags.sort();
+    tags
+}

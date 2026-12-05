@@ -1,10 +1,6 @@
 //! The sprite shader that particles, strips, leaves and tracers share, read from its render method, and the sprite vertex.
 
 use super::super::TagReader;
-#[cfg(test)]
-use super::super::TagSource;
-#[cfg(test)]
-use super::GameId;
 use super::look::{AlbedoConstants, ParticleAlbedo, ParticleLighting};
 use super::rules::ParticleRules;
 use super::{
@@ -164,20 +160,6 @@ impl SpriteShader {
     #[cfg(test)]
     pub(crate) fn blank() -> Self {
         Self::plain(Gen3Blend::Additive)
-    }
-}
-
-/// A kit's `tags` folder as the effects tests read it, against the bundled
-/// definitions.
-#[cfg(test)]
-pub(in crate::app::model_preview) fn loose_kit(
-    root: impl AsRef<std::path::Path>,
-    game: GameId,
-) -> TagSource {
-    TagSource::LooseFolder {
-        root: root.as_ref().into(),
-        game: Some(game),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
     }
 }
 
