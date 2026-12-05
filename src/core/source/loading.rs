@@ -347,8 +347,9 @@ pub fn reopen_container_archive(
 /// index; and its entries land in sorted position rather than at the end, which
 /// is the order the browser draws.
 ///
-/// Returns the number of tags it contributed. Mounting a container that carries
-/// none is not an error — it just is not kept.
+/// Returns the number of tags it contributed. A container that carries no tags
+/// is kept when it carries cooked packages, as the full mount keeps it, and
+/// otherwise is not kept; neither is an error.
 pub fn mount_additional_container(
     source: &mut LoadedSourceData,
     utoc: &Path,
@@ -435,7 +436,11 @@ pub fn mount_additional_container(
             },
         });
     }
-    if fresh.is_empty() {
+    // A container with cooked packages but no tags (audio or other assets, or
+    // a mod overriding only those) is still kept, exactly as the full mount
+    // keeps it: sounds and other imports resolve through its packages, and
+    // `containers[idx]` is how they are read.
+    if fresh.is_empty() && pending_packages.is_empty() {
         return Ok(0);
     }
     {
@@ -468,6 +473,10 @@ pub fn mount_additional_container(
         });
     }
     let contributed = fresh.len();
+    if contributed == 0 {
+        // Packages only: no entry, folder or group changes to lay out.
+        return Ok(0);
+    }
     for entry in fresh {
         // Last-wins, exactly as the mount layers packs: a mod taking over a tag
         // replaces the entry rather than adding a second one beside it.

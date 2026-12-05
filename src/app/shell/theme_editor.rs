@@ -677,11 +677,15 @@ fn token_hover(token: Token) -> String {
 
 /// Whether `token` matches the lowercased search `needle`: by id,
 /// description, group or alias. An empty search matches everything.
+///
+/// Compared without lowercasing a copy of the description and group: this
+/// runs for every token, every frame the search box holds text.
 fn token_matches(token: Token, needle: &str) -> bool {
+    use crate::app::browser::contains_ignore_ascii_case;
     needle.is_empty()
         || token.id().contains(needle)
-        || token.description().to_lowercase().contains(needle)
-        || token.group().to_lowercase().contains(needle)
+        || contains_ignore_ascii_case(token.description(), needle)
+        || contains_ignore_ascii_case(token.group(), needle)
         || themes::aliases::of(token).any(|alias| alias.contains(needle))
 }
 
@@ -741,6 +745,17 @@ mod tests {
             .collect();
         assert_eq!(found, [Token::StatusError]);
         assert!(!token_matches(Token::Text, "save_error"));
+    }
+
+    /// The description and group match whatever their letter case, as they
+    /// did when each was lowercased for the comparison.
+    #[test]
+    fn search_matches_a_description_and_group_in_any_letter_case() {
+        let token = Token::ALL[0];
+        let group = token.group().to_lowercase();
+        assert!(token_matches(token, &group));
+        let description = token.description().to_lowercase();
+        assert!(token_matches(token, &description));
     }
 
     #[test]

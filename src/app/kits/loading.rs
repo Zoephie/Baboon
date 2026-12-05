@@ -225,6 +225,7 @@ impl Baboon {
         if let Some(kit_index) = self.model.resolve_kit(stamp.kit) {
             self.model.kits[kit_index].scanning_entries = false;
             self.model.kits[kit_index].index_jobs.entry_progress = None;
+            self.model.kits[kit_index].index_jobs.scan_cancel = None;
             if self.model.resolve_stamp(stamp).is_none() {
                 // Whatever asked for the whole folder still needs it, now as
                 // the folder stands.
@@ -309,6 +310,7 @@ impl Baboon {
         if let Some(kit_index) = self.model.resolve_kit(stamp.kit) {
             self.model.kits[kit_index].scanning_entries = false;
             self.model.kits[kit_index].index_jobs.entry_progress = None;
+            self.model.kits[kit_index].index_jobs.scan_cancel = None;
         }
         let Some(kit_index) = self.model.resolve_stamp(stamp) else {
             self.model.status =
@@ -461,13 +463,13 @@ fn refresh_touches_render_methods(refresh: &EntryIndexRefresh) -> bool {
 /// Whether a refresh wrote or removed a render method, which may be a
 /// template other shaders' grids read.
 fn refresh_touches_shader_templates(refresh: &EntryIndexRefresh, game: Option<GameId>) -> bool {
-    refresh.touched.iter().any(|entry| is_render_method_group(entry.group_tag, game))
+    refresh.touched.iter().any(|entry| is_shader_grid_template_group(entry.group_tag, game))
         || refresh.removed_keys.iter().any(|key| {
             key.rsplit_once('.')
                 .and_then(|(_, extension)| {
                     crate::core::document::value::extension_to_group_tag_in_game(extension, game)
                 })
-                .is_some_and(|group_tag| is_render_method_group(group_tag, game))
+                .is_some_and(|group_tag| is_shader_grid_template_group(group_tag, game))
         })
 }
 
@@ -958,6 +960,8 @@ impl Baboon {
         };
         let label = label.into();
         kit.scanning_entries = true;
+        let (cancel, abandoned) = ScanCancel::new();
+        kit.index_jobs.scan_cancel = Some(cancel);
         kit.index_jobs.entry_progress = Some(EntryIndexProgressState {
             label: label.clone(),
             processed: 0,
@@ -976,6 +980,7 @@ impl Baboon {
                     std::path::Path::new(""),
                     &names,
                     move |progress| {
+                        scan_still_wanted(&abandoned)?;
                         let _ = tx.send(WorkerMessage::EntryIndexScanProgress {
                             stamp,
                             processed: progress.processed,
@@ -1047,6 +1052,8 @@ impl Baboon {
         };
         let progress_label = format!("Loading the entire {label} folder for extraction...");
         kit.scanning_entries = true;
+        let (cancel, abandoned) = ScanCancel::new();
+        kit.index_jobs.scan_cancel = Some(cancel);
         kit.index_jobs.entry_progress = Some(EntryIndexProgressState {
             label: progress_label.clone(),
             processed: 0,
@@ -1066,6 +1073,7 @@ impl Baboon {
                     &worker_path,
                     &names,
                     move |progress| {
+                        scan_still_wanted(&abandoned)?;
                         let _ = tx.send(WorkerMessage::EntryIndexScanProgress {
                             stamp,
                             processed: progress.processed,
@@ -1270,6 +1278,11 @@ impl Baboon {
             ..
         } = refresh;
         self.follow_letter_case_renames(kit_index, &entries, ctx);
+        // A sound player's clip that had nothing to preview may read a
+        // `.sound` that this change wrote.
+        if changed {
+            crate::app::editor::forget_unplayable_previews(ctx);
+        }
         // An open tag whose file is not in the refreshed set keeps its
         // entry, so its tab stays open, marked missing, and can still be
         // saved. A held document (a Material Editor shader with no tab) is

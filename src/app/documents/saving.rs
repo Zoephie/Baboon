@@ -645,7 +645,7 @@ impl Baboon {
         let caches = &mut self.views[self.model.kits[kit].id].caches;
         if is_render_method_layout_group(group_tag) {
             caches.forget_render_methods();
-        } else if is_render_method_group(group_tag, game) {
+        } else if is_shader_grid_template_group(group_tag, game) {
             caches.forget_shader_templates();
         }
     }

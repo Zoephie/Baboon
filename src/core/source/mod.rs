@@ -613,6 +613,42 @@ impl KitLayout {
     }
 }
 
+#[cfg(test)]
+impl LoadedSourceData {
+    /// A source for a test: `source` holding `entries`, fully scanned, with
+    /// nothing else filled in. A test that needs more sets it by struct
+    /// update instead of spelling out every field.
+    pub(crate) fn for_test(source: TagSource, entries: Vec<TagEntry>) -> Self {
+        Self {
+            label: "test source".to_owned(),
+            source,
+            names: TagNameIndex::default(),
+            game: None,
+            entries: entries.clone().into(),
+            tree: TagTree::default(),
+            group_tree: TagTree::default(),
+            all_entries: entries,
+            reverse_dependencies: None,
+            initial_tag: None,
+            key_hints: Default::default(),
+            complete_scan: true,
+            chosen_kit_layout: None,
+        }
+    }
+
+    /// [`Self::for_test`] for a loose folder at `root`, with no game.
+    pub(crate) fn loose_for_test(root: PathBuf, entries: Vec<TagEntry>) -> Self {
+        Self::for_test(
+            TagSource::LooseFolder {
+                root,
+                game: None,
+                definitions_root: PathBuf::new(),
+            },
+            entries,
+        )
+    }
+}
+
 impl LoadedSourceData {
     /// This source's editing-kit layout, for a loose folder; `None` for every
     /// other kind of source, which has no kit root or data folder.

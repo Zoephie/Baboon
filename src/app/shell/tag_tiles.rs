@@ -694,7 +694,7 @@ fn tag_pane_entry(kit: &Kit, key: &str) -> Option<TagEntry> {
 
 /// One open tag pane's caches, filled before the tiles draw.
 struct TagPaneCaches {
-    def_docs: Option<Rc<DefDocs>>,
+    def_docs: Option<std::sync::Arc<DefDocs>>,
     ce_sound: Option<Arc<crate::core::source::ce_audio::CeSoundBinding>>,
 }
 

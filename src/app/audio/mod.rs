@@ -858,6 +858,9 @@ pub(super) struct AudioState {
     wwise: Option<Arc<WwiseBanks>>,
     /// Bumped whenever `wwise` changes; see `banks_generation`.
     wwise_generation: u64,
+    /// The bank generations the clip players last forgot their "nothing to
+    /// preview" clips at; see [`AudioState::banks_changed_for_players`].
+    players_saw_banks: (u64, u64),
     wwise_root: Option<PathBuf>,
     /// The dialogue language the current Wwise index was built for.
     wwise_lang: Option<String>,
@@ -1812,6 +1815,20 @@ impl AudioState {
         content_stamp(action).or_else(|| bank_source(action).map(|source| self.bank_stamp(source)))
     }
 
+    /// Whether the FMOD or Wwise banks were reopened since this last
+    /// answered `true`. A clip the player found nothing to preview for holds
+    /// only for its document revision, but a bank clip's audio comes from the
+    /// banks, which a rebuild or language change replaces without touching
+    /// the document; the frame loop then has the players ask again.
+    pub(in crate::app) fn banks_changed_for_players(&mut self) -> bool {
+        let now = (self.banks_generation, self.wwise_generation);
+        if now == self.players_saw_banks {
+            return false;
+        }
+        self.players_saw_banks = now;
+        true
+    }
+
     /// The stamp of bank audio read at the banks' current generation.
     fn bank_stamp(&self, source: u8) -> u64 {
         use std::hash::{Hash, Hasher};
@@ -1854,6 +1871,10 @@ impl AudioState {
     fn handle(&mut self, action: SoundAction, ctx: &egui::Context) {
         let (id, key, label, tags_root) = match action {
             SoundAction::SetVolume(v) => {
+                // `clamp` passes a NaN through: refused here whatever sent it.
+                if !v.is_finite() {
+                    return;
+                }
                 let v = v.clamp(0.0, VOLUME_LIMIT);
                 self.volume = Volume(v);
                 if let Some(sink) = self.voice.as_ref().and_then(|voice| voice.sink.as_ref()) {
@@ -1914,6 +1935,9 @@ impl AudioState {
                 return;
             }
             SoundAction::SetSpeed(speed) => {
+                if !speed.is_finite() {
+                    return;
+                }
                 let speed = speed.clamp(0.0, SPEED_LIMIT);
                 self.speed = Speed(speed);
                 if let Some(voice) = self.voice.as_ref() {

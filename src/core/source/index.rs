@@ -527,7 +527,93 @@ pub fn refresh_entry_index_with_progress(
             Some(parsed)
         })
         .unwrap_or_default();
-    refresh_entry_index_from_cache_with_progress(root, names, &cached_entries, &cached_fingerprints, progress)
+    let known_non_tags = load_non_tags(game, root);
+    let (refresh, non_tags) = refresh_entry_index_remembering_non_tags(
+        root,
+        names,
+        &cached_entries,
+        &cached_fingerprints,
+        &known_non_tags,
+        progress,
+    )?;
+    // Best effort: a failure only means the next refresh opens those files
+    // again, which is what it did before any were remembered.
+    if non_tags != known_non_tags {
+        let _ = save_non_tags(game, root, &non_tags);
+    }
+    Ok(refresh)
+}
+
+/// The files under `root` the last refresh found were not tags, by relative
+/// path as spelled, with the fingerprint each had then.
+///
+/// Whether a file is a tag is decided from its header (and, for Halo 5, its
+/// extension), never from the definitions, so a file whose fingerprint has
+/// not changed is still not a tag. Without this every refresh opened every
+/// non-tag file under the root again.
+fn load_non_tags(game: &str, root: &Path) -> HashMap<String, EntryFingerprint> {
+    let Ok(conn) = open_index_db() else {
+        return HashMap::new();
+    };
+    let Ok(Some(source_id)) = source_id(&conn, game, root) else {
+        return HashMap::new();
+    };
+    let Ok(mut statement) =
+        conn.prepare("SELECT rel_path, size, modified_secs, modified_nanos FROM non_tags WHERE source_id = ?1")
+    else {
+        return HashMap::new();
+    };
+    let Ok(rows) = statement.query_map(params![source_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?))
+    }) else {
+        return HashMap::new();
+    };
+    // A corrupt row is dropped: its file is simply probed again.
+    rows.filter_map(Result::ok)
+        .filter_map(|(rel_path, size, modified_secs, modified_nanos)| {
+            Some((
+                rel_path,
+                EntryFingerprint {
+                    size: u64::try_from(size).ok()?,
+                    modified_secs: u64::try_from(modified_secs).ok()?,
+                    modified_nanos: u32::try_from(modified_nanos).ok()?,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// Replace the non-tag files remembered for `root` (see [`load_non_tags`]).
+/// A folder with no index yet is left without one, as a single row is.
+fn save_non_tags(game: &str, root: &Path, non_tags: &HashMap<String, EntryFingerprint>) -> Result<()> {
+    let mut conn = open_index_db()?;
+    let Some(source_id) = source_id(&conn, game, root)? else {
+        return Ok(());
+    };
+    let tx = conn.transaction().context("begin non-tag index transaction")?;
+    tx.execute("DELETE FROM non_tags WHERE source_id = ?1", params![source_id])
+        .context("clear non-tag index rows")?;
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO non_tags (source_id, rel_path, size, modified_secs, modified_nanos)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )
+            .context("prepare non-tag index insert")?;
+        for (rel_path, fingerprint) in non_tags {
+            // SQLite integers are signed; a value past their range is not
+            // worth remembering, and the file is probed again next time.
+            let (Ok(size), Ok(modified_secs)) =
+                (i64::try_from(fingerprint.size), i64::try_from(fingerprint.modified_secs))
+            else {
+                continue;
+            };
+            insert
+                .execute(params![source_id, rel_path, size, modified_secs, i64::from(fingerprint.modified_nanos)])
+                .context("insert non-tag index row")?;
+        }
+    }
+    tx.commit().context("commit non-tag index transaction")
 }
 
 /// A legacy JSON index the database can take over from.
@@ -667,8 +753,10 @@ fn index_item_relative_path(
 /// relative path, and the entry it resolved to when the file is a tag.
 ///
 /// The path is carried even for a non-tag, because "every file that is still
-/// there" is what decides which cached entries were removed.
-type ResolvedFiles = Vec<(String, Option<TagEntry>, bool)>;
+/// there" is what decides which cached entries were removed. A file that is
+/// not a tag also carries its path as spelled on disk and its fingerprint, for
+/// the next refresh to skip it while it is unchanged.
+type ResolvedFiles = Vec<(String, Option<TagEntry>, bool, Option<(String, EntryFingerprint)>)>;
 
 /// A refresh's cached entries, keyed by relative path as spelled and
 /// without case, beside the relative paths the walk found.
@@ -697,6 +785,9 @@ impl<'a> CachedEntries<'a> {
     }
 }
 
+/// [`refresh_entry_index_remembering_non_tags`] with nothing remembered:
+/// the shape the refresh tests drive it in.
+#[cfg(test)]
 fn refresh_entry_index_from_cache_with_progress(
     root: &Path,
     names: &TagNameIndex,
@@ -704,6 +795,28 @@ fn refresh_entry_index_from_cache_with_progress(
     cached_fingerprints: &HashMap<String, EntryFingerprint>,
     progress: &(impl Fn(EntryIndexScanProgress) -> Result<()> + Sync),
 ) -> Result<EntryIndexRefresh> {
+    refresh_entry_index_remembering_non_tags(
+        root,
+        names,
+        cached_entries,
+        cached_fingerprints,
+        &HashMap::new(),
+        progress,
+    )
+    .map(|(refresh, _)| refresh)
+}
+
+/// The refresh, skipping files `known_non_tags` says were not tags and have
+/// not changed since. Also returns every file it found is not a tag, by
+/// relative path as spelled, with its fingerprint.
+fn refresh_entry_index_remembering_non_tags(
+    root: &Path,
+    names: &TagNameIndex,
+    cached_entries: &[TagEntry],
+    cached_fingerprints: &HashMap<String, EntryFingerprint>,
+    known_non_tags: &HashMap<String, EntryFingerprint>,
+    progress: &(impl Fn(EntryIndexScanProgress) -> Result<()> + Sync),
+) -> Result<(EntryIndexRefresh, HashMap<String, EntryFingerprint>)> {
     // Keyed by the relative path as spelled: on a case-sensitive file system
     // two files differing only in letter case are two tags, and keyed
     // without case one of them displaced the other, whose row was then
@@ -825,7 +938,16 @@ fn refresh_entry_index_from_cache_with_progress(
                         let mut entry = cached.clone();
                         entry.group_name = names.name_for(entry.group_tag).map(str::to_owned);
                         entry.display_path = display_path_with_friendly_extension(rel, entry.group_tag, names);
-                        resolved.push((slot, Some(entry), false));
+                        resolved.push((slot, Some(entry), false, None));
+                        continue;
+                    }
+                    // A file that was not a tag last time and has not changed
+                    // since is still not one: its header decides, nothing else.
+                    if cached.is_none()
+                        && let Some(current) = fingerprint
+                        && known_non_tags.get(&rel_exact) == Some(&current)
+                    {
+                        resolved.push((slot, None, false, Some((rel_exact, current))));
                         continue;
                     }
                     let known = cached.is_some();
@@ -836,7 +958,7 @@ fn refresh_entry_index_from_cache_with_progress(
                         // its entry and old fingerprint, so the next refresh
                         // reads it again, rather than counting as deleted.
                         Err(error) if known && crate::core::source::skippable_file_error(&error) && !is_not_found(&error) => {
-                            resolved.push((slot, cached.map(|(_, entry)| entry.clone()), false));
+                            resolved.push((slot, cached.map(|(_, entry)| entry.clone()), false, None));
                             continue;
                         }
                         Err(error) if crate::core::source::skippable_file_error(&error) => continue,
@@ -849,13 +971,13 @@ fn refresh_entry_index_from_cache_with_progress(
                             } else {
                                 added.fetch_add(1, Ordering::Relaxed);
                             }
-                            resolved.push((slot, Some(entry), true));
+                            resolved.push((slot, Some(entry), true, None));
                         }
                         None => {
                             if known {
                                 updated.fetch_add(1, Ordering::Relaxed);
                             }
-                            resolved.push((slot, None, known));
+                            resolved.push((slot, None, known, fingerprint.map(|current| (rel_exact, current))));
                         }
                     }
                 }
@@ -877,8 +999,12 @@ fn refresh_entry_index_from_cache_with_progress(
     let mut entries = Vec::with_capacity(paths.len());
     let mut touched = Vec::new();
     let mut removed_keys = Vec::new();
+    let mut non_tags = HashMap::new();
     for chunk in chunks {
-        for (rel_key, entry, changed) in chunk {
+        for (rel_key, entry, changed, non_tag) in chunk {
+            if let Some((rel_path, fingerprint)) = non_tag {
+                non_tags.insert(rel_path, fingerprint);
+            }
             match entry {
                 Some(entry) => {
                     if changed {
@@ -952,17 +1078,20 @@ fn refresh_entry_index_from_cache_with_progress(
             })
         };
 
-    Ok(EntryIndexRefresh {
-        entries,
-        changed,
-        added,
-        updated,
-        removed,
-        touched,
-        removed_keys,
-        touched_dependencies: Vec::new(),
-        errors: Vec::new(),
-    })
+    Ok((
+        EntryIndexRefresh {
+            entries,
+            changed,
+            added,
+            updated,
+            removed,
+            touched,
+            removed_keys,
+            touched_dependencies: Vec::new(),
+            errors: Vec::new(),
+        },
+        non_tags,
+    ))
 }
 
 fn entry_file_path(entry: &TagEntry) -> Option<&Path> {
@@ -1134,6 +1263,15 @@ pub(super) fn open_index_db() -> Result<Connection> {
             PRIMARY KEY(source_id, tag_key),
             FOREIGN KEY(source_id) REFERENCES sources(id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS non_tags (
+            source_id INTEGER NOT NULL,
+            rel_path TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            modified_secs INTEGER NOT NULL,
+            modified_nanos INTEGER NOT NULL,
+            PRIMARY KEY(source_id, rel_path),
+            FOREIGN KEY(source_id) REFERENCES sources(id) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS legacy_imports (
             game TEXT NOT NULL,
             root_key TEXT NOT NULL,
@@ -1154,7 +1292,7 @@ pub(super) fn open_index_db() -> Result<Connection> {
 /// What [`open_index_db`] has set up in a file, kept in its `user_version`.
 /// Raise it whenever the schema batch changes, so files made before the
 /// change run the batch once more.
-const INDEX_DB_LAYOUT: i64 = 1;
+const INDEX_DB_LAYOUT: i64 = 2;
 
 /// The version of what a source's rows hold. Version 2 stores display and
 /// relative paths as tag paths, separated by `\`; version 1 used `/`.
@@ -2059,6 +2197,67 @@ mod tests {
             assert!(!refreshed.changed, "the same files in another order");
             cached.reverse();
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A file a refresh found is not a tag is remembered with its
+    /// fingerprint, and while that is unchanged the next refresh does not
+    /// open it again; a changed one is probed as before.
+    #[test]
+    fn an_unchanged_non_tag_is_not_opened_again_by_the_next_refresh() {
+        let names = halo3_names();
+        let root = scratch("non-tags-remembered");
+        let readme = root.join("readme.txt");
+        std::fs::write(&readme, vec![b'x'; 128]).unwrap();
+        let model = root.join("objects").join("a.render_model");
+        write_render_model(&model);
+        let rel = |path: &Path| path_to_display(path.strip_prefix(&root).unwrap());
+
+        let (first, non_tags) =
+            refresh_entry_index_remembering_non_tags(&root, &names, &[], &HashMap::new(), &HashMap::new(), &|_| Ok(()))
+                .unwrap();
+        assert_eq!(first.entries.len(), 1, "the render model is a tag");
+        assert_eq!(non_tags.get(&rel(&readme)), file_fingerprint(&readme).unwrap().as_ref());
+        assert!(!non_tags.contains_key(&rel(&model)), "a tag is not remembered as a non-tag");
+
+        // Told the tag file was a non-tag at its current fingerprint, the
+        // refresh takes that over the file: proof it did not open it.
+        let mut remembered = non_tags.clone();
+        remembered.insert(rel(&model), file_fingerprint(&model).unwrap().unwrap());
+        let (skipped, _) =
+            refresh_entry_index_remembering_non_tags(&root, &names, &[], &HashMap::new(), &remembered, &|_| Ok(()))
+                .unwrap();
+        assert!(skipped.entries.is_empty(), "an unchanged remembered file is not probed");
+
+        // A remembered fingerprint that no longer matches is probed again.
+        let mut stale = non_tags;
+        stale.insert(
+            rel(&model),
+            EntryFingerprint { size: 1, modified_secs: 0, modified_nanos: 0 },
+        );
+        let (probed, _) =
+            refresh_entry_index_remembering_non_tags(&root, &names, &[], &HashMap::new(), &stale, &|_| Ok(()))
+                .unwrap();
+        assert_eq!(probed.entries.len(), 1, "a changed file is probed again");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The non-tags a refresh found are saved for the folder's index and read
+    /// back, and replaced as a set by the next save.
+    #[test]
+    fn remembered_non_tags_round_trip_through_the_index() {
+        let root = scratch("non-tags-saved");
+        let game = "non_tag_round_trip_test";
+        save_entry_index(game, &root, &[]).unwrap();
+        let mut non_tags = HashMap::new();
+        non_tags.insert(
+            r"docs\readme.txt".to_owned(),
+            EntryFingerprint { size: 12, modified_secs: 34, modified_nanos: 56 },
+        );
+        save_non_tags(game, &root, &non_tags).unwrap();
+        assert_eq!(load_non_tags(game, &root), non_tags);
+        save_non_tags(game, &root, &HashMap::new()).unwrap();
+        assert!(load_non_tags(game, &root).is_empty(), "a later save replaces the set");
         let _ = std::fs::remove_dir_all(&root);
     }
 

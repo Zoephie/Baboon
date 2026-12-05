@@ -134,6 +134,27 @@ pub(crate) fn unique_temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// A temporary directory removed when the guard drops, so a test that fails
+/// an assertion part-way does not leave it behind.
+pub(crate) struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// [`unique_temp_dir`] behind a [`TempDirGuard`].
+pub(crate) fn guarded_temp_dir(name: &str) -> TempDirGuard {
+    TempDirGuard(unique_temp_dir(name))
+}
+
 /// The synthetic saved-format samples in `testdata/compat/samples` (see its
 /// README; regenerate with `gen_samples.py`).
 pub(crate) fn compat_samples() -> PathBuf {

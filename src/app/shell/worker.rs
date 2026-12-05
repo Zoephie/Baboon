@@ -826,6 +826,8 @@ pub(in crate::app) fn spawn_worker<M, J, P>(
     let (tx, ctx) = (tx.clone(), ctx.clone());
     #[cfg(test)]
     let inject_panic = INJECT_WORKER_PANICS.with(std::cell::Cell::get);
+    #[cfg(test)]
+    WORKERS_SPAWNED.with(|spawned| spawned.set(spawned.get() + 1));
     std::thread::spawn(move || {
         let message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
@@ -888,6 +890,21 @@ pub(in crate::app) fn spawn_detached(command: &mut std::process::Command) -> std
 thread_local! {
     /// Set by [`with_panicking_workers`] on the thread that spawns the jobs.
     static INJECT_WORKER_PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many [`spawn_worker`] jobs the calling thread has started.
+    static WORKERS_SPAWNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many [`spawn_worker`] jobs this thread has started so far. A test
+/// compares it across a dispatch to learn whether the dispatch started one,
+/// rather than waiting a moment for an answer, which a slow machine misses
+/// and a late answer from an earlier job fakes.
+#[cfg(test)]
+pub(in crate::app) fn workers_spawned_on_this_thread() -> usize {
+    WORKERS_SPAWNED.with(std::cell::Cell::get)
 }
 
 /// Run `f` with every [`spawn_worker`] job it starts panicking before it does

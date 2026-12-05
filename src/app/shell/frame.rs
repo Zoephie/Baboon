@@ -1145,11 +1145,13 @@ pub(in crate::app) fn draw_keyword_bar(cx: &Ctx, ui: &mut Ui, kit_index: usize, 
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.label(RichText::new("Keywords:").color(subtle_dark()));
         let catalog = &cx.model.keyword_catalog;
-        let existing = catalog.ordered(cx.model.kits[kit_index].keywords.keywords(tag_key));
+        // Borrowed: the pills only read them, and the suggestions below only
+        // need the tag's keywords as a set to leave out, in any order.
+        let existing = cx.model.kits[kit_index].keywords.keywords(tag_key);
         let mut remove: Option<String> = None;
-        for keyword in &existing {
+        for keyword in catalog.ordered_borrowed(existing) {
             if keyword_pill(ui, tag_key, keyword, catalog) {
-                remove = Some(keyword.clone());
+                remove = Some(keyword.to_owned());
             }
         }
         if let Some(keyword) = remove {
@@ -1224,7 +1226,7 @@ pub(in crate::app) fn draw_keyword_bar(cx: &Ctx, ui: &mut Ui, kit_index: usize, 
             keyword_field.response.rect,
             &cx.model.kits[kit_index].keywords,
             &cx.model.keyword_catalog,
-            &existing,
+            existing,
             &mut draft,
         );
         if let KeywordPick::Completed(_) = &picked {
@@ -7394,6 +7396,23 @@ mod tests {
     fn live<'a>(h: &'a Harness, model: &str) -> &'a crate::app::model_preview::material_editor::MaterialLive {
         let id = h.app.model.kits[0].id;
         &h.app.views[id].caches.model_previews[model].material_live
+    }
+
+    /// The card draws the shader with the shader's own definition docs: the
+    /// pane's are the previewed model's, whose structs the material's never
+    /// match, so its explanations went missing.
+    #[test]
+    fn the_material_editor_holds_the_shaders_own_docs() {
+        let mut h = Harness::new();
+        let Some((_kit, model, material)) = material_editor_on_darth(&mut h, "material_editor_docs") else { return };
+        let docs = live(&h, &model).docs.get(&material).cloned().expect("the shader's docs were resolved");
+        assert!(
+            docs.all_entries().any(|entry| matches!(
+                entry,
+                crate::app::help::DefEntry::Field { clean_name, .. } if clean_name == "material shader"
+            )),
+            "the docs describe the material's own fields"
+        );
     }
 
     /// A colour picker opened in the Material Editor draws what it picks in

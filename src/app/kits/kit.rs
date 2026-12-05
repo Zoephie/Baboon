@@ -96,7 +96,9 @@ pub(in crate::app) struct Kit {
     /// The favourites the browser lists, resolved against this kit's source:
     /// tags as entries, folders as paths.
     pub(in crate::app) active_favorite_entries: Vec<TagEntry>,
-    pub(in crate::app) active_favorite_folders: Vec<PathBuf>,
+    /// Shared, so each browser drawing them takes a handle each frame
+    /// rather than a copy; changed through `Arc::make_mut`.
+    pub(in crate::app) active_favorite_folders: std::sync::Arc<Vec<PathBuf>>,
     /// True while a background full-scan of this loose-folder source is running.
     pub(in crate::app) scanning_entries: bool,
 
@@ -155,7 +157,7 @@ impl Kit {
             field_index: FieldValueIndex::default(),
             keywords: KeywordStore::default(),
             active_favorite_entries: Vec::new(),
-            active_favorite_folders: Vec::new(),
+            active_favorite_folders: std::sync::Arc::default(),
             scanning_entries: false,
             requested_path: None,
             loading_label: None,
@@ -525,11 +527,16 @@ pub(in crate::app) fn is_render_method_layout_group(group_tag: u32) -> bool {
     group_tag == u32::from_be_bytes(*b"rmdf") || group_tag == u32::from_be_bytes(*b"rmop")
 }
 
-/// Whether `group_tag` is a render method in `game`: a shader of any kind,
-/// which may be a template other shaders' grids read (see
-/// `EditorCaches::forget_shader_templates`).
-pub(in crate::app) fn is_render_method_group(group_tag: u32, game: Option<GameId>) -> bool {
-    crate::app::help::bundled_group_hierarchy(game).is_a(group_tag, u32::from_be_bytes(*b"rm  "))
+/// Whether a tag of `group_tag` may be a template another shader's grid reads
+/// (see `EditorCaches::forget_shader_templates`): a render method of any kind
+/// in `game`, a Halo 2 `.shader_template`, or a Halo 4 / Halo 2 Anniversary
+/// `.material_shader`. The last two sit outside the `rm  ` hierarchy, so
+/// asking only for render methods left H2 shader and material grids showing
+/// a saved template's old parameters until the shader itself was edited.
+pub(in crate::app) fn is_shader_grid_template_group(group_tag: u32, game: Option<GameId>) -> bool {
+    group_tag == u32::from_be_bytes(*b"stem")
+        || group_tag == u32::from_be_bytes(*b"mats")
+        || crate::app::help::bundled_group_hierarchy(game).is_a(group_tag, u32::from_be_bytes(*b"rm  "))
 }
 
 impl Kit {
@@ -706,6 +713,40 @@ pub(in crate::app) struct IndexJobs {
     /// refresh, a reload) or the user refreshes. Kept with its error, which
     /// Find shows instead of starting the scan again.
     pub(in crate::app) scan_failed: Option<(u64, String)>,
+    /// The running full or folder scan's stop request. Dropped with these
+    /// jobs (the kit closes, or a reload rebuilds it), it tells the scan to
+    /// give up: its result would be refused by the stamp check anyway, and a
+    /// first scan of a large kit keeps every core busy until it ends.
+    pub(in crate::app) scan_cancel: Option<ScanCancel>,
+}
+
+/// Asks a loose-folder scan on a worker to stop once nothing wants its result.
+///
+/// Set when dropped, so whatever discards the kit's jobs stops the scan
+/// without having to remember to.
+pub(in crate::app) struct ScanCancel(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl ScanCancel {
+    /// A new request, and the flag the scan's progress callback reads.
+    pub(in crate::app) fn new() -> (Self, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        (Self(flag.clone()), flag)
+    }
+}
+
+impl Drop for ScanCancel {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// What a scan's progress callback answers: an error once its kit has let
+/// it go, which abandons the scan.
+pub(in crate::app) fn scan_still_wanted(flag: &std::sync::atomic::AtomicBool) -> anyhow::Result<()> {
+    if flag.load(std::sync::atomic::Ordering::Relaxed) {
+        anyhow::bail!("the scan was abandoned: its kit closed or reloaded");
+    }
+    Ok(())
 }
 
 impl Model {
@@ -795,6 +836,27 @@ mod tests {
     use std::collections::HashMap;
     use std::path::Path;
 
+    /// A scan whose kit is reloaded or closed is told to stop: the kit's jobs
+    /// go with its old source, and with them the scan's stop request.
+    #[test]
+    fn a_running_scan_is_abandoned_when_its_kit_reloads_or_closes() {
+        let fixture = crate::app::loose_fixture::LooseKit::new("scan-abandoned", "halo3_mcc");
+        let mut app = Baboon::for_test();
+        fixture.install(&mut app);
+        let (cancel, reloaded) = ScanCancel::new();
+        app.model.kits[0].index_jobs.scan_cancel = Some(cancel);
+        assert!(scan_still_wanted(&reloaded).is_ok(), "nothing has let the scan go yet");
+        fixture.install(&mut app);
+        assert!(scan_still_wanted(&reloaded).is_err(), "a reload abandons the old source's scan");
+
+        let second = app.add_kit();
+        let index = app.model.kit_index(second).unwrap();
+        let (cancel, closed) = ScanCancel::new();
+        app.model.kits[index].index_jobs.scan_cancel = Some(cancel);
+        app.remove_kit(second);
+        assert!(scan_still_wanted(&closed).is_err(), "closing the kit abandons its scan");
+    }
+
     /// A reveal waiting in one kit's browser is that kit's alone: it does not
     /// show in another kit, which stays free to follow its active tab, and
     /// it goes with its kit. Shared, it held following back in every kit.
@@ -816,6 +878,19 @@ mod tests {
     use std::path::PathBuf;
     use super::EditingKitProfileIdentity;
     use super::{Kit, KitId, TagDocument, active_after_removal, kit_has_dirty_documents};
+
+    /// A Halo 2 shader template and a Halo 4 material shader feed the shader
+    /// and material grids just as render methods do, so saving or changing
+    /// one must count as touching a grid template.
+    #[test]
+    fn shader_and_material_templates_count_as_grid_templates() {
+        use crate::core::game::GameId;
+        let group = |tag: &[u8; 4]| u32::from_be_bytes(*tag);
+        assert!(super::is_shader_grid_template_group(group(b"stem"), Some(GameId::Halo2)));
+        assert!(super::is_shader_grid_template_group(group(b"mats"), Some(GameId::Halo4)));
+        assert!(super::is_shader_grid_template_group(group(b"rmsh"), Some(GameId::Halo3)));
+        assert!(!super::is_shader_grid_template_group(group(b"bitm"), Some(GameId::Halo3)));
+    }
 
     /// A closed Materials card asked to release its held documents every
     /// frame, even when all of them were dirty and none could go, which kept

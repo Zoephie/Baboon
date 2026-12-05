@@ -587,6 +587,19 @@ fn a_status_line_shows_only_in_the_tab_that_caused_it() {
     assert!(audio.status_is_for(&a) && audio.status_is_for(&b));
 }
 
+/// A volume or speed that is not a number is refused: `clamp` passes a NaN
+/// through, and the player showed "NaN%" and handed the sink a NaN gain.
+#[test]
+fn a_volume_or_speed_that_is_not_a_number_is_refused() {
+    let mut audio = AudioState::default();
+    for action in [SoundAction::SetVolume(0.5), SoundAction::SetVolume(f32::NAN), SoundAction::SetSpeed(2.0), SoundAction::SetSpeed(f32::INFINITY)] {
+        audio.pending.push_back(SoundRequest { owner: None, clip: None, preview: false, action });
+        audio.process(&egui::Context::default());
+    }
+    assert_eq!(audio.volume.0, 0.5);
+    assert_eq!(audio.speed.0, 2.0);
+}
+
 fn inline_pcm(frames: usize) -> SoundAction {
     SoundAction::PlayInline {
         bytes: (0..frames * 2)
@@ -1132,6 +1145,19 @@ fn a_preview_of_other_audio_is_not_played_for_the_clip() {
     assert_eq!(audio.jobs.running, 1, "the old preview was played instead of the tag's audio");
     assert!(audio.preview_for(&b).is_none(), "the stale preview was kept");
     audio.wait_for_audio_jobs();
+}
+
+/// The clip players are told once each time the FMOD or Wwise banks are
+/// reopened, so they forget which clips had nothing to preview.
+#[test]
+fn the_players_are_told_once_each_time_the_banks_are_reopened() {
+    let mut audio = AudioState::default();
+    assert!(!audio.banks_changed_for_players(), "nothing reopened yet");
+    audio.banks_generation += 1;
+    assert!(audio.banks_changed_for_players(), "an FMOD reopen is reported");
+    assert!(!audio.banks_changed_for_players(), "and only once");
+    audio.wwise_generation += 1;
+    assert!(audio.banks_changed_for_players(), "a Wwise reload is reported too");
 }
 
 /// A preview of bank audio is stamped with the banks' generation, so one

@@ -358,12 +358,17 @@ impl KeywordCatalog {
 
     /// `keywords` in catalog order; any the catalog lacks follow, A–Z.
     pub(crate) fn ordered(&self, keywords: &[String]) -> Vec<String> {
+        self.ordered_borrowed(keywords).into_iter().map(str::to_owned).collect()
+    }
+
+    /// [`Self::ordered`], borrowing the keywords rather than copying them:
+    /// the tag pane's keyword bar orders them every frame.
+    pub(crate) fn ordered_borrowed<'a>(&self, keywords: &'a [String]) -> Vec<&'a str> {
         // Each keyword's rank (a walk of the catalog) is looked up once, not
-        // once per comparison: the tag pane's keyword bar orders them every
-        // frame.
-        let mut ranked: Vec<(usize, &String)> = keywords.iter().map(|keyword| (self.rank(keyword), keyword)).collect();
-        ranked.sort();
-        ranked.into_iter().map(|(_, keyword)| keyword.clone()).collect()
+        // once per comparison.
+        let mut ranked: Vec<(usize, &str)> = keywords.iter().map(|keyword| (self.rank(keyword), keyword.as_str())).collect();
+        ranked.sort_unstable();
+        ranked.into_iter().map(|(_, keyword)| keyword).collect()
     }
 
     /// Write the catalog if it changed. Keywords another Baboon wrote to the
@@ -569,6 +574,7 @@ mod tests {
         catalog.move_to(1, 0);
         let keywords = ["zeta", "unknown", "to be deleted", "wip"].map(str::to_owned);
         assert_eq!(catalog.ordered(&keywords), ["wip", "to be deleted", "zeta", "unknown"]);
+        assert_eq!(catalog.ordered_borrowed(&keywords), ["wip", "to be deleted", "zeta", "unknown"]);
         catalog.move_to(0, 9);
         assert_eq!(names(&catalog), ["To Be Deleted", "alpha", "zeta", "WIP"]);
     }

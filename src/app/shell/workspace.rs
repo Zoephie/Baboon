@@ -127,6 +127,11 @@ impl Baboon {
         // Each play carries its own tab's tags root; the active kit's would
         // be another kit's whenever a pane from a second kit is open.
         self.audio.process(ctx);
+        // A bank rebuild leaves documents as they were, so the players'
+        // per-revision "nothing to preview" sets would outlive it.
+        if self.audio.banks_changed_for_players() {
+            crate::app::editor::forget_unplayable_previews(ctx);
+        }
         // A single interaction can queue a transport update before playback
         // (most notably H3's language fallback followed by Play). Draining only
         // one item left Play waiting for a repaint that might never arrive,
