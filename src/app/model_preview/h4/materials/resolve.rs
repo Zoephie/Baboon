@@ -13,6 +13,7 @@ use super::{
     Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3Pass, Gen3Texture, H4HologramPost,
     H4ScreenMaterial, H4Submit, Sampler, SamplerKind, Stage, TextureKind, elements, translate_pass,
 };
+use super::submit::HologramKind;
 use blam_tags::material::{BakedMaterial, Material, MaterialShader, bake, shader_flags};
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use std::collections::HashMap;
@@ -342,8 +343,11 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
     let result = match lit {
         Some((lit, lit_entry)) => {
             // `handle_object_part` clips a blended hologram below full alpha.
-            let clip =
-                (hologram || blended_hologram).then_some(if blended_hologram { 1.0 } else { 0.0 });
+            let clip = if blended_hologram {
+                Some(HologramKind::Blended)
+            } else {
+                hologram.then_some(HologramKind::Plain)
+            };
             // A hologram whose screen materials do not read draws in the
             // ordinary scene, opaque; the panel says why.
             let post = match clip.map(|_| hologram_post(reader, caches)) {
