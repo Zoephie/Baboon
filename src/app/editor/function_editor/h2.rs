@@ -258,8 +258,8 @@ mod tests {
         popup.apply_draft_color(FunctionDraftColorTarget::Logical(1), 0x00AA_BBCC);
 
         let header = popup.view.function.as_blob().unwrap().header();
-        assert_eq!(header.colors[0], 0x0011_2233);
-        assert_eq!(header.colors[3], 0x00AA_BBCC);
+        assert_eq!(header.colors()[0], 0x0011_2233);
+        assert_eq!(header.colors()[3], 0x00AA_BBCC);
     }
 
     #[test]
@@ -416,7 +416,7 @@ mod tests {
             .expect("still open");
         let popup = window.popup.as_ref().expect("still editing");
         assert_eq!(
-            popup.view.function.as_blob().unwrap().header().colors[3],
+            popup.view.function.as_blob().unwrap().header().colors()[3],
             0x00AA_BBCC
         );
     }

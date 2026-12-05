@@ -308,7 +308,7 @@ pub(in crate::app) fn extract_constant_color(f: &TagFunction) -> Option<[f32; 4]
         return None;
     }
     let argb = match f {
-        TagFunction::Blob(blob) => blob.header().colors[0],
+        TagFunction::Blob(blob) => blob.header().colors()[0],
         TagFunction::H2(h2) => h2.color(0)?,
     };
     let alpha = ((argb >> 24) & 0xFF) as f32 / 255.0;
@@ -1801,41 +1801,42 @@ pub(in crate::app) fn shader_function_grid_text(function: &TagFunction) -> Strin
             function_sample_summary(function)
         );
     };
-    match blob.kind() {
-        FunctionKind::Identity { .. } => format!("identity: {}", function_sample_summary(function)),
-        FunctionKind::Constant { header } => {
+    let header = blob.header();
+    match blob.curve() {
+        FunctionCurve::Identity => format!("identity: {}", function_sample_summary(function)),
+        FunctionCurve::Constant => {
             if header.flags.is_ranged() {
                 format!(
                     "range value: {} to {}",
-                    format_shader_float(header.clamp_range_min),
-                    format_shader_float(header.clamp_range_max)
+                    format_shader_float(header.clamp_range_min()),
+                    format_shader_float(header.clamp_range_max())
                 )
             } else {
-                format!("value: {}", format_shader_float(header.clamp_range_min))
+                format!("value: {}", format_shader_float(header.clamp_range_min()))
             }
         }
-        FunctionKind::Transition { compact, .. } => format!(
+        FunctionCurve::Transition(compact) => format!(
             "transition {}: {}",
             function_name(&blam_tags::tag_function::h2::TRANSITION_FUNCTION_NAMES, i64::from(compact.function_index)),
             function_sample_summary(function)
         ),
-        FunctionKind::Periodic { compact, .. } => format!(
+        FunctionCurve::Periodic(compact) => format!(
             "periodic {} freq {} phase {}: {}",
             function_name(&blam_tags::tag_function::editor::PERIODIC_FUNCTIONS, i64::from(compact.function_index)),
             format_shader_float(compact.frequency),
             format_shader_float(compact.phase),
             function_sample_summary(function)
         ),
-        FunctionKind::Linear { compact, .. } => format!(
+        FunctionCurve::Linear(compact) => format!(
             "linear: {}*x + {} ({})",
             format_shader_float(compact.slope),
             format_shader_float(compact.offset),
             function_sample_summary(function)
         ),
-        FunctionKind::LinearKey { compact, .. } => {
+        FunctionCurve::LinearKey(compact) => {
             format!("curve: {}", function_points_summary(&compact.graph_points))
         }
-        FunctionKind::Spline { compact, .. } => format!(
+        FunctionCurve::Spline(compact) => format!(
             "spline: {}, {}, {}, {} ({})",
             format_shader_float(compact.i),
             format_shader_float(compact.j),
@@ -1843,20 +1844,20 @@ pub(in crate::app) fn shader_function_grid_text(function: &TagFunction) -> Strin
             format_shader_float(compact.l),
             function_sample_summary(function)
         ),
-        FunctionKind::Spline2 { compact, .. } => format!(
+        FunctionCurve::Spline2(compact) => format!(
             "spline2: x {} width {} bias {} ({})",
             format_shader_float(compact.left_x),
             format_shader_float(compact.width),
             format_shader_float(compact.bias),
             function_sample_summary(function)
         ),
-        FunctionKind::MultiSpline { compact, .. } => format!(
+        FunctionCurve::MultiSpline(compact) => format!(
             "multi-part curve: {} segment{} ({})",
             compact.parts.len(),
             if compact.parts.len() == 1 { "" } else { "s" },
             function_sample_summary(function)
         ),
-        FunctionKind::Exponent { compact, .. } => format!(
+        FunctionCurve::Exponent(compact) => format!(
             "exponent: {} to {}, pow {} ({})",
             format_shader_float(compact.amplitude_min),
             format_shader_float(compact.amplitude_max),
@@ -1864,9 +1865,9 @@ pub(in crate::app) fn shader_function_grid_text(function: &TagFunction) -> Strin
             function_sample_summary(function)
         ),
         // `raw` is the unparsed compact alone, without the header.
-        FunctionKind::Unsupported { header, raw } => format!(
+        FunctionCurve::Unparsed(raw) => format!(
             "{:?}: {} bytes",
-            header.function_type,
+            blob.function_type(),
             raw.len()
         ),
     }
@@ -2362,6 +2363,6 @@ mod tests {
         assert_eq!(function.color_graph_type(), ColorGraphType::OneColor);
         let function = function.as_blob().unwrap();
         assert!(function.flags().is_gpu());
-        assert_eq!(function.header().colors[0], 0xFFFF0000);
+        assert_eq!(function.header().colors()[0], 0xFFFF0000);
     }
 }

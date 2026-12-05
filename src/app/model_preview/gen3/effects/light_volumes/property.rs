@@ -140,7 +140,7 @@ impl Gen3VolumeProperty {
     pub(super) fn most(&self) -> f32 {
         let (low, high) = match &*self.function {
             TagFunction::Blob(blob) => {
-                (blob.header().clamp_range_min, blob.header().clamp_range_max)
+                (blob.header().clamp_range_min(), blob.header().clamp_range_max())
             }
             TagFunction::H2(h2) => (h2.clamp_range_min(), h2.clamp_range_max()),
         };
