@@ -76,26 +76,16 @@ impl Baboon {
         keys: &[String],
         ctx: &egui::Context,
     ) {
-        let Some(source_data) = self.model.source() else {
-            return;
-        };
-        let entries = entries_for_keys(source_data, keys);
-        if entries.is_empty() {
-            self.model.warning("No loaded tags found in folder");
-            return;
-        }
-        let source = source_data.source.clone();
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Dump Folder JSON")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.info(format!("Dumping {} loaded tag(s) to JSON", entries.len()));
-        let tx = self.tx.clone();
-        spawn_export(&tx, ctx, move || {
-            export_tag_json_entries(&source, &entries, &output).map_err(|e| e.to_string())
-        });
+        self.spawn_folder_export(
+            keys,
+            "No loaded tags found in folder",
+            "Dump Folder JSON",
+            |count| format!("Dumping {count} loaded tag(s) to JSON"),
+            ctx,
+            move |source, entries, output| {
+                export_tag_json_entries(source, entries, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
@@ -198,26 +188,16 @@ impl Baboon {
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn begin_extract_bitmap_folder(&mut self, keys: &[String], ctx: &egui::Context) {
-        let Some(source_data) = self.model.source() else {
-            return;
-        };
-        let entries = entries_for_keys(source_data, keys);
-        if entries.is_empty() {
-            self.model.warning("No bitmap tags found in folder");
-            return;
-        }
-        let source = source_data.source.clone();
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract All Bitmaps")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.info(format!("Extracting {} bitmap tag(s)", entries.len()));
-        let tx = self.tx.clone();
-        spawn_export(&tx, ctx, move || {
-            extract_bitmap_entries(&source, &entries, &output).map_err(|e| e.to_string())
-        });
+        self.spawn_folder_export(
+            keys,
+            "No bitmap tags found in folder",
+            "Extract All Bitmaps",
+            |count| format!("Extracting {count} bitmap tag(s)"),
+            ctx,
+            move |source, entries, output| {
+                extract_bitmap_entries(source, entries, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Extract one or more browser-selected `.sound` tags without opening
@@ -619,30 +599,16 @@ impl Baboon {
         keys: &[String],
         ctx: &egui::Context,
     ) {
-        let Some(source_data) = self.model.source() else {
-            return;
-        };
-        let entries = entries_for_keys(source_data, keys);
-        if entries.is_empty() {
-            self.model.warning("No material shaders found in folder");
-            return;
-        }
-        let source = source_data.source.clone();
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Material Shader Sources")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.info(format!(
-            "Extracting source shaders from {} material shader(s)",
-            entries.len()
-        ));
-        let tx = self.tx.clone();
-        spawn_export(&tx, ctx, move || {
-            extract_material_shader_source_entries(&source, &entries, &output)
-                .map_err(|e| e.to_string())
-        });
+        self.spawn_folder_export(
+            keys,
+            "No material shaders found in folder",
+            "Extract Material Shader Sources",
+            |count| format!("Extracting source shaders from {count} material shader(s)"),
+            ctx,
+            move |source, entries, output| {
+                extract_material_shader_source_entries(source, entries, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
@@ -746,26 +712,16 @@ impl Baboon {
         keys: &[String],
         ctx: &egui::Context,
     ) {
-        let Some(source_data) = self.model.source() else {
-            return;
-        };
-        let entries = entries_for_keys(source_data, keys);
-        if entries.is_empty() {
-            self.model.warning("No HLSL includes found in folder");
-            return;
-        }
-        let source = source_data.source.clone();
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract HLSL Includes")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.info(format!("Extracting {} HLSL include(s)", entries.len()));
-        let tx = self.tx.clone();
-        spawn_export(&tx, ctx, move || {
-            extract_hlsl_include_entries(&source, &entries, &output).map_err(|e| e.to_string())
-        });
+        self.spawn_folder_export(
+            keys,
+            "No HLSL includes found in folder",
+            "Extract HLSL Includes",
+            |count| format!("Extracting {count} HLSL include(s)"),
+            ctx,
+            move |source, entries, output| {
+                extract_hlsl_include_entries(source, entries, output).map_err(|e| e.to_string())
+            },
+        );
     }
 }
 
@@ -809,6 +765,36 @@ impl Baboon {
         self.model.info(status(&entry));
         let tx = self.tx.clone();
         spawn_export(&tx, ctx, move || job(&source, &entry, &output));
+    }
+
+    /// [`Self::spawn_entry_export`] for the tags at `keys` (a folder in the
+    /// browser): warn with `empty` when none survive, ask for a folder titled
+    /// `title`, say `status` with the count, then run `job` over them off the
+    /// UI thread.
+    fn spawn_folder_export(
+        &mut self,
+        keys: &[String],
+        empty: &'static str,
+        title: &'static str,
+        status: impl FnOnce(usize) -> String,
+        ctx: &egui::Context,
+        job: impl FnOnce(&TagSource, &[TagEntry], &Path) -> Result<String, String> + Send + 'static,
+    ) {
+        let Some(source_data) = self.model.source() else {
+            return;
+        };
+        let entries = entries_for_keys(source_data, keys);
+        if entries.is_empty() {
+            self.model.warning(empty);
+            return;
+        }
+        let source = source_data.source.clone();
+        let Some(output) = (Picker::Folder { title }).pick() else {
+            return;
+        };
+        self.model.info(status(entries.len()));
+        let tx = self.tx.clone();
+        spawn_export(&tx, ctx, move || job(&source, &entries, &output));
     }
 }
 
