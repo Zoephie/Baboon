@@ -1324,6 +1324,12 @@ impl FieldEditContext<'_> {
         self.string_list_ops.extend(string_list_ops);
     }
 
+    /// The key a field's text buffers and drafts are kept under: this tag's
+    /// key and the field's path.
+    pub(in crate::app) fn buffer_key(&self, path: &str) -> String {
+        format!("{}|{path}", self.tag_key)
+    }
+
     pub(in crate::app) fn widget_id(
         &self,
         salt: impl std::hash::Hash + std::fmt::Debug,

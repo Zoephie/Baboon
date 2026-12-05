@@ -544,7 +544,7 @@ pub(in crate::app) fn draw_foundation_bounds_row(
     edit: &mut FieldEditContext<'_>,
 ) {
     let FieldRow { meta, depth, path } = row;
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let buffer_key = edit.buffer_key(path);
     let lower_key = format!("{buffer_key}|lower");
     let upper_key = format!("{buffer_key}|upper");
     let lower_id = edit.widget_id(("bounds_lower", &buffer_key));
@@ -641,7 +641,7 @@ fn draw_foundation_component_cells(
     integer_coordinates: bool,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let buffer_key = edit.buffer_key(path);
     let ids = parts
         .iter()
         .map(|(label, _)| edit.widget_id(("component", &buffer_key, label)))
@@ -1729,7 +1729,7 @@ mod tests {
                                 ("wide reference", reference, "tag reference", "reference", "tag_ref"),
                             ] {
                                 draw_foundation_value_row(ui, FieldValue { field, type_name, value: &field.value().unwrap() }, FieldRow { meta: &field_display_meta(label), depth: 0, path }, &TagNameIndex::default(), edit, None, 520.0);
-                                rects.push(ctx.read_response(edit.widget_id((widget, format!("{}|{path}", edit.tag_key)))).unwrap().rect);
+                                rects.push(ctx.read_response(edit.widget_id((widget, edit.buffer_key(path)))).unwrap().rect);
                             }
                         });
                         overflow = ui.min_rect().right() - right;
@@ -2144,7 +2144,7 @@ mod tests {
         with_test_edit_context(|edit| {
             edit.editable = editable;
             edit.group_tag = tag.group().tag;
-            let box_id = edit.widget_id(("text", &format!("{}|{}", edit.tag_key, case.path)));
+            let box_id = edit.widget_id(("text", &edit.buffer_key(case.path)));
             for events in frames {
                 if focus_box {
                     ctx.memory_mut(|memory| memory.request_focus(box_id));
@@ -2552,7 +2552,7 @@ mod tests {
                 let path = "bitmap widgets[0]/fullscreen offset";
                 let ctx = egui::Context::default();
                 with_test_edit_context(|edit| {
-                    let buffer_key = format!("{}|{path}", edit.tag_key);
+                    let buffer_key = edit.buffer_key(path);
                     let key = format!("{buffer_key}|component|x");
                     let draft = edit.buffers.draft_mut(&key, "0");
                     draft.text = text.to_owned();
