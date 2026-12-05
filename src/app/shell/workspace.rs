@@ -280,11 +280,7 @@ impl Baboon {
         action: DeferredFileAction,
         ctx: &egui::Context,
     ) {
-        ctx.memory_mut(|memory| {
-            if let Some(focused) = memory.focused() {
-                memory.surrender_focus(focused);
-            }
-        });
+        surrender_keyboard_focus(ctx);
         self.editor.deferred_file_action = Some((self.model.active_kit_id(), action));
         // It runs at the start of the next frame, which a window with
         // nothing else to do would otherwise never draw.
@@ -322,11 +318,7 @@ impl Baboon {
         // save or open them until it lands, so no shortcut or dropped file is
         // taken, and no text field keeps the keyboard.
         if self.tag_ops.folder_refactor.is_some() {
-            ctx.memory_mut(|memory| {
-                if let Some(focused) = memory.focused() {
-                    memory.surrender_focus(focused);
-                }
-            });
+            surrender_keyboard_focus(ctx);
             return;
         }
         // After the lock: the lock is an area, not a modal, and the focus it
@@ -341,11 +333,7 @@ impl Baboon {
         // commit on this pass; given up when the action is applied, after
         // the draw, the field committed a frame after the save had run.
         if shortcuts.iter().any(|action| matches!(action, AppAction::Defer(_))) {
-            ctx.memory_mut(|memory| {
-                if let Some(focused) = memory.focused() {
-                    memory.surrender_focus(focused);
-                }
-            });
+            surrender_keyboard_focus(ctx);
         }
         for action in shortcuts {
             // Opened now, before Find refreshes and draws below; applied with
