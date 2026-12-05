@@ -1050,15 +1050,11 @@ pub(in crate::app) mod tests {
         app.apply_entry_index_refresh(
             0,
             EntryIndexRefresh {
-                entries: Vec::new(),
-                changed: true,
                 added: 1,
-                updated: 0,
                 removed: 1,
-                touched: Vec::new(),
                 removed_keys: vec!["file:gone".to_owned()],
                 touched_dependencies: vec![("file:new".to_owned(), vec![target.clone()])],
-                errors: Vec::new(),
+                ..EntryIndexRefresh::changed(Vec::new())
             },
             &egui::Context::default(),
         );

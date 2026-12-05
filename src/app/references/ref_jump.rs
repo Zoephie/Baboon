@@ -500,7 +500,7 @@ mod tests {
             names: names.clone(),
             tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
             complete_scan: false,
-            ..LoadedSourceData::for_test(TagSource::LooseFolder { root: root.clone(), game: None, definitions_root: PathBuf::new() }, Vec::new())
+            ..LoadedSourceData::loose_for_test(root.clone(), Vec::new())
         });
 
         let key = app
@@ -511,17 +511,7 @@ mod tests {
         let scanned_key = scanned[0].key.clone();
         app.apply_entry_index_refresh(
             0,
-            crate::core::source::EntryIndexRefresh {
-                entries: scanned,
-                changed: true,
-                added: 0,
-                updated: 0,
-                removed: 0,
-                touched: Vec::new(),
-                removed_keys: Vec::new(),
-                touched_dependencies: Vec::new(),
-                errors: Vec::new(),
-            },
+            crate::core::source::EntryIndexRefresh::changed(scanned),
             &egui::Context::default(),
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -578,22 +568,11 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
-                root: root.clone(),
-                game: None,
-                definitions_root: PathBuf::new(),
-            },
             names,
-            game: None,
-            entries: vec![entry.clone()].into(),
             tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
             group_tree: crate::core::source::build_group_tree(std::slice::from_ref(&entry)),
-            all_entries: vec![entry.clone()].into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::loose_for_test(root.clone(), vec![entry.clone()])
         });
         app.dialogs.open(QueryResultsWindow::new(TagQueryResults {
             kit: app.model.active_kit_id(),
