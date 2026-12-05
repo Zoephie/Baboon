@@ -76,7 +76,7 @@ pub(super) fn is_hud_message_list(edit: &FieldEditContext<'_>) -> bool {
     let path = crate::app::browser::entry_rel_path(tag.entry);
     let context = EditorContext { tag: tag.tag, tag_path: &path, field_path: "" };
     let Some(list) = editors.string_references("hud_message", &context, &super::KitTags::new(tag.source)) else { return false; };
-    let normalize = |path: &str| path.trim_end_matches('\0').replace('/', "\\").to_ascii_lowercase();
+    let normalize = |path: &str| crate::core::tag_path::comparable(path.trim_end_matches('\0'));
     list.source.iter().chain(list.groups.iter().map(|group| &group.source))
         .any(|source| source.group_tag == tag.entry.group_tag && normalize(&source.path) == normalize(&path))
 }

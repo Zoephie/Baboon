@@ -149,10 +149,10 @@ pub(super) fn install_kit_subtree(
 /// either separator and any letter case on either side, as the shot
 /// variables are typed by hand.
 fn entry_ending_with<'a>(entries: &'a [TagEntry], rel: &str) -> &'a TagEntry {
-    let wanted = rel.replace('/', "\\").to_ascii_lowercase();
+    let wanted = crate::core::tag_path::comparable(rel);
     entries
         .iter()
-        .find(|entry| entry.display_path.replace('/', "\\").to_ascii_lowercase().ends_with(&wanted))
+        .find(|entry| crate::core::tag_path::comparable(&entry.display_path).ends_with(&wanted))
         .unwrap_or_else(|| panic!("{rel} is not in the kit: {:?}", entries.first().map(|entry| &entry.display_path)))
 }
 

@@ -27,7 +27,7 @@ impl MaterialKey {
     pub(in crate::app) fn new(group: u32, path: &str) -> Self {
         Self {
             group,
-            path: path.replace('/', "\\").to_ascii_lowercase(),
+            path: crate::core::tag_path::comparable(path),
         }
     }
 }
