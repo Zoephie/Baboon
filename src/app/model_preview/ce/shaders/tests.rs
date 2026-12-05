@@ -99,7 +99,7 @@ fn active_camo_links_with_its_stage() {
     let dir = crate::core::test_kits::unique_temp_dir("ce_active_camo");
     let (vertex, pixel) = (dir.join("pass.vert"), dir.join("pass.frag"));
     std::fs::write(&vertex, pass.stage.source(PASS_GLSL_VERSION)).unwrap();
-    std::fs::write(&pixel, &pass.fragment).unwrap();
+    std::fs::write(&pixel, pass.fragment.as_bytes()).unwrap();
     let output = std::process::Command::new("glslangValidator")
         .arg("-l")
         .arg(&vertex)
@@ -179,11 +179,11 @@ fn every_transparent_shader_links_with_its_stage() {
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             assert!(!passes.is_empty(), "{} has no passes", path.display());
             for pass in passes {
-                if !drawn.insert((pass.stage, pass.fragment.clone())) {
+                if !drawn.insert((pass.stage, pass.fragment.to_string())) {
                     continue;
                 }
                 std::fs::write(&vertex, pass.stage.source(PASS_GLSL_VERSION)).unwrap();
-                std::fs::write(&pixel, &pass.fragment).unwrap();
+                std::fs::write(&pixel, pass.fragment.as_bytes()).unwrap();
                 let output = std::process::Command::new("glslangValidator")
                     .arg("-l")
                     .arg(&vertex)
