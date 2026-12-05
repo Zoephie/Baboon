@@ -439,6 +439,29 @@ pub(in crate::app) struct BlockConfirm {
     pub(in crate::app) confirm_label: String,
 }
 
+impl BlockConfirm {
+    /// A confirm raised by a field render: not yet stamped with the pane's
+    /// kit and layout, which the pane does once the render returns, as the
+    /// field renderers are shared and have no kit of their own.
+    pub(in crate::app) fn unstamped(
+        tag_key: &str,
+        path: &str,
+        kind: BlockOpKind,
+        message: String,
+        confirm_label: &str,
+    ) -> Self {
+        Self {
+            kit: None,
+            opened_at: None,
+            tag_key: tag_key.to_owned(),
+            path: path.to_owned(),
+            kind,
+            message,
+            confirm_label: confirm_label.to_owned(),
+        }
+    }
+}
+
 /// A request to open a referenced tag in a new tab (from an "Open" button on
 /// a tag-reference row). Resolved against the loose-folder tags root.
 #[derive(Clone)]
