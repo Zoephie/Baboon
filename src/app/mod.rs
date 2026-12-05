@@ -100,6 +100,8 @@ use chimp::ChimpFeature;
 mod loose_fixture;
 #[cfg(test)]
 mod source_scan;
+#[cfg(test)]
+mod tests;
 use crate::core::created_tags::{CreatedTagLedger, CreatedTagRecord};
 use mods::container_write::ContainerLeaseId;
 mod help;
