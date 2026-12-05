@@ -205,9 +205,9 @@ pub(super) fn parse_runtime_string_id_table(
     if table.len() < STRING_ID_TABLE_HEADER_SIZE {
         return Err("runtime string id mapping table header is truncated".to_owned());
     }
-    let bucket_count = u32::from_le_bytes(table[0..4].try_into().unwrap()) as usize;
-    let max_entries = u32::from_le_bytes(table[4..8].try_into().unwrap()) as usize;
-    let value_size = u64::from_le_bytes(table[8..16].try_into().unwrap()) as usize;
+    let bucket_count = le_u32(table, 0) as usize;
+    let max_entries = le_u32(table, 4) as usize;
+    let value_size = le_u64(table, 8) as usize;
     if bucket_count != STRING_ID_BUCKET_COUNT
         || max_entries != STRING_ID_MAX_ENTRIES
         || value_size != STRING_ID_VALUE_SIZE
@@ -242,7 +242,7 @@ pub(super) fn parse_runtime_string_id_table(
     for bucket in 0..bucket_count {
         let bucket_offset = STRING_ID_TABLE_HEADER_SIZE + bucket * 8;
         let mut node_address =
-            u64::from_le_bytes(table[bucket_offset..bucket_offset + 8].try_into().unwrap());
+            le_u64(table, bucket_offset);
         while node_address != 0 {
             if visited.len() >= max_entries || !visited.insert(node_address) {
                 return Err("runtime string id mapping table contains a corrupt chain".to_owned());
@@ -261,19 +261,11 @@ pub(super) fn parse_runtime_string_id_table(
             {
                 return Err("runtime string id node is outside its allocation".to_owned());
             }
-            let key = u64::from_le_bytes(table[node_offset..node_offset + 8].try_into().unwrap());
+            let key = le_u64(table, node_offset);
             let id = u32::try_from(key)
                 .map_err(|_| "runtime string id mapping key exceeds 32 bits".to_owned())?;
-            node_address = u64::from_le_bytes(
-                table[node_offset + 0x10..node_offset + 0x18]
-                    .try_into()
-                    .unwrap(),
-            );
-            let storage_offset = u32::from_le_bytes(
-                table[node_offset + 0x18..node_offset + 0x1c]
-                    .try_into()
-                    .unwrap(),
-            );
+            node_address = le_u64(table, node_offset + 0x10);
+            let storage_offset = le_u32(table, node_offset + 0x18);
             let name = string_id_storage_name(storage, storage_offset).map_err(|error| {
                 let offset = storage_offset as usize;
                 let preview = storage
