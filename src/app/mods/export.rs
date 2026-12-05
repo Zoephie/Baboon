@@ -626,7 +626,7 @@ impl Model {
             .filter(|&kit_index| !replaced.contains(&self.kits[kit_index].id))
             .filter(|&kit_index| {
                 self.kits[kit_index].source.as_ref().is_some_and(|source| {
-                    matches!(source.source, TagSource::IoStoreContainerSet { .. })
+                    source.source.is_container_set()
                         && crate::core::tag_key::path_within(directory, source.source.root_path())
                 })
             })

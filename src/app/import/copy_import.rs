@@ -14,7 +14,7 @@ use crate::core::kit_import::{
     self, Clash, Incoming, ReferenceCheck, SourceLayout, SourceTag,
 };
 use crate::core::recovery::{self, RecoveryOrigin};
-use crate::core::tag_key::{file_entry_key, key_identity};
+use crate::core::tag_key::{file_entry_key, key_identity, path_identity, path_within, rel_within};
 use std::collections::BTreeSet;
 use crate::app::shell::{FolderRefactorProgress, FolderRefactorUiState};
 use crate::app::tag_ops::folder_merge_review::MergeControl;
@@ -264,7 +264,7 @@ pub(in crate::app) struct ReviewLookups {
 impl CopyReview {
     pub(in crate::app) fn lookups(&self) -> &ReviewLookups {
         self.lookups.get_or_init(|| ReviewLookups {
-            ported: self.items.iter().map(|item| key_identity(&item.source.to_string_lossy())).collect(),
+            ported: self.items.iter().map(|item| path_identity(&item.source)).collect(),
             item_by_id: self
                 .items
                 .iter()
@@ -640,10 +640,7 @@ pub(in crate::app) fn known_tags_roots(model: &Model) -> Vec<PathBuf> {
             .map(crate::app::kits::profile_tags_folder_checked),
     );
     roots.extend(model.kits.iter().filter_map(|kit| {
-        match kit.source.as_ref().map(|source| &source.source) {
-            Some(TagSource::LooseFolder { root, .. }) => Some(root.clone()),
-            _ => None,
-        }
+        kit.source.as_ref()?.source.loose_root().map(Path::to_path_buf)
     }));
     roots
 }
@@ -731,9 +728,22 @@ impl Baboon {
         self.spawn_job(
             move || WorkerMessage::CopyImportChecked {
                 result: check_copy_import_job(
-                    &picked, is_folder, &destination, &kit_root, &roots, &names, game,
-                    include_missing, place, unconverted.as_ref(), &left_out, &left_missing,
-                    &job_stop, &source_scan,
+                    &CopyCheckRequest {
+                        picked: &picked,
+                        is_folder,
+                        destination: &destination,
+                        kit_root: &kit_root,
+                        known_roots: &roots,
+                        names: &names,
+                        game,
+                        include_missing,
+                        place,
+                        unconverted: unconverted.as_ref(),
+                        left_out: &left_out,
+                        left_missing: &left_missing,
+                    },
+                    &job_stop,
+                    &source_scan,
                 ),
                 key,
             },
@@ -915,12 +925,10 @@ impl Baboon {
                     return WorkerMessage::CopyImportFinished(Err(changed));
                 }
                 WorkerMessage::CopyImportFinished(apply_copy_import(
-                    &root,
+                    CopyTarget { root: &root, game, recovery: &recovery },
                     planned,
                     &reviewed,
                     &groups,
-                    game,
-                    &recovery,
                     &|| job_cancel.cancelled(),
                     &|phase, progress| {
                         let _ = progress_tx.send(WorkerMessage::FolderRefactorProgress(
@@ -1157,12 +1165,8 @@ impl Baboon {
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
             return;
         };
-        let root = dialog.target_tags_root.to_string_lossy().into_owned();
-        let picked_text = picked.to_string_lossy().into_owned();
-        let (root_key, picked_key) = (key_identity(&root), key_identity(&picked_text));
-        if picked_key == root_key || picked_key.starts_with(&format!("{root_key}\\")) {
-            let rel = picked_text[root.len()..].trim_start_matches(['\\', '/']);
-            dialog.destination_rel = tag_path::relative_tag_path(Path::new(rel));
+        if let Some(rel) = rel_within(picked, &dialog.target_tags_root) {
+            dialog.destination_rel = rel;
             dialog.destination_touched = true;
             dialog.error = None;
             return;
@@ -1386,6 +1390,24 @@ fn stopped_fix_message(fixed: usize, tags: usize, error: &str) -> String {
     )
 }
 
+/// What a Port Tags check looks at: the picked file or folder, where in the
+/// kit it goes, the kit and the roots a source can sit under, and the
+/// review's choices so far. [`check_copy_import_job`] explains each.
+struct CopyCheckRequest<'a> {
+    picked: &'a Path,
+    is_folder: bool,
+    destination: &'a str,
+    kit_root: &'a Path,
+    known_roots: &'a [PathBuf],
+    names: &'a TagNameIndex,
+    game: Option<GameId>,
+    include_missing: bool,
+    place: IncludePlace,
+    unconverted: Option<&'a super::port_convert::SourceCandidates>,
+    left_out: &'a HashSet<String>,
+    left_missing: &'a HashSet<String>,
+}
+
 /// Find the source's tags and what each meets in the kit, and the tags
 /// they reference that the source has: ported too with `include_missing`,
 /// where `place` says.
@@ -1394,32 +1416,28 @@ fn stopped_fix_message(fixed: usize, tags: usize, error: &str) -> String {
 /// the picked tags unticked on All Tags, and `left_missing` the missing ones
 /// unticked under an Include option (identity keys of source paths): neither
 /// is ported, and a ticked tag's references to them count as missing.
-#[allow(clippy::too_many_arguments)]
 fn check_copy_import_job(
-    picked: &Path,
-    is_folder: bool,
-    destination: &str,
-    kit_root: &Path,
-    known_roots: &[PathBuf],
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    include_missing: bool,
-    place: IncludePlace,
-    unconverted: Option<&super::port_convert::SourceCandidates>,
-    left_out: &HashSet<String>,
-    left_missing: &HashSet<String>,
+    request: &CopyCheckRequest<'_>,
     stop: &AtomicBool,
     source_scan: &std::sync::Mutex<Option<SourceScan>>,
 ) -> Result<CopyCheck, String> {
+    let &CopyCheckRequest {
+        picked,
+        is_folder,
+        destination,
+        kit_root,
+        known_roots,
+        names,
+        game,
+        include_missing,
+        place,
+        unconverted,
+        left_out,
+        left_missing,
+    } = request;
     let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
     let layout = kit_import::source_layout(picked, known_roots);
-    let comparable = |path: &Path| key_identity(&path.to_string_lossy());
-    let kit_key = comparable(kit_root);
-    let picked_key = comparable(&layout.picked);
-    if picked_key == kit_key
-        || picked_key.starts_with(&format!("{kit_key}\\"))
-        || kit_key.starts_with(&format!("{picked_key}\\"))
-    {
+    if path_within(&layout.picked, kit_root) || path_within(kit_root, &layout.picked) {
         return Err("These tags are already in this kit. Use Copy or Move to put them somewhere else in it.".into());
     }
     let files: Vec<PathBuf> = if is_folder {
@@ -1818,21 +1836,27 @@ fn alongside_path(rel: &str, folder: &str) -> String {
     kept.into_iter().chain(std::iter::once(name)).collect::<Vec<_>>().join(&tag_path::SEPARATOR.to_string())
 }
 
+/// The kit a port copies into: its tags folder, its game, and where the
+/// journal that can undo the copy is kept (or why there is none).
+struct CopyTarget<'a> {
+    root: &'a Path,
+    game: Option<GameId>,
+    recovery: &'a Result<(PathBuf, RecoveryOrigin), String>,
+}
+
 /// Copy the planned tags in and fix the references between them for where
 /// they landed, all in one journal: a failure or `cancelled` puts the kit
 /// back as it was. The journal is kept afterwards, for Undo Import.
 /// `progress` hears what it is doing and how far through it is, from 0 to 1.
-#[allow(clippy::too_many_arguments)]
 fn apply_copy_import(
-    root: &Path,
+    target: CopyTarget<'_>,
     planned: kit_import::ImportPlan,
     reviewed: &[(PathBuf, disk::Fingerprint)],
     groups: &HashMap<PathBuf, u32>,
-    game: Option<GameId>,
-    recovery: &Result<(PathBuf, RecoveryOrigin), String>,
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(String, f32),
 ) -> Result<CopyImportDone, String> {
+    let CopyTarget { root, game, recovery } = target;
     for (path, info) in reviewed {
         if !disk::fingerprint(path).is_ok_and(|now| now.same_contents(info)) {
             return Err(format!(
@@ -2141,18 +2165,20 @@ mod tests {
         let layout = kit_import::source_layout(&source.path("objects\\props"), std::slice::from_ref(&source.root));
         let names = source.names();
         let checked = check_copy_import_job(
-            &layout.picked,
-            true,
-            "objects\\props",
-            &destination.root,
-            std::slice::from_ref(&source.root),
-            &names,
-            Some(GameId::Halo3),
-            false,
-            IncludePlace::Matching,
-            None,
-            &HashSet::new(),
-            &HashSet::new(),
+            &CopyCheckRequest {
+                picked: &layout.picked,
+                is_folder: true,
+                destination: "objects\\props",
+                kit_root: &destination.root,
+                known_roots: std::slice::from_ref(&source.root),
+                names: &names,
+                game: Some(GameId::Halo3),
+                include_missing: false,
+                place: IncludePlace::Matching,
+                unconverted: None,
+                left_out: &HashSet::new(),
+                left_missing: &HashSet::new(),
+            },
             &AtomicBool::new(true),
             &std::sync::Mutex::new(None),
         );
@@ -2191,18 +2217,20 @@ mod tests {
         let scan = std::sync::Mutex::new(None);
         let check = |left_out: &HashSet<String>| {
             check_copy_import_job(
-                &layout.picked,
-                true,
-                "objects\\props",
-                &destination.root,
-                std::slice::from_ref(&source.root),
-                &names,
-                Some(GameId::Halo3),
-                false,
-                IncludePlace::Matching,
-                None,
-                left_out,
-                &HashSet::new(),
+                &CopyCheckRequest {
+                    picked: &layout.picked,
+                    is_folder: true,
+                    destination: "objects\\props",
+                    kit_root: &destination.root,
+                    known_roots: std::slice::from_ref(&source.root),
+                    names: &names,
+                    game: Some(GameId::Halo3),
+                    include_missing: false,
+                    place: IncludePlace::Matching,
+                    unconverted: None,
+                    left_out,
+                    left_missing: &HashSet::new(),
+                },
                 &AtomicBool::new(false),
                 &scan,
             )
@@ -2235,18 +2263,20 @@ mod tests {
         let layout = kit_import::source_layout(&source.path("objects\\props"), std::slice::from_ref(&source.root));
         let names = source.names();
         let items = check_copy_import_job(
-            &layout.picked,
-            true,
-            "mods\\props",
-            &destination.root,
-            std::slice::from_ref(&source.root),
-            &names,
-            Some(GameId::Halo3),
-            false,
-            IncludePlace::Matching,
-            None,
-            &HashSet::new(),
-            &HashSet::new(),
+            &CopyCheckRequest {
+                picked: &layout.picked,
+                is_folder: true,
+                destination: "mods\\props",
+                kit_root: &destination.root,
+                known_roots: std::slice::from_ref(&source.root),
+                names: &names,
+                game: Some(GameId::Halo3),
+                include_missing: false,
+                place: IncludePlace::Matching,
+                unconverted: None,
+                left_out: &HashSet::new(),
+                left_missing: &HashSet::new(),
+            },
             &AtomicBool::new(false),
             &std::sync::Mutex::new(None),
         )
@@ -2257,12 +2287,10 @@ mod tests {
         let groups = items.iter().map(|item| (item.source.clone(), item.group_tag)).collect();
         let heard = std::cell::RefCell::new(Vec::new());
         apply_copy_import(
-            &destination.root,
+            CopyTarget { root: &destination.root, game: Some(GameId::Halo3), recovery: &Err("no recovery needed".into()) },
             planned,
             &[],
             &groups,
-            Some(GameId::Halo3),
-            &Err("no recovery needed".into()),
             &|| false,
             &|phase, progress| heard.borrow_mut().push((phase, progress)),
         )
@@ -2461,18 +2489,20 @@ mod tests {
         let layout = kit_import::source_layout(&source.path("objects\\props"), std::slice::from_ref(&source.root));
         let names = source.names();
         let items = check_copy_import_job(
-            &layout.picked,
-            true,
-            "objects\\props",
-            &destination.root,
-            std::slice::from_ref(&source.root),
-            &names,
-            Some(GameId::Halo3),
-            false,
-            IncludePlace::Matching,
-            None,
-            &HashSet::new(),
-            &HashSet::new(),
+            &CopyCheckRequest {
+                picked: &layout.picked,
+                is_folder: true,
+                destination: "objects\\props",
+                kit_root: &destination.root,
+                known_roots: std::slice::from_ref(&source.root),
+                names: &names,
+                game: Some(GameId::Halo3),
+                include_missing: false,
+                place: IncludePlace::Matching,
+                unconverted: None,
+                left_out: &HashSet::new(),
+                left_missing: &HashSet::new(),
+            },
             &AtomicBool::new(false),
             &std::sync::Mutex::new(None),
         )
@@ -2483,12 +2513,10 @@ mod tests {
         let groups = items.iter().map(|item| (item.source.clone(), item.group_tag)).collect();
         let calls = std::cell::Cell::new(0);
         let error = apply_copy_import(
-            &destination.root,
+            CopyTarget { root: &destination.root, game: Some(GameId::Halo3), recovery: &Err("no recovery needed".into()) },
             planned,
             &[],
             &groups,
-            Some(GameId::Halo3),
-            &Err("no recovery needed".into()),
             // Let the first tag through, then cancel.
             &|| {
                 calls.set(calls.get() + 1);

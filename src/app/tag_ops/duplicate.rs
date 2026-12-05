@@ -419,17 +419,10 @@ fn container_rel_to_package_path_for_duplicate(rel: &str) -> Result<String, Stri
     Ok(format!("/Game/{}", super::strip_content_root(no_extension)))
 }
 
-fn strip_prefix_case_insensitive<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    value
-        .get(..prefix.len())
-        .filter(|candidate| candidate.eq_ignore_ascii_case(prefix))
-        .map(|_| &value[prefix.len()..])
-}
-
 fn container_logical_path(rel_path: &str) -> Option<String> {
-    let after = strip_prefix_case_insensitive(rel_path, "Meteorite/Content/Tags/")
-        .or_else(|| strip_prefix_case_insensitive(rel_path, "Tags/"))
-        .or_else(|| strip_prefix_case_insensitive(rel_path, "Meteorite/Content/"))?;
+    let after = super::strip_prefix_ignore_ascii_case(rel_path, "Meteorite/Content/Tags/")
+        .or_else(|| super::strip_prefix_ignore_ascii_case(rel_path, "Tags/"))
+        .or_else(|| super::strip_prefix_ignore_ascii_case(rel_path, "Meteorite/Content/"))?;
     let source_file = after.rsplit('/').next()?;
     let (tag_name, _group_longname) = parse_ublock_stem(source_file)?;
     let directory = after.rsplit_once('/').map_or("", |(directory, _)| directory);

@@ -202,7 +202,7 @@ impl Baboon {
     /// (the OS refused one) the focus check still catches changes.
     pub(in crate::app) fn start_folder_watch(&mut self, index: usize) {
         let kit = &mut self.model.kits[index];
-        let Some(TagSource::LooseFolder { root, .. }) = kit.source.as_ref().map(|source| &source.source) else {
+        let Some(root) = kit.source.as_ref().and_then(|source| source.source.loose_root()) else {
             return;
         };
         let ctx = self.egui_ctx.clone();
@@ -229,7 +229,7 @@ impl Baboon {
         let Some(source) = kit.source.as_ref() else {
             return;
         };
-        if !matches!(source.source, TagSource::LooseFolder { .. }) {
+        if !source.source.is_loose_folder() {
             return;
         }
         // Held documents (a Material Editor's shaders) are checked as tabs are.

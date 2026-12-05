@@ -164,9 +164,7 @@ mod tests {
     }
 
     fn trim_group(display_path: &str) -> &str {
-        display_path
-            .rsplit_once('.')
-            .map_or(display_path, |(p, _)| p)
+        crate::core::tag_path::without_extension(display_path)
     }
 
     /// The tree alone, without the two header lines.

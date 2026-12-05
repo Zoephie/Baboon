@@ -319,11 +319,7 @@ impl Model {
     /// A specific kit's loose tags root. Background work has to name its kit:
     /// the one it started in may no longer be the focused one when it lands.
     pub(in crate::app) fn loaded_tags_root_for(&self, kit: usize) -> Option<PathBuf> {
-        let TagSource::LooseFolder { root, .. } = &self.kits.get(kit)?.source.as_ref()?.source
-        else {
-            return None;
-        };
-        Some(root.clone())
+        self.kits.get(kit)?.source.as_ref()?.source.loose_root().map(Path::to_path_buf)
     }
 
     /// The entry of the active kit's selected tag. Poke Current Tag's menu

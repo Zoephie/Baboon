@@ -123,7 +123,7 @@ mod tests {
     }
 
     fn text_paths(list: &StringList, language: Option<usize>, stem: &str, path: &Path) -> Vec<(usize, PathBuf)> {
-        transfer_paths(list, language, stem, Path::new("strings"), path, None, None, text_options(None)).unwrap()
+        transfer_paths(list, language, super::string_transfer::TransferTag { stem, relative: Path::new("strings") }, path, None, None, text_options(None)).unwrap()
     }
 
     fn plan(list: &StringList, paths: &[(usize, PathBuf)], mode: ImportMode, syntax: &TextSyntax) -> Result<StringImportPlan, String> {

@@ -240,16 +240,16 @@ mod tests {
         let root = crate::core::test_kits::unique_temp_dir("empty-folder-rename");
         fs::create_dir_all(root.join("old/nested")).unwrap();
         let (tx, _rx) = mpsc::channel();
-        let result = run_folder_refactor_job(
-            &root.clone(),
-            std::path::Path::new("old"),
-            &root,
-            Some("new"),
-            true,
+        let result = run_folder_refactor_job_inner(
+            RefactorSnapshot {
+                root: &root.clone(),
+                names: &TagNameIndex::default(),
+                game: None,
+                all_entries: Vec::new(),
+                reverse_dependencies: None,
+            },
+            FolderMove { rel_path: std::path::Path::new("old"), destination_parent: &root, new_name: Some("new"), move_folder: true },
             "Renaming",
-            &TagNameIndex::default(),
-            None,
-            Vec::new(),
             None,
             &tx,
         );
@@ -402,16 +402,16 @@ mod tests {
         let names = TagNameIndex::load_game(&locate_definitions_root(), GameId::from_id(game).unwrap()).unwrap();
         let (tx, _rx) = mpsc::channel();
         let rel = PathBuf::from(vehicle).join(folder);
-        let done = run_folder_refactor_job(
-            &root.clone(),
-            &rel,
-            &root.join(vehicle),
-            Some(&format!("{folder}_renamed")),
-            true,
+        let done = run_folder_refactor_job_inner(
+            RefactorSnapshot {
+                root: &root.clone(),
+                names: &names,
+                game: GameId::from_id(game),
+                all_entries: Vec::new(),
+                reverse_dependencies: None,
+            },
+            FolderMove { rel_path: &rel, destination_parent: &root.join(vehicle), new_name: Some(&format!("{folder}_renamed")), move_folder: true },
             "Renaming",
-            &names,
-            GameId::from_id(game),
-            Vec::new(),
             None,
             &tx,
         )

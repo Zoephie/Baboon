@@ -142,11 +142,10 @@ impl Baboon {
             self.model.status = "Command line: the editing-kit source did not load".to_owned();
             return;
         };
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        let Some(root) = source.source.loose_root().map(Path::to_path_buf) else {
             self.model.status = "Command line: the selected source is not a loose editing kit".to_owned();
             return;
         };
-        let root = root.clone();
         let names = source.names.clone();
         let resolved = match resolve_launch_tag_entries(&root, &requested, &names) {
             Ok(resolved) => resolved,

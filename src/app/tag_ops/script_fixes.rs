@@ -374,17 +374,17 @@ mod tests {
 
     fn rename_folder(kit: &LooseKit) -> Result<crate::app::shell::FolderRefactorFinished, String> {
         let (tx, _rx) = mpsc::channel();
-        run_folder_refactor_job(
-            &kit.root.clone(),
-            &PathBuf::from("objects/characters/grunt"),
-            &kit.path("objects/characters"),
-            Some("grunt_v2"),
-            true,
+        run_folder_refactor_job_inner(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo2),
+                all_entries: kit.entries(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            FolderMove { rel_path: &PathBuf::from("objects/characters/grunt"), destination_parent: &kit.path("objects/characters"), new_name: Some("grunt_v2"), move_folder: true },
             "Renaming folder",
-            &kit.names(),
-            Some(GameId::Halo2),
-            kit.entries(),
-            Some(kit.index()),
+            None,
             &tx,
         )
     }
@@ -393,15 +393,18 @@ mod tests {
     fn moving_one_tag_fixes_the_paths_that_mean_it_in_data_and_the_scenario() {
         let kit = kit("script-fixes-move-tag");
         let (tx, _rx) = mpsc::channel();
-        let done = run_tag_rename_job(
-            &kit.root.clone(),
+        let done = run_tag_rename_job_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo2),
+                all_entries: kit.entries(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            None,
             &entry(&kit, "objects/characters/grunt/grunt.biped"),
             COVENANT,
             "Moving tag".into(),
-            &kit.names(),
-            Some(GameId::Halo2),
-            kit.entries(),
-            Some(kit.index()),
             &tx,
         )
         .unwrap();
@@ -478,16 +481,15 @@ mod tests {
             control: std::sync::Arc::new(super::super::folder_merge_review::MergeControl::default()),
             data: None,
         };
-        let done = folder_merge_ops::run_renames(
-            &kit.root.clone(),
-            &[(
-                kit.path("objects/characters/grunt"),
-                kit.path("objects/characters/grunt_v2"),
-            )],
-            &kit.names(),
-            Some(GameId::Halo2),
-            kit.entries(),
-            Some(kit.index()),
+        let done = folder_merge_ops::run_renames_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo2),
+                all_entries: kit.entries(),
+                reverse_dependencies: Some(kit.index()),
+            },
+            &[( kit.path("objects/characters/grunt"), kit.path("objects/characters/grunt_v2"), )],
             &context,
             &tx,
         )

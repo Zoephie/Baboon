@@ -176,7 +176,7 @@ impl Baboon {
             return false;
         }
         let loose_root = self.model.kits[kit_index].source.as_ref().and_then(|source| {
-            if let TagSource::LooseFolder { root, .. } = &source.source { Some(root.clone()) } else { None }
+            source.source.loose_root().map(Path::to_path_buf)
         });
         if let Some(root) = loose_root {
             let result = (|| -> Result<_, String> {

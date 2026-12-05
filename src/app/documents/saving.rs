@@ -227,7 +227,7 @@ pub(in crate::app) fn register_saved_copy_in_loaded_source(
     source: &mut LoadedSourceData,
     path: &Path,
 ) -> Result<Option<TagEntry>, String> {
-    let TagSource::LooseFolder { root, .. } = &source.source else {
+    let Some(root) = source.source.loose_root() else {
         return Ok(None);
     };
     let Some(path) = crate::core::source::path_on_root(root, path)
@@ -302,7 +302,7 @@ fn clean_file_name(display_path: &str) -> String {
     let mut name = tag_path::name(display_path)
         .trim()
         .to_owned();
-    name.retain(|ch| !matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'));
+    name.retain(|ch| !crate::app::kits::is_windows_invalid_file_char(ch));
     if name.is_empty() {
         "tag".to_owned()
     } else {
@@ -666,8 +666,8 @@ impl Baboon {
         let Some(source) = self.source_mut() else {
             return;
         };
-        if let (TagSource::LooseFolder { root, .. }, Some(game)) =
-            (&source.source, source.game.map(GameId::as_str))
+        if let (Some(root), Some(game)) =
+            (source.source.loose_root(), source.game.map(GameId::as_str))
             && !source.all_entries.is_empty()
             && let Err(error) = crate::core::source::upsert_entry_with_dependencies(
                 game,

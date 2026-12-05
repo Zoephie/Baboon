@@ -127,10 +127,12 @@ pub(in crate::app) fn run(
     context: &MergeContext,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
-    // What `run_many` does for a batch that is not an item review.
+    // What `run_many_in` does for a batch that is not an item review.
     run_batch(snapshot, &[(source, destination)], moving, label, context, tx, BatchMode::Summary)
 }
 
+/// [`run_many_in`] for a caller that has not captured a [`RefactorSnapshot`].
+/// Kept for the browser's bulk Move and Copy until they build one.
 pub(in crate::app) fn run_many(
     root: &Path,
     roots: &[(PathBuf, PathBuf)],
@@ -142,17 +144,9 @@ pub(in crate::app) fn run_many(
     previous_index: Option<ReverseDependencyIndex>,
     context: &MergeContext,
     tx: &Sender<WorkerMessage>,
-    // Items picked in the browser: a move is reviewed in the Move Selected
-    // Items? window, with the references it fixes; a copy asks only about
-    // clashes.
     items_review: bool,
 ) -> Result<FolderRefactorFinished, String> {
-    let mode = match (items_review, moving) {
-        (true, true) => BatchMode::ItemsReview,
-        (true, false) => BatchMode::ItemsCopy,
-        (false, _) => BatchMode::Summary,
-    };
-    run_batch(
+    run_many_in(
         RefactorSnapshot {
             root,
             names,
@@ -165,8 +159,29 @@ pub(in crate::app) fn run_many(
         label,
         context,
         tx,
-        mode,
+        items_review,
     )
+}
+
+/// Move or copy every `(source, destination)` in `roots` as one batch.
+pub(in crate::app) fn run_many_in(
+    snapshot: RefactorSnapshot<'_>,
+    roots: &[(PathBuf, PathBuf)],
+    moving: bool,
+    label: &str,
+    context: &MergeContext,
+    tx: &Sender<WorkerMessage>,
+    // Items picked in the browser: a move is reviewed in the Move Selected
+    // Items? window, with the references it fixes; a copy asks only about
+    // clashes.
+    items_review: bool,
+) -> Result<FolderRefactorFinished, String> {
+    let mode = match (items_review, moving) {
+        (true, true) => BatchMode::ItemsReview,
+        (true, false) => BatchMode::ItemsCopy,
+        (false, _) => BatchMode::Summary,
+    };
+    run_batch(snapshot, roots, moving, label, context, tx, mode)
 }
 
 /// How a batch is reviewed before it changes files.
@@ -185,8 +200,8 @@ enum BatchMode {
     Renaming { same_folder: bool },
 }
 
-/// Rename is collision-strict: a reviewed name is never silently merged,
-/// overwritten or suffixed by a conflict choice.
+/// [`run_renames_in`] for a caller that has not captured a
+/// [`RefactorSnapshot`]. Kept for Bulk Rename until it builds one.
 pub(in crate::app) fn run_renames(
     root: &Path,
     roots: &[(PathBuf, PathBuf)],
@@ -197,7 +212,7 @@ pub(in crate::app) fn run_renames(
     context: &MergeContext,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
-    run_batch(
+    run_renames_in(
         RefactorSnapshot {
             root,
             names,
@@ -205,6 +220,22 @@ pub(in crate::app) fn run_renames(
             all_entries: previous_entries,
             reverse_dependencies: previous_index,
         },
+        roots,
+        context,
+        tx,
+    )
+}
+
+/// Rename is collision-strict: a reviewed name is never silently merged,
+/// overwritten or suffixed by a conflict choice.
+pub(in crate::app) fn run_renames_in(
+    snapshot: RefactorSnapshot<'_>,
+    roots: &[(PathBuf, PathBuf)],
+    context: &MergeContext,
+    tx: &Sender<WorkerMessage>,
+) -> Result<FolderRefactorFinished, String> {
+    run_batch(
+        snapshot,
         roots,
         true,
         "Renaming Items",
@@ -389,10 +420,8 @@ fn run_batch(
         send_folder_refactor_progress(tx, label, "Scanning folders and checking references", None);
         let inventory = Inventory::scan_many(roots, &cancelled)?;
         let (all_before, mut index, mut index_changes) =
-            refactor::prepare_tag_refactor_index_cancellable(
-                root,
+            refactor::prepare_refactor_index(
                 &source_kind,
-                game,
                 names,
                 &previous_entries,
                 previous_index.take(),
@@ -1376,29 +1405,18 @@ mod tests {
                 }
             }
         });
-        let result = run_many(
-            &kit.root.clone(),
+        let result = run_many_in(
+            RefactorSnapshot {
+                root: &kit.root.clone(),
+                names: &kit.names(),
+                game: Some(GameId::Halo3),
+                all_entries: entries,
+                reverse_dependencies: Some(kit.index()),
+            },
             &[(kit.path("objects/props"), kit.path("moved/props"))],
             true,
             "Moving Items",
-            &kit.names(),
-            Some(GameId::Halo3),
-            entries,
-            Some(kit.index()),
-            &MergeContext {
-                recovery: Ok((
-                    kit.base.join("recovery"),
-                    RecoveryOrigin {
-                        source: recovery::RecoverySource::TagsFolder,
-                        tags_root: kit.root.clone(),
-                        game: Some(kit.game.into()),
-                        kit_id: None,
-                        kit_name: None,
-                    },
-                )),
-                control: Arc::new(MergeControl::default()),
-                data: None,
-            },
+            &MergeContext { recovery: Ok(( kit.base.join("recovery"), RecoveryOrigin { source: recovery::RecoverySource::TagsFolder, tags_root: kit.root.clone(), game: Some(kit.game.into()), kit_id: None, kit_name: None, }, )), control: Arc::new(MergeControl::default()), data: None, },
             &tx,
             true,
         );

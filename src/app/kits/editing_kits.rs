@@ -818,11 +818,9 @@ pub(in crate::app) fn safe_custom_icon_relative_path(path: &Path) -> bool {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
 }
 
-/// Whether Windows reserves `name` for a device; see
-/// [`crate::core::tag_path::is_windows_device_name`], the one copy of the rule.
-pub(in crate::app) fn is_windows_reserved_name(name: &str) -> bool {
-    crate::core::tag_path::is_windows_device_name(name)
-}
+/// Whether Windows reserves `name` for a device: the engine's one copy of
+/// the rule.
+pub(in crate::app) use blam_tags::paths::is_windows_reserved_name;
 
 /// Whether Windows refuses `c` anywhere in a file name: the path separators,
 /// the drive colon and the wildcard and redirection characters. Control

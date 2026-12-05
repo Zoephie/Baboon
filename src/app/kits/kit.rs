@@ -382,7 +382,7 @@ impl Baboon {
         let closing_campaign_evolved = self.model.kits[index]
             .source
             .as_ref()
-            .is_some_and(|source| matches!(&source.source, TagSource::IoStoreContainerSet { .. }));
+            .is_some_and(|source| source.source.is_container_set());
         if closing_campaign_evolved {
             self.reset_runtime_poke_source_state();
         }

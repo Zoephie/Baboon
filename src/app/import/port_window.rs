@@ -21,7 +21,7 @@ use crate::core::folder_merge::Choice;
 use crate::core::game::GameFacts;
 use crate::core::kit_import::Clash;
 use crate::core::tag_path_completion::Wanted;
-use crate::core::tag_key::key_identity;
+use crate::core::tag_key::path_identity;
 
 const ROW_HEIGHT: f32 = 28.0;
 /// The space between the window's sections, across and down.
@@ -315,7 +315,7 @@ fn kit_box(
 ) -> Option<OtherKit> {
     let mut picked = None;
     let same = |a: &Path, b: &Path| {
-        key_identity(&a.to_string_lossy()) == key_identity(&b.to_string_lossy())
+        path_identity(a) == path_identity(b)
     };
     let response = ui.add_enabled_ui(enabled, |ui| {
         let icon = chosen.and_then(|_| game_icon(ui, game));
@@ -415,17 +415,6 @@ fn path_row(
     .inner
 }
 
-/// `path` inside the tags folder `kit`, as a tag path; `None` outside it.
-fn rel_in_kit(kit: &Path, path: &str) -> Option<String> {
-    let root = kit.to_string_lossy();
-    let (root_key, key) = (key_identity(&root), key_identity(path));
-    if key == root_key {
-        return Some(String::new());
-    }
-    key.starts_with(&format!("{root_key}\\"))
-        .then(|| path.get(root.len()..).unwrap_or_default().trim_start_matches(['\\', '/']).replace('/', "\\"))
-}
-
 /// Change where the Source picks from. A path the new mode can show is
 /// kept; otherwise the source is cleared.
 fn switch_source(dialog: &mut TagImportDialog, cx: &Ctx, to: PortFrom, action: &mut Option<ImportDialogAction>) {
@@ -489,7 +478,7 @@ fn source_panel(
         let kits = game.map(|game| port_source_kits(cx.model, game)).unwrap_or_default();
         let chosen_kit = dialog.source_kit.as_deref().and_then(|tags| {
             kits.iter()
-                .find(|kit| key_identity(&kit.tags.to_string_lossy()) == key_identity(&tags.to_string_lossy()))
+                .find(|kit| path_identity(&kit.tags) == path_identity(&tags))
         });
         let chosen = dialog.source_kit.as_deref().map(|tags| {
             let name = chosen_kit.map_or_else(|| tags.display().to_string(), |kit| kit.name.clone());
@@ -552,7 +541,7 @@ fn source_panel(
         let input = normalize_import_input(&dialog.source_input);
         let typing = ui.ctx().memory(|memory| memory.has_focus(edit_id));
         if !typing && !input.is_empty() {
-            match rel_in_kit(&kit, &input) {
+            match crate::core::tag_key::rel_within(Path::new(&input), &kit) {
                 Some(rel) => dialog.source_rel = rel,
                 None => {
                     dialog.port_from = PortFrom::Folder;
@@ -561,11 +550,8 @@ fn source_panel(
             }
         }
         let open_kit = cx.model.kits.iter().position(|open| {
-            open.source.as_ref().is_some_and(|source| match &source.source {
-                TagSource::LooseFolder { root, .. } => {
-                    key_identity(&root.to_string_lossy()) == key_identity(&kit.to_string_lossy())
-                }
-                _ => false,
+            open.source.as_ref().and_then(|source| source.source.loose_root()).is_some_and(|root| {
+                path_identity(root) == path_identity(&kit)
             })
         });
         let completion = open_kit
@@ -714,8 +700,8 @@ fn destination_panel(
     let this_name = kits
         .iter()
         .find(|kit| {
-            key_identity(&kit.tags.to_string_lossy())
-                == key_identity(&dialog.target_tags_root.to_string_lossy())
+            path_identity(&kit.tags)
+                == path_identity(&dialog.target_tags_root)
         })
         .map(|kit| kit.name.clone())
         .or_else(|| {
@@ -853,7 +839,7 @@ fn routed_line(dialog: &TagImportDialog) -> Option<String> {
         .filter(|row| {
             row.output
                 .as_ref()
-                .is_none_or(|output| ported.contains(&key_identity(&output.to_string_lossy())))
+                .is_none_or(|output| ported.contains(&path_identity(&output)))
         })
         .collect();
     if routed.is_empty() {
@@ -1050,26 +1036,22 @@ fn draw_review(
                     ui,
                     &mut header,
                     review,
-                    &all_ticks,
-                    names,
-                    game,
-                    busy,
-                    &mut toggles,
+                    BoxCx { names, game, busy },
+                    TickRows { ticks: &all_ticks, toggles: &mut toggles },
                     &mut tick_all,
                 ),
                 (PortTab::MissingReferences, Some(review)) => missing_box(
                     ui,
                     &mut header,
-                    &mut copy.include_missing,
-                    &mut copy.include_place,
-                    &mut copy.missing_chosen,
+                    MissingChoice {
+                        include: &mut copy.include_missing,
+                        place: &mut copy.include_place,
+                        answered: &mut copy.missing_chosen,
+                    },
                     review,
                     copy.staged.as_ref(),
-                    names,
-                    game,
-                    busy,
-                    &missing_ticks,
-                    &mut missing_toggles,
+                    BoxCx { names, game, busy },
+                    TickRows { ticks: &missing_ticks, toggles: &mut missing_toggles },
                 ),
                 (PortTab::Conflicts, Some(review)) => conflicts_box(
                     ui,
@@ -1245,7 +1227,7 @@ fn ported_losses<'a>(staged: &'a Staged, include: bool, ported: &HashSet<String>
         .filter(|row| {
             row.output
                 .as_ref()
-                .is_none_or(|output| ported.contains(&key_identity(&output.to_string_lossy())))
+                .is_none_or(|output| ported.contains(&path_identity(&output)))
         })
         .collect()
 }
@@ -1281,21 +1263,43 @@ fn tick_row(ui: &mut Ui, ticked: &mut bool, enabled: bool, rest: impl FnOnce(&mu
     changed
 }
 
+/// What every review box draws with: the kit's names for its icons, the
+/// game whose icons they are, and whether a port is running, which greys
+/// the controls.
+#[derive(Clone, Copy)]
+struct BoxCx<'a> {
+    names: &'a TagNameIndex,
+    game: Option<GameId>,
+    busy: bool,
+}
+
+/// A box's ticked rows, and the ticks the user changed this frame.
+struct TickRows<'a> {
+    ticks: &'a [bool],
+    toggles: &'a mut Vec<(String, bool)>,
+}
+
+/// The Missing References choice: include the tags or fix them later, where
+/// included tags go, and whether the user has answered.
+struct MissingChoice<'a> {
+    include: &'a mut bool,
+    place: &'a mut IncludePlace,
+    answered: &'a mut bool,
+}
+
 /// All Tags: every tag picked, each with a checkbox. Unticking one leaves
 /// it out of the port and every list; one the ticked tags still need then
 /// shows under Missing References, and its row here says so.
-#[allow(clippy::too_many_arguments)]
 fn all_tags_box(
     ui: &mut Ui,
     header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
     review: &CopyReview,
-    ticks: &[bool],
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    busy: bool,
-    toggles: &mut Vec<(String, bool)>,
+    cx: BoxCx<'_>,
+    rows: TickRows<'_>,
     tick_all: &mut Option<bool>,
 ) {
+    let BoxCx { names, game, busy } = cx;
+    let TickRows { ticks, toggles } = rows;
     let total = review.all.len();
     let ticked = ticks.iter().filter(|ticked| **ticked).count();
     let lookups = review.lookups();
@@ -1479,7 +1483,6 @@ const TAB_RULE_GAP: f32 = 1.0;
 
 /// One row of a box: the tag's icon, its path with the folder muted, and a
 /// note at the right in `color`. `hover` is its tooltip.
-#[allow(clippy::too_many_arguments)]
 fn box_row(
     ui: &mut Ui,
     icon: RenameIcon,
@@ -1654,21 +1657,18 @@ const INCLUDE_ALONGSIDE: &str = "Include Alongside";
 /// the ones the source has. Under Fix Later, the rows only an included tag
 /// needs are greyed, as they don't matter then. Under an Include option,
 /// an included row shows where it lands.
-#[allow(clippy::too_many_arguments)]
 fn missing_box(
     ui: &mut Ui,
     header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
-    include: &mut bool,
-    place: &mut IncludePlace,
-    answered: &mut bool,
+    choice: MissingChoice<'_>,
     review: &CopyReview,
     staged: Option<&Staged>,
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    busy: bool,
-    ticks: &[bool],
-    toggles: &mut Vec<(String, bool)>,
+    cx: BoxCx<'_>,
+    rows: TickRows<'_>,
 ) {
+    let MissingChoice { include, place, answered } = choice;
+    let BoxCx { names, game, busy } = cx;
+    let TickRows { ticks, toggles } = rows;
     let chain = &review.chain;
     // With nothing the source has, there is nothing to choose: Fix Later.
     let in_source = chain.iter().filter(|row| row.in_source).count();

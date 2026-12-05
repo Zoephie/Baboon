@@ -318,7 +318,16 @@ pub(in crate::app) fn kit_text_paths(layout: &crate::core::source::KitLayout, ga
     Ok(paths)
 }
 
-pub(in crate::app) fn transfer_paths(list: &StringList, language: Option<usize>, stem: &str, relative: &Path, path: &Path, layout: Option<&crate::core::source::KitLayout>, game: Option<GameId>, options: StringTransferOptions) -> Result<Vec<(usize, PathBuf)>, String> {
+/// The string list tag a transfer names its files after: its file stem, and
+/// its path relative to the tags folder without the extension.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct TransferTag<'a> {
+    pub(in crate::app) stem: &'a str,
+    pub(in crate::app) relative: &'a Path,
+}
+
+pub(in crate::app) fn transfer_paths(list: &StringList, language: Option<usize>, tag: TransferTag<'_>, path: &Path, layout: Option<&crate::core::source::KitLayout>, game: Option<GameId>, options: StringTransferOptions) -> Result<Vec<(usize, PathBuf)>, String> {
+    let TransferTag { stem, relative } = tag;
     if relative.is_absolute() || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
         return Err("Invalid tag-relative source path".to_owned());
     }
@@ -409,7 +418,7 @@ mod tests {
         let layout = crate::core::source::KitLayout::from_tags_folder(Path::new("kit/tags")).unwrap();
         let list = StringList { storage: Storage::Classic, languages: Vec::new(), entries: Vec::new(), damaged_offsets: 0, pairs: Vec::new() };
         let options = StringTransferOptions { format: StringFormat::Csv, mode: None, destination: StringDestination::Kit };
-        let paths = transfer_paths(&list, None, "msg_1.5", Path::new("ui/hud/msg_1.5"), Path::new(""), Some(&layout), None, options).unwrap();
+        let paths = transfer_paths(&list, None, TransferTag { stem: "msg_1.5", relative: Path::new("ui/hud/msg_1.5") }, Path::new(""), Some(&layout), None, options).unwrap();
         assert!(paths[0].1.to_string_lossy().ends_with("msg_1.5.csv"), "{}", paths[0].1.display());
     }
 

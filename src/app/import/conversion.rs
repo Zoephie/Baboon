@@ -326,16 +326,24 @@ fn starts_a_new_percent(done: usize, total: usize) -> bool {
     done >= total || done == 0 || done * 100 / total != (done - 1) * 100 / total
 }
 
+/// How far a conversion run has got: tags looked at out of how many, and how
+/// many of those converted and failed.
+#[derive(Clone, Copy)]
+struct ConversionCounts {
+    processed: usize,
+    total: usize,
+    converted: usize,
+    failed: usize,
+}
+
 fn send_folder_conversion_progress(
     tx: &Sender<WorkerMessage>,
     job: &FolderConversionJob,
     phase: &str,
     current: &str,
-    processed: usize,
-    total: usize,
-    converted: usize,
-    failed: usize,
+    counts: ConversionCounts,
 ) {
+    let ConversionCounts { processed, total, converted, failed } = counts;
     // A run the window has let go of (closed, or replaced by a newer one) has
     // its cancel flag set. The message names no run, so letting it through
     // would draw the old run's progress over the current one's until the old
@@ -388,7 +396,7 @@ fn scan_folder_conversion_source(
         FolderConversionScope::LooseSubtree {
             source_rel_path, ..
         } => {
-            let TagSource::LooseFolder { root, .. } = &job.source else {
+            let Some(root) = job.source.loose_root() else {
                 return Err("Folder conversion requires a loose-folder source".to_owned());
             };
             let source_folder = normalize_conversion_path(&root.join(source_rel_path));
@@ -426,10 +434,7 @@ fn scan_folder_conversion_source(
                     job,
                     "Scanning source folder",
                     &display,
-                    index + 1,
-                    total_files,
-                    0,
-                    scan_failures.len(),
+                    ConversionCounts { processed: index + 1, total: total_files, converted: 0, failed: scan_failures.len() },
                 );
             }
         }
@@ -457,10 +462,7 @@ fn scan_folder_conversion_source(
                 job,
                 "Scanning source folder",
                 prefix,
-                entries.len(),
-                entries.len(),
-                0,
-                0,
+                ConversionCounts { processed: entries.len(), total: entries.len(), converted: 0, failed: 0 },
             );
         }
     }
@@ -499,7 +501,7 @@ pub(in crate::app) fn run_folder_conversion_job(
             destination_label,
             destination_parent,
         } => {
-            let TagSource::LooseFolder { root, .. } = &job.source else {
+            let Some(root) = job.source.loose_root() else {
                 return Err("Folder conversion requires a loose-folder source".to_owned());
             };
             (
@@ -534,10 +536,7 @@ pub(in crate::app) fn run_folder_conversion_job(
         job,
         "Indexing native target layouts",
         "",
-        0,
-        entries.len(),
-        0,
-        scan_failures.len(),
+        ConversionCounts { processed: 0, total: entries.len(), converted: 0, failed: scan_failures.len() },
     );
     // The cache is threaded through the whole run: one index per engine the
     // tags pass through, built once. Seeded with the destination, which every
@@ -874,10 +873,7 @@ pub(in crate::app) fn run_folder_conversion_job(
                     job,
                     "Converting tags",
                     &source_label,
-                    processed,
-                    total,
-                    converted,
-                    failed,
+                    ConversionCounts { processed, total, converted, failed },
                 );
                 continue;
             }
@@ -916,22 +912,21 @@ pub(in crate::app) fn run_folder_conversion_job(
             job,
             "Converting tags",
             &source_label,
-            processed,
-            total,
-            converted,
-            failed,
+            ConversionCounts { processed, total, converted, failed },
         );
     }
     if wants_outside_report && !report.cancelled {
         let (outside, unresolved, cancelled) = discover_outside_references(
             job,
-            &by_key,
-            &converting,
+            OutsideWalk {
+                by_key: &by_key,
+                converted: &converting,
+                destination_root: &destination_root,
+                source_groups: &source_groups,
+                definitions_root: &definitions_root,
+            },
             std::mem::take(&mut reached),
-            &destination_root,
             &mut landing_groups,
-            &source_groups,
-            &definitions_root,
             tx,
         );
         report.outside_references = outside;
@@ -963,6 +958,17 @@ pub(in crate::app) fn run_folder_conversion_job(
     Ok(report)
 }
 
+/// What the walk for tags outside a converted folder reads: the source's
+/// tags by key, the ones already being converted, where converted tags land,
+/// the source game's groups and the definitions to read them with.
+struct OutsideWalk<'a> {
+    by_key: &'a HashMap<String, TagEntry>,
+    converted: &'a HashSet<String>,
+    destination_root: &'a Path,
+    source_groups: &'a GameTagIndex,
+    definitions_root: &'a Path,
+}
+
 /// Everything the converted tags reach that this run did not convert.
 ///
 /// Walked transitively, so the answer is the whole of what is missing rather
@@ -979,15 +985,12 @@ pub(in crate::app) fn run_folder_conversion_job(
 /// being asked about.
 fn discover_outside_references(
     job: &FolderConversionJob,
-    by_key: &HashMap<String, TagEntry>,
-    converted: &HashSet<String>,
+    walk: OutsideWalk<'_>,
     seed_refs: Vec<DependencyRef>,
-    destination_root: &Path,
     landing: &mut HashMap<u32, Result<(u32, String), String>>,
-    source_groups: &GameTagIndex,
-    definitions_root: &Path,
     tx: &Sender<WorkerMessage>,
 ) -> (Vec<OutsideReference>, BTreeSet<String>, bool) {
+    let OutsideWalk { by_key, converted, destination_root, source_groups, definitions_root } = walk;
     let mut unresolved = BTreeSet::new();
     let mut cancelled = false;
     let mut found: Vec<OutsideReference> = Vec::new();
@@ -1030,10 +1033,7 @@ fn discover_outside_references(
             job,
             "Finding tags outside the folder",
             &entry.display_path,
-            found.len(),
-            found.len() + queue.len(),
-            0,
-            0,
+            ConversionCounts { processed: found.len(), total: found.len() + queue.len(), converted: 0, failed: 0 },
         );
         // Keep walking through it, whether or not the user ends up bringing it:
         // what *it* needs is part of the same answer.
@@ -1378,10 +1378,10 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
         };
         let (tx, rx) = mpsc::channel();
-        send_folder_conversion_progress(&tx, &job, "Converting tags", "a", 1, 2, 1, 0);
+        send_folder_conversion_progress(&tx, &job, "Converting tags", "a", ConversionCounts { processed: 1, total: 2, converted: 1, failed: 0 });
         assert!(matches!(rx.try_recv(), Ok(WorkerMessage::FolderConversionProgress(_))));
         job.cancel.store(true, Ordering::Relaxed);
-        send_folder_conversion_progress(&tx, &job, "Converting tags", "b", 2, 2, 2, 0);
+        send_folder_conversion_progress(&tx, &job, "Converting tags", "b", ConversionCounts { processed: 2, total: 2, converted: 2, failed: 0 });
         assert!(rx.try_recv().is_err());
     }
 
@@ -2188,12 +2188,7 @@ mod tests {
         let mut accounted: HashSet<String> = HashSet::new();
         for report in [&report, &second] {
             for file in &report.files {
-                let stem = file
-                    .source
-                    .rsplit_once('.')
-                    .map(|(stem, _)| stem)
-                    .unwrap_or(&file.source)
-                    .to_ascii_lowercase();
+                let stem = crate::core::tag_path::without_extension(&file.source).to_ascii_lowercase();
                 accounted.insert(stem.clone());
                 if let Some(output) = file.output.as_ref() {
                     assert!(
@@ -2215,30 +2210,19 @@ mod tests {
             }
             for entry in &report.held_back {
                 accounted.insert(
-                    entry
-                        .source
-                        .rsplit_once('.')
-                        .map(|(stem, _)| stem)
-                        .unwrap_or(&entry.source)
+                    crate::core::tag_path::without_extension(&entry.source)
                         .to_ascii_lowercase(),
                 );
             }
             for reference in &report.outside_references {
                 accounted.insert(
-                    reference
-                        .display_path
-                        .rsplit_once('.')
-                        .map(|(stem, _)| stem)
-                        .unwrap_or(&reference.display_path)
+                    crate::core::tag_path::without_extension(&reference.display_path)
                         .to_ascii_lowercase(),
                 );
             }
             for missing in &report.unresolved_references {
                 accounted.insert(
-                    missing
-                        .rsplit_once('.')
-                        .map(|(stem, _)| stem)
-                        .unwrap_or(missing)
+                    crate::core::tag_path::without_extension(missing)
                         .to_ascii_lowercase(),
                 );
             }

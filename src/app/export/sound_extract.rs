@@ -100,22 +100,13 @@ pub(in crate::app) fn extract_status_line(
 /// Turn a filesystem-unsafe permutation/pitch-range string-id into a clean file
 /// stem (tool names permutations by filename, so keep it faithful but legal).
 ///
-/// A name Windows reserves for a device (`con`, `nul`, `com1`, ...) gets a
-/// leading underscore: as a file stem it names the device, so writing
-/// `nul.wav` there writes nowhere and `con.wav` fails.
+/// The engine's one rule for an untrusted name
+/// ([`blam_tags::paths::safe_file_name`]): a name Windows reserves for a
+/// device (`con`, `nul`, `com1`, ...) gets a leading underscore, since as a
+/// file stem it names the device, so writing `nul.wav` there writes nowhere
+/// and `con.wav` fails.
 pub(in crate::app) fn sanitize_component(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| if crate::app::kits::is_windows_invalid_file_char(c) { '_' } else { c })
-        .collect();
-    let trimmed = cleaned.trim().trim_matches('.');
-    if trimmed.is_empty() {
-        "sound".to_owned()
-    } else if crate::app::kits::is_windows_reserved_name(trimmed) {
-        format!("_{trimmed}")
-    } else {
-        trimmed.to_owned()
-    }
+    blam_tags::paths::safe_file_name(name, "sound")
 }
 
 /// One WAV item per Campaign Evolved media file, in `base`, named after the

@@ -100,12 +100,12 @@ impl Baboon {
         // Everything scoped to the new source must therefore be applied after
         // it, not before, or it would be wiped on the way in.
         let runtime_source_changed =
-            matches!(&loaded.source, TagSource::IoStoreContainerSet { .. })
+            loaded.source.is_container_set()
                 || self.model.kits[self.model.active]
                     .source
                     .as_ref()
                     .is_some_and(|source| {
-                        matches!(&source.source, TagSource::IoStoreContainerSet { .. })
+                        source.source.is_container_set()
                     });
         let initial_tag = loaded.initial_tag.take();
         let game = loaded.game;
@@ -134,7 +134,7 @@ impl Baboon {
         let campaign_evolved = self.model.kits[installed]
             .source
             .as_ref()
-            .is_some_and(|source| matches!(&source.source, TagSource::IoStoreContainerSet { .. }));
+            .is_some_and(|source| source.source.is_container_set());
         if campaign_evolved {
             if let Some(TagSource::IoStoreContainerSet { containers, .. }) = self.model.kits[installed]
                 .source
@@ -155,7 +155,7 @@ impl Baboon {
         // Other kits' jobs are theirs, and are left running.
         self.model.kits[installed].index_jobs = IndexJobs::default();
         let loose_folder_source = self.model.source().is_some_and(|source| {
-            source.game.is_some() && matches!(source.source, TagSource::LooseFolder { .. })
+            source.game.is_some() && source.source.is_loose_folder()
         });
         let has_cached_entries = self
             .model.source()
@@ -252,10 +252,8 @@ impl Baboon {
                         |error| format!("Tag index complete, but browser refresh failed: {error}"),
                     );
                     build_reference_index = true;
-                    if let (Some(game), TagSource::LooseFolder { root, .. }) =
-                        (source.game, &source.source)
-                    {
-                        let root = root.clone();
+                    if let (Some(game), Some(root)) = (source.game, source.source.loose_root()) {
+                        let root = root.to_path_buf();
                         let entries = source.all_entries.clone();
                         let tx = self.tx.clone();
                         let ctx = ctx.clone();
@@ -465,7 +463,7 @@ fn refresh_touches_render_methods(refresh: &EntryIndexRefresh) -> bool {
 fn refresh_touches_shader_templates(refresh: &EntryIndexRefresh, game: Option<GameId>) -> bool {
     refresh.touched.iter().any(|entry| is_shader_grid_template_group(entry.group_tag, game))
         || refresh.removed_keys.iter().any(|key| {
-            key.rsplit_once('.')
+            crate::core::tag_path::split_extension(key)
                 .and_then(|(_, extension)| {
                     crate::core::document::value::extension_to_group_tag_in_game(extension, game)
                 })
@@ -868,7 +866,7 @@ impl Baboon {
         let Some(source) = self.model.source() else {
             return Err("Load an editing-kit tags folder before dropping tag files".to_owned());
         };
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        let Some(root) = source.source.loose_root() else {
             return Err("Drop-to-open requires a loaded loose tags folder".to_owned());
         };
 
@@ -886,7 +884,7 @@ impl Baboon {
                 root.display()
             ));
         };
-        let root = root.clone();
+        let root = root.to_path_buf();
         let path = root.join(relative);
 
         if let Some(key) = self.model.key_for_loose_path(&path) {
@@ -944,10 +942,9 @@ impl Baboon {
         let Some(source) = kit.source.as_ref() else {
             return;
         };
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        let Some(root) = source.source.loose_root().map(Path::to_path_buf) else {
             return; // monolithic/single-file already have all entries
         };
-        let root = root.clone();
         let names = source.names.clone();
         let tx = self.tx.clone();
         let kit = &mut self.model.kits[kit_index];
@@ -1018,7 +1015,7 @@ impl Baboon {
         let Some(source) = self.model.kits[kit_index].source.as_ref() else {
             return;
         };
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        let Some(root) = source.source.loose_root().map(Path::to_path_buf) else {
             return;
         };
 
@@ -1041,7 +1038,6 @@ impl Baboon {
             return;
         }
 
-        let root = root.clone();
         let names = source.names.clone();
         let tx = self.tx.clone();
         let kit = &mut self.model.kits[kit_index];
@@ -1168,7 +1164,7 @@ impl Baboon {
         // it whole: its folder watch kept reporting changes that nothing
         // applied. Its refresh rescans the folder, having no index to check.
         let should_refresh = kit.source.as_ref().is_some_and(|source| {
-            source.complete_scan && matches!(source.source, TagSource::LooseFolder { .. })
+            source.complete_scan && source.source.is_loose_folder()
         });
         if should_refresh {
             self.begin_refresh_entry_index_in(kit_index, &ctx.clone());
@@ -1192,11 +1188,10 @@ impl Baboon {
         let Some(source) = kit.source.as_ref() else {
             return;
         };
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        let Some(root) = source.source.loose_root().map(Path::to_path_buf) else {
             return;
         };
         let game = source.game;
-        let root = root.clone();
         let names = source.names.clone();
         let tag_source = source.source.clone();
         self.model.kits[kit_index].index_jobs.refreshing = true;
@@ -1442,7 +1437,7 @@ impl Baboon {
         source.complete_scan = true;
         let new_generation = kit.generation.wrapping_add(1);
         let browser = &mut self.views[kit.id].browser;
-        let error = if let TagSource::LooseFolder { root, .. } = &source.source {
+        let error = if let Some(root) = source.source.loose_root() {
             // Stage the complete browser before replacing it: even one frame
             // with unloaded descendants clamps the scroll area back to the top.
             let rebuilt = (|| -> Result<_, String> {

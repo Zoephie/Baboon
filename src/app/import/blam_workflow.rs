@@ -84,15 +84,9 @@ impl Baboon {
         let definitions_root = self.model.kits[kit_index]
             .source
             .as_ref()
-            .and_then(|source| match &source.source {
-                TagSource::LooseFolder { definitions_root, .. }
-                    if !definitions_root.as_os_str().is_empty() =>
-                {
-                    Some(definitions_root.clone())
-                }
-                _ => None,
-            })
-            .unwrap_or_else(locate_definitions_root);
+            .and_then(|source| source.source.definitions_root())
+            .filter(|root| !root.as_os_str().is_empty())
+            .map_or_else(locate_definitions_root, Path::to_path_buf);
         let asset_name = tag_path::name(&asset_rel).to_owned();
         let blam = &self.views[self.model.kits[kit_index].id].blam;
         let job = BlamImportJob {

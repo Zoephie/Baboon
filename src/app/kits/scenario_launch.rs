@@ -28,7 +28,7 @@ pub(in crate::app) fn scenario_launch_context(
         .game
         .filter(|game| game.launches_scenarios())
         .ok_or_else(|| "Scenario launching requires a supported MCC editing kit".to_owned())?;
-    let TagSource::LooseFolder { root, .. } = &source.source else {
+    let Some(root) = source.source.loose_root() else {
         return Err("Scenario launching requires a loaded loose editing-kit folder".to_owned());
     };
     let layout = source

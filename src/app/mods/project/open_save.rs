@@ -161,7 +161,7 @@ impl Baboon {
         // loads next. Applied here instead, on the kit that has the source.
         if let Some(index) = self.model.kits.iter().position(|kit| {
             kit.source.as_ref().is_some_and(|source| {
-                matches!(source.source, TagSource::IoStoreContainerSet { .. })
+                source.source.is_container_set()
                     && campaign_source_is(source.source.root_path(), &source_path)
             })
         }) {
