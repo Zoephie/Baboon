@@ -440,9 +440,7 @@ impl Baboon {
                     .iter()
                     .any(|missing| same_recent_path(missing, path))
             });
-            if favorites.tags.is_empty() && favorites.folders.is_empty() {
-                self.model.prefs.editing_kit_favorites.remove(index);
-            }
+            self.model.drop_empty_favorites(index);
         }
     }
 
@@ -476,14 +474,7 @@ impl Baboon {
             self.model.error("Could not resolve tag relative to the loaded tags folder");
             return;
         };
-        let index = self.model.favorite_kit_index(&root).unwrap_or_else(|| {
-            self.model.prefs.editing_kit_favorites.push(EditingKitFavorites {
-                tags_root: clean_recent_path(&root),
-                tags: Vec::new(),
-                folders: Vec::new(),
-            });
-            self.model.prefs.editing_kit_favorites.len() - 1
-        });
+        let index = self.model.favorites_for_root(&root);
         let kit = &mut self.model.prefs.editing_kit_favorites[index];
         if let Some(position) = kit
             .tags
@@ -493,9 +484,7 @@ impl Baboon {
             kit.tags.remove(position);
             self.model.kits[self.model.active].active_favorite_entries
                 .retain(|favorite| favorite.key != entry.key);
-            if kit.tags.is_empty() && kit.folders.is_empty() {
-                self.model.prefs.editing_kit_favorites.remove(index);
-            }
+            self.model.drop_empty_favorites(index);
             self.model.info(format!("Removed {} from Favorites", entry.display_path));
         } else {
             kit.tags.push(relative_path);
@@ -568,14 +557,7 @@ impl Baboon {
             self.model.warning(format!("Folder no longer exists: {}", tag_path::relative_tag_path(&relative_path)));
             return;
         }
-        let index = self.model.favorite_kit_index(&root).unwrap_or_else(|| {
-            self.model.prefs.editing_kit_favorites.push(EditingKitFavorites {
-                tags_root: clean_recent_path(&root),
-                tags: Vec::new(),
-                folders: Vec::new(),
-            });
-            self.model.prefs.editing_kit_favorites.len() - 1
-        });
+        let index = self.model.favorites_for_root(&root);
         let favorites = &mut self.model.prefs.editing_kit_favorites[index];
         if let Some(position) = favorites
             .folders
@@ -585,9 +567,7 @@ impl Baboon {
             favorites.folders.remove(position);
             std::sync::Arc::make_mut(&mut self.model.kits[self.model.active].active_favorite_folders)
                 .retain(|current| !same_recent_path(current, &relative_path));
-            if favorites.tags.is_empty() && favorites.folders.is_empty() {
-                self.model.prefs.editing_kit_favorites.remove(index);
-            }
+            self.model.drop_empty_favorites(index);
             self.model.info(format!("Removed {} from Favorites", tag_path::relative_tag_path(&relative_path)));
         } else {
             favorites.folders.push(relative_path.clone());
@@ -645,35 +625,9 @@ impl Baboon {
                 from,
                 to,
             );
-            let mut unique_folders: Vec<PathBuf> = Vec::new();
-            self.model.prefs.editing_kit_favorites[index]
-                .folders
-                .retain(|path| {
-                    if unique_folders
-                        .iter()
-                        .any(|existing| same_recent_path(existing, path))
-                    {
-                        false
-                    } else {
-                        unique_folders.push(path.clone());
-                        true
-                    }
-                });
+            dedupe_recent_paths(&mut self.model.prefs.editing_kit_favorites[index].folders);
         }
-        let mut unique: Vec<PathBuf> = Vec::new();
-        self.model.prefs.editing_kit_favorites[index]
-            .tags
-            .retain(|path| {
-                if unique
-                    .iter()
-                    .any(|existing| same_recent_path(existing, path))
-                {
-                    false
-                } else {
-                    unique.push(path.clone());
-                    true
-                }
-            });
+        dedupe_recent_paths(&mut self.model.prefs.editing_kit_favorites[index].tags);
         self.refresh_favorite_entries_for(kit);
     }
 
@@ -1146,12 +1100,46 @@ pub(in crate::app) fn remap_favorite_paths(
     }
 }
 
+/// Drop the later of any paths that [`same_recent_path`] takes as one.
+fn dedupe_recent_paths(paths: &mut Vec<PathBuf>) {
+    let mut unique: Vec<PathBuf> = Vec::new();
+    paths.retain(|path| {
+        if unique.iter().any(|existing| same_recent_path(existing, path)) {
+            false
+        } else {
+            unique.push(path.clone());
+            true
+        }
+    });
+}
+
 impl Model {
     pub(in crate::app) fn favorite_kit_index(&self, root: &Path) -> Option<usize> {
         self.prefs
             .editing_kit_favorites
             .iter()
             .position(|kit| same_recent_path(&kit.tags_root, root))
+    }
+
+    /// The index of `root`'s favorites, adding an empty entry for it first
+    /// when it has none.
+    fn favorites_for_root(&mut self, root: &Path) -> usize {
+        self.favorite_kit_index(root).unwrap_or_else(|| {
+            self.prefs.editing_kit_favorites.push(EditingKitFavorites {
+                tags_root: clean_recent_path(root),
+                tags: Vec::new(),
+                folders: Vec::new(),
+            });
+            self.prefs.editing_kit_favorites.len() - 1
+        })
+    }
+
+    /// Remove the favorites at `index` once they list no tags and no folders.
+    fn drop_empty_favorites(&mut self, index: usize) {
+        let favorites = &self.prefs.editing_kit_favorites[index];
+        if favorites.tags.is_empty() && favorites.folders.is_empty() {
+            self.prefs.editing_kit_favorites.remove(index);
+        }
     }
 
     pub(in crate::app) fn loaded_data_root(&self) -> Option<PathBuf> {
