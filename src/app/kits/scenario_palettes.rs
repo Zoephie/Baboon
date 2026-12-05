@@ -58,7 +58,7 @@ fn palettes_in_definition(definition: &Value) -> Result<Vec<ScenarioPalette>, St
         let Some(name) = field
             .get("name")
             .and_then(Value::as_str)
-            .map(strip_annotations)
+            .map(clean_name)
             .filter(|name| is_palette_name(name))
         else {
             continue;
@@ -101,13 +101,11 @@ fn block_fields<'a>(definition: &'a Value, block: &str) -> Result<&'a Vec<Value>
         .ok_or_else(|| format!("struct {struct_name} has no fields"))
 }
 
-/// A field name without Guerilla's inline annotations: `{alias}`, `#help`,
-/// `!` and `*` markers, `^` block-name markers and `:units`.
-fn strip_annotations(name: &str) -> String {
-    let end = name
-        .find(['{', '#', '!', '*', '^', ':'])
-        .unwrap_or(name.len());
-    name[..end].trim().to_owned()
+/// A field name without Guerilla's inline annotations (`{alias}`, `#help`,
+/// `!` and `*` markers, `^` block-name markers, `:units`), by the engine's
+/// own markup rules.
+fn clean_name(name: &str) -> String {
+    blam_tags::clean_field_name(name).trim().to_owned()
 }
 
 /// Ends with the word "palette": `vehicle palette` yes, `map variant
@@ -246,17 +244,17 @@ mod tests {
     #[test]
     fn plural_palettes_and_nested_names_are_not_palettes() {
         assert!(is_palette_name("vehicle palette"));
-        assert!(is_palette_name(&strip_annotations(
+        assert!(is_palette_name(&clean_name(
             "acoustics palette{background sound palette}"
         )));
         assert!(!is_palette_name("map variant palettes"));
         assert!(!is_palette_name("palette index"));
         assert_eq!(
-            strip_annotations("Playtest req palette#requisition for SvE"),
+            clean_name("Playtest req palette#requisition for SvE"),
             "Playtest req palette"
         );
         assert_eq!(
-            strip_annotations("sound environment palette!"),
+            clean_name("sound environment palette!"),
             "sound environment palette"
         );
     }
