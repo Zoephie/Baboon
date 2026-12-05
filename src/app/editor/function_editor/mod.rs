@@ -174,13 +174,9 @@ pub(in crate::app) fn draw_function_popup(
 
     // Commit edits only when OK is pressed. Live-writing while a modal is
     // open can invalidate classic H2 wrapper fields underneath combo boxes.
-    let mut batch = None;
-    if editable && commit {
-        batch = popup.batch(false);
-        if batch.is_some() {
-            popup.last_applied = FunctionSnapshot::from_view(&popup.view);
-        }
-    }
+    // OK always closes too, so the popup is dropped below: no snapshot of
+    // what was applied is kept for it.
+    let batch = if editable && commit { popup.batch(false) } else { None };
 
     if close {
         *function_popup = None;
