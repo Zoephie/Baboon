@@ -61,42 +61,84 @@ fn selection_of(
 ) -> HashMap<String, ModelRegionSelection> {
     let mut selections = HashMap::new();
     for region in &preview.regions {
-        let named = selected_variant.and_then(|variant| variant.regions.get(&region.name));
-        let hidden =
-            selected_variant.is_some_and(|variant| variant.hidden_regions.contains(&region.name));
-        let (enabled, permutation) = match named {
-            Some(name) if region.permutations.contains(name) => (true, name.clone()),
-            // The game resolves a name the render model lacks to no permutation.
-            Some(_) => (false, default_permutation(region)),
-            None => {
-                let empty = preview.instances.empty_regions.contains(&region.name);
-                (
-                    !hidden && !empty && !region.permutations.is_empty(),
-                    default_permutation(region),
-                )
-            }
-        };
+        let (enabled, permutation) = region_choice(preview, selected_variant, region);
         selections.insert(
             region.name.clone(),
             ModelRegionSelection {
                 enabled,
-                permutation,
+                permutation: permutation.to_owned(),
             },
         );
     }
     selections
 }
 
+/// Whether `region` draws under `selected_variant`, and in which
+/// permutation.
+fn region_choice<'a>(
+    preview: &RenderModelPreview,
+    selected_variant: Option<&'a ModelVariantPreview>,
+    region: &'a RenderModelPreviewRegion,
+) -> (bool, &'a str) {
+    let named = selected_variant.and_then(|variant| variant.regions.get(&region.name));
+    let hidden =
+        selected_variant.is_some_and(|variant| variant.hidden_regions.contains(&region.name));
+    match named {
+        Some(name) if region.permutations.contains(name) => (true, name.as_str()),
+        // The game resolves a name the render model lacks to no permutation.
+        Some(_) => (false, default_permutation_of(region)),
+        None => {
+            let empty = preview.instances.empty_regions.contains(&region.name);
+            (
+                !hidden && !empty && !region.permutations.is_empty(),
+                default_permutation_of(region),
+            )
+        }
+    }
+}
+
+/// Whether `selections` is what selecting `variant` produces
+/// ([`compute_variant_selection`]), told without building it: a region
+/// named twice counts once, at its last entry, as the map keeps it.
+fn selection_matches(
+    data: &ModelPreviewData,
+    variant: Option<usize>,
+    selections: &HashMap<String, ModelRegionSelection>,
+) -> bool {
+    let preview = &data.preview;
+    let variant = variant.and_then(|index| data.variants.get(index));
+    let regions = &preview.regions;
+    let mut distinct = 0;
+    for (index, region) in regions.iter().enumerate() {
+        if regions[index + 1..].iter().any(|later| later.name == region.name) {
+            continue;
+        }
+        distinct += 1;
+        let (enabled, permutation) = region_choice(preview, variant, region);
+        let same = selections
+            .get(&region.name)
+            .is_some_and(|held| held.enabled == enabled && held.permutation == permutation);
+        if !same {
+            return false;
+        }
+    }
+    distinct == selections.len()
+}
+
 /// What `model_select_initial_permutation` falls back on: an ordinary
 /// permutation, as a name starting `~` keeps one out of its choosing.
 pub(super) fn default_permutation(region: &RenderModelPreviewRegion) -> String {
+    default_permutation_of(region).to_owned()
+}
+
+/// [`default_permutation`], borrowed.
+fn default_permutation_of(region: &RenderModelPreviewRegion) -> &str {
     region
         .permutations
         .iter()
         .find(|permutation| !permutation.starts_with('~'))
         .or(region.permutations.first())
-        .cloned()
-        .unwrap_or_default()
+        .map_or("", String::as_str)
 }
 
 /// Reverse-sync: which variant choice (`None` = `<None>`/base, `Some(idx)` =
@@ -107,13 +149,8 @@ pub(super) fn detect_active_variant(
     data: &ModelPreviewData,
     state: &ModelPreviewState,
 ) -> Option<Option<usize>> {
-    let matches = |choice: Option<usize>| {
-        let computed = compute_variant_selection(data, choice);
-        computed.len() == state.region_selections.len()
-            && computed
-                .iter()
-                .all(|(name, sel)| state.region_selections.get(name) == Some(sel))
-    };
+    let matches =
+        |choice: Option<usize>| selection_matches(data, choice, &state.region_selections);
     let current = state.selected_variant;
     if matches(current) {
         return Some(current);
@@ -238,6 +275,65 @@ mod tests {
         assert_eq!(default_variant_index(&data), Some(0));
         data.variants.clear();
         assert_eq!(default_variant_index(&data), None);
+    }
+
+    /// `selection_matches` agrees with comparing against the built
+    /// selection, a region named twice included, and disagrees where the
+    /// selection differs.
+    #[test]
+    fn a_selection_matches_a_variant_as_its_built_selection_does() {
+        let region = |name: &str, permutations: &[&str]| RenderModelPreviewRegion {
+            name: name.to_owned(),
+            permutations: permutations.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        let preview = RenderModelPreview {
+            regions: vec![
+                region("body", &["base", "damaged"]),
+                region("head", &["~bare", "helmet"]),
+                region("body", &["base", "burnt"]),
+                region("empty", &[]),
+            ],
+            ..RenderModelPreview::default()
+        };
+        let variant = |name: &str, regions: &[(&str, &str)], hidden: &[&str]| ModelVariantPreview {
+            name: name.to_owned(),
+            regions: regions
+                .iter()
+                .map(|(region, permutation)| ((*region).to_owned(), (*permutation).to_owned()))
+                .collect(),
+            hidden_regions: hidden.iter().map(|name| (*name).to_owned()).collect(),
+            muted_nodes: Vec::new(),
+        };
+        let data = model_preview_data(
+            String::new(),
+            String::new(),
+            preview,
+            vec![
+                variant("burnt", &[("body", "burnt")], &[]),
+                variant("damaged", &[("body", "damaged"), ("head", "gone")], &["head"]),
+                variant("plain", &[], &["head"]),
+            ],
+        );
+        let choices = [None, Some(0), Some(1), Some(2), Some(9)];
+        for held in choices {
+            let selections = compute_variant_selection(&data, held);
+            for choice in choices {
+                let built = compute_variant_selection(&data, choice);
+                assert_eq!(
+                    selection_matches(&data, choice, &selections),
+                    built == selections,
+                    "{held:?} against {choice:?}"
+                );
+            }
+            let mut changed = selections.clone();
+            if let Some(body) = changed.get_mut("body") {
+                body.enabled = !body.enabled;
+            }
+            assert!(!selection_matches(&data, held, &changed), "{held:?} changed");
+            let mut extra = selections.clone();
+            extra.insert("other".to_owned(), ModelRegionSelection { enabled: true, permutation: String::new() });
+            assert!(!selection_matches(&data, held, &extra), "{held:?} with a region more");
+        }
     }
 
     #[test]
