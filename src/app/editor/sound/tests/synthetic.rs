@@ -20,12 +20,15 @@ fn every_permutation_is_a_row_however_many_there_are() {
 }
 
 /// Two pitch ranges are two, whatever their names: the subsound id's
-/// folder follows the range count, and same-named ranges hid it.
+/// folder follows the tag's range count, and same-named ranges hid it.
 #[test]
 fn pitch_ranges_are_counted_by_range_not_by_name() {
-    let row = |pr_index: usize| SoundPermRow {
+    let row = |pr_index: usize, pitch_range_count: usize| SoundPermRow {
         pitch_range: "default".to_owned(),
         name: format!("perm_{pr_index}"),
+        pitch_range_raw: "default".to_owned(),
+        name_raw: format!("perm_{pr_index}"),
+        pitch_range_count,
         pr_index,
         perm_index: 0,
         kind: RowKind::Bank,
@@ -33,9 +36,59 @@ fn pitch_ranges_are_counted_by_range_not_by_name() {
         skip_fraction: None,
         inline_bytes: 0,
     };
-    assert!(rows_span_multiple_pitch_ranges(&[row(0), row(1)]));
-    assert!(!rows_span_multiple_pitch_ranges(&[row(0), row(0)]));
+    assert!(rows_span_multiple_pitch_ranges(&[row(0, 2), row(1, 2)]));
+    assert!(!rows_span_multiple_pitch_ranges(&[row(0, 1), row(0, 1)]));
     assert!(!rows_span_multiple_pitch_ranges(&[]));
+}
+
+/// The tag's pitch-range count decides the subsound id's folder, not the
+/// ranges rows came from: a second range with no permutations gives no rows,
+/// but the engine (halo3_sapien `sub_140600800`) still folds the name in.
+#[test]
+fn a_second_pitch_range_without_permutations_still_counts() {
+    let mut tag = ce_sound(1, 16);
+    {
+        let mut root = tag.root_mut();
+        let mut field = root.field_path_mut("pitch ranges").expect("pitch ranges");
+        field.as_block_mut().expect("pitch ranges is a block").add_element();
+    }
+    let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::Halo3));
+    assert_eq!(rows.len(), 1, "the empty range gives no row");
+    assert!(rows_span_multiple_pitch_ranges(&rows));
+}
+
+/// An unnamed pitch range and an unnamed permutation hash as empty names
+/// (`sound\x\\`), never as their `pitch range 0` / `#0` labels.
+#[test]
+fn the_subsound_id_hashes_raw_names_not_labels() {
+    let row = SoundPermRow {
+        pitch_range: "pitch range 0".to_owned(),
+        name: "#0".to_owned(),
+        pitch_range_raw: String::new(),
+        name_raw: String::new(),
+        pitch_range_count: 2,
+        pr_index: 0,
+        perm_index: 0,
+        kind: RowKind::Bank,
+        gain_db: None,
+        skip_fraction: None,
+        inline_bytes: 0,
+    };
+    let id = row_bank_id(Some("sound\\x"), true, &row);
+    assert_eq!(id, Some(blam_tags::audio::fmod_bank_subsound_id_hash("sound\\x", Some(""), "")));
+    assert_ne!(id, Some(blam_tags::audio::fmod_bank_subsound_id_hash("sound\\x", Some("pitch range 0"), "#0")));
+    // One range: an unnamed one still folds (as an empty component); only
+    // `|default|` stays out.
+    let single = SoundPermRow { pitch_range_count: 1, name_raw: "p".to_owned(), ..row };
+    assert_eq!(
+        row_bank_id(Some("sound\\x"), false, &single),
+        Some(blam_tags::audio::fmod_bank_subsound_id_hash("sound\\x", Some(""), "p"))
+    );
+    let default = SoundPermRow { pitch_range_raw: "|default|".to_owned(), ..single };
+    assert_eq!(
+        row_bank_id(Some("sound\\x"), false, &default),
+        Some(blam_tags::audio::fmod_bank_subsound_id_hash("sound\\x", None, "p"))
+    );
 }
 
 /// Every permutation of an inline CE sound is a row that plays its own
@@ -54,9 +107,10 @@ fn a_ce_sound_lists_each_inline_permutation() {
         assert_eq!(row.inline_bytes, SAMPLE_RATE * 2);
         match row.kind {
             RowKind::InlinePermutation {
-                codec: InlineCodec::Pcm { big_endian },
+                codec: Some(InlineCodec::Pcm { big_endian }),
                 channels,
                 sample_rate,
+                ..
             } => {
                 // CE's plain `none` compression is little-endian PCM.
                 assert!(!big_endian);
@@ -114,10 +168,12 @@ fn a_bank_game_reads_every_row_as_a_bank_subsound() {
             assert_eq!(label, rows[0].name);
             assert_eq!(
                 id,
+                // The fixture's pitch range is unnamed: it folds in as an
+                // empty component, not as its `pitch range 0` label.
                 Some(blam_tags::audio::fmod_bank_subsound_id_hash(
                     "sound\\test\\thing",
-                    blam_tags::audio::fmod_pitch_range_folder(&rows[0].pitch_range, false),
-                    &rows[0].name,
+                    Some(""),
+                    "perm_0",
                 ))
             );
         }

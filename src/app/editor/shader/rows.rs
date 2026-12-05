@@ -600,10 +600,17 @@ pub(in crate::app) fn shader_bitmap_row(
             }
         }
         let current_flags = instance.map(|inst| inst.bitmap_flags).unwrap_or(0);
+        // The sampler and extern overrides do nothing without the shader's
+        // own bitmap (see `shader_parameter_names_bitmap`): offered once it
+        // names one, and kept while one is on, so it can still be turned off.
+        let names_bitmap = instance.is_some_and(shader_parameter_names_bitmap);
         for sampler in BITMAP_SAMPLER_OVERRIDES {
             // Bit 0x20 is sharpen mode or comparison function by game:
             // offer the one this layout has.
             if sampler.flag_bit == BITMAP_FLAG_SHARPEN && !shader_parameters_have_field(tag, edit_prefix, sampler.field) {
+                continue;
+            }
+            if !names_bitmap && current_flags & sampler.flag_bit == 0 {
                 continue;
             }
             // The field is a plain short: it takes the mode's index. Its name
@@ -657,6 +664,8 @@ pub(in crate::app) fn shader_bitmap_row(
                 });
             }
         }
+        if names_bitmap || current_flags & BITMAP_FLAG_EXTERN != 0
+            || instance.is_some_and(|inst| inst.bitmap_extern_mode.is_some())
         {
             if let Some(pidx) = param_index {
                 let enabled = instance.is_some_and(|inst| inst.bitmap_extern_mode.is_some())
@@ -730,7 +739,23 @@ pub(in crate::app) fn shader_bitmap_row(
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        inert: None,
     }
+}
+
+/// The hover of a sampler, extern or frame-index row on a bitmap parameter
+/// that names no bitmap of its own.
+pub(in crate::app) const NO_BITMAP_INERT: &str = "has no effect until this parameter names a bitmap";
+
+/// Whether the shader's own element names a bitmap. Halo 3's, ODST's and
+/// Reach's tools read a parameter's sampler fields (filter, address modes,
+/// extern, ODST's flag 0x20 field) and its frame-index function only when it
+/// does (`render_method_update_texture_parameter` 0x140C50260, ODST
+/// 0x140CC7950, Reach `c_render_method::compile_single_texture`
+/// 0x1411623C0); otherwise the texture takes the option's defaults, image
+/// and extern 0. A template's bitmap does not count.
+pub(in crate::app) fn shader_parameter_names_bitmap(instance: &RenderMethodParameter) -> bool {
+    !instance.bitmap_path.is_empty()
 }
 
 pub(in crate::app) fn shader_bitmap_expansion_rows(
@@ -756,6 +781,7 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
     let addr_opts = own_or(&option.address_mode_names, bitmap_address_option_labels);
 
     if let Some(instance) = instance {
+        let sampler_rows_from = rows.len();
         let flags = instance.bitmap_flags;
         if flags & BITMAP_FLAG_FILTER != 0 {
             rows.push(shader_sampler_enum_row(
@@ -865,6 +891,11 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
                 "bitmap extern RTT mode",
             ));
         }
+        if !shader_parameter_names_bitmap(instance) {
+            for row in &mut rows[sampler_rows_from..] {
+                row.inert = Some(NO_BITMAP_INERT);
+            }
+        }
     }
 
     if let Some(instance) = instance {
@@ -886,22 +917,29 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
             if let Some(i) = param_index {
                 view = view.with_edit(animated_param_paths(edit_prefix, i, j));
             }
+            // The frame index only picks an image of the shader's own bitmap.
+            let inert = (kind == Some(RenderMethodAnimatedParameterType::FrameIndex)
+                && !shader_parameter_names_bitmap(instance))
+                .then_some(NO_BITMAP_INERT);
 
             // Constant functions render as editable scalar rows (no graph
             // popup required by default). Non-constant curves stay orange.
             if let Some(const_val) = function.as_constant() {
                 // The FunctionView is kept so the user can open the full
                 // graph editor via the "f()" button in draw_shader_grid_row.
-                rows.push(constant_function_scalar_row(
+                let mut row = constant_function_scalar_row(
                     format!("{name}_{suffix}"),
                     bitmap_transform_default(kind, instance.real_parameter),
                     "animated scalar",
                     view,
                     const_val,
-                ));
+                );
+                row.inert = inert;
+                rows.push(row);
             } else {
                 let mut row = shader_function_grid_row(format!("{name}_{suffix}"), view);
                 row.default_cell = Some(shader_default_value_cell(bitmap_transform_default(kind, instance.real_parameter)));
+                row.inert = inert;
                 rows.push(row);
             }
         }
@@ -995,6 +1033,7 @@ pub(in crate::app) fn shader_scalar_row(
             create_anim_op: None,
             constant_function_view: None,
             template: None,
+            inert: None,
         };
     }
 
@@ -1027,6 +1066,7 @@ pub(in crate::app) fn shader_scalar_row(
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        inert: None,
     }
 }
 
@@ -1221,6 +1261,7 @@ pub(in crate::app) fn shader_color_row(
                     create_anim_op: None,
                     constant_function_view: None,
                     template: None,
+                    inert: None,
                 };
                 row.constant_function_view = Some(view);
                 return row;
@@ -1263,6 +1304,7 @@ pub(in crate::app) fn shader_color_row(
         create_anim_op: Some(create_action),
         constant_function_view: None,
         template: None,
+        inert: None,
     }
 }
 
@@ -1354,6 +1396,7 @@ pub(in crate::app) fn shader_alpha_row(
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        inert: None,
     }
 }
 
@@ -1561,6 +1604,7 @@ pub(in crate::app) fn shader_plain_value_row(
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        inert: None,
     }
 }
 
@@ -1586,6 +1630,7 @@ pub(in crate::app) fn shader_function_grid_row(
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        inert: None,
     }
 }
 
@@ -1638,6 +1683,7 @@ fn constant_function_scalar_row(
         create_anim_op: None,
         constant_function_view: Some(view),
         template: None,
+        inert: None,
     }
 }
 
@@ -1973,9 +2019,10 @@ mod tests {
         constant_color_function_hex, extract_constant_color, shader_function_grid_text,
     };
 
-    /// Adding a transform, sampler mode or extern mode to a bitmap the shader
-    /// has no element for creates the element with an empty bitmap, so the
-    /// template's bitmap (or else the option's default) still applies.
+    /// Adding a transform to a bitmap the shader has no element for creates
+    /// the element with an empty bitmap, so the template's bitmap (or else
+    /// the option's default) still applies. (Sampler and extern modes are not
+    /// offered there: without the element's own bitmap they do nothing.)
     #[test]
     fn creating_a_bitmap_element_from_its_menu_leaves_the_bitmap_empty() {
         let defs = crate::core::test_kits::definitions();
@@ -2005,6 +2052,49 @@ mod tests {
     }
     use crate::core::document::apply::{add_block_element, apply_field_edit};
     use crate::core::document::value::decode_hex;
+
+    /// A bitmap parameter whose own element names no bitmap: Halo 3's,
+    /// ODST's and Reach's tools read its sampler and extern fields and its
+    /// frame index only with a bitmap (H3 0x140C50260, ODST 0x140CC7950,
+    /// Reach 0x1411623C0), so its sampler rows draw inert and the menu offers
+    /// no new sampler or extern override. An override already on stays in
+    /// the menu, to be turned off. A named bitmap makes them live.
+    #[test]
+    fn sampler_rows_and_items_wait_for_the_parameters_own_bitmap() {
+        let defs = crate::core::test_kits::definitions();
+        let mut rmop = TagFile::new(defs.join("haloreach_mcc/render_method_option.json")).unwrap();
+        add_block_element(&mut rmop, "parameters").unwrap();
+        set(&mut rmop, "parameters[0]/parameter name", "base_map");
+        set(&mut rmop, "parameters[0]/parameter type", "bitmap");
+        let option = RenderMethodOption::from_tag(&rmop).unwrap();
+        let shader = TagFile::new(defs.join("haloreach_mcc/shader.json")).unwrap();
+        let prefix = render_method_edit_prefix(&shader);
+        let labels = |own: &RenderMethodParameter| -> Vec<String> {
+            shader_bitmap_row(&option.parameters[0], Some(own), &prefix, Some(0), &shader)
+                .context_menu
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|item| item.label)
+                .collect()
+        };
+        let bare = RenderMethodParameter { parameter_name: "base_map".to_owned(), ..Default::default() };
+        let bare_labels = labels(&bare);
+        assert!(!bare_labels.iter().any(|label| label == "filter mode" || label == "extern mode"), "{bare_labels:?}");
+        assert!(bare_labels.iter().any(|label| label == "scale uniform"), "transforms stay: {bare_labels:?}");
+        let filtered = RenderMethodParameter { bitmap_flags: BITMAP_FLAG_FILTER, ..bare.clone() };
+        assert!(labels(&filtered).iter().any(|label| label == "filter mode"), "an override on can be turned off");
+        let rows = shader_bitmap_expansion_rows(&option, &option.parameters[0], Some(&filtered), &prefix, Some(0), &shader);
+        let filter = rows.iter().find(|row| row.label == "base_map_filter_mode").expect("the filter row");
+        assert_eq!(filter.inert, Some(NO_BITMAP_INERT));
+
+        let named = RenderMethodParameter { bitmap_path: "shaders\\textures\\rock".to_owned(), ..filtered };
+        let named_labels = labels(&named);
+        assert!(named_labels.iter().any(|label| label == "filter mode") && named_labels.iter().any(|label| label == "extern mode"));
+        let rows = shader_bitmap_expansion_rows(&option, &option.parameters[0], Some(&named), &prefix, Some(0), &shader);
+        let filter = rows.iter().find(|row| row.label == "base_map_filter_mode").expect("the filter row");
+        assert_eq!(filter.inert, None);
+    }
 
     fn set(tag: &mut TagFile, path: &str, value: &str) {
         apply_field_edit(tag, path, value).unwrap_or_else(|error| panic!("{path}: {error}"));

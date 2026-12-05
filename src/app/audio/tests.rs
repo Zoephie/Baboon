@@ -603,7 +603,7 @@ fn inline_pcm(frames: usize) -> SoundAction {
         bytes: (0..frames * 2)
             .flat_map(|i| ((i % 100) as i16 * 100).to_le_bytes())
             .collect(),
-        codec: InlineCodec::Pcm { big_endian: false },
+        codec: Ok(InlineCodec::Pcm { big_endian: false }),
         channels: 2,
         sample_rate: 1000,
         chunk_offsets: Vec::new(),

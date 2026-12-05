@@ -311,13 +311,16 @@ pub(super) fn channel_label(channels: u16) -> String {
     }
 }
 
-pub(super) fn codec_label(codec: super::audio::InlineCodec) -> &'static str {
+/// The codec's name; for a `compression` with no decoder, that name marked
+/// unsupported.
+pub(super) fn codec_label(codec: Option<super::audio::InlineCodec>, compression: &str) -> String {
     use super::audio::InlineCodec;
     match codec {
-        InlineCodec::OggVorbis => "ogg vorbis",
-        InlineCodec::Opus => "opus",
-        InlineCodec::XboxAdpcm => "xbox adpcm",
-        InlineCodec::Pcm { .. } => "pcm",
+        Some(InlineCodec::OggVorbis) => "ogg vorbis".to_owned(),
+        Some(InlineCodec::Opus) => "opus".to_owned(),
+        Some(InlineCodec::XboxAdpcm) => "xbox adpcm".to_owned(),
+        Some(InlineCodec::Pcm { .. }) => "pcm".to_owned(),
+        None => format!("{compression} (unsupported)"),
     }
 }
 
@@ -334,8 +337,9 @@ pub(super) fn row_duration(row: &SoundPermRow, source: RowSource<'_>) -> (Option
             codec,
             channels,
             sample_rate,
+            ..
         } => (
-            fixed_rate_duration(*codec, row.inline_bytes, *channels, *sample_rate),
+            codec.and_then(|codec| fixed_rate_duration(codec, row.inline_bytes, *channels, *sample_rate)),
             false,
         ),
         RowKind::InlineH2 { lpi } => {
@@ -358,10 +362,11 @@ pub(super) fn row_details(row: &SoundPermRow, h2: Option<&H2Sound>) -> String {
             codec,
             channels,
             sample_rate,
+            compression,
         } => format!(
             "{}\n{} \u{00B7} {} \u{00B7} {} \u{00B7} {}",
             row.name,
-            codec_label(*codec),
+            codec_label(*codec, compression),
             channel_label(*channels),
             format_rate(*sample_rate),
             crate::app::editor::fields::format_byte_count(row.inline_bytes)
@@ -427,9 +432,10 @@ pub(super) fn draw_sound_format_line(
                     codec,
                     channels,
                     sample_rate,
+                    compression,
                 }) => format!(
                     "{} \u{00B7} {} \u{00B7} {}",
-                    codec_label(*codec),
+                    codec_label(*codec, compression),
                     channel_label(*channels),
                     format_rate(*sample_rate)
                 ),

@@ -56,12 +56,13 @@ pub(in crate::app::editor) fn row_play_action(
             codec,
             channels,
             sample_rate,
+            compression,
         } => {
             let (bytes, chunk_offsets) = inline_permutation_chain(tag, row.pr_index, row.perm_index)?;
 
             Some(SoundAction::PlayInline {
                 bytes,
-                codec: *codec,
+                codec: inline_codec_or_error(*codec, compression),
                 channels: *channels,
                 sample_rate: *sample_rate,
                 chunk_offsets,
@@ -113,18 +114,19 @@ pub(super) fn row_extract_source(
             codec,
             channels,
             sample_rate,
+            compression,
         } => {
             let (bytes, chunk_offsets) = inline_permutation_chain(tag, row.pr_index, row.perm_index)?;
             // Raw passthrough writes the stream verbatim — only meaningful (and
             // only a valid `.ogg`) when the CE format actually is Ogg Vorbis. A
             // chain's pieces, end to end, are a chained Ogg file.
-            let raw_ogg = raw_ce && matches!(codec, InlineCodec::OggVorbis);
+            let raw_ogg = raw_ce && matches!(codec, Some(InlineCodec::OggVorbis));
             Some(if raw_ogg {
                 ExtractSource::Raw(bytes)
             } else {
                 ExtractSource::Inline {
                     bytes,
-                    codec: *codec,
+                    codec: inline_codec_or_error(*codec, compression),
                     channels: *channels,
                     sample_rate: *sample_rate,
                     chunk_offsets,
@@ -157,7 +159,7 @@ pub(super) fn row_extract_ext(kind: &RowKind, raw_ce: bool) -> &'static str {
         && matches!(
             kind,
             RowKind::InlinePermutation {
-                codec: super::audio::InlineCodec::OggVorbis,
+                codec: Some(super::audio::InlineCodec::OggVorbis),
                 ..
             }
         )
@@ -194,12 +196,14 @@ pub(in crate::app::editor) fn is_default_pitch_range(name: &str) -> bool {
             .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// Whether the tag has more than one distinct pitch range (drives subfoldering).
+/// Whether the rows' tag has more than one pitch range (drives subfoldering
+/// and the FMOD subsound id's folder).
 pub(in crate::app::editor) fn rows_span_multiple_pitch_ranges(rows: &[SoundPermRow]) -> bool {
-    // Counted by range, not by name: the FMOD subsound id takes the folder
-    // when the tag has more than one pitch range, and two ranges may share a
-    // name (or both be unnamed).
-    rows.first().is_some_and(|first| rows.iter().any(|row| row.pr_index != first.pr_index))
+    // The tag's own count, not the ranges rows came from, nor distinct names:
+    // the engine folds the range name in when `pitch ranges` holds more than
+    // one element, even when only one of them has permutations, and two
+    // ranges may share a name (or both be unnamed).
+    rows.first().is_some_and(|first| first.pitch_range_count > 1)
 }
 
 /// The `[<pitch range>/]<permutation>.<ext>` path (relative to the tag's data

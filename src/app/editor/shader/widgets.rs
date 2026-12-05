@@ -318,7 +318,7 @@ pub(in crate::app) fn draw_shader_category_row(
         Vec2::new(combo_width, shader_row_inner_height(height)),
     );
     let selected_index = category.selected_option();
-    let editable = edit.editable && category.edit_path.is_some() && !locked;
+    let editable = edit.editable && category.has_slot() && !locked;
     if simplified && !unset {
         // The text is built only while hovered: this runs every frame for
         // every set category.
@@ -344,13 +344,8 @@ pub(in crate::app) fn draw_shader_category_row(
                 let response = ui
                     .add(egui::Button::new("Override Default").min_size(Vec2::new(0.0, BUTTON_HEIGHT)))
                     .on_hover_text("Choose an option for this shader, starting from the default");
-                if response.clicked()
-                    && let Some(path) = category.edit_path.as_ref()
-                {
-                    edit.pending.push(PendingFieldEdit {
-                        path: path.clone(),
-                        input: category.default_option.to_string(),
-                    });
+                if response.clicked() {
+                    category.queue_option(edit, category.default_option.to_string());
                 }
             } else {
                 ui.label(RichText::new(&default_text).color(material_muted_text()));
@@ -378,13 +373,9 @@ pub(in crate::app) fn draw_shader_category_row(
                 let options = |ui: &mut crate::app::ui_kit::ValueComboUi<'_>| {
                         for (index, option) in category.options.iter().enumerate() {
                             let selected = index == selected_index;
-                            if ui.selectable_label(selected, option).clicked()
-                                && let Some(path) = category.edit_path.as_ref() {
-                                    edit.pending.push(PendingFieldEdit {
-                                        path: path.clone(),
-                                        input: index.to_string(),
-                                    });
-                                }
+                            if ui.selectable_label(selected, option).clicked() {
+                                category.queue_option(edit, index.to_string());
+                            }
                         }
                 };
                 // An unset category shows the option it builds with, dimmed:
@@ -399,12 +390,8 @@ pub(in crate::app) fn draw_shader_category_row(
                 if let Some(delta) = wheel_delta
                     && let Some(next) =
                         combo_scroll_next_index(selected_index, category.options.len(), delta)
-                    && let Some(path) = category.edit_path.as_ref()
                 {
-                    edit.pending.push(PendingFieldEdit {
-                        path: path.clone(),
-                        input: next.to_string(),
-                    });
+                    category.queue_option(edit, next.to_string());
                 }
             });
         });
@@ -426,7 +413,7 @@ pub(in crate::app) fn draw_shader_category_row(
         }
     }
 
-    if category.edit_path.is_none() || !edit.editable {
+    if !category.has_slot() || !edit.editable {
         ui.painter().text(
             combo_rect.right_center() + Vec2::new(8.0, 0.0),
             Align2::LEFT_CENTER,
@@ -476,6 +463,7 @@ pub(in crate::app) fn draw_material_template_summary(
             create_anim_op: None,
             constant_function_view: None,
             template: None,
+            inert: None,
         };
         draw_shader_grid_row_readonly(ui, &row, 0, color_popup, &mut no_function_popup);
     }
@@ -557,6 +545,7 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                 // which it does only while the shader names none.
                 template: (material.inherited.is_some() && !material.set)
                     .then(|| RowTemplate { supplies: true, ..RowTemplate::default() }),
+                    inert: None,
             }
         })
         .collect();
@@ -572,6 +561,7 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        inert: None,
     };
     let definition = [false, true].map(|expert_mode| {
         (!model.definition_path.is_empty()).then(|| {
@@ -622,6 +612,7 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                 create_anim_op: None,
                 constant_function_view: None,
                 template: None,
+                inert: None,
             })
         })
         .collect();
@@ -1093,6 +1084,7 @@ mod shader_section_tests {
                 default_option: 1,
                 can_unset: true,
                 edit_path: Some("options[0]/short".to_owned()),
+                grow_path: None,
                 template: None,
             };
             let written = std::cell::Cell::new(0usize);

@@ -39,7 +39,20 @@ pub(super) fn draw_shader_grid_row_inner(
     if edit.structure_locked && !row.edit.as_ref().is_some_and(|row_edit| row_edit.kind.edits_in_place()) {
         edit.editable = false;
     }
-    draw_shader_grid_row_body(ui, row, depth, color_popup, function_popup, edit, unused_delete);
+    if let Some(reason) = row.inert {
+        // Muted and read-only, with the reason on hover over the whole row.
+        edit.editable = false;
+        let top = ui.cursor().min.y;
+        ui.scope(|ui| {
+            ui.multiply_opacity(SHADER_DEFAULT_OPACITY);
+            draw_shader_grid_row_body(ui, row, depth, color_popup, function_popup, edit, unused_delete);
+        });
+        let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().min.y);
+        ui.interact(rect, ui.make_persistent_id(("shader_row_inert", &row.label)), Sense::hover())
+            .on_hover_text(reason);
+    } else {
+        draw_shader_grid_row_body(ui, row, depth, color_popup, function_popup, edit, unused_delete);
+    }
     edit.editable = editable;
 }
 

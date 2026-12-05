@@ -67,6 +67,9 @@ pub(in crate::app) struct ShaderGridRow {
     /// The row's place in Reach's shader templates; `None` where none is
     /// involved.
     template: Option<RowTemplate>,
+    /// Why the row changes nothing the game builds, when it doesn't: it
+    /// draws muted and read-only with this as its hover.
+    inert: Option<&'static str>,
 }
 
 /// What a shader's template does to one row, or a template's own lock on it.
@@ -376,11 +379,45 @@ pub(in crate::app) struct ShaderEditorCategory {
     /// Whether the game reads -1 as unset (Reach, Halo 4 and H2A, which have
     /// shader templates), so the row offers Override Default and Clear.
     can_unset: bool,
+    /// The shader's `options[index]/short`, when the block has that slot.
     edit_path: Option<String>,
+    /// The `options` block, when it is shorter than this category's index
+    /// and a pick should grow it (Halo 3 and ODST): their tools resize
+    /// `options` to the definition's category count, zero-filled, and clamp
+    /// any out-of-range option to 0 (`c_render_method::postprocess`,
+    /// 0x140C53290 / 0x140CCA8F0), so a short block is legal and its missing
+    /// slots build as option 0.
+    grow_path: Option<String>,
     template: Option<RowTemplate>,
 }
 
 impl ShaderEditorCategory {
+    /// Whether the shader can store an option for this category: it has
+    /// the slot, or a pick grows `options` to it.
+    fn has_slot(&self) -> bool {
+        self.edit_path.is_some() || self.grow_path.is_some()
+    }
+
+    /// Queue setting this category's option to `input`: a field edit when
+    /// the slot exists, otherwise one block op that appends zero-filled
+    /// slots up to this one and sets it, so the grow and the pick are a
+    /// single undo step.
+    fn queue_option(&self, edit: &mut FieldEditContext<'_>, input: String) {
+        if let Some(path) = &self.edit_path {
+            edit.pending.push(PendingFieldEdit { path: path.clone(), input });
+        } else if let Some(path) = &self.grow_path {
+            edit.block_ops.push(BlockOp {
+                path: path.clone(),
+                kind: BlockOpKind::GrowAndSet {
+                    len: self.index + 1,
+                    index: self.index,
+                    field: "short".to_owned(),
+                    input,
+                },
+            });
+        }
+    }
+
     /// The option the category builds with.
     fn selected_option(&self) -> usize {
         match self.selected {
@@ -509,6 +546,9 @@ pub(in crate::app) fn build_shader_editor_model(
             can_unset: has_template_fields,
             edit_path: (index < render_method.options.len())
                 .then(|| append_field_path(&edit_prefix, &format!("options[{index}]/short"))),
+            grow_path: (index >= render_method.options.len() && !has_template_fields)
+                .then(|| append_field_path(&edit_prefix, "options"))
+                .filter(|path| tag.root().field_path(path).is_some_and(|field| field.as_block().is_some())),
             template: category_template,
         });
 
@@ -630,6 +670,7 @@ pub(in crate::app) fn build_shader_editor_model(
             create_anim_op: None,
             constant_function_view: None,
             template: None,
+            inert: None,
         });
         let reference_path = append_field_path(&edit_prefix, "reference");
         if let Some(extension) = blam_tags::paths::group_tag_to_extension(group_tag)
@@ -659,6 +700,7 @@ pub(in crate::app) fn build_shader_editor_model(
                 create_anim_op: None,
                 constant_function_view: None,
                 template: None,
+                inert: None,
             });
         }
     }
