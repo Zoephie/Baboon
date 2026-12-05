@@ -1408,13 +1408,20 @@ fn plain_option_meta(label: &str) -> FieldDisplayMeta {
 
 /// What an expert sees for a flags row with no option to show: the mask, and
 /// "none set" only when it is zero; set bits that have no names are said to
-/// be that, rather than contradicting the mask.
-fn unnamed_flags_text(raw: u64) -> String {
+/// be that, rather than contradicting the mask. Find searches this text.
+pub(in crate::app) fn unnamed_flags_text(raw: u64) -> String {
+    let mask = flags_mask_text(raw);
     if raw == 0 {
-        format!("0x{raw:04X} (none set)")
+        format!("{mask} (none set)")
     } else {
-        format!("0x{raw:04X} (bits without names)")
+        format!("{mask} (bits without names)")
     }
+}
+
+/// The mask an expert sees under a flags row's options. Find searches this
+/// text, so a hex query it counts is one the row shows.
+pub(in crate::app) fn flags_mask_text(raw: u64) -> String {
+    format!("0x{raw:04X}")
 }
 
 pub(in crate::app) fn draw_foundation_flags_row(
@@ -1497,7 +1504,15 @@ pub(in crate::app) fn draw_foundation_flags_row(
             let mut next_mask = raw;
             for (index, (bit, option, is_set)) in display_flags.iter().enumerate() {
                 let id = ui.make_persistent_id((edit.view_scope, edit.tag_key, path, "flag", *bit));
-                let response = draw_flag_option(ui, flags_rect, index, id, FlagOption { label: &option.label, help: option.help.as_deref(), checked: *is_set, enabled: edit.can_edit(meta) });
+                // Find matches each option on its own, by bit.
+                let response = draw_findable_flag_option(
+                    ui,
+                    flags_rect,
+                    index,
+                    id,
+                    FlagOption { label: &option.label, help: option.help.as_deref(), checked: *is_set, enabled: edit.can_edit(meta) },
+                    FindTargetKind::FlagOption(*bit),
+                );
 
                 if response.clicked()
                     && let Some(bit_mask) = 1u64.checked_shl(*bit) {
@@ -1518,7 +1533,7 @@ pub(in crate::app) fn draw_foundation_flags_row(
                     ui,
                     flags_rect.left_bottom() + Vec2::new(8.0, -5.0),
                     Align2::LEFT_BOTTOM,
-                    &format!("0x{raw:04X}"),
+                    &flags_mask_text(raw),
                     FontId::proportional(11.5),
                     subtle_dark(),
                     FindTargetKind::Value,

@@ -78,6 +78,9 @@ impl FindLookIn {
 pub(in crate::app) enum FindTargetKind {
     Label,
     Value,
+    /// One option of a flags field, by its bit: the label the flags panel
+    /// paints beside that option's checkbox.
+    FlagOption(u32),
     Block,
     Documentation,
     StringId(usize),

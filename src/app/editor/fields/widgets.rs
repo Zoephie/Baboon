@@ -1520,6 +1520,16 @@ pub(in crate::app) struct FlagOption<'a> {
 pub(in crate::app) fn draw_flag_option(
     ui: &mut Ui, panel: egui::Rect, index: usize, id: egui::Id, option: FlagOption<'_>,
 ) -> egui::Response {
+    draw_findable_flag_option(ui, panel, index, id, option, FindTargetKind::Value)
+}
+
+/// [`draw_flag_option`], its label found as Find's `kind`: a tag field's
+/// option is [`FindTargetKind::FlagOption`] with its bit, which Find records
+/// for that option alone. The current match brings its option into view
+/// once, when it becomes current.
+pub(in crate::app) fn draw_findable_flag_option(
+    ui: &mut Ui, panel: egui::Rect, index: usize, id: egui::Id, option: FlagOption<'_>, kind: FindTargetKind,
+) -> egui::Response {
     let FlagOption { label, help, checked, enabled } = option;
     let row = egui::Rect::from_min_size(
         panel.left_top() + Vec2::new(8.0, 6.0 + index as f32 * FLAG_OPTION_HEIGHT),
@@ -1539,9 +1549,48 @@ pub(in crate::app) fn draw_flag_option(
     let mut checkbox_ui = ui.new_child(egui::UiBuilder::new().max_rect(checkbox));
     if !enabled { checkbox_ui.disable(); }
     paint_checkbox_at(&checkbox_ui, checkbox, checked, response.hovered() || response.has_focus());
-    paint_findable_text(ui, row.left_center() + Vec2::new(20.0, 0.0), Align2::LEFT_CENTER,
-        &truncate_for_cell(label, row.width() - 24.0), FontId::proportional(12.5), flag_text(), FindTargetKind::Value);
+    // Matches are found in the whole label, which Find matched, and clipped
+    // to the part the row has room for.
+    let shown = truncate_for_cell(label, row.width() - 24.0);
+    paint_findable_shown_text(ui, row.left_center() + Vec2::new(20.0, 0.0), Align2::LEFT_CENTER,
+        ShownText { full: label, shown: &shown }, FontId::proportional(12.5), flag_text(), kind);
+    if matches!(kind, FindTargetKind::FlagOption(_)) {
+        scroll_to_current_find_match(ui, row, label, kind);
+    }
     response
+}
+
+/// Bring `rect` into view when the current Find match is `kind` in the cell
+/// being drawn, with text `text`, and it has not been brought into view
+/// since it became current. Find's jump scrolls to the top of the field;
+/// a flag option further down its list would stay out of view.
+fn scroll_to_current_find_match(ui: &Ui, rect: egui::Rect, text: &str, kind: FindTargetKind) {
+    let Some(snapshot) = ui.data(|data| {
+        data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id())
+    }) else {
+        return;
+    };
+    let Some(active) = snapshot.active.as_ref() else { return };
+    let Some(cell) = ui.data(|data| data.get_temp::<FindRenderCell>(find_render_cell_id())) else {
+        return;
+    };
+    if active.kind != kind
+        || *active.tag_key != *cell.tag_key
+        || *active.field_path != *cell.field_path
+        || *active.text != *text
+    {
+        return;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (&active.tag_key, &active.field_path, active.kind, &active.range).hash(&mut hasher);
+    let current = hasher.finish();
+    let seen_id = egui::Id::unique("find_flag_option_scrolled");
+    if ui.data(|data| data.get_temp::<u64>(seen_id)) == Some(current) {
+        return;
+    }
+    ui.data_mut(|data| data.insert_temp(seen_id, current));
+    ui.scroll_to_rect(rect, Some(egui::Align::Center));
 }
 
 #[cfg(test)]
