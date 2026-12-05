@@ -1561,7 +1561,7 @@ mod tests {
             // Keywords, not tag keys.
             keyword_terms: _,
             search_folders: _,
-            open_all: _,
+            collapse_all: _,
             // A reveal waiting on the old key is dropped by the rename's
             // finish (`reveal_target` cleared when it names `old_key`).
             reveal_target: _,

@@ -301,10 +301,9 @@ pub(in crate::app) fn ancestor_labels(display_path: &str) -> Vec<String> {
 /// How a tree's folders decide whether they are open.
 #[derive(Clone, Copy)]
 pub(in crate::app) enum FolderOpening<'a> {
-    /// As the user left them. `Some(false)` closes every folder first: View
-    /// → Collapse All. `Some(true)`, opening every folder, has no menu item
-    /// any more; only tests ask for it.
-    Remembered(Option<bool>),
+    /// As the user left them. `collapse_all` closes every folder first: View
+    /// → Collapse All.
+    Remembered { collapse_all: bool },
     /// Every folder open: tests that measure a whole tree.
     #[cfg_attr(not(test), expect(dead_code, reason = "only tests draw a whole tree open"))]
     AllOpen,
@@ -317,7 +316,7 @@ impl FolderOpening<'_> {
     /// Moves whenever folders may have opened or closed without being drawn.
     fn revision(self, ui: &Ui) -> u64 {
         match self {
-            FolderOpening::Remembered(_) => open_requests(ui).iter().map(|request| request.serial).max().unwrap_or(0),
+            FolderOpening::Remembered { .. } => open_requests(ui).iter().map(|request| request.serial).max().unwrap_or(0),
             FolderOpening::AllOpen => 1 << 63,
             FolderOpening::Search(folders) => (1 << 62) | folders.revision(),
         }
@@ -325,9 +324,10 @@ impl FolderOpening<'_> {
 }
 
 /// Collapse All on a whole tree (`""`) or on one folder (`root`, from its
-/// menu or an Alt-click on its arrow). Requests only ever close in the app:
-/// `open` is true only in tests. Applied to each folder beneath the root the
-/// first time it is drawn afterwards, so lazily loaded folders follow too.
+/// menu or an Alt-click on its arrow). Applied to each folder beneath the
+/// root the first time it is drawn afterwards, so lazily loaded folders
+/// follow too. There is no Expand All: in a big kit that loads and draws
+/// every folder at once.
 ///
 /// A tree keeps every request not yet covered by a newer one. With one slot,
 /// a second request replaced the first before the folders under a closed
@@ -335,7 +335,6 @@ impl FolderOpening<'_> {
 #[derive(Clone)]
 struct OpenRequest {
     root: String,
-    open: bool,
     serial: u64,
 }
 
@@ -348,18 +347,18 @@ fn open_request_serial_id() -> egui::Id {
 }
 
 /// Start drawing a tree: its open requests are kept under its own id.
-fn begin_open_requests(ui: &Ui, open_all: Option<bool>) {
+fn begin_open_requests(ui: &Ui, collapse_all: bool) {
     let scope = ui.scope_id().with("browser_open_requests");
     ui.data_mut(|data| data.insert_temp(open_request_scope_id(), scope));
-    if let Some(open) = open_all {
-        push_open_request(ui, String::new(), open);
+    if collapse_all {
+        push_open_request(ui, String::new());
     }
 }
 
 /// How many uncovered requests a tree keeps; the oldest goes past this.
 const MAX_OPEN_REQUESTS: usize = 32;
 
-fn push_open_request(ui: &Ui, root: String, open: bool) {
+fn push_open_request(ui: &Ui, root: String) {
     ui.data_mut(|data| {
         let Some(scope) = data.get_temp::<egui::Id>(open_request_scope_id()) else {
             return;
@@ -371,7 +370,7 @@ fn push_open_request(ui: &Ui, root: String, open: bool) {
         // One beneath the new root is decided by the new one wherever it
         // would have applied.
         requests.retain(|request| !key_is_beneath(&request.root, &root));
-        requests.push(OpenRequest { root, open, serial });
+        requests.push(OpenRequest { root, serial });
         if requests.len() > MAX_OPEN_REQUESTS {
             requests.remove(0);
         }
@@ -441,7 +440,7 @@ impl<'a> HeaderOpening<'a> {
         } else if let Some(request) = open_request_for(ui, self.path) {
             let applied = id.with("open_request");
             if ui.data(|data| data.get_temp::<u64>(applied)) != Some(request.serial) {
-                state.set_open(request.open);
+                state.set_open(false);
                 ui.data_mut(|data| data.insert_temp(applied, request.serial));
             }
         }
@@ -472,7 +471,7 @@ impl<'a> HeaderOpening<'a> {
         if let Some(folders) = self.search {
             folders.toggle(self.path, now_open, everything);
         } else if everything {
-            push_open_request(ui, search_node_key(self.path), now_open);
+            push_open_request(ui, search_node_key(self.path));
         }
     }
 
@@ -483,10 +482,10 @@ impl<'a> HeaderOpening<'a> {
 
 /// Collapse All for one folder and everything inside it.
 fn subtree_open_menu_items(ui: &mut Ui, path: &Path, search: Option<&SearchFolders>) {
-    if context_menu_button(ui, "Collapse All").clicked() {
+    if context_menu_icon_button(ui, ButtonIcon::Closed, "Collapse All").clicked() {
         match search {
             Some(folders) => folders.toggle(path, false, true),
-            None => push_open_request(ui, search_node_key(path), false),
+            None => push_open_request(ui, search_node_key(path)),
         }
         close_menu(ui);
     }
@@ -559,8 +558,8 @@ pub(in crate::app) fn draw_tree(
     let TreeDrawCx { sort, folders_before_tags, groups_mode, is_container, .. } = cx;
     begin_folder_chevron_collection(ui);
     begin_open_requests(ui, match opening {
-        FolderOpening::Remembered(open_all) => open_all,
-        _ => None,
+        FolderOpening::Remembered { collapse_all } => collapse_all,
+        _ => false,
     });
     let mut clicked = None;
     if !folders_before_tags {
@@ -601,11 +600,11 @@ pub(in crate::app) fn draw_tree_lazy(
     cx: TreeDrawCx,
     load_requests: &mut Vec<PathBuf>,
     reveal: Option<Reveal>,
-    open_all: Option<bool>,
+    collapse_all: bool,
 ) -> Option<BrowserAction> {
     let TreeDrawCx { sort, folders_before_tags, .. } = cx;
     begin_folder_chevron_collection(ui);
-    begin_open_requests(ui, open_all);
+    begin_open_requests(ui, collapse_all);
     let mut clicked = None;
     if !folders_before_tags {
         let action = draw_entry_list(ui, &tree.entries, cx, reveal.and_then(Reveal::leaf_key));
@@ -762,7 +761,7 @@ pub(in crate::app) fn draw_tree_node_lazy(
     let layout_key = FolderLayoutKey {
         node,
         entries,
-        opening: FolderOpening::Remembered(None).revision(ui),
+        opening: FolderOpening::Remembered { collapse_all: false }.revision(ui),
         folders_before_tags,
         groups_mode: false,
     }
@@ -788,9 +787,9 @@ fn draw_tree_node_lazy_block(
         ui,
         &node.label,
         FolderHeaderLabel { text: &folder_label, color: folder_label_color(ui, node) },
-        HeaderOpening::new(FolderOpening::Remembered(None), &node.rel_path, on_path),
+        HeaderOpening::new(FolderOpening::Remembered { collapse_all: false }, &node.rel_path, on_path),
         is_current_folder(selected, &node.rel_path),
-        Some(&node.rel_path),
+        &node.rel_path,
         |ui| {
             if !node.entries_loaded {
                 load_requests.push(node.rel_path.clone());
@@ -846,7 +845,7 @@ fn draw_tree_node_lazy_block(
             clicked = Some(action);
         }
         context_menu_separator(ui);
-        if context_menu_button(ui, "Dump folder to JSON...").clicked() {
+        if context_menu_icon_button(ui, ButtonIcon::Json, "Dump folder to JSON...").clicked() {
             clicked = Some(BrowserAction::DumpLooseFolderJson {
                 rel_path: node.rel_path.clone(),
                 label: node.label.clone(),
@@ -940,7 +939,7 @@ fn draw_tree_node_block(
             FolderHeaderLabel { text: &folder_label, color: folder_label_color(ui, node) },
             header_opening,
             is_current_folder(selected, &node.rel_path),
-            Some(&node.rel_path),
+            &node.rel_path,
             body,
         )
     };
@@ -1130,7 +1129,7 @@ fn show_folder_tree_header<R>(
     label: FolderHeaderLabel<'_>,
     opening: HeaderOpening,
     current: bool,
-    folder_path: Option<&Path>,
+    folder_path: &Path,
     add_body: impl FnOnce(&mut Ui) -> R,
 ) -> egui::Response {
     let FolderHeaderLabel { text: label, color: label_color } = label;
@@ -1173,28 +1172,26 @@ fn show_folder_tree_header<R>(
         tops.borrow_mut()
             .push((id_source.to_owned(), response.rect.top()))
     });
-    if let Some(path) = folder_path {
-        register_browser_folder(ui, response.id, Some(id), path, id_source, state.is_open());
-        // The bare folder name, not the displayed label: with prefixes shown
-        // the label starts with the group prefix, and type-ahead matches the
-        // start of the name.
-        let pane_key = folder_pane_key(path);
-        register_browser_name(ui, &pane_key, id_source);
-        if select_browser_tag(ui, &response, &pane_key) {
-            paint_browser_selection_border(ui, response.rect);
-        }
-        // In a folder tab's Tree view, a place to drop Flat view items.
-        super::drag_move::tree_folder_target(ui, response.rect, path);
+    register_browser_folder(ui, response.id, Some(id), folder_path, id_source, state.is_open());
+    // The bare folder name, not the displayed label: with prefixes shown
+    // the label starts with the group prefix, and type-ahead matches the
+    // start of the name.
+    let pane_key = folder_pane_key(folder_path);
+    register_browser_name(ui, &pane_key, id_source);
+    if select_browser_tag(ui, &response, &pane_key) {
+        paint_browser_selection_border(ui, response.rect);
     }
+    // In a folder tab's Tree view, a place to drop Flat view items.
+    super::drag_move::tree_folder_target(ui, response.rect, folder_path);
     if response.clicked() && !toggle_clicked && plain_click(&response) {
         state.toggle(ui);
     }
     opening.after_toggle(ui, was_open, state.is_open());
     let navigation_open = state.is_open();
     show_relocated_browser_tree_body(ui, &mut state, &response, guide_x, |ui| {
-        if folder_path.is_some() { push_browser_parent(ui, response.id, navigation_open); }
+        push_browser_parent(ui, response.id, navigation_open);
         let result = add_body(ui);
-        if folder_path.is_some() { pop_browser_parent(ui); }
+        pop_browser_parent(ui);
         result
     });
     response
@@ -1588,7 +1585,7 @@ pub(in crate::app) fn draw_entry_in(
 
 /// "Open Tag Folder", for a search result shown away from its folder.
 pub(in crate::app) fn open_tag_folder_menu_item(ui: &mut Ui) -> bool {
-    let clicked = context_menu_button(ui, "Open Tag Folder")
+    let clicked = context_menu_icon_button(ui, ButtonIcon::FolderOpen, "Open Tag Folder")
         .on_hover_text("Open the folder this tag is in, in a new folder tab, with the tag selected.")
         .clicked();
     if clicked {
@@ -1895,11 +1892,5 @@ mod script_tag_menu_tests {
             !matches!(click_copy_to(&container), Some(BrowserAction::Bulk { .. })),
             "a container tag's Copy To is disabled"
         );
-    }
-
-    #[test]
-    fn the_script_tools_have_icons() {
-        assert!(context_menu_app_icon("Open in VS Code").is_some());
-        assert_eq!(context_menu_icon("Recompile"), Some(ButtonIcon::Import));
     }
 }

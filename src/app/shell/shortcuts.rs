@@ -503,7 +503,7 @@ pub(in crate::app) fn shortcut_interactions(
     }
     response.context_menu(|ui| {
         crate::app::browser::style_tag_context_menu(ui);
-        if crate::app::browser::context_menu_button(ui, "Edit Shortcut...").clicked() {
+        if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::Edit, "Edit Shortcut...").clicked() {
             let app = if editable_builtin(key) {
                 Some(builtin_shortcut(
                     &cx.model.prefs,
@@ -537,7 +537,7 @@ pub(in crate::app) fn shortcut_interactions(
             }
             ui.close();
         }
-        if crate::app::browser::context_menu_button(ui, "Remove Shortcut").clicked() {
+        if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::Garbage, "Remove Shortcut").clicked() {
             if let Some(dialog) = AddShortcutDialog::for_global_removal(cx.model, kit_index, key) {
                 cx.open_dialog(dialog);
             } else {

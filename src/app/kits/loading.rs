@@ -327,38 +327,6 @@ impl Baboon {
         false
     }
 
-    pub(in crate::app) fn handle_folder_extractables_loaded(
-        &mut self,
-        stamp: KitStamp,
-        rel_path: &Path,
-        label: &str,
-        result: Result<Vec<TagEntry>, String>,
-    ) -> bool {
-        // Over whatever became of its source, as a full scan is.
-        if let Some(kit_index) = self.model.resolve_kit(stamp.kit) {
-            self.model.kits[kit_index].scanning_entries = false;
-            self.model.kits[kit_index].index_jobs.entry_progress = None;
-            self.model.kits[kit_index].index_jobs.scan_cancel = None;
-        }
-        let Some(kit_index) = self.model.resolve_stamp(stamp) else {
-            self.model.warning(format!("The {label} folder changed while it was loading; load it again."));
-            return true;
-        };
-        match result {
-            Ok(entries) => {
-                let count = entries.len();
-                self.install_folder_extractables(kit_index, rel_path, entries);
-                self.model.info(format!(
-                    "Loaded the entire {label} folder: {count} tag(s) available for extraction"
-                ));
-            }
-            Err(error) => {
-                self.model.error(format!("Could not load the entire {label} folder: {error}"))
-            }
-        }
-        false
-    }
-
     /// Applies `WorkerMessage::EntryIndexScanProgress`, rejecting stale or inactive scans.
     pub(in crate::app) fn handle_entry_index_scan_progress(
         &mut self,
@@ -948,15 +916,12 @@ impl Baboon {
         );
     }
 
-    /// Recursively materialize one loose browser folder for the bulk extract
-    /// menu. A completed global index can satisfy this immediately; otherwise
-    /// the same progress-reporting scanner used by indexing runs on a worker.
-    pub(in crate::app) fn begin_load_folder_extractables(
-        &mut self,
-        rel_path: PathBuf,
-        label: String,
-        ctx: &egui::Context,
-    ) {
+    /// Load the complete tag list for the bulk Extract menu, which offers
+    /// this only while the catalogue is incomplete. A complete catalogue is
+    /// installed at once; otherwise the progress-reporting scan that indexing
+    /// uses runs on a worker. This scans paths and types; extraction reads the
+    /// payloads.
+    pub(in crate::app) fn begin_load_extraction_catalog(&mut self, ctx: &egui::Context) {
         let kit_index = self.model.active;
         if self.model.kits[kit_index].scanning_entries {
             self.model.warning("A folder scan is already running");
@@ -965,86 +930,16 @@ impl Baboon {
         let Some(source) = self.model.kits[kit_index].source.as_ref() else {
             return;
         };
-        let Some(root) = source.source.loose_root().map(Path::to_path_buf) else {
+        if source.source.loose_root().is_none() {
             return;
-        };
-
-        // The shared Extract menu asks for the tags root when the complete
-        // catalogue is missing, so single and multiple selections become ready
-        // together. This scans paths/types; payloads are read by extraction.
-        if rel_path.as_os_str().is_empty() && !source.complete_scan {
+        }
+        if !source.complete_scan {
             self.begin_scan_all_entries_with_label(ctx, "Loading Folder...");
             return;
         }
-        if source.complete_scan {
-            let entries = source
-                .all_entries
-                .iter()
-                .filter(|entry| crate::core::source::entry_is_beneath_folder(entry, &rel_path))
-                .cloned()
-                .collect();
-            self.install_folder_extractables(kit_index, &rel_path, entries);
-            self.model.info(format!("Loaded the entire {label} folder for extraction"));
-            return;
-        }
-
-        let names = source.names.clone();
-        let tx = self.tx.clone();
-        let kit = &mut self.model.kits[kit_index];
-        kit.generation = kit.generation.wrapping_add(1);
-        let stamp = KitStamp {
-            kit: kit.id,
-            generation: kit.generation,
-        };
-        let progress_label = format!("Loading the entire {label} folder for extraction...");
-        kit.scanning_entries = true;
-        let (cancel, abandoned) = ScanCancel::new();
-        kit.index_jobs.scan_cancel = Some(cancel);
-        kit.index_jobs.entry_progress = Some(EntryIndexProgressState {
-            label: progress_label.clone(),
-            processed: 0,
-            total: 0,
-            matched: 0,
-        });
-        self.model.info(progress_label);
-        let progress_ctx = ctx.clone();
-        let worker_path = rel_path.clone();
-        let worker_label = label.clone();
-        spawn_worker(
-            &self.tx,
-            ctx,
-            move || {
-                let result = scan_folder_subtree_entries_with_progress(
-                    &root,
-                    &worker_path,
-                    &names,
-                    move |progress| {
-                        scan_still_wanted(&abandoned)?;
-                        let _ = tx.send(WorkerMessage::EntryIndexScanProgress {
-                            stamp,
-                            processed: progress.processed,
-                            total: progress.total,
-                            matched: progress.matched,
-                        });
-                        progress_ctx.request_repaint();
-                        Ok(())
-                    },
-                )
-                .map_err(|error| error.to_string());
-                WorkerMessage::FolderExtractablesLoaded {
-                    stamp,
-                    rel_path: worker_path,
-                    label: worker_label,
-                    result,
-                }
-            },
-            move |error| WorkerMessage::FolderExtractablesLoaded {
-                stamp,
-                rel_path,
-                label,
-                result: Err(error),
-            },
-        );
+        let entries = source.all_entries.iter().cloned().collect();
+        self.install_folder_extractables(kit_index, Path::new(""), entries);
+        self.model.info("Loaded the entire Tags folder for extraction");
     }
 
     /// Merge a recursively-scanned scope into the lazy entry list and replace
@@ -1919,7 +1814,7 @@ mod tests {
         source.group_tree = TagTree::default();
         let mut app = Baboon::for_test();
         app.install_loaded_source(source);
-        app.begin_load_folder_extractables(PathBuf::new(), "Tags".into(), &egui::Context::default());
+        app.begin_load_extraction_catalog(&egui::Context::default());
         pump_until(&mut app, "complete extraction catalogue", |app| {
             app.model.kits[0]
                 .source

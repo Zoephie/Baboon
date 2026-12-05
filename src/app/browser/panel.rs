@@ -734,7 +734,7 @@ fn draw_folder_pane_tree(
     let game = source.game;
     let filter = pane.search_query();
     let groups_mode = pane.mode == BrowserMode::Groups;
-    let open_all = pane.open_all.take();
+    let collapse_all = std::mem::take(&mut pane.collapse_all);
     if filter.is_empty() {
         pane.search_folders.clear();
     }
@@ -776,7 +776,7 @@ fn draw_folder_pane_tree(
                     is_container: false,
                     groups_mode: false,
                 };
-                let tree_action = draw_tree_lazy(ui, &pane.tree, cx, load_requests, None, open_all);
+                let tree_action = draw_tree_lazy(ui, &pane.tree, cx, load_requests, None, collapse_all);
                 if action.is_none() {
                     *action = tree_action;
                 }
@@ -817,14 +817,14 @@ fn draw_folder_pane_tree(
             reads.keywords,
             ui.ctx(),
         );
-        pane.search_folders.sync(&pane.filter_cache, groups_mode, open_all);
+        pane.search_folders.sync(&pane.filter_cache, groups_mode, collapse_all);
         (
             &pane.filter_cache.tree,
             pane.filter_cache.entries.as_slice(),
         )
     };
     let opening = if filter.is_empty() {
-        FolderOpening::Remembered(open_all)
+        FolderOpening::Remembered { collapse_all }
     } else {
         FolderOpening::Search(&pane.search_folders)
     };
@@ -1081,7 +1081,7 @@ fn draw_kit_browser_inner(
                 folders_before_tags: &mut folders_before_tags,
                 search_scope: &mut view.browser.search_scope,
                 table_layout: None,
-                open_all: &mut view.browser.open_all,
+                collapse_all: &mut view.browser.collapse_all,
             });
         }); });
         if view.browser.search_scope != previous_search_scope {
@@ -1288,7 +1288,7 @@ fn draw_kit_browser_inner(
                 let recent_action = draw_recents(ui, recents, &filter, view.browser.search_scope, &search_keywords);
                 browser_favorites_divider(ui, true);
 
-                let open_all = view.browser.open_all.take();
+                let collapse_all = std::mem::take(&mut view.browser.collapse_all);
                 if filter.is_empty() {
                     view.browser.search_folders.clear();
                 }
@@ -1314,7 +1314,7 @@ fn draw_kit_browser_inner(
                             &search_keywords,
                             ui.ctx(),
                         );
-                        view.browser.search_folders.sync(&view.browser.filter_cache, groups_mode, open_all);
+                        view.browser.search_folders.sync(&view.browser.filter_cache, groups_mode, collapse_all);
                         let cache = &view.browser.filter_cache;
                         if cache.waiting_for_results() {
                             reloading = true;
@@ -1360,7 +1360,7 @@ fn draw_kit_browser_inner(
                                     is_container: false,
                                     groups_mode: false,
                                 };
-                                draw_tree_lazy(ui, &source.tree, cx, &mut load_requests, reveal, open_all)
+                                draw_tree_lazy(ui, &source.tree, cx, &mut load_requests, reveal, collapse_all)
                             } else {
                                 let cx = TreeDrawCx {
                                     entries: &source.entries,
@@ -1374,7 +1374,7 @@ fn draw_kit_browser_inner(
                                     is_container: is_container_source,
                                     groups_mode: false,
                                 };
-                                draw_tree(ui, &source.tree, cx, FolderOpening::Remembered(open_all), reveal)
+                                draw_tree(ui, &source.tree, cx, FolderOpening::Remembered { collapse_all }, reveal)
                             }
                         }
                         BrowserMode::Groups => {
@@ -1403,7 +1403,7 @@ fn draw_kit_browser_inner(
                                     is_container: false,
                                     groups_mode: true,
                                 };
-                                draw_tree(ui, &source.group_tree, cx, FolderOpening::Remembered(open_all), reveal)
+                                draw_tree(ui, &source.group_tree, cx, FolderOpening::Remembered { collapse_all }, reveal)
                             }
                         }
                     }
@@ -1534,7 +1534,7 @@ struct BrowserToolbar<'a> {
     /// The folder table's columns: `Some` only on a dedicated folder page,
     /// which also offers the Flat view.
     table_layout: Option<&'a mut FolderTableLayout>,
-    open_all: &'a mut Option<bool>,
+    collapse_all: &'a mut bool,
 }
 
 fn browser_toolbar_controls(ui: &mut Ui, toolbar: BrowserToolbar<'_>) -> bool {
@@ -1545,7 +1545,7 @@ fn browser_toolbar_controls(ui: &mut Ui, toolbar: BrowserToolbar<'_>) -> bool {
         folders_before_tags,
         search_scope,
         table_layout,
-        open_all,
+        collapse_all,
     } = toolbar;
     style_browser_toolbar(ui);
 
@@ -1584,7 +1584,7 @@ fn browser_toolbar_controls(ui: &mut Ui, toolbar: BrowserToolbar<'_>) -> bool {
                 .on_hover_text("Close every folder. Alt-click a folder's arrow to close everything inside it.")
                 .clicked()
             {
-                *open_all = Some(false);
+                *collapse_all = true;
                 close_menu(ui);
             }
         }
@@ -1647,7 +1647,7 @@ fn draw_folder_browser_controls(
         folders_before_tags,
         search_scope: &mut pane.search_scope,
         table_layout: Some(&mut pane.table_layout),
-        open_all: &mut pane.open_all,
+        collapse_all: &mut pane.collapse_all,
     });
 }
 
@@ -1855,7 +1855,7 @@ fn draw_folder_header_common_actions(
                     ) {
                         action.replace(menu_action);
                     }
-                if context_menu_button(ui, "Copy Folder Path").clicked() {
+                if context_menu_icon_button(ui, ButtonIcon::CopyPath, "Copy Folder Path").clicked() {
                     action.replace(BrowserAction::CopyFolderPath(pane.rel_path.clone()));
                     close_menu(ui);
                 }
@@ -1876,7 +1876,7 @@ fn draw_folder_header_common_actions(
                 if !is_loose {
                     context_menu_separator(ui);
                 }
-                if context_menu_button(ui, "Dump folder to JSON...").clicked() {
+                if context_menu_icon_button(ui, ButtonIcon::Json, "Dump folder to JSON...").clicked() {
                     // Only a loose folder can be dumped by path; a container or
                     // cache folder is dumped by the tags it holds, as the tree's
                     // own folder menu does.

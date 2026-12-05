@@ -392,9 +392,8 @@ pub(in crate::app) struct KitBrowser {
     pub(in crate::app) filter_cache: FilterCache,
     /// Which of the search's result folders are open.
     pub(in crate::app) search_folders: SearchFolders,
-    /// View → Collapse All (`Some(false)`), for the next draw. The `true`
-    /// arm (an Expand All) has no menu item any more.
-    pub(in crate::app) open_all: Option<bool>,
+    /// View → Collapse All, for the next draw.
+    pub(in crate::app) collapse_all: bool,
     /// What the search box matches: tag names, folder names, keywords.
     pub(in crate::app) search_scope: BrowserSearchScope,
     /// Docked folder browsers, keyed by their synthetic tag-tree pane key.

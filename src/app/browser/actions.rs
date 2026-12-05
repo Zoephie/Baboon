@@ -754,8 +754,8 @@ impl Baboon {
                 keys,
                 all_languages,
             } => self.begin_extract_sounds(&keys, all_languages),
-            BrowserAction::LoadFolderExtractables { rel_path, label } => {
-                self.begin_load_folder_extractables(rel_path, label, &ctx)
+            BrowserAction::LoadExtractionCatalog => {
+                self.begin_load_extraction_catalog(&ctx)
             }
             BrowserAction::ExtractGeometry(key) => {
                 self.prompt_extract_target(key, ExtractKind::Geometry)
@@ -1353,7 +1353,7 @@ mod tests {
                         begin_browser_navigation(ui, egui::Id::unique(("folder_keyboard_test", pane_key.as_deref())));
                         ScrollArea::vertical().show(ui, |ui| {
                             top = ui.cursor().top();
-                            draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: true, sort: BrowserSort::Name, folders_before_tags: false, favorite_keys: None, game: Some(GameId::Halo3), is_container: false, groups_mode: false }, FolderOpening::Remembered(None), None);
+                            draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: true, sort: BrowserSort::Name, folders_before_tags: false, favorite_keys: None, game: Some(GameId::Halo3), is_container: false, groups_mode: false }, FolderOpening::Remembered { collapse_all: false }, None);
                         });
                         finish_browser_navigation(ui);
                         *selected = browser_selected_tag(ui);
@@ -1632,7 +1632,7 @@ mod tests {
             A::ExtractBitmapSource(_) => 20,
             A::ExtractBitmapSourceFolder(_) => 21,
             A::ExtractSound { .. } => 22,
-            A::LoadFolderExtractables { .. } => 23,
+            A::LoadExtractionCatalog => 23,
             A::ExtractGeometry(_) => 24,
             A::ExtractImportInfo(_) => 25,
             A::ExtractAnimation(_) => 26,
@@ -1993,18 +1993,18 @@ mod tests {
                     ensure(app.export.pending_sound_extract.is_none(), "an extraction was queued")
                 },
             },
-            // 23: the whole scan is in memory, so the folder loads at once.
+            // 23: the whole scan is in memory, so the catalogue loads at once.
             Case {
-                action: |_| A::LoadFolderExtractables {
-                    rel_path: tag_path::to_relative(FOLDER),
-                    label: "props".to_owned(),
-                },
+                action: |_| A::LoadExtractionCatalog,
                 setup: |app, _| app.model.kits[0].source.as_mut().unwrap().entries.clear(),
                 check: |app, _, outcome| {
-                    status_is(app, "Loaded the entire props folder for extraction")?;
+                    status_is(app, "Loaded the entire Tags folder for extraction")?;
                     ensure(!outcome.worker_started, "no scan was needed")?;
-                    let entries = &app.model.kits[0].source.as_ref().unwrap().entries;
-                    ensure(entries.len() == 3, format!("{} entries loaded", entries.len()))
+                    let source = app.model.kits[0].source.as_ref().unwrap();
+                    ensure(
+                        source.entries.len() == source.all_entries.len(),
+                        format!("{} of {} entries loaded", source.entries.len(), source.all_entries.len()),
+                    )
                 },
             },
             // 24

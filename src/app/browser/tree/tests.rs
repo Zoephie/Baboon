@@ -51,14 +51,13 @@ fn a_reveal_matches_folders_without_case() {
 fn a_later_collapse_all_keeps_an_earlier_one_pending() {
     let ctx = egui::Context::default();
     let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-        begin_open_requests(ui, None);
+        begin_open_requests(ui, false);
         let objects = search_node_key(Path::new("objects"));
         let levels = search_node_key(Path::new("levels"));
-        push_open_request(ui, objects, false);
-        push_open_request(ui, levels, false);
+        push_open_request(ui, objects);
+        push_open_request(ui, levels);
         let inside = std::path::PathBuf::from("objects").join("props");
-        let request = open_request_for(ui, &inside).expect("the first request still holds objects");
-        assert!(!request.open);
+        open_request_for(ui, &inside).expect("the first request still holds objects");
         assert!(open_request_for(ui, Path::new("scenery")).is_none());
     });
 }
@@ -469,13 +468,6 @@ fn single_and_multi_folder_extract_include_unopened_descendants_once() {
 }
 
 #[test]
-fn only_the_current_tab_close_command_has_a_close_icon() {
-    assert_eq!(context_menu_icon("Close Tab"),Some(ButtonIcon::CloseTab));
-    assert_eq!(context_menu_icon("Close All"),None);
-    assert_eq!(context_menu_icon("Close All Other Tabs"),None);
-}
-
-#[test]
 fn favorite_precedes_import_and_extract_without_duplicate_dividers() {
     for open_in_new_tab in [false, true] {
         let ctx = egui::Context::default();
@@ -489,11 +481,11 @@ fn favorite_precedes_import_and_extract_without_duplicate_dividers() {
                     Some(false),
                     open_in_new_tab,
                     |ui| {
-                        context_menu_button(ui, "Extract >");
+                        context_menu_icon_button(ui, ButtonIcon::Export, "Extract >");
                         None
                     },
                 );
-                context_menu_button(ui, "Copy Folder Path");
+                context_menu_icon_button(ui, ButtonIcon::CopyPath, "Copy Folder Path");
             });
         });
         let labels: Vec<_> = output
@@ -643,7 +635,7 @@ fn folder_header_hover_target_spans_the_available_row() {
                     FolderHeaderLabel { text: "characters", color: text_dark() },
                     test_opening(false, false),
                     false,
-                    None,
+                    Path::new("characters"),
                     |_| {},
                 )
                 .rect;
@@ -818,7 +810,7 @@ fn a_tree_folder_row_in_a_folder_tab_or_the_navigation_takes_dropped_items() {
                                 FolderHeaderLabel { text: "dest", color: text_dark() },
                                 test_opening(false, false),
                                 false,
-                                Some(Path::new("objects/dest")),
+                                Path::new("objects/dest"),
                                 |_| {},
                             )
                             .rect,
@@ -880,9 +872,9 @@ fn nested_folder_headers_keep_their_own_guides_enabled() {
     let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
             begin_folder_chevron_collection(ui);
-            show_folder_tree_header(ui, "outer", FolderHeaderLabel { text: "outer", color: text_dark() }, test_opening(true, true), false, None, |ui| {
+            show_folder_tree_header(ui, "outer", FolderHeaderLabel { text: "outer", color: text_dark() }, test_opening(true, true), false, Path::new("outer"), |ui| {
                 nested_guide_enabled = ui.visuals().indent_has_left_vline;
-                show_folder_tree_header(ui, "inner", FolderHeaderLabel { text: "inner", color: text_dark() }, test_opening(true, true), false, None, |_| {});
+                show_folder_tree_header(ui, "inner", FolderHeaderLabel { text: "inner", color: text_dark() }, test_opening(true, true), false, Path::new("outer/inner"), |_| {});
             });
         });
     });
@@ -959,7 +951,7 @@ fn expanding_a_lazy_folder_leaves_a_full_index_group_tree_alone() {
                         key: "unused",
                         remaining: &ancestors,
                         folder: false,
-                    }), None);
+                    }), false);
             });
         });
         load_lazy_folders(
@@ -1010,7 +1002,7 @@ fn a_folder_tabs_lazy_tree_offers_its_subfolders_in_a_new_tab() {
                         ui.cursor().min,
                         egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
                     );
-                    draw_tree_lazy(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::default(), folders_before_tags: true, favorite_keys: None, game: None, is_container: false, groups_mode: false }, &mut requests, None, None);
+                    draw_tree_lazy(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::default(), folders_before_tags: true, favorite_keys: None, game: None, is_container: false, groups_mode: false }, &mut requests, None, false);
                 });
             });
             (output, row)
@@ -1331,7 +1323,7 @@ fn only_a_hovered_bitmap_row_requests_its_thumbnail() {
                         ui,
                         std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
                     );
-                    draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: false, favorite_keys: None, game: None, is_container: false, groups_mode: false }, FolderOpening::Remembered(None), None);
+                    draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: false, favorite_keys: None, game: None, is_container: false, groups_mode: false }, FolderOpening::Remembered { collapse_all: false }, None);
                     requested = requests.lock().unwrap().len();
                 });
             });
@@ -1369,7 +1361,7 @@ fn a_folder_stays_open_when_prefixes_are_shown() {
                     FolderHeaderLabel { text: label, color: text_dark() },
                     test_opening(false, false),
                     false,
-                    None,
+                    Path::new("objects"),
                     |_| {
                         drawn = true;
                     },
@@ -1406,7 +1398,7 @@ fn unused_height_after_tree(is_container: bool, groups_mode: bool) -> f32 {
         },
         |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: false, favorite_keys: None, game: None, is_container, groups_mode }, FolderOpening::Remembered(None), None);
+                draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: false, favorite_keys: None, game: None, is_container, groups_mode }, FolderOpening::Remembered { collapse_all: false }, None);
                 left = ui.available_size_before_wrap().y;
             });
         },
@@ -1454,7 +1446,7 @@ fn a_prefiltered_tree_opens_its_folders_when_asked() {
         let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 let top = ui.cursor().top();
-                draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: false, favorite_keys: None, game: None, is_container: false, groups_mode: false }, if expand_folders { FolderOpening::AllOpen } else { FolderOpening::Remembered(None) }, None);
+                draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: false, favorite_keys: None, game: None, is_container: false, groups_mode: false }, if expand_folders { FolderOpening::AllOpen } else { FolderOpening::Remembered { collapse_all: false } }, None);
                 height = ui.cursor().top() - top;
             });
         });
@@ -1884,53 +1876,6 @@ fn delete_menu_is_offered_for_loose_tags_and_recorded_container_copies_only() {
 }
 
 #[test]
-fn delete_context_button_uses_the_garbage_icon() {
-    assert_eq!(context_menu_icon("Delete"), Some(ButtonIcon::Garbage));
-    assert_eq!(context_menu_icon("Edit Shortcut..."), Some(ButtonIcon::Edit));
-    assert_eq!(context_menu_icon("Remove Shortcut"), Some(ButtonIcon::Garbage));
-}
-
-#[test]
-fn duplicate_context_button_uses_duplicate_asset_icon() {
-    assert_eq!(context_menu_icon("Duplicate"), Some(ButtonIcon::Duplicate));
-}
-
-#[test]
-fn reimport_context_button_uses_import_icon() {
-    assert_eq!(context_menu_icon("Reimport"), Some(ButtonIcon::Import));
-}
-
-#[test]
-fn folder_context_commands_have_matching_icons() {
-    assert_eq!(context_menu_icon("Rename"), Some(ButtonIcon::Rename));
-    assert_eq!(context_menu_icon("Copy To"), Some(ButtonIcon::Copy));
-    assert_eq!(context_menu_icon("Move to..."), Some(ButtonIcon::Move));
-    assert_eq!(context_menu_icon("Copy to..."), Some(ButtonIcon::Copy));
-    assert_eq!(
-        context_menu_icon("Copy Folder Path"),
-        Some(ButtonIcon::CopyPath)
-    );
-    assert_eq!(
-        context_menu_icon("Import tags here..."),
-        Some(ButtonIcon::Import)
-    );
-    assert_eq!(context_menu_icon("Port tags here..."), Some(ButtonIcon::Port));
-    assert_eq!(context_menu_icon("Port to Another Kit..."), Some(ButtonIcon::Port));
-    assert_eq!(
-        context_menu_icon("New folder here..."),
-        Some(ButtonIcon::FolderClosed)
-    );
-    assert_eq!(
-        context_menu_icon("Dump folder to JSON... (12)"),
-        Some(ButtonIcon::Json)
-    );
-    assert_eq!(
-        context_menu_icon("Extract loaded HLSL includes... (3)"),
-        Some(ButtonIcon::Export)
-    );
-}
-
-#[test]
 fn reimport_menu_matches_the_reference_field_tag_types() {
     let loose = TagEntryLocation::LooseFile(PathBuf::from(
         "objects/characters/example/example.render_model",
@@ -2314,7 +2259,7 @@ impl Browser {
                 }
                 let output = area.show(ui, |ui| {
                     if lazy_root.is_some() {
-                        draw_tree_lazy(ui, tree, TreeDrawCx { entries, selected, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: true, favorite_keys: None, game: None, is_container: false, groups_mode: false }, &mut load_requests, reveal, None);
+                        draw_tree_lazy(ui, tree, TreeDrawCx { entries, selected, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: true, favorite_keys: None, game: None, is_container: false, groups_mode: false }, &mut load_requests, reveal, false);
                         return;
                     }
                     draw_tree(ui, tree, TreeDrawCx { entries, selected, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: true, favorite_keys: None, game: None, is_container: false, groups_mode: false }, FolderOpening::AllOpen, reveal);

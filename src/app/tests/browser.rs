@@ -125,7 +125,7 @@ fn search_results_open_folder_by_folder() {
     }
 
     // Collapse All closes everything; clearing shows the plain tree.
-    h.app.views[id].browser.open_all = Some(false);
+    h.app.views[id].browser.collapse_all = true;
     h.idle(3);
     assert!(!shown(&h, "characters"), "{:?}", h.painted);
     h.app.views[id].browser.filter.clear();
