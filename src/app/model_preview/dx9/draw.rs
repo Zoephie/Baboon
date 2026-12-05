@@ -10,7 +10,7 @@ use super::super::dx9::passes::{
 use super::super::dx9::stage::Dx9VertexStage;
 use super::super::gl::buffer::model_draw_range;
 use super::super::gl::pass_state::{PassState, TextureUnit};
-use super::super::gl::program::Linked;
+use super::super::gl::program::{Linked, LocationTable};
 use super::super::gl::scope::PostScope;
 use super::super::gl::target::SceneTarget;
 use super::super::load::has_vertex_stream;
@@ -683,7 +683,10 @@ impl RenderCore {
                             .active_texture(TextureUnit(texture.slot))
                             .bind_texture(target, bound);
                         // A sampler the program compiled away keeps its unit unset.
-                        let location = program.location(gl, &format!("s{}", texture.slot));
+                        let slot = texture.slot;
+                        let location = program.indexed_location(gl, LocationTable::Sampler, slot as usize, |gl, program| {
+                            gl.get_uniform_location(program, &format!("s{slot}"))
+                        });
                         match location {
                             Some(location) => {
                                 state.uniform_1_i32(Some(location), texture.slot as i32)
@@ -889,9 +892,12 @@ impl RenderCore {
                         }
                     }
                 }
-                let location = program.location(gl, &format!("c{register}"));
-                let location =
-                    location.or_else(|| program.location(gl, &format!("ce_registers[{register}]")));
+                // Named once per program and register, not every frame.
+                let location = program.indexed_location(gl, LocationTable::Constant, *register as usize, |gl, program| {
+                    gl.get_uniform_location(program, &format!("c{register}")).or_else(|| {
+                        gl.get_uniform_location(program, &format!("ce_registers[{register}]"))
+                    })
+                });
                 gl.uniform_4_f32_slice(location.as_ref(), &value);
             }
             if let Some(light) = light {

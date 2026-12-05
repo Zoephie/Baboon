@@ -70,7 +70,7 @@ impl H3Game {
                 at("exposure").as_ref(),
                 screen.exposure(),
             );
-            core.set_composite_window(gl, program, screen.view_scale(HALF_LENS));
+            core.set_composite_window(gl, linked, screen.view_scale(HALF_LENS));
             premultiplied_over(state.empty_array(gl)).apply(gl);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             PassState::new().enable(glow::DEPTH_TEST).apply(gl);
