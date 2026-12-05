@@ -1,5 +1,7 @@
 //! The UI kit: the theme and its colours, button and tag-group icons, and game
-//! artwork. It knows nothing about tags or features.
+//! artwork. It knows nothing about features, and about tags only what picking
+//! a group's icon takes: `tag_icons` maps group tags and names to icons,
+//! following the bundled group hierarchy from `help`.
 
 use super::*;
 mod focus;

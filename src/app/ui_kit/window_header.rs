@@ -139,6 +139,19 @@ fn header_moves_window(ui: &Ui, header: egui::Rect) {
     });
 }
 
+/// Register [`keep_windows_to_header_drags`] to run at the start of each
+/// pass, once per context however often the context is configured.
+pub(in crate::app) fn install(ctx: &egui::Context) {
+    let registered = egui::Id::unique("window_header_moves_registered");
+    if !ctx.data(|data| data.get_temp::<bool>(registered).unwrap_or(false)) {
+        ctx.data_mut(|data| data.insert_temp(registered, true));
+        ctx.on_begin_pass(
+            "window_header_moves",
+            std::sync::Arc::new(|ui: &mut egui::Ui| keep_windows_to_header_drags(ui.ctx())),
+        );
+    }
+}
+
 /// A pop-out window moves only by its header: a drag of the window that
 /// started anywhere else in it is let go before the window can move, so a
 /// drag that misses a control in its body leaves it where it is. Runs at the

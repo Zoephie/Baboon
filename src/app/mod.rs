@@ -371,14 +371,7 @@ impl Baboon {
         }
         egui_extras::install_image_loaders(ctx);
         // Pop-out windows move only by their headers.
-        let registered = egui::Id::unique("window_header_moves_registered");
-        if !ctx.data(|data| data.get_temp::<bool>(registered).unwrap_or(false)) {
-            ctx.data_mut(|data| data.insert_temp(registered, true));
-            ctx.on_begin_pass(
-                "window_header_moves",
-                std::sync::Arc::new(|ui: &mut egui::Ui| crate::app::ui_kit::window_header::keep_windows_to_header_drags(ui.ctx())),
-            );
-        }
+        ui_kit::window_header::install(ctx);
         install_focus_outlines(ctx);
         install_text_focus(ctx);
         ui_kit::autoscroll::install(ctx);
