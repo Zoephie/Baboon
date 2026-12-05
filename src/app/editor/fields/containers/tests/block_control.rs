@@ -331,7 +331,8 @@ fn stacked_block_toolbar_fills_its_row_without_wrapping() {
 /// renderer would read on the next frame.
 #[test]
 fn adding_an_element_grows_the_blocks_own_length() {
-    let defs = std::path::Path::new("definitions");
+    let defs_root = crate::core::bundled::locate_definitions_root();
+    let defs = defs_root.as_path();
     let cases = [
         (
             "halo3_mcc",

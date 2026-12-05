@@ -613,6 +613,7 @@ pub(in crate::app) fn draw_tag_body(
             stamp: (doc.id, doc.dirty.revision()),
             source,
         }),
+        lookups: crate::app::editor::state::DefinitionLookups::default(),
     };
 
     if is_bitmap_tag(entry) {

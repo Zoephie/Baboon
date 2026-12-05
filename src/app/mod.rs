@@ -175,6 +175,31 @@ pub(crate) fn painted_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rec
         .collect()
 }
 
+/// Where a pass painted `text` (the topmost copy, as a click lands on it), or
+/// `None` when it painted no such text.
+#[cfg(test)]
+pub(crate) fn text_rect(output: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
+    output.shapes.iter().rev().find_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(shown) if shown.galley.text() == text => {
+            Some(egui::Rect::from_min_size(shown.pos, shown.galley.size()))
+        }
+        _ => None,
+    })
+}
+
+/// A primary click at `pos`, in one frame: the pointer moves there, presses
+/// and releases.
+#[cfg(test)]
+pub(crate) fn click_events(pos: egui::Pos2) -> Vec<egui::Event> {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    vec![egui::Event::PointerMoved(pos), button(true), button(false)]
+}
+
 /// The text a pass put on the clipboard, or empty when it copied nothing.
 /// egui 0.36 reports a copy as an output command rather than a field.
 #[cfg(test)]

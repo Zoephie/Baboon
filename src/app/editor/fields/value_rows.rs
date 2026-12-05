@@ -1,7 +1,7 @@
 //! Scalar, enum, flags, bounds, color, and multi-component value rows.
 
 use super::*;
-use crate::app::ui_kit::wheel::combo_box_with_scroll;
+use crate::app::ui_kit::wheel::combo_box_with_wheel_step;
 
 pub(super) const FOUNDATION_LABEL_INSET: f32 = 11.0;
 
@@ -274,6 +274,7 @@ pub(in crate::app) fn draw_foundation_value_row(
         return;
     }
 
+    let keep_untouched = crate::core::document::value::keeps_untouched_components(value);
     if let Some((lower, upper)) = foundation_bounds_values(value) {
         draw_foundation_bounds_row(
             ui,
@@ -281,6 +282,7 @@ pub(in crate::app) fn draw_foundation_value_row(
             &lower,
             &upper,
             field_suffix(meta, type_name).as_str(),
+            keep_untouched,
             edit,
         );
         return;
@@ -292,7 +294,7 @@ pub(in crate::app) fn draw_foundation_value_row(
             FieldRow { meta, depth, path },
             &parts,
             field_suffix(meta, type_name).as_str(),
-            matches!(value, TagFieldData::Point2d(_)),
+            ComponentCommit::of(value),
             edit,
         );
         return;
@@ -459,7 +461,7 @@ pub(in crate::app) fn draw_foundation_color_row(
     foundation_component_row(ui, meta, &parts, |ui| {
         const SWATCH_WIDTH: f32 = 48.0;
         let width = foundation_component_width(ui, &parts, 76.0, SWATCH_WIDTH + ui.spacing().item_spacing.x);
-        draw_foundation_component_cells(ui, &parts, width, path, editable, false, edit);
+        draw_foundation_component_cells(ui, &parts, width, path, editable, ComponentCommit::Every, edit);
 
         let response = crate::app::ui_kit::read_only_input_scope(ui, !editable, |ui|
             color_preview_button(ui, Vec2::new(SWATCH_WIDTH, BUTTON_HEIGHT), swatch));
@@ -525,6 +527,47 @@ pub(in crate::app) fn bounds_input(lower: &str, upper: &str) -> String {
     format!("{}..{}", lower.trim(), upper.trim())
 }
 
+/// What a multi-box row commits for one box: its text, or, when `keep_untouched`
+/// and the box still reads its seed (`seed`, the stored value's display text),
+/// [`KEEP_STORED_COMPONENT`](crate::core::document::value::KEEP_STORED_COMPONENT),
+/// so the parser keeps the stored component as it is. The seed is display text
+/// (an angle rounded to six significant digits of degrees, `-0` shown as `0`), and
+/// committing it back rewrote an untouched sibling's bytes whenever another box of
+/// the row was edited (the audit's WP05-b-S5-02).
+fn committed_component<'a>(text: &'a str, seed: &str, keep_untouched: bool) -> &'a str {
+    if keep_untouched && text.trim() == seed.trim() {
+        crate::core::document::value::KEEP_STORED_COMPONENT
+    } else {
+        text
+    }
+}
+
+/// How a multi-box row's boxes commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum ComponentCommit {
+    /// Every box's text, as typed (a color's channels).
+    Every,
+    /// Typed boxes as typed, untouched ones as the stored component (see
+    /// [`committed_component`]): the float bounds, points, vectors, quaternions
+    /// and euler angles.
+    KeepUntouched,
+    /// Integer HUD coordinates (a `point_2d`): each box rounds to a whole number.
+    IntegerCoordinates,
+}
+
+impl ComponentCommit {
+    /// How a row showing `value` commits.
+    pub(in crate::app) fn of(value: &TagFieldData) -> Self {
+        if matches!(value, TagFieldData::Point2d(_)) {
+            Self::IntegerCoordinates
+        } else if crate::core::document::value::keeps_untouched_components(value) {
+            Self::KeepUntouched
+        } else {
+            Self::Every
+        }
+    }
+}
+
 /// A multi-component value from its boxes, in the order the field's parser
 /// reads them.
 pub(in crate::app) fn components_input(texts: &[&str]) -> String {
@@ -537,6 +580,7 @@ pub(in crate::app) fn draw_foundation_bounds_row(
     lower_value: &str,
     upper_value: &str,
     suffix: &str,
+    keep_untouched: bool,
     edit: &mut FieldEditContext<'_>,
 ) {
     let FieldRow { meta, depth: _, path } = row;
@@ -565,16 +609,23 @@ pub(in crate::app) fn draw_foundation_bounds_row(
             let lower_commit = lower.should_commit(ui, &lower_response);
             let upper_commit = upper.should_commit(ui, &upper_response);
             if lower_commit || upper_commit {
-                edit.push_ops(field_edit_ops(path, &bounds_input(&lower.text, &upper.text)));
+                edit.push_ops(field_edit_ops(path, &bounds_input(
+                    committed_component(&lower.text, lower_value, keep_untouched),
+                    committed_component(&upper.text, upper_value, keep_untouched),
+                )));
                 lower.mark_committed();
                 upper.mark_committed();
             }
             if lower.changed || upper.changed {
                 let path = path.to_owned();
+                let seeds = [lower_value.to_owned(), upper_value.to_owned()];
                 let commit = DraftCommit::new(
                     edit.tag_key,
                     vec![lower_key.clone(), upper_key.clone()],
-                    move |texts| Ok(field_edit_ops(&path, &bounds_input(texts[0], texts[1]))),
+                    move |texts| Ok(field_edit_ops(&path, &bounds_input(
+                        committed_component(texts[0], &seeds[0], keep_untouched),
+                        committed_component(texts[1], &seeds[1], keep_untouched),
+                    ))),
                 );
                 lower.keep_commit(|| commit.clone());
                 upper.keep_commit(|| commit);
@@ -594,14 +645,14 @@ pub(in crate::app) fn draw_foundation_component_edit_row(
     row: FieldRow<'_>,
     parts: &[(String, String)],
     suffix: &str,
-    integer_coordinates: bool,
+    commit: ComponentCommit,
     edit: &mut FieldEditContext<'_>,
 ) {
     let FieldRow { meta, depth: _, path } = row;
     foundation_component_row(ui, meta, parts, |ui| {
         let editable = edit.can_edit(meta);
         let width = foundation_component_width(ui, parts, 92.0, foundation_caption_space(ui, suffix));
-        draw_foundation_component_cells(ui, parts, width, path, editable, integer_coordinates, edit);
+        draw_foundation_component_cells(ui, parts, width, path, editable, commit, edit);
         if !suffix.is_empty() {
             ui.label(RichText::new(suffix).color(subtle_dark()).small());
         }
@@ -616,8 +667,26 @@ fn integer_coordinate_warning(text: &str) -> Option<String> {
     })
 }
 
-fn component_input_ops(path: &str, texts: &[&str], integer_coordinates: bool) -> Result<DeferredOps, String> {
-    if !integer_coordinates { return Ok(field_edit_ops(path, &components_input(texts))); }
+/// The edit a multi-box row commits from its boxes' `texts`, each seeded with the
+/// matching `seeds` entry (the stored value's display text).
+fn component_input_ops(
+    path: &str,
+    texts: &[&str],
+    seeds: &[String],
+    commit: ComponentCommit,
+) -> Result<DeferredOps, String> {
+    match commit {
+        ComponentCommit::Every => return Ok(field_edit_ops(path, &components_input(texts))),
+        ComponentCommit::KeepUntouched => {
+            let texts = texts
+                .iter()
+                .zip(seeds)
+                .map(|(text, seed)| committed_component(text, seed, true))
+                .collect::<Vec<_>>();
+            return Ok(field_edit_ops(path, &components_input(&texts)));
+        }
+        ComponentCommit::IntegerCoordinates => {}
+    }
     let coordinates = texts.iter().map(|text|
         crate::core::document::value::parse_integer_point_coordinate(text).map(|value| value.to_string())
     ).collect::<Result<Vec<_>, _>>()?;
@@ -626,17 +695,21 @@ fn component_input_ops(path: &str, texts: &[&str], integer_coordinates: bool) ->
 
 /// One labelled cell per component, inside the caller's row layout. When
 /// `editable`, each cell is a text box, and once any of them commits a change
-/// the whole value is queued as one edit: every component's text joined with
-/// `", "`, in `parts` order — the order the field's parser reads them in.
+/// the whole value is queued as one edit: the components joined with `", "`, in
+/// `parts` order — the order the field's parser reads them in — each as `commit`
+/// writes it (under [`ComponentCommit::KeepUntouched`] an untouched box keeps
+/// its stored component exactly).
 fn draw_foundation_component_cells(
     ui: &mut Ui,
     parts: &[(String, String)],
     width: f32,
     path: &str,
     editable: bool,
-    integer_coordinates: bool,
+    commit: ComponentCommit,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let integer_coordinates = commit == ComponentCommit::IntegerCoordinates;
+    let seeds = parts.iter().map(|(_, value)| value.clone()).collect::<Vec<_>>();
     let buffer_key = edit.buffer_key(path);
     let ids = parts
         .iter()
@@ -679,7 +752,7 @@ fn draw_foundation_component_cells(
         }
         if committed {
             let texts = drafts.iter().map(|(_, draft)| draft.text.as_str()).collect::<Vec<_>>();
-            match component_input_ops(path, &texts, integer_coordinates) {
+            match component_input_ops(path, &texts, &seeds, commit) {
                 Ok(ops) => {
                     edit.push_ops(ops);
                     if integer_coordinates {
@@ -701,7 +774,7 @@ fn draw_foundation_component_cells(
             let commit = DraftCommit::new(
                 edit.tag_key,
                 drafts.iter().map(|(key, _)| key.clone()).collect(),
-                move |texts| component_input_ops(&path, texts, integer_coordinates),
+                move |texts| component_input_ops(&path, texts, &seeds, commit),
             );
             for (_, draft) in &mut drafts {
                 draft.keep_commit(|| commit.clone());
@@ -1264,8 +1337,7 @@ pub(in crate::app) fn block_flags_names(
     else {
         return Vec::new();
     };
-    let default_names = TagNameIndex::default();
-    let names = edit.names.unwrap_or(&default_names);
+    let names = edit.names();
     let labeler = BlockLabeler::new(edit, names);
     (0..target.len.min(bits))
         .map(|index| (index as u32, labeler.bare_label(&target.path, block, index)))
@@ -1306,9 +1378,12 @@ impl EnumCombo<'_> {
         // culling. Anchor the popup to the field, not the auto IDs of the
         // surrounding layout, which change when those rows are restored.
         let enum_id = edit.widget_id((self.path, "enum_popup"));
-        let (response, wheel_delta) = ui
+        // The wheel steps from the stored value; a pick from the list happens with the
+        // popup open, when the wheel is left to the list.
+        let stored = selected;
+        let (response, wheeled) = ui
             .scope_builder(egui::UiBuilder::new().scope_id(enum_id), |ui| {
-                combo_box_with_scroll(
+                combo_box_with_wheel_step(
                     ui,
                     crate::app::ui_kit::ValueComboBox::from_id_salt((edit.view_scope, edit.tag_key, self.path, "enum"))
                         .width(self.width)
@@ -1326,12 +1401,11 @@ impl EnumCombo<'_> {
                             }
                         }
                     },
+                    |delta| wheel_to_listed_option(self.options, edit.expert_mode, stored, delta),
                 )
             })
             .inner;
-        if let Some(delta) = wheel_delta
-            && let Some(next) = wheel_to_listed_option(self.options, edit.expert_mode, selected, delta)
-        {
+        if let Some(next) = wheeled {
             selected = next;
         }
         let picked = (Some(selected) != self.current && selected >= 0).then_some(selected);
@@ -1396,13 +1470,7 @@ pub(in crate::app) fn draw_foundation_enum_row(
 fn plain_option_meta(label: &str) -> FieldDisplayMeta {
     FieldDisplayMeta {
         label: label.into(),
-        unit: None,
-        range: None,
-        help: None,
-        tag_reference_allowed: std::sync::Arc::from(Vec::new()),
-        read_only: false,
-        advanced: false,
-        slider: None,
+        ..FieldDisplayMeta::default()
     }
 }
 
@@ -1548,6 +1616,54 @@ pub(in crate::app) fn draw_foundation_flags_row(
 mod tests {
     use super::*;
 
+    /// Editing one box of a multi-box angle row keeps the other angles' stored bytes.
+    /// The row committed every box's text together, and an untouched box holds its seed,
+    /// which `fmt_angle` rounds to six significant digits of degrees, so changing a placed
+    /// object's yaw quietly rewrote its pitch and roll (the audit's WP05-b-S5-02). The
+    /// same edit committed the old way (every box as typed) is the disagreeing half: it
+    /// must drift the pitch, or the stored pitch is too round to show anything.
+    #[test]
+    fn a_non_round_pitch_survives_a_yaw_edit() {
+        use blam_tags::math::RealEulerAngles3d;
+        let _units = crate::core::format::AngleUnitGuard::set(true);
+        let mut tag = TagFile::new(crate::core::test_kits::test_definition_path("haloreach_mcc/test_tag.json")).unwrap();
+        let stored = RealEulerAngles3d { yaw: 0.25, pitch: 0.123_456_79, roll: -0.987_654_3 };
+        tag.root_mut()
+            .field_mut("real euler angles 3d")
+            .unwrap()
+            .set(TagFieldData::RealEulerAngles3d(stored))
+            .unwrap();
+        let field = tag.root().field("real euler angles 3d").unwrap();
+        let value = field.value().unwrap();
+        let seeds = foundation_editable_component_parts(&value)
+            .unwrap()
+            .into_iter()
+            .map(|(_, seed)| seed)
+            .collect::<Vec<_>>();
+        let mut texts = seeds.iter().map(String::as_str).collect::<Vec<_>>();
+        texts[0] = "45";
+
+        let commit = |how| {
+            let ops = component_input_ops("real euler angles 3d", &texts, &seeds, how).unwrap();
+            match crate::core::document::value::parse_gui_field_value_in_game(&field, &ops.pending[0].input, None) {
+                Ok(TagFieldData::RealEulerAngles3d(angles)) => angles,
+                other => panic!("expected euler angles, got {other:?}"),
+            }
+        };
+        assert_eq!(ComponentCommit::of(&value), ComponentCommit::KeepUntouched);
+        let kept = commit(ComponentCommit::KeepUntouched);
+        assert_eq!(kept.yaw, 45f32.to_radians(), "the edited box is committed");
+        assert_eq!(kept.pitch.to_bits(), stored.pitch.to_bits(), "the untouched pitch drifted");
+        assert_eq!(kept.roll.to_bits(), stored.roll.to_bits(), "the untouched roll drifted");
+
+        let rewritten = commit(ComponentCommit::Every);
+        assert_ne!(
+            rewritten.pitch.to_bits(),
+            stored.pitch.to_bits(),
+            "the seed text round-trips exactly, so this pitch cannot show the drift"
+        );
+    }
+
     #[test]
     fn a_committed_value_reaches_the_parser_with_its_edge_spaces() {
         let ops = field_edit_ops("name", " padded ");
@@ -1677,7 +1793,7 @@ mod tests {
                                     draw_foundation_editable_text_row(ui, FieldRow { meta: &field_display_meta("single value"), depth: 1, path: "single" }, "0", "", 452.0, edit);
                                     scalar = ctx.read_response(edit.widget_id(("text", format!("{}|single", edit.tag_key)))).unwrap().rect;
                                     edit.editable = editable;
-                                    draw_foundation_component_edit_row(ui, FieldRow { meta: &field_display_meta("components"), depth: 1, path: "components" }, &parts, "vector", false, edit);
+                                    draw_foundation_component_edit_row(ui, FieldRow { meta: &field_display_meta("components"), depth: 1, path: "components" }, &parts, "vector", ComponentCommit::Every, edit);
                                     boxes = labels.iter().map(|label| ctx.read_response(edit.widget_id(
                                         ("component", format!("{}|components", edit.tag_key), *label))).unwrap().rect).collect();
                                 });
@@ -1904,13 +2020,14 @@ mod tests {
             edit.group_tag = u32::from_be_bytes(*b"scnr");
             edit.definitions_root = Some(definitions_root.as_path());
             edit.editable = true;
+            edit.expert_mode = true;
             let zone_set = root.descend("zone sets[0]").unwrap();
             let output = crate::app::run_ui_test(&ctx, input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     draw_fields_with_docs(
                         ui,
                         &zone_set,
-                        FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: true, path_prefix: "zone sets[0]" },
+                        FieldScope { depth: 0, path_prefix: "zone sets[0]" },
                         &mut edit,
                         None,
                     );

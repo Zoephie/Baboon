@@ -1698,7 +1698,7 @@ pub(super) mod tests {
                 edit.game = Some(game);
                 edit.group_tag = u32::from_be_bytes(group);
                 crate::app::editor::fields::draw_foundation_inline_function_row(
-                    ui, "Default Function", view.borrow().clone(), 0,
+                    ui, "Default Function", false, view.borrow().clone(), 0,
                     path, edit,
                 );
                 for op in edit.h2_shader_param_ops.iter() {

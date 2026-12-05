@@ -486,22 +486,6 @@ pub(in crate::app) fn paint_checkbox_row_hover(ui: &Ui, checkbox_rect: egui::Rec
     paint_checkbox_at(ui, glyph, checked, true);
 }
 
-pub(in crate::app) fn icon_for_foundation_button(label: &str) -> Option<ButtonIcon> {
-    match label {
-        "Add" => Some(ButtonIcon::Add),
-        "..." => Some(ButtonIcon::Browse),
-        "Open" => Some(ButtonIcon::Open),
-        "Import" => Some(ButtonIcon::Import),
-        "Clear" => Some(ButtonIcon::Clear),
-        "f()" => Some(ButtonIcon::Function),
-        "Insert" => Some(ButtonIcon::InsertRow),
-        "Duplicate" => Some(ButtonIcon::Duplicate),
-        "Delete" => Some(ButtonIcon::Remove),
-        "Delete all" => Some(ButtonIcon::Garbage),
-        _ => None,
-    }
-}
-
 fn icon_color(icon: ButtonIcon, fallback: Color32) -> Color32 {
     match icon {
         ButtonIcon::Clear | ButtonIcon::Garbage | ButtonIcon::Remove => destructive_icon(),

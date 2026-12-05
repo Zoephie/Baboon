@@ -50,7 +50,7 @@ pub(in crate::app) fn draw_bitmap_tag(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_min_width(TAG_FIELD_SCROLL_MIN_WIDTH);
-                    draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
+                    draw_struct_fields(ui, tag.root(), 0, "", edit);
                 });
         }
         BitmapPanelTab::Texture => draw_bitmap_preview(ui, ctx, tag, entry, preview, stamp),
@@ -629,7 +629,7 @@ fn draw_bitmap_index_control(
 ) -> usize {
     let mut next = selected.min(count.saturating_sub(1));
     ui.label(RichText::new(label).color(foundation_block_text()));
-    if foundation_header_stepper_clicked(ui, "<", next > 0) {
+    if foundation_header_stepper_clicked(ui, ButtonIcon::Left, "Previous element", next > 0) {
         next -= 1;
     }
     let mut selected_text = egui::text::LayoutJob::default();
@@ -672,7 +672,7 @@ fn draw_bitmap_index_control(
     {
         next = index;
     }
-    if foundation_header_stepper_clicked(ui, ">", next + 1 < count) {
+    if foundation_header_stepper_clicked(ui, ButtonIcon::Right, "Next element", next + 1 < count) {
         next += 1;
     }
     next

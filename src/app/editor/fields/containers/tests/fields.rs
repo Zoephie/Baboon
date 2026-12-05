@@ -148,7 +148,7 @@ impl TextBoxRows {
                         }
                         shown_offset = area
                             .show(ui, |ui| {
-                                draw_fields_with_docs(ui, &self.tag.root(), FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: false, path_prefix: "" }, edit, None);
+                                draw_fields_with_docs(ui, &self.tag.root(), FieldScope { depth: 0, path_prefix: "" }, edit, None);
                             })
                             .state
                             .clamped_offset()
@@ -342,7 +342,7 @@ fn only_function_data_gets_the_function_editor() {
                 }, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         crate::app::ScrollArea::vertical().show(ui, |ui| {
-                            draw_fields_with_docs(ui, &tag.root(), FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: false, path_prefix: "" }, edit, None);
+                            draw_fields_with_docs(ui, &tag.root(), FieldScope { depth: 0, path_prefix: "" }, edit, None);
                         });
                     });
                 });
@@ -389,7 +389,7 @@ fn a_field_name_shows_as_written_with_its_range_closed() {
             };
             let output = crate::app::run_ui_test(&ctx, input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    draw_fields_with_docs(ui, &tag.root(), FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: false, path_prefix: "" }, edit, None);
+                    draw_fields_with_docs(ui, &tag.root(), FieldScope { depth: 0, path_prefix: "" }, edit, None);
                 });
             });
             texts = output
@@ -443,13 +443,14 @@ fn read_only_and_hidden_come_from_the_definition() {
         let mut texts = Vec::new();
         with_test_edit_context(|edit| {
             edit.docs = Some(docs);
+            edit.expert_mode = expert_mode;
             for _ in 0..2 {
                 let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         draw_fields_with_docs(
                             ui,
                             &tag.root(),
-                            FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode, path_prefix: "" },
+                            FieldScope { depth: 0, path_prefix: "" },
                             edit,
                             None,
                         );

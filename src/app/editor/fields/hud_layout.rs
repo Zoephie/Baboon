@@ -101,16 +101,7 @@ fn body_documentation(
         return;
     }
     mark_find_render_cell(ui, edit.tag_key, &doc_path);
-    if ui
-        .data(|data| data.get_temp::<String>(field_jump_target_id(edit.tag_key)))
-        .as_deref()
-        == Some(doc_path.as_str())
-    {
-        ui.scroll_to_cursor(Some(egui::Align::Center));
-        ui.data_mut(|data| {
-            data.remove::<String>(field_jump_target_id(edit.tag_key));
-        });
-    }
+    consume_field_jump(ui, edit, &doc_path, 28.0);
     Frame::NONE
         .fill(foundation_documentation_bg())
         .inner_margin(egui::Margin::same(20))
