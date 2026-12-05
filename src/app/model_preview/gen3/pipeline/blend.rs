@@ -31,6 +31,10 @@ pub(super) fn blended_material_state(
 /// `c_object_renderer::render_albedo` and its like: `_cull_mode_cw` throughout.
 /// Tags lean on it, storing some faces twice with opposite winding, and with
 /// both drawn the back one takes the depth tie and its lighting with it.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn gen3_set_cull(
     gl: &glow::Context,
     frame: &ModelGpuFrame,
@@ -121,6 +125,9 @@ pub(super) fn gen3_adds_light(blend: Gen3Blend) -> bool {
     )
 }
 
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn gen3_set_blend(gl: &glow::Context, blend: Gen3Blend) {
     let ([source, destination, source_alpha, destination_alpha], equation) =
         gen3_blend_state(blend);

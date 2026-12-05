@@ -114,6 +114,9 @@ fn scaled(color: [f32; 3]) -> [f32; 4] {
 }
 
 impl ReachBloom {
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn new(
         gl: &glow::Context,
         nothing: Option<glow::NativeTexture>,
@@ -129,6 +132,10 @@ impl ReachBloom {
 
     /// What the final composite adds: `aux_small2`. Leaves `scene` bound, and
     /// the viewport and scissor as they were.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn build(
         &mut self,
         gl: &glow::Context,

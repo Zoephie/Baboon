@@ -33,6 +33,10 @@ impl GameSlot for H3Slot {
 
 impl H3Slot {
     /// The leaves' maps, uploaded once per geometry.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn sync_textures(
         &mut self,
         gl: &glow::Context,

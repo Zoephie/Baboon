@@ -449,6 +449,10 @@ impl Gen3State {
     /// `c_render_shield::render_object_internal` for Reach and Halo 4: each
     /// of `shield.parts` through the shield's pass, with the game's values,
     /// added over what lies behind with no depth written and no face culled.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn draw_shield_parts(
         &mut self,
         core: &mut RenderCore,

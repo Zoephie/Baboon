@@ -110,6 +110,10 @@ impl RenderCore {
     }
 
     /// `cloth_render_opaque` builds its mesh from where the sheet is now.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn move_cloth(
         &mut self,
         gl: &glow::Context,
@@ -150,6 +154,9 @@ pub(super) struct Gen3Frame<'a> {
 }
 
 impl Gen3State {
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn draw_pass(
         &mut self,
         core: &mut RenderCore,
@@ -456,6 +463,10 @@ impl Gen3State {
 
     /// The object's passes, between the preview's own draw and the scene's end.
     /// The gen3 pipeline, `game` filling in where the gen3 games differ.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn draw(
         &mut self,
         core: &mut RenderCore,
@@ -574,6 +585,10 @@ impl Gen3State {
     /// with: the slot's maps, the cloth moved, what camo hides, the batches
     /// with the game's own taken out, and the screen effects sampled. `None`
     /// when there is nothing to draw into.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn begin_frame<'a>(
         &mut self,
         core: &mut RenderCore,
@@ -685,6 +700,10 @@ impl Gen3State {
     /// plain draw before it skips the batches these passes replace, so what
     /// it holds is only the parts drawn plain, which should hide what lies
     /// behind them.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn albedo_pass(&mut self, core: &mut RenderCore, drawing: &Gen3Frame<'_>) {
         let Gen3Frame {
             gl, frame, slot, ..
@@ -702,6 +721,10 @@ impl Gen3State {
     }
 
     /// `render_albedo_decals`, with `_z_buffer_mode_decals`' bias.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn albedo_decals(&mut self, core: &mut RenderCore, drawing: &Gen3Frame<'_>) {
         let Gen3Frame {
             gl, frame, slot, ..
@@ -744,6 +767,10 @@ impl Gen3State {
     /// `c_transparency_renderer`'s setup: the scene's depth copied for the
     /// soft sprites, and `submit_distortions` into their own target. Whether
     /// the frame draws its object's sprites.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn begin_transparents(
         &mut self,
         core: &mut RenderCore,
@@ -792,6 +819,10 @@ impl Gen3State {
     /// scene before its transparents. With camo on, `behind` already holds
     /// what camo hides and stays as it is; otherwise it would hold the last
     /// frame's finished picture, or nothing at all.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn copy_scene_behind(&self, drawing: &Gen3Frame<'_>) {
         let (gl, frame) = (drawing.gl, drawing.frame);
         if frame.active_camo
@@ -835,6 +866,10 @@ impl Gen3State {
     /// `c_transparency_renderer`: what blends, far to near, sprites among
     /// the materials, then the sprites nearer than all of them and the
     /// distortions applied.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn blended_transparents(
         &mut self,
         core: &mut RenderCore,
@@ -938,6 +973,10 @@ impl Gen3State {
 
     /// The game's bloom of `accumulation`, or, in a held draw, the bloom the
     /// last draw built (`RenderCore::held_bloom`), which is kept for it.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn bloom(
         &mut self,
         core: &mut RenderCore,
@@ -962,6 +1001,10 @@ impl Gen3State {
     /// it, which the game blooms the same with or without the object, so
     /// with bloom on the bloom is built here, under the camo. The bloom,
     /// when built.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn camo(
         &mut self,
         core: &mut RenderCore,
@@ -1029,6 +1072,10 @@ impl Gen3State {
     /// object from that object's render info (Ares
     /// `render/render_objects.cpp` 790-793, 919-922), so an attached object
     /// takes none of the opened object's shield.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn shield_impact(
         &mut self,
         core: &mut RenderCore,
@@ -1083,6 +1130,10 @@ impl Gen3State {
 
     /// The object's depth, which tells a composite what it covers, copied
     /// from the lit target; `framebuffer` left bound.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn object_depth(
         &mut self,
         gl: &glow::Context,

@@ -27,6 +27,10 @@ const COMPOSITE_FRAGMENT: &str = include_str!("shaders/composite.frag");
 impl H3Game {
     /// Halo 3's `final_composite`: the lit scene and its bloom through the
     /// tone curve onto the frame.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_composite(
         &mut self,
         cx: &mut Gen3Cx<'_>,

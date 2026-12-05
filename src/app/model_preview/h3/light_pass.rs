@@ -7,6 +7,10 @@ use super::super::gen3::state::PassLight;
 
 /// `submit_visibility_and_render`: each shown light the frame lights, its
 /// passes drawn by it.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(super) unsafe fn draw_dynamic_lights(cx: &mut Gen3Cx<'_>, batches: &[Gen3Batch]) {
     let (gl, frame, slot) = (cx.gl, cx.frame, cx.slot);
     unsafe {

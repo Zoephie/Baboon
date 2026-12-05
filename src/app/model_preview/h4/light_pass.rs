@@ -64,6 +64,10 @@ impl H4Game {
     /// the falloff reaches zero within it, so the picture's whole is the same
     /// \[inferred\], save a physically correct light whose radius from its
     /// colour outreaches its end, which the volume would cut.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_lights(
         &mut self,
         cx: &mut Gen3Cx<'_>,

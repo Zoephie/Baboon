@@ -192,6 +192,10 @@ pub(in crate::app::model_preview) fn camera_to_world(frame: &ModelGpuFrame) -> [
 }
 
 /// A translated uniform's value, by its type.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn set_value(
     gl: &glow::Context,
     location: Option<&glow::NativeUniformLocation>,
@@ -237,6 +241,9 @@ pub(in crate::app::model_preview) unsafe fn set_value(
 }
 
 impl Gen3State {
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn upload(
         &mut self,
         core: &mut RenderCore,
@@ -373,6 +380,9 @@ impl Gen3State {
         }
     }
 
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn nodes(
         &self,
         gl: &glow::Context,

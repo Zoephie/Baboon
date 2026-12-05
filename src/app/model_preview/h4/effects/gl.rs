@@ -101,6 +101,9 @@ pub(in crate::app::model_preview) struct H4EffectGl {
 }
 
 impl H4EffectGl {
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn clear(&mut self, gl: &glow::Context) {
         unsafe {
             for linked in self.programs.drain().filter_map(|(_, known)| known) {
@@ -121,6 +124,10 @@ impl H4EffectGl {
     /// The fallbacks for every sampler kind: `placeholder` for a 2D map, a
     /// black cube and volume as the object binder's, and a white
     /// one-layer array that reads as the 2D placeholder does.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn fallbacks(
         &mut self,
         gl: &glow::Context,
@@ -140,6 +147,9 @@ impl H4EffectGl {
         }
     }
 
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn program(
         &mut self,
         gl: &glow::Context,
@@ -162,6 +172,10 @@ impl H4EffectGl {
 
     /// Set the float uniform, or struct member, `name` to `value`: one to
     /// four components.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn set_floats(
         &mut self,
         gl: &glow::Context,
@@ -180,6 +194,9 @@ impl H4EffectGl {
         }
     }
 
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn location(
         &mut self,
         gl: &glow::Context,
@@ -192,6 +209,10 @@ impl H4EffectGl {
 
     /// A sampler's bitmap: a texture array of all its images where the pass
     /// samples an array.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn texture(
         &mut self,
         gl: &glow::Context,
@@ -234,6 +255,10 @@ impl H4EffectGl {
 
     /// `bytes`, a word to a texel of an `R32UI` buffer texture, through
     /// `slot`'s buffer, which it makes the first time.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn upload_words(
         gl: &glow::Context,
         slot: &mut Option<(glow::NativeBuffer, glow::NativeTexture)>,
@@ -258,6 +283,10 @@ impl H4EffectGl {
     /// Ready `material`'s pass to draw into the bound light target: its
     /// program, its blend, the depth test without writes, no culling and
     /// colour only. None when the pass does not link.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn begin(
         &mut self,
         gl: &glow::Context,
@@ -286,6 +315,10 @@ impl H4EffectGl {
     /// Upload `states.states` and bind every sampler the pass reads: the
     /// states as `states.buffer`, a particle model's strip as
     /// `mesh_vertices`, the scene's `depth` copy, and the material's maps.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn bind_textures<const WORDS: usize>(
         &mut self,
         gl: &glow::Context,
@@ -330,6 +363,10 @@ impl H4EffectGl {
     /// matrices and constants, the blend, the depth fade's terms, then the
     /// material's `functions` and baked values. False when none of them
     /// knows it.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn set_shared_uniform(
         &mut self,
         gl: &glow::Context,
@@ -367,6 +404,10 @@ impl H4EffectGl {
     /// them. An opaque material's `set_blend` turned blending off, and the
     /// sprite run enables it only once, in `begin_sprites`; the shared draws
     /// after this one set their blend function but never enable it again.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn end(&self, gl: &glow::Context) {
         unsafe {
             gl.active_texture(glow::TEXTURE0);
@@ -452,6 +493,10 @@ fn shared_value(
 /// every later layer down an index.
 ///
 /// [`upload_image_linear`]: crate::app::model_preview::gl::texture::upload_image_linear
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 unsafe fn upload_array(
     gl: &glow::Context,
     layers: &[&Image],
@@ -543,6 +588,9 @@ fn effect_blend(mode: u8) -> Option<(u32, u32, u32)> {
     })
 }
 
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 unsafe fn set_blend(gl: &glow::Context, mode: u8) {
     unsafe {
         gl.enable(glow::BLEND);

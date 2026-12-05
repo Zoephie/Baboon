@@ -72,6 +72,10 @@ fn each_overall_member(draw: &H4TracerDraw, mut visit: impl FnMut(&'static str, 
 }
 
 /// Draw one tracer, through `material`, into the bound light target.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn draw_h4_tracer(
     cx: &mut H4EffectCx<'_>,
     material: &H4EffectMaterial,

@@ -17,6 +17,10 @@ impl H4Game {
     /// and the nearest part alone shows, as its depth decides. Otherwise its
     /// lit base wrote depth, which the camo meets nudged toward the eye by
     /// `camo depth bias function`'s constant.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_camo(
         &mut self,
         cx: &mut Gen3Cx<'_>,

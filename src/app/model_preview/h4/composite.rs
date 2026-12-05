@@ -23,6 +23,10 @@ impl H4Game {
     /// takes the shield through explicit 61, added (`ONE, ONE`) over what
     /// lies behind, no depth written, no face culled. The pass applies its
     /// own exposure.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_shield(
         &mut self,
         core: &mut RenderCore,
@@ -60,6 +64,10 @@ impl H4Game {
 
     /// Halo 4's colour grading lookup, uploaded once per preview, and how a
     /// pass reads its texel centres (`SetColorGradingParameters`).
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn grading_texture(
         &mut self,
         gl: &glow::Context,
@@ -105,6 +113,10 @@ impl H4Game {
     }
 
     /// Halo 4's `final_composite`: see `h4::composite::H4_COMPOSITE_FRAGMENT`.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_composite(
         &mut self,
         cx: &mut Gen3Cx<'_>,

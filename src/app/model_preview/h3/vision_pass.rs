@@ -36,6 +36,10 @@ impl H3Game {
     }
 
     /// `distortion_apply` comes before everything else over the picture.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_picture_suck(
         &mut self,
         cx: &mut Gen3Cx<'_>,
@@ -61,6 +65,10 @@ impl H3Game {
     }
 
     /// VISR, after the blur.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn draw_picture_vision(
         &mut self,
         cx: &mut Gen3Cx<'_>,
@@ -101,6 +109,10 @@ impl H3Game {
 
     /// `c_view::distortion_apply`'s motion blur, for what moved the view and not
     /// for the preview's own camera.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_suck(
         &mut self,
         cx: &mut Gen3Cx<'_>,
@@ -148,6 +160,10 @@ impl H3Game {
     }
 
     /// `c_hud_camera_view`: over the frame as it will show, not over its light.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn draw_vision(
         &mut self,
         cx: &mut Gen3Cx<'_>,

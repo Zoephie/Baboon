@@ -190,6 +190,10 @@ enum H4Matrix {
 
 /// Set the uniform at `location` to [`h4_matrix`]'s `name`; false when
 /// `name` is not one of its matrices.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn set_h4_matrix(
     gl: &glow::Context,
     location: Option<&glow::NativeUniformLocation>,

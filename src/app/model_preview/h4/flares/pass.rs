@@ -42,6 +42,10 @@ fn project(
 }
 
 /// Each flare's images, after Halo 3's and Reach's in the slot's.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
 pub(in crate::app::model_preview) unsafe fn h4_flare_images(
     gl: &glow::Context,
     frame: &ModelGpuFrame,
@@ -79,6 +83,10 @@ impl H4Game {
     /// object's flares, into the bound light target, which holds the
     /// object's depth. A pane paints on demand, so each patch's count is
     /// waited for rather than read a frame late.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn draw_flares(
         &mut self,
         core: &mut RenderCore,

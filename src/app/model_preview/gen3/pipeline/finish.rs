@@ -38,6 +38,10 @@ pub(in crate::app::model_preview) struct PictureCopies {
 impl PictureCopies {
     /// The picture into `behind`. A shader reads the picture through
     /// texcoords that run top down, so it is turned over unless `upright`.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn screen_copy(
         &self,
         gl: &glow::Context,
@@ -53,6 +57,10 @@ impl PictureCopies {
     }
 
     /// The scene's depth and stencil into `depth_copy`.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn copy_depth(&self, gl: &glow::Context) {
         unsafe {
             if !self.depth_copied.replace(true) {
@@ -71,6 +79,10 @@ impl PictureCopies {
 impl Gen3State {
     /// `apply_distortions`: each pixel the distortions leaned reads the scene
     /// from where they leaned it.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn apply_distortions(
         &mut self,
         gl: &glow::Context,
@@ -109,6 +121,10 @@ impl Gen3State {
     /// `c_player_view`'s last steps: `render_screen_shaders`, then the blur, on
     /// a surface that holds light rather than the encoded frame, as the game's
     /// sRGB one does.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(super) unsafe fn finish_picture(
         &mut self,
         core: &mut RenderCore,
@@ -262,6 +278,9 @@ impl Gen3State {
         }
     }
 
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn empty_array(
         &mut self,
         gl: &glow::Context,

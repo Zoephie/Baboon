@@ -36,6 +36,9 @@ pub(in crate::app::model_preview) struct H3Bloom {
 }
 
 impl H3Bloom {
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn new(
         gl: &glow::Context,
         nothing: Option<glow::NativeTexture>,
@@ -49,6 +52,10 @@ impl H3Bloom {
     }
 
     /// One step of the chain, drawing `source` through `mode` into `target`.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn step(
         &self,
         gl: &glow::Context,
@@ -71,6 +78,10 @@ impl H3Bloom {
     }
 
     /// `gaussian_blur_fixed`, `pair[1]` being its scratch.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     unsafe fn blur(&self, gl: &glow::Context, pair: [&ColorTarget; 2], scale: f32) {
         unsafe {
             self.step(gl, pair[1], 2, (pair[0].texture, pair[0].size), None, 1.0);
@@ -87,6 +98,10 @@ impl H3Bloom {
 
     /// What the final composite adds. Leaves `scene` bound, and the viewport and
     /// scissor as they were.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn build(
         &mut self,
         gl: &glow::Context,
