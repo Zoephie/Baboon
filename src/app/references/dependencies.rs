@@ -3,8 +3,6 @@
 
 use super::*;
 use crate::app::kits::terminal::trim_terminal_lines;
-#[cfg(test)]
-use crate::app::tag_ops::refactor::send_folder_refactor_progress;
 
 #[cfg(test)]
 thread_local! {
@@ -259,7 +257,10 @@ impl Baboon {
 /// core taking tags from a shared queue, and how many tags gave no answer
 /// (unreadable, or lost with a thread that panicked). `progress` hears the
 /// count done every 32 tags and at the end, from whichever thread got there.
-fn build_reverse_dependency_index_parallel(
+///
+/// The worker's build, and the one the test fixtures index with, so the
+/// tests exercise the code that ships.
+pub(in crate::app) fn build_reverse_dependency_index_parallel(
     tag_source: &TagSource,
     entries: &[TagEntry],
     progress: impl Fn(usize) + Sync,
@@ -572,50 +573,6 @@ pub(in crate::app) fn build_dependency_candidate_index(
     for candidates in index.values_mut() {
         candidates.sort();
     }
-    index
-}
-
-#[cfg(test)]
-pub(in crate::app) fn build_reverse_dependency_index(
-    root: &Path,
-    source: &TagSource,
-    entries: &[TagEntry],
-    label: &str,
-    tx: &Sender<WorkerMessage>,
-) -> ReverseDependencyIndex {
-    let mut index = ReverseDependencyIndex::default();
-    let total = entries.len();
-    for (entry_index, entry) in entries.iter().enumerate() {
-        if entry_index == 0 || (entry_index + 1) % 50 == 0 || entry_index + 1 == total {
-            let progress = if total == 0 {
-                None
-            } else {
-                Some((entry_index + 1) as f32 / total as f32)
-            };
-            send_folder_refactor_progress(
-                tx,
-                label,
-                &format!("Building dependency index {}/{}", entry_index + 1, total),
-                progress,
-            );
-        }
-        let deps = match read_entry_dependencies(source, entry) {
-            Ok(deps) => deps,
-            Err(error) => {
-                let _ = tx.send(WorkerMessage::TerminalLine(format!(
-                    "Warning: skipped dependency index for {}: {error}",
-                    entry.display_path
-                )));
-                continue;
-            }
-        };
-        index.set_tag_dependencies(entry.key.clone(), deps);
-    }
-    let _ = tx.send(WorkerMessage::TerminalLine(format!(
-        "Built dependency index for {} tag(s) under {}",
-        index.len(),
-        root.display()
-    )));
     index
 }
 
@@ -1080,15 +1037,11 @@ pub(in crate::app) mod tests {
         app.apply_entry_index_refresh(
             0,
             EntryIndexRefresh {
-                entries: Vec::new(),
-                changed: true,
                 added: 1,
-                updated: 0,
                 removed: 1,
-                touched: Vec::new(),
                 removed_keys: vec!["file:gone".to_owned()],
                 touched_dependencies: vec![("file:new".to_owned(), vec![target.clone()])],
-                errors: Vec::new(),
+                ..EntryIndexRefresh::changed(Vec::new())
             },
             &egui::Context::default(),
         );

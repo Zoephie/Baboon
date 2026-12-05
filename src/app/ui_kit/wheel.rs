@@ -506,9 +506,7 @@ mod tests {
             let initial = frame(vec![]);
             let at = initial.0.center();
             for pressed in [true, false] {
-                frame(vec![egui::Event::PointerMoved(at), egui::Event::PointerButton {
-                    pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
-                }]);
+                frame(vec![egui::Event::PointerMoved(at), crate::app::loose_fixture::primary(at, pressed)]);
             }
             for _ in 0..4 { frame(vec![]); }
             let before = frame(vec![]);

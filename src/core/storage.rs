@@ -184,17 +184,9 @@ fn test_data_root() -> PathBuf {
 mod tests {
     use super::*;
 
-    fn unique_root(label: &str) -> PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!("baboon_storage_{label}_{stamp}"))
-    }
-
     #[test]
     fn portable_preferences_take_precedence() {
-        let root = unique_root("precedence");
+        let root = crate::core::test_kits::guarded_temp_dir("storage-precedence");
         let portable = root.join("portable");
         let installed = root.join("installed");
         let legacy = root.join("legacy");
@@ -206,12 +198,11 @@ mod tests {
         let found = detect_at(&portable, &installed, &legacy);
 
         assert_eq!(found.mode, Some(StorageMode::Portable));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn existing_and_legacy_installed_preferences_are_detected() {
-        let root = unique_root("installed");
+        let root = crate::core::test_kits::guarded_temp_dir("storage-installed");
         let portable = root.join("portable");
         let installed = root.join("installed");
         let legacy = root.join("legacy");
@@ -221,12 +212,11 @@ mod tests {
         let found = detect_at(&portable, &installed, &legacy);
 
         assert_eq!(found.mode, Some(StorageMode::Installed), "legacy prefs mean an installed copy");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn fresh_install_leaves_storage_undecided() {
-        let root = unique_root("fresh");
+        let root = crate::core::test_kits::guarded_temp_dir("storage-fresh");
         let found = detect_at(
             &root.join("portable"),
             &root.join("installed"),

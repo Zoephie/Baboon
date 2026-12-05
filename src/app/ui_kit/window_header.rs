@@ -366,9 +366,7 @@ mod tests {
         };
         let drag = |frame: &mut dyn FnMut(Vec<egui::Event>) -> egui::Rect, from: egui::Pos2| {
             let to = from + Vec2::new(150.0, 80.0);
-            let press = |pos, pressed| egui::Event::PointerButton {
-                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
-            };
+            let press = |pos, pressed| crate::app::loose_fixture::primary(pos, pressed);
             frame(vec![egui::Event::PointerMoved(from)]);
             frame(vec![press(from, true)]);
             for step in 1..=10 {
