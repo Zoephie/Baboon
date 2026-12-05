@@ -826,7 +826,7 @@ mod tests {
             scale: 1.0,
             only_under: Some(("body".to_owned(), "base".to_owned())),
         };
-        let markers = [root_marker.clone()];
+        let markers = [root_marker];
         let halo3 = flare_attachment_markers(&markers, "root", true);
         assert_eq!(halo3.len(), 1);
         assert_eq!(halo3[0].node_index, 0);

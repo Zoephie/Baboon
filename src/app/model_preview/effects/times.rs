@@ -123,7 +123,7 @@ impl EffectTimes {
 
     /// `time` after the onset as a time into this run, none before
     /// [`Self::offset`] brings it on.
-    fn from_offset(&self, time: f32) -> Option<f32> {
+    fn since_offset(&self, time: f32) -> Option<f32> {
         let time = time - self.offset;
         (time >= 0.0).then_some(time)
     }
@@ -141,7 +141,7 @@ impl EffectTimes {
     /// something else runs. Parallel events restart once all have finished.
     /// Otherwise one follows another, returning to the loop start.
     pub(in crate::app::model_preview) fn age(&self, index: usize, time: f32) -> Option<f32> {
-        let time = self.from_offset(time)?;
+        let time = self.since_offset(time)?;
         let event = *self.events.get(index)?;
         if self.once && !(0.0..self.once()).contains(&time) {
             return None;
@@ -196,7 +196,7 @@ impl EffectTimes {
         index: usize,
         time: f32,
     ) -> Option<f32> {
-        let time = self.from_offset(time)?;
+        let time = self.since_offset(time)?;
         let event = *self.events.get(index)?;
         let age = self.pass_time(time) - self.before(index) - event.delay;
         (age >= 0.0).then_some(age)
@@ -362,7 +362,7 @@ impl EffectTimes {
     /// effect that only ticks over has been running all along.
     pub(in crate::app::model_preview) fn elapsed(&self, index: usize, time: f32) -> Option<f32> {
         self.age(index, time)?;
-        let time = self.from_offset(time)?;
+        let time = self.since_offset(time)?;
         if !self.moves() {
             return Some(time);
         }

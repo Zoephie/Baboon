@@ -110,7 +110,7 @@ impl<Q: Copy> OcclusionQueries<Q> {
         draw: impl FnOnce(&[Q]),
     ) -> Option<&[u64]> {
         let frame = self.frame;
-        if !self.flares.contains_key(&key) {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.flares.entry(key) {
             let queries: Vec<Q> = (0..count).map_while(|_| backend.create()).collect();
             if queries.len() < count {
                 for query in queries {
@@ -118,16 +118,13 @@ impl<Q: Copy> OcclusionQueries<Q> {
                 }
                 return None;
             }
-            self.flares.insert(
-                key,
-                FlareQueries {
+            e.insert(FlareQueries {
                     queries,
                     pending: false,
                     counts: None,
                     changed: false,
                     submitted: frame,
-                },
-            );
+                });
         }
         let flare = self.flares.get_mut(&key)?;
         flare.submitted = frame;

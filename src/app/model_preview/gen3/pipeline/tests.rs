@@ -76,7 +76,7 @@ fn a_halo_3_shield_shows_by_its_own_objects_type_and_model() {
         assert!(!gen3_shield_showing(Some(&over), Some(&other)));
         assert_eq!(gen3_shield_quantities(1.0, Some(&over), Some(&other)), [1.0, 0.0, 0.0, 0.0]);
     }
-    assert!(!object_shield_of(&[biped.clone()], 2).unit, "an object with no record");
+    assert!(!object_shield_of(std::slice::from_ref(&biped), 2).unit, "an object with no record");
     assert!(object_shield_of(&[biped], 1).unit);
 }
 

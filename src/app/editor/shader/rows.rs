@@ -2082,7 +2082,7 @@ mod tests {
         let bare_labels = labels(&bare);
         assert!(!bare_labels.iter().any(|label| label == "filter mode" || label == "extern mode"), "{bare_labels:?}");
         assert!(bare_labels.iter().any(|label| label == "scale uniform"), "transforms stay: {bare_labels:?}");
-        let filtered = RenderMethodParameter { bitmap_flags: BITMAP_FLAG_FILTER, ..bare.clone() };
+        let filtered = RenderMethodParameter { bitmap_flags: BITMAP_FLAG_FILTER, ..bare };
         assert!(labels(&filtered).iter().any(|label| label == "filter mode"), "an override on can be turned off");
         let rows = shader_bitmap_expansion_rows(&option, &option.parameters[0], Some(&filtered), &prefix, Some(0), &shader);
         let filter = rows.iter().find(|row| row.label == "base_map_filter_mode").expect("the filter row");
@@ -2136,6 +2136,9 @@ mod tests {
             ("bitmap filter mode", "9"),
             ("bitmap address mode", "4"),
             ("bitmap address mode x", "0"),
+            // A sampler override is offered only once the parameter names a
+            // bitmap of its own (the tools ignore it otherwise).
+            ("bitmap", "bitm:shaders\\test\\base_map"),
         ] {
             set(&mut shader, &format!("{parameters}[0]/{field}"), value);
         }

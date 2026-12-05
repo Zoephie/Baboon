@@ -101,8 +101,7 @@ fn without_inline_test_modules(source: &str) -> String {
         // is how a test module shared with a sibling file is declared).
         let declares_module = line
             .split_whitespace()
-            .skip_while(|word| word.starts_with("pub"))
-            .next()
+            .find(|word| !word.starts_with("pub"))
             == Some("mod");
         if !declares_module || !line.trim_end().ends_with('{') {
             from = start + marker.len();
