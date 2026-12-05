@@ -12,7 +12,7 @@ use super::render::{Gen3Batch, Gen3BatchRef, Gen3Cx, Gen3Game};
 use super::sprites::SpriteStage;
 
 use super::shaders::{
-    Gen3Animated, Gen3Animation, Gen3Blend, Gen3Dialect, Gen3Material, Gen3Pass, Gen3Shield,
+    Gen3Animated, Gen3Animation, Gen3Blend, Gen3Dialect, Gen3Material, Gen3ObjectShield, Gen3Pass,
     Gen3ShieldSettings, Gen3Value,
 };
 

@@ -35,6 +35,12 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         .read_tag_ref_path("shield impact parameter override")
         .filter(|path| !path.is_empty())
         .and_then(|path| super::super::gen3::materials::read_shield_settings(reader, &path));
+    preview.h3.object_shields = vec![super::super::gen3::shaders::Gen3ObjectShield::read(
+        0,
+        model_tag.header.group_tag.to_be_bytes(),
+        Some(model.root()),
+        preview.h3.shield.clone(),
+    )];
     preview.h3.lights =
         super::super::h3::lights::read_h3_lights(reader, model_tag, 0, &preview.markers, frame);
     preview.gen3.flares = super::super::gen3::effects::flares::read_h3_flares(

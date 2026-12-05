@@ -66,6 +66,14 @@ impl Gen3Game for H3Game {
         frame.preview.h3.shield.as_deref()
     }
 
+    /// Each object's own shield: Halo 3's and ODST's rule.
+    fn object_shields<'a>(
+        &self,
+        frame: &'a ModelGpuFrame,
+    ) -> Option<&'a [super::super::gen3::shaders::Gen3ObjectShield]> {
+        Some(&frame.preview.h3.object_shields)
+    }
+
     /// The leaves step on, and their maps follow the slot's geometry.
     unsafe fn advance_own_sprites(&mut self, cx: &mut Gen3Sprites<'_>) {
         let h3 = self.slots.of(cx.slot, cx.uploads);

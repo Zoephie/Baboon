@@ -21,11 +21,11 @@ fn a_shadow_fades_as_the_probe_grows_even() {
 fn a_shield_shows_once_either_reading_rises() {
     let values =
         |name: &str, value: f32| functions::FunctionValues::from([(name.to_owned(), value)]);
-    assert!(gen3_shield_showing(Some(&values(SHIELD_DAMAGE, 0.5))));
-    assert!(gen3_shield_showing(Some(&values(OVERSHIELD, 0.5))));
-    assert!(!gen3_shield_showing(Some(&values(OVERSHIELD, 0.0))));
-    assert!(!gen3_shield_showing(Some(&values("body_vitality", 1.0))));
-    assert!(!gen3_shield_showing(None));
+    assert!(gen3_shield_showing(Some(&values(SHIELD_DAMAGE, 0.5)), None));
+    assert!(gen3_shield_showing(Some(&values(OVERSHIELD, 0.5)), None));
+    assert!(!gen3_shield_showing(Some(&values(OVERSHIELD, 0.0)), None));
+    assert!(!gen3_shield_showing(Some(&values("body_vitality", 1.0)), None));
+    assert!(!gen3_shield_showing(None, None));
 }
 
 #[test]
@@ -37,15 +37,47 @@ fn the_shield_reads_as_the_bytes_the_game_keeps() {
             .collect::<functions::FunctionValues>()
     };
     // An overshield of 2.5 is half of the most, byte 127, read back times 5/255.
-    let quantities = gen3_shield_quantities(3.0, Some(&values(&[(OVERSHIELD, 2.5)])));
+    let quantities = gen3_shield_quantities(3.0, Some(&values(&[(OVERSHIELD, 2.5)])), None);
     assert_eq!(quantities[0], 3.0);
     assert_eq!(quantities[2], 127.0 * 5.0 / 255.0);
     // Damage past whole holds at the full byte.
-    let quantities = gen3_shield_quantities(0.0, Some(&values(&[(SHIELD_DAMAGE, 1.5)])));
+    let quantities = gen3_shield_quantities(0.0, Some(&values(&[(SHIELD_DAMAGE, 1.5)])), None);
     assert_eq!(quantities[1], 1.0);
     // Too little to reach a byte does not show.
-    assert!(!gen3_shield_showing(Some(&values(&[(OVERSHIELD, 0.01)]))));
-    assert!(!gen3_shield_showing(Some(&values(&[(SHIELD_DAMAGE, 0.001)]))));
+    assert!(!gen3_shield_showing(Some(&values(&[(OVERSHIELD, 0.01)])), None));
+    assert!(!gen3_shield_showing(Some(&values(&[(SHIELD_DAMAGE, 0.001)])), None));
+}
+
+/// WP16-a-S3-03: Halo 3 keeps shield readings for units alone (biped,
+/// vehicle, giant; not a creature or a weapon), shows damage only on an
+/// object whose own model has a shield impact effect, and an overshield on
+/// any unit.
+#[test]
+fn a_halo_3_shield_shows_by_its_own_objects_type_and_model() {
+    use super::super::super::gen3::shaders::Gen3ObjectShield;
+    let values =
+        |name: &str, value: f32| functions::FunctionValues::from([(name.to_owned(), value)]);
+    let damaged = values(SHIELD_DAMAGE, 0.5);
+    let over = values(OVERSHIELD, 2.5);
+    let object = |group: &[u8; 4], impact_effect: bool| Gen3ObjectShield {
+        impact_effect,
+        ..Gen3ObjectShield::read(1, *group, None, None)
+    };
+    let biped = object(b"bipd", true);
+    assert!(gen3_shield_showing(Some(&damaged), Some(&biped)));
+    assert!(gen3_shield_showing(Some(&over), Some(&biped)));
+    let plain = object(b"vehi", false);
+    assert!(!gen3_shield_showing(Some(&damaged), Some(&plain)), "no impact effect");
+    assert!(gen3_shield_showing(Some(&over), Some(&plain)), "an overshield needs none");
+    assert!(object(b"gint", false).unit);
+    for group in [b"weap", b"crea", b"scen"] {
+        let other = object(group, true);
+        assert!(!other.unit);
+        assert!(!gen3_shield_showing(Some(&over), Some(&other)));
+        assert_eq!(gen3_shield_quantities(1.0, Some(&over), Some(&other)), [1.0, 0.0, 0.0, 0.0]);
+    }
+    assert!(!object_shield_of(&[biped.clone()], 2).unit, "an object with no record");
+    assert!(object_shield_of(&[biped], 1).unit);
 }
 
 #[test]

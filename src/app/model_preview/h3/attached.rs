@@ -31,6 +31,25 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
     if cloth_alone(cx, preview, ClothGame::Halo3, [0.0; 3]) {
         return;
     }
+
+    // Its own shield impact, by its own type and model (WP16-a-S3-03).
+    let model = crate::app::editor::object_reference(object, "model")
+        .and_then(|path| reader.load(&path, "model", *b"hlmt").ok());
+    let settings = model
+        .as_ref()
+        .and_then(|model| model.root().read_tag_ref_path("shield impact parameter override"))
+        .filter(|path| !path.is_empty())
+        .and_then(|path| super::super::gen3::materials::read_shield_settings(reader, &path));
+    preview
+        .h3
+        .object_shields
+        .push(super::super::gen3::shaders::Gen3ObjectShield::read(
+            owner,
+            object.header.group_tag.to_be_bytes(),
+            model.as_ref().map(|model| model.root()),
+            settings,
+        ));
+
     let lights = super::super::h3::lights::read_h3_lights(reader, object, owner, markers, frame);
     let flares =
         super::super::gen3::effects::flares::read_h3_flares(reader, object, owner, markers, frame);

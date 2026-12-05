@@ -10,8 +10,8 @@ use super::lighting::{
     lighting_constants,
 };
 use super::{
-    Gen3Animated, Gen3Material, Gen3State, Gen3Value, ImageTexels, Scalar, Type,
-    upload_image_linear,
+    Gen3Animated, Gen3Material, Gen3ShieldSettings, Gen3State, Gen3Value, ImageTexels, Scalar,
+    Type, upload_image_linear,
 };
 use crate::app::model_preview::common::image::Image;
 use eframe::glow;
@@ -32,8 +32,26 @@ pub(in crate::app::model_preview) struct Gen3SlotTextures {
     pool: crate::app::model_preview::renderer::TexturePool<TextureKey, Arc<Image>>,
     /// The shield's noise, by uniform.
     pub(super) shield: HashMap<String, glow::NativeTexture>,
+    /// The noise of each object's own shield override other than the one
+    /// `shield` holds, by the settings' address, then by uniform.
+    shield_overrides: Vec<(usize, HashMap<String, glow::NativeTexture>)>,
     /// Each of the game's own object lights' gels, of `id`.
     pub(in crate::app::model_preview) gels: Vec<Option<glow::NativeTexture>>,
+}
+
+impl Gen3SlotTextures {
+    /// The noise of `settings`, where it is an object's own set other than
+    /// the one [`Self::shield`] holds.
+    pub(super) fn shield_override(
+        &self,
+        settings: &Gen3ShieldSettings,
+    ) -> Option<&HashMap<String, glow::NativeTexture>> {
+        let key = std::ptr::from_ref(settings) as usize;
+        self.shield_overrides
+            .iter()
+            .find(|(known, _)| *known == key)
+            .map(|(_, maps)| maps)
+    }
 }
 
 /// `clip_position` as the matrix `mul(position, View_Projection)` wants: GLSL's
@@ -266,6 +284,11 @@ impl Gen3State {
             for (_, texture) in uploaded.shield.drain() {
                 gl.delete_texture(texture);
             }
+            for (_, maps) in uploaded.shield_overrides.drain(..) {
+                for (_, texture) in maps {
+                    gl.delete_texture(texture);
+                }
+            }
             let shields = frame.textures.iter().flat_map(|textures| textures.iter());
             let global = shields
                 .filter_map(|texture| texture.gen3.as_ref()?.shield.as_ref())
@@ -295,6 +318,39 @@ impl Gen3State {
                     ) {
                         uploaded.shield.insert(texture.uniform.clone(), found);
                     }
+                }
+            }
+            // Where each object takes its own settings (Halo 3's and ODST's
+            // shield), the noise of every other set it may bind: an object's
+            // own override, or the global settings beside the opened
+            // object's override.
+            if let Some(shields) = game.object_shields(frame) {
+                let address = |settings: &Gen3ShieldSettings| std::ptr::from_ref(settings) as usize;
+                let main = settings.map(address);
+                let others = shields
+                    .iter()
+                    .filter_map(|shield| shield.settings.as_deref())
+                    .chain(global.map(|shield| &*shield.settings));
+                for other in others {
+                    let key = address(other);
+                    if main == Some(key) || uploaded.shield_overrides.iter().any(|(known, _)| *known == key) {
+                        continue;
+                    }
+                    let maps = other
+                        .textures
+                        .iter()
+                        .filter_map(|texture| {
+                            let found = upload_image_linear(
+                                gl,
+                                &texture.image,
+                                texture.texels,
+                                texture.mips.as_deref(),
+                                texture.sampler,
+                            )?;
+                            Some((texture.uniform.clone(), found))
+                        })
+                        .collect();
+                    uploaded.shield_overrides.push((key, maps));
                 }
             }
             uploaded.gels = game

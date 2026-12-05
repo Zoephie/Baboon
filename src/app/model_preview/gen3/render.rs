@@ -162,6 +162,19 @@ pub(in crate::app::model_preview) trait Gen3Game {
         None
     }
 
+    /// What each object gives its own shield impact, for a game that gates
+    /// it per object (Halo 3's and ODST's; see [`Gen3ObjectShield`]); none
+    /// keeps every object on the shared readings and the opened object's
+    /// settings.
+    ///
+    /// [`Gen3ObjectShield`]: super::shaders::Gen3ObjectShield
+    fn object_shields<'a>(
+        &self,
+        _frame: &'a ModelGpuFrame,
+    ) -> Option<&'a [super::shaders::Gen3ObjectShield]> {
+        None
+    }
+
     /// The gels of the game's own object lights, one entry a light, uploaded
     /// after the shield's textures.
     fn light_gels<'a>(&self, _frame: &'a ModelGpuFrame) -> Vec<Option<&'a Image>> {
