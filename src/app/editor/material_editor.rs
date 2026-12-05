@@ -43,7 +43,7 @@ pub(in crate::app) enum MaterialEditorCommand {
     /// Set the shader reference at each of `paths` in the render model at
     /// `render_model` to `input`, as one edit, and show the material in
     /// `slot` once the preview has loaded again.
-    SwitchShader { kit: KitId, preview: String, render_model: String, paths: Vec<String>, input: String, slot: u16, opened_at: (u64, u64) },
+    SwitchShader { kit: KitId, preview: String, render_model: String, paths: Vec<String>, input: String, slot: u16, opened_at: crate::core::document::LayoutStamp },
     /// Save the shader documents at `keys`, each where its tag saves.
     Save { kit: KitId, keys: Vec<String> },
     /// Throw away the unsaved edits of the shader documents at `keys`.
@@ -220,7 +220,7 @@ impl Baboon {
         preview: &str,
         draft_id: u64,
         tag_key: String,
-        opened_at: Option<(u64, u64)>,
+        opened_at: Option<crate::core::document::LayoutStamp>,
         ops: Option<DeferredOps>,
     ) {
         let Some(index) = self.model.kit_index(kit) else { return };

@@ -108,7 +108,7 @@ pub(in crate::app) struct EditorRenderModel {
     pub(in crate::app) allowed: Vec<u32>,
     /// Its document's content stamp the preview was last drawn from (`None`
     /// inside: no document; `None` outside: not yet seen).
-    pub(in crate::app) drawn: Option<Option<(u64, u64)>>,
+    pub(in crate::app) drawn: Option<Option<crate::core::document::ContentStamp>>,
 }
 
 /// A material's shader slots by index and reference, and the reference the first of
@@ -149,13 +149,13 @@ pub(in crate::app) fn shader_slots(
 pub(in crate::app) struct DrawnFrom {
     /// The document's content stamp, or `None` for its file (the document
     /// gone, its edits discarded).
-    pub(in crate::app) stamp: Option<(u64, u64)>,
+    pub(in crate::app) stamp: Option<crate::core::document::ContentStamp>,
     /// The picker draft drawn over it, by [`DraftPreview::seq`]; 0 for none.
     pub(in crate::app) draft: u64,
 }
 
 impl DrawnFrom {
-    pub(in crate::app) fn document(stamp: Option<(u64, u64)>) -> Self {
+    pub(in crate::app) fn document(stamp: Option<crate::core::document::ContentStamp>) -> Self {
         Self { stamp, draft: 0 }
     }
 }
@@ -170,7 +170,7 @@ pub(in crate::app) struct DraftPreview {
     pub(in crate::app) ops: crate::core::document::apply::DeferredOps,
     /// The document's layout stamp the picker opened on: a draft for a
     /// layout since changed is dropped, as OK would refuse it.
-    pub(in crate::app) layout_stamp: Option<(u64, u64)>,
+    pub(in crate::app) layout_stamp: Option<crate::core::document::LayoutStamp>,
     /// Bumped with each draft, so each is drawn.
     pub(in crate::app) seq: u64,
 }
@@ -178,7 +178,7 @@ pub(in crate::app) struct DraftPreview {
 impl MaterialLive {
     /// A load has begun: what was resolved belonged to the one before, and
     /// the held documents are drawn as the load reads them, at `stamps`.
-    pub(in crate::app) fn restart(&mut self, stamps: std::collections::HashMap<String, Option<(u64, u64)>>) {
+    pub(in crate::app) fn restart(&mut self, stamps: std::collections::HashMap<String, Option<crate::core::document::ContentStamp>>) {
         self.drawn = stamps.into_iter().map(|(document, stamp)| (document, DrawnFrom::document(stamp))).collect();
         self.caches = None;
     }

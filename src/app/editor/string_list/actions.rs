@@ -13,7 +13,7 @@ pub(super) fn draw_group_menu(ui: &mut Ui, cache: &ListCache, target: &GroupMenu
     if icon_text_button(ui,ButtonIcon::Rename,"Rename Group",change)
         .on_disabled_hover_text("Finish or cancel the current string edit before renaming a group.").clicked() {
         view.group_rename=Some(GroupRename {prefix:target.prefix.clone(),text:target.prefix.clone(),
-            content_stamp:(cache.revision.document,cache.revision.edit),focus:true,error:None,pending_merge:None});
+            content_stamp:crate::core::document::ContentStamp{document:cache.revision.document,revision:cache.revision.edit},focus:true,error:None,pending_merge:None});
         ui.ctx().request_repaint(); ui.close();
     }
     if icon_text_button(ui,ButtonIcon::Duplicate,"Duplicate Group",change).clicked() {

@@ -224,7 +224,7 @@ impl Baboon {
 
     /// `hud_messages` is the list's own storage, which decides its glyph
     /// syntax as it does for Find; the tag key's spelling does not.
-    pub(super) fn rebase_selected_string_find(&mut self, rows: Vec<strings::StringEntry>, hud_messages: bool, mapping: Option<Vec<Option<usize>>>, stamp: (u64, u64)) {
+    pub(super) fn rebase_selected_string_find(&mut self, rows: Vec<strings::StringEntry>, hud_messages: bool, mapping: Option<Vec<Option<usize>>>, stamp: crate::core::document::ContentStamp) {
         let find = &mut self.search.find;
         let Some(run) = &mut find.selection_run else { return; };
         let mapping = mapping.unwrap_or_else(|| surviving_row_mapping(&run.rows, &rows));

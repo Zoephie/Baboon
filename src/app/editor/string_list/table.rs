@@ -18,7 +18,7 @@ pub(super) fn draw_strings_frame(
     let structural = editable && !(list.storage == Storage::HudMessages && edit.hud_message_usage.locked(expert_mode));
     view.selected.retain(|&index| index < list.entries.len());
     let mut actions = ToolbarActions::default();
-    if view.group_rename.as_ref().is_some_and(|rename|rename.content_stamp != (cache.revision.document,cache.revision.edit)) {
+    if view.group_rename.as_ref().is_some_and(|rename|rename.content_stamp != crate::core::document::ContentStamp{document:cache.revision.document,revision:cache.revision.edit}) {
         view.group_rename = None;
         set_status(edit,"The string list changed. Open Rename Group again to use its current strings.".into());
     }

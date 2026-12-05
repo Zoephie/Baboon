@@ -511,7 +511,7 @@ impl Baboon {
         // Which the load draws as they are now, and which the preview keeps
         // up to date itself from then on.
         // Each held document's key, content stamp, and loose file.
-        type HeldDocument = (String, Option<(u64, u64)>, Option<std::path::PathBuf>);
+        type HeldDocument = (String, Option<crate::core::document::ContentStamp>, Option<std::path::PathBuf>);
         let held: Vec<HeldDocument> = kit
             .held_documents
             .iter()

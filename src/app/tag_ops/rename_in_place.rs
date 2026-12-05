@@ -87,7 +87,7 @@ struct ContainerRenameWorkerInput {
     /// them rather than forcing a save first. One transaction, one backup.
     tag_bytes: Option<Vec<u8>>,
     /// The document's content stamp when `tag_bytes` was serialized.
-    carried_stamp: Option<(u64, u64)>,
+    carried_stamp: Option<crate::core::document::ContentStamp>,
 }
 
 /// The ledger row for a tag renamed to `new_uasset`/`new_ubulk`.
@@ -282,7 +282,7 @@ fn run_container_rename(input: ContainerRenameWorkerInput) -> ContainerRenameOut
 /// would leave edits in the pak the user believes were discarded. The editor
 /// is not locked while the write runs, so a document edited again in the
 /// meantime keeps its dirty flag: those later edits are not in the pak.
-fn settle_carried_edits(kit: &mut Kit, key: &str, carried: Option<(u64, u64)>) {
+fn settle_carried_edits(kit: &mut Kit, key: &str, carried: Option<crate::core::document::ContentStamp>) {
     let Some(carried) = carried else {
         return;
     };

@@ -60,7 +60,7 @@ pub(in crate::app) struct ContainerRenameResult {
     /// into the rename, or `None` when the rename carried none. The editor is
     /// not locked while the write runs, so the document is marked saved only
     /// if it still has this stamp.
-    pub(in crate::app) carried_stamp: Option<(u64, u64)>,
+    pub(in crate::app) carried_stamp: Option<crate::core::document::ContentStamp>,
 }
 
 /// How a container rename ended. Both sides are boxed: each is hundreds of bytes,

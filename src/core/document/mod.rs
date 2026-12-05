@@ -48,6 +48,23 @@ impl Dirty {
     }
 }
 
+/// Which contents of which open document something was built from: see
+/// [`TagDocument::content_stamp`]. Moves on any edit, undo or redo, and a
+/// reload gives the document a new id.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct ContentStamp {
+    pub(crate) document: u64,
+    pub(crate) revision: u64,
+}
+
+/// Which block layout of which open document a field path was taken
+/// against: see [`TagDocument::layout_stamp`]. Value edits leave it alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct LayoutStamp {
+    pub(crate) document: u64,
+    pub(crate) revision: u64,
+}
+
 /// Parsed tag plus its unsaved-state and byte-snapshot edit history.
 /// `dirty` reflects divergence from the last successful save, while journal
 /// entries may still exist after saving to support later undo operations.
@@ -114,15 +131,15 @@ impl TagDocument {
 
     /// Changes whenever this document's contents may have: any edit, undo or
     /// redo, or the document being replaced by a reload.
-    pub(crate) fn content_stamp(&self) -> (u64, u64) {
-        (self.id, self.dirty.revision())
+    pub(crate) fn content_stamp(&self) -> ContentStamp {
+        ContentStamp { document: self.id, revision: self.dirty.revision() }
     }
 
     /// Changes whenever a field path with element indices in it may stop
     /// pointing where it did; see [`Self::layout_revision`]. Value edits
     /// leave it alone.
-    pub(crate) fn layout_stamp(&self) -> (u64, u64) {
-        (self.id, self.layout_revision)
+    pub(crate) fn layout_stamp(&self) -> LayoutStamp {
+        LayoutStamp { document: self.id, revision: self.layout_revision }
     }
 
     /// Record that blocks may have changed shape.

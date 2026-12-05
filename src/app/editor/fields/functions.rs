@@ -1234,7 +1234,7 @@ mod tests {
                 time += 0.1;
                 let editing = ctx.memory(|memory| memory.focused().is_some());
                 edit.row_heights.as_deref_mut().unwrap().begin(RowHeightsBasis {
-                    layout: (0, 0), width: 1200.0, pixels_per_point: 1.0,
+                    layout: crate::core::document::LayoutStamp { document: 0, revision: 0 }, width: 1200.0, pixels_per_point: 1.0,
                     expert_mode: false, filtering: false,
                 }, !editing);
                 crate::app::run_ui_test(&ctx, egui::RawInput {

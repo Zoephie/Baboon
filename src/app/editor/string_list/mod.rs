@@ -109,7 +109,7 @@ struct GroupRename {
     prefix: String,
     text: String,
     /// Only tag contents can invalidate the draft; index/render epochs cannot.
-    content_stamp: (u64, u64),
+    content_stamp: crate::core::document::ContentStamp,
     focus: bool,
     error: Option<String>,
     pending_merge: Option<String>,

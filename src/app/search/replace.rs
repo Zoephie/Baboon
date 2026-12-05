@@ -13,7 +13,7 @@ struct ReplaceApproval {
     query: FindQuery,
     replacement: String,
     hits: Vec<FindOccurrence>,
-    documents: Vec<(String, u64, (u64, u64))>,
+    documents: Vec<(String, u64, crate::core::document::ContentStamp)>,
     locked_fields: usize,
     all: bool,
 }
@@ -814,7 +814,7 @@ impl Baboon {
     }
 
     /// Preserve captured identities across a known value-only history step.
-    fn preserve_replace_capture_after_history(&mut self, kit: KitId, key: &str, previous_layout: (u64, u64)) {
+    fn preserve_replace_capture_after_history(&mut self, kit: KitId, key: &str, previous_layout: crate::core::document::LayoutStamp) {
         let Some(index) = self.model.kit_index(kit) else { return; };
         let doc = &self.model.kits[index].parsed_tags[key];
         let Some(run) = self.search.find.replace_run.as_mut().filter(|run| run.kit == kit) else { return; };

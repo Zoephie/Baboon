@@ -438,7 +438,7 @@ pub(in crate::app) struct StringSelectionRun {
     pub(in crate::app) query: FindQuery,
     pub(in crate::app) context: StringFindContext,
     /// The document's content stamp when the rows were read.
-    pub(in crate::app) document_stamp: (u64, u64),
+    pub(in crate::app) document_stamp: crate::core::document::ContentStamp,
     pub(in crate::app) document_id: u64,
     pub(in crate::app) rows: Vec<blam_tags::string_list::StringEntry>,
     pub(in crate::app) changed: bool,
@@ -450,9 +450,9 @@ pub(in crate::app) struct CapturedDocument {
     pub(in crate::app) key: String,
     pub(in crate::app) id: u64,
     /// [`TagDocument::layout_stamp`](crate::core::document::TagDocument::layout_stamp).
-    pub(in crate::app) layout: (u64, u64),
+    pub(in crate::app) layout: crate::core::document::LayoutStamp,
     /// [`TagDocument::content_stamp`](crate::core::document::TagDocument::content_stamp).
-    pub(in crate::app) content: (u64, u64),
+    pub(in crate::app) content: crate::core::document::ContentStamp,
 }
 
 /// Membership stays fixed until the next explicit Find. Content stamps

@@ -430,7 +430,7 @@ pub(in crate::app) struct BlockConfirm {
     /// The tag's layout stamp when the confirm was raised, stamped with
     /// `kit`. The confirm isn't modal, and its element index names another
     /// element once the block changes shape, so the apply refuses it then.
-    pub(in crate::app) opened_at: Option<(u64, u64)>,
+    pub(in crate::app) opened_at: Option<crate::core::document::LayoutStamp>,
     pub(in crate::app) tag_key: String,
     pub(in crate::app) path: String,
     pub(in crate::app) kind: BlockOpKind,
@@ -577,7 +577,7 @@ pub(in crate::app) struct BlockTableState {
     pub(in crate::app) kit: KitId,
     pub(in crate::app) tag_key: String,
     pub(in crate::app) request: BlockTableRequest,
-    pub(in crate::app) stamp: (u64, u64),
+    pub(in crate::app) stamp: crate::core::document::ContentStamp,
     pub(in crate::app) game: Option<GameId>,
     pub(in crate::app) definitions_root: Option<PathBuf>,
     pub(in crate::app) tag: TagFile,
@@ -626,7 +626,7 @@ pub(in crate::app) struct TsvPasteState {
     /// The tag's layout stamp when the dialog opened. `block_path` carries
     /// the parent elements' indices, which name other elements once the tag
     /// changes shape, so the paste is refused then. `None` checks nothing.
-    pub(in crate::app) opened_at: Option<(u64, u64)>,
+    pub(in crate::app) opened_at: Option<crate::core::document::LayoutStamp>,
 }
 
 /// The id of a field widget `salt` in the view `view_scope` of the tag
@@ -893,7 +893,7 @@ pub(in crate::app) struct FindScrollMarks<'a> {
 /// See [`RowHeights::measured_under`].
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::app) struct RowHeightsBasis {
-    pub(in crate::app) layout: (u64, u64),
+    pub(in crate::app) layout: crate::core::document::LayoutStamp,
     pub(in crate::app) width: f32,
     pub(in crate::app) pixels_per_point: f32,
     pub(in crate::app) expert_mode: bool,
@@ -1548,7 +1548,7 @@ mod tests {
     #[test]
     fn row_places_follow_blocks_opening_closing_and_skipped() {
         let basis = RowHeightsBasis {
-            layout: (1, 1),
+            layout: crate::core::document::LayoutStamp { document: 1, revision: 1 },
             width: 500.0,
             pixels_per_point: 1.0,
             expert_mode: false,

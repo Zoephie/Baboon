@@ -25,7 +25,7 @@ pub(crate) enum ReadAs {
     /// counts as changed once it appears).
     Disk(Option<DiskStamp>),
     /// From an open document's unsaved edits, at its content stamp.
-    Edits((u64, u64)),
+    Edits(crate::core::document::ContentStamp),
     /// A file the work keeps up to date itself, whatever it holds: a shader
     /// a Model Preview's Material Editor holds, which the preview resolves
     /// again on each edit. Neither a change on disk nor an edit makes the
@@ -37,7 +37,7 @@ pub(crate) enum ReadAs {
 /// place of its file.
 pub(crate) struct Edited {
     /// The document's content stamp when the edits were taken.
-    pub(crate) stamp: (u64, u64),
+    pub(crate) stamp: crate::core::document::ContentStamp,
     /// `None` when the document could not be written out: the file is read,
     /// but noted at the document's stamp all the same, so the work is not
     /// redone (and fails the same way) until the document changes again.
@@ -51,7 +51,7 @@ pub(crate) struct Edited {
 /// An open tag document as [`ReadFiles::edits_out_of_date`] compares it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OpenDocument {
-    pub(crate) stamp: (u64, u64),
+    pub(crate) stamp: crate::core::document::ContentStamp,
     pub(crate) dirty: bool,
 }
 
@@ -308,14 +308,14 @@ mod tests {
         let (shader, bitmap) = (dir.join("rock.shader"), dir.join("rock.bitmap"));
         std::fs::write(&shader, b"saved").unwrap();
         std::fs::write(&bitmap, b"bitmap").unwrap();
-        let edits = HashMap::from([(file_key(&shader), Edited { stamp: (7, 3), bytes: Some(b"edited".to_vec().into()) })]);
+        let edits = HashMap::from([(file_key(&shader), Edited { stamp: crate::core::document::ContentStamp { document: 7, revision: 3 }, bytes: Some(b"edited".to_vec().into()) })]);
         let files = ReadFiles::with_edits(edits);
         let _recording = record_reads(&files);
         let first = note_read(&shader).unwrap();
         assert_eq!(&*first, &b"edited"[..]);
         assert!(Arc::ptr_eq(&first, &note_read(&shader).unwrap()), "every read shares the edits, uncopied");
         assert_eq!(note_read(&bitmap), None, "no edits: the file is read");
-        assert_eq!(files.read_as(&shader), Some(ReadAs::Edits((7, 3))));
+        assert_eq!(files.read_as(&shader), Some(ReadAs::Edits(crate::core::document::ContentStamp { document: 7, revision: 3 })));
         assert!(matches!(files.read_as(&bitmap), Some(ReadAs::Disk(Some(_)))));
         std::fs::write(&shader, b"saved again elsewhere").unwrap();
         assert!(!files.any_changed(&Changed::Files(&[&shader]), None), "edits read are judged by their document");
@@ -329,7 +329,7 @@ mod tests {
         for path in [&shader, &bitmap, &own] {
             std::fs::write(path, b"tag").unwrap();
         }
-        let edits = HashMap::from([(file_key(&shader), Edited { stamp: (7, 3), bytes: Some(b"edited".to_vec().into()) })]);
+        let edits = HashMap::from([(file_key(&shader), Edited { stamp: crate::core::document::ContentStamp { document: 7, revision: 3 }, bytes: Some(b"edited".to_vec().into()) })]);
         let files = ReadFiles::with_edits(edits);
         {
             let _recording = record_reads(&files);
@@ -346,17 +346,17 @@ mod tests {
 
         // As drawn: the shader at its stamp, the bitmap clean, the previewed
         // tag itself edited (its own document's business).
-        let drawn = open(&[(&shader, document((7, 3), true)), (&bitmap, document((9, 0), false)), (&own.map(std::path::PathBuf::from).unwrap(), document((1, 5), true))]);
+        let drawn = open(&[(&shader, document(crate::core::document::ContentStamp { document: 7, revision: 3 }, true)), (&bitmap, document(crate::core::document::ContentStamp { document: 9, revision: 0 }, false)), (&own.map(std::path::PathBuf::from).unwrap(), document(crate::core::document::ContentStamp { document: 1, revision: 5 }, true))]);
         assert_eq!(files.edits_out_of_date(&drawn, own), None);
         // Saved: same stamp, no longer dirty, still what was drawn.
-        assert_eq!(files.edits_out_of_date(&open(&[(&shader, document((7, 3), false))]), own), None);
+        assert_eq!(files.edits_out_of_date(&open(&[(&shader, document(crate::core::document::ContentStamp { document: 7, revision: 3 }, false))]), own), None);
 
-        let edited_again = files.edits_out_of_date(&open(&[(&shader, document((7, 4), true))]), own);
-        let edited_more = files.edits_out_of_date(&open(&[(&shader, document((7, 5), true))]), own);
+        let edited_again = files.edits_out_of_date(&open(&[(&shader, document(crate::core::document::ContentStamp { document: 7, revision: 4 }, true))]), own);
+        let edited_more = files.edits_out_of_date(&open(&[(&shader, document(crate::core::document::ContentStamp { document: 7, revision: 5 }, true))]), own);
         assert!(edited_again.is_some() && edited_again != edited_more, "each edit is a new difference");
         assert!(files.edits_out_of_date(&open(&[]), own).is_some(), "closed, its edits discarded");
-        assert!(files.edits_out_of_date(&open(&[(&shader, document((8, 0), false))]), own).is_some(), "reloaded from disk");
-        let bitmap_edited = open(&[(&shader, document((7, 3), true)), (&bitmap, document((9, 1), true))]);
+        assert!(files.edits_out_of_date(&open(&[(&shader, document(crate::core::document::ContentStamp { document: 8, revision: 0 }, false))]), own).is_some(), "reloaded from disk");
+        let bitmap_edited = open(&[(&shader, document(crate::core::document::ContentStamp { document: 7, revision: 3 }, true)), (&bitmap, document(crate::core::document::ContentStamp { document: 9, revision: 1 }, true))]);
         assert!(files.edits_out_of_date(&bitmap_edited, own).is_some(), "a file read from disk now has edits");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -399,11 +399,11 @@ mod tests {
         let dir = temp("unwritable");
         let shader = dir.join("rock.shader");
         std::fs::write(&shader, b"saved").unwrap();
-        let files = ReadFiles::with_edits(HashMap::from([(file_key(&shader), Edited { stamp: (7, 3), bytes: None })]));
+        let files = ReadFiles::with_edits(HashMap::from([(file_key(&shader), Edited { stamp: crate::core::document::ContentStamp { document: 7, revision: 3 }, bytes: None })]));
         let _recording = record_reads(&files);
         assert_eq!(note_read(&shader), None, "the file is read");
-        assert_eq!(files.read_as(&shader), Some(ReadAs::Edits((7, 3))));
-        let open = HashMap::from([(file_key(&shader), OpenDocument { stamp: (7, 3), dirty: true })]);
+        assert_eq!(files.read_as(&shader), Some(ReadAs::Edits(crate::core::document::ContentStamp { document: 7, revision: 3 })));
+        let open = HashMap::from([(file_key(&shader), OpenDocument { stamp: crate::core::document::ContentStamp { document: 7, revision: 3 }, dirty: true })]);
         assert_eq!(files.edits_out_of_date(&open, None), None, "as drawn: nothing to load again");
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -188,7 +188,7 @@ fn pane_undo_window_id(kit: KitId, key: &str) -> egui::Id {
 /// are nothing but string text: anything else may really move a row.
 /// `text_write` says the picker writes a string list colour into a kit that
 /// accepts edits.
-pub(super) fn colour_popup_layout_stamp(stamp: (u64, u64), ops: &DeferredOps, text_write: bool) -> (u64, u64) {
+pub(super) fn colour_popup_layout_stamp(stamp: crate::core::document::LayoutStamp, ops: &DeferredOps, text_write: bool) -> crate::core::document::LayoutStamp {
     let only_string_text = !ops.string_list_ops.is_empty()
         && ops.string_list_ops.iter().all(|op| matches!(op.edit, blam_tags::string_list::StringListEdit::SetText { .. }))
         && ops.block_ops.is_empty()
@@ -197,7 +197,7 @@ pub(super) fn colour_popup_layout_stamp(stamp: (u64, u64), ops: &DeferredOps, te
         && ops.h2_shader_param_ops.is_empty()
         && ops.model_variant_ops.is_empty();
     if text_write && only_string_text {
-        (stamp.0, stamp.1.wrapping_add(1))
+        crate::core::document::LayoutStamp { document: stamp.document, revision: stamp.revision.wrapping_add(1) }
     } else {
         stamp
     }
@@ -927,7 +927,7 @@ fn tag_layout_diff(
     let game = kit.source.as_ref()?.game?;
     let definitions_root = layout_definitions_root(kit)?;
     let group_name = kit.names.name_for(entry.group_tag)?;
-    document_layout_diff(doc.layout_stamp().0, &doc.tag, definitions_root, game, group_name)
+    document_layout_diff(doc.layout_stamp().document, &doc.tag, definitions_root, game, group_name)
         .map(|diff| (diff, game))
 }
 

@@ -65,7 +65,7 @@ impl Baboon {
             .as_ref()
             .map(|project| project.captured_revisions.clone())
             .unwrap_or_default();
-        let mut now_captured: HashMap<String, (u64, u64)> = HashMap::new();
+        let mut now_captured: HashMap<String, crate::core::document::ContentStamp> = HashMap::new();
         for (key, document) in &self.model.kits[kit].parsed_tags {
             if !document.dirty.is_set() {
                 // Captured dirty last time and clean now: undone back to how it

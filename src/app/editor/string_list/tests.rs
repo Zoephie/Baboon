@@ -1286,7 +1286,7 @@ fn discarding_document_edits_keeps_view_options_until_the_pane_is_closed() {
         view.anchor=Some(3);
         view.focus_new=Some(3);
         view.new_group_ids=vec!["A_unsaved".into()];
-        view.group_rename=Some(GroupRename {prefix:"A".into(),text:"unsaved".into(),content_stamp:(1,1),
+        view.group_rename=Some(GroupRename {prefix:"A".into(),text:"unsaved".into(),content_stamp:crate::core::document::ContentStamp { document: 1, revision: 1 },
             focus:true,error:None,pending_merge:None});
         panel.ctx.data_mut(|data|data.insert_temp(id,view));
         panel.wrap_text=true;

@@ -344,7 +344,7 @@ pub(in crate::app) struct ActiveCampaignProject {
     /// Keyed by `content_stamp()`, not the bare revision: a reloaded
     /// document starts again from revision 0, and a revision alone could take
     /// it for the document it replaced and keep that one's stale bytes.
-    pub(in crate::app) captured_revisions: HashMap<String, (u64, u64)>,
+    pub(in crate::app) captured_revisions: HashMap<String, crate::core::document::ContentStamp>,
     /// What the recovery file holds, by identity, so a save writes only the rows
     /// whose bytes changed instead of replacing every overlay.
     ///

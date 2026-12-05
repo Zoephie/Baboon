@@ -715,7 +715,7 @@ mod tests {
                 view_scope: "test".to_owned(),
                 selected: 0,
             },
-            stamp: (1, 0),
+            stamp: crate::core::document::ContentStamp { document: 1, revision: 0 },
             game,
             definitions_root,
             tag,

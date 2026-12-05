@@ -350,7 +350,7 @@ impl Baboon {
         self.adopt_project_container_folders(kit, snapshot.folders.clone());
 
         let mut identity_to_key = HashMap::<String, String>::new();
-        let mut restored_revisions = HashMap::<String, (u64, u64)>::new();
+        let mut restored_revisions = HashMap::<String, crate::core::document::ContentStamp>::new();
         let mut missing = 0usize;
         let mut registered_new = Vec::<String>::new();
         // New tags that cannot be placed at all, counted in `missing` here.

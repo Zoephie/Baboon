@@ -17,7 +17,7 @@ pub(in crate::app) struct TagReferencePickerWindow {
     /// element indices in it, and the window is not modal: once the tag's
     /// blocks change shape the path can name another element, so the pick is
     /// refused rather than written there.
-    pub(in crate::app) opened_at: Option<(u64, u64)>,
+    pub(in crate::app) opened_at: Option<crate::core::document::LayoutStamp>,
 }
 
 /// The render model slots a Material Editor's shader reference writes.
@@ -30,7 +30,7 @@ pub(in crate::app) struct ShaderSwitchTarget {
     /// The render model's layout stamp when the paths were taken: the picker
     /// stays open while its `materials` (or regions) can be reordered, and
     /// the paths then name other elements.
-    pub(in crate::app) opened_at: (u64, u64),
+    pub(in crate::app) opened_at: crate::core::document::LayoutStamp,
 }
 
 impl Dialog for TagReferencePickerWindow {
@@ -146,7 +146,7 @@ pub(in crate::app) struct ColorPopupWindow {
     /// The tag's [`TagDocument::layout_stamp`] when the popup opened, if it
     /// writes to one: OK is refused once it moves, since the path the popup
     /// holds may point at another element by then.
-    pub(in crate::app) opened_at: Option<(u64, u64)>,
+    pub(in crate::app) opened_at: Option<crate::core::document::LayoutStamp>,
     /// Set when the Material Editor opened it: the preview shows its draft.
     pub(in crate::app) live: Option<LivePreviewTarget>,
 }
@@ -269,7 +269,7 @@ pub(in crate::app) struct FunctionPopupWindow {
     pub(in crate::app) popup: Option<FunctionPopup>,
     pub(in crate::app) kit: KitId,
     /// As [`ColorPopupWindow::opened_at`].
-    pub(in crate::app) opened_at: Option<(u64, u64)>,
+    pub(in crate::app) opened_at: Option<crate::core::document::LayoutStamp>,
     /// As [`ColorPopupWindow::live`].
     pub(in crate::app) live: Option<LivePreviewTarget>,
 }
@@ -364,7 +364,7 @@ pub(in crate::app) enum EditorCommand {
     ApplyPopupOps {
         opened_from: Option<KitId>,
         /// The tag's layout stamp when the popup opened.
-        opened_at: Option<(u64, u64)>,
+        opened_at: Option<crate::core::document::LayoutStamp>,
         tag_key: String,
         label: &'static str,
         ops: DeferredOps,
@@ -393,7 +393,7 @@ pub(in crate::app) enum EditorCommand {
         preview: String,
         draft_id: u64,
         tag_key: String,
-        opened_at: Option<(u64, u64)>,
+        opened_at: Option<crate::core::document::LayoutStamp>,
         ops: Option<DeferredOps>,
     },
     /// Apply what a tag pane collected while it drew.
@@ -423,7 +423,7 @@ pub(in crate::app) enum EditorCommand {
         tag_key: String,
         field_path: String,
         /// The tag's layout stamp when the picker opened, if known.
-        opened_at: Option<(u64, u64)>,
+        opened_at: Option<crate::core::document::LayoutStamp>,
         input: String,
     },
 }
@@ -562,7 +562,7 @@ impl Baboon {
         kit: KitId,
         tag_key: &str,
         field_path: &str,
-        opened_at: Option<(u64, u64)>,
+        opened_at: Option<crate::core::document::LayoutStamp>,
         input: String,
     ) {
         let Some(kit) = self.model.kit_index(kit) else {
@@ -634,12 +634,12 @@ mod tests {
         kit.install(&mut app);
         let key = kit.open(&mut app, "crate.model");
         let kit_id = app.model.kits[0].id;
-        let (id, revision) = app.model.kits[0].parsed_tags[&key].layout_stamp();
+        let opened = app.model.kits[0].parsed_tags[&key].layout_stamp();
         app.apply_picked_tag_reference(
             kit_id,
             &key,
             "render model",
-            Some((id, revision.wrapping_add(1))),
+            Some(crate::core::document::LayoutStamp { revision: opened.revision.wrapping_add(1), ..opened }),
             "objects\\crate.render_model".to_owned(),
         );
         assert!(app.model.status.contains("blocks changed"), "{}", app.model.status);
