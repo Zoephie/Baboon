@@ -609,6 +609,81 @@ fn tag_change_row(
     }
 }
 
+/// The Git Review's right column: the selected tag's title, its diff
+/// summary and menu, and the field diff itself.
+fn draw_diff_column(
+    ui: &mut Ui,
+    kit: KitId,
+    game: Option<GameId>,
+    state: &GitReviewState,
+    loading_diff: bool,
+    view: &mut DiffViewState,
+) {
+    let (selection, selected_path, results) = (&state.selection, &state.selected_path, &state.results);
+    let (before, after) = match selection {
+        GitReviewSelection::Local => ("HEAD", "Working copy"),
+        GitReviewSelection::Commit(_) => ("Before", "After"),
+    };
+    let shown = results.as_ref().filter(|_| !loading_diff);
+    Frame::NONE
+        .inner_margin(egui::Margin {
+            left: 10,
+            right: 10,
+            top: 8,
+            bottom: 8,
+        })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let summary = shown.map(super::diff_summary);
+                let reserved = shown.map_or(0.0, |_| {
+                    ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x
+                }) + summary.as_ref().map_or(0.0, |summary| {
+                    text_width(ui, summary, &FontId::proportional(12.0), subtle_dark())
+                        + ui.spacing().item_spacing.x
+                });
+                compare_pane_title(
+                    ui,
+                    selected_path.as_deref(),
+                    (ui.available_width() - reserved).max(0.0),
+                );
+                if let (Some(results), Some(summary)) = (shown, summary) {
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            super::diff_menu(ui, results, view, before, after);
+                            ui.label(
+                                RichText::new(summary)
+                                    .size(12.0)
+                                    .color(subtle_dark()),
+                            );
+                        },
+                    );
+                }
+            });
+        });
+    ui.separator();
+    if loading_diff {
+        pane_spinner(ui);
+    } else if let Some(results) = results.as_ref() {
+        super::draw_diff(
+            ui,
+            results,
+            view,
+            super::DiffLabels { before, after },
+            game,
+            ("git_review_tag_diff", kit),
+            None,
+        );
+    } else {
+        ui.label(
+            RichText::new(
+                "Choose a tag to inspect its field changes.",
+            )
+            .color(subtle_dark()),
+        );
+    }
+}
+
 /// The Git Review pane of `kit`, drawn from its view's review state.
 pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: &mut GitReviewState) {
     let game = cx
@@ -632,7 +707,6 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
     let selection = &state.selection;
     let revision_title = selected_revision_title(selection, commits);
     let selected_path = &state.selected_path;
-    let results = &state.results;
     let error = &state.error;
     // A refresh Baboon started on its own replaces the page quietly.
     let loading = if state.loading && !state.background {
@@ -866,68 +940,7 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                                 });
                         });
                         row.col(|ui| {
-                            let (before, after) = match selection {
-                                GitReviewSelection::Local => ("HEAD", "Working copy"),
-                                GitReviewSelection::Commit(_) => ("Before", "After"),
-                            };
-                            let shown = results.as_ref().filter(|_| !loading.diff);
-                            Frame::NONE
-                                .inner_margin(egui::Margin {
-                                    left: 10,
-                                    right: 10,
-                                    top: 8,
-                                    bottom: 8,
-                                })
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let summary = shown.map(super::diff_summary);
-                                        let reserved = shown.map_or(0.0, |_| {
-                                            ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x
-                                        }) + summary.as_ref().map_or(0.0, |summary| {
-                                            text_width(ui, summary, &FontId::proportional(12.0), subtle_dark())
-                                                + ui.spacing().item_spacing.x
-                                        });
-                                        compare_pane_title(
-                                            ui,
-                                            selected_path.as_deref(),
-                                            (ui.available_width() - reserved).max(0.0),
-                                        );
-                                        if let (Some(results), Some(summary)) = (shown, summary) {
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    super::diff_menu(ui, results, &mut view, before, after);
-                                                    ui.label(
-                                                        RichText::new(summary)
-                                                            .size(12.0)
-                                                            .color(subtle_dark()),
-                                                    );
-                                                },
-                                            );
-                                        }
-                                    });
-                                });
-                            ui.separator();
-                            if loading.diff {
-                                pane_spinner(ui);
-                            } else if let Some(results) = results.as_ref() {
-                                super::draw_diff(
-                                    ui,
-                                    results,
-                                    &mut view,
-                                    super::DiffLabels { before, after },
-                                    game,
-                                    ("git_review_tag_diff", kit),
-                                    None,
-                                );
-                            } else {
-                                ui.label(
-                                    RichText::new(
-                                        "Choose a tag to inspect its field changes.",
-                                    )
-                                    .color(subtle_dark()),
-                                );
-                            }
+                            draw_diff_column(ui, kit, game, &*state, loading.diff, &mut view);
                         });
                     });
                 });
