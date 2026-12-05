@@ -892,7 +892,9 @@ fn a_scenario_with_an_unloadable_bsp_previews_with_a_note() {
         return;
     }
     // The scenario alone, so its BSP reference has nothing to find.
-    let root = std::env::temp_dir().join(format!("baboon-lone-scenario-{}", std::process::id()));
+    // Removed on drop too, so a failed assertion leaves nothing behind.
+    let guard = crate::core::test_kits::guarded_temp_dir("lone-scenario");
+    let root = guard.to_path_buf();
     std::fs::create_dir_all(root.join("levels/multi/guardian")).unwrap();
     std::fs::copy(tags.join(rel), root.join(rel)).unwrap();
     let source = TagSource::LooseFolder {
@@ -1192,13 +1194,7 @@ struct LooseKit {
 
 impl LooseKit {
     fn new(name: &str, game: &'static str) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-preview-{name}-{}-{}",
-            std::process::id(),
-            NEXT_KIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::core::test_kits::unique_temp_dir(&format!("preview-{name}"));
         Self { root, game }
     }
 
@@ -1223,8 +1219,6 @@ impl Drop for LooseKit {
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
-
-static NEXT_KIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn assert_one_triangle(preview: &RenderModelPreview) {
     assert_eq!(preview.regions.len(), 1);
@@ -1548,7 +1542,9 @@ fn a_gbxmodel_preview_loads_on_a_worker() {
 
 #[test]
 fn loose_weapons_are_found_in_any_letter_case_as_tag_paths() {
-    let root = std::env::temp_dir().join(format!("baboon-loose-weapons-{}", std::process::id()));
+    // Removed on drop too, so a failed assertion leaves nothing behind.
+    let guard = crate::core::test_kits::guarded_temp_dir("loose-weapons");
+    let root = guard.to_path_buf();
     std::fs::create_dir_all(root.join("objects/weapons/rifle")).unwrap();
     std::fs::write(root.join("objects/weapons/rifle/Rifle.Weapon"), b"").unwrap();
     std::fs::write(root.join("objects/weapons/rifle/smg.weapon"), b"").unwrap();
