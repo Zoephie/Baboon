@@ -42,16 +42,10 @@ pub(in crate::app) fn group_tag(game: &str, group: &str) -> u32 {
 }
 
 fn ek_folder(game: &str) -> &'static str {
-    match game {
-        "haloce_mcc" => "HCEEK",
-        "halo2_mcc" => "H2EK",
-        "halo2amp_mcc" => "H2AMPEK",
-        "halo4_mcc" => "H4EK",
-        "halo3_mcc" => "H3EK",
-        "halo3odst_mcc" => "H3ODSTEK",
-        "haloreach_mcc" => "HREK",
-        other => panic!("no fixture editing kit for {other}"),
-    }
+    use crate::core::game::GameFacts as _;
+    GameId::from_id(game)
+        .and_then(|game| game.kit_name())
+        .unwrap_or_else(|| panic!("no fixture editing kit for {game}"))
 }
 
 /// Set a root-level tag reference.
