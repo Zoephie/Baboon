@@ -22,6 +22,12 @@ const LIGHT_DIRECT_REGISTER: i32 = 8;
 
 const LIGHT_INDIRECT_REGISTER: i32 = 9;
 
+/// Vertex registers a pass's `Vn` constants tint through: the colour facing
+/// the eye, and at a glancing angle.
+const TINT_FACING_REGISTER: i32 = 10;
+
+const TINT_GLANCING_REGISTER: i32 = 11;
+
 pub(super) fn extern_value(name: &str, specular_brightness: f32) -> [f32; 4] {
     let [r, g, b, a] = DEFAULT_DIRECT_COLOR;
     match name {
@@ -401,8 +407,8 @@ fn vertex_constants(
             });
             let mask = component_mask(&constant.components);
             let (tint, animated) = match constant.register {
-                10 => (&mut tint_facing, &mut animated_tint_facing),
-                11 => (&mut tint_glancing, &mut animated_tint_glancing),
+                TINT_FACING_REGISTER => (&mut tint_facing, &mut animated_tint_facing),
+                TINT_GLANCING_REGISTER => (&mut tint_glancing, &mut animated_tint_glancing),
                 _ => continue,
             };
             fill_components(tint, value, mask);
