@@ -74,7 +74,7 @@ pub(in crate::app) fn write_bitmap_images(
         // otherwise leave a truncated TIFF over whatever was there.
         let mut tiff = Vec::new();
         image.write_tiff(&mut tiff)?;
-        crate::core::keywords::write_bytes_atomic(&path, &tiff)?;
+        crate::core::fs_atomic::write_atomic(&path, &tiff)?;
         count += 1;
     }
     Ok(count)

@@ -4,7 +4,6 @@
 use super::*;
 use crate::app::prefs::{
     browser_mode_from_str, browser_mode_str, browser_sort_from_str, browser_sort_str,
-    write_text_atomic,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1369,7 +1368,8 @@ pub(in crate::app) fn save_last_session(session: &LastSessionState) -> Result<()
         .map_err(|error| format!("Could not encode session: {error}"))?;
     // Atomic, as the doc above promises: this runs after every autosave, so a
     // plain write left a window for a crash to truncate the session to nothing.
-    write_text_atomic(&path, &text, "session")
+    crate::core::fs_atomic::write_atomic(&path, text.as_bytes())
+        .map_err(|error| format!("Could not save session: {error}"))
 }
 
 /// Pure encode of a session document, split out from the file write so the

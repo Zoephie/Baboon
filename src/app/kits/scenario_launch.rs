@@ -2,7 +2,6 @@
 
 use super::*;
 use std::io;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCENARIO_GROUP_TAG: u32 = u32::from_be_bytes(*b"scnr");
 
@@ -171,7 +170,7 @@ pub(in crate::app) fn update_scenario_startup_file(path: &Path, command: &str) -
         }
     };
     let updated = update_startup_file_bytes(&existing, command)?;
-    write_bytes_atomic(path, &updated)
+    crate::core::fs_atomic::write_atomic(path, &updated)
         .map_err(|error| format!("Could not update {}: {error}", path.display()))
 }
 
@@ -187,7 +186,7 @@ pub(in crate::app) fn clear_scenario_startup_commands(path: &Path) -> Result<(),
     if updated == existing {
         return Ok(());
     }
-    write_bytes_atomic(path, &updated)
+    crate::core::fs_atomic::write_atomic(path, &updated)
         .map_err(|error| format!("Could not update {}: {error}", path.display()))
 }
 
@@ -263,76 +262,6 @@ fn inline_comment(line: &str) -> Option<&str> {
         }
     }
     None
-}
-
-fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "startup file has no parent"))?;
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("startup.txt");
-    let temp = parent.join(format!(
-        ".{file_name}.baboon-{}-{nonce}.tmp",
-        std::process::id()
-    ));
-    fs::write(&temp, bytes)?;
-    if let Err(error) = replace_file(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(error);
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn MoveFileExW(
-            existing_file_name: *const u16,
-            new_file_name: *const u16,
-            flags: u32,
-        ) -> i32;
-    }
-
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
-    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-    let source = source
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let destination = destination
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    // SAFETY: Both pointers reference NUL-terminated UTF-16 buffers that remain
-    // alive for the duration of the Win32 call.
-    let result = unsafe {
-        MoveFileExW(
-            source.as_ptr(),
-            destination.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if result == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(not(windows))]
-fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
-    fs::rename(source, destination)
 }
 
 impl Baboon {
@@ -531,6 +460,7 @@ fn scenario_launchable(source: &LoadedSourceData, entry: &TagEntry, tool: Scenar
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn loaded_source(root: PathBuf, game: &str) -> LoadedSourceData {
         LoadedSourceData {

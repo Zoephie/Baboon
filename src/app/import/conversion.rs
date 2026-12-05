@@ -1303,7 +1303,7 @@ impl<'a> CompanionWrites<'a> {
     fn roll_back(self) {
         for (path, before) in self.written.into_iter().rev() {
             let _ = match before {
-                Some(bytes) => crate::core::keywords::write_bytes_atomic(path, &bytes),
+                Some(bytes) => crate::core::fs_atomic::write_atomic(path, &bytes),
                 None => fs::remove_file(path),
             };
         }

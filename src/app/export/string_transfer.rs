@@ -288,11 +288,9 @@ pub(in crate::app) fn plan_text_import(list: &StringList, paths: &[(usize, PathB
     plan_rows(list, rows, languages, mode, files)
 }
 
+/// Replace an exported strings file, in the error wording the export reports.
 pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|error| error.to_string())?; }
-    let mut output = atomic_write_file::AtomicWriteFile::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    output.write_all(bytes).and_then(|_| output.commit()).map_err(|error| format!("{}: {error}", path.display()))
+    crate::core::fs_atomic::write_atomic(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Canonical source paths, preserving the tag's relative tree.

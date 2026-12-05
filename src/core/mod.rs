@@ -8,6 +8,7 @@ pub(crate) mod bundled;
 pub(crate) mod created_tags;
 pub(crate) mod document;
 pub(crate) mod format;
+pub(crate) mod fs_atomic;
 pub(crate) mod folder_merge;
 pub(crate) mod game;
 pub(crate) mod group_definitions;

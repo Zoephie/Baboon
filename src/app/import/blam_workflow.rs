@@ -640,7 +640,7 @@ fn file_tag(
     }
     // Swapped in whole: this can be overwriting a kit tag, and a crash part-way
     // through a plain write would leave it truncated.
-    crate::core::keywords::write_bytes_atomic(&output, &bytes)
+    crate::core::fs_atomic::write_atomic(&output, &bytes)
         .map_err(|error| format!("could not write {}: {error}", output.display()))?;
     // Built the way the folder scan builds it: a bare display-path key cannot
     // be read back out of the entry index, and never matches a tab the user

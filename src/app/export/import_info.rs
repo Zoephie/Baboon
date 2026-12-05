@@ -258,7 +258,7 @@ fn read_import_info_string(tag_struct: &TagStruct<'_>, name: &str) -> Option<Str
 fn decompress_import_info_file(zipped: &[u8], target: &Path) -> anyhow::Result<u64> {
     let mut bytes = Vec::new();
     ZlibDecoder::new(zipped).read_to_end(&mut bytes)?;
-    crate::core::keywords::write_bytes_atomic(target, &bytes)?;
+    crate::core::fs_atomic::write_atomic(target, &bytes)?;
     Ok(bytes.len() as u64)
 }
 
