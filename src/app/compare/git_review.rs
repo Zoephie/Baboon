@@ -218,11 +218,14 @@ impl GitReviewKit {
     }
 }
 
-/// The part of [`GitReviewState`] that Git decides. A job takes a copy to a
-/// worker, runs Git and the tag reads against it there, and the finished copy
-/// replaces the state's in one go.
+/// The part of [`GitReviewState`] that Git decides. A job takes to a worker
+/// only the fields it reads ([`GitReviewState::job_input`]), runs Git and the
+/// tag reads against them there, and the finished view replaces only what
+/// its [`GitReviewScope`] says the job decides.
 #[derive(Clone, Default)]
 pub(in crate::app) struct GitReviewView {
+    /// What the finished view replaces in the state.
+    pub(in crate::app) scope: GitReviewScope,
     pub(in crate::app) repo_root: Option<PathBuf>,
     pub(in crate::app) tags_prefix: String,
     pub(in crate::app) branch: String,
@@ -243,6 +246,21 @@ pub(in crate::app) struct GitReviewPanes {
     pub(in crate::app) changes: bool,
     /// The selected tag's field differences.
     pub(in crate::app) diff: bool,
+}
+
+/// Which of a [`GitReviewView`]'s fields its job decided, and so replace the
+/// state's when it lands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum GitReviewScope {
+    /// Everything: a refresh reads the repository again.
+    #[default]
+    Whole,
+    /// The selected revision's file list: the selection, its files (and
+    /// the local list when the selection is the working copy) once they
+    /// are read, and the cleared file selection and diff.
+    Revision,
+    /// The selected file and its diff.
+    File,
 }
 
 /// A Git Review job for a worker.
@@ -489,29 +507,63 @@ impl GitReviewView {
 }
 
 impl GitReviewState {
-    fn view(&self) -> GitReviewView {
-        GitReviewView {
-            repo_root: self.repo_root.clone(),
-            tags_prefix: self.tags_prefix.clone(),
-            branch: self.branch.clone(),
-            commits: self.commits.clone(),
-            local_files: self.local_files.clone(),
-            files: self.files.clone(),
-            selection: self.selection.clone(),
-            selected_path: self.selected_path.clone(),
-            results: self.results.clone(),
-            error: self.error.clone(),
+    /// What `job` reads of the state, and nothing else: each job used to
+    /// carry the whole state to the worker and back, commits, both file
+    /// lists and up to two diffs of 5,000 rows, for a click on one file.
+    fn job_input(&self, job: &GitReviewJob) -> GitReviewView {
+        match job {
+            // A refresh replaces everything, and restores the selection
+            // and file it had when the repository is the same.
+            GitReviewJob::Refresh => GitReviewView {
+                scope: GitReviewScope::Whole,
+                repo_root: self.repo_root.clone(),
+                selection: self.selection.clone(),
+                selected_path: self.selected_path.clone(),
+                ..Default::default()
+            },
+            GitReviewJob::SelectRevision(_) => GitReviewView {
+                scope: GitReviewScope::Revision,
+                repo_root: self.repo_root.clone(),
+                tags_prefix: self.tags_prefix.clone(),
+                ..Default::default()
+            },
+            // Only the file being compared, out of the list.
+            GitReviewJob::SelectFile(path) => GitReviewView {
+                scope: GitReviewScope::File,
+                repo_root: self.repo_root.clone(),
+                tags_prefix: self.tags_prefix.clone(),
+                selection: self.selection.clone(),
+                files: self.files.iter().filter(|file| &file.path == path).cloned().collect(),
+                ..Default::default()
+            },
         }
     }
 
+    /// Take what a finished job decided, as its scope says.
     fn apply(&mut self, view: GitReviewView) {
-        self.repo_root = view.repo_root;
-        self.tags_prefix = view.tags_prefix;
-        self.branch = view.branch;
-        self.commits = view.commits;
-        self.local_files = view.local_files;
-        self.files = view.files;
-        self.selection = view.selection;
+        match view.scope {
+            GitReviewScope::Whole => {
+                self.repo_root = view.repo_root;
+                self.tags_prefix = view.tags_prefix;
+                self.branch = view.branch;
+                self.commits = view.commits;
+                self.local_files = view.local_files;
+                self.files = view.files;
+                self.selection = view.selection;
+            }
+            // A list that could not be read leaves the selection and the
+            // list it had (see `select_revision`).
+            GitReviewScope::Revision => {
+                if view.error.is_none() {
+                    if view.selection == GitReviewSelection::Local {
+                        self.local_files = view.local_files;
+                    }
+                    self.selection = view.selection;
+                    self.files = view.files;
+                }
+            }
+            GitReviewScope::File => {}
+        }
         self.selected_path = view.selected_path;
         self.results = view.results;
         self.error = view.error;
@@ -538,9 +590,10 @@ impl Baboon {
     /// Run Git for the review on a worker: `status` over a whole kit, and the
     /// reads and diff behind a selected file, are too slow for a frame.
     ///
-    /// Each job starts from the state as it stands and replaces it when it
-    /// finishes. Only the newest job's result is applied, so a slow read for
-    /// a file the user has already clicked past cannot land over a later one.
+    /// Each job starts from what it reads of the state as it stands, and
+    /// replaces what it decided when it finishes. Only the newest job's
+    /// result is applied, so a slow read for a file the user has already
+    /// clicked past cannot land over a later one.
     pub(in crate::app) fn run_git_review_job(
         &mut self,
         kit_index: usize,
@@ -589,7 +642,7 @@ impl Baboon {
             GitReviewJob::SelectFile(_) => GitReviewPanes { changes: false, diff: true },
         };
         let request = state.request;
-        let mut view = state.view();
+        let mut view = state.job_input(&job);
         spawn_worker(
             &self.tx,
             ctx,
@@ -1273,6 +1326,71 @@ R100	tags/c.weapon	tags/d.weapon
         // The first job's result is not taken for the second's.
         app.handle_git_review_updated(id, first, Err("old source".to_owned()));
         assert_eq!(app.views[id].git_review.error, None);
+    }
+
+    /// A job carries only what it reads to the worker, and its result
+    /// replaces only what it decided: a click on one file takes that file,
+    /// not the commits and both lists, and leaves them as they were.
+    #[test]
+    fn a_git_review_job_takes_and_replaces_only_its_own_panes() {
+        let file = |path: &str| GitReviewFile {
+            status: "M".to_owned(),
+            path: path.to_owned(),
+            group_tag: u32::from_be_bytes(*b"hlmt"),
+            from: None,
+        };
+        let mut state = GitReviewState {
+            repo_root: Some(PathBuf::from("repo")),
+            tags_prefix: "tags/".to_owned(),
+            commits: vec![GitCommit {
+                hash: "abc".to_owned(),
+                short_hash: "abc".to_owned(),
+                author: String::new(),
+                date: String::new(),
+                subject: String::new(),
+            }],
+            local_files: vec![file("tags/a.model"), file("tags/b.model")],
+            files: vec![file("tags/a.model"), file("tags/b.model")],
+            ..Default::default()
+        };
+        let input = state.job_input(&GitReviewJob::SelectFile("tags/b.model".to_owned()));
+        assert_eq!(input.scope, GitReviewScope::File);
+        assert!(input.commits.is_empty() && input.local_files.is_empty());
+        assert_eq!(input.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["tags/b.model"]);
+
+        // The file's answer lands; the lists and commits stay.
+        state.apply(GitReviewView {
+            selected_path: Some("tags/b.model".to_owned()),
+            ..input
+        });
+        assert_eq!(state.selected_path.as_deref(), Some("tags/b.model"));
+        assert_eq!(state.files.len(), 2);
+        assert_eq!(state.local_files.len(), 2);
+        assert_eq!(state.commits.len(), 1);
+
+        // A revision list that could not be read keeps the list it had.
+        let input = state.job_input(&GitReviewJob::SelectRevision(GitReviewSelection::Commit("abc".to_owned())));
+        assert!(input.files.is_empty() && input.commits.is_empty());
+        state.apply(GitReviewView {
+            error: Some("git failed".to_owned()),
+            ..input
+        });
+        assert_eq!(state.selection, GitReviewSelection::Local);
+        assert_eq!(state.files.len(), 2);
+        assert_eq!(state.selected_path, None, "the file selection goes with the attempt");
+        assert_eq!(state.error.as_deref(), Some("git failed"));
+
+        // A commit's list that was read replaces the list, not the local one.
+        let input = state.job_input(&GitReviewJob::SelectRevision(GitReviewSelection::Commit("abc".to_owned())));
+        state.apply(GitReviewView {
+            selection: GitReviewSelection::Commit("abc".to_owned()),
+            files: vec![file("tags/c.model")],
+            ..input
+        });
+        assert_eq!(state.selection, GitReviewSelection::Commit("abc".to_owned()));
+        assert_eq!(state.files.len(), 1);
+        assert_eq!(state.local_files.len(), 2);
+        assert_eq!(state.commits.len(), 1);
     }
 
     #[test]
