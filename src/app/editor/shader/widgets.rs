@@ -463,7 +463,6 @@ pub(in crate::app) fn draw_material_template_summary(
             create_anim_op: None,
             constant_function_view: None,
             template: None,
-            inert: None,
         };
         draw_shader_grid_row_readonly(ui, &row, 0, color_popup, &mut no_function_popup);
     }
@@ -545,7 +544,6 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                 // which it does only while the shader names none.
                 template: (material.inherited.is_some() && !material.set)
                     .then(|| RowTemplate { supplies: true, ..RowTemplate::default() }),
-                    inert: None,
             }
         })
         .collect();
@@ -561,7 +559,6 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
         create_anim_op: None,
         constant_function_view: None,
         template: None,
-        inert: None,
     };
     let definition = [false, true].map(|expert_mode| {
         (!model.definition_path.is_empty()).then(|| {
@@ -612,7 +609,6 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                 create_anim_op: None,
                 constant_function_view: None,
                 template: None,
-                inert: None,
             })
         })
         .collect();

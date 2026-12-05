@@ -36,6 +36,18 @@ impl ShaderTemplate<'_> {
         }
     }
 
+    /// The template's own element for the parameter `name`, which the
+    /// shader's new sampler and extern overrides start from.
+    pub(super) fn element(&self, name: &str) -> Option<TemplateElement<'_>> {
+        let index = self.method().parameters.iter().position(|parameter| parameter.parameter_name == name)?;
+        Some(TemplateElement {
+            tag: self.tag(),
+            edit_prefix: &self.edit_prefix,
+            index,
+            flags: self.method().parameters[index].bitmap_flags,
+        })
+    }
+
     /// The template's render method, borrowed from the cached file when it
     /// came from one.
     pub(super) fn method(&self) -> &RenderMethod {
@@ -325,6 +337,7 @@ pub(super) fn template_parameter_rows(option: &RenderMethodOption, cx: &ChildPar
         &template.edit_prefix,
         index,
         template.tag(),
+        None,
     );
     rows
 }
@@ -675,7 +688,6 @@ mod tests {
             create_anim_op: None,
             constant_function_view: None,
             template: None,
-            inert: None,
         }
     }
 
