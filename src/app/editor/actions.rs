@@ -323,11 +323,7 @@ impl Baboon {
         game_shaders: bool,
         textures: Vec<MaterialTextures>,
     ) -> bool {
-        let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
-        };
-        let stale = self.model.resolve_stamp(stamp).is_none();
-        let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get_mut(key) else {
+        let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
             return true;
         };
         // The in-flight marker is cleared before the staleness check: a result
