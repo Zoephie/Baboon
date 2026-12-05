@@ -238,64 +238,14 @@ impl Baboon {
                 processed: 0,
                 total,
             });
-            let worker_count = std::thread::available_parallelism()
-                .map(|count| count.get())
-                .unwrap_or(1)
-                .clamp(1, total.max(1));
-            // Each thread takes the next tag from one shared queue. Fixed
-            // slices of the sorted list left most threads idle while one
-            // ground through `scenarios\`, where the largest tags are.
-            let next = std::sync::atomic::AtomicUsize::new(0);
-            let processed = std::sync::atomic::AtomicUsize::new(0);
-
-            let mut index = ReverseDependencyIndex::default();
-            let mut answered = 0usize;
-            std::thread::scope(|scope| {
-                let mut handles = Vec::new();
-                for _ in 0..worker_count {
-                    let (entries, tag_source, next, processed) = (&entries, &tag_source, &next, &processed);
-                    let progress_tx = tx.clone();
-                    let progress_ctx = ctx.clone();
-                    handles.push(scope.spawn(move || {
-                        // Every tag taken, with its references if they could
-                        // be read.
-                        let mut results = Vec::new();
-                        loop {
-                            let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(entry) = entries.get(at) else { break };
-                            results.push((entry.key.clone(), read_entry_dependencies(tag_source, entry).ok()));
-                            let processed_now =
-                                processed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                            if processed_now == total || processed_now % 32 == 0 {
-                                let _ = progress_tx.send(WorkerMessage::ReferenceIndexProgress {
-                                    stamp,
-                                    processed: processed_now,
-                                    total,
-                                });
-                                progress_ctx.request_repaint();
-                            }
-                        }
-                        results
-                    }));
-                }
-
-                // A thread that panicked loses the tags it had taken, and a tag
-                // that could not be read contributes no references. Both are
-                // counted instead of vanishing, so the index is reported (and
-                // not saved) as incomplete: anything referenced only by such a
-                // tag would otherwise show as unreferenced with no warning.
-                for handle in handles {
-                    if let Ok(results) = handle.join() {
-                        for (key, deps) in results {
-                            if let Some(deps) = deps {
-                                answered += 1;
-                                index.set_tag_dependencies(key, deps);
-                            }
-                        }
-                    }
-                }
+            let (index, missing) = build_reverse_dependency_index_parallel(&tag_source, &entries, |processed_now| {
+                let _ = tx.send(WorkerMessage::ReferenceIndexProgress {
+                    stamp,
+                    processed: processed_now,
+                    total,
+                });
+                ctx.request_repaint();
             });
-            let missing = total - answered;
             WorkerMessage::ReverseDependenciesBuilt {
                 stamp,
                 index,
@@ -307,6 +257,69 @@ impl Baboon {
             missing: entry_total,
         });
     }
+}
+
+/// The reference index of `entries` read from `source`, by one thread per
+/// core taking tags from a shared queue, and how many tags gave no answer
+/// (unreadable, or lost with a thread that panicked). `progress` hears the
+/// count done every 32 tags and at the end, from whichever thread got there.
+fn build_reverse_dependency_index_parallel(
+    tag_source: &TagSource,
+    entries: &[TagEntry],
+    progress: impl Fn(usize) + Sync,
+) -> (ReverseDependencyIndex, usize) {
+    let total = entries.len();
+    let worker_count = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .clamp(1, total.max(1));
+    // Each thread takes the next tag from one shared queue. Fixed
+    // slices of the sorted list left most threads idle while one
+    // ground through `scenarios\`, where the largest tags are.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let processed = std::sync::atomic::AtomicUsize::new(0);
+
+    let mut index = ReverseDependencyIndex::default();
+    let mut answered = 0usize;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..worker_count {
+            let (next, processed, progress) = (&next, &processed, &progress);
+            handles.push(scope.spawn(move || {
+                // Every tag taken, with its references if they could
+                // be read.
+                let mut results = Vec::new();
+                loop {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(entry) = entries.get(at) else { break };
+                    results.push((entry.key.clone(), read_entry_dependencies(tag_source, entry).ok()));
+                    let processed_now =
+                        processed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if processed_now == total || processed_now % 32 == 0 {
+                        progress(processed_now);
+                    }
+                }
+                results
+            }));
+        }
+
+        // A thread that panicked loses the tags it had taken, and a tag
+        // that could not be read contributes no references. Both are
+        // counted instead of vanishing, so the index is reported (and
+        // not saved) as incomplete: anything referenced only by such a
+        // tag would otherwise show as unreferenced with no warning.
+        for handle in handles {
+            if let Ok(results) = handle.join() {
+                for (key, deps) in results {
+                    if let Some(deps) = deps {
+                        answered += 1;
+                        index.set_tag_dependencies(key, deps);
+                    }
+                }
+            }
+        }
+    });
+    (index, total - answered)
 }
 
 /// A tag's bytes from before an edit made in place, for its undo step.
@@ -741,6 +754,28 @@ mod tests {
     use crate::app::tag_ops::refactor::build_folder_reference_rewrites;
     use crate::app::tag_ops::refactor::bytes_contain_any_ascii_case_insensitive;
     use crate::app::tag_ops::refactor::rewrite_reference_needles;
+
+    /// The shipped index build counts a tag it could not read as missing
+    /// rather than dropping it, and reports progress once all are done.
+    #[test]
+    fn the_reference_index_build_counts_unreadable_tags_as_missing() {
+        let source = TagSource::LooseFolder {
+            root: PathBuf::from("C:/no-such-kit/tags"),
+            game: None,
+            definitions_root: PathBuf::new(),
+        };
+        let entries = [
+            entry("no_such_folder\\missing.weapon", parse_group_tag("weap").unwrap()),
+            entry("no_such_folder\\missing.biped", parse_group_tag("bipd").unwrap()),
+        ];
+        let last = std::sync::Mutex::new(None);
+        let (index, missing) = build_reverse_dependency_index_parallel(&source, &entries, |done| {
+            *last.lock().unwrap() = Some(done);
+        });
+        assert_eq!(missing, entries.len());
+        assert_eq!(index.len(), 0);
+        assert_eq!(*last.lock().unwrap(), Some(entries.len()), "the last report is the total");
+    }
 
     fn entry(display_path: &str, group_tag: u32) -> TagEntry {
         TagEntry {
