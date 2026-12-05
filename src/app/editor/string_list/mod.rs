@@ -39,6 +39,8 @@ mod highlight;
 pub(in crate::app) use highlight::*;
 pub(in crate::app::editor) use cells::shown_input;
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
 
 /// Formats implemented by this editor. CE HUD messages retain their own
