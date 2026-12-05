@@ -1,4 +1,4 @@
-//! The cache shape the editor's definitions lookups share, so each states only
+//! The two cache shapes the editor's lookups share, so each lookup states only
 //! what it loads and when that goes stale, not another mutex and map.
 //!
 //! - [`LoadCache`]: loaded once per key for the session, behind one lock, with
@@ -6,7 +6,13 @@
 //!   a game) and [`GameCache`] (a game). A hit compares the key in place, so it
 //!   allocates nothing: the editor asks for these on every row it draws, every
 //!   frame, and a `(PathBuf, GameId)` map key copied a path per ask.
+//! - [`RevisionCache`]: a bounded, per-thread map of things built from a
+//!   document or the files a kit holds, rebuilt when what they were built from
+//!   has moved on.
 
+use std::borrow::Borrow;
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -85,6 +91,84 @@ pub(crate) fn bundled_definitions_root() -> &'static Path {
     ROOT.get_or_init(crate::core::bundled::locate_definitions_root)
 }
 
+/// A map that keeps at most `capacity` entries, dropping the one used longest
+/// ago to make room, whose entries are rebuilt once what they were built from
+/// has moved on. Each entry carries its own stamp (the document revision, the
+/// files it read); the caller says whether it is still current.
+///
+/// The string editors' caches are thread-local and live for the session, so
+/// without a bound everything a menu ever read would stay resident, kits long
+/// closed included.
+pub(crate) struct RevisionCache<K, V> {
+    capacity: usize,
+    tick: u64,
+    entries: HashMap<K, (u64, V)>,
+}
+
+impl<K: Hash + Eq, V> RevisionCache<K, V> {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self { capacity: capacity.max(1), tick: 0, entries: HashMap::new() }
+    }
+
+    /// The entry for `key`, marked as just used.
+    pub(crate) fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.tick += 1;
+        let tick = self.tick;
+        self.entries.get_mut(key).map(|(used, value)| {
+            *used = tick;
+            value
+        })
+    }
+
+    /// Keep `value` under `key`, dropping the entry used longest ago when
+    /// full and `key` is new.
+    pub(crate) fn insert(&mut self, key: K, value: V)
+    where
+        K: Clone,
+    {
+        self.tick += 1;
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.capacity {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(key, (self.tick, value));
+    }
+
+    /// The entry for `key` while `current` says it still holds; otherwise
+    /// `build`, kept under `key`. A hit allocates no key.
+    pub(crate) fn get_or_build<Q>(
+        &mut self,
+        key: &Q,
+        current: impl FnOnce(&mut V) -> bool,
+        build: impl FnOnce() -> V,
+    ) -> &mut V
+    where
+        K: Borrow<Q> + Clone,
+        Q: Hash + Eq + ToOwned<Owned = K> + ?Sized,
+    {
+        let held = self.get_mut(key).is_some_and(current);
+        if !held {
+            self.insert(key.to_owned(), build());
+        }
+        &mut self.entries.get_mut(key).expect("an entry was just found or kept").1
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +244,45 @@ mod tests {
         assert_eq!(get(false, 30), 30, "stale: loaded again");
         assert_eq!(get(true, 40), 30);
         assert_eq!(cache.entries.lock().unwrap().len(), 1);
+    }
+
+    /// A revision cache rebuilds an entry once its stamp moves, and not
+    /// while it holds.
+    #[test]
+    fn a_revision_cache_rebuilds_only_when_the_stamp_moves() {
+        let mut cache: RevisionCache<String, (u64, u32)> = RevisionCache::new(4);
+        let mut builds = 0;
+        let mut get = |cache: &mut RevisionCache<String, (u64, u32)>, revision: u64| {
+            cache
+                .get_or_build("tag", |(held, _)| *held == revision, || {
+                    builds += 1;
+                    (revision, builds)
+                })
+                .1
+        };
+        assert_eq!(get(&mut cache, 1), 1);
+        assert_eq!(get(&mut cache, 1), 1, "same revision: held");
+        assert_eq!(get(&mut cache, 2), 2, "the revision moved: rebuilt");
+        assert_eq!(get(&mut cache, 2), 2);
+        assert_eq!(cache.len(), 1);
+    }
+
+    /// The caches keep only the entries used most recently: past the bound,
+    /// the one used longest ago goes, and a lookup counts as a use.
+    #[test]
+    fn a_revision_cache_drops_the_entry_used_longest_ago() {
+        let mut cache = RevisionCache::new(2);
+        cache.insert(PathBuf::from("a"), 1);
+        cache.insert(PathBuf::from("b"), 2);
+        assert_eq!(cache.get_mut(Path::new("a")).copied(), Some(1));
+        cache.insert(PathBuf::from("c"), 3);
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.get_mut(Path::new("b")), None, "b was used longest ago");
+        assert_eq!(cache.get_mut(Path::new("a")).copied(), Some(1));
+        assert_eq!(cache.get_mut(Path::new("c")).copied(), Some(3));
+        // Replacing a held key evicts nothing.
+        cache.insert(PathBuf::from("c"), 4);
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.get_mut(Path::new("a")).copied(), Some(1));
     }
 }
