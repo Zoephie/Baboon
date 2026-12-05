@@ -5,11 +5,8 @@
 //! clamps where the game's shaders do. The final composite adds the top level
 //! at eight times.
 
-use super::super::gl::chain::{ScreenChain, divided};
-use super::super::gl::target::{ColorTarget, Made, Sampling, Texels};
+use super::super::gl::chain::{ScreenChain, SurfaceSet, divided};
 use eframe::glow;
-
-use crate::app::model_preview::gl::screen::screen_program;
 
 /// `globals\defaults\default.camera_fx_settings`, which every bloom parameter
 /// falls through to with no level: `bloom_highlight`, `bloom_inherent`,
@@ -42,6 +39,15 @@ enum Pass {
     Add = 7,
 }
 
+impl From<Pass> for i32 {
+    fn from(pass: Pass) -> Self {
+        pass as i32
+    }
+}
+
+/// `gaussian_blur_fixed`'s two passes: across, then back down.
+const BLUR: [Pass; 2] = [Pass::BlurHorizontal, Pass::Kernel5];
+
 /// Every pass at once, picked by `pass`. `ps` is the source's texel, as the
 /// game's `pixel_size`; the blur offsets' y is turned over for GL's upward t.
 const FRAGMENT: &str = include_str!("shaders/bloom.frag");
@@ -71,40 +77,16 @@ fn surface_sizes(frame: [i32; 2]) -> [[i32; 2]; 5] {
     ]
 }
 
-/// The surfaces of the chain, numbered as the game's.
-struct Surfaces {
-    temp: ColorTarget,
-    bloom_temp: ColorTarget,
-    small: [ColorTarget; 2],
-    tiny: [ColorTarget; 2],
-    mini: [ColorTarget; 2],
-    frame: [i32; 2],
-}
+/// The surfaces of the chain, numbered as the game's: `accum_LDR_temp`,
+/// `aux_bloom_tmp`, then `aux_small`, `aux_tiny` and `aux_mini`, each
+/// followed by its second.
+type Surfaces = SurfaceSet<8>;
 
-impl Surfaces {
-    unsafe fn new(gl: &glow::Context, frame: [i32; 2]) -> Option<Self> {
-        let [temp, bloom_temp, small, tiny, mini] = surface_sizes(frame);
-        let mut made = Made::new(gl);
-        let mut surface =
-            |size| unsafe { made.color(size, Texels::RGBA16F, Sampling::LINEAR_CLAMPED) };
-        let surfaces = Self {
-            temp: surface(temp)?,
-            bloom_temp: surface(bloom_temp)?,
-            small: [surface(small)?, surface(small)?],
-            tiny: [surface(tiny)?, surface(tiny)?],
-            mini: [surface(mini)?, surface(mini)?],
-            frame,
-        };
-        made.keep();
-        Some(surfaces)
-    }
-
-    unsafe fn delete(&self, gl: &glow::Context) {
-        let pairs = self.small.iter().chain(&self.tiny).chain(&self.mini);
-        for surface in [&self.temp, &self.bloom_temp].into_iter().chain(pairs) {
-            unsafe { surface.delete(gl) };
-        }
-    }
+/// [`surface_sizes`] with each of the small three twice, in the order the
+/// surfaces are made.
+fn surface_set_sizes(frame: [i32; 2]) -> [[i32; 2]; 8] {
+    let [temp, bloom_temp, small, tiny, mini] = surface_sizes(frame);
+    [temp, bloom_temp, small, small, tiny, tiny, mini, mini]
 }
 
 pub(in crate::app::model_preview) struct ReachBloom {
@@ -138,44 +120,11 @@ impl ReachBloom {
     ) -> Option<Self> {
         unsafe {
             Some(Self {
-                chain: ScreenChain {
-                    program: screen_program(gl, FRAGMENT)?,
-                    nothing,
-                },
+                chain: ScreenChain::with_fragment(gl, FRAGMENT, nothing)?,
                 surfaces: None,
                 failed: None,
             })
         }
-    }
-
-    /// `c_screen_postprocess::copy` and `apply_binary_op_ex`: `source` (and
-    /// `added`) through `pass` into `target`, `pixel_size` the source's.
-    unsafe fn step(
-        &self,
-        gl: &glow::Context,
-        target: &ColorTarget,
-        pass: Pass,
-        source: (glow::NativeTexture, [i32; 2]),
-        added: Option<glow::NativeTexture>,
-        scale: [f32; 4],
-    ) {
-        unsafe {
-            self.chain
-                .indexed_pass(gl, target, pass as i32, source, added, scale)
-        }
-    }
-
-    /// `gaussian_blur_fixed`: `surface` blurred across into `scratch` and
-    /// back down, scaled.
-    unsafe fn blur(
-        &self,
-        gl: &glow::Context,
-        surface: &ColorTarget,
-        scratch: &ColorTarget,
-        scale: [f32; 4],
-    ) {
-        let passes = [Pass::BlurHorizontal as i32, Pass::Kernel5 as i32];
-        unsafe { self.chain.blur(gl, surface, scratch, passes, scale) }
     }
 
     /// What the final composite adds: `aux_small2`. Leaves `scene` bound, and
@@ -194,7 +143,7 @@ impl ReachBloom {
                 if let Some(old) = self.surfaces.take() {
                     old.delete(gl);
                 }
-                self.surfaces = Surfaces::new(gl, frame);
+                self.surfaces = Surfaces::new(gl, frame, surface_set_sizes(frame));
                 self.failed = self.surfaces.is_none().then_some(frame);
             }
             let surfaces = self.surfaces.as_ref().filter(|surfaces| surfaces.frame == frame)?;
@@ -202,33 +151,32 @@ impl ReachBloom {
 
             let ones = [1.0; 4];
             let curve = [HIGHLIGHT, INHERENT, 1.0, 1.0];
-            let [small, small2] = &surfaces.small;
-            let [tiny, tiny2] = &surfaces.tiny;
-            let [mini, mini2] = &surfaces.mini;
-            self.step(
+            let [temp, bloom_temp, small, small2, tiny, tiny2, mini, mini2] = &surfaces.targets;
+            let chain = &self.chain;
+            chain.indexed_pass(
                 gl,
-                &surfaces.temp,
+                temp,
                 Pass::Downsample2x2,
                 (accumulation, frame),
                 None,
                 [1.0, 1.0, 0.0, 0.0],
             );
-            let temp = (surfaces.temp.texture, surfaces.temp.size);
+            let temp_source = (temp.texture, temp.size);
             if high_resolution(frame) {
-                self.step(
+                chain.indexed_pass(
                     gl,
-                    &surfaces.bloom_temp,
+                    bloom_temp,
                     Pass::BloomCurve,
-                    temp,
+                    temp_source,
                     None,
                     curve,
                 );
-                let bloom_temp = (surfaces.bloom_temp.texture, surfaces.bloom_temp.size);
-                self.step(gl, small, Pass::Copy, bloom_temp, None, ones);
+                let bloom_temp = (bloom_temp.texture, bloom_temp.size);
+                chain.indexed_pass(gl, small, Pass::Copy, bloom_temp, None, ones);
             } else {
-                self.step(gl, small, Pass::BloomCurve, temp, None, curve);
+                chain.indexed_pass(gl, small, Pass::BloomCurve, temp_source, None, curve);
             }
-            self.step(
+            chain.indexed_pass(
                 gl,
                 tiny,
                 Pass::Gaussian4x4,
@@ -236,7 +184,7 @@ impl ReachBloom {
                 None,
                 ones,
             );
-            self.step(
+            chain.indexed_pass(
                 gl,
                 mini,
                 Pass::Gaussian4x4,
@@ -244,8 +192,8 @@ impl ReachBloom {
                 None,
                 ones,
             );
-            self.blur(gl, mini, mini2, scaled(LARGE_COLOR));
-            self.step(
+            chain.blur(gl, mini, mini2, BLUR, scaled(LARGE_COLOR));
+            chain.indexed_pass(
                 gl,
                 tiny2,
                 Pass::AddAlpha1,
@@ -253,8 +201,8 @@ impl ReachBloom {
                 Some(mini.texture),
                 scaled(MEDIUM_COLOR),
             );
-            self.blur(gl, tiny2, tiny, ones);
-            self.step(
+            chain.blur(gl, tiny2, tiny, BLUR, ones);
+            chain.indexed_pass(
                 gl,
                 small2,
                 Pass::Add,
@@ -262,9 +210,9 @@ impl ReachBloom {
                 Some(tiny2.texture),
                 scaled(SMALL_COLOR),
             );
-            self.blur(gl, small2, small, ones);
+            chain.blur(gl, small2, small, BLUR, ones);
 
-            self.chain.end(gl, &run, scene);
+            chain.end(gl, &run, scene);
             Some(small2.texture)
         }
     }
