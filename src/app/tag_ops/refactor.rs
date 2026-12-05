@@ -144,9 +144,6 @@ impl Baboon {
         );
     }
 
-    /// Tags that reference `entry` (its "parents"), via the reverse-dependency
-    /// index. `None` when no index is available (non-folder source or not yet
-    /// scanned).
     /// Open the rename/move dialog for a tag, pre-listing the tags that
     /// reference it (which will be rewritten on apply).
     pub(in crate::app) fn open_rename_tag(&mut self, key: &str) {
@@ -439,8 +436,10 @@ impl Baboon {
         self.start_tag_rename_job(root, entry, new_rel, "Renaming tag");
     }
 
-    /// Starts a filesystem refactoring transaction from a captured source snapshot.
-    /// Progress and the final replacement tree are applied only through worker messages.
+    /// Moves the tag at `key` to another folder. A tag inside a pak opens the
+    /// rename dialog with its whole path editable (a move there is a rename to
+    /// a different parent); a loose tag asks for a destination folder in this
+    /// kit and starts a rename job that rewrites every reference to it.
     pub(in crate::app) fn begin_move_tag(&mut self, key: &str) {
         // Every branch writes into the kit; the container one is refused again
         // by the rename it opens.

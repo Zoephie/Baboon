@@ -1257,8 +1257,7 @@ mod tests {
         assert_ne!(public_export_hash("Crates"), hash);
     }
 
-    /// Interning rather than renaming is the difference between "this export is
-    /// now called X" and "everything called Y is now called X".
+    /// A draft renaming export 0 to `object_name`, keeping its current flags.
     fn export_edit(document: &ChimpDocument, object_name: &str) -> ChimpExportEdit {
         ChimpExportEdit {
             index: 0,

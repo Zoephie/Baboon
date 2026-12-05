@@ -523,8 +523,8 @@ impl Baboon {
         self.begin_load_single_path(path, ctx);
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
+    /// Loads the tag file at `path` into a reserved kit on a worker; the
+    /// result lands through `handle_source_loaded`.
     pub(in crate::app) fn begin_load_single_path(&mut self, path: PathBuf, ctx: &egui::Context) {
         if self.open_kit_for(&path) {
             self.model.info(format!("Switched to {}", path.display()));
@@ -565,8 +565,8 @@ impl Baboon {
         self.begin_load_folder_path(path, ctx);
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
+    /// Loads the folder at `path` into a reserved kit on a worker; the result
+    /// lands through `handle_source_loaded`.
     pub(in crate::app) fn begin_load_folder_path(&mut self, path: PathBuf, ctx: egui::Context) {
         // A UE5 `Paks` directory (Halo: Campaign Evolved) is mounted as a
         // container set rather than walked as loose files.
@@ -655,8 +655,8 @@ impl Baboon {
         self.begin_load_monolithic_path(path, ctx);
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
+    /// Loads the cache file at `path` into a reserved kit on a worker; the
+    /// result lands through `handle_source_loaded`.
     pub(in crate::app) fn begin_load_monolithic_path(&mut self, path: PathBuf, ctx: &egui::Context) {
         if self.open_kit_for(&path) {
             self.model.info(format!("Switched to {}", path.display()));
@@ -915,8 +915,7 @@ impl Baboon {
         self.begin_scan_all_entries_with_label(ctx, "Indexing tags...");
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
+    /// Scans the active kit's folder; see [`Self::begin_scan_all_entries_in`].
     pub(in crate::app) fn begin_scan_all_entries_with_label(
         &mut self,
         ctx: &egui::Context,
@@ -1134,8 +1133,6 @@ impl Baboon {
         kit.generation = new_generation;
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
     /// The per-frame refresh check, for every kit whose refresh is due. Only
     /// the active kit used to be checked, so a kit beside it in a split view
     /// never refreshed, though its folder watch asked for it.

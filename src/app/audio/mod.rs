@@ -135,8 +135,9 @@ pub(super) enum SoundAction {
         tags_root: Option<PathBuf>,
     },
     /// Play encoded audio stored *inline* in the tag (classic Halo CE/H2).
-    /// `chunk_offsets` are H2 per-chunk byte offsets into `bytes` (each chunk is
-    /// an independent stream, concatenated on decode); empty = one stream (CE).
+    /// `chunk_offsets` are H2 per-chunk byte offsets into `bytes`: Opus chunks
+    /// are one stream, other codecs are decoded per chunk and joined; empty =
+    /// one stream (CE).
     PlayInline {
         bytes: Vec<u8>,
         codec: InlineCodec,
@@ -887,7 +888,7 @@ pub(super) struct AudioState {
     /// Shared with the decode workers, which hold the lock only to fetch a
     /// media file's bytes and decode after releasing it.
     pub(super) ce_media: Arc<Mutex<crate::core::source::ce_audio::CeMediaStore>>,
-    /// Current playback volume (linear, 0.0..=1.0). Held here so it survives
+    /// Current playback volume (linear, `0.0..=VOLUME_LIMIT`). Held here so it survives
     /// before the engine is lazily created and seeds it on first play.
     volume: Volume,
     /// Selected localized language (`None` = default/primary), applied when
@@ -1565,7 +1566,7 @@ impl AudioState {
         });
     }
 
-    /// The current playback volume (linear, 0.0..=1.0), for the UI slider.
+    /// The current playback volume (linear, `0.0..=VOLUME_LIMIT`), for the UI slider.
     pub(super) fn volume(&self) -> f32 {
         self.volume.0
     }

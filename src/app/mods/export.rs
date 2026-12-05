@@ -1233,9 +1233,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&output);
     }
 
-    /// Exporting a mod over an installed copy of itself: the whole sequence the
-    /// export performs, on a copy of a real mod container so nothing in the install
-    /// is touched.
+    /// The primitives an export over an installed copy of itself relies on:
+    /// load the container, release its partition, write over it in place and
+    /// reopen it, on a copy of a real mod container so nothing in the install
+    /// is touched. It does not drive the export's own sequence (lease, staging,
+    /// unmap, swap); `write_reviewed_mod` is not called here.
     ///
     /// The mount holds the only reference to each archive — which is what lets the
     /// mapping be released at all — and the container has to come back readable
