@@ -25,10 +25,8 @@ use crate::app::kits::{TerminalLineEntry, TerminalLineSeverity, ToolCommandsUiSt
 use crate::app::mods::ClearStashConfirm;
 use crate::app::search::FieldValueSearchWindow;
 use std::fmt::Write as _;
-use crate::app::browser::{
-    ContainerFolderDialog, ExtractKind, ExtractTargetPrompt,
-    LooseFolderRenameState, RenameTagState, TagNameOperation,
-};
+use crate::app::export::{ExtractKind, ExtractTargetPrompt};
+use crate::app::tag_ops::{ContainerFolderDialog, LooseFolderRenameState, RenameTagState, TagNameOperation};
 use crate::app::chimp::{ChimpLevelExportPrompt, ChimpMeshTexturePrompt, ChimpTextureExportPrompt};
 use crate::app::documents::{ChimpDiscardPrompt, DirtyTagEntry, SaveChangesPrompt};
 use crate::app::ui_kit::wheel::combo_box_with_scroll;

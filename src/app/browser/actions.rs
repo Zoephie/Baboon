@@ -3,6 +3,7 @@
 //! a tag, and refreshing the tree.
 
 use super::*;
+use crate::app::export::ExtractKind;
 
 /// The title of a folder pane showing `rel`: its folder name, or "tags" for
 /// the top of the tags folder, which has no name of its own.
@@ -1164,6 +1165,8 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::export::ExtractTargetPrompt;
+    use crate::app::tag_ops::{ContainerFolderDialog, LooseFolderRenameState, RenameTagState, TagNameOperation};
     use crate::app::import::{CacheImportDialog, TagImportDialog};
     use crate::app::loose_fixture::*;
     use crate::app::references::ContentExplorer;

@@ -19,9 +19,6 @@ use crate::app::references::{
 };
 use crate::app::editor::{H2TemplateCache, lost_focus_once};
 use crate::app::ui_kit::wheel::{combo_box_with_scroll, combo_scroll_next_index};
-use crate::app::browser::{
-    ContainerFolderDialog, LooseFolderRenameState, RenameTagState, TagNameOperation,
-};
 
 pub(in crate::app) mod delete;
 pub(in crate::app) mod folder_delete;

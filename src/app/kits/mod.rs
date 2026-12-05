@@ -22,7 +22,7 @@ use crate::app::editor::{
 };
 use crate::app::ui_kit::wheel::{combo_box_with_scroll, combo_scroll_next_index};
 use crate::app::browser::{
-    Bitmaps, DraggedTagRef, FilterCache, KitBrowser, KitToolDragState, Models, PaletteTable,
+    Bitmaps, DraggedTagRef, FilterCache, KitBrowser, Models,
     ThumbnailLibrary, disclosure_triangle_icon, entry_rel_path, is_folder_pane_key,
 };
 
@@ -50,6 +50,7 @@ pub(in crate::app) mod scenario_launch;
 pub(in crate::app) mod script_tools;
 pub(in crate::app) use scenario_launch::*;
 pub(in crate::app) mod tool_drop;
+pub(in crate::app) use tool_drop::{KitToolDragState, PaletteTable};
 pub(in crate::app) mod loading;
 pub(in crate::app) mod terminal_state;
 pub(in crate::app) use terminal_state::*;
