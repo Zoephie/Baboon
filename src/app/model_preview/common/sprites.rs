@@ -218,6 +218,7 @@ pub(in crate::app::model_preview) fn advance_sprite_simulations(
                 bones,
                 eye: view.eye,
                 time: frame.time,
+                load: frame.geometry_id,
             },
             ground,
         );
@@ -239,6 +240,7 @@ pub(in crate::app::model_preview) fn advance_sprite_simulations(
                 bones,
                 eye: view.eye,
                 time: frame.time,
+                load: frame.geometry_id,
             },
         );
     }
@@ -260,6 +262,7 @@ pub(in crate::app::model_preview) fn advance_sprite_simulations(
             tracks,
             bones,
             frame.time,
+            frame.geometry_id,
         );
     }
 }
@@ -291,7 +294,7 @@ pub(in crate::app::model_preview) unsafe fn draw_antennas(
             gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
         }
         gl.color_mask(true, true, true, gen3);
-        let tips = springs.advance(&frame.preview.antennas, bones, frame.time);
+        let tips = springs.advance(&frame.preview.antennas, bones, frame.time, frame.geometry_id);
         for (quads, texture, spring) in antenna_quads(frame, textures, bones, view, &tips) {
             if spring {
                 // `draw_textured_transparent_quad`'s blend mode 3: source

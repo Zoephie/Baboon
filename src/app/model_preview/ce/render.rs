@@ -224,7 +224,7 @@ pub(in crate::app::model_preview) unsafe fn move_ce_flags(
     let written = ce
         .simulations
         .flags
-        .advance(&frame.preview.ce.flags, bones, ground, frame.time);
+        .advance(&frame.preview.ce.flags, bones, ground, frame.time, frame.geometry_id);
     for (first, moved) in written {
         let moved = moved
             .into_iter()

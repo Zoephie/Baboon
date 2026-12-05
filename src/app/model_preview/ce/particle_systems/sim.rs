@@ -207,9 +207,10 @@ impl CeParticleSystemField {
         bones: Option<&[[f32; 4]]>,
         ground: f32,
         time: f32,
+        load: u64,
         others: usize,
     ) {
-        if self.systems.len() != systems.len() || self.clock.needs_reset(time) {
+        if self.clock.needs_reset(time, load) {
             let mut random = CeRandom(0x5eed_1234);
             self.systems = systems
                 .iter()

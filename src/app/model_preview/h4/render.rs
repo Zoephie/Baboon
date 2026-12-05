@@ -288,6 +288,7 @@ impl Gen3Game for H4Game {
                 cx.bones,
                 cx.view.eye,
                 frame.time,
+                frame.geometry_id,
             );
         }
     }
@@ -359,6 +360,7 @@ impl Gen3Game for H4Game {
                             bones,
                             eye: view.eye,
                             time: frame.time,
+                            load: frame.geometry_id,
                         };
                         h4.trails.draw(index, at, values, to, onset)
                     } else {

@@ -71,8 +71,8 @@ impl CheapField {
         onsets: &mut EffectOnsets,
         to: SimFrame<'_>,
     ) {
-        let SimFrame { bones, eye, time } = to;
-        if self.random.len() != emitters.len() || self.clock.needs_reset(time) {
+        let SimFrame { bones, eye, time, load } = to;
+        if self.clock.needs_reset(time, load) {
             *self = Self::fresh(emitters.len());
             self.clock.start(time - PRE_ROLL);
         }

@@ -275,8 +275,9 @@ impl H4TracerField {
         bones: Option<&[[f32; 4]]>,
         eye: [f32; 3],
         time: f32,
+        load: u64,
     ) {
-        if self.running.len() != tracers.len() || self.clock.needs_reset(time) {
+        if self.clock.needs_reset(time, load) {
             self.running = (0..tracers.len())
                 .map(|at| RunningTracer {
                     random: (at as u32).wrapping_mul(977) | 1,
@@ -327,7 +328,7 @@ impl H4TracerField {
         at: SimFrame<'_>,
         onset: f32,
     ) -> Option<H4TracerDraw> {
-        let SimFrame { bones, eye, time } = at;
+        let SimFrame { bones, eye, time, .. } = at;
         let running = self.running.get(index)?;
         if running.count() <= 1 {
             return None;

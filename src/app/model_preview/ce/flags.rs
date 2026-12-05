@@ -432,6 +432,7 @@ impl CeFlagField {
         bones: Option<&[[f32; 4]]>,
         ground: f32,
         time: f32,
+        load: u64,
     ) -> FlagMeshes {
         let attached_of = |flag: &CeFlagAt| -> Vec<[f32; 3]> {
             flag.attachments
@@ -439,7 +440,7 @@ impl CeFlagField {
                 .map(|attachment| posed_on(attachment.node, attachment.position, [0.0; 3], bones).0)
                 .collect()
         };
-        if self.running.len() != flags.len() || self.clock.needs_reset(time) {
+        if self.clock.needs_reset(time, load) {
             self.running = flags
                 .iter()
                 .enumerate()

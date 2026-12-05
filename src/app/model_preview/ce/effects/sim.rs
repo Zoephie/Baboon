@@ -209,11 +209,10 @@ impl CeParticleField {
         to: CeAdvanceTo<'_>,
         others: usize,
     ) {
-        let CeAdvanceTo { bones, ground, time } = to;
+        let CeAdvanceTo { bones, ground, time, load } = to;
         let own = effects.len();
-        if self.effects.len() != own + self.spawned.len()
-            || self.clock.needs_reset(time)
-        {
+        // The clock first, so it takes the load whatever else restarts it.
+        if self.clock.needs_reset(time, load) || self.effects.len() != own + self.spawned.len() {
             self.effects = effects.iter().map(|_| new_running()).collect();
             self.particles.clear();
             self.lights.clear();
@@ -792,6 +791,9 @@ pub(crate) struct CeAdvanceTo<'a> {
     pub(crate) bones: Option<&'a [[f32; 4]]>,
     pub(crate) ground: f32,
     pub(crate) time: f32,
+    /// The load it runs for (`ModelPreviewData::geometry_id`): another
+    /// starts it again ([`SimClock`]).
+    pub(crate) load: u64,
 }
 
 /// What an effect's update makes: particles and lights, and the tick, the

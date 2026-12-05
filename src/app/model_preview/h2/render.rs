@@ -134,7 +134,7 @@ impl Dx9Game for H2Game {
         let h2 = self.slots.of(slot, uploads);
         let values = |object: u8| frame.function_values_of_object(object);
         h2.contrails
-            .advance(&frame.preview.h2.contrails, values, bones, frame.time);
+            .advance(&frame.preview.h2.contrails, values, bones, frame.time, frame.geometry_id);
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let volumes = frame
