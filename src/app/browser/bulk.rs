@@ -395,17 +395,13 @@ impl Baboon {
             move || WorkerMessage::BrowserBulkFinished {
                 stamp,
                 result: run_files(
-                    &root,
+                    BulkJob { root: &root, names: &names, game, context: &context, tx: &tx },
                     &paths,
                     destination.as_deref(),
                     request,
-                    &names,
-                    game,
                     previous,
                     index,
-                    &context,
                     covered.filter(|_| copying),
-                    &tx,
                 )
                 .map(Box::new),
             },
@@ -525,20 +521,28 @@ struct KnownEntries {
     complete: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What every step of one bulk delete, move or copy works in: the kit's
+/// tags folder, its names and game, the job's merge context (control,
+/// data folder) and where it reports.
+#[derive(Clone, Copy)]
+struct BulkJob<'a> {
+    root: &'a Path,
+    names: &'a TagNameIndex,
+    game: Option<GameId>,
+    context: &'a folder_merge_ops::MergeContext,
+    tx: &'a Sender<WorkerMessage>,
+}
+
 fn run_files(
-    root: &Path,
+    job: BulkJob,
     paths: &[(String, PathBuf)],
     destination: Option<&Path>,
     request: BulkRequest,
-    names: &TagNameIndex,
-    game: Option<GameId>,
     known: KnownEntries,
     mut index: Option<ReverseDependencyIndex>,
-    context: &folder_merge_ops::MergeContext,
     note: Option<String>,
-    tx: &Sender<WorkerMessage>,
 ) -> Result<BulkOutcome, String> {
+    let BulkJob { root, names, game, context, tx } = job;
     let KnownEntries { entries: mut previous, complete } = known;
     let moving = request.action == BulkAction::Move;
     let mut roots = Vec::new();
@@ -587,7 +591,7 @@ fn run_files(
     // meanwhile is removed too, so it must be cleaned up after too.
     let mut deleted = Vec::new();
     let done = if request.action == BulkAction::Delete {
-        let (done, removed) = delete_files(root, paths, names, game, previous, index, context, tx)?;
+        let (done, removed) = delete_files(job, paths, previous, index)?;
         deleted = removed;
         done
     } else if roots.is_empty() {
@@ -765,19 +769,17 @@ pub(in crate::app) fn selection_rows(
 
 /// The bulk delete review: each selected item with its icon, what the
 /// selection holds, and every tag outside it that references a deleted tag.
-#[allow(clippy::too_many_arguments)]
 fn delete_review(
-    root: &Path,
-    data: Option<&Path>,
+    job: BulkJob,
     roots: &[PathBuf],
     snapshot: &std::collections::BTreeMap<PathBuf, disk::Fingerprint>,
     entries: &[TagEntry],
     deleting: &HashSet<String>,
     index: &ReverseDependencyIndex,
-    names: &TagNameIndex,
-    game: Option<GameId>,
     cancelled: &dyn Fn() -> bool,
 ) -> review::ReviewKind {
+    let BulkJob { root, names, game, context, .. } = job;
+    let data = context.data.as_deref();
     let by_path = entries_by_path(entries);
     let entry_at = |path: &Path| by_path.get(path).copied();
     let selected = selection_rows(root, roots, entries);
@@ -826,15 +828,12 @@ fn delete_review(
 }
 
 fn delete_files(
-    root: &Path,
+    job: BulkJob,
     paths: &[(String, PathBuf)],
-    names: &TagNameIndex,
-    game: Option<GameId>,
     mut previous: Vec<TagEntry>,
     index: Option<ReverseDependencyIndex>,
-    context: &folder_merge_ops::MergeContext,
-    tx: &Sender<WorkerMessage>,
 ) -> Result<(FolderRefactorFinished, Vec<String>), String> {
+    let BulkJob { root, names, game, context, tx } = job;
     use crate::app::tag_ops::refactor;
     let source = TagSource::LooseFolder {
         root: root.to_owned(),
@@ -884,9 +883,7 @@ fn delete_files(
             })
             .map(|entry| entry.key.clone())
             .collect();
-        let review = delete_review(
-            root, context.data.as_deref(), &roots, &snapshot, &entries, &deleting, &index, names, game, &cancelled,
-        );
+        let review = delete_review(job, &roots, &snapshot, &entries, &deleting, &index, &cancelled);
         let (tags, other_files) = match &review {
             review::ReviewKind::Delete { tags, files, .. } => (*tags, *files),
             _ => (0, 0),
@@ -1112,18 +1109,13 @@ mod tests {
             action,
         };
         let result = run_files(
-            &kit.root.clone(),
+            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: GameId::from_id(kit.game), context: &context(kit), tx: &tx },
             paths,
             (action != BulkAction::Delete).then_some(destination),
             req,
-            &kit.names(),
-            GameId::from_id(kit.game),
             known,
             Some(kit.index()),
-            &context(kit),
-            None,
-            &tx,
-        );
+            None,        );
         drop(tx);
         responder.join().unwrap();
         result
@@ -1251,18 +1243,13 @@ mod tests {
             action: BulkAction::Copy,
         };
         let outcome = run_files(
-            &kit.root.clone(),
+            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: GameId::from_id(kit.game), context: &context(&kit), tx: &tx },
             &paths,
             Some(&kit.path("dest")),
             request,
-            &kit.names(),
-            GameId::from_id(kit.game),
             KnownEntries::scanned(kit.entries()),
             Some(kit.index()),
-            &context(&kit),
-            None,
-            &tx,
-        )
+            None,        )
         .unwrap();
         drop(tx);
         let phases = phases.join().unwrap();
@@ -1433,18 +1420,13 @@ mod tests {
             action: BulkAction::Delete,
         };
         let result = run_files(
-            &kit.root.clone(),
+            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: GameId::from_id(kit.game), context: &context(&kit), tx: &tx },
             &paths,
             None,
             req,
-            &kit.names(),
-            GameId::from_id(kit.game),
             KnownEntries::scanned(kit.entries()),
             Some(kit.index()),
-            &context(&kit),
-            None,
-            &tx,
-        );
+            None,        );
         drop(tx);
         assert!(result.is_err(), "cancelling the review deletes nothing");
         let (selected, referrers, tags, files, folders) =
@@ -1526,18 +1508,13 @@ mod tests {
             action: BulkAction::Move,
         };
         let result = run_files(
-            &kit.root.clone(),
+            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: GameId::from_id(kit.game), context: &context(&kit), tx: &tx },
             &paths,
             Some(&kit.path("dest")),
             req,
-            &kit.names(),
-            GameId::from_id(kit.game),
             KnownEntries::scanned(kit.entries()),
             Some(kit.index()),
-            &context(&kit),
-            None,
-            &tx,
-        );
+            None,        );
         drop(tx);
         assert!(result.is_err(), "cancelling the review moves nothing");
         let (selected, referrers, destination, conflicts) =
@@ -1786,18 +1763,13 @@ mod tests {
             },
         };
         let result = run_files(
-            &kit.root.clone(),
+            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: GameId::from_id(kit.game), context: &context(kit), tx: &tx },
             &paths,
             destination.map(|folder| kit.path(folder)).as_deref(),
             req,
-            &kit.names(),
-            GameId::from_id(kit.game),
             KnownEntries::scanned(kit.entries()),
             Some(kit.index()),
-            &context(kit),
-            None,
-            &tx,
-        );
+            None,        );
         drop(tx);
         (
             result.map(|outcome| outcome.done),
