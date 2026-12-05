@@ -118,25 +118,17 @@ fn setup_real_tag(h: &mut Harness) {
         .unwrap_or_else(|| panic!("{rel} is not in {}", root.display()))
         .key
         .clone();
-    h.app.install_loaded_source(LoadedSourceData {
-        label: "perf".to_owned(),
-        source: TagSource::LooseFolder {
+    h.app.install_loaded_source(LoadedSourceData::for_entries(
+        "perf",
+        TagSource::LooseFolder {
             root,
             game: Some(game),
             definitions_root: locate_definitions_root(),
         },
+        Some(game),
         names,
-        game: Some(game),
-        tree: crate::core::source::build_tree(&entries),
-        group_tree: crate::core::source::build_group_tree(&entries),
-        all_entries: entries.clone().into(),
-        entries: entries.into(),
-        reverse_dependencies: None,
-        initial_tag: None,
-        key_hints: Default::default(),
-        complete_scan: true,
-        chosen_kit_layout: None,
-    });
+        entries,
+    ));
     // The periodic index refresh would rescan the kit mid-measurement.
     let active = h.app.model.active;
     h.app.model.kits[active].index_jobs.next_refresh_at = f64::INFINITY;

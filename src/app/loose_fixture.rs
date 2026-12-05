@@ -216,25 +216,19 @@ impl LooseKit {
 
     /// The source a completed folder load of this kit would hand over.
     pub(in crate::app) fn source(&self) -> LoadedSourceData {
-        let entries = self.entries();
         LoadedSourceData {
-            label: "fixture".to_owned(),
-            source: TagSource::LooseFolder {
-                root: self.root.clone(),
-                game: GameId::from_id(self.game),
-                definitions_root: locate_definitions_root(),
-            },
-            names: self.names(),
-            game: GameId::from_id(self.game),
-            entries: entries.clone().into(),
             tree: crate::core::source::build_folder_directory_tree(&self.root).unwrap(),
-            group_tree: crate::core::source::build_group_tree(&entries),
-            all_entries: entries.into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: true,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_entries(
+                "fixture",
+                TagSource::LooseFolder {
+                    root: self.root.clone(),
+                    game: GameId::from_id(self.game),
+                    definitions_root: locate_definitions_root(),
+                },
+                GameId::from_id(self.game),
+                self.names(),
+                self.entries(),
+            )
         }
     }
 

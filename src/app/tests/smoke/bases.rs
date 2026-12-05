@@ -40,7 +40,9 @@ pub(in crate::app::tests) fn memory_kit(h: &mut Harness) {
 /// A loose Halo 3 editing kit in a fresh temporary folder, holding a few
 /// synthetic tags written from the definitions.
 pub(in crate::app::tests) fn loose_kit(h: &mut Harness) {
-    let root = temp_dir("frame-smoke-kit").join("tags");
+    // Canonical, as LooseKit's is, so a key made from this root agrees with
+    // one made from its canonical form (`/var` is `/private/var` on macOS).
+    let root = std::fs::canonicalize(temp_dir("frame-smoke-kit")).unwrap().join("tags");
     for (rel, group) in [
         ("objects\\weapons\\rifle\\rifle.biped", "biped"),
         ("objects\\weapons\\rifle\\rifle.scenery", "scenery"),
@@ -284,7 +286,7 @@ pub(in crate::app::tests) fn loose_path(h: &Harness, rel: &str) -> PathBuf {
 }
 
 pub(in crate::app::tests) fn halo2_bitmap_kit(h: &mut Harness) {
-    let root = temp_dir("frame-smoke-h2-bitmap").join("tags");
+    let root = std::fs::canonicalize(temp_dir("frame-smoke-h2-bitmap")).unwrap().join("tags");
     let path = root.join(tag_path::to_relative("bitmaps\\smoke.bitmap"));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     fixture::new_tag_for("halo2_mcc", "bitmap").write(&path).unwrap();
@@ -323,27 +325,19 @@ pub(in crate::app::tests) fn container_kit(h: &mut Harness) {
         })
         .collect();
     let root = temp_dir("frame-smoke-paks");
-    h.app.install_loaded_source(LoadedSourceData {
-        label: "Campaign Evolved".to_owned(),
-        source: TagSource::IoStoreContainerSet {
+    h.app.install_loaded_source(LoadedSourceData::for_entries(
+        "Campaign Evolved",
+        TagSource::IoStoreContainerSet {
             root,
             containers: Vec::new(),
             index: Default::default(),
             packages: Default::default(),
             shipped: Default::default(),
         },
-        names: TagNameIndex::clone(&h.app.model.default_names),
-        game: Some(GameId::CampaignEvolved),
-        tree: crate::core::source::build_tree(&entries),
-        group_tree: crate::core::source::build_group_tree(&entries),
-        all_entries: entries.clone().into(),
-        entries: entries.into(),
-        reverse_dependencies: None,
-        initial_tag: None,
-        key_hints: Default::default(),
-        complete_scan: true,
-        chosen_kit_layout: None,
-    });
+        Some(GameId::CampaignEvolved),
+        TagNameIndex::clone(&h.app.model.default_names),
+        entries,
+    ));
 }
 
 pub(in crate::app::tests) fn ce_key() -> String {

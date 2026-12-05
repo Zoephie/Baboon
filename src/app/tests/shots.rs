@@ -124,23 +124,18 @@ pub(super) fn install_kit_subtree(
     )
     .expect("scan the kit");
     h.app.install_loaded_source(LoadedSourceData {
-        label: format!("{game:?}"),
-        source: TagSource::LooseFolder {
-            root: root.to_owned(),
-            game: Some(game),
-            definitions_root: locate_definitions_root(),
-        },
-        names,
-        game: Some(game),
-        entries: entries.clone().into(),
         tree: crate::core::source::build_folder_directory_tree(root).unwrap(),
-        group_tree: crate::core::source::build_group_tree(&entries),
-        all_entries: entries.clone().into(),
-        reverse_dependencies: None,
-        initial_tag: None,
-        key_hints: Default::default(),
-        complete_scan: true,
-        chosen_kit_layout: None,
+        ..LoadedSourceData::for_entries(
+            format!("{game:?}"),
+            TagSource::LooseFolder {
+                root: root.to_owned(),
+                game: Some(game),
+                definitions_root: locate_definitions_root(),
+            },
+            Some(game),
+            names,
+            entries.clone(),
+        )
     });
     entries
 }

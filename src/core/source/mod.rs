@@ -727,6 +727,27 @@ impl LoadedSourceData {
         }
     }
 
+    /// A completed load of `entries` from `source` for `game`, under `label`:
+    /// the trees built from the entries, fully scanned. What a test that
+    /// installs a kit of its own hands over; one that needs another tree
+    /// (a folder's directory tree) sets it by struct update.
+    pub(crate) fn for_entries(
+        label: impl Into<String>,
+        source: TagSource,
+        game: Option<GameId>,
+        names: TagNameIndex,
+        entries: Vec<TagEntry>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            names,
+            game,
+            tree: build_tree(&entries),
+            group_tree: build_group_tree(&entries),
+            ..Self::for_test(source, entries)
+        }
+    }
+
     /// [`Self::for_test`] for a loose folder at `root`, with no game.
     pub(crate) fn loose_for_test(root: PathBuf, entries: Vec<TagEntry>) -> Self {
         Self::for_test(
