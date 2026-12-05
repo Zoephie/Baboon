@@ -8,7 +8,7 @@ use std::io::Read;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use windows::Win32::Foundation::{CloseHandle, ERROR_BAD_LENGTH, FILETIME, HANDLE};
+use windows::Win32::Foundation::{ERROR_BAD_LENGTH, FILETIME, HANDLE};
 use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W,
@@ -33,18 +33,9 @@ pub(super) fn remote_pointer(address: u64) -> Result<*const c_void, String> {
         .map_err(|_| "runtime address does not fit this build's pointers".to_owned())
 }
 
-struct OwnedHandle(HANDLE);
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        // SAFETY: the handle came from a successful open and is owned by
-        // this value alone (neither `Clone` nor `Copy`), so it is closed
-        // exactly once.
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
+/// A handle this module opened, closed once when dropped: the `windows`
+/// crate's own owner, in place of a hand-written `unsafe` `Drop`.
+type OwnedHandle = windows::core::Owned<HANDLE>;
 
 pub(super) struct ProcessMemory {
     handle: OwnedHandle,
@@ -167,7 +158,7 @@ impl RuntimeMemory for ProcessMemory {
         // never dereferenced here. `read` is a live local.
         unsafe {
             ReadProcessMemory(
-                self.handle.0,
+                *self.handle,
                 source,
                 bytes.as_mut_ptr().cast(),
                 length,
@@ -215,7 +206,7 @@ impl ProcessMemory {
         // call requires; the queried address is only an input.
         let returned = unsafe {
             VirtualQueryEx(
-                self.handle.0,
+                *self.handle,
                 Some(queried),
                 &mut info,
                 size_of::<MEMORY_BASIC_INFORMATION>(),
@@ -269,7 +260,7 @@ impl RuntimeWriteMemory for ProcessMemory {
         // process. `written` is a live local.
         unsafe {
             WriteProcessMemory(
-                self.handle.0,
+                *self.handle,
                 destination,
                 bytes.as_ptr().cast(),
                 bytes.len(),
@@ -301,12 +292,14 @@ fn wide_string(value: &[u16]) -> String {
 }
 
 fn process_ids() -> Result<Vec<u32>, String> {
-    // SAFETY: no pointers are passed; the returned handle is owned by
-    // `OwnedHandle`, which closes it.
-    let snapshot = OwnedHandle(unsafe {
-        CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-            .map_err(|error| format!("could not enumerate processes: {error}"))?
-    });
+    // SAFETY: no pointers are passed; the returned handle is new and owned
+    // by `OwnedHandle` alone, which closes it.
+    let snapshot: OwnedHandle = unsafe {
+        OwnedHandle::new(
+            CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+                .map_err(|error| format!("could not enumerate processes: {error}"))?,
+        )
+    };
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
@@ -314,12 +307,12 @@ fn process_ids() -> Result<Vec<u32>, String> {
     let mut ids = Vec::new();
     // SAFETY (both calls below): `entry` is a live local with `dwSize`
     // set to its size, as Toolhelp requires, and `snapshot` is open.
-    if unsafe { Process32FirstW(snapshot.0, &mut entry) }.is_ok() {
+    if unsafe { Process32FirstW(*snapshot, &mut entry) }.is_ok() {
         loop {
             if wide_string(&entry.szExeFile).eq_ignore_ascii_case(PROCESS_NAME) {
                 ids.push(entry.th32ProcessID);
             }
-            if unsafe { Process32NextW(snapshot.0, &mut entry) }.is_err() {
+            if unsafe { Process32NextW(*snapshot, &mut entry) }.is_err() {
                 break;
             }
         }
@@ -335,13 +328,14 @@ fn modules(process_id: u32) -> Result<Vec<ModuleInfo>, String> {
     const ATTEMPTS: u32 = 5;
     let mut attempt = 1;
     let snapshot = loop {
-        // SAFETY: no pointers are passed; the returned handle is owned by
-        // `OwnedHandle`, which closes it.
+        // SAFETY: no pointers are passed; a returned handle is new and
+        // owned by `OwnedHandle` alone, which closes it.
         let result = unsafe {
             CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, process_id)
+                .map(|handle| OwnedHandle::new(handle))
         };
         match result {
-            Ok(handle) => break OwnedHandle(handle),
+            Ok(handle) => break handle,
             Err(error)
                 if error.code() == ERROR_BAD_LENGTH.to_hresult() && attempt < ATTEMPTS =>
             {
@@ -358,7 +352,7 @@ fn modules(process_id: u32) -> Result<Vec<ModuleInfo>, String> {
     let mut modules = Vec::new();
     // SAFETY (both calls below): `entry` is a live local with `dwSize`
     // set to its size, as Toolhelp requires, and `snapshot` is open.
-    if unsafe { Module32FirstW(snapshot.0, &mut entry) }.is_ok() {
+    if unsafe { Module32FirstW(*snapshot, &mut entry) }.is_ok() {
         loop {
             modules.push(ModuleInfo {
                 name: wide_string(&entry.szModule),
@@ -366,7 +360,7 @@ fn modules(process_id: u32) -> Result<Vec<ModuleInfo>, String> {
                 base: entry.modBaseAddr as usize as u64,
                 size: entry.modBaseSize as usize,
             });
-            if unsafe { Module32NextW(snapshot.0, &mut entry) }.is_err() {
+            if unsafe { Module32NextW(*snapshot, &mut entry) }.is_err() {
                 break;
             }
         }
@@ -428,13 +422,15 @@ fn attach(write: bool) -> Result<(ProcessMemory, ModuleInfo), String> {
     if write {
         rights |= PROCESS_VM_WRITE | PROCESS_VM_OPERATION;
     }
-    // SAFETY: no pointers are passed; the returned handle is owned by
-    // `OwnedHandle`, which closes it.
-    let handle = OwnedHandle(unsafe {
-        OpenProcess(rights, false, process_id)
-            .map_err(|error| format!("could not open game process: {error}"))?
-    });
-    let creation_time = creation_time(handle.0)?;
+    // SAFETY: no pointers are passed; the returned handle is new and owned
+    // by `OwnedHandle` alone, which closes it.
+    let handle: OwnedHandle = unsafe {
+        OwnedHandle::new(
+            OpenProcess(rights, false, process_id)
+                .map_err(|error| format!("could not open game process: {error}"))?,
+        )
+    };
+    let creation_time = creation_time(*handle)?;
     let profile = match verified_profile(process_id, creation_time, dll.base) {
         Some(profile) => profile,
         None => {
@@ -929,8 +925,8 @@ pub(super) fn undo(last: &LastPoke) -> Result<PokeReport, String> {
 #[cfg(test)]
 pub(super) fn current_process_memory() -> Result<ProcessMemory, String> {
     use windows::Win32::System::Threading::GetCurrentProcessId;
-    // SAFETY: no pointers are passed; the returned handle is owned by
-    // `OwnedHandle`, which closes it.
+    // SAFETY: no pointers are passed; the returned handle is new and owned
+    // by `OwnedHandle` alone, which closes it.
     let (process_id, handle) = unsafe {
         let process_id = GetCurrentProcessId();
         let handle = OpenProcess(
@@ -942,7 +938,7 @@ pub(super) fn current_process_memory() -> Result<ProcessMemory, String> {
             process_id,
         )
         .map_err(|error| format!("could not open this process: {error}"))?;
-        (process_id, OwnedHandle(handle))
+        (process_id, OwnedHandle::new(handle))
     };
     Ok(ProcessMemory {
         handle,
