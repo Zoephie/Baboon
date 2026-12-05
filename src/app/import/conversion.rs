@@ -17,6 +17,7 @@ use std::fmt::Write as _;
 // does not land in every `use super::*` of the app.
 pub(in crate::app) use blam_tags::convert::{
     CONVERSION_PROFILES,
+    ConversionOptions,
     ConversionIssueKind,
     GameTagIndex,
     LossPolicy,
@@ -24,7 +25,7 @@ pub(in crate::app) use blam_tags::convert::{
     TagConversionDraft,
     TagConversionReport,
     TemplateSource,
-    analyze_conversion,
+    analyze as analyze_tag_conversion,
     apply_editing_kit_mcc_header,
     conversion_pair_supported,
     conversion_routes,

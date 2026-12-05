@@ -90,12 +90,13 @@ impl Baboon {
             return;
         };
         let source_game = source_game.clone();
-        match analyze_conversion(
+        match analyze_tag_conversion(
             source,
             &source_game,
             GameId::CampaignEvolved.as_str(),
             &locate_definitions_root(),
             None,
+            &ConversionOptions::default(),
         ) {
             Ok(analyzed) => {
                 *draft = Some(Box::new(analyzed));
@@ -838,12 +839,13 @@ mod tests {
         assert_eq!(source_game, "haloreach_mcc");
 
         // 2. It converts, and the converted tag is a Campaign Evolved one.
-        let draft = analyze_conversion(
+        let draft = analyze_tag_conversion(
             &imported,
             &source_game,
             GameId::CampaignEvolved.as_str(),
             &locate_definitions_root(),
             None,
+            &ConversionOptions::default(),
         )
         .unwrap_or_else(|error| panic!("the import path must be able to convert it: {error}"));
 
@@ -901,12 +903,13 @@ mod tests {
             return;
         }
         let source = TagFile::read(source_path).expect("read the spartans graph");
-        let draft = analyze_conversion(
+        let draft = analyze_tag_conversion(
             &source,
             "haloreach_mcc",
             GameId::CampaignEvolved.as_str(),
             &locate_definitions_root(),
             None,
+            &ConversionOptions::default(),
         )
         .unwrap_or_else(|error| panic!("the spartans graph must convert: {error}"));
 
@@ -949,12 +952,13 @@ mod tests {
                 failures.push(format!("{}: unreadable", path.display()));
                 continue;
             };
-            match analyze_conversion(
+            match analyze_tag_conversion(
                 &source,
                 "haloreach_mcc",
                 GameId::CampaignEvolved.as_str(),
                 &definitions,
                 None,
+                &ConversionOptions::default(),
             ) {
                 Ok(_) => converted += 1,
                 Err(error) => failures.push(format!("{}: {error}", path.display())),
@@ -992,12 +996,13 @@ mod tests {
             return;
         }
         let source = TagFile::read(source_path).expect("read the spartans model");
-        let draft = analyze_conversion(
+        let draft = analyze_tag_conversion(
             &source,
             "haloreach_mcc",
             GameId::CampaignEvolved.as_str(),
             &locate_definitions_root(),
             None,
+            &ConversionOptions::default(),
         )
         .unwrap_or_else(|error| panic!("a Reach model must convert: {error}"));
 
@@ -1061,12 +1066,13 @@ mod tests {
                 skipped_group += 1;
                 continue;
             }
-            match analyze_conversion(
+            match analyze_tag_conversion(
                 &source,
                 "haloreach_mcc",
                 GameId::CampaignEvolved.as_str(),
                 &definitions,
                 None,
+                &ConversionOptions::default(),
             ) {
                 Ok(_) => converted += 1,
                 Err(error) => failures.entry(extension).or_default().push(format!(
