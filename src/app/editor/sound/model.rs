@@ -1,0 +1,382 @@
+//! The permutation model: rows, chained pieces, banks and the H2 sound for a game.
+
+use super::*;
+
+/// The `sound` (`snd!`) tag group.
+pub(in crate::app) fn is_sound_group(group_tag: u32) -> bool {
+    &group_tag.to_be_bytes() == b"snd!"
+}
+
+/// How a permutation row sources its audio: an FMOD bank subsound (Halo 3+),
+/// samples stored on the permutation itself (Halo CE, and Halo 2's older
+/// layout), or Halo 2's per-language entries (see [`H2Sound`]).
+pub(in crate::app::editor) enum RowKind {
+    Bank,
+    /// The permutation's own `samples`. CE stores them in one of four formats
+    /// (PCM / Xbox-ADPCM / IMA-ADPCM / Ogg Vorbis), so the codec is read from
+    /// the tag rather than assumed.
+    InlinePermutation {
+        codec: super::audio::InlineCodec,
+        channels: u16,
+        sample_rate: u32,
+    },
+    /// Index into the tag's `language permutation info` block.
+    InlineH2 {
+        lpi: usize,
+    },
+}
+
+/// One audition row: a permutation's name (which for the bank path is the
+/// subsound key) + where its audio comes from.
+pub(in crate::app::editor) struct SoundPermRow {
+    pub(in crate::app::editor) pitch_range: String,
+    pub(in crate::app::editor) name: String,
+    pub(in crate::app::editor) pr_index: usize,
+    pub(in crate::app::editor) perm_index: usize,
+    pub(in crate::app::editor) kind: RowKind,
+    pub(in crate::app::editor) gain_db: Option<f32>,
+    pub(in crate::app::editor) skip_fraction: Option<f32>,
+    /// Length of the permutation's samples (`InlinePermutation` only), with
+    /// the Halo CE pieces chained after it, which play as part of it.
+    pub(in crate::app::editor) inline_bytes: usize,
+}
+
+/// A Halo CE permutation's audio with the pieces chained after it: the bytes of
+/// each, end to end, and where each starts (empty when there is one piece).
+///
+/// CE stores a long sound, mostly music, as a chain: the pitch range's first
+/// `actual permutation count` permutations are the ones a sound plays, and each
+/// names the piece that continues it in `next permutation index`, until -1.
+/// 268 pitch ranges in Halo CE's kit chain this way, `long.sound`'s into 122
+/// pieces. Each piece is a whole stream of its own, so they are decoded one at
+/// a time and joined. A pitch range whose actual count is 0 chains nothing:
+/// its `next` fields are unset (0), and every permutation stands alone.
+pub(in crate::app::editor) fn inline_permutation_chain(
+    tag: &TagFile,
+    pr_index: usize,
+    perm_index: usize,
+) -> Option<(Vec<u8>, Vec<usize>)> {
+    let root = tag.root();
+    let pitch_ranges = find_block_field(&root, "pitch range")?;
+    let pitch_range = pitch_ranges.element(pr_index)?;
+    let permutations = find_block_field(&pitch_range, "permutation")?;
+    let samples = |index: usize| -> Option<Vec<u8>> {
+        let perm = permutations.element(index)?;
+        let data = perm.field(find_full_field_name(&perm, "samples")?)?.as_data()?;
+        (!data.is_empty()).then(|| data.to_vec())
+    };
+    let mut bytes = samples(perm_index)?;
+    let mut offsets = vec![0];
+    for next in chained_pieces(&pitch_range, &permutations, perm_index) {
+        let Some(piece) = samples(next) else { break };
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(&piece);
+    }
+    if offsets.len() == 1 {
+        offsets.clear();
+    }
+    Some((bytes, offsets))
+}
+
+/// A CE pitch range's `actual permutation count`: how many of its permutations
+/// are sounds rather than pieces chained after one. 0 where it has none.
+pub(super) fn actual_permutation_count(pitch_range: &TagStruct) -> usize {
+    find_full_field_name(pitch_range, "actual permutation count")
+        .and_then(|full| pitch_range.read_int_any(full))
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(0)
+}
+
+/// The pieces chained after permutation `perm_index`, in order, each once;
+/// none where the pitch range chains nothing. A piece with no samples ends
+/// the chain where it is read.
+pub(super) fn chained_pieces(pitch_range: &TagStruct, permutations: &TagBlock, perm_index: usize) -> Vec<usize> {
+    let mut pieces = Vec::new();
+    if actual_permutation_count(pitch_range) > 0 {
+        let mut seen = std::collections::HashSet::from([perm_index]);
+        let mut current = perm_index;
+        while let Some(next) = next_permutation(permutations, current)
+            && seen.insert(next)
+        {
+            pieces.push(next);
+            current = next;
+        }
+    }
+    pieces
+}
+
+/// The length of a permutation's own samples; 0 without any.
+pub(super) fn permutation_samples_len(permutations: &TagBlock, index: usize) -> usize {
+    permutations
+        .element(index)
+        .and_then(|perm| perm.field(find_full_field_name(&perm, "samples")?)?.as_data().map(<[u8]>::len))
+        .unwrap_or(0)
+}
+
+/// The permutation chained after `index`, if it names one in range.
+pub(super) fn next_permutation(permutations: &TagBlock, index: usize) -> Option<usize> {
+    let perm = permutations.element(index)?;
+    let next = perm.read_int_any(find_full_field_name(&perm, "next permutation index")?)?;
+    usize::try_from(next).ok().filter(|&next| next < permutations.len())
+}
+
+/// Read the `file offset` of each `sound_permutation_chunk_block` element in a
+/// raw-info-block struct (the block whose elements carry a `file offset` field).
+/// H2 splits an entry's audio into ~1.36 s chunks; see
+/// `decode_inline_chunked` for how each codec's are joined. Empty if unchunked.
+pub(super) fn chunk_offsets_of(raw_el: &TagStruct) -> Vec<usize> {
+    for field in raw_el.fields() {
+        let Some(block) = field.as_block() else {
+            continue;
+        };
+        if block.is_empty() {
+            continue;
+        }
+        let Some(first) = block.element(0) else {
+            continue;
+        };
+        let Some(offset_field) = first.field_names().find(|n| {
+            clean_field_name(n)
+                .to_ascii_lowercase()
+                .contains("file offset")
+        }) else {
+            continue;
+        };
+        let mut offsets = Vec::with_capacity(block.len());
+        for m in 0..block.len() {
+            let Some(el) = block.element(m) else {
+                continue;
+            };
+            let Some(v) = el.read_int_any(offset_field) else {
+                continue;
+            };
+            offsets.push(v.max(0) as usize);
+        }
+        return offsets;
+    }
+
+    Vec::new()
+}
+
+/// Codec parameters for samples stored on the permutation itself.
+///
+/// Halo CE and Halo 2's older layout both name them `compression` (on the
+/// permutation, else the tag) / `encoding` / `sample rate`. CE uses Ogg for
+/// music but Xbox-ADPCM for most effects, so the compression must be read
+/// (the Ogg decoder chokes on ADPCM bytes).
+pub(in crate::app::editor) fn permutation_inline_params(
+    root: &TagStruct,
+    perm: &TagStruct,
+) -> (super::audio::InlineCodec, u16, u32) {
+    let read = |element: &TagStruct, clean: &str| {
+        find_full_field_name(element, clean).and_then(|full| element.read_enum_name(full))
+    };
+    let compression = read(perm, "compression")
+        .or_else(|| read(root, "compression"))
+        .unwrap_or_default();
+    let channels = read(root, "encoding").map_or(1, |name| h2_channels_for(&name));
+    let rate = read(root, "sample rate").map_or(22_050, |name| h2_rate_for(&name));
+    (h2_codec_for(&compression), channels, rate)
+}
+
+/// Seconds of audio in `bytes` of a fixed-rate codec; `None` for Opus and Ogg,
+/// whose length only a decode reveals.
+pub(super) fn fixed_rate_duration(
+    codec: super::audio::InlineCodec,
+    bytes: usize,
+    channels: u16,
+    sample_rate: u32,
+) -> Option<f64> {
+    use super::audio::InlineCodec;
+    let channels = usize::from(channels.max(1));
+    let frames = match codec {
+        // 36 bytes per channel per block, 64 samples each.
+        InlineCodec::XboxAdpcm => bytes / (36 * channels) * 64,
+        InlineCodec::Pcm { .. } => bytes / (2 * channels),
+        InlineCodec::Opus | InlineCodec::OggVorbis => return None,
+    };
+    (sample_rate > 0).then(|| frames as f64 / f64::from(sample_rate))
+}
+
+/// Halo 4 `.sound` tags reference Wwise events by name (no inline pitch-range
+/// audio). Collect the non-empty event-name string-ids on the tag root.
+pub(in crate::app::editor) fn h4_event_names(tag: &TagFile) -> Vec<(&'static str, String)> {
+    let root = tag.root();
+    let mut out = Vec::new();
+    for (label, field) in [
+        ("Event", "event name"),
+        ("Player event", "player event name"),
+        ("Fallback event", "fallback event name"),
+    ] {
+        if let Some(name) = find_full_field_name(&root, field)
+            .and_then(|full| read_name_text(&root, full))
+            .filter(|name| !name.is_empty())
+        {
+            out.push((label, name));
+        }
+    }
+    out
+}
+
+/// The block index a Halo 2 permutation keeps into `language permutation info`
+/// (its unnamed `custom short block index`), or `None` when unset.
+pub(super) fn permutation_lpi_index(perm: &TagStruct) -> Option<usize> {
+    perm.fields()
+        .filter(|field| field.field_type() == TagFieldType::CustomShortBlockIndex)
+        .find_map(|field| match field.value() {
+            Some(blam_tags::TagFieldData::CustomShortBlockIndex(index)) => {
+                usize::try_from(index).ok()
+            }
+            _ => None,
+        })
+}
+
+/// Build the audition/extraction rows for a `.sound` tag: every pitch-range
+/// permutation with its name and audio source, classified identically for the
+/// player and the extractor. Capped so a pathological tag can't stall the UI.
+/// `h2` is the tag's [`H2Sound`], when it is one.
+#[cfg(test)]
+pub(in crate::app::editor) fn sound_permutation_rows(tag: &TagFile, h2: Option<&H2Sound>) -> Vec<SoundPermRow> {
+    sound_permutation_rows_for_game(tag, h2, None)
+}
+
+/// Game-aware row classification. H3-family tags carry allocated, zero-filled
+/// `samples` placeholders even though their real audio lives in FMOD banks;
+/// buffer length alone therefore cannot distinguish them from CE/H2 inline
+/// audio.
+pub(in crate::app::editor) fn sound_permutation_rows_for_game(
+    tag: &TagFile,
+    h2: Option<&H2Sound>,
+    game: Option<GameId>,
+) -> Vec<SoundPermRow> {
+    let bank_backed = matches!(
+        game,
+        Some(GameId::Halo3) | Some(GameId::Halo3Odst) | Some(GameId::HaloReach)
+    );
+    // Games whose permutations never come from an FMOD bank: one with no
+    // inline samples and no Halo 2 entry has no audio at all there, and a
+    // bank row would only send the player to banks the kit lacks.
+    let never_bank = matches!(
+        game,
+        Some(GameId::HaloCe | GameId::Halo2 | GameId::Halo2Amp | GameId::Halo4)
+    );
+    let root = tag.root();
+    let Some(pitch_ranges) = find_block_field(&root, "pitch range") else {
+        return Vec::new();
+    };
+    // Every permutation is a row, however many: extraction (Extract All,
+    // folder extraction) builds its files from these rows, so a cap here
+    // dropped permutations from it without a word. Building them reads no
+    // audio, and the player keeps them per document revision.
+    // Permutations in tag order: the fallback index into `language permutation
+    // info` for a permutation whose own index is unset or out of range.
+    let mut ordinal = 0usize;
+    let mut rows: Vec<SoundPermRow> = Vec::new();
+    for pr_index in 0..pitch_ranges.len() {
+        let Some(pitch_range) = pitch_ranges.element(pr_index) else {
+            continue;
+        };
+        let pr_name = find_full_field_name(&pitch_range, "name")
+            .and_then(|full| read_name_text(&pitch_range, full))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("pitch range {pr_index}"));
+        let Some(permutations) = find_block_field(&pitch_range, "permutation") else {
+            continue;
+        };
+        // Past a CE pitch range's actual count are the pieces its sounds chain
+        // into, played as part of them; see `inline_permutation_chain`.
+        let actual = actual_permutation_count(&pitch_range);
+        for perm_index in 0..permutations.len() {
+            let Some(perm) = permutations.element(perm_index) else {
+                continue;
+            };
+            let name = find_full_field_name(&perm, "name")
+                .and_then(|full| read_name_text(&perm, full))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| format!("#{perm_index}"));
+            let inline_bytes = find_full_field_name(&perm, "samples")
+                .and_then(|full| perm.field(full))
+                .and_then(|field| field.as_data())
+                .map_or(0, <[u8]>::len);
+            if !bank_backed && h2.is_none() && inline_bytes > 0 && actual > 0 && perm_index >= actual {
+                continue;
+            }
+            if never_bank && inline_bytes == 0 && h2.is_none() {
+                continue;
+            }
+            // The length the row shows is the whole chain's, as play,
+            // preview and extraction join it, not the head piece's alone.
+            let inline_bytes = if !bank_backed && h2.is_none() && inline_bytes > 0 {
+                inline_bytes
+                    + chained_pieces(&pitch_range, &permutations, perm_index)
+                        .into_iter()
+                        .map(|piece| permutation_samples_len(&permutations, piece))
+                        .take_while(|&len| len > 0)
+                        .sum::<usize>()
+            } else {
+                inline_bytes
+            };
+            let kind = if bank_backed {
+                RowKind::Bank
+            } else if inline_bytes > 0 {
+                let (codec, channels, sample_rate) = permutation_inline_params(&root, &perm);
+                RowKind::InlinePermutation {
+                    codec,
+                    channels,
+                    sample_rate,
+                }
+            } else if let Some(h2) = h2 {
+                let lpi = permutation_lpi_index(&perm)
+                    .filter(|&index| !h2.entries(index).is_empty())
+                    .unwrap_or(ordinal);
+                RowKind::InlineH2 { lpi }
+            } else {
+                RowKind::Bank
+            };
+            ordinal += 1;
+            rows.push(SoundPermRow {
+                pitch_range: pr_name.clone(),
+                name,
+                pr_index,
+                perm_index,
+                kind,
+                gain_db: find_full_field_name(&perm, "gain").and_then(|full| perm.read_real(full)),
+                skip_fraction: find_full_field_name(&perm, "skip fraction")
+                    .and_then(|full| perm.read_real(full)),
+                inline_bytes,
+            });
+        }
+    }
+    rows
+}
+
+/// Halo 3-family tags can expose fields that resemble Halo 2's inline
+/// localization table. Only interpret that layout for an actual Halo 2 source;
+/// otherwise theoretical tag languages leak into FMOD bank extraction.
+pub(super) fn h2_sound_for_game(tag: &TagFile, game: Option<GameId>) -> Option<H2Sound> {
+    matches!(game, Some(GameId::Halo2))
+        .then(|| H2Sound::read(tag))
+        .flatten()
+}
+
+/// A `.sound` tag's `<tags root>`-relative path without extension (e.g.
+/// `.../tags/sound/dialog/.../ambush.sound` → `sound\dialog\...\ambush`), for
+/// building the FMOD subsound id. Backslash-normalized; the hash lowercases.
+pub(in crate::app::editor) fn sound_tag_rel(abs: &std::path::Path, tags_root: &std::path::Path) -> Option<String> {
+    let rel = abs.strip_prefix(tags_root).ok()?;
+    Some(tag_path::relative_tag_path(&rel.with_extension("")))
+}
+
+/// The engine's `fmod bank subsound id hash` for a Halo 3+ permutation row —
+/// the collision-free key that resolves to the exact intended variant. Needs the
+/// owning `.sound` tag's rel path (e.g. `sound\dialog\...\ambush`); returns
+/// `None` when it's unknown, and playback then falls back to leaf-name lookup.
+/// Folds in the pitch-range folder per the engine rule, and hashes the
+/// permutation's raw string-id (`row.name`) — matching the tool's own build.
+pub(super) fn row_bank_id(sound_rel: Option<&str>, multi_pr: bool, row: &SoundPermRow) -> Option<u32> {
+    let sound_rel = sound_rel?;
+    let pitch = blam_tags::audio::fmod_pitch_range_folder(&row.pitch_range, multi_pr);
+    Some(blam_tags::audio::fmod_bank_subsound_id_hash(
+        sound_rel, pitch, &row.name,
+    ))
+}
