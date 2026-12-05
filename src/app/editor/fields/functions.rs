@@ -536,7 +536,16 @@ impl InlineEditSession {
             input.pointer.primary_down() && input.pointer.press_origin().is_some_and(|origin| area.contains(origin))
         });
         if let Some(row) = ui.data(|data| data.get_temp::<egui::Id>(egui::Id::unique("drawing_function_row"))) {
-            ui.data_mut(|data| data.insert_temp(row.with("gesture_active"), dragging));
+            // Kept only while set: a row read back as not busy when absent, so an
+            // idle row leaves no entry behind in egui's never-evicted temp data.
+            let key = row.with("gesture_active");
+            ui.data_mut(|data| {
+                if dragging {
+                    data.insert_temp(key, true);
+                } else {
+                    data.remove::<bool>(key);
+                }
+            });
         }
         if dragging {
             let gesture = InlineFunctionGesture::continuing(self.previous.clone(), view.clone());
@@ -551,7 +560,14 @@ impl InlineEditSession {
                 H2ShaderParamOp::EditFunctionData { block_path: op.block_path, data: op.data }
             }));
         }
-        ui.data_mut(|data| data.insert_temp(self.id, (self.graph, self.point)));
+        // The first graph and point are what a missing entry reads as.
+        ui.data_mut(|data| {
+            if (self.graph, self.point) == (0, 0) {
+                data.remove::<(usize, usize)>(self.id);
+            } else {
+                data.insert_temp(self.id, (self.graph, self.point));
+            }
+        });
         if let Some(color) = color
             && let Some(paths) = view.edit.as_ref()
         {
@@ -1446,7 +1462,7 @@ mod tests {
         assert_eq!(block_path, path);
         let edited = TagFunctionEditor::from_function(h2_tag_function(data).unwrap());
         assert!((edited.curve_control_point(0, 0).unwrap().1 - 0.5).abs() < 0.01);
-        assert_eq!(selection, Some((0, 0)));
+        assert_eq!(selection.unwrap_or_default(), (0, 0), "the first point stays selected (stored as no entry)");
         assert_ne!(data_path_id(&view), data_path_id(&view.clone().with_edit(foundation_function_edit_paths("functions[1]/default function/data", FunctionEncoding::H2))));
     }
 

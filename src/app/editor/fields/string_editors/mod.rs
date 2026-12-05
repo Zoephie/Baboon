@@ -359,8 +359,15 @@ pub(in crate::app) fn draw_string_editor_row(
         edit.pending.extend(field_edit_ops(path, &text).pending);
     }
     ui.data_mut(|data| {
-        data.insert_temp(filter_id, filter);
-        data.insert_temp(was_open_id, popup_drawn);
+        // Kept only while the popup is open: opening clears the filter, and
+        // a closed row's entries would stay in egui's never-evicted temp data.
+        if popup_drawn {
+            data.insert_temp(filter_id, filter);
+            data.insert_temp(was_open_id, true);
+        } else {
+            data.remove::<String>(filter_id);
+            data.remove::<bool>(was_open_id);
+        }
         if can_group { data.insert_temp(grouping_id, grouped); }
     });
     if opened {
