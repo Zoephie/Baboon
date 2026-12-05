@@ -4,6 +4,8 @@ use super::*;
 
 mod h2;
 pub(in crate::app) use h2::*;
+mod classic_rows;
+use classic_rows::*;
 mod render_method;
 pub(in crate::app) use render_method::*;
 mod rows;
