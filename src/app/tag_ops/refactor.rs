@@ -728,14 +728,16 @@ pub(in crate::app) fn run_tag_rename_job_in(
     // Journalled like every bulk operation: a referrer or script that can't
     // be rewritten undoes the move.
     super::folder_merge_ops::run_reviewed_move(
-        &root,
+        RefactorSnapshot {
+            root: &root,
+            names,
+            game,
+            all_entries: all_entries_before,
+            reverse_dependencies: existing_reverse_dependencies,
+        },
         old_path,
         new_path,
         &label,
-        names,
-        game,
-        all_entries_before,
-        existing_reverse_dependencies,
         &super::folder_merge_ops::MergeContext::unreviewed().with_data(data),
         tx,
     )
@@ -1025,15 +1027,17 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
             }
             let context = merge_context.ok_or("Folder merging requires an interactive review")?;
             return super::folder_merge_ops::run(
-                &root,
+                RefactorSnapshot {
+                    root: &root,
+                    names,
+                    game,
+                    all_entries: existing_all_entries,
+                    reverse_dependencies: existing_reverse_dependencies,
+                },
                 source,
                 actual_destination,
                 move_folder,
                 label,
-                names,
-                game,
-                existing_all_entries,
-                existing_reverse_dependencies,
                 &context,
                 tx,
             );
@@ -1060,14 +1064,16 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
         let context =
             merge_context.unwrap_or_else(super::folder_merge_ops::MergeContext::unreviewed);
         return super::folder_merge_ops::run_reviewed_move(
-            &root,
+            RefactorSnapshot {
+                root: &root,
+                names,
+                game,
+                all_entries: existing_all_entries,
+                reverse_dependencies: existing_reverse_dependencies,
+            },
             source,
             destination,
             label,
-            names,
-            game,
-            existing_all_entries,
-            existing_reverse_dependencies,
             &context,
             tx,
         );

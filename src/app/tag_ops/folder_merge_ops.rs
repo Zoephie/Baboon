@@ -119,31 +119,16 @@ fn references(
 /// Kept separate from the legacy rename path: renaming into an existing folder
 /// still reports a name error, while Move and Copy explicitly merge.
 pub(in crate::app) fn run(
-    root: &Path,
+    snapshot: RefactorSnapshot<'_>,
     source: PathBuf,
     destination: PathBuf,
     moving: bool,
     label: &str,
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    previous_entries: Vec<TagEntry>,
-    previous_index: Option<ReverseDependencyIndex>,
     context: &MergeContext,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
-    run_many(
-        root,
-        &[(source, destination)],
-        moving,
-        label,
-        names,
-        game,
-        previous_entries,
-        previous_index,
-        context,
-        tx,
-        false,
-    )
+    // What `run_many` does for a batch that is not an item review.
+    run_batch(snapshot, &[(source, destination)], moving, label, context, tx, BatchMode::Summary)
 }
 
 pub(in crate::app) fn run_many(
@@ -168,14 +153,16 @@ pub(in crate::app) fn run_many(
         (false, _) => BatchMode::Summary,
     };
     run_batch(
-        root,
+        RefactorSnapshot {
+            root,
+            names,
+            game,
+            all_entries: previous_entries,
+            reverse_dependencies: previous_index,
+        },
         roots,
         moving,
         label,
-        names,
-        game,
-        previous_entries,
-        previous_index,
         context,
         tx,
         mode,
@@ -211,14 +198,16 @@ pub(in crate::app) fn run_renames(
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
     run_batch(
-        root,
+        RefactorSnapshot {
+            root,
+            names,
+            game,
+            all_entries: previous_entries,
+            reverse_dependencies: previous_index,
+        },
         roots,
         true,
         "Renaming Items",
-        names,
-        game,
-        previous_entries,
-        previous_index,
         context,
         tx,
         BatchMode::Renaming { same_folder: true },
@@ -228,29 +217,20 @@ pub(in crate::app) fn run_renames(
 /// A single tag or folder Move or Rename, already chosen by the user: no
 /// review, collision-strict, and journalled like every bulk operation, so a
 /// failed reference or script rewrite undoes the whole move.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn run_reviewed_move(
-    root: &Path,
+    snapshot: RefactorSnapshot<'_>,
     source: PathBuf,
     destination: PathBuf,
     label: &str,
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    previous_entries: Vec<TagEntry>,
-    previous_index: Option<ReverseDependencyIndex>,
     context: &MergeContext,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
     let same_folder = source.parent() == destination.parent();
     run_batch(
-        root,
+        snapshot,
         &[(source, destination)],
         true,
         label,
-        names,
-        game,
-        previous_entries,
-        previous_index,
         context,
         tx,
         BatchMode::Renaming { same_folder },
@@ -360,18 +340,21 @@ fn inside_root<'a>(root: &Path, path: &'a Path) -> &'a Path {
 }
 
 fn run_batch(
-    root: &Path,
+    snapshot: RefactorSnapshot<'_>,
     roots: &[(PathBuf, PathBuf)],
     moving: bool,
     label: &str,
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    mut previous_entries: Vec<TagEntry>,
-    previous_index: Option<ReverseDependencyIndex>,
     context: &MergeContext,
     tx: &Sender<WorkerMessage>,
     mode: BatchMode,
 ) -> Result<FolderRefactorFinished, String> {
+    let RefactorSnapshot {
+        root,
+        names,
+        game,
+        all_entries: mut previous_entries,
+        reverse_dependencies: previous_index,
+    } = snapshot;
     let renaming = matches!(mode, BatchMode::Renaming { .. });
     let same_folder = matches!(mode, BatchMode::Renaming { same_folder: true });
     let (source, destination) = roots.first().cloned().ok_or("No items selected")?;
@@ -1151,16 +1134,20 @@ mod tests {
         let kit = kit();
         let (tx, _rx) = mpsc::channel();
         let outside = kit.base.join("outside");
+        let root = kit.root.clone();
+        let names = kit.names();
         let error = run(
-            &kit.root.clone(),
+            RefactorSnapshot {
+                root: &root,
+                names: &names,
+                game: Some(GameId::Halo3),
+                all_entries: kit.entries(),
+                reverse_dependencies: Some(kit.index()),
+            },
             kit.path("objects/props"),
             outside.clone(),
             false,
             "Copying props",
-            &kit.names(),
-            Some(GameId::Halo3),
-            kit.entries(),
-            Some(kit.index()),
             &MergeContext {
                 recovery: Err("no recovery needed".into()),
                 control: Arc::new(MergeControl::default()),
@@ -1187,16 +1174,20 @@ mod tests {
                 }
             }
         });
+        let root = kit.root.clone();
+        let names = kit.names();
         let result = run(
-            &kit.root.clone(),
+            RefactorSnapshot {
+                root: &root,
+                names: &names,
+                game: Some(GameId::Halo3),
+                all_entries: kit.entries(),
+                reverse_dependencies: Some(kit.index()),
+            },
             kit.path("objects/props"),
             kit.path("levels/props"),
             moving,
             "Merging props",
-            &kit.names(),
-            Some(GameId::Halo3),
-            kit.entries(),
-            Some(kit.index()),
             &MergeContext {
                 recovery: Ok((
                     kit.base.join("recovery"),
