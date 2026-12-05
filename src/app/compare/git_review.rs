@@ -50,15 +50,6 @@ pub(in crate::app) enum GitReviewSelection {
 
 
 #[derive(Clone, Debug)]
-pub(in crate::app) struct GitReviewCommit {
-    pub(in crate::app) hash: String,
-    pub(in crate::app) short_hash: String,
-    pub(in crate::app) author: String,
-    pub(in crate::app) date: String,
-    pub(in crate::app) subject: String,
-}
-
-#[derive(Clone, Debug)]
 pub(in crate::app) struct GitReviewFile {
     pub(in crate::app) status: String,
     pub(in crate::app) path: String,
@@ -99,101 +90,6 @@ pub(in crate::app) struct GitReviewState {
     pub(in crate::app) background: bool,
 }
 
-/// Why Git could not be started, in words a user can act on.
-pub(in crate::app) fn explain_git_launch_error(error: &std::io::Error) -> String {
-    if error.kind() == std::io::ErrorKind::NotFound {
-        "Git isn't installed, or Baboon can't find it. Git must be installed on its \
-         own: GitHub Desktop keeps a private copy of Git that other programs can't \
-         use. Install Git from git-scm.com, then restart Baboon."
-            .to_owned()
-    } else {
-        format!("Could not run Git: {error}")
-    }
-}
-
-/// Git's own error, explained where it is one users meet setting a kit up.
-///
-/// Git refuses a repository whose folder belongs to another user account
-/// ("dubious ownership"), which is common for kits under Program Files, or
-/// on another drive. Git's message names the fix but buries it.
-pub(in crate::app) fn explain_git_error(message: &str) -> String {
-    if message.contains("dubious ownership") {
-        let reason = "the folder belongs to another user account";
-        let folder = message
-            .split_once("repository at '")
-            .and_then(|(_, rest)| rest.split_once('\''))
-            .map(|(folder, _)| folder);
-        return match folder {
-            Some(folder) => format!(
-                "Git won't open the repository at {folder} because {reason}. If you \
-                 trust it, run this in a terminal, then refresh:\n\n\
-                 git config --global --add safe.directory \"{folder}\""
-            ),
-            None => format!("Git won't open this repository because {reason}.\n\n{message}"),
-        };
-    }
-    if message.contains("not a git repository") {
-        return "No Git repository was found in this kit's folders or any folder \
-                above them."
-            .to_owned();
-    }
-    message.to_owned()
-}
-
-/// Git's output, with launch failures and errors explained. Every Git call
-/// in Compare and Git Review goes through here or [`git_succeeds`], so they
-/// all read paths unquoted and explain failures the same way.
-pub(super) fn git_output(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    git_output_with_index(root, args, None)
-}
-
-/// Whether Git answers yes: for questions such as `cat-file -e`, whose
-/// failure is an answer rather than an error. Only a Git that cannot run is
-/// an error.
-pub(super) fn git_succeeds(root: &Path, args: &[&str]) -> Result<bool, String> {
-    let status = background_command("git")
-        .arg("-C")
-        .arg(root)
-        .args(["-c", "core.quotePath=false"])
-        .args(args)
-        .output()
-        .map_err(|error| explain_git_launch_error(&error))?
-        .status;
-    Ok(status.success())
-}
-
-/// Git, optionally reading and writing `index` in place of the
-/// repository's own staging area.
-fn git_output_with_index(root: &Path, args: &[&str], index: Option<&Path>) -> Result<Vec<u8>, String> {
-    let mut command = background_command("git");
-    if let Some(index) = index {
-        command.env("GIT_INDEX_FILE", index);
-    }
-    let output = command
-        .arg("-C")
-        .arg(root)
-        // Paths as they are, not C-quoted: otherwise a folder named outside
-        // plain ASCII ("Hálo") prints quoted and escaped and matches no tag.
-        .args(["-c", "core.quotePath=false"])
-        // Plain text whatever the user's colour settings: `always` colours
-        // even through a pipe, and the escapes would land in every parsed
-        // status letter and path.
-        .args(["-c", "color.ui=never", "-c", "color.status=never", "-c", "color.diff=never"])
-        .args(args)
-        .output()
-        .map_err(|error| explain_git_launch_error(&error))?;
-    if output.status.success() {
-        Ok(output.stdout)
-    } else {
-        let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        Err(if message.is_empty() {
-            format!("Git exited with {}", output.status)
-        } else {
-            explain_git_error(&message)
-        })
-    }
-}
-
 /// Where the kit's tags folder sits in its repository, as Git names it:
 /// `monaco/tags/` for a repository two folders up, empty when the tags
 /// folder is the repository's top.
@@ -232,14 +128,6 @@ fn kit_file_path(source_root: &Path, tags_prefix: &str, git_path: &str) -> Optio
     path_in_tags_folder(git_path, tags_prefix).map(|rest| git_worktree_path(source_root, rest))
 }
 
-fn git_text(root: &Path, args: &[&str]) -> Result<String, String> {
-    git_output(root, args).map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
-}
-
-fn git_text_untrimmed(root: &Path, args: &[&str]) -> Result<String, String> {
-    git_output(root, args).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-}
-
 /// The group a changed file is a tag of, by what the kit's game names its
 /// extension: `.shader` is a different group in Halo CE, Halo 2 and Halo 3.
 /// `None` for a file that isn't a tag of this game.
@@ -248,21 +136,6 @@ fn tag_group_for_path(path: &str, groups: &GroupHierarchy) -> Option<u32> {
         .extension()
         .and_then(|extension| extension.to_str())
         .and_then(|extension| groups.group_named(extension))
-}
-
-fn parse_commits(text: &str) -> Vec<GitReviewCommit> {
-    text.lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(5, '\t');
-            Some(GitReviewCommit {
-                hash: fields.next()?.to_owned(),
-                short_hash: fields.next()?.to_owned(),
-                date: fields.next()?.to_owned(),
-                author: fields.next()?.to_owned(),
-                subject: fields.next()?.to_owned(),
-            })
-        })
-        .collect()
 }
 
 fn parse_name_status(text: &str, groups: &GroupHierarchy) -> Vec<GitReviewFile> {

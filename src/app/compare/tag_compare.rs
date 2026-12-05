@@ -2,7 +2,6 @@
 
 use super::*;
 use std::path::{Path, PathBuf};
-use crate::app::compare::git_review::{git_output, git_succeeds};
 
 /// `text`, cut from the start with an ellipsis until `measure` says it fits.
 pub(in crate::app) fn truncate_start(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String {
@@ -194,92 +193,6 @@ fn matching_tag_path(current_key: &str, current_root: &Path, other_root: &Path) 
     let current = file_key_path(current_key)?;
     let relative = current.strip_prefix(current_root).ok()?;
     Some(other_root.join(relative))
-}
-
-fn git_relative_tag_path(kit_root: &Path, tag_path: &Path) -> Result<String, String> {
-    let root_output = background_command("git")
-        .arg("-C")
-        .arg(kit_root)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .map_err(|error| crate::app::compare::git_review::explain_git_launch_error(&error))?;
-    if !root_output.status.success() {
-        return Err(crate::app::compare::git_review::explain_git_error(
-            String::from_utf8_lossy(&root_output.stderr).trim(),
-        ));
-    }
-    let repo_root = PathBuf::from(String::from_utf8_lossy(&root_output.stdout).trim());
-    let repo_root = repo_root
-        .canonicalize()
-        .map_err(|error| format!("Could not resolve Git repository path: {error}"))?;
-    // A deleted tag kept open with its Missing banner is exactly when its
-    // committed copy matters, so a missing file is resolved by its folder.
-    let tag_path = match tag_path.canonicalize() {
-        Ok(path) => path,
-        Err(error) => match (tag_path.parent(), tag_path.file_name()) {
-            (Some(folder), Some(name)) => folder
-                .canonicalize()
-                .map(|folder| folder.join(name))
-                .map_err(|_| format!("Could not resolve current tag path: {error}"))?,
-            _ => return Err(format!("Could not resolve current tag path: {error}")),
-        },
-    };
-    let relative = tag_path
-        .strip_prefix(&repo_root)
-        .map_err(|_| "The current tag is outside this editing kit's Git repository.".to_owned())?;
-    let relative = relative
-        .components()
-        .map(|component| component.as_os_str().to_str())
-        .collect::<Option<Vec<_>>>()
-        .ok_or("Git cannot address a tag path containing invalid Unicode.")?
-        .join("/");
-    Ok(relative)
-}
-
-fn git_tag_bytes(kit_root: &Path, tag_path: &Path, revision: &str) -> Result<Vec<u8>, String> {
-    git_object_bytes(kit_root, &git_relative_tag_path(kit_root, tag_path)?, revision)
-}
-
-/// The bytes of `relative` (a path from the repository's top) at `revision`.
-fn git_object_bytes(kit_root: &Path, relative: &str, revision: &str) -> Result<Vec<u8>, String> {
-    if revision != "HEAD"
-        && (revision.len() < 40
-            || revision.len() > 64
-            || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    {
-        return Err("Invalid Git commit selection.".to_owned());
-    }
-    git_output(kit_root, &["show", &format!("{revision}:{relative}")])
-        .map_err(|error| format!("Could not read this tag from Git {revision}: {error}"))
-}
-
-fn git_commit_parent(kit_root: &Path, revision: &str) -> Result<Option<String>, String> {
-    let output = git_output(kit_root, &["rev-list", "--parents", "-n", "1", revision])
-        .map_err(|error| format!("Could not read the selected commit's parent: {error}"))?;
-    Ok(String::from_utf8_lossy(&output)
-        .split_whitespace()
-        .nth(1)
-        .map(str::to_owned))
-}
-
-/// [`git_tag_bytes`], or `None` where `revision` has no such file. The
-/// comparison resolves the path once and calls the object form instead.
-#[cfg(test)]
-fn git_tag_bytes_if_present(
-    kit_root: &Path,
-    tag_path: &Path,
-    revision: &str,
-) -> Result<Option<Vec<u8>>, String> {
-    git_object_bytes_if_present(kit_root, &git_relative_tag_path(kit_root, tag_path)?, revision)
-}
-
-/// [`git_object_bytes`], or `None` where `revision` has no such file.
-fn git_object_bytes_if_present(kit_root: &Path, relative: &str, revision: &str) -> Result<Option<Vec<u8>>, String> {
-    let object = format!("{revision}:{relative}");
-    if !git_succeeds(kit_root, &["cat-file", "-e", &object])? {
-        return Ok(None);
-    }
-    git_object_bytes(kit_root, relative, revision).map(Some)
 }
 
 const GIT_HISTORY_PAGE: usize = 10;

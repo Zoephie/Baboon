@@ -7,6 +7,8 @@ use crate::app::kits::{EditingKitValidationCache, Kit, KitId};
 use crate::core::document::value::append_field_path;
 use crate::app::browser::native_display_path;
 
+pub(in crate::app) mod git;
+pub(in crate::app) use git::*;
 pub(in crate::app) mod git_review;
 pub(in crate::app) use git_review::*;
 pub(in crate::app) mod git_review_window;
