@@ -100,7 +100,7 @@ pub(in crate::app) fn pasted_function_shape(
     } else {
         // A constant H3+ function exposes only one active color, but its
         // configured output can still hold additional stops used after paste.
-        for index in 0..color_graph_slots(destination.color_graph_type()).len() {
+        for index in 0..blam_tags::tag_function::editor::color_slots(destination.color_graph_type()).len() {
             pasted
                 .set_color(index, destination.get_color(index)?)
                 .ok()?;
@@ -1147,26 +1147,11 @@ fn build_function_output_preview_mesh(
     mesh
 }
 
-/// The engine stores color stops at non-contiguous slots in the header
-/// colors[4] array, defined by the IDA remap table `byte_140CDE670`:
-///   0:[0,0,0,0]  1:[0,3,0,0]  2:[0,1,3,0]  3:[0,1,2,3]
-/// Empirically verified from real tag data: TwoColor uses slots [0,3]
-/// (colors[1] and colors[2] are always zero for TwoColor).
-pub(in crate::app) fn color_graph_slots(cgt: ColorGraphType) -> &'static [usize] {
-    match cgt {
-        ColorGraphType::Scalar => &[],
-        ColorGraphType::OneColor => &[0],
-        ColorGraphType::TwoColor => &[0, 3],
-        ColorGraphType::ThreeColor => &[0, 1, 3],
-        ColorGraphType::FourColor => &[0, 1, 2, 3],
-    }
-}
-
 pub(in crate::app) fn function_color_stops(function: &TagFunction) -> Vec<Color32> {
     let mut stops: Vec<Color32> = match function {
         TagFunction::Blob(blob) => {
             let header = blob.header();
-            color_graph_slots(header.color_graph_type)
+            blam_tags::tag_function::editor::color_slots(header.color_graph_type)
                 .iter()
                 .map(|&i| color32_from_argb(header.colors()[i]))
                 .collect()
