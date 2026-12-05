@@ -83,7 +83,7 @@ pub(in crate::app) fn draw_shader_editor_model(
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.set_width(shader_grid_width(ui));
-    set_shader_grid_template_strip(ui.ctx(), model.has_template_marks());
+    set_shader_grid_template_strip(ui.ctx(), model.has_template_marks);
     for row in &model.top_rows {
         draw_shader_grid_row(ui, row, 0, color_popup, function_popup, edit);
     }
@@ -103,7 +103,9 @@ pub(in crate::app) fn draw_shader_editor_model(
                         color: None,
                     },
                     parameter_type: Some("string id".to_owned()),
-                    is_overridden: true,
+                    // Its own only when the shader names a material; unset,
+                    // it shows the default (or the template's) as inherited.
+                    is_overridden: material.set,
                     function: None,
                     edit: Some(ShaderRowEdit {
                         path: material.edit_path.clone(),
@@ -113,7 +115,10 @@ pub(in crate::app) fn draw_shader_editor_model(
                     context_menu: None,
                     create_anim_op: None,
                     constant_function_view: None,
-                    template: material.inherited.is_some().then(|| RowTemplate { supplies: true, ..RowTemplate::default() }),
+                    // The green mark says the template's material applies,
+                    // which it does only while the shader names none.
+                    template: (material.inherited.is_some() && !material.set)
+                        .then(|| RowTemplate { supplies: true, ..RowTemplate::default() }),
                 };
                 draw_shader_grid_row(ui, &material_row, 0, color_popup, function_popup, edit);
             }
@@ -196,11 +201,15 @@ pub(in crate::app) fn draw_shader_editor_model(
         });
     }
 
-    for (section_index, section) in model.sections.iter().enumerate() {
+    // Sections are keyed by their category title, not their position: the
+    // set of sections changes as options are picked and unused parameters
+    // come and go, and a position would hand one section's collapse state
+    // and widget ids to its neighbour.
+    for section in &model.sections {
         draw_shader_section(
             ui,
             &section.title,
-            ("parameters", section_index),
+            ("parameters", section.title.as_str()),
             edit,
             |ui, edit| {
                 // Scoped per section: every row's widget ids key off its label, and
@@ -209,7 +218,7 @@ pub(in crate::app) fn draw_shader_editor_model(
                 // parameter name. Without this scope those rows share egui ids and
                 // their hover/drag state cross-wires (the debug build paints the
                 // "first use of widget ID" clash warning right on the grid).
-                ui.push_id(("shader_section", section_index), |ui| {
+                ui.push_id(("shader_section", section.title.as_str()), |ui| {
                     if !section.option_name.is_empty() {
                         let option_row = ShaderGridRow {
                             label: "selected option".to_owned(),
@@ -379,7 +388,7 @@ pub(in crate::app) fn draw_shader_category_row(
     // Classic marks the Default cell; Simplified the strip left of the
     // option, while the category takes the template's or it locks it.
     let mark = category.template.as_ref().filter(|mark| !simplified || mark.locked || unset);
-    draw_template_mark(ui, default_rect, mark, ("category", category.index));
+    draw_template_mark(ui, default_rect, mark, category.selected != -1, ("category", category.index));
     draw_lock_toggle(ui, label_rect, category.template.as_ref(), edit, &category.name);
 
     let locked = category.template.as_ref().is_some_and(|template| template.locked);
@@ -393,13 +402,21 @@ pub(in crate::app) fn draw_shader_category_row(
     let selected_index = category.selected_option();
     let editable = edit.editable && category.edit_path.is_some() && !locked;
     if simplified && !unset {
-        let hover = if category.template.as_ref().is_some_and(|mark| mark.supplies) {
-            format!("Default (from template): {default_text}")
-        } else {
-            format!("Default: {default_text}")
-        };
-        ui.interact(combo_rect, ui.make_persistent_id(("shader_category_default_hover", category.index)), Sense::hover())
-            .on_hover_text(hover);
+        // The text is built only while hovered: this runs every frame for
+        // every set category.
+        let response = ui.interact(
+            combo_rect,
+            ui.make_persistent_id(("shader_category_default_hover", category.index)),
+            Sense::hover(),
+        );
+        if response.hovered() {
+            let hover = if category.template.as_ref().is_some_and(|mark| mark.supplies) {
+                format!("Default (from template): {default_text}")
+            } else {
+                format!("Default: {default_text}")
+            };
+            response.on_hover_text(hover);
+        }
     }
     // Classic asks for Override Default first; Simplified shows the option
     // it builds with, dimmed, ready to change.
@@ -773,7 +790,7 @@ pub(super) fn draw_shader_grid_cell_with_icon(
         let swatch_response = ui
             .interact(
                 swatch_rect,
-                ui.make_persistent_id(format!("shader_color:{id_source}:{}", cell.text)),
+                ui.make_persistent_id(("shader_color", id_source)),
                 Sense::click(),
             )
             .on_hover_text("Click to show Foundation color values");

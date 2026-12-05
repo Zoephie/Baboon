@@ -43,8 +43,9 @@ fn function_type_index(kind: MaterialFunctionType) -> i32 {
 struct Parameter {
     index: usize,
     parsed: blam_tags::material::MaterialParameter,
-    /// `display name`, `display group` and `display help text`: the shader's
-    /// labels for it. Empty on a material's own copies.
+    /// `display name` and `display group`: the shader's labels for it. Empty
+    /// on a material's own copies. (Its `display help text` and display
+    /// range are not read.)
     display_name: String,
     display_group: String,
 }
@@ -209,7 +210,9 @@ pub(in crate::app) fn build_material_tag_editor_model(
         },
         custom_fog_setting_index: empty_shader_grid_row(),
         sort_layer: empty_shader_grid_row(),
-    })
+        has_template_marks: false,
+    }
+    .with_template_marks())
 }
 
 /// The `material shader` reference: what the material is, so it is edited
@@ -244,6 +247,15 @@ fn material_shader_row(shader_path: &str) -> ShaderGridRow {
         constant_function_view: None,
         template: None,
     }
+}
+
+/// The reference a bitmap row's edit box holds: an override's own, even
+/// when that is none (it may set only a path, or name a tag by id), and the
+/// shader's default only where there is no override. Falling back to the
+/// default for an empty override would show, preview and open a bitmap the
+/// override does not hold.
+fn edited_reference<'a>(own: Option<Option<&'a str>>, default: Option<&'a str>) -> Option<&'a str> {
+    own.unwrap_or(default)
 }
 
 /// A reference as the grid commits it: `path.extension`, or `NONE` for none.
@@ -574,8 +586,7 @@ fn value_row(
                 // With its extension, as the render method grid's bitmap rows
                 // write it: a bare path is not a reference the applier takes.
                 current: reference_input(
-                    own.and_then(|own| own.parsed.bitmap.as_deref())
-                        .or(default.bitmap.as_deref()),
+                    edited_reference(own.map(|own| own.parsed.bitmap.as_deref()), default.bitmap.as_deref()),
                     "bitmap",
                 ),
                 kind: ShaderRowEditKind::BitmapRef {
@@ -722,6 +733,14 @@ fn flags_mask(value: Option<TagFieldData>) -> Option<u64> {
     })
 }
 
+/// A material property row has no shader default to compare with: an
+/// empty default cell read as a value it differed from, so every property
+/// showed as modified.
+fn without_default(mut row: ShaderGridRow) -> ShaderGridRow {
+    row.default_cell = None;
+    row
+}
+
 /// The material's own fields, under its parameters.
 fn property_rows(root: &TagStruct<'_>) -> Vec<ShaderGridRow> {
     let mut rows = Vec::new();
@@ -731,8 +750,10 @@ fn property_rows(root: &TagStruct<'_>) -> Vec<ShaderGridRow> {
         match field.options() {
             Some(blam_tags::TagOptions::Enum { names, current }) => {
                 let options: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
-                let current = current.unwrap_or(0).max(0) as usize;
-                rows.push(shader_enum_value_row(clean_field_name(name), String::new(), current, options, path));
+                // A value that didn't read names no option; -1 shows that
+                // rather than option 0's name.
+                let current = current.unwrap_or(-1);
+                rows.push(without_default(shader_enum_value_row(clean_field_name(name), String::new(), current, options, path)));
             }
             Some(blam_tags::TagOptions::Flags(options)) => {
                 // The stored mask, unnamed bits included: a click writes
@@ -742,7 +763,7 @@ fn property_rows(root: &TagStruct<'_>) -> Vec<ShaderGridRow> {
                     options
                         .iter()
                         .filter(|option| option.is_set)
-                        .fold(0u64, |mask, option| mask | (1u64 << option.bit))
+                        .fold(0u64, |mask, option| mask | 1u64.checked_shl(option.bit).unwrap_or(0))
                 });
                 let labels: Vec<String> = options.iter().map(|option| option.name.to_owned()).collect();
                 let mut row = shader_plain_value_row(
@@ -753,7 +774,7 @@ fn property_rows(root: &TagStruct<'_>) -> Vec<ShaderGridRow> {
                 );
                 row.is_overridden = true;
                 row.edit = Some(ShaderRowEdit { path, current: raw.to_string(), kind: ShaderRowEditKind::Flags(labels) });
-                rows.push(row);
+                rows.push(without_default(row));
             }
             None => match field.value() {
                 Some(TagFieldData::Real(value)) => {
@@ -766,7 +787,7 @@ fn property_rows(root: &TagStruct<'_>) -> Vec<ShaderGridRow> {
                     );
                     row.is_overridden = true;
                     row.edit = Some(ShaderRowEdit { path, current, kind: ShaderRowEditKind::Scalar });
-                    rows.push(row);
+                    rows.push(without_default(row));
                 }
                 Some(TagFieldData::StringId(_)) => {
                     let current = root.read_string_id(name).unwrap_or_default();
@@ -778,7 +799,7 @@ fn property_rows(root: &TagStruct<'_>) -> Vec<ShaderGridRow> {
                     );
                     row.is_overridden = true;
                     row.edit = Some(ShaderRowEdit { path, current, kind: ShaderRowEditKind::StringId });
-                    rows.push(row);
+                    rows.push(without_default(row));
                 }
                 _ => {}
             },
@@ -869,6 +890,13 @@ mod tests {
 
     /// The grid's reference edits carry the extension the reference parser
     /// needs, as the render method grid's do.
+    #[test]
+    fn an_override_with_no_bitmap_of_its_own_does_not_show_the_defaults() {
+        assert_eq!(edited_reference(Some(None), Some("textures\\default")), None);
+        assert_eq!(edited_reference(Some(Some("textures\\own")), Some("textures\\default")), Some("textures\\own"));
+        assert_eq!(edited_reference(None, Some("textures\\default")), Some("textures\\default"));
+    }
+
     #[test]
     fn material_reference_edits_carry_their_extension() {
         let row = material_shader_row("shaders\\lit");

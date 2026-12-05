@@ -191,6 +191,29 @@ fn function_segment_points(
     )
 }
 
+/// The segment a click selected, with how many segments its graph had then.
+/// Adding or deleting a point, a retype, an undo or a paste changes that
+/// count, and the index would name another segment (or one past the end), so
+/// the selection holds only while the count is unchanged.
+#[derive(Clone, Copy)]
+struct SelectedSegment {
+    graph: usize,
+    segment: usize,
+    segments: Option<usize>,
+}
+
+impl SelectedSegment {
+    fn new(editor: &TagFunctionEditor, (graph, segment): (usize, usize)) -> Self {
+        Self { graph, segment, segments: editor.curve_segment_count(graph) }
+    }
+
+    /// The `(graph, segment)` selected, while the graph still has the
+    /// segments it had when it was selected.
+    fn still_in(self, editor: &TagFunctionEditor) -> Option<(usize, usize)> {
+        (editor.curve_segment_count(self.graph) == self.segments).then_some((self.graph, self.segment))
+    }
+}
+
 fn hit_function_segment(
     editor: &TagFunctionEditor,
     pos: egui::Pos2,
@@ -199,7 +222,11 @@ fn hit_function_segment(
     let mut closest = None;
     for graph in 0..editor.graph_count() {
         for segment in 0..editor.curve_segment_count(graph).unwrap_or(0) {
-            let points = function_segment_points(editor, graph, segment, to_screen)?;
+            // A segment whose control points don't resolve is just not hit;
+            // the hits already found on other segments and graphs still count.
+            let Some(points) = function_segment_points(editor, graph, segment, to_screen) else {
+                continue;
+            };
             for pair in points.windows(2) {
                 let delta = pair[1] - pair[0];
                 let t = if delta.length_sq() > 0.0 {
@@ -433,7 +460,8 @@ pub(super) fn draw_foundation_graph_with_preview(
         ui.data_mut(|data| data.insert_temp(menu_position_id, pos));
     }
     if response.secondary_clicked() || (response.clicked() && hovered_segment.is_some()) {
-        ui.data_mut(|data| data.insert_temp(segment_id, hovered_segment));
+        let selection = hovered_segment.map(|segment| SelectedSegment::new(editor, segment));
+        ui.data_mut(|data| data.insert_temp(segment_id, selection));
         if let Some((graph, _)) = hovered_segment {
             *selected_graph = graph;
             *selected_point = (*selected_point).min(
@@ -445,8 +473,9 @@ pub(super) fn draw_foundation_graph_with_preview(
         }
     }
     let selected_segment = ui
-        .data(|data| data.get_temp::<Option<(usize, usize)>>(segment_id))
-        .flatten();
+        .data(|data| data.get_temp::<Option<SelectedSegment>>(segment_id))
+        .flatten()
+        .and_then(|selection| selection.still_in(editor));
     let modifiers = ui.input(|input| input.modifiers);
     if editable && editor.master_type() == EngineMasterType::Curve && !exclusion_captured {
         let hit_points = curve_points(editor);
@@ -574,7 +603,10 @@ pub(super) fn draw_foundation_graph_with_preview(
                 );
             }
         }
+        // A text box with focus (Input, Range, X, Y...) reads Backspace too
+        // without consuming it: the key is its, not a point delete.
         if response.hovered()
+            && !ui.ctx().egui_wants_keyboard_input()
             && editor.curve_points_are_editable_structure()
             && ui.input(|input| {
                 input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace)
@@ -607,19 +639,18 @@ pub(super) fn draw_foundation_graph_with_preview(
             .as_ref()
             .and_then(|source| pasted_function_shape(source, editor));
         let paste = ui.add_enabled(editable && pasted.is_some(), egui::Button::new("Paste Shape"));
-        if paste.on_hover_text(if !editable {
-                    "This function is read-only"
-                } else if clipboard.is_none() {
-                    "Copy a function first"
-                } else {
-                    "Paste the function shape, preserving this output type and its colors or scalar bounds. Halo 2 and H3+ shapes use different formats."
+        if paste.on_hover_text(match &clipboard {
+                    _ if !editable => "This function is read-only",
+                    None => "Copy a function first",
+                    Some(source) if pasted.is_none() => paste_shape_refusal(source, editor),
+                    Some(_) => "Paste the function shape, preserving this output type and its colors or scalar bounds.",
                 }).clicked() {
                     if let Some(pasted) = pasted {
                         changed |= editor.to_bytes() != pasted.to_bytes();
                         *editor = pasted;
                         *selected_graph = 0;
                         *selected_point = 0;
-                        ui.data_mut(|data| data.insert_temp(segment_id, None::<(usize, usize)>));
+                        ui.data_mut(|data| data.insert_temp(segment_id, None::<SelectedSegment>));
                     }
                     close_menu(ui);
                 }
@@ -1282,6 +1313,16 @@ pub(in crate::app) struct FunctionView {
     pub(in crate::app) color_types: ColorTypeChoices,
 }
 
+/// Why the copied shape can't be pasted onto `editor`, said as Paste
+/// Function says it, rather than blaming the formats for every refusal.
+fn paste_shape_refusal(source: &TagFunction, editor: &TagFunctionEditor) -> &'static str {
+    if source.encoding() != editor.function().encoding() {
+        "Halo 2 and Halo 3+ functions use different formats"
+    } else {
+        "The copied function's graph doesn't fit this function"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1806,6 +1847,20 @@ mod tests {
             .collect()
     }
 
+    /// A selected segment holds only while its graph keeps the segments it
+    /// had: a point added since makes the index name another segment.
+    #[test]
+    fn a_selected_segment_lapses_once_a_point_is_added() {
+        let mut editor =
+            TagFunctionEditor::parse(&decode_hex(&constant_function_hex(0.0)).unwrap()).unwrap();
+        editor.set_master_type(EngineMasterType::Curve).unwrap();
+        editor.insert_curve_point(0, 0.5).unwrap();
+        let selection = SelectedSegment::new(&editor, (0, 1));
+        assert_eq!(selection.still_in(&editor), Some((0, 1)));
+        editor.insert_curve_point(0, 0.25).unwrap();
+        assert_eq!(selection.still_in(&editor), None);
+    }
+
     #[test]
     fn delete_point_from_the_menu_removes_the_point_that_was_right_clicked() {
         let ctx = egui::Context::default();
@@ -2060,12 +2115,15 @@ mod tests {
         for encoding in [FunctionEncoding::H2, FunctionEncoding::Blob] {
             let mut source = scalar_editor(encoding);
             if encoding == FunctionEncoding::H2 { source.set_function_type(FunctionType::Spline).unwrap(); }
-            else {
-                source.set_master_type(EngineMasterType::Curve).unwrap();
-                source.set_curve_segment_type(0, 0, CurveSegmentType::Spline).unwrap();
-            }
+            else { source.set_master_type(EngineMasterType::Curve).unwrap(); }
             source.set_ranged(true).unwrap();
+            // Both graphs become splines (two ends, two handles), so the
+            // range graph has the same four points to copy as the first.
+            if encoding == FunctionEncoding::Blob {
+                for graph in 0..2 { source.set_curve_segment_type(graph, 0, CurveSegmentType::Spline).unwrap(); }
+            }
             for graph in 0..2 {
+                assert_eq!(source.curve_control_point_count(graph), Some(4), "{encoding:?} graph {graph}");
                 for (point, value) in [(0.0, 0.2), (0.3, 0.9), (0.7, 0.1), (1.0, 0.8)].into_iter().enumerate() {
                     source.set_curve_control_point(graph, point, value).unwrap();
                 }

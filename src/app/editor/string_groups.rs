@@ -25,7 +25,9 @@ pub(in crate::app) fn group_string_ids<'a>(
             members.entry(prefix).or_default().push(index);
         }
     }
-    let mut groups = Vec::new();
+    // Sorted by keys that borrow the ids: a label is built only for a
+    // prefix group, which needs one anyway.
+    let mut groups: Vec<(&str, StringIdGroup)> = Vec::new();
     for (prefix, indices) in &members {
         if indices.len() < 2 {
             continue;
@@ -33,7 +35,7 @@ pub(in crate::app) fn group_string_ids<'a>(
         let mut indices = indices.clone();
         indices.sort_by(|a, b| ids[*a].cmp(ids[*b]));
         groups.push((
-            (*prefix).to_owned(),
+            *prefix,
             StringIdGroup::Prefix {
                 prefix: (*prefix).to_owned(),
                 indices,
@@ -47,9 +49,9 @@ pub(in crate::app) fn group_string_ids<'a>(
         {
             continue;
         }
-        groups.push(((*id).to_owned(), StringIdGroup::Entry(index)));
+        groups.push((*id, StringIdGroup::Entry(index)));
     }
-    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    groups.sort_by_key(|group| group.0);
     groups.into_iter().map(|(_, group)| group).collect()
 }
 

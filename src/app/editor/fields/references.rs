@@ -189,8 +189,8 @@ fn tag_reference_picker_matches<'m>(
     &matches.groups
 }
 
-/// [`reference_target_missing`], answered from egui memory for a couple of
-/// seconds at a time.
+/// [`reference_target_missing`], answered from egui memory for up to the
+/// recheck interval (a second) at a time.
 ///
 /// Reference rows are redrawn every frame, and each one checked its target
 /// with a filesystem stat every time: dozens of stats a frame on a tag full
@@ -424,8 +424,11 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                 }
                 draft.keep_commit(|| {
                     let (path, accepted, game) = (path.to_owned(), accepted.clone(), edit.game);
+                    // Named with this kit's index now: the commit may run at
+                    // Save, where it is not at hand.
+                    let label = accepted.as_deref().map(|accepted| accepted_groups_label(accepted, edit.names)).unwrap_or_default();
                     DraftCommit::new(edit.tag_key, vec![buffer_key.clone()], move |texts| {
-                        tag_reference_input_ops(&path, texts[0], accepted.as_deref(), None, game)
+                        checked_reference_ops(&path, texts[0], accepted.as_deref(), game, |_| label.clone())
                     })
                 });
                 response
@@ -608,10 +611,6 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     }
 }
 
-/// The groups a reference takes: those its schema allows, with every group
-/// descended from them (an `object` field takes bipeds, weapons, scenery …),
-/// or — when the schema names none — the group it already points at. `None`
-/// when nothing narrows it.
 /// The groups a reference takes: those its schema allows and every group
 /// descended from them, or `None` — any group — when the schema lists none,
 /// as the tool does for such a field.
@@ -682,16 +681,27 @@ pub(super) fn tag_reference_input_ops(
     names: Option<&TagNameIndex>,
     game: Option<GameId>,
 ) -> Result<DeferredOps, String> {
+    checked_reference_ops(path, input, accepted, game, |accepted| accepted_groups_label(accepted, names))
+}
+
+/// [`tag_reference_input_ops`] with the refusal's group names from `label`,
+/// for a commit that runs later without the kit's name index at hand: it
+/// takes the label built while drawing, so a save-time refusal names the
+/// groups as the row did.
+fn checked_reference_ops(
+    path: &str,
+    input: &str,
+    accepted: Option<&[u32]>,
+    game: Option<GameId>,
+    label: impl FnOnce(&[u32]) -> String,
+) -> Result<DeferredOps, String> {
     let input = tag_reference_input_in_game(input, game);
     let input = input.as_ref();
     let parsed = parse_tag_reference(input).map_err(|error| format!("Invalid tag reference: {error}"))?;
     if let Some(accepted) = accepted
         && !tag_reference_group_allowed(&parsed, accepted)
     {
-        return Err(format!(
-            "Reference must be a {} tag",
-            accepted_groups_label(accepted, names)
-        ));
+        return Err(format!("Reference must be a {} tag", label(accepted)));
     }
     Ok(field_edit_ops(path, input))
 }
@@ -902,10 +912,17 @@ pub(in crate::app) fn tag_reference_relative_path(
     picked: &Path,
     tags_root: &Path,
 ) -> Result<PathBuf, String> {
-    picked
-        .strip_prefix(tags_root)
-        .map(Path::to_path_buf)
-        .map_err(|_| "Selected file must be inside the tags folder".to_owned())
+    if let Ok(relative) = picked.strip_prefix(tags_root) {
+        return Ok(relative.to_path_buf());
+    }
+    // The dialog and the kit can spell one folder differently: a verbatim
+    // `\\?\` root, other letter case, a symlink or a `..`. Ask the disk
+    // whether the file is under the root, keeping the root as given.
+    crate::core::source::path_on_root(tags_root, picked)
+        .ok()
+        .flatten()
+        .and_then(|on_root| on_root.strip_prefix(tags_root).ok().map(Path::to_path_buf))
+        .ok_or_else(|| "Selected file must be inside the tags folder".to_owned())
 }
 
 pub(in crate::app) fn tag_reference_relative_path_with_extension(
@@ -917,6 +934,31 @@ pub(in crate::app) fn tag_reference_relative_path_with_extension(
         return Err("Selected tag file has no extension".to_owned());
     }
     Ok(tag_path::relative_tag_path(&rel))
+}
+
+/// A flag label taken as written: no markup read out of it, never advanced.
+fn plain_option_meta(label: &str) -> FieldDisplayMeta {
+    FieldDisplayMeta {
+        label: label.into(),
+        unit: None,
+        range: None,
+        help: None,
+        tag_reference_allowed: std::sync::Arc::from(Vec::new()),
+        read_only: false,
+        advanced: false,
+        slider: None,
+    }
+}
+
+/// What an expert sees for a flags row with no option to show: the mask, and
+/// "none set" only when it is zero; set bits that have no names are said to
+/// be that, rather than contradicting the mask.
+fn unnamed_flags_text(raw: u64) -> String {
+    if raw == 0 {
+        format!("0x{raw:04X} (none set)")
+    } else {
+        format!("0x{raw:04X} (bits without names)")
+    }
 }
 
 pub(in crate::app) fn draw_foundation_flags_row(
@@ -934,27 +976,25 @@ pub(in crate::app) fn draw_foundation_flags_row(
         Some(blam_tags::TagOptions::Flags(options)) => options,
         _ => Vec::new(),
     };
+    // An engine option's name is marked up as a field's is; `!` options are
+    // listed only in expert mode, as Foundation does. A hidden bit keeps its
+    // value. Without options the names are a block-flags field's element
+    // labels, which are data, not markup: shown as written.
     let display_flags = if options.is_empty() {
         flag_names
             .iter()
             .map(|(bit, name)| {
                 let is_set = 1u64.checked_shl(*bit).is_some_and(|mask| raw & mask != 0);
-                (*bit, name.as_str(), is_set)
+                (*bit, plain_option_meta(name), is_set)
             })
             .collect::<Vec<_>>()
     } else {
         options
             .iter()
-            .map(|option| (option.bit, option.name, option.is_set))
+            .map(|option| (option.bit, field_display_meta(option.name), option.is_set))
+            .filter(|(_, option, _)| !option.advanced || edit.expert_mode)
             .collect::<Vec<_>>()
     };
-    // An option's name is marked up as a field's is; `!` options are listed
-    // only in expert mode, as Foundation does. A hidden bit keeps its value.
-    let display_flags = display_flags
-        .into_iter()
-        .map(|(bit, name, is_set)| (bit, field_display_meta(name), is_set))
-        .filter(|(_, option, _)| !option.advanced || edit.expert_mode)
-        .collect::<Vec<_>>();
 
     let stacked = stacked_field_row(ui);
     let row_width = ui.available_width();
@@ -994,7 +1034,7 @@ pub(in crate::app) fn draw_foundation_flags_row(
                 ui,
                 flags_rect.left_center() + Vec2::new(8.0, 0.0),
                 Align2::LEFT_CENTER,
-                &if edit.expert_mode { format!("0x{raw:04X} (none set)") } else { "No visible flags".to_owned() },
+                &if edit.expert_mode { unnamed_flags_text(raw) } else { "No visible flags".to_owned() },
                 FontId::proportional(12.5),
                 text_dark(),
                 FindTargetKind::Value,
@@ -1039,6 +1079,21 @@ pub(in crate::app) fn draw_foundation_flags_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A block-flags label is an element's name, so `#` or `!` in it is
+    /// part of the name, not field markup.
+    #[test]
+    fn a_block_flags_label_is_shown_as_written() {
+        let meta = plain_option_meta("!weapon #2");
+        assert_eq!(&*meta.label, "!weapon #2");
+        assert!(!meta.advanced && meta.help.is_none());
+    }
+
+    #[test]
+    fn a_flags_mask_with_unnamed_bits_does_not_read_none_set() {
+        assert_eq!(unnamed_flags_text(0), "0x0000 (none set)");
+        assert_eq!(unnamed_flags_text(3), "0x0003 (bits without names)");
+    }
     use crate::app::editor::{model_source_dir, sanitize_ref_path};
 
     #[test]
@@ -1938,6 +1993,20 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_tag_under_a_root_spelled_another_way_is_accepted() {
+        let directory = std::env::temp_dir().join(format!("baboon-tag-picker-{}", uuid::Uuid::new_v4()));
+        let folder = directory.join("tags").join("objects");
+        std::fs::create_dir_all(&folder).unwrap();
+        let picked = folder.join("thing.weapon");
+        std::fs::write(&picked, b"").unwrap();
+        // The same folder, reached through a `..`: no plain prefix of the pick.
+        let tags_root = directory.join("tags").join("objects").join("..");
+        let result = tag_reference_relative_path_with_extension(&picked, &tags_root);
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(result.unwrap(), r"objects\thing.weapon");
+    }
+
+    #[test]
     fn bitmap_hover_resolves_a_loaded_entry_from_reference_text() {
         let bitmap_group = parse_group_tag("bitm").unwrap();
         let entry = TagEntry {
@@ -2404,6 +2473,15 @@ mod tests {
                 .expect("a typed Halo CE shader reference is a shader");
         assert_eq!(ops.pending.len(), 1);
         assert_eq!(ops.pending[0].input, r"shdr:levels\a\shaders\floor");
+    }
+
+    #[test]
+    fn a_later_reference_commit_names_the_groups_it_was_given() {
+        let collision = u32::from_be_bytes(*b"coll");
+        let Err(refused) = checked_reference_ops("collision", r"a\b.bitmap", Some(&[collision]), Some(GameId::HaloCe), |_| "model_collision_geometry".to_owned()) else {
+            panic!("a bitmap is not a collision model");
+        };
+        assert_eq!(refused, "Reference must be a model_collision_geometry tag");
     }
 
     #[test]

@@ -85,10 +85,7 @@ pub(in crate::app) fn usage(
     let read = |group, path: &str| fields::string_editors::hud_reference_tag(source, group, path);
     // The active globals path also works before any HUD-globals folder is expanded.
     let matg = u32::from_be_bytes(*b"matg");
-    let open_globals = source
-        .all_entries
-        .iter()
-        .chain(source.entries.iter())
+    let open_globals = source.full_entry_set().iter()
         .find(|e| e.group_tag == matg && normalized(&e.display_path) == "globals\\globals.globals")
         .and_then(|e| open.get(&e.key));
     let disk_globals = if open_globals.is_none() {
@@ -98,15 +95,9 @@ pub(in crate::app) fn usage(
     };
     if let Some(globals) = open_globals.map(|doc| &doc.tag).or(disk_globals.as_deref())
         && let Some(path) = reference(globals, "interface bitmaps[0]/hud globals", hudg) {
-            let open_hud = source
-                .all_entries
-                .iter()
-                .chain(source.entries.iter())
-                .find(|e| {
-                    e.group_tag == hudg
-                        && normalized(&e.display_path)
-                            == format!("{}.hud_globals", normalized(&path))
-                })
+            let hud_globals_path = format!("{}.hud_globals", normalized(&path));
+            let open_hud = source.full_entry_set().iter()
+                .find(|e| e.group_tag == hudg && normalized(&e.display_path) == hud_globals_path)
                 .and_then(|e| open.get(&e.key));
             let matches = match open_hud {
                 Some(doc) => refers(&doc.tag),
@@ -116,10 +107,7 @@ pub(in crate::app) fn usage(
                 return HudMessageUsage::Global;
             }
         }
-    for entry in source
-        .all_entries
-        .iter()
-        .chain(source.entries.iter())
+    for entry in source.full_entry_set().iter()
         .filter(|entry| entry.group_tag == hudg)
     {
         if let Some(doc) = open.get(&entry.key) {
@@ -149,10 +137,7 @@ pub(in crate::app) fn usage(
     // A scenario alongside a mission HUD tag is checked, rather than inferred
     // from its folder or filename. No full scan of large scenario bodies.
     let folder = target.rsplit_once('\\').map(|(folder, _)| folder);
-    for entry in source
-        .all_entries
-        .iter()
-        .chain(source.entries.iter())
+    for entry in source.full_entry_set().iter()
         .filter(|e| {
             e.group_tag == scnr
                 && normalized(&e.display_path)
@@ -231,8 +216,19 @@ pub(in crate::app) fn cached_usage(
     fresh
 }
 
+/// Whether `after` keeps every message in the slot it had in `before`. The
+/// game finds a HUD message by its index, so what matters is position: a
+/// message renamed where it stands keeps its slot (an edit in place may
+/// rename, as `check_hud_ops` allows), while one that moved to another slot,
+/// or a count that changed, does not.
 pub(in crate::app) fn same_slots(before: &[StringEntry], after: &[StringEntry]) -> bool {
-    before.len() == after.len() && before.iter().zip(after).all(|(a, b)| a.id == b.id)
+    let moved = |id: &Option<String>, list: &[StringEntry], at: usize| {
+        id.is_some() && list.iter().enumerate().any(|(index, entry)| index != at && entry.id == *id)
+    };
+    before.len() == after.len()
+        && before.iter().zip(after).enumerate().all(|(at, (a, b))| {
+            a.id == b.id || (!moved(&b.id, before, at) && !moved(&a.id, after, at))
+        })
 }
 
 impl Baboon {
@@ -342,6 +338,22 @@ mod tests {
                 texts: vec![Some(format!("{id} %{{18}} %{{32}}"))],
             })
             .collect()
+    }
+    /// A message renamed where it stands keeps its slot; one moved to
+    /// another slot, or a changed count, does not.
+    #[test]
+    fn a_rename_in_place_keeps_its_slot_but_a_move_does_not() {
+        let before = entries();
+        let mut renamed = before.clone();
+        renamed[1].id = Some("drop_weapon".into());
+        assert!(same_slots(&before, &renamed));
+        let mut swapped = before.clone();
+        swapped.swap(0, 1);
+        assert!(!same_slots(&before, &swapped));
+        let mut shifted = before[1..].to_vec();
+        shifted.push(StringEntry { id: Some("new".into()), texts: Vec::new() });
+        assert!(!same_slots(&before, &shifted));
+        assert!(!same_slots(&before, &before[..2]));
     }
     fn fixture() -> (LooseKit, Baboon, String, String) {
         let kit = LooseKit::new("hud-index-safety", "haloce_mcc");

@@ -42,7 +42,7 @@ pub(in crate::app) enum MaterialEditorCommand {
     /// Set the shader reference at each of `paths` in the render model at
     /// `render_model` to `input`, as one edit, and show the material in
     /// `slot` once the preview has loaded again.
-    SwitchShader { kit: KitId, preview: String, render_model: String, paths: Vec<String>, input: String, slot: u16 },
+    SwitchShader { kit: KitId, preview: String, render_model: String, paths: Vec<String>, input: String, slot: u16, opened_at: (u64, u64) },
     /// Save the shader documents at `keys`, each where its tag saves.
     Save { kit: KitId, keys: Vec<String> },
     /// Throw away the unsaved edits of the shader documents at `keys`.
@@ -121,10 +121,14 @@ impl Baboon {
                     });
                 }
             }
-            MaterialEditorCommand::SwitchShader { kit, preview, render_model, paths, input, slot } => {
+            MaterialEditorCommand::SwitchShader { kit, preview, render_model, paths, input, slot, opened_at } => {
                 let Some(index) = self.model.kit_index(kit) else { return };
-                if !self.model.kits[index].parsed_tags.contains_key(&render_model) {
+                let Some(document) = self.model.kits[index].parsed_tags.get(&render_model) else {
                     self.model.status = "The render model is no longer open; nothing was written.".to_owned();
+                    return;
+                };
+                if document.layout_stamp() != opened_at {
+                    self.model.status = "The render model changed shape since the shader was picked; nothing was written. Pick it again.".to_owned();
                     return;
                 }
                 let ops = DeferredOps {
@@ -150,23 +154,21 @@ impl Baboon {
                 let Some(index) = self.model.kit_index(kit) else { return };
                 // The save paths act on the active kit.
                 self.focus_kit(index);
-                let (mut saved, mut errors) = (0, Vec::new());
+                let total = keys.len();
+                let mut saved = 0;
+                let mut failure = None;
                 for key in keys {
                     match self.save_tag_routed(&key) {
                         Ok(_) => saved += 1,
                         // One refused stops the rest, as a disk conflict
                         // opens its window and waits on it.
                         Err(error) => {
-                            errors.push(error);
+                            failure = Some(error);
                             break;
                         }
                     }
                 }
-                self.model.status = if errors.is_empty() {
-                    format!("Saved {saved} material(s)")
-                } else {
-                    format!("Save failed: {}", errors.join("; "))
-                };
+                self.model.status = material_save_status(saved, total, failure.as_deref());
             }
             MaterialEditorCommand::Reset { kit, keys } => {
                 let Some(index) = self.model.kit_index(kit) else { return };
@@ -654,7 +656,7 @@ fn draw_shader_reference_row(
         .map(|(_, document)| crate::app::model_preview::material_editor::shader_slots(&document.tag, &material.key));
     ui.horizontal(|ui| {
         match (document, slots) {
-            (Some((key, _)), Some((slots, reference))) if !slots.is_empty() => {
+            (Some((key, document)), Some((slots, reference))) if !slots.is_empty() => {
                 let source = kit.source.as_ref();
                 let mut sinks = EditSinks::default();
                 let row_scope = format!("{}\u{1f}shader_reference", editor_scope(scope));
@@ -663,6 +665,7 @@ fn draw_shader_reference_row(
                     render_model: key.to_owned(),
                     paths: slots.iter().map(|(_, path)| path.clone()).collect(),
                     slot: slots[0].0,
+                    opened_at: document.layout_stamp(),
                 };
                 let (pending, picker, open) = {
                     let mut edit = FieldEditContext::read_only(&mut sinks, &row_scope, key);
@@ -712,6 +715,7 @@ fn draw_shader_reference_row(
                         paths: target.paths.clone(),
                         input: edit.input,
                         slot: target.slot,
+                        opened_at: target.opened_at,
                     }));
                 }
                 if let Some(state) = picker {
@@ -882,10 +886,28 @@ fn draw_reset_confirmation(
     });
 }
 
+/// The status after saving materials. A failure stops the rest, so it says
+/// how many were saved, why the next one wasn't, and how many weren't tried.
+fn material_save_status(saved: usize, total: usize, failure: Option<&str>) -> String {
+    match failure {
+        None => format!("Saved {saved} material(s)"),
+        Some(error) => {
+            let untried = total.saturating_sub(saved + 1);
+            format!("Saved {saved} of {total} material(s); the next failed: {error}; {untried} not tried")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::app::model_preview::material_editor::editor_materials;
     use super::*;
+
+    #[test]
+    fn a_failed_material_save_says_what_was_saved_and_what_was_not_tried() {
+        assert_eq!(material_save_status(2, 2, None), "Saved 2 material(s)");
+        assert_eq!(material_save_status(1, 4, Some("disk full")), "Saved 1 of 4 material(s); the next failed: disk full; 2 not tried");
+    }
 
     /// After a switch, the editor shows the material in the switched slot
     /// once the preview has loaded again, and not before.

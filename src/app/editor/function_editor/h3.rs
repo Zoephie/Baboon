@@ -920,7 +920,8 @@ fn align_function_rail_row(
     }
 }
 
-/// Returns whether the color graph type changed (Halo 2 functions refuse it).
+/// Returns whether the color graph type changed (it does not when the
+/// function is not editable).
 fn remap_editor_color_count(editor: &mut TagFunctionEditor, target: ColorGraphType) -> bool {
     let old = (0..editor.color_count())
         .filter_map(|index| editor.get_color(index))
@@ -2220,12 +2221,15 @@ mod tests {
                 && curved.contains("Shift + Drag")
                 && curved.contains("Alt + Drag")
         );
+        // Read-only on a curve, which offers clicks and drags when editable:
+        // a periodic graph hides them whatever `editable` says.
+        let read_only = hints(&editor, false);
+        assert!(read_only.contains("Scroll Wheel"));
+        assert!(!read_only.contains("Click") && !read_only.contains("Drag"), "{read_only}");
         editor.set_master_type(EngineMasterType::Periodic).unwrap();
         let periodic = hints(&editor, true);
         assert!(periodic.contains("Scroll Wheel"));
         assert!(!periodic.contains("Click") && !periodic.contains("Drag"));
-        let read_only = hints(&editor, false);
-        assert!(read_only.contains("Zoom") && !read_only.contains("Drag"));
     }
 
     #[test]

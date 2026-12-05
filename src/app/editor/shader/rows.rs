@@ -8,12 +8,15 @@ pub(super) fn unused_render_method_parameters(
     render_method: &RenderMethod,
     edit_prefix: &str,
     active: &std::collections::HashSet<String>,
+    mode_names: Option<&RenderMethodOption>,
 ) -> Vec<UnusedShaderParameter> {
     use blam_tags::render_method::{BitmapAddressMode, BitmapComparisonFunction, BitmapFilterMode};
+    // The sampler mode names are the game's, carried by any of its options;
+    // without them the rows would fall back to Halo 3's lists.
     let option = RenderMethodOption {
         parameters: Vec::new(),
-        filter_mode_names: Vec::new(),
-        address_mode_names: Vec::new(),
+        filter_mode_names: mode_names.map(|option| option.filter_mode_names.clone()).unwrap_or_default(),
+        address_mode_names: mode_names.map(|option| option.address_mode_names.clone()).unwrap_or_default(),
     };
     render_method
         .parameters
@@ -161,7 +164,6 @@ pub(in crate::app) fn push_shader_parameter_rows(
                 instance,
                 edit_prefix,
                 param_index,
-                tag,
             ));
             rows.push(shader_alpha_row(
                 parameter,
@@ -207,16 +209,6 @@ pub(in crate::app) fn shader_param_field_path(
         prefix,
         &format!("parameters[{i}]/{escaped}"),
     ))
-}
-
-pub(in crate::app) fn shader_param_existing_field_path(
-    tag: &TagFile,
-    prefix: &str,
-    param_index: Option<usize>,
-    field: &str,
-) -> Option<String> {
-    let path = shader_param_field_path(prefix, param_index, field)?;
-    tag.root().field_path(&path).is_some().then_some(path)
 }
 
 /// 32-byte `mapping_function` blob for a Constant function with value 1.0.
@@ -298,8 +290,15 @@ pub(in crate::app) fn h2_constant_color_function_data(
 
 /// True when `f` is a Constant-type function with a color (not scalar) output.
 /// Used to decide whether to show a constant color swatch vs a graph row.
+/// Whether a colour function is one plain colour, which the grid edits as a
+/// swatch: a constant whose colour the engine takes straight from its first
+/// stop. A ranged constant with more than one stop walks its gradient by the
+/// range input, so it is a function, and a swatch pick would flatten it.
 pub(in crate::app) fn is_constant_color_fn(f: &TagFunction) -> bool {
-    f.color_graph_type() != ColorGraphType::Scalar && f.function_type() == FunctionType::Constant
+    let graph = f.color_graph_type();
+    graph != ColorGraphType::Scalar
+        && f.function_type() == FunctionType::Constant
+        && (!f.is_ranged() || graph == ColorGraphType::OneColor)
 }
 
 /// Extract the (r, g, b, a) components from a constant 1-color function.
@@ -500,11 +499,7 @@ pub(in crate::app) fn shader_bitmap_row(
         .unwrap_or(parameter.default_bitmap_path.as_str());
     // The bitmap is shown WITH its .bitmap extension so the editor round-trips
     // the same string format as a normal tag-reference field.
-    let display = if value.is_empty() {
-        "NONE".to_owned()
-    } else {
-        format!("{value}.bitmap")
-    };
+    let display = bitmap_reference_text(value);
     let parameter_type_index = shader_parameter_type_index(parameter);
 
     // Every optional argument stays in the menu so it can be toggled off again.
@@ -650,11 +645,11 @@ pub(in crate::app) fn shader_bitmap_row(
     ShaderGridRow {
         label: parameter.parameter_name.clone(),
         default_cell: Some(ShaderGridCell {
-            text: none_if_empty(&parameter.default_bitmap_path),
+            text: bitmap_reference_text(&parameter.default_bitmap_path),
             color: None,
         }),
         value_cell: ShaderGridCell {
-            text: display,
+            text: display.clone(),
             color: None,
         },
         parameter_type: Some("bitmap".to_owned()),
@@ -663,11 +658,7 @@ pub(in crate::app) fn shader_bitmap_row(
         edit: shader_param_field_path(edit_prefix, param_index, "bitmap")
             .map(|path| ShaderRowEdit {
                 path,
-                current: if value.is_empty() {
-                    "NONE".to_owned()
-                } else {
-                    format!("{value}.bitmap")
-                },
+                current: display.clone(),
                 kind: ShaderRowEditKind::BitmapRef {
                     group_tag: u32::from_be_bytes(*b"bitm"),
                     create: None,
@@ -676,11 +667,7 @@ pub(in crate::app) fn shader_bitmap_row(
             .or_else(|| {
                 Some(ShaderRowEdit {
                     path: String::new(),
-                    current: if value.is_empty() {
-                        "NONE".to_owned()
-                    } else {
-                        format!("{value}.bitmap")
-                    },
+                    current: display.clone(),
                     kind: ShaderRowEditKind::BitmapRef {
                         group_tag: u32::from_be_bytes(*b"bitm"),
                         create: Some(ShaderParamCreateTarget {
@@ -801,7 +788,8 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
             let Some(function) = animated.function.clone() else {
                 continue;
             };
-            let suffix = match animated.parameter_type.map(|kind| kind.get()) {
+            let kind = animated.parameter_type.map(|kind| kind.get());
+            let suffix = match kind {
                 Some(RenderMethodAnimatedParameterType::ScaleUniform) => "scale_uniform",
                 Some(RenderMethodAnimatedParameterType::ScaleX) => "scale_x",
                 Some(RenderMethodAnimatedParameterType::ScaleY) => "scale_y",
@@ -828,17 +816,9 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
                     Some(e) => (e.block_path.clone(), e.block_index),
                     None => (String::new(), 0),
                 };
-                let default_val = if suffix.ends_with("scale_uniform")
-                    || suffix.ends_with("scale_x")
-                    || suffix.ends_with("scale_y")
-                {
-                    "value: 1.00"
-                } else {
-                    "value: 0.00"
-                };
                 rows.push(ShaderGridRow {
                     label,
-                    default_cell: Some(shader_default_value_cell(default_val.to_owned())),
+                    default_cell: Some(shader_default_value_cell(bitmap_transform_default(kind))),
                     value_cell: shader_value_cell(format!(
                         "value: {}",
                         format_shader_float(const_val)
@@ -871,17 +851,26 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
                 }
             } else {
                 let mut row = shader_function_grid_row(format!("{name}_{suffix}"), view);
-                row.default_cell =
-                    Some(shader_default_value_cell(if suffix.starts_with("scale") {
-                        "value: 1.0".to_owned()
-                    } else {
-                        "value: 0.0".to_owned()
-                    }));
+                row.default_cell = Some(shader_default_value_cell(bitmap_transform_default(kind)));
                 rows.push(row);
             }
         }
     }
     rows
+}
+
+/// The default a bitmap transform row shows: a scale is 1, a translation or
+/// a frame index 0. Constant and curve rows share it, so both read alike.
+fn bitmap_transform_default(kind: Option<RenderMethodAnimatedParameterType>) -> String {
+    let value = match kind {
+        Some(
+            RenderMethodAnimatedParameterType::ScaleUniform
+            | RenderMethodAnimatedParameterType::ScaleX
+            | RenderMethodAnimatedParameterType::ScaleY,
+        ) => 1.0,
+        _ => 0.0,
+    };
+    format!("value: {}", format_shader_float(value))
 }
 
 pub(in crate::app) fn shader_scalar_row(
@@ -1031,7 +1020,7 @@ pub(in crate::app) fn shader_int_row(
         parameter.parameter_name.clone(),
         parameter.default_int_bool_value.to_string(),
         value.to_string(),
-        Some("enum".to_owned()),
+        Some("integer".to_owned()),
     );
     row.is_overridden = instance.is_some();
     row.edit =
@@ -1088,7 +1077,6 @@ pub(in crate::app) fn shader_color_row(
     instance: Option<&RenderMethodParameter>,
     edit_prefix: &str,
     param_index: Option<usize>,
-    tag: &TagFile,
 ) -> ShaderGridRow {
     let (slot, _) = compile_real_constant(parameter, instance);
     let is_argb_parameter = matches!(
@@ -1098,19 +1086,15 @@ pub(in crate::app) fn shader_color_row(
     let default_color =
         material_color_from_argb(&parameter.parameter_name, parameter.default_color.0)
             .with_alpha_available(is_argb_parameter);
-    let mut raw_color = instance
-        .map(|param| argb_to_rgba(param.color_parameter.0))
-        .unwrap_or(slot);
-    if !is_argb_parameter {
-        raw_color[3] = 1.0;
-    }
-    let color_field_path = shader_param_existing_field_path(tag, edit_prefix, param_index, "color");
+    // No game's render method parameter has a color field of its own, so
+    // without a Color animation the shader's color is what the engine builds:
+    // the rmop default, with a Color parameter's alpha forced to 1.
     let value_color = MaterialColorPopup::new(
         &parameter.parameter_name,
-        raw_color[0],
-        raw_color[1],
-        raw_color[2],
-        raw_color[3],
+        slot[0],
+        slot[1],
+        slot[2],
+        slot[3],
     )
     .with_alpha_available(is_argb_parameter);
     let default_function_hex =
@@ -1218,39 +1202,6 @@ pub(in crate::app) fn shader_color_row(
         }
     }
 
-    // No Color animated parameter exists. Use the plain shader color field as a
-    // solid color backing when this tag layout exposes one.
-    if let Some(path) = color_field_path.clone() {
-        return ShaderGridRow {
-            label: parameter.parameter_name.clone(),
-            default_cell: Some(ShaderGridCell {
-                text: "color: RGB".to_owned(),
-                color: Some(default_color),
-            }),
-            value_cell: ShaderGridCell {
-                text: "color: RGB".to_owned(),
-                color: Some(value_color),
-            },
-            parameter_type: Some("color".to_owned()),
-            is_overridden: true,
-            function: None,
-            edit: Some(ShaderRowEdit {
-                path,
-                current: format!(
-                    "{},{},{},{}",
-                    raw_color[0], raw_color[1], raw_color[2], raw_color[3]
-                ),
-                kind: ShaderRowEditKind::ColorField {
-                    argb: is_argb_parameter,
-                },
-            }),
-            context_menu: None,
-            create_anim_op: Some(create_action),
-            constant_function_view: None,
-            template: None,
-        };
-    }
-
     // No Color animated parameter — show a solid color swatch. Clicking it
     // creates constant-color backing data; f()+ is available for users who
     // explicitly want to add/open function data.
@@ -1267,23 +1218,13 @@ pub(in crate::app) fn shader_color_row(
         parameter_type: Some("color".to_owned()),
         is_overridden: false,
         function: None,
-        edit: color_field_path
-            .map(|path| ShaderRowEdit {
-                path,
-                current: format!("{},{},{},{}", slot[0], slot[1], slot[2], slot[3]),
-                kind: ShaderRowEditKind::ColorField {
-                    argb: is_argb_parameter,
-                },
-            })
-            .or_else(|| {
-                Some(ShaderRowEdit {
-                    path: format!("create:{}", parameter.parameter_name),
-                    current: format!("{},{},{},{}", slot[0], slot[1], slot[2], slot[3]),
-                    kind: ShaderRowEditKind::CreateFunctionColor {
-                        target: create_target.clone(),
-                    },
-                })
-            }),
+        edit: Some(ShaderRowEdit {
+            path: format!("create:{}", parameter.parameter_name),
+            current: format!("{},{},{},{}", slot[0], slot[1], slot[2], slot[3]),
+            kind: ShaderRowEditKind::CreateFunctionColor {
+                target: create_target,
+            },
+        }),
         context_menu: None,
         create_anim_op: Some(create_action),
         constant_function_view: None,
@@ -1309,15 +1250,6 @@ fn default_shader_color_function_hex(argb: u32, is_argb_parameter: bool) -> Stri
     )
 }
 
-pub(in crate::app) fn argb_to_rgba(argb: u32) -> [f32; 4] {
-    [
-        ((argb >> 16) & 0xFF) as f32 / 255.0,
-        ((argb >> 8) & 0xFF) as f32 / 255.0,
-        (argb & 0xFF) as f32 / 255.0,
-        ((argb >> 24) & 0xFF) as f32 / 255.0,
-    ]
-}
-
 pub(in crate::app) fn shader_alpha_row(
     parameter: &RenderMethodOptionParameter,
     instance: Option<&RenderMethodParameter>,
@@ -1325,7 +1257,10 @@ pub(in crate::app) fn shader_alpha_row(
     param_index: Option<usize>,
 ) -> ShaderGridRow {
     let (slot, _) = compile_real_constant(parameter, instance);
-    let default_alpha = ((parameter.default_color.0 >> 24) & 0xFF) as f32 / 255.0;
+    // The default as the engine builds it: a Color parameter's alpha is
+    // forced to 1, whatever byte its default stores; an ARGB color's is that
+    // byte.
+    let default_alpha = compile_real_constant(parameter, None).0[3];
     let current_alpha = slot[3];
     if let Some(inst) = instance {
         for (j, animated) in inst.animated_parameters.iter().enumerate() {
@@ -1478,22 +1413,26 @@ pub(in crate::app) fn option_index_for_name(options: &[String], name: &str) -> u
         .unwrap_or(0)
 }
 
+/// An enum row. `current` is the stored value as it is: one that names no
+/// option (past the list, or negative such as NONE) shows as its number
+/// rather than as some option's name.
 pub(in crate::app) fn shader_enum_value_row(
     label: String,
     default: String,
-    current_index: usize,
+    current: i64,
     options: Vec<String>,
     path: String,
 ) -> ShaderGridRow {
-    let current = options
-        .get(current_index)
+    let shown = usize::try_from(current)
+        .ok()
+        .and_then(|index| options.get(index))
         .cloned()
-        .unwrap_or_else(|| current_index.to_string());
-    let mut row = shader_option_value_row(label, default, current);
+        .unwrap_or_else(|| current.to_string());
+    let mut row = shader_option_value_row(label, default, shown);
     if !path.is_empty() {
         row.edit = Some(ShaderRowEdit {
             path,
-            current: current_index.to_string(),
+            current: current.to_string(),
             kind: ShaderRowEditKind::Enum(options),
         });
     }
@@ -1678,6 +1617,12 @@ pub(in crate::app) fn material_color_from_argb(title: &str, argb: u32) -> Materi
     )
 }
 
+/// A bitmap path as the shader grid writes it in every cell and edit box:
+/// with its `.bitmap` extension, or `NONE`.
+fn bitmap_reference_text(path: &str) -> String {
+    if path.is_empty() { "NONE".to_owned() } else { format!("{path}.bitmap") }
+}
+
 pub(in crate::app) fn none_if_empty(value: &str) -> String {
     if value.is_empty() {
         "NONE".to_owned()
@@ -1695,6 +1640,15 @@ pub(in crate::app) fn format_shader_float(value: f32) -> String {
         text.push('0');
     }
     text
+}
+
+/// A periodic or transition function's name from its index, or the index
+/// itself when it is past the names the table has.
+fn function_name(names: &[&str], index: i64) -> String {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| names.get(index))
+        .map_or_else(|| index.to_string(), |name| (*name).to_owned())
 }
 
 pub(in crate::app) fn shader_function_grid_text(function: &TagFunction) -> String {
@@ -1739,12 +1693,12 @@ pub(in crate::app) fn shader_function_grid_text(function: &TagFunction) -> Strin
         }
         FunctionKind::Transition { compact, .. } => format!(
             "transition {}: {}",
-            compact.function_index,
+            function_name(&blam_tags::tag_function::h2::TRANSITION_FUNCTION_NAMES, i64::from(compact.function_index)),
             function_sample_summary(function)
         ),
         FunctionKind::Periodic { compact, .. } => format!(
             "periodic {} freq {} phase {}: {}",
-            compact.function_index,
+            function_name(&blam_tags::tag_function::editor::PERIODIC_FUNCTIONS, i64::from(compact.function_index)),
             format_shader_float(compact.frequency),
             format_shader_float(compact.phase),
             function_sample_summary(function)
@@ -1828,6 +1782,91 @@ pub(in crate::app) fn function_points_summary(points: &[(f32, f32); 4]) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bitmap_rows_default_and_value_name_the_reference_alike() {
+        assert_eq!(bitmap_reference_text(r"shaders\default_bitmaps\gray_50"), r"shaders\default_bitmaps\gray_50.bitmap");
+        assert_eq!(bitmap_reference_text(""), "NONE");
+    }
+
+    /// A bitmap transform's default reads the same on a constant row and a
+    /// curve row: 1 for every scale, 0 otherwise, in the grid's number format.
+    #[test]
+    fn an_enum_value_naming_no_option_shows_as_its_number() {
+        let options = vec!["first".to_owned(), "second".to_owned()];
+        let none = shader_enum_value_row("e".to_owned(), String::new(), -1, options.clone(), String::new());
+        assert_eq!(none.value_cell.text, shader_option_value_row(String::new(), String::new(), "-1".to_owned()).value_cell.text);
+        let second = shader_enum_value_row("e".to_owned(), String::new(), 1, options, String::new());
+        assert_eq!(second.value_cell.text, shader_option_value_row(String::new(), String::new(), "second".to_owned()).value_cell.text);
+    }
+
+    fn color_parameter(kind: blam_tags::render_method::RenderMethodParameterType) -> RenderMethodOptionParameter {
+        use blam_tags::render_method::{BitmapAddressMode, BitmapComparisonFunction, BitmapFilterMode};
+        RenderMethodOptionParameter {
+            parameter_name: "tint".to_owned(),
+            parameter_type: Some(blam_tags::Enum::from_variant(kind)),
+            source_extern: None,
+            default_bitmap_path: String::new(),
+            default_real_value: 0.0,
+            default_int_bool_value: 0,
+            flags: 0,
+            default_filter_mode: blam_tags::Enum::from_variant(BitmapFilterMode::Trilinear),
+            default_comparison_function: blam_tags::Enum::from_variant(BitmapComparisonFunction::Never),
+            default_address_mode: blam_tags::Enum::from_variant(BitmapAddressMode::Wrap),
+            default_filter_mode_index: 0,
+            default_address_mode_index: 0,
+            anisotropy_amount: 0,
+            // Red, with an alpha byte of 0.
+            default_color: blam_tags::math::ArgbColor(0x00FF_0000),
+            default_bitmap_scale: 1.0,
+            help_text: String::new(),
+        }
+    }
+
+    /// A Color parameter's alpha defaults to 1, as the engine forces it,
+    /// even when its stored default color's alpha byte is 0.
+    #[test]
+    fn a_color_parameters_alpha_default_follows_the_engine() {
+        use blam_tags::render_method::RenderMethodParameterType;
+        let default_text = |kind| {
+            shader_alpha_row(&color_parameter(kind), None, "", None).default_cell.map(|cell| cell.text)
+        };
+        assert_eq!(default_text(RenderMethodParameterType::Color), Some(format!("value: {}", format_shader_float(1.0))));
+        assert_eq!(default_text(RenderMethodParameterType::ArgbColor), Some(format!("value: {}", format_shader_float(0.0))));
+    }
+
+    /// A shader with its own element for a color parameter, but no Color
+    /// animation, shows the color the engine builds (the default), not the
+    /// black of a color field no render method has.
+    #[test]
+    fn a_color_parameter_element_without_an_animation_shows_the_built_color() {
+        use blam_tags::render_method::RenderMethodParameterType;
+        let parameter = color_parameter(RenderMethodParameterType::Color);
+        let own = RenderMethodParameter { parameter_name: "tint".to_owned(), ..Default::default() };
+        let swatch = |row: ShaderGridRow| row.value_cell.color.map(|color| color.sc_hex);
+        assert_eq!(
+            swatch(shader_color_row(&parameter, Some(&own), "", Some(0))),
+            swatch(shader_color_row(&parameter, None, "", None)),
+        );
+    }
+
+    #[test]
+    fn a_periodic_function_is_named_and_an_unknown_index_kept_as_a_number() {
+        let names = blam_tags::tag_function::editor::PERIODIC_FUNCTIONS;
+        assert_eq!(function_name(&names, 2), "cosine");
+        assert_eq!(function_name(&names, 40), "40");
+    }
+
+    #[test]
+    fn bitmap_transform_defaults_are_one_for_scales_and_zero_otherwise() {
+        use RenderMethodAnimatedParameterType as Kind;
+        for kind in [Kind::ScaleUniform, Kind::ScaleX, Kind::ScaleY] {
+            assert_eq!(bitmap_transform_default(Some(kind)), format!("value: {}", format_shader_float(1.0)));
+        }
+        for kind in [Kind::TranslationX, Kind::TranslationY, Kind::FrameIndex] {
+            assert_eq!(bitmap_transform_default(Some(kind)), format!("value: {}", format_shader_float(0.0)));
+        }
+    }
 
     /// The extern mode only applies with its `bitmap flags` bit: turning it
     /// on sets the bit with the field, and turning it off clears both, other
@@ -2143,6 +2182,17 @@ mod tests {
 
         assert!(summary.contains("RGB"));
         assert!(summary.contains("0.2, 0.4, 0.6"));
+    }
+
+    #[test]
+    fn a_ranged_two_colour_constant_is_not_edited_as_one_colour() {
+        let mut blob = [0u8; 32];
+        blob[0] = 1; // Constant
+        blob[1] = FunctionFlags::RANGE;
+        blob[2] = ColorGraphType::TwoColor as u8;
+        let function = TagFunction::parse(&blob).unwrap();
+        assert!(function.is_ranged());
+        assert!(extract_constant_color(&function).is_none());
     }
 
     #[test]

@@ -45,20 +45,23 @@ fn entries_label(count: usize) -> String {
 /// The row shortcuts, as in the Strings editor: Ctrl+X, C, V and D, and
 /// Delete. Only while the table was the last thing clicked and no name is
 /// being edited, so a focused name keeps its own text shortcuts.
-fn selection_shortcut(ctx: &egui::Context) -> Option<SelectionAction> {
+/// The selection shortcut pressed this frame. With nothing selected only
+/// Paste applies, and pastes at the end of the block.
+fn selection_shortcut(ctx: &egui::Context, nothing_selected: bool) -> Option<SelectionAction> {
     if ctx.memory(|memory| memory.focused().is_some()) {
         return None;
     }
     ctx.input_mut(|input| {
-        if input.consume_key(egui::Modifiers::COMMAND, egui::Key::D) {
+        if !nothing_selected && input.consume_key(egui::Modifiers::COMMAND, egui::Key::D) {
             return Some(SelectionAction::Duplicate);
         }
         let mut picked = None;
         input.events.retain(|event| {
             let action = match event {
+                egui::Event::Paste(_) => Some(SelectionAction::Paste),
+                _ if nothing_selected => None,
                 egui::Event::Cut => Some(SelectionAction::Cut),
                 egui::Event::Copy => Some(SelectionAction::Copy),
-                egui::Event::Paste(_) => Some(SelectionAction::Paste),
                 egui::Event::Key { key: egui::Key::Delete, pressed: true, modifiers, .. }
                     if modifiers.is_none() => Some(SelectionAction::Delete),
                 _ => None,
@@ -366,11 +369,22 @@ fn draw_block_table(
                                 // Clear of the window's border at the sides.
                                 let rect = rect.intersect(mark_painter.clip_rect()).shrink2(Vec2::new(3.0, 1.0));
                                 if rect.is_positive() && rect.is_finite() {
-                                    let offset = ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32);
+                                    // Marching only while the app has focus, as the
+                                    // Strings table's does: a copy mark can stay up
+                                    // indefinitely, and 30 repaints a second behind
+                                    // another window kept the app from idling.
+                                    let animate = ctx.input(|input| input.focused);
+                                    let offset = if animate {
+                                        ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32)
+                                    } else {
+                                        0.0
+                                    };
                                     mark_painter.extend(egui::Shape::dashed_line_with_offset(
                                         &[rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()],
                                         Stroke::new(1.6, color), &[6.0], &[6.0], offset));
-                                    ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                                    if animate {
+                                        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                                    }
                                 }
                             }
                             if response.dnd_hover_payload::<BlockTableDrag>().is_some() {
@@ -447,8 +461,8 @@ fn draw_block_table(
     {
         table.marked = None;
     }
-    if keys && picked.is_none() && operation.is_none() && !table.selected.is_empty() {
-        picked = selection_shortcut(ctx);
+    if keys && picked.is_none() && operation.is_none() {
+        picked = selection_shortcut(ctx, table.selected.is_empty());
     }
     if let Some((index, modifiers)) = clicked_row {
         table.click_row(index, modifiers);
@@ -475,10 +489,21 @@ fn draw_block_table(
     }
 }
 
+/// What closes a block dialog whose workspace has gone.
+pub(in crate::app) const WORKSPACE_CLOSED: &str = "The workspace this came from is closed.";
+
 impl Dialog for BlockTableState {
     /// The table edits its own copy of the tag; Confirm Changes asks for it to
     /// be committed, and the window stays open until that succeeds.
     fn show(&mut self, cx: &Ctx, reads: &AppReads) -> bool {
+        // The table edits a tag of one workspace. Once that workspace has
+        // closed there is nothing its changes could be committed to, so the
+        // window closes and says why, rather than taking clicks that do
+        // nothing.
+        if cx.model.kit(self.kit).is_none() {
+            cx.set_status(WORKSPACE_CLOSED);
+            return false;
+        }
         let clip = reads.editor.block_clipboard.as_ref();
         self.clipboard_changed(clip);
         // The tag as the browser names it, from the kit's tags folder.

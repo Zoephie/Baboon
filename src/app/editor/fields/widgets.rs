@@ -86,11 +86,30 @@ pub(in crate::app) fn paint_findable_text(
     color: Color32,
     kind: FindTargetKind,
 ) {
-    if !findable_text_has_match(ui, text, kind) {
-        ui.painter().text(pos, anchor, text, font_id, color);
+    paint_findable_shown_text(ui, pos, anchor, text, text, font_id, color, kind);
+}
+
+/// [`paint_findable_text`] for a cell that shows `shown`, a cut-down
+/// [`truncate_for_cell`] of `full`. Find matched `full`, so its matches are
+/// found there and clipped to what is shown: a match in the cut-off tail
+/// paints nothing, and the current match still shows when it starts in view.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app) fn paint_findable_shown_text(
+    ui: &Ui,
+    pos: egui::Pos2,
+    anchor: Align2,
+    full: &str,
+    shown: &str,
+    font_id: FontId,
+    color: Color32,
+    kind: FindTargetKind,
+) {
+    let Some(highlight) = findable_highlight_data(ui, full, shown, kind) else {
+        ui.painter().text(pos, anchor, shown, font_id, color);
         return;
-    }
-    let galley = findable_galley(ui, text, font_id, color, kind);
+    };
+    let job = findable_layout_job_from(shown, Some(highlight), font_id, color);
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     let rect = anchor.anchor_size(pos, galley.size());
     ui.painter().galley(rect.min, galley, color);
 }
@@ -116,7 +135,7 @@ pub(super) fn findable_wrapped_galley(
 
 /// Return whether the current Foundation cell has a rendered match of `kind`.
 pub(in crate::app) fn findable_text_has_match(ui: &Ui, text: &str, kind: FindTargetKind) -> bool {
-    findable_highlight_data(ui, text, kind).is_some()
+    findable_highlight_data(ui, text, text, kind).is_some()
 }
 
 /// Build highlighted widget text only when the current cell contains a Find match.
@@ -136,9 +155,12 @@ pub(in crate::app) fn highlighted_widget_text(
 /// The ranges of `text` that match Find, and the one that is the current match.
 type HighlightRanges = (Vec<std::ops::Range<usize>>, Option<std::ops::Range<usize>>);
 
+/// The matches to paint in `shown`, which is `full` or a truncation of it:
+/// its leading characters, then `…`.
 fn findable_highlight_data(
     ui: &Ui,
-    text: &str,
+    full: &str,
+    shown: &str,
     kind: FindTargetKind,
 ) -> Option<HighlightRanges> {
     let snapshot = ui.data(|data| {
@@ -152,23 +174,40 @@ fn findable_highlight_data(
         return None;
     }
     let ranges = find_text_ranges(
-        text,
+        full,
         &snapshot.query,
         snapshot.match_case,
         snapshot.whole_word,
     );
-    if ranges.is_empty() {
-        return None;
-    }
     let active = snapshot.active.as_ref().and_then(|active| {
         (*active.tag_key == *cell.tag_key
             && *active.field_path == *cell.field_path
             && active.kind == kind)
             .then_some(active)
-            .filter(|active| *active.text == *text)
+            .filter(|active| *active.text == *full)
             .map(|active| active.range.clone())
     });
-    Some((ranges, active))
+    clip_highlight_to_shown(full, shown, (ranges, active))
+}
+
+/// Matches found in `full`, kept to the part of it `shown` displays. `shown`
+/// is `full` itself or a prefix of it followed by `…`; anything else shows no
+/// matches, as its byte offsets would not line up.
+fn clip_highlight_to_shown(full: &str, shown: &str, (ranges, active): HighlightRanges) -> Option<HighlightRanges> {
+    let visible = if shown == full {
+        full.len()
+    } else {
+        match shown.strip_suffix('\u{2026}') {
+            Some(prefix) if full.starts_with(prefix) => prefix.len(),
+            _ => return None,
+        }
+    };
+    let clip = |range: std::ops::Range<usize>| (range.start < visible).then(|| range.start..range.end.min(visible));
+    let ranges: Vec<_> = ranges.into_iter().filter_map(clip).collect();
+    if ranges.is_empty() {
+        return None;
+    }
+    Some((ranges, active.and_then(clip)))
 }
 
 fn findable_layout_job(
@@ -178,7 +217,17 @@ fn findable_layout_job(
     color: Color32,
     kind: FindTargetKind,
 ) -> egui::text::LayoutJob {
-    let Some((ranges, active)) = findable_highlight_data(ui, text, kind) else {
+    findable_layout_job_from(text, findable_highlight_data(ui, text, text, kind), font_id, color)
+}
+
+/// `text` laid out with `highlight`'s matches marked, ranges into `text`.
+fn findable_layout_job_from(
+    text: &str,
+    highlight: Option<HighlightRanges>,
+    font_id: FontId,
+    color: Color32,
+) -> egui::text::LayoutJob {
+    let Some((ranges, active)) = highlight else {
         let mut job = egui::text::LayoutJob::default();
         job.append(
             text,
@@ -268,10 +317,11 @@ fn foundation_label_cell_inner(ui: &mut Ui, text: &str, help: Option<&str>, stac
             help_cue(),
         );
     }
-    paint_findable_text(
+    paint_findable_shown_text(
         ui,
         rect.left_center() + Vec2::new(gutter, 0.0),
         Align2::LEFT_CENTER,
+        text,
         &shown,
         FontId::proportional(12.5),
         field_label(),
@@ -329,11 +379,11 @@ pub(in crate::app) fn foundation_value_cell_with_warning(
     editable: bool, warning: Option<&str>,
 ) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
-    let fill = warning.map(|_| unapplied_value_fill());
+    let state = if warning.is_some() { InputState::Warning } else { InputState::Normal };
     let response = if editable {
-        foundation_value_text_filled(ui, rect, text, Some(id), text_dark(), VALUE_PADDING, fill, None)
+        foundation_value_text_filled(ui, rect, text, Some(id), text_dark(), VALUE_PADDING, state, None)
     } else {
-        foundation_value_text_filled(ui, rect, &mut text.as_str(), Some(id), text_dark(), VALUE_PADDING, fill, None)
+        foundation_value_text_filled(ui, rect, &mut text.as_str(), Some(id), text_dark(), VALUE_PADDING, state, None)
     };
     if let Some(warning) = warning {
         response.on_hover_text(RichText::new(warning).color(unapplied_value_text()))
@@ -364,12 +414,12 @@ pub(in crate::app) fn foundation_value_cell_with_error_and_corners(
     corners: egui::CornerRadius,
 ) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
-    let fill = invalid.then(invalid_value_fill);
+    let state = if invalid { InputState::Invalid } else { InputState::Normal };
     let color = if invalid { invalid_value_text() } else { text_dark() };
     if editable {
-        foundation_value_text_filled_with_placeholder(ui, rect, text, Some(id), color, VALUE_PADDING, fill, None, false, corners)
+        foundation_value_text_filled_with_placeholder(ui, rect, text, Some(id), color, VALUE_PADDING, state, None, false, corners)
     } else {
-        foundation_value_text_filled_with_placeholder(ui, rect, &mut text.as_str(), Some(id), color, VALUE_PADDING, fill, None, false, corners)
+        foundation_value_text_filled_with_placeholder(ui, rect, &mut text.as_str(), Some(id), color, VALUE_PADDING, state, None, false, corners)
     }
 }
 
@@ -380,11 +430,11 @@ pub(in crate::app) fn foundation_string_id_value_cell(
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, BUTTON_HEIGHT), Sense::hover());
     let invalid = invalid && !text.is_empty();
     let color = if invalid { invalid_value_text() } else { text_dark() };
-    let fill = invalid.then(invalid_value_fill);
+    let state = if invalid { InputState::Invalid } else { InputState::Normal };
     if editable {
-        foundation_value_text_filled_with_placeholder(ui, rect, text, Some(id), color, VALUE_PADDING, fill, None, true, crate::app::ui_kit::INPUT_CORNER_RADIUS)
+        foundation_value_text_filled_with_placeholder(ui, rect, text, Some(id), color, VALUE_PADDING, state, None, true, crate::app::ui_kit::INPUT_CORNER_RADIUS)
     } else {
-        foundation_value_text_filled_with_placeholder(ui, rect, &mut text.as_str(), Some(id), color, VALUE_PADDING, fill, None, true, crate::app::ui_kit::INPUT_CORNER_RADIUS)
+        foundation_value_text_filled_with_placeholder(ui, rect, &mut text.as_str(), Some(id), color, VALUE_PADDING, state, None, true, crate::app::ui_kit::INPUT_CORNER_RADIUS)
     }
 }
 
@@ -403,7 +453,7 @@ fn foundation_value_text(
     color: Color32,
     left_padding: f32,
 ) -> egui::Response {
-    foundation_value_text_filled(ui, rect, text, id, color, left_padding, None, None)
+    foundation_value_text_filled(ui, rect, text, id, color, left_padding, InputState::Normal, None)
 }
 
 fn foundation_value_text_filled(
@@ -413,10 +463,10 @@ fn foundation_value_text_filled(
     id: Option<egui::Id>,
     color: Color32,
     left_padding: f32,
-    fill: Option<Color32>,
+    state: InputState,
     status: Option<&str>,
 ) -> egui::Response {
-    foundation_value_text_filled_with_placeholder(ui, rect, text, id, color, left_padding, fill, status, false, crate::app::ui_kit::INPUT_CORNER_RADIUS)
+    foundation_value_text_filled_with_placeholder(ui, rect, text, id, color, left_padding, state, status, false, crate::app::ui_kit::INPUT_CORNER_RADIUS)
 }
 
 fn foundation_value_text_filled_with_placeholder(
@@ -426,12 +476,12 @@ fn foundation_value_text_filled_with_placeholder(
     id: Option<egui::Id>,
     color: Color32,
     left_padding: f32,
-    fill: Option<Color32>,
+    state: InputState,
     status: Option<&str>,
     string_id_placeholder: bool,
     corners: egui::CornerRadius,
 ) -> egui::Response {
-    foundation_value_text_box(ui, rect, text, id, color, left_padding, fill, status, string_id_placeholder, corners, None)
+    foundation_value_text_box(ui, rect, text, id, color, left_padding, state, status, string_id_placeholder, corners, None)
 }
 
 fn foundation_value_text_box(
@@ -441,7 +491,7 @@ fn foundation_value_text_box(
     id: Option<egui::Id>,
     color: Color32,
     left_padding: f32,
-    fill: Option<Color32>,
+    state: InputState,
     status: Option<&str>,
     string_id_placeholder: bool,
     corners: egui::CornerRadius,
@@ -449,14 +499,12 @@ fn foundation_value_text_box(
 ) -> egui::Response {
     crate::app::ui_kit::read_only_input_scope(ui, !text.is_mutable(), |ui| {
         // Fade the whole box, preserving validation hues and selectable text.
+        // The state comes from the caller, not from its fill colour: a theme
+        // may give a warning and an error the same background.
         let read_only = !text.is_mutable();
-        let invalid = fill == Some(invalid_value_fill());
-        let unapplied = fill == Some(unapplied_value_fill());
-        let status_color = if unapplied { unapplied_value_text() } else { invalid_value_text() };
-        let state = if invalid { InputState::Invalid } else if unapplied { InputState::Warning } else { InputState::Normal };
+        let status_color = if state == InputState::Warning { unapplied_value_text() } else { invalid_value_text() };
         let appearance = input_appearance(ui, state, read_only, false);
-        let fill = fill.unwrap_or(appearance.fill);
-        ui.painter().rect_filled(rect, corners, fill);
+        ui.painter().rect_filled(rect, corners, appearance.fill);
         let font_id = ui.style().text_styles[&TextStyle::Monospace].clone();
         let status = status.map(|status| ui.painter().layout_no_wrap(status.to_owned(), FontId::proportional(11.0), status_color));
         let right_padding = 4.0 + status.as_ref().map_or(0.0, |galley| galley.size().x + 8.0);
@@ -550,7 +598,7 @@ pub(super) fn foundation_tag_reference_input_cell_colored(
             None,
             if missing { invalid_value_text() } else { color },
             tag_reference_icon_footprint(),
-            missing.then(invalid_value_fill),
+            if missing { InputState::Invalid } else { InputState::Normal },
             missing.then_some("missing"),
         );
         paint_tag_reference_icon(ui, rect, icon);
@@ -591,7 +639,7 @@ pub(super) fn foundation_tag_reference_text_edit_cell(
         Some(id),
         if missing && rejected.is_none() { invalid_value_text() } else { text_dark() },
         tag_reference_icon_footprint(),
-        if rejected.is_some() { Some(unapplied_value_fill()) } else { missing.then(invalid_value_fill) },
+        if rejected.is_some() { InputState::Warning } else if missing { InputState::Invalid } else { InputState::Normal },
         if let Some((label, _)) = rejected { Some(label) } else { missing.then_some("missing") },
         false,
         crate::app::ui_kit::INPUT_CORNER_RADIUS,
@@ -780,12 +828,9 @@ fn elements_to_tsv<'a>(
     let Some(first) = get(0) else {
         return String::new();
     };
-    let is_leaf = |field: &TagField<'_>| {
-        field.as_block().is_none() && field.as_struct().is_none() && field.value().is_some()
-    };
     let columns: Vec<String> = first
         .fields()
-        .filter(is_leaf)
+        .filter(is_tsv_leaf)
         .map(|field| clean_field_name(field.name()))
         .collect();
     if columns.is_empty() {
@@ -797,17 +842,34 @@ fn elements_to_tsv<'a>(
         if let Some(element) = get(index) {
             let cells: Vec<String> = element
                 .fields()
-                .filter(is_leaf)
+                .filter(is_tsv_leaf)
                 .filter_map(|field| {
-                    field.value().map(|value| {
-                        editable_value_text(names, &field, &value).replace(['\t', '\n'], " ")
-                    })
+                    field
+                        .value()
+                        .map(|value| tsv_cell(&editable_value_text(names, &field, &value)))
                 })
                 .collect();
             out.push_str(&cells.join("\t"));
         }
     }
     out
+}
+
+/// Whether a field is a column of Copy Block as TSV and of Paste TSV: a
+/// scalar value the editor shows. Export and import share it so they can't
+/// drift; a hidden value (a `custom` marker) would only export as text the
+/// paste then refuses.
+fn is_tsv_leaf(field: &TagField<'_>) -> bool {
+    field.as_block().is_none()
+        && field.as_struct().is_none()
+        && field.value().is_some_and(|value| !is_hidden_value(&value))
+}
+
+/// One TSV cell: tabs and line breaks become spaces. A bare carriage return
+/// counts as a line break too, since spreadsheets and the TSV paste both read
+/// it as the end of a row.
+fn tsv_cell(text: &str) -> String {
+    text.replace(['\t', '\n', '\r'], " ")
 }
 
 /// Leaf scalar columns of a block element as `(clean name, path segment)`
@@ -823,9 +885,7 @@ pub(in crate::app) fn block_leaf_columns(block: &TagBlock<'_>) -> Vec<(String, S
     };
     first
         .fields()
-        .filter(|field| {
-            field.as_block().is_none() && field.as_struct().is_none() && field.value().is_some()
-        })
+        .filter(is_tsv_leaf)
         .map(|field| {
             (
                 clean_field_name(field.name()),
@@ -924,6 +984,10 @@ pub(in crate::app) fn format_foundation_scalar_value(
             fmt_real(c.saturation),
             fmt_real(c.value)
         ),
+        // A string is its own text: the display form quotes it, and taking
+        // those quotes off again would take the string's own leading and
+        // trailing quotes with them, which an edit then wrote back.
+        TagFieldData::String(text) | TagFieldData::LongString(text) => text.clone(),
         _ => trim_formatted_value(&format_value(names, value, false)),
     }
 }
@@ -931,7 +995,10 @@ pub(in crate::app) fn format_foundation_scalar_value(
 /// A real value as editable text.
 ///
 /// The shortest decimal that reads back as the same `f32`, which is both tidy
-/// (`0.3`, `70`, `50000`) and lossless. It used to truncate to two decimals — and
+/// (`0.3`, `70`, `50000`) and lossless, with one exception: `-0.0` is shown as
+/// `0`, which reads back as `+0.0`. A row with several boxes commits every
+/// box's text, so an untouched `-0.0` beside an edited box is written as
+/// `+0.0`; the two compare equal. It used to truncate to two decimals — and
 /// because this same text seeds the edit box, committing a field wrote the
 /// truncation back: anything under 0.01 displayed as `0` and became `0` the moment
 /// it was touched.
@@ -979,9 +1046,18 @@ pub(in crate::app) fn fmt_angle(radians: f32) -> String {
         return "0".to_owned();
     }
     // Enough decimals to leave six significant digits, whatever the magnitude:
-    // 1440.00 for a big one, 0.00001 for a small one.
+    // 1440.00 for a big one, 0.000123456 for a small one. Below 1e-4 degrees
+    // that would take more than nine decimals, so the text turns scientific
+    // (1.23456e-6), which still keeps six digits and parses back.
     let exponent = degrees.abs().log10().floor() as i32;
-    let decimals = (ANGLE_SIGNIFICANT_DIGITS - 1 - exponent).clamp(0, 9) as usize;
+    if exponent < -4 {
+        let precision = (ANGLE_SIGNIFICANT_DIGITS - 1) as usize;
+        let text = format!("{degrees:.precision$e}");
+        let Some((mantissa, power)) = text.split_once('e') else { return text; };
+        let mantissa = if mantissa.contains('.') { mantissa.trim_end_matches('0').trim_end_matches('.') } else { mantissa };
+        return format!("{mantissa}e{power}");
+    }
+    let decimals = (ANGLE_SIGNIFICANT_DIGITS - 1 - exponent).max(0) as usize;
     let mut text = format!("{degrees:.decimals$}");
     if text.contains('.') {
         while text.ends_with('0') {
@@ -1023,7 +1099,7 @@ pub(in crate::app) fn draw_resource(
             draw_foundation_text_row(
                 ui,
                 "inline bytes",
-                &hex_bytes(resource.inline_bytes()),
+                &crate::core::format::hex_bytes(resource.inline_bytes()),
                 "bytes",
                 depth + 1,
             );
@@ -1343,12 +1419,7 @@ mod tests {
                         tag_rect = rect;
                         let tag_id = egui::Id::unique("shared_tag_input");
                         if focused { ui.memory_mut(|memory| memory.request_focus(tag_id)); }
-                        let fill = match state {
-                            InputState::Normal => None,
-                            InputState::Invalid => Some(invalid_value_fill()),
-                            InputState::Warning => Some(unapplied_value_fill()),
-                        };
-                        foundation_value_text_filled(ui, rect, &mut value, Some(tag_id), text_dark(), 4.0, fill, None);
+                        foundation_value_text_filled(ui, rect, &mut value, Some(tag_id), text_dark(), 4.0, state, None);
                         expected_stroke = match state {
                             InputState::Invalid => invalid_value_stroke(),
                             InputState::Warning => Stroke::new(1.0, unapplied_value_text()),
@@ -1407,6 +1478,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_truncated_label_keeps_the_matches_it_shows_and_drops_the_hidden_tail() {
+        let full = "projectile damage scale";
+        let shown = "projectile da\u{2026}";
+        // A match wholly in view, one cut by the ellipsis, one past it.
+        let found = (vec![0..10, 11..17, 18..23], Some(11..17));
+        let (ranges, active) = clip_highlight_to_shown(full, shown, found).expect("visible matches remain");
+        assert_eq!(ranges, vec![0..10, 11..13]);
+        assert_eq!(active, Some(11..13), "the current match shows while it starts in view");
+        assert!(clip_highlight_to_shown(full, shown, (std::iter::once(18..23).collect::<Vec<_>>(), None)).is_none(), "a match only in the tail paints nothing");
+        assert_eq!(clip_highlight_to_shown(full, full, (std::iter::once(18..23).collect::<Vec<_>>(), None)), Some((std::iter::once(18..23).collect::<Vec<_>>(), None)));
+    }
 
     #[test]
     fn editable_tag_reference_icons_stay_inside_the_input() {
@@ -1735,7 +1819,7 @@ mod tests {
         let names = TagNameIndex::default();
 
         for typed in [
-            "0.01", "0.15", "20", "45", "70", "360", "1440", "-90", "8.59437",
+            "0.01", "0.15", "20", "45", "70", "360", "1440", "-90", "8.59437", "0.000123456", "1.23456e-6",
         ] {
             let TagFieldData::Angle(stored) = parse_gui_field_value_in_game(&field, typed, None).unwrap() else {
                 panic!("expected an angle");
@@ -1845,8 +1929,20 @@ mod tests {
     }
 
     #[test]
+    fn a_strings_own_quotes_survive_its_edit_text() {
+        let names = TagNameIndex::default();
+        let value = TagFieldData::String(r#"say "hi""#.to_owned());
+        assert_eq!(super::format_foundation_scalar_value(&names, &value), r#"say "hi""#);
+    }
+
+    #[test]
+    fn a_tsv_cell_holds_no_tab_or_line_break_of_any_kind() {
+        assert_eq!(super::tsv_cell("a\tb\r\nc\rd\ne"), "a b  c d e");
+    }
+
+    #[test]
     fn block_to_tsv_exports_header_and_one_row_per_element() {
-        let mut tag = TagFile::new("definitions/halo2_mcc/model.json").unwrap();
+        let mut tag = TagFile::new(test_definition_path("halo2_mcc/model.json")).unwrap();
         let mut dirty = Dirty::default();
         for name in ["alpha", "beta"] {
             apply_model_variant_ops(

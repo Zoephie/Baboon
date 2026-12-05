@@ -403,14 +403,6 @@ pub(in crate::app) fn format_rate(rate: u32) -> String {
 }
 
 /// A byte count as `5.1 KB` / `1.2 MB`.
-pub(in crate::app) fn format_bytes(bytes: usize) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -50,7 +50,7 @@ pub(in crate::app) fn row_differs_from_default(row: &ShaderGridRow) -> bool {
         .function
         .as_ref()
         .or(row.constant_function_view.as_ref())
-        .is_some_and(|view| TagFunctionEditor::from_function(view.function.clone()).is_ranged())
+        .is_some_and(|view| view.function.is_ranged())
     {
         return true;
     }
@@ -316,6 +316,32 @@ fn shader_parameter_delete_op_from_field_path(path: &str) -> Option<BlockOp> {
     })
 }
 
+/// The number an override starts from, or `None` with why on the status line.
+/// Creating it from a value that didn't read would write 0 in its place.
+fn shader_create_number(edit: &mut FieldEditContext<'_>, text: &str) -> Option<f32> {
+    match parse_shader_number(text) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            push_shader_commit(edit, Err(error));
+            None
+        }
+    }
+}
+
+/// The color an override starts from, or `None` with why on the status line.
+/// Creating it from a value that didn't read would write white or black in
+/// its place.
+fn shader_create_rgba(edit: &mut FieldEditContext<'_>, text: &str) -> Option<[f32; 4]> {
+    let rgba = parse_shader_rgba(text);
+    if rgba.is_none() {
+        push_shader_commit(edit, Err(format!("{:?} is not a color", text.trim())));
+    }
+    rgba
+}
+
+/// Queue the edit that gives the shader its own value for `row_edit`,
+/// starting from the row's current one. False when there is no such edit, or
+/// the current value didn't read (the status line says so).
 fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_edit: &ShaderRowEdit) -> bool {
     match &row_edit.kind {
         ShaderRowEditKind::BitmapRef { create, .. } => {
@@ -347,7 +373,7 @@ fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_edit: &Shade
             true
         }
         ShaderRowEditKind::CreateFunctionColor { target } => {
-            let rgba = parse_shader_rgba(&row_edit.current).unwrap_or([1.0, 1.0, 1.0, 1.0]);
+            let Some(rgba) = shader_create_rgba(edit, &row_edit.current) else { return false };
             push_shader_context_action(
                 edit,
                 &shader_function_action(
@@ -358,7 +384,7 @@ fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_edit: &Shade
             true
         }
         ShaderRowEditKind::CreateFunctionScalar { target } => {
-            let value = row_edit.current.trim().parse::<f32>().unwrap_or_default();
+            let Some(value) = shader_create_number(edit, &row_edit.current) else { return false };
             push_shader_context_action(
                 edit,
                 &shader_function_action(target, constant_function_hex(value)),
@@ -374,7 +400,7 @@ fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_edit: &Shade
             true
         }
         ShaderRowEditKind::H2CreateFunctionScalar { create_op } => {
-            let value = row_edit.current.trim().parse::<f32>().unwrap_or_default();
+            let Some(value) = shader_create_number(edit, &row_edit.current) else { return false };
             let mut op = create_op.clone();
             if let H2ShaderParamOp::EnsureAnimationProperty {
                 initial_function_data,
@@ -408,7 +434,7 @@ fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_edit: &Shade
             parameter_type_index,
             field,
         } => {
-            let rgba = parse_shader_rgba(&row_edit.current).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            let Some(rgba) = shader_create_rgba(edit, &row_edit.current) else { return false };
             edit.h2_shader_param_ops
                 .push(H2ShaderParamOp::EditTemplateBackedValue {
                     parameters_block_path: parameters_block_path.clone(),
@@ -911,7 +937,7 @@ fn draw_shader_grid_row_body(
     let ranged = !show_override
         && range_control.as_ref().is_some_and(|control| {
             control.function.color_graph_type() == ColorGraphType::Scalar
-                && TagFunctionEditor::from_function(control.function.clone()).is_ranged()
+                && control.function.is_ranged()
         });
     let function_reset = (editable && unused_delete.is_none())
         .then(|| shader_function_default_edit(row))
@@ -929,8 +955,11 @@ fn draw_shader_grid_row_body(
     let has_clear = !show_override
         && !(simplified && at_default && unused_delete.is_none())
         && (function_reset.is_some() || reset.is_some());
+    // The Optional Arguments add and remove elements, which a locked
+    // structure (Halo 5's) refuses, so they are offered only where the Clear
+    // button's own structural reset would be.
     let menu_items = row.context_menu.as_ref()
-        .filter(|_| editable)
+        .filter(|_| restructurable)
         .map(|menu| menu.items.as_slice())
         .filter(|items| !items.is_empty());
     let clear_label = if unused_delete.is_some() {
@@ -955,7 +984,7 @@ fn draw_shader_grid_row_body(
         }
         function_clipboard.menu(ui, edit);
     };
-    let graph_preview =row.function.as_ref().or(row.constant_function_view.as_ref())
+    let graph_preview = row.function.as_ref().or(row.constant_function_view.as_ref())
         .filter(|view| view.function.function_type() != FunctionType::Constant);
     let color_preview = !show_override && row.is_overridden && row.edit.as_ref().is_some_and(|edit| {
         matches!(edit.kind,
@@ -1085,10 +1114,15 @@ fn draw_shader_grid_row_body(
             Align2::RIGHT_CENTER,
         )
     };
+    // Truncated once to the space the label is painted in, which the
+    // Optional Arguments button can narrow; the hover below compares the same
+    // text, so a label cut short there still offers its full name.
+    let painted_label = truncate_for_cell(&row.label, label_rect.width() - 12.0);
+    let label_truncated = painted_label != row.label;
     ui.painter().text(
         label_position,
         label_alignment,
-        truncate_for_cell(&row.label, label_rect.width() - 12.0),
+        painted_label,
         FontId::proportional(12.5),
         if unused_delete.is_some() {
             unused_value_text()
@@ -1098,7 +1132,7 @@ fn draw_shader_grid_row_body(
     );
     // Per-parameter "help": hovering the label shows the full (untruncated) name
     // plus its parameter type — rmop parameters carry no description text.
-    if unused_delete.is_some() || truncate_for_cell(&row.label, label_width - 12.0) != row.label {
+    if unused_delete.is_some() || label_truncated {
         let hover = if unused_delete.is_some() {
             format!(
                 "{}\nUnused in the current shader template. Clear removes this saved parameter and its functions.",
@@ -1161,7 +1195,7 @@ fn draw_shader_grid_row_body(
     // value: green while the row shows the template's value, red while the
     // template locks it.
     let mark = row.template.as_ref().filter(|mark| !simplified || mark.locked || at_default);
-    draw_template_mark(ui, default_rect, mark, &row.label);
+    draw_template_mark(ui, default_rect, mark, row.is_overridden, &row.label);
     draw_lock_toggle(ui, label_rect, row.template.as_ref(), edit, &row.label);
 
     let value_left = default_rect.right() + 6.0;
@@ -1254,11 +1288,16 @@ fn draw_shader_grid_row_body(
     }
     // A value of the row's own shows its default on hover, as Classic's
     // Default column would.
-    if simplified && !at_default
-        && let Some(text) = shader_default_hover(row)
-    {
-        ui.interact(value_rect, edit.widget_id(("shader_default_hover", &row.label)), Sense::hover())
-            .on_hover_text(text);
+    // The text is built only while hovered: this runs every frame for every
+    // overridden row.
+    if simplified && !at_default && row.default_cell.is_some() {
+        let response =
+            ui.interact(value_rect, edit.widget_id(("shader_default_hover", &row.label)), Sense::hover());
+        if response.hovered()
+            && let Some(text) = shader_default_hover(row)
+        {
+            response.on_hover_text(text);
+        }
     }
     let next_function_x = controls_left.max(full_value_rect.right() + 4.0);
     if let Some(range_input_rect) = range_input_rect {
@@ -1406,9 +1445,11 @@ fn draw_shader_grid_row_body(
     // A row's right-click menu, like a bitmap row's: Reset to default, then
     // Copy and Paste Function, then any optional arguments. A function row
     // shares its function button's menu.
+    // Its reset is the Clear button's: the element delete derived from the
+    // row, or else the revert a template lock carries, on the same terms.
     let row_reset = plain_row
-        .then(|| (editable && row.is_overridden)
-            .then(|| unused_delete.cloned().or_else(|| reset_op_for_row(row)))
+        .then(|| (restructurable && row.is_overridden)
+            .then(|| unused_delete.cloned().or_else(|| row_reset_op(row)))
             .flatten())
         .flatten();
     let row_menu_items = menu_items.filter(|_| plain_row);
@@ -2024,8 +2065,13 @@ fn draw_shader_range_values(
             draft.keep_commit(|| range_commit.clone());
         });
     }
-    if changed && editor.set_clamp_range(start, end).is_ok() {
-        push_shader_range_edit(edit, control, &editor);
+    if changed {
+        // A range the function refuses (an end before its start, say) is
+        // said on the status line, as the draft's own commit says it.
+        match editor.set_clamp_range(start, end) {
+            Ok(_) => push_shader_range_edit(edit, control, &editor),
+            Err(error) => push_shader_commit(edit, Err(error.to_string())),
+        }
     }
 }
 
@@ -2053,9 +2099,6 @@ fn draw_h2_value_prefixed_text_edit(
     .inner
 }
 
-/// Render an editable widget inside a shader grid value cell and push a
-/// `PendingFieldEdit` on commit. The leaf field type drives parsing in
-/// `apply_field_edit`, so scalars/ints/refs all just emit the text.
 /// Decode a referenced bitmap into a small thumbnail texture, cached in egui
 /// memory keyed by ref path (Phase 4.2). `Some(None)` is cached for refs that
 /// fail to load/decode so the decode isn't retried every frame.
@@ -2375,6 +2418,9 @@ fn shader_should_commit(ui: &Ui, draft: &mut EditDraft, response: &egui::Respons
     false
 }
 
+/// Render an editable widget inside a shader grid value cell and push a
+/// `PendingFieldEdit` on commit. The leaf field type drives parsing in
+/// `apply_field_edit`, so scalars/ints/refs all just emit the text.
 pub(in crate::app) fn draw_shader_editable_value(
     ui: &mut Ui,
     rect: egui::Rect,
@@ -2404,7 +2450,8 @@ fn draw_shader_editable_value_with_color_preview(
             draw_shader_grid_cell(ui, rect, Some(&shader_value_cell(row_edit.current.clone())), &buffer_key, color_popup);
         }
         ShaderRowEditKind::Enum(options) => {
-            let current_idx = row_edit.current.parse::<usize>().unwrap_or(usize::MAX);
+            let current = row_edit.current.trim().parse::<i64>().ok();
+            let current_idx = current.and_then(|value| usize::try_from(value).ok()).unwrap_or(usize::MAX);
             let selected_text = options
                 .get(current_idx)
                 .cloned()
@@ -2429,8 +2476,12 @@ fn draw_shader_editable_value_with_color_preview(
                         }
                     },
                 );
+                // From a value naming no option the wheel lands on the
+                // nearest end of the list.
                 if let Some(delta) = wheel_delta
-                    && let Some(next) = combo_scroll_next_index(current_idx, options.len(), delta)
+                    && let Some(next) =
+                        combo_scroll_next_i64(current.unwrap_or(-1), 0, options.len() as i64 - 1, delta)
+                    && let Ok(next) = usize::try_from(next)
                 {
                     chosen = Some(next);
                 }
@@ -2651,7 +2702,7 @@ fn draw_shader_editable_value_with_color_preview(
             if ui
                 .interact(
                     swatch_rect,
-                    ui.make_persistent_id(format!("shader_color_edit:{label}")),
+                    edit.widget_id(("shader_color_edit", label)),
                     Sense::click(),
                 )
                 .on_hover_text("Click to edit color")
@@ -2685,7 +2736,7 @@ fn draw_shader_editable_value_with_color_preview(
             if ui
                 .interact(
                     rect,
-                    ui.make_persistent_id(format!("shader_color_field:{label}")),
+                    edit.widget_id(("shader_color_field", label)),
                     Sense::click(),
                 )
                 .on_hover_text("Click to edit color")
@@ -2720,7 +2771,7 @@ fn draw_shader_editable_value_with_color_preview(
             if ui
                 .interact(
                     rect,
-                    ui.make_persistent_id(format!("shader_color_create:{label}")),
+                    edit.widget_id(("shader_color_create", label)),
                     Sense::click(),
                 )
                 .on_hover_text("Click to edit color")
@@ -2797,7 +2848,7 @@ fn draw_shader_editable_value_with_color_preview(
             if ui
                 .interact(
                     rect,
-                    ui.make_persistent_id(format!("h2_shader_color_fn:{label}")),
+                    edit.widget_id(("h2_shader_color_fn", label)),
                     Sense::click(),
                 )
                 .on_hover_text("Click to edit H2 color function")
@@ -2842,7 +2893,7 @@ fn draw_shader_editable_value_with_color_preview(
             if ui
                 .interact(
                     rect,
-                    ui.make_persistent_id(format!("h2_shader_color_create_fn:{label}")),
+                    edit.widget_id(("h2_shader_color_create_fn", label)),
                     Sense::click(),
                 )
                 .on_hover_text("Click to edit H2 color function")
@@ -3033,7 +3084,7 @@ fn draw_shader_editable_value_with_color_preview(
             if ui
                 .interact(
                     rect,
-                    ui.make_persistent_id(format!("h2_shader_color_create:{label}")),
+                    edit.widget_id(("h2_shader_color_create", label)),
                     Sense::click(),
                 )
                 .on_hover_text("Click to edit color")
@@ -3760,6 +3811,30 @@ mod tests {
     use crate::app::browser::draw_entry;
     use crate::app::editor::fields::with_test_edit_context;
 
+    /// An override whose starting value doesn't read is refused with a word
+    /// on the status line, not created as black.
+    #[test]
+    fn an_override_from_an_unreadable_color_is_refused_rather_than_written_black() {
+        let mut sinks = crate::app::editor::state::EditSinks::default();
+        let mut status = String::new();
+        let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
+        edit.status = Some(&mut status);
+        let row_edit = ShaderRowEdit {
+            path: "parameters".to_owned(),
+            current: "not a color".to_owned(),
+            kind: ShaderRowEditKind::H2CreateTemplateColor {
+                parameters_block_path: "parameters".to_owned(),
+                parameter_name: "tint".to_owned(),
+                parameter_type_index: 0,
+                field: "color".to_owned(),
+            },
+        };
+        assert!(!push_shader_override_create(&mut edit, &row_edit));
+        assert!(edit.h2_shader_param_ops.is_empty());
+        drop(edit);
+        assert!(status.contains("not a color"), "{status}");
+    }
+
     /// A row's bitmap thumbnail is not decoded in the draw: the first frame
     /// gets none, and a later one the texture the worker made. Needs a Halo 3
     /// kit's `tags` folder in `BLAM_TEST_H3EK`.
@@ -4478,9 +4553,14 @@ mod tests {
                 ..Default::default()
             }, |ui| {
                 assert_eq!(shader_grid_width(ui), ui.available_width(), "The override column must follow the window, including shrinking");
-                let handle = ui.make_persistent_id(("shader_column_resize", "shader_grid_value_width"));
                 draw_shader_columns_header(ui);
-                assert!(ui.ctx().read_response(handle).is_none(), "The outer edge must not resize the override column");
+                // The only dividers are the two inner ones, both short of the
+                // window's right edge: nothing resizes the override column.
+                for name in ["shader_grid_label_width", "shader_grid_default_width"] {
+                    let handle = ui.make_persistent_id(("shader_column_resize", name));
+                    let divider = ui.ctx().read_response(handle).unwrap_or_else(|| panic!("the {name} divider is drawn"));
+                    assert!(divider.rect.center().x < width - 50.0, "the {name} divider sits inside the grid, not at its outer edge");
+                }
             });
         }
     }

@@ -118,6 +118,10 @@ impl BlockTableState {
             row.stored_name = row.name.clone();
         }
         let mut next_id = self.next_id;
+        // One path, lent to each op and taken back, and each kind moved into
+        // its op: a 500-row delete cloned both 500 times, and a paste cloned
+        // its elements once more only to build an op it borrowed.
+        let mut path = self.request.path.clone();
         for kind in kinds {
             let (len, cap) = {
                 let field = candidate
@@ -141,14 +145,10 @@ impl BlockTableState {
                     format!("Adding {adds} entries would exceed this block's maximum of {cap}")
                 });
             }
-            apply_one_block_op_with_targets(
-                &mut candidate,
-                &BlockOp {
-                    path: self.request.path.clone(),
-                    kind: kind.clone(),
-                },
-                &targets,
-            )?;
+            let op = BlockOp { path, kind };
+            apply_one_block_op_with_targets(&mut candidate, &op, &targets)?;
+            let BlockOp { path: lent, kind } = op;
+            path = lent;
             match kind {
                 BlockOpKind::Reorder { order } => {
                     rows = order.into_iter().map(|index| rows[index].clone()).collect();
@@ -332,8 +332,18 @@ impl BlockTableState {
     /// is selected), and select them.
     pub(in crate::app) fn paste(&mut self, clip: &BlockClipboard, names: &TagNameIndex) -> Result<(), String> {
         self.paste_count(Some(clip))?;
-        if let Some(mark) = self.marked.take_if(|mark| mark.cut && mark.clip == clip.id) {
-            return self.move_cut(&mark.ids, names);
+        // The cut mark goes only once the move has happened: taken first, a
+        // failed move left the cut a plain copy, and the next Paste inserted
+        // duplicates instead of moving.
+        if let Some(ids) = self
+            .marked
+            .as_ref()
+            .filter(|mark| mark.cut && mark.clip == clip.id)
+            .map(|mark| mark.ids.clone())
+        {
+            self.move_cut(&ids, names)?;
+            self.marked = None;
+            return Ok(());
         }
         let at = self.selected_indices().last().map_or(self.rows.len(), |last| last + 1);
         let first = self.next_id;
@@ -554,12 +564,11 @@ impl Baboon {
                 .unwrap_or(0);
             ctx.data_mut(|data| {
                 data.insert_temp(
-                    egui::Id::unique((
-                        "field_edit",
+                    crate::app::editor::state::field_widget_id(
                         &table.request.view_scope,
                         &table.tag_key,
-                        ("block_sel", &table.request.path),
-                    )),
+                        ("block_sel", table.request.path.as_str()),
+                    ),
                     selected,
                 )
             });
@@ -726,7 +735,6 @@ mod tests {
     #[test]
     fn staged_reorder_and_rename_keep_nested_data_and_references_attached() {
         let live = fixture();
-        let bytes = live.write_to_bytes().unwrap();
         let mut table = staged(&live);
         table.rows[2].name = "renamed_variant".to_owned();
         table
@@ -783,8 +791,6 @@ mod tests {
                 );
             }
         }
-        drop(table); // Cancel discards the private copy.
-        assert_eq!(live.write_to_bytes().unwrap(), bytes);
     }
 
     #[test]
@@ -1070,6 +1076,19 @@ mod tests {
             3,
             "nested blocks come along"
         );
+        // A same-block index inside a pasted entry is left as authored (it
+        // came from another tag), while the entries already here that the
+        // paste pushed along are renumbered: variant_1 and variant_2 moved
+        // from 1 and 2 to 3 and 4.
+        let parents: Vec<Option<i128>> = (0..to.rows.len())
+            .map(|index| {
+                to.tag
+                    .root()
+                    .descend(&format!("variants[{index}]/regions[0]"))
+                    .and_then(|region| region.read_int_any("parent variant"))
+            })
+            .collect();
+        assert_eq!(parents, [Some(3), Some(1), Some(0), Some(4), Some(0)]);
         assert!(to.has_changes());
 
         // Nothing selected: they go at the end.

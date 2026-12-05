@@ -329,10 +329,6 @@ pub(in crate::app) fn text_syntax(definitions_root: Option<&Path>, game: Option<
     syntax
 }
 
-pub(in crate::app) fn tag_text_syntax(definitions_root: Option<&Path>, game: Option<GameId>, key: &str) -> TextSyntax {
-    text_syntax(definitions_root, game).with_hud_messages(key.ends_with(".hud_message_text"))
-}
-
 /// Draw the Strings / Tag Fields toggle for a string list tag, and the
 /// Strings tab when it is the one shown. Returns whether it drew the tab,
 /// leaving nothing for the field tree.
@@ -380,18 +376,23 @@ pub(super) fn draw_string_list_tag(
         view.scroll_to = hit.kind.string_row();
         if let FindTargetKind::StringText { language, .. } = hit.kind { view.language = language; }
         view.completion.close();
-        let row = hit.kind.string_row().unwrap();
-        let (salt, key) = match hit.kind {
-            FindTargetKind::StringId(_) => ("string id", format!("{}|strings|{row}|id", edit.tag_key)),
-            FindTargetKind::StringText { language, .. } => ("string text", format!("{}|strings|{row}|{language}", edit.tag_key)),
-            _ => unreachable!(),
+        // Only a string row's match selects text in a box; any other kind,
+        // or a range that falls inside a character, leaves the cursor alone.
+        let target = match hit.kind {
+            FindTargetKind::StringId(row) => Some(("string id", format!("{}|strings|{row}|id", edit.tag_key))),
+            FindTargetKind::StringText { index: row, language } => {
+                Some(("string text", format!("{}|strings|{row}|{language}", edit.tag_key)))
+            }
+            _ => None,
         };
-        let id = edit.widget_id((salt, &key));
-        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        let start = hit.text[..hit.range.start].chars().count();
-        let end = hit.text[..hit.range.end].chars().count();
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(start), egui::text::CCursor::new(end))));
-        state.store(ui.ctx(), id);
+        if let Some((salt, key)) = target
+            && let Some((start, end)) = match_char_range(&hit.text, &hit.range)
+        {
+            let id = edit.widget_id((salt, &key));
+            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(start), egui::text::CCursor::new(end))));
+            state.store(ui.ctx(), id);
+        }
     }
     draw_preview_panel_toggle(
         ui,
@@ -742,9 +743,7 @@ fn draw_strings_frame(
                     egui::Event::Paste(text) if editable && view.grouped != Some(true) => {
                         // The only deep copy left on this path: a paste is one user
                         // event, and applying it needs owned rows.
-                        if let Some(data) = row_clipboard::clipboard(ui.ctx(), list, view.language, &syntax)
-                            .map(std::sync::Arc::unwrap_or_clone)
-                            .or_else(|| row_clipboard::external(text, list, view.language, &syntax).ok()) {
+                        if let Some(data) = row_clipboard::paste_event_rows(ui.ctx(), text, list, view.language, &syntax) {
                             actions.paste = Some((PasteMode::Overwrite, data));
                         }
                     }
@@ -757,7 +756,11 @@ fn draw_strings_frame(
     }
     draw_group_merge(ui, edit, view, &mut actions);
     apply_actions(ui, list, &syntax, expert_mode, edit, view, actions);
-    if view.scroll_group.is_none() && let Some(index) = edit.string_list_ops.iter().rev().find_map(|op| match op.edit {
+    // A new String ID moves its row only when rows are ordered or grouped by
+    // ID; otherwise it stays where it is, and centring on it would jump the
+    // table after every commit.
+    let id_can_move_row = view.sort == StringSort::StringId || view.grouped == Some(true);
+    if id_can_move_row && view.scroll_group.is_none() && let Some(index) = edit.string_list_ops.iter().rev().find_map(|op| match op.edit {
         StringListEdit::SetId { index, .. } => Some(index), _ => None,
     }) { view.scroll_to = Some(index); }
 }
@@ -1008,7 +1011,7 @@ fn draw_table_contents(
                     let rows = wrapped_rows(view.wrapped_rows.as_deref(), layout, keys, |index| {
                         let entry = &list.entries[index];
                         let shown = strings::format_shown(entry_text(entry, language), syntax);
-                        let mut job = highlighted_job(&shown, &strings::analyze(&shown, syntax), &font, &TokenColors::new());
+                        let mut job = highlighted_job(&shown, &strings::analyze(&shown, syntax), syntax, &font, &TokenColors::new());
                         job.wrap.max_width = (text_width - 24.0).max(1.0);
                         let mut height = ui.fonts_mut(|fonts| fonts.layout_job(job)).size().y + 16.0;
                         if multilingual {
@@ -2194,7 +2197,7 @@ fn text_cell(
     let wrap = edit.string_list_wrap_text;
     let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
         let analysis = strings::analyze(buffer.as_str(), syntax);
-        let mut job = highlighted_job(buffer.as_str(), &analysis, &font_id, &colors);
+        let mut job = highlighted_job(buffer.as_str(), &analysis, syntax, &font_id, &colors);
         if analysis.has_errors() || analysis.text.encode_utf16().count() > max_units {
             for section in &mut job.sections { section.format.color = invalid_value_text(); }
         }
@@ -2284,11 +2287,14 @@ fn text_cell(
         if !editable || !output.text_clip_rect.intersects(swatch) {
             continue;
         }
+        // While the draft has errors its text, which the picker would write
+        // back, has the bad parts dropped; the cell refuses to commit it, so
+        // the swatch does too until the red part is fixed.
         let clicked = ui
             .interact(swatch, id.with(("colour", n)), Sense::click())
-            .on_hover_text("Pick this colour")
+            .on_hover_text(if errors { "Fix the part marked in red to pick this colour" } else { "Pick this colour" })
             .clicked();
-        if clicked && let Some(in_text) = in_text {
+        if clicked && !errors && let Some(in_text) = in_text {
             // What is typed goes to the tag first, so the picked colour lands
             // on it.
             if draft.changed && !errors {
@@ -2647,19 +2653,20 @@ fn string_find_job(
 /// Documentation examples use the same tokenizer and theme colours as fields.
 pub(in crate::app) fn highlighted_example(shown: &str, font: &FontId) -> egui::text::LayoutJob {
     let syntax = text_syntax(None, Some(GameId::Halo3));
-    highlighted_job(shown, &strings::analyze(shown, &syntax), font, &TokenColors::new())
+    highlighted_job(shown, &strings::analyze(shown, &syntax), &syntax, font, &TokenColors::new())
 }
 
 fn highlighted_job(
     shown: &str,
     analysis: &strings::Analysis,
+    syntax: &TextSyntax,
     font_id: &egui::FontId,
     colors: &TokenColors,
 ) -> egui::text::LayoutJob {
     // Cut the text wherever a token or a piece of markup starts or ends,
     // and style each cut by what covers it.
     let mut cuts: Vec<usize> = vec![0, shown.len()];
-    let unsupported = unsupported_keywords(shown, analysis);
+    let unsupported = unsupported_keywords(shown, analysis, syntax);
     for range in &unsupported { cuts.extend([range.start, range.end]); }
     for token in &analysis.tokens {
         cuts.extend([token.range.start, token.range.end]);
@@ -2678,7 +2685,7 @@ fn highlighted_job(
         let mut format = egui::TextFormat::simple(font_id.clone(), colors.text);
         let token = analysis.tokens.iter().find(|token| token.range.start <= start && start < token.range.end);
         match token.map(|token| token.kind) {
-            Some(TokenKind::Escape | TokenKind::Ampersand) => format.color = colors.escape,
+            Some(TokenKind::Escape | TokenKind::Doubled) => format.color = colors.escape,
             Some(TokenKind::Glyph) => {
                 format.color = if token.is_some_and(|token| shown[token.range.clone()].starts_with("%custom-") || shown[token.range.clone()].starts_with("%{custom-")) {
                     colors.keyword
@@ -2718,7 +2725,13 @@ fn highlighted_job(
     job
 }
 
-fn unsupported_keywords(shown: &str, analysis: &strings::Analysis) -> Vec<Range<usize>> {
+/// The `#word` runs marked as keywords the game doesn't have. A game with no
+/// keywords at all (Halo CE) reads `#` as plain text, as the engine's own scan
+/// does, so nothing is marked there.
+fn unsupported_keywords(shown: &str, analysis: &strings::Analysis, syntax: &TextSyntax) -> Vec<Range<usize>> {
+    if syntax.markup().keywords().is_empty() {
+        return Vec::new();
+    }
     shown.match_indices('#').filter_map(|(start, _)| {
         if analysis.markup.iter().any(|span| span.range.contains(&start)) { return None; }
         let length = shown[start + 1..].chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').count();
@@ -2951,8 +2964,7 @@ fn blank_entries(list: &StringList, count: usize, taken: &mut BTreeSet<String>) 
 fn unused_copy_id(id: &str, taken: &mut BTreeSet<String>, storage: Storage) -> String {
     for number in 1.. {
         let suffix = if number == 1 { "_copy".to_owned() } else { format!("_copy_{number}") };
-        let base = if storage == Storage::HudMessages { id.chars().take(31 - suffix.len()).collect::<String>() } else { id.to_owned() };
-        let candidate = format!("{base}{suffix}");
+        let candidate = if storage == Storage::HudMessages { row_clipboard::fit_hud_name(id, &suffix) } else { format!("{id}{suffix}") };
         if taken.insert(candidate.clone()) { return candidate; }
     }
     unreachable!()
@@ -2984,10 +2996,26 @@ fn set_status(edit: &mut FieldEditContext<'_>, message: String) {
     }
 }
 
+/// A match's byte range in its text as a character range, which is what a
+/// text box's cursor counts; `None` when either end falls inside a character
+/// or past the text.
+fn match_char_range(text: &str, range: &std::ops::Range<usize>) -> Option<(usize, usize)> {
+    let start = text.get(..range.start)?.chars().count();
+    let end = text.get(..range.end)?.chars().count();
+    Some((start, end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::bundled::locate_definitions_root;
+
+    #[test]
+    fn a_find_range_inside_a_character_selects_nothing_rather_than_panicking() {
+        assert_eq!(match_char_range("héllo", &(0..3)), Some((0, 2)));
+        assert_eq!(match_char_range("héllo", &(0..2)), None);
+        assert_eq!(match_char_range("abc", &(1..9)), None);
+    }
 
     /// With Wrap Text on, an edit lays out again only the strings whose text
     /// changed, even when entries shift; a width change lays out all of them.
@@ -3531,9 +3559,11 @@ mod tests {
             for item in ["Rename Group","Duplicate Group","Delete Group"] {
                 assert!(menu.texts.contains(&item.into()),"missing {item}: {:?}",menu.texts);
             }
-            for label in ["Copy","Cut","Paste","Insert String Above","Insert String Below","Expand Group","Collapse Group"] {
+            for label in ["Copy","Cut","Paste"] {
                 assert!(!menu.texts.contains(&label.into()),"unavailable {label} must be hidden");
             }
+            // Every insertion item's label starts with "Insert " (Row, N Rows, Copied Row).
+            assert!(!menu.texts.iter().any(|text|text.starts_with("Insert ")),"insertion must be hidden: {:?}",menu.texts);
             assert_eq!(menu.texts.iter().filter(|text|text.as_str()=="Add String").count(),1,"only the inline Add String row should remain");
             assert!(row_clipboard::cut(&panel.ctx).is_some());
         }
@@ -3810,7 +3840,7 @@ mod tests {
         panel.frame(vec![]);
         let frame=panel.frame(vec![]);
         let menu=right_click_at(&mut panel,text_position(&frame,"A"));
-        assert!(!menu.texts.contains(&"Insert String Below".into()));
+        assert!(!menu.texts.iter().any(|text|text.starts_with("Insert ")),"{:?}",menu.texts);
     }
 
     #[test]
@@ -3820,7 +3850,7 @@ mod tests {
         panel.frame(vec![]);
         let frame=panel.frame(vec![]);
         let menu=right_click_at(&mut panel,text_position(&frame,"A"));
-        assert!(!menu.texts.contains(&"Insert String Above".into()));
+        assert!(!menu.texts.iter().any(|text|text.starts_with("Insert ")),"{:?}",menu.texts);
         assert_eq!(menu.texts.iter().filter(|text|text.as_str()=="Add String").count(),1,"menu should not duplicate inline Add String");
         panel.frame(vec![key(egui::Key::Escape)]);
         let frame=panel.frame(vec![]);
@@ -5202,13 +5232,23 @@ mod tests {
         assert_eq!(committed.edits, vec![StringListEdit::SetText { index: 0, language: 0, text: "Press \u{E156}".to_owned() }]);
     }
 
+    /// Halo CE has no `#` keywords, so a `#word` is plain text there, not
+    /// an error.
+    #[test]
+    fn a_hash_word_is_plain_text_in_a_game_without_keywords() {
+        let syntax = text_syntax(Some(&locate_definitions_root()), Some(GameId::HaloCe));
+        let shown = "#word";
+        let analysis = strings::analyze(shown, &syntax);
+        assert!(unsupported_keywords(shown, &analysis, &syntax).is_empty());
+    }
+
     #[test]
     fn unknown_keywords_are_red_while_supported_keywords_and_unicode_keep_their_meaning() {
         let syntax = text_syntax(None, Some(GameId::Halo3));
         let shown = "#cause_player #not_a_supported_keyword &U+E156";
         let analysis = strings::analyze(shown, &syntax);
         let colors = TokenColors::new();
-        let job = highlighted_job(shown, &analysis, &egui::FontId::default(), &colors);
+        let job = highlighted_job(shown, &analysis, &syntax, &egui::FontId::default(), &colors);
         let color_at = |at| job.sections.iter().find(|section| section.byte_range.contains(&egui::text::ByteIndex(at))).unwrap().format.color;
         assert_ne!(color_at(0), colors.error);
         assert_eq!(color_at(shown.find("#not").unwrap()), colors.error);
@@ -5222,7 +5262,7 @@ mod tests {
         let shown = "&U+E999 &a_button";
         let analysis = strings::analyze(shown, &syntax);
         let colors = TokenColors::new();
-        let job = highlighted_job(shown, &analysis, &egui::FontId::default(), &colors);
+        let job = highlighted_job(shown, &analysis, &syntax, &egui::FontId::default(), &colors);
         let color_at = |at| job.sections.iter().find(|section| section.byte_range.contains(&egui::text::ByteIndex(at))).unwrap().format.color;
         assert_eq!(color_at(0), good_news());
         assert_eq!(color_at(8), foundation_blue());

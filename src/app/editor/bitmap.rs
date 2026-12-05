@@ -39,7 +39,7 @@ pub(in crate::app) fn draw_bitmap_tag(
     match preview.active_tab {
         BitmapPanelTab::Fields => {
             ScrollArea::both()
-                .id_salt(("bitmap_fields_scroll", edit.view_scope, edit.tag_key))
+                .id_salt(("bitmap_fields_scroll", edit.view_scope))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_min_width(TAG_FIELD_SCROLL_MIN_WIDTH);
@@ -190,12 +190,20 @@ pub(in crate::app) fn draw_bitmap_preview(
             }
         }
     }
-    let wanted = (preview.image_index, preview.mip_index);
+    let mut wanted = (preview.image_index, preview.mip_index);
     if preview.decoding.is_none()
         && (preview.decoded.is_none()
             || preview.decoded_for != Some(wanted)
             || preview.decoded_stamp != Some(stamp))
     {
+        // The decode clamps an image past the end to the last one; ask for
+        // that image by its own index, so what is recorded as decoded is
+        // what was, and the selection doesn't stay on a page the tag lost
+        // (after an undo, or a reimport with fewer images).
+        if let Ok(bitmap) = Bitmap::new(tag) {
+            wanted.0 = clamp_image_index(wanted.0, bitmap.len());
+            preview.image_index = wanted.0;
+        }
         match extract_bitmap_level(tag, wanted.0, wanted.1) {
             Ok(level) => {
                 let (sender, receiver) = std::sync::mpsc::channel();
@@ -233,6 +241,11 @@ pub(in crate::app) fn draw_bitmap_preview(
     }
     let sprites = tag_sequences(preview, tag, stamp);
     draw_bitmap_preview_data(ui, ctx, &entry.key, preview, true, "Bitmap", sprites.as_deref());
+}
+
+/// `image` within a bitmap of `count` images: the last one when past the end.
+fn clamp_image_index(image: usize, count: usize) -> usize {
+    image.min(count.saturating_sub(1))
 }
 
 /// Image and mip steppers for a bitmap whose selected image failed to
@@ -278,10 +291,7 @@ fn step_bitmap_selection(
     mip_count: usize,
 ) {
     if image_step != 0 {
-        preview.image_index = preview
-            .image_index
-            .saturating_add_signed(image_step)
-            .min(image_count.saturating_sub(1));
+        preview.image_index = clamp_image_index(preview.image_index.saturating_add_signed(image_step), image_count);
         preview.mip_index = 0;
     } else {
         preview.mip_index = preview
@@ -1185,9 +1195,27 @@ pub(in crate::app) fn extract_bitmap_level(
     let mip_count = (image.mipmap_levels() as usize).max(1);
     let mip = mip_index.min(mip_count - 1);
 
-    // Walk the face-0 mip chain to this level: offset = Σ smaller-level bytes,
-    // dims halve each step (floored at 1). Layout is `[face0_mips … faceN_mips]`,
-    // so face 0's chain starts at offset 0.
+    // A cube map keeps each level's six faces together, level after level
+    // (the engine's layout rule), so a level past the first is not where a
+    // single chain would put it: take face 0 of that level from the engine.
+    if image.is_cube() {
+        let level = mip as u32;
+        let bytes = image.cube_face_level_bytes(level, 0)?.to_vec();
+        return Ok(BitmapLevel {
+            format,
+            width: blam_tags::bitmap::format::mip_extent(base_width, level),
+            height: blam_tags::bitmap::format::mip_extent(base_height, level),
+            bytes,
+            palette: bitmap.p8_palette(),
+            image_count,
+            mip_count,
+            format_name: image.format_name().unwrap_or_else(|| format!("{format:?}")),
+            type_name: image.type_name().unwrap_or_else(|| "2D texture".to_owned()),
+        });
+    }
+    // Any other image is one mip chain per layer, and its first layer's
+    // chain starts at offset 0: walk it to this level, offset = the bytes of
+    // the larger levels, dims halving each step (floored at 1).
     let mut offset = 0usize;
     let (mut width, mut height) = (base_width, base_height);
     for _ in 0..mip {
@@ -1297,6 +1325,13 @@ mod tests {
         });
         assert_eq!(preview.decoded_stamp, Some((1, 1)));
         assert!(matches!(preview.decoded, Some(Err(_))), "the edited tag (now empty) was read again");
+    }
+
+    #[test]
+    fn an_image_past_the_end_is_asked_for_as_the_last_one() {
+        assert_eq!(clamp_image_index(3, 1), 0);
+        assert_eq!(clamp_image_index(1, 3), 1);
+        assert_eq!(clamp_image_index(5, 0), 0);
     }
 
     /// From an image that failed to decode, the steppers still move to the

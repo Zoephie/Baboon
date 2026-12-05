@@ -60,7 +60,9 @@ pub(in crate::app) fn build_h2ek_shader_editor_model(
         },
         custom_fog_setting_index: empty_shader_grid_row(),
         sort_layer: empty_shader_grid_row(),
-    })
+        has_template_marks: false,
+    }
+    .with_template_marks())
 }
 
 fn h2_load_shader_template(
@@ -76,12 +78,14 @@ fn h2_load_shader_template(
 /// The `.shader_template`s the H2 shader grid has read, and the
 /// `.material_shader`s the Halo 4 material grid has, by reference.
 ///
-/// The grid is rebuilt every frame, and it used to read and parse the
-/// template off disk each time. An entry is reused while the file's size and
-/// modified time are unchanged, so a template saved elsewhere is picked up
-/// on the next frame; sources that cannot change underneath (caches, paks)
-/// keep theirs for the session. A failed read is cached the same way, so a
-/// missing template is not retried every frame, but is as soon as it appears.
+/// The grid model is kept per shader document revision, and each rebuild used
+/// to read and parse the template off disk. An entry is reused while the
+/// file's size and modified time are unchanged, so a template saved elsewhere
+/// is picked up by the next rebuild (the next edit of the shader, or its
+/// reopening), not on the next frame; sources that cannot change underneath
+/// (caches, paks) keep theirs for the session. A failed read is cached the
+/// same way, so a missing template is not retried by every rebuild, but is as
+/// soon as it appears.
 #[derive(Default)]
 pub(in crate::app) struct H2TemplateCache {
     entries: HashMap<String, CachedTemplate>,
@@ -399,7 +403,7 @@ fn h2_compact_parameter_rows(root: TagStruct<'_>, names: &TagNameIndex) -> Vec<S
         {
             for (anim_index, animation) in animated.iter().enumerate() {
                 let path = format!("parameters[{index}]/animation properties[{anim_index}]");
-                if let Some(row) = h2_animation_parameter_row(element, animation, &path) {
+                if let Some(row) = h2_animation_parameter_row(element, index, animation, &path) {
                     rows.push(row);
                 }
             }
@@ -443,6 +447,7 @@ fn h2_unused_parameters(
                 for (animation_index, animation) in animations.iter().enumerate() {
                     if let Some(row) = h2_animation_parameter_row(
                         parameter,
+                        index,
                         animation,
                         &format!("parameters[{index}]/animation properties[{animation_index}]"),
                     ) {
@@ -853,7 +858,27 @@ fn h2_template_parameter_display_rows(
     {
         // Scalar animation data is the effective parameter value. Keep that
         // row's backing and value, presented under the template parameter name.
-        return vec![h2_template_value_animation_row(template_param, instance, postprocess, template_index)];
+        let row = h2_template_value_animation_row(template_param, instance, postprocess, template_index);
+        // As for a colour below: with no function to show, an instance's own
+        // `const value` is what the shader holds, so show and clear that,
+        // offering the animation as the row's f()+.
+        if row.function.is_none() && row.constant_function_view.is_none()
+            && let Some(mut base) = h2_template_base_parameter_row(template_param, instance, postprocess, template_index, names)
+            && base.edit.as_ref().is_some_and(|edit| !matches!(edit.kind, ShaderRowEditKind::H2CreateTemplateValue { .. }))
+        {
+            let value = base.edit.as_ref().and_then(|edit| edit.current.trim().parse::<f32>().ok())
+                .unwrap_or_else(|| h2_template_animation_default_value(template_param, 11));
+            base.create_anim_op = Some(ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
+                parameters_block_path: "parameters".to_owned(),
+                parameter_name: h2_template_parameter_name(template_param),
+                parameter_type_index: h2_template_parameter_type_index(template_param),
+                animation_type_index: 11,
+                initial_function_data: h2_constant_scalar_function_data(value, None),
+                wrapper_fields: Vec::new(),
+            }));
+            return vec![base];
+        }
+        return vec![row];
     }
     if h2_template_parameter_type_index(template_param) == 2
         && h2_template_flags(template_param) & 1 != 0
@@ -1705,6 +1730,7 @@ fn h2_compact_parameter_row(
 
 fn h2_animation_parameter_row(
     parameter: TagStruct<'_>,
+    parameter_index: usize,
     animation: TagStruct<'_>,
     animation_path: &str,
 ) -> Option<ShaderGridRow> {
@@ -1712,7 +1738,7 @@ fn h2_animation_parameter_row(
     let function_path = append_field_path(animation_path, "function");
     let view =
         h2_function_view_from_animation_property(animation, function_struct, &function_path)?;
-    let label = h2_animation_row_label(parameter, animation);
+    let label = h2_animation_row_label(parameter, parameter_index, animation);
     let mut row = shader_function_grid_row(label, view);
     row.default_cell = Some(ShaderGridCell {
         text: h2_animation_type_label(animation).to_owned(),
@@ -1794,8 +1820,10 @@ fn h2_animation_type_label(animation: TagStruct<'_>) -> &'static str {
     }
 }
 
-fn h2_animation_row_label(parameter: TagStruct<'_>, animation: TagStruct<'_>) -> String {
-    let base = h2_parameter_name(parameter, 0);
+/// An animation property's row label: its parameter's name, which an unnamed
+/// parameter takes from its own index, then what the property animates.
+fn h2_animation_row_label(parameter: TagStruct<'_>, parameter_index: usize, animation: TagStruct<'_>) -> String {
+    let base = h2_parameter_name(parameter, parameter_index);
     let suffix = h2_animation_type_label(animation).replace(' ', "_");
     if suffix == "value" || suffix == "color" {
         base
@@ -2494,6 +2522,7 @@ mod tests {
         let path =
             root.join("objects/weapons/pistol/plasma_pistol/shaders/plasma_pistol_gauge.shader");
         if !path.exists() {
+            eprintln!("skipping: {} not found", path.display());
             return;
         }
         let definitions = locate_definitions_root();
@@ -2565,6 +2594,17 @@ mod tests {
         apply_field_edit, apply_one_block_op, apply_one_h2_shader_param_op,
         replace_halo2_function_byte_block,
     };
+
+    #[test]
+    fn an_unnamed_parameters_animation_row_is_labelled_with_its_own_index() {
+        let mut tag = TagFile::new(test_definition_path("halo2_mcc/shader.json")).unwrap();
+        for path in ["parameters", "parameters", "parameters", "parameters", "parameters[3]/animation properties"] {
+            apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(), kind: BlockOpKind::Add }).unwrap();
+        }
+        let parameter = tag.root().descend("parameters[3]").unwrap();
+        let animation = tag.root().descend("parameters[3]/animation properties[0]").unwrap();
+        assert!(super::h2_animation_row_label(parameter, 3, animation).starts_with("parameter_3"));
+    }
 
     #[test]
     fn halo2_function_byte_block_replacement_roundtrips_bytes() {
@@ -3525,6 +3565,31 @@ mod tests {
             assert!(matches!(edit.kind, ShaderRowEditKind::H2FunctionScalar { .. }));
             assert!(edit.path.contains("animation properties") && edit.path.ends_with("/function/data"));
             assert!(row.constant_function_view.is_some());
+        }
+    }
+
+    #[test]
+    fn h2_animated_scalar_with_only_a_const_value_shows_the_instance_value() {
+        for parameter_type in [1, 3] {
+            let mut shader = h2_classic_shader_tag();
+            apply_one_h2_shader_param_op(&mut shader, &H2ShaderParamOp::EditTemplateBackedValue {
+                parameters_block_path: "parameters".to_owned(),
+                parameter_name: "example".to_owned(),
+                parameter_type_index: parameter_type,
+                field: "const value".to_owned(), input: "7".to_owned(),
+            }, Some(crate::core::game::GameId::Halo2)).unwrap();
+            let mut template = TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
+            for path in ["categories", "categories[0]/parameters"] {
+                apply_one_block_op(&mut template, &BlockOp { path: path.to_owned(), kind: BlockOpKind::Add }).unwrap();
+            }
+            for (field, value) in [("name", "example"), ("type", if parameter_type == 1 { "1" } else { "3" }), ("flags", "1"), ("default const value", "0.35")] {
+                apply_field_edit(&mut template, &format!("categories[0]/parameters[0]/{field}"), value).unwrap();
+            }
+            let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+            let row = rows.iter().find(|row| row.label == "example").unwrap();
+            assert_eq!(row.edit.as_ref().unwrap().current.trim().parse::<f32>(), Ok(7.0), "the instance's own value, not the template's 0.35");
+            assert!(row.is_overridden, "the instance value can be cleared");
+            assert!(row.create_anim_op.is_some(), "the animation is offered as f()+");
         }
     }
 
@@ -4760,9 +4825,9 @@ mod tests {
         assert!(wrote, "failed to seed wrapped H2 function bytes");
     }
 
-    /// The H2 shader grid is rebuilt every frame, and used to read and parse
-    /// its `.shader_template` off disk each time. Now the template is read
-    /// once, and again only when the file changes.
+    /// Each rebuild of the H2 shader grid used to read and parse its
+    /// `.shader_template` off disk. Now the template is read once, and again
+    /// only when the file changes.
     #[test]
     fn the_h2_shader_grid_reads_its_template_once_per_change() {
         let root = std::env::temp_dir().join(format!(

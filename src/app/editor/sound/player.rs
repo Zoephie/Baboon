@@ -570,6 +570,17 @@ pub(super) struct PlayerDeck {
     language: Option<String>,
     /// The document it was built from: see `FieldEditContext::document_revision`.
     document_revision: (u64, u64),
+    /// The workspace of the tab that built it. The deck is kept by tag key,
+    /// which another workspace can share; a pane only replaces or drops its
+    /// own workspace's deck, and the mini player only reads its sound's.
+    pub(super) kit: Option<crate::app::kits::kit::KitId>,
+}
+
+impl PlayerDeck {
+    /// Whether this deck was built by the tab of `kit`.
+    pub(super) fn belongs_to(&self, kit: Option<crate::app::kits::kit::KitId>) -> bool {
+        self.kit == kit
+    }
 }
 
 pub(super) fn deck_id(tag_key: &str) -> egui::Id {
@@ -595,13 +606,20 @@ fn publish_deck(
     }
     let id = deck_id(edit.tag_key);
     if edit.sound_playback.is_none() {
-        ui.data_mut(|data| data.remove::<std::sync::Arc<PlayerDeck>>(id));
+        // Only this workspace's deck: a same-named tab in another workspace
+        // may be the one playing.
+        ui.data_mut(|data| {
+            if data.get_temp::<std::sync::Arc<PlayerDeck>>(id).is_some_and(|deck| deck.belongs_to(edit.kit)) {
+                data.remove::<std::sync::Arc<PlayerDeck>>(id);
+            }
+        });
         return;
     }
     let fresh = ui
         .data(|data| data.get_temp::<std::sync::Arc<PlayerDeck>>(id))
         .is_some_and(|deck| {
-            deck.language.as_deref() == edit.sound_language
+            deck.belongs_to(edit.kit)
+                && deck.language.as_deref() == edit.sound_language
                 && deck.document_revision == edit.document_revision
                 && deck.clips.len() == clips.len()
                 && deck.clips.iter().zip(clips).all(|((id, _), clip)| *id == clip.id)
@@ -627,6 +645,7 @@ fn publish_deck(
             .collect(),
         language: edit.sound_language.map(str::to_owned),
         document_revision: edit.document_revision,
+        kit: edit.kit,
     };
     ui.data_mut(|data| data.insert_temp(id, std::sync::Arc::new(deck)));
 }
@@ -981,10 +1000,13 @@ fn request_preview(
 ) {
     let id = clips[index].id.clone();
     let nothing = nothing_to_preview_id(edit.tag_key);
+    let revision = edit.document_revision;
+    // What had nothing to preview holds only for the document revision it
+    // was found in: a reimport that adds samples, or an edit, asks again.
     let known = ui
-        .data(|data| data.get_temp::<HashSet<String>>(nothing))
-        .unwrap_or_default();
-    if known.contains(&id) {
+        .data(|data| data.get_temp::<NothingToPreview>(nothing))
+        .is_some_and(|(seen, clips)| seen == revision && clips.contains(&id));
+    if known {
         return;
     }
     match resolve_deferred(play(index)) {
@@ -998,8 +1020,12 @@ fn request_preview(
             }
         }
         Some(ClipPlay::Deferred(_)) | None => ui.data_mut(|data| {
-            data.get_temp_mut_or_default::<HashSet<String>>(nothing)
-                .insert(id);
+            let (seen, clips) = data.get_temp_mut_or_default::<NothingToPreview>(nothing);
+            if *seen != revision {
+                *seen = revision;
+                clips.clear();
+            }
+            clips.insert(id);
         }),
     }
 }
@@ -1405,6 +1431,10 @@ impl View {
 }
 
 /// The clips of a tab's player that have nothing to preview.
+/// The clips of a tab found to have nothing to preview, with the document
+/// revision they were found in.
+type NothingToPreview = ((u64, u64), HashSet<String>);
+
 fn nothing_to_preview_id(tag_key: &str) -> egui::Id {
     egui::Id::unique(("clip_player_nothing_to_preview", tag_key))
 }
@@ -1450,7 +1480,7 @@ pub(in crate::app) fn forget_closed_players(ctx: &egui::Context, is_open: impl F
             data.remove::<String>(clip_selection_id(id_salt, tag_key));
             data.remove::<(String, f64, f64)>(clip_region_id(tag_key));
             data.remove::<(String, View)>(clip_view_id(tag_key));
-            data.remove::<HashSet<String>>(nothing_to_preview_id(tag_key));
+            data.remove::<NothingToPreview>(nothing_to_preview_id(tag_key));
             data.remove::<bool>(was_playing_id(tag_key));
             data.remove::<f64>(drag_anchor_id(tag_key));
             data.remove::<std::sync::Arc<PlayerDeck>>(deck_id(tag_key));
@@ -1740,9 +1770,11 @@ fn draw_overview(
 /// The ruler's tick spacing: the smallest of a set of round steps that
 /// keeps ticks at least ~70 points apart.
 pub(super) fn ruler_step(duration: f64, width: f32) -> f64 {
-    const STEPS: [f64; 17] = [
+    // Round steps up to an hour, so even a long piece of music in a narrow
+    // track is ruled at whole minutes rather than at a fraction of its length.
+    const STEPS: [f64; 23] = [
         0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0,
-        30.0, 60.0,
+        30.0, 60.0, 120.0, 300.0, 600.0, 1200.0, 1800.0, 3600.0,
     ];
     let ticks = (width / 70.0).max(1.0) as f64;
     STEPS
@@ -1751,27 +1783,56 @@ pub(super) fn ruler_step(duration: f64, width: f32) -> f64 {
         .unwrap_or(duration / ticks)
 }
 
-/// A ruler label: seconds with as many decimals as the step needs, or
-/// `m:ss` past a minute.
+/// A ruler label: seconds with as many decimals as the step needs, written
+/// `m:ss` past a minute with the same decimals, so ticks a tenth apart past
+/// a minute still read apart.
 fn format_ruler_time(seconds: f64, step: f64) -> String {
-    if seconds >= 60.0 {
-        return format!("{}:{:02}", (seconds / 60.0) as u64, (seconds % 60.0) as u64);
+    // The fewest decimals that write the step exactly, so a quarter-second
+    // step labels its ticks 0.25, 0.75, not 0.2, 0.8.
+    let decimals = (0..3usize)
+        .find(|&places| {
+            let scaled = step * 10f64.powi(places as i32);
+            (scaled - scaled.round()).abs() < 1e-6
+        })
+        .unwrap_or(3);
+    if seconds < 60.0 {
+        return format!("{seconds:.decimals$}");
     }
-    let decimals = if step >= 1.0 {
-        0
-    } else if step >= 0.1 {
-        1
-    } else if step >= 0.01 {
-        2
+    // Rounded to the shown precision before it is split, so 119.96 s reads
+    // 2:00.0 rather than 1:60.0.
+    let scale = 10u64.pow(decimals as u32);
+    let units = (seconds * scale as f64).round() as u64;
+    let minutes = units / (60 * scale);
+    let whole = (units / scale) % 60;
+    if decimals == 0 {
+        format!("{minutes}:{whole:02}")
     } else {
-        3
-    };
-    format!("{seconds:.decimals$}")
+        format!("{minutes}:{whole:02}.{:0decimals$}", units % scale)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Past a minute a ruler label keeps the decimals its step needs.
+    #[test]
+    fn ruler_labels_past_a_minute_keep_the_steps_decimals() {
+        assert_eq!(format_ruler_time(61.1, 0.1), "1:01.1");
+        assert_eq!(format_ruler_time(61.2, 0.1), "1:01.2");
+        assert_eq!(format_ruler_time(119.96, 0.1), "2:00.0");
+        assert_eq!(format_ruler_time(75.0, 5.0), "1:15");
+        assert_eq!(format_ruler_time(1.5, 0.5), "1.5");
+        assert_eq!(format_ruler_time(0.75, 0.25), "0.75");
+        assert_eq!(format_ruler_time(0.002, 0.001), "0.002");
+    }
+
+    /// A long view is ruled at a round step, not at its length over the ticks.
+    #[test]
+    fn a_long_view_is_ruled_at_whole_minutes() {
+        let step = ruler_step(20.0 * 60.0, 1000.0);
+        assert_eq!(step % 60.0, 0.0, "{step}");
+    }
     use crate::app::audio::{SoundOwner, SoundRequest, SoundRequests};
     use std::collections::VecDeque;
 
@@ -2407,6 +2468,9 @@ mod tests {
             h.frame(Vec::new());
             h.frame(Vec::new());
             assert_eq!(lane_labels(&h), labels, "{channels} channel(s)");
+            // With no bars the span below is negative and passes; the track
+            // must draw its waveform for the bound to mean anything.
+            assert!(!h.bars.is_empty(), "{channels}: the track drew no waveform");
             let tallest = h
                 .bars
                 .iter()
@@ -2423,7 +2487,7 @@ mod tests {
                 64.0
             };
             assert!(
-                tallest - shortest <= expected,
+                tallest - shortest > 0.0 && tallest - shortest <= expected,
                 "{channels}: bars span {}",
                 tallest - shortest
             );
@@ -3431,7 +3495,7 @@ mod tests {
         audio.pending.extend(previews);
         let ctx = egui::Context::default();
         while !audio.pending.is_empty() {
-            audio.process(Some(&root), &ctx);
+            audio.process(&ctx);
         }
         audio.wait_for_audio_jobs();
         match &audio.preview_for(&owner).expect("no preview").state {

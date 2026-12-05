@@ -36,7 +36,9 @@ pub(in crate::app) fn draw_struct_fields(
         // parent block/array's element indices (see `strip_node_indices`).
         ("struct", strip_node_indices(path_prefix), depth),
         depth,
-        depth <= 1,
+        // The Nested containers preference's default, as every other
+        // container starts from.
+        group_default_open,
         open_override,
         |ui| {
             draw_fields_with_docs(
@@ -72,7 +74,7 @@ pub(in crate::app) fn draw_inherited_object_fields(
             &title,
             ("inherited_struct", strip_node_indices(path_prefix)),
             0,
-            true,
+            inherited_default_open,
             open_override,
             |ui| {
                 let parent_field = inherited_parent_field_name(*struct_value);
@@ -391,15 +393,10 @@ fn draw_planned_field(
     // Resolve a block-index field's target block (sibling or ancestor) for
     // the element dropdown; `None` falls back to the numeric editor.
     let root = edit.root;
-    let block_index = match edit.index_targets.as_ref() {
-        Some(Ok(targets)) => block_index_target_options(tag_struct, &field, root, path_prefix, targets),
-        Some(Err(error)) => {
-            if let Some(status) = edit.status.as_deref_mut() { *status = error.clone(); }
-            edit.structure_locked = true;
-            None
-        }
-        None => None,
-    };
+    let block_index = edit
+        .index_targets
+        .as_deref()
+        .and_then(|targets| block_index_target_options(tag_struct, &field, root, path_prefix, targets));
     draw_field(
         ui,
         field,
@@ -1062,9 +1059,8 @@ pub(in crate::app) fn draw_foundation_group_with_bar(
         );
 }
 
-/// Draw a full-width modern collapsing header with the same rounded chevron
-/// control used by block headers. Keeping this in one helper ensures groups,
-/// explanations, and section bars share the same affordance.
+/// Space before a header: 8pt from whatever is above, counting a gap a
+/// preceding container already left.
 fn add_foundation_header_spacing(ui: &mut Ui) {
     // A preceding container may already have left an 8pt gap. Count that
     // space as well as the normal row gap rather than adding them together.
@@ -1121,6 +1117,9 @@ fn foundation_body_margin() -> egui::Margin {
     egui::Margin { left: 16, right: 16, top: 8, bottom: 8 }
 }
 
+/// Draw a full-width modern collapsing header with the same rounded chevron
+/// control used by block headers. Keeping this in one helper ensures groups,
+/// explanations, and section bars share the same affordance.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_foundation_collapsing_header(
     ui: &mut Ui,
@@ -1548,12 +1547,7 @@ pub(in crate::app) fn draw_foundation_block(
     // different struct version; surfacing it as `VersionMismatch` keeps a
     // cross-version paste out of the menu (the engine would reject it after the
     // click anyway) and prevents version corruption until upgrade/downgrade.
-    let paste_gate = match edit.block_clipboard {
-        Some(clip) if edit.editable && !edit.structure_locked => {
-            clip.paste_gate(edit.game, edit.group_tag, path_prefix, Some(block.element_size()))
-        }
-        _ => PasteGate::Empty,
-    };
+    let paste_gate = clipboard_paste_gate(edit, path_prefix, Some(block.element_size()));
     let block_size_label = edit
         .show_block_sizes
         .then(|| format_block_size_label(count, block.element_size()));
@@ -1766,7 +1760,9 @@ pub(in crate::app) fn handle_block_actions(
                 path: path.to_owned(),
                 kind: BlockOpKind::Delete(sel),
             });
-            set_block_selected_index(ui, edit, path, sel.saturating_sub(1));
+            // The selection stays put, as after a confirmed delete: the
+            // element that moves into its place is shown (or the new last
+            // one, as the stored index is clamped).
         } else {
             *edit.block_confirm = Some(BlockConfirm {
                 // Stamped by the pane once this render returns; the field
@@ -1888,10 +1884,6 @@ impl<'a> BlockLabeler<'a> {
         BlockLabeler { rules: element_labels(definitions_root, game), group, root, names }
     }
 
-    /// The label of element `index` of the block at `block_path`. The prefix
-    /// is left off a label that already starts with it: the editors' fallback
-    /// is `"N. <struct name>"`, and some callbacks print the index themselves.
-    /// Without the game's rules, Baboon's own content label.
     /// The editor's label alone, for a view that shows the index itself (the
     /// block table). Without the game's rules, Baboon's own content label.
     pub(in crate::app) fn bare_label(&self, block_path: &str, block: TagBlock<'_>, index: usize) -> String {
@@ -1907,6 +1899,11 @@ impl<'a> BlockLabeler<'a> {
             .unwrap_or_else(|| rules.label_in(ctx, &[], block, index as i64))
     }
 
+    /// The label of element `index` of the block at `block_path`, prefixed
+    /// with its index. The prefix is left off a label that already starts
+    /// with it: the editors' fallback is `"N. <struct name>"`, and some
+    /// callbacks print the index themselves. Without the game's rules,
+    /// Baboon's own content label.
     pub(in crate::app) fn label(&self, block_path: &str, block: TagBlock<'_>, index: usize) -> String {
         let Some(rules) = &self.rules else {
             return block_element_dropdown_label(block.element(index), self.names, index);
@@ -2136,10 +2133,7 @@ pub(in crate::app) fn draw_foundation_array(
     // selected doesn't matter — the array's shape is identical across siblings.
     // Arrays are fixed-count inline structs, not FieldSet-versioned, so there's
     // no version dimension to gate on (only group + schema position).
-    let paste_gate = match edit.block_clipboard {
-        Some(clip) if edit.editable => clip.paste_gate(edit.game, edit.group_tag, path_prefix, None),
-        _ => PasteGate::Empty,
-    };
+    let paste_gate = clipboard_paste_gate(edit, path_prefix, None);
     let actions = draw_foundation_block_control(
         ui,
         name,
@@ -2153,7 +2147,7 @@ pub(in crate::app) fn draw_foundation_array(
         edit.tag_key,
         path_prefix,
         depth,
-        depth == 0,
+        array_default_open,
         open_override,
         edit.is_active_filter(),
         paste_gate,
@@ -2313,6 +2307,24 @@ pub(in crate::app) fn field_jump_target_id(tag_key: &str) -> egui::Id {
     egui::Id::unique(("foundation_jump_to_field", tag_key))
 }
 
+/// The paste gate for the block or array at `path_prefix`, whose elements are
+/// `element_size` bytes (`None` for an array). Nothing pastes into a tag that
+/// can't be edited, nor into one whose structure is locked: a paste replaces
+/// whole entries, string ids and references included, which a locked writer
+/// would refuse after the click.
+fn clipboard_paste_gate(
+    edit: &FieldEditContext<'_>,
+    path_prefix: &str,
+    element_size: Option<usize>,
+) -> PasteGate {
+    match edit.block_clipboard {
+        Some(clip) if edit.editable && !edit.structure_locked => {
+            clip.paste_gate(edit.game, edit.group_tag, path_prefix, element_size)
+        }
+        _ => PasteGate::Empty,
+    }
+}
+
 /// Whether the block clipboard can paste into the block/array whose header is
 /// being drawn — decided up-front so the menu mirrors exactly what the engine
 /// will accept (see `blam_tags::TagBlockMut::paste_element`).
@@ -2448,13 +2460,16 @@ pub(in crate::app) fn draw_foundation_block_control(
         ui.ctx().request_repaint();
     }
 
-    let jump_highlight_strength = ui
-        .data(|data| data.get_temp::<f64>(jump_highlight_id))
+    let highlight_until = ui.data(|data| data.get_temp::<f64>(jump_highlight_id));
+    let highlight_was_set = highlight_until.is_some();
+    let jump_highlight_strength = highlight_until
         .map(|until| ((until - now) / BLOCK_JUMP_HIGHLIGHT_SECONDS).clamp(0.0, 1.0))
         .unwrap_or(0.0);
     if jump_highlight_strength > 0.0 {
         ui.ctx().request_repaint();
-    } else {
+    } else if highlight_was_set {
+        // Only a highlight that was there is taken away: a write to egui's
+        // memory every frame for every block header otherwise.
         ui.data_mut(|data| data.remove::<f64>(jump_highlight_id));
     }
 
@@ -2592,7 +2607,12 @@ pub(in crate::app) fn draw_foundation_block_control(
                 actions.new_selection = Some(index);
             }
             // Search owns keyboard input while the popup is open.
-            selector_active |= !popup_open && (response.hovered() || response.has_focus());
+            selector_active |= !popup_open
+                && selector_takes_arrow_keys(
+                    response.hovered(),
+                    response.has_focus(),
+                    ui.memory(|memory| memory.focused().is_some()),
+                );
             let wheel_delta = dropdown_wheel_delta(ui, &response, popup_open);
             if let Some(delta) = wheel_delta
                 && let Some(next) = combo_scroll_next_index(selected_index, count, delta) {
@@ -2706,7 +2726,10 @@ pub(in crate::app) fn draw_foundation_block_control(
         }
     }
 
-    state.store(ui.ctx());
+    // An empty block is drawn closed, but that is not the user's choice:
+    // keep no state for it, so its default applies once it has entries
+    // rather than a stored "closed" hiding the element just added.
+    if count > 0 { state.store(ui.ctx()); } else { state.remove(ui.ctx()); }
     let body_response = if count > 0 && state.openness(ui.ctx()) > 0.0 {
         ui.add_space(-ui.spacing().item_spacing.y);
         state.show_body_unindented(ui, |ui| {
@@ -2996,9 +3019,9 @@ fn input_options(ctx: &egui::Context) -> egui::InputOptions {
 /// Scale this frame's wheel/trackpad scrolling by the user's scroll speed.
 ///
 /// Only `smooth_scroll_delta` is scaled: it is what every `ScrollArea` (and
-/// the tab bar's wheel) moves by. The model and bitmap viewports zoom on
-/// `raw_scroll_delta`, which is left alone so the setting cannot change how
-/// fast they zoom. egui spreads a wheel notch over several frames and hands
+/// the tab bar's wheel) moves by. The model and bitmap viewports zoom on the
+/// raw wheel events, read through `raw_wheel_delta`, which this scaling does
+/// not touch, so the setting cannot change how fast they zoom. egui spreads a wheel notch over several frames and hands
 /// out a slice per frame, so scaling each slice scales the whole notch.
 /// Called once per frame, before any pane draws.
 pub(in crate::app) fn apply_scroll_speed(ctx: &egui::Context, scroll_speed: f32) {
@@ -3151,9 +3174,14 @@ fn searchable_block_selector_with_none(
         .show(|ui| {
             picker_popup_width(ui, &response);
             let filter_id = popup_id.with("entry_search");
-            let mut filter = ui
-                .data(|data| data.get_temp::<String>(filter_id))
-                .unwrap_or_default();
+            // Each opening starts unfiltered, as the string pickers do: the
+            // search last typed would otherwise still hide entries, and the
+            // selected one would not be scrolled to.
+            let mut filter = if just_opened {
+                String::new()
+            } else {
+                ui.data(|data| data.get_temp::<String>(filter_id)).unwrap_or_default()
+            };
             let filter_changed =
                 picker_search_field(ui, &mut filter, "Search Entries", just_opened);
             ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
@@ -3232,6 +3260,14 @@ pub(in crate::app) fn combo_box_sized<R>(
         .inner
 }
 
+/// Whether a block's closed instance selector pages with Up and Down: when it
+/// has keyboard focus, or the pointer rests on it while nothing else has. A
+/// focused text box elsewhere reads the same arrow keys without consuming
+/// them, so paging then would move its caret and switch the element at once.
+fn selector_takes_arrow_keys(hovered: bool, focused: bool, anything_focused: bool) -> bool {
+    focused || (hovered && !anything_focused)
+}
+
 pub(in crate::app) fn combo_scroll_next_index(
     current: usize,
     len: usize,
@@ -3257,7 +3293,15 @@ pub(in crate::app) fn combo_scroll_next_i64(
         return None;
     }
     let delta = delta.signum() as i64;
-    let current = current.clamp(min, max);
+    // A value outside the range (a stale block index, an unset enum) moves to
+    // the nearest end when turned towards the range, rather than stepping on
+    // from that end and skipping it.
+    if current < min {
+        return (delta > 0).then_some(min);
+    }
+    if current > max {
+        return (delta < 0).then_some(max);
+    }
     let next = (current + delta).clamp(min, max);
     (next != current).then_some(next)
 }
@@ -3427,24 +3471,42 @@ fn claim_wheel_gesture(ctx: &egui::Context, id: egui::Id) -> bool {
     }
 }
 
+/// One dropdown step for each line of vertical wheel travel. The travel is
+/// read as panel scrolling reads it ([`raw_wheel_delta`]: units scaled, the
+/// horizontal modifier turning it sideways), so a trackpad swipe, which sends
+/// a small event every frame, steps once a line rather than once a frame. A
+/// zoom-modified wheel steps nothing.
 fn wheel_event_delta_from_context(ctx: &egui::Context) -> i32 {
-    ctx.input(|input| {
-        let wheel_y = input
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                egui::Event::MouseWheel { delta, .. } => Some(delta.y),
-                _ => None,
-            })
-            .sum::<f32>();
-        if wheel_y > f32::EPSILON {
-            -1
-        } else if wheel_y < -f32::EPSILON {
-            1
-        } else {
-            0
-        }
+    let options = input_options(ctx);
+    let (travel, wheeling) = ctx.input(|input| {
+        let wheeling = input.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. }));
+        let zooming = input.modifiers.matches_any(options.zoom_modifier);
+        (if zooming { 0.0 } else { raw_wheel_delta(input, &options).y }, wheeling)
+    });
+    let line = options.line_scroll_speed.max(1.0);
+    let id = egui::Id::unique("dropdown wheel travel");
+    ctx.data_mut(|data| {
+        // Travel short of a line carries to the next frame of the same
+        // gesture; a frame with no wheel ends it.
+        let carried = if wheeling { data.get_temp::<f32>(id).unwrap_or(0.0) } else { 0.0 };
+        let (step, rest) = wheel_travel_step(carried + travel, line);
+        data.insert_temp(id, rest);
+        step
     })
+}
+
+/// The step `total` wheel travel takes, at most one a frame (up is the
+/// previous option), and the travel left over, kept under a line.
+fn wheel_travel_step(total: f32, line: f32) -> (i32, f32) {
+    // `next_down`/`next_up`, not `± f32::EPSILON`: at line heights the
+    // epsilon is below one ulp and the bound would round back to `line`.
+    if total >= line {
+        (-1, (total - line).min(line.next_down()))
+    } else if total <= -line {
+        (1, (total + line).max((-line).next_up()))
+    } else {
+        (0, total)
+    }
 }
 
 fn combo_scroll_cycle_enabled_id() -> egui::Id {
@@ -3654,6 +3716,17 @@ pub(in crate::app) fn block_index_target_options(
 /// block's elements with a leading `<none>` (value −1), plus a "go to" button
 /// that scrolls to the referenced element.
 #[allow(clippy::too_many_arguments)]
+/// What a block-index row shows for a value naming no element: `<none>` for
+/// an unset (negative) index, and the stored number marked out of range for
+/// one past the end of its block, which would otherwise read as unset.
+fn unresolved_block_index_text(current: i64) -> String {
+    if current < 0 {
+        "<none>".to_owned()
+    } else {
+        format!("{current}. (out of range)")
+    }
+}
+
 pub(in crate::app) fn draw_foundation_block_index_row(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
@@ -3685,7 +3758,7 @@ pub(in crate::app) fn draw_foundation_block_index_row(
             target_label(block, current as usize)
         })
     } else {
-        "<none>".to_owned()
+        unresolved_block_index_text(current)
     };
 
     let breakpoint = foundation_field_breakpoint(ui, depth, 180.0 + 32.0, "");
@@ -3747,7 +3820,9 @@ pub(in crate::app) fn draw_foundation_block_index_row(
 
         // "Go to" the referenced element: scroll to the target block and select
         // the element (reuses the 3.4 jump-to-block scroll mechanism).
-        let go_to_tooltip = format!("Go to referenced element\n{target_block_path}[{current}]");
+        // The readable breadcrumb, as the parent jump shows, rather than the
+        // positional `name#ordinal` path the target resolves to.
+        let go_to_tooltip = format!("Go to referenced element\n{} \u{203A} {current}", breadcrumb_for_path(target_block_path));
         let go_to = icon_button(
             ui,
             ButtonIcon::JumpTo,
@@ -3757,8 +3832,13 @@ pub(in crate::app) fn draw_foundation_block_index_row(
         );
         let go_to = if in_range {
             go_to
-        } else {
+        } else if current < 0 {
             go_to.on_disabled_hover_text("No referenced element (index is <none>)")
+        } else {
+            go_to.on_disabled_hover_text(format!(
+                "No referenced element: {current} is past the end of {target_block_path} ({} elements)",
+                target.len
+            ))
         };
         #[cfg(test)]
         ui.data_mut(|data| data.insert_temp(egui::Id::unique((
@@ -3785,6 +3865,41 @@ pub(in crate::app) fn draw_foundation_block_index_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A structure-locked tag offers no paste into an array, any more than
+    /// into a block: replacing an entry rewrites its string ids and
+    /// references, which the locked writer refuses.
+    #[test]
+    fn a_hovered_selector_leaves_the_arrow_keys_to_a_focused_text_box() {
+        assert!(selector_takes_arrow_keys(true, false, false));
+        assert!(!selector_takes_arrow_keys(true, false, true));
+        assert!(selector_takes_arrow_keys(false, true, true));
+        assert!(!selector_takes_arrow_keys(false, false, false));
+    }
+
+    #[test]
+    fn a_structure_locked_tag_offers_no_paste_into_a_block_or_an_array() {
+        let clip = crate::app::editor::state::BlockClipboard {
+            game: Some(GameId::Halo3),
+            group_tag: 1,
+            block_path: "values".to_owned(),
+            label: "values".to_owned(),
+            element_size: None,
+            whole_block: false,
+            elements: Vec::new(),
+            id: 0,
+        };
+        let mut sinks = crate::app::editor::state::EditSinks::default();
+        let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
+        edit.game = Some(GameId::Halo3);
+        edit.group_tag = 1;
+        edit.editable = true;
+        edit.block_clipboard = Some(&clip);
+        assert!(matches!(clipboard_paste_gate(&edit, "values", None), PasteGate::Ready { .. }));
+        edit.structure_locked = true;
+        assert!(matches!(clipboard_paste_gate(&edit, "values", None), PasteGate::Empty));
+        assert!(matches!(clipboard_paste_gate(&edit, "values", Some(4)), PasteGate::Empty));
+    }
 
     /// A block header's selected-element label is built once per document
     /// revision and selection, not every frame; without a revision it is
@@ -4254,6 +4369,8 @@ mod tests {
             ("Paste", true, true, 3, PasteGate::Empty, false),
             ("Paste to Replace Entry", false, true, 3, PasteGate::Ready { count: 1, whole_block: false }, true),
             ("Paste to Replace Entry", false, false, 3, PasteGate::Ready { count: 1, whole_block: false }, false),
+            // A fixed-size array shows a whole-block paste, disabled.
+            ("Paste to Replace Block", false, true, 3, PasteGate::Ready { count: 3, whole_block: true }, false),
             ("Update Entries from TSV…", true, false, 3, PasteGate::Empty, false),
         ] {
             let ctx = egui::Context::default();
@@ -4274,7 +4391,7 @@ mod tests {
                 }]);
             }
             let activated = actions.delete_all || actions.copy || actions.copy_block
-                || actions.paste || actions.replace_element || actions.paste_tsv;
+                || actions.paste || actions.replace_element || actions.replace_block || actions.paste_tsv;
             assert_eq!(activated, expected, "{label}: structural={structural}, editable={editable}, count={count}");
         }
         // Fixed-size arrays must never expose collection-size mutations.
@@ -4285,7 +4402,7 @@ mod tests {
         });
         for shape in output.shapes {
             if let egui::Shape::Text(text) = shape.shape {
-                assert!(!matches!(text.galley.text(), "Delete All" | "Paste" | "Replace Entire Block"));
+                assert!(!matches!(text.galley.text(), "Delete All" | "Paste"));
             }
         }
     }
@@ -5424,6 +5541,21 @@ mod tests {
             assert_eq!(frame(vec![wheel()]).5, 1, "an uncovered closed dropdown still supports wheel cycling");
         }
     }
+
+    #[test]
+    fn small_trackpad_wheel_events_step_a_dropdown_once_a_line_not_once_a_frame() {
+        let line = 40.0;
+        let (mut carried, mut steps) = (0.0, 0);
+        for _ in 0..20 {
+            let (step, rest) = wheel_travel_step(carried - 4.0, line);
+            carried = rest;
+            steps += step;
+        }
+        assert_eq!(steps, 2, "80 points of travel are two lines");
+        assert_eq!(wheel_travel_step(40.0, line).0, -1, "one mouse notch is one step");
+        assert_eq!(wheel_travel_step(400.0, line).0, -1, "at most one step a frame");
+        assert!(wheel_travel_step(400.0, line).1 < line);
+    }
     const OVER_PANEL: egui::Pos2 = egui::Pos2::new(200.0, 50.0);
     const OVER_VIEWPORT: egui::Pos2 = egui::Pos2::new(200.0, 250.0);
 
@@ -5630,9 +5762,15 @@ mod tests {
     /// The preference still wins outright.
     #[test]
     fn the_preference_disables_it_entirely() {
-        let ctx = egui::Context::default();
-        set_combo_scroll_cycle_enabled(&ctx, false);
-        assert!(!dropdown_frame(&ctx, true, OVER_BOX, BOX_RECT));
+        // Warmed up as the live UI is (hover resolves against the previous
+        // pass), so only the preference differs between the two contexts.
+        let enabled = cycling_ctx();
+        dropdown_frame(&enabled, false, OVER_BOX, BOX_RECT);
+        assert!(dropdown_frame(&enabled, true, OVER_BOX, BOX_RECT), "with the preference on, the same setup cycles");
+        let disabled = cycling_ctx();
+        set_combo_scroll_cycle_enabled(&disabled, false);
+        dropdown_frame(&disabled, false, OVER_BOX, BOX_RECT);
+        assert!(!dropdown_frame(&disabled, true, OVER_BOX, BOX_RECT));
     }
 
     // Foundation unit tests.
@@ -5691,19 +5829,27 @@ mod tests {
         };
         let ctx = egui::Context::default();
         ctx.set_fonts(crate::app::foundation_fonts());
+        let definitions_root = crate::core::bundled::locate_definitions_root();
         let labels_for_one_frame = |tag: &TagFile| {
             DROPDOWN_LABELS_BUILT.with(|count| count.set(0));
-            with_test_edit_context(|edit| {
-                let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        draw_fields_with_docs(
-                            ui,
-                            &tag.root(),
-                            FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: true, path_prefix: "" },
-                            edit,
-                            None,
-                        );
-                    });
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                // With the tag's root, as the app draws it: the block-index
+                // row labels through the labeller only when it has one.
+                let mut sinks = crate::app::editor::state::EditSinks::default();
+                let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
+                edit.root = Some(tag.root());
+                edit.group_tag = tag.header.group_tag;
+                edit.game = Some(GameId::HaloReach);
+                edit.definitions_root = Some(definitions_root.as_path());
+                edit.editable = true;
+                egui::CentralPanel::default().show(ui, |ui| {
+                    draw_fields_with_docs(
+                        ui,
+                        &tag.root(),
+                        FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: true, path_prefix: "" },
+                        &mut edit,
+                        None,
+                    );
                 });
             });
             DROPDOWN_LABELS_BUILT.with(std::cell::Cell::get)
@@ -5715,16 +5861,13 @@ mod tests {
         grow(&mut tag, 32);
         let large = labels_for_one_frame(&tag);
 
+        assert!(small > 0, "the closed dropdown labels its own value, so the counter is live");
         assert_eq!(
             small, large,
             "a frame built {small} labels over 8 target elements and {large} over 40"
         );
     }
 
-    /// A tag's field names have lost their trailing `*` and `!` (shipped
-    /// tags store them stripped, and so do layouts built from the
-    /// definitions), so read-only and hidden come from the definition. A `!`
-    /// field shows only in expert mode, and a `*` field is marked read-only.
     /// What one frame of [`TextBoxRows`] showed.
     struct TextBoxFrame {
         /// Texts in view, as `text@y`, sorted.
@@ -6123,6 +6266,10 @@ mod tests {
         );
     }
 
+    /// A tag's field names have lost their trailing `*` and `!` (shipped
+    /// tags store them stripped, and so do layouts built from the
+    /// definitions), so read-only and hidden come from the definition. A `!`
+    /// field shows only in expert mode, and a `*` field is marked read-only.
     #[test]
     fn read_only_and_hidden_come_from_the_definition() {
         let root = crate::core::test_kits::unique_temp_path("marker-definitions");
@@ -6317,6 +6464,22 @@ mod tests {
         assert_eq!(combo_scroll_next_index(0, 3, -1), None);
         assert_eq!(combo_scroll_next_index(2, 3, 1), None);
         assert_eq!(combo_scroll_next_index(0, 0, 1), None);
+    }
+
+    #[test]
+    fn a_block_index_past_its_block_shows_its_number_not_none() {
+        assert_eq!(unresolved_block_index_text(-1), "<none>");
+        assert_eq!(unresolved_block_index_text(7), "7. (out of range)");
+    }
+
+    #[test]
+    fn a_wheel_from_out_of_range_lands_on_the_nearest_end() {
+        assert_eq!(combo_scroll_next_i64(500, -1, 9, -1), Some(9));
+        assert_eq!(combo_scroll_next_i64(500, -1, 9, 1), None);
+        assert_eq!(combo_scroll_next_i64(-5, 0, 9, 1), Some(0));
+        assert_eq!(combo_scroll_next_i64(-5, 0, 9, -1), None);
+        assert_eq!(combo_scroll_next_i64(3, 0, 9, 1), Some(4));
+        assert_eq!(combo_scroll_next_i64(9, 0, 9, 1), None);
     }
 
     #[test]

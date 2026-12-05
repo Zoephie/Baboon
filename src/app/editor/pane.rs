@@ -235,7 +235,7 @@ pub(in crate::app) fn draw_tag_pane(
     if string_row_clipboard::refresh_cut(cx.model, ctx) {
         cx.set_status("Cut cancelled because the source changed. The clipboard can still be pasted as a copy.".to_owned());
     }
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) { string_row_clipboard::dismiss(ctx); }
+    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && string_row_clipboard::escape_dismisses(ctx) { string_row_clipboard::dismiss(ctx); }
     let kit_read_only = cx.model.editing_kit_is_read_only(kit_index);
     draw_responsive_tag_header(cx, ui, kit_index, entry, show_keyword_bar);
     disk_banner::draw_disk_banner(cx, ui, kit_index, entry);
@@ -373,7 +373,9 @@ pub(in crate::app) fn draw_tag_body(
                 captured_find_field_filter(cells, &key)
             } else { compute_find_field_filter(
                 &doc.tag,
-                cx.model.names(),
+                // This pane's kit's names, not the active kit's: a reference
+                // reads with its own game's group extensions.
+                &cx.model.kits[kit_index].names,
                 def_docs.as_deref(),
                 &filter_query.text,
                 filter_query.look_in,
@@ -464,9 +466,14 @@ pub(in crate::app) fn draw_tag_body(
     // A jump needs every row only until it has scrolled to its field, which
     // takes the target; the glow that follows (2.5 s, renewed by each Find
     // keystroke) is drawn where the field already is.
+    // Asked by key, so the waiting target is not copied out every frame
+    // only to see that it is there.
+    let has_jump_target = |id: egui::Id| {
+        ui.ctx().data(|data| data.get_temp_raw(egui::util::id_type_map::RawKey::new::<String>(id)).is_some())
+    };
     let navigating = (field_nav.is_some_and(|nav| nav.kit == kit_id && nav.tag_key == key)
-        && ui.ctx().data(|data| data.get_temp::<String>(field_jump_target_id(&key)).is_some()))
-        || ui.ctx().data(|data| data.get_temp::<String>(parent_block_jump_id(scope, &key)).is_some());
+        && has_jump_target(field_jump_target_id(&key)))
+        || has_jump_target(parent_block_jump_id(scope, &key));
     let editing = pane_has_focus(ui);
     let row_heights = view.row_heights.entry(format!("{scope}\u{1f}{key}")).or_default();
     row_heights.begin(
@@ -486,6 +493,23 @@ pub(in crate::app) fn draw_tag_body(
         }),
         _ => None,
     });
+    // Block-index targets are loaded once for the whole draw. When they fail
+    // to load, every block-index field falls back to a number and the tag's
+    // structure is locked from the first field on, with the reason shown once.
+    let (index_targets, structure_locked) = match crate::core::index_targets::load(
+        source.and_then(|source| match &source.source {
+            TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()),
+            _ => None,
+        }),
+        source.and_then(|source| source.game),
+        doc.tag.is_halo5(),
+    ) {
+        Ok(targets) => (Some(targets), doc.tag.is_halo5()),
+        Err(error) => {
+            status = error;
+            (None, true)
+        }
+    };
     let mut edit_context = FieldEditContext {
         view_scope: scope,
         kit: Some(kit_id),
@@ -511,13 +535,10 @@ pub(in crate::app) fn draw_tag_body(
             .and_then(|source| tag_reference_catalog_for_source(source, expert_mode)),
         tag_reference_picker: &mut tag_reference_picker,
         status: Some(&mut status),
-        editable: !kit_read_only && !cx.model.kits[kit_index].loading_tags.contains(&key) && is_editable_tag(entry, &doc.tag),
+        editable: !kit_read_only && !cx.model.kits[kit_index].loading_tags.contains(&key) && is_editable_tag(entry),
         open_tags: open_documents.as_ref().map(|open| open as &dyn OpenTags),
-        structure_locked: doc.tag.is_halo5(),
-        index_targets: Some(crate::core::index_targets::load(source.and_then(|source| match &source.source {
-            TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()),
-            _ => None,
-        }), source.and_then(|source| source.game), doc.tag.is_halo5())),
+        structure_locked,
+        index_targets,
         expert_mode,
         show_block_sizes: cx.model.prefs.show_block_sizes,
         string_list_checkboxes: cx.model.prefs.string_list_checkboxes,
@@ -832,6 +853,7 @@ pub(in crate::app) fn draw_tag_body(
             element_count: req.element_count,
             text: String::new(),
             status: None,
+            opened_at: Some(layout_stamp),
         });
     }
     // "Reorganize…" was chosen: open the block table on a copy of the tag.
@@ -862,8 +884,6 @@ pub(in crate::app) fn draw_tag_body(
     draw_material_editor_section(cx, ui, kit_index, entry, scope, window_inputs, view, editor);
 }
 
-/// The definitions a kit's tags are compared with: a loose kit's own, else
-/// the bundled ones.
 /// Whether the focused widget is one of this pane's own (a field being
 /// edited, or a popup it opened), which keeps every row drawn so the edit
 /// survives being scrolled away. A text box anywhere else (Find's query,
@@ -888,6 +908,8 @@ fn pane_has_focus(ui: &Ui) -> bool {
     }
 }
 
+/// The definitions a kit's tags are compared with: a loose kit's own, else
+/// the bundled ones.
 fn layout_definitions_root(kit: &Kit) -> Option<&Path> {
     static BUNDLED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     Some(match &kit.source.as_ref()?.source {
@@ -918,6 +940,9 @@ fn draw_responsive_tag_header(
     entry: &TagEntry,
     show_keyword_bar: bool,
 ) {
+    // Taken before the layout branches on width, so the keyword bar keeps its
+    // draft and focus whichever spot it lands in.
+    let keyword_pane = ui.scope_id();
     let available = ui.available_width();
     let keywords_inline = available >= TAG_HEADER_KEYWORDS_INLINE_BREAKPOINT;
     let actions_single_row = available >= TAG_HEADER_ACTIONS_SINGLE_ROW_BREAKPOINT;
@@ -1006,11 +1031,11 @@ fn draw_responsive_tag_header(
                     });
 
                     if keywords_inline && show_keyword_bar {
-                        draw_keyword_bar(cx, ui, kit_index, &key);
+                        draw_keyword_bar(cx, ui, kit_index, &key, keyword_pane);
                     }
                 });
                 if !keywords_inline && show_keyword_bar {
-                    draw_keyword_bar(cx, ui, kit_index, &key);
+                    draw_keyword_bar(cx, ui, kit_index, &key, keyword_pane);
                 }
             },
         );

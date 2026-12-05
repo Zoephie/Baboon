@@ -240,11 +240,27 @@ impl blam_tags::string_editor::TagSource for KitTags<'_> {
             .collect();
         let stem = file.file_stem()?.to_string_lossy().to_ascii_lowercase();
         let chosen = match scenarios.as_slice() {
-            [only] => only.clone(),
-            many => many.iter().find(|path| path.file_stem().is_some_and(|s| stem.starts_with(&s.to_string_lossy().to_ascii_lowercase())))?.clone(),
+            [only] => only,
+            many => scenario_for_resource(&stem, many)?,
         };
-        self.read(&chosen, scenario)
+        self.read(chosen, scenario)
     }
+}
+
+/// Of the scenarios in a level folder, the one a resource tag named `stem`
+/// (lowercase) belongs to: the scenario whose name begins it, the longest
+/// when several do, so `test_b_scenery` goes to `test_b`, not `test`. The
+/// folder's listing comes in no particular order, so the answer can't depend
+/// on it.
+fn scenario_for_resource<'a>(stem: &str, scenarios: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    scenarios
+        .iter()
+        .filter_map(|path| {
+            let name = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
+            stem.starts_with(&name).then_some((name.len(), path))
+        })
+        .max_by(|(a_len, a), (b_len, b)| a_len.cmp(b_len).then_with(|| b.cmp(a)))
+        .map(|(_, path)| path)
 }
 
 /// The menu of `editor` for the field at `path`, built when the tag or the
@@ -385,6 +401,20 @@ mod tests {
     use blam_tags::string_editor::MenuItem;
     use crate::app::loose_fixture::LooseKit;
     use blam_tags::{StringIdData, TagFile};
+
+    /// A resource tag belongs to the scenario with the longest name that
+    /// begins its own, whichever order the folder lists them in.
+    #[test]
+    fn a_resource_tag_goes_to_the_most_specific_scenario_in_any_listing_order() {
+        let short = PathBuf::from("levels/test/test.scenario");
+        let long = PathBuf::from("levels/test/test_b.scenario");
+        let other = PathBuf::from("levels/test/other.scenario");
+        for listing in [[short.clone(), long.clone(), other.clone()], [long.clone(), other, short.clone()]] {
+            assert_eq!(scenario_for_resource("test_b_scenery", &listing), Some(&long));
+            assert_eq!(scenario_for_resource("test_scenery", &listing), Some(&short));
+            assert_eq!(scenario_for_resource("unrelated", &listing), None);
+        }
+    }
 
     /// The menu caches keep only the entries used most recently: past the
     /// bound, the one used longest ago goes, and a lookup counts as a use.

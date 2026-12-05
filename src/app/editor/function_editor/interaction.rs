@@ -187,7 +187,12 @@ pub(super) fn set_function_cyclic(editor: &mut TagFunctionEditor, cyclic: bool) 
             let Some((x, _)) = editor.curve_control_point(graph, count - 1) else {
                 continue;
             };
-            let _ = editor.set_curve_control_point(graph, count - 1, (x, y));
+            // The last point only takes the first's height, which the editor
+            // has no reason to refuse; if it ever does, the graph keeps its
+            // old end and the log says why.
+            if let Err(error) = editor.set_curve_control_point(graph, count - 1, (x, y)) {
+                eprintln!("could not join a cyclic function's ends on graph {graph}: {error}");
+            }
         }
     }
 }
@@ -824,7 +829,11 @@ pub(super) fn move_function_point_in_view(
         );
     }
     let mut draft = editor.clone();
-    move_function_point_with_grid(&mut draft, graph, point, value, modifiers, view.grid);
+    // A move the editor refused leaves the draft as it was; there is
+    // nothing for the handle passes below to tidy.
+    if !move_function_point_with_grid(&mut draft, graph, point, value, modifiers, view.grid) {
+        return false;
+    }
     if modifiers.shift
         && !modifiers.alt
         && let Some((anchor, other, _)) = paired_function_handle(&draft, graph, point)

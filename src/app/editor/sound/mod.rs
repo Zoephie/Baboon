@@ -137,9 +137,9 @@ pub(in crate::app) fn read_name_text(element: &TagStruct<'_>, full: &str) -> Opt
         .filter(|name| !name.is_empty())
 }
 
-/// Resolve a field by its cleaned (display) name — the engine stores names with
-/// `:units#tooltip` / `{alias}` suffixes, so a direct `read_*(clean_name)` call
-/// would never match. Returns the full stored name to pass to typed readers.
+/// Resolve a field by its cleaned (display) name, ignoring letter case: the
+/// stored names carry `:units#tooltip` / `{alias}` suffixes. Returns the full
+/// stored name to pass to typed readers.
 pub(in crate::app) fn find_full_field_name<'a>(
     element: &TagStruct<'a>,
     clean: &str,
@@ -160,7 +160,7 @@ fn fmt_real_opt(value: Option<f32>) -> String {
     }
 }
 
-/// The `dialogue` (`udlg`) tag group.
+/// The `sound` (`snd!`) tag group.
 pub(in crate::app) fn is_sound_group(group_tag: u32) -> bool {
     &group_tag.to_be_bytes() == b"snd!"
 }
@@ -336,13 +336,6 @@ fn fixed_rate_duration(
     (sample_rate > 0).then(|| frames as f64 / f64::from(sample_rate))
 }
 
-/// Audition panel for a `sound` (`snd!`) tag. Halo 3+ page the actual samples
-/// out to the FMOD bank (`<game>/fmod/pc/*.fsb`) — the tag itself carries only
-/// zeroed placeholder buffers — so we list the tag's pitch-range/permutation
-/// names and play each by resolving its name against the opened banks. Clicking
-/// Play/Stop queues an action the app drains after rendering. (Classic CE/H2,
-/// whose audio is inline in the tag, aren't handled by this bank path yet and
-/// will report "not found in FMOD bank".)
 /// Halo 4 `.sound` tags reference Wwise events by name (no inline pitch-range
 /// audio). Collect the non-empty event-name string-ids on the tag root.
 pub(super) fn h4_event_names(tag: &TagFile) -> Vec<(&'static str, String)> {
@@ -544,14 +537,20 @@ fn percent_slider<'a>(value: &'a mut f32, max: f32, icon: &str) -> egui::Slider<
         .clamping(egui::SliderClamping::Never)
         .text(RichText::new(icon).color(subtle_dark()))
         .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
-        .custom_parser(|text| {
-            text.trim()
-                .trim_end_matches('%')
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .map(|percent| percent / 100.0)
-        })
+        .custom_parser(|text| parse_percent(text).map(f64::from))
+}
+
+/// A typed percentage (`150`, `150%`) as a multiple: `1.5`. Refused when it
+/// is not a finite, non-negative number, so neither the sliders nor the
+/// boxes send the audio state a `NaN` or a negative volume or speed.
+fn parse_percent(text: &str) -> Option<f32> {
+    text.trim()
+        .trim_end_matches('%')
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|percent| percent.is_finite() && *percent >= 0.0)
+        .map(|percent| percent / 100.0)
 }
 
 /// Volume, the language choice and the status line, shared by every player.
@@ -637,15 +636,7 @@ fn percent_cell(
     // that its loss discards the draft rather than committing it.
     let cancelled = ui.memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id))
         && ui.input(|input| input.key_pressed(egui::Key::Escape));
-    let parse = |text: &str| {
-        text.trim()
-            .trim_end_matches('%')
-            .trim()
-            .parse::<f32>()
-            .ok()
-            .filter(|percent| percent.is_finite() && *percent >= 0.0)
-            .map(|percent| percent / 100.0)
-    };
+    let parse = parse_percent;
     let mut text = ui
         .data(|data| data.get_temp::<String>(draft_id))
         .unwrap_or_else(|| format!("{:.0}%", value * 100.0));
@@ -687,11 +678,11 @@ pub(super) fn draw_sound_speed_stepper(ui: &mut Ui, edit: &mut FieldEditContext<
         let corners = egui::CornerRadius { nw: 2, sw: 2, ne: 0, se: 0 };
         let typed = percent_cell(ui, id, speed, corners, HOVER);
         if let Some(typed) = typed.filter(|typed| *typed > 0.0) {
-            speed = typed.clamp(0.05, 8.0);
+            speed = typed.clamp(0.05, super::audio::SPEED_LIMIT);
         }
         let step = crate::app::editor::fields::value_stepper(ui, id, true, "10% faster", "10% slower");
         if step != 0.0 {
-            speed = (((speed * 10.0).round() + step) / 10.0).clamp(0.1, 8.0);
+            speed = (((speed * 10.0).round() + step) / 10.0).clamp(0.1, super::audio::SPEED_LIMIT);
             ui.memory_mut(|memory| memory.surrender_focus(id));
             ui.data_mut(|data| data.remove::<String>(id.with("draft")));
         }
@@ -750,7 +741,7 @@ pub(super) fn draw_sound_volume_control(ui: &mut Ui, edit: &mut FieldEditContext
         egui::CornerRadius::same(2),
         "Playback volume; type a value for more than 100%.",
     ) {
-        volume = typed.clamp(0.0, 4.0);
+        volume = typed.clamp(0.0, super::audio::VOLUME_LIMIT);
     }
     if volume != before {
         edit.sound_play_request
@@ -921,11 +912,21 @@ pub(super) fn sound_permutation_rows_for_game(
         game,
         Some(GameId::Halo3) | Some(GameId::Halo3Odst) | Some(GameId::HaloReach)
     );
+    // Games whose permutations never come from an FMOD bank: one with no
+    // inline samples and no Halo 2 entry has no audio at all there, and a
+    // bank row would only send the player to banks the kit lacks.
+    let never_bank = matches!(
+        game,
+        Some(GameId::HaloCe | GameId::Halo2 | GameId::Halo2Amp | GameId::Halo4)
+    );
     let root = tag.root();
     let Some(pitch_ranges) = find_block_field(&root, "pitch range") else {
         return Vec::new();
     };
-    const MAX_ROWS: usize = 400;
+    // Every permutation is a row, however many: extraction (Extract All,
+    // folder extraction) builds its files from these rows, so a cap here
+    // dropped permutations from it without a word. Building them reads no
+    // audio, and the player keeps them per document revision.
     // Permutations in tag order: the fallback index into `language permutation
     // info` for a permutation whose own index is unset or out of range.
     let mut ordinal = 0usize;
@@ -945,9 +946,6 @@ pub(super) fn sound_permutation_rows_for_game(
         // into, played as part of them; see `inline_permutation_chain`.
         let actual = actual_permutation_count(&pitch_range);
         for perm_index in 0..permutations.len() {
-            if rows.len() >= MAX_ROWS {
-                break;
-            }
             let Some(perm) = permutations.element(perm_index) else {
                 continue;
             };
@@ -960,6 +958,9 @@ pub(super) fn sound_permutation_rows_for_game(
                 .and_then(|field| field.as_data())
                 .map_or(0, <[u8]>::len);
             if !bank_backed && h2.is_none() && inline_bytes > 0 && actual > 0 && perm_index >= actual {
+                continue;
+            }
+            if never_bank && inline_bytes == 0 && h2.is_none() {
                 continue;
             }
             let kind = if bank_backed {
@@ -1027,6 +1028,12 @@ fn row_bank_id(sound_rel: Option<&str>, multi_pr: bool, row: &SoundPermRow) -> O
     ))
 }
 
+/// A Halo CE sound, or a Halo 2 one without Halo 2's language table: one
+/// inline stream, in no language, so it always extracts under `data\`.
+fn is_unlocalized_classic(game: Option<GameId>, has_h2_table: bool) -> bool {
+    !has_h2_table && matches!(game, Some(GameId::HaloCe | GameId::Halo2))
+}
+
 fn is_fmod_language_game(game: Option<GameId>) -> bool {
     matches!(
         game,
@@ -1054,24 +1061,13 @@ fn rows_use_only_shared_fmod_bank(
         .all(|row| {
             found = true;
             let id = row_bank_id(sound_rel, multi_pr, row);
-            resolve_sound_bank(banks, id, &row.name).is_some_and(|(bank, _)| {
+            crate::app::audio::resolve_bank(banks, id, &row.name).is_some_and(|(bank, _)| {
                 banks.bank_paths()[bank]
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("sfx.fsb"))
             })
         })
         && found
-}
-
-fn resolve_sound_bank(
-    banks: &blam_tags::audio::SoundBanks,
-    id: Option<u32>,
-    key: &str,
-) -> Option<(usize, usize)> {
-    match id {
-        Some(id) => banks.resolve_by_id(id),
-        None => banks.resolve(key),
-    }
 }
 
 /// What a row plays and extracts from: the Halo 2 language entries and the
@@ -1319,7 +1315,7 @@ pub(in crate::app) fn browser_sound_extract_items(
             } else {
                 h2.languages.iter().cloned().map(Some).collect()
             }
-        } else if matches!(game, Some(GameId::HaloCe) | Some(GameId::Halo2)) {
+        } else if is_unlocalized_classic(game, false) {
             // Classic inline tags without H2's language table have exactly one
             // stream; repeating it into every bank language would fabricate
             // localizations that do not exist.
@@ -1345,9 +1341,14 @@ pub(in crate::app) fn browser_sound_extract_items(
                 .collect()
         }
     } else {
+        // A single-stream classic sound has no language: the shared picker's
+        // choice, made for another tag or kit, must not route it into a
+        // `data_<language>\` folder.
+        // A Halo 2 tag lacking the picked language extracts its default, as
+        // its pane plays it, rather than being skipped without a word.
         vec![
-            (!shared_fmod_audio)
-                .then(|| selected_language.map(str::to_owned))
+            (!shared_fmod_audio && !is_unlocalized_classic(game, h2.is_some()))
+                .then(|| language_for(h2.as_ref(), selected_language).map(str::to_owned))
                 .flatten(),
         ]
     };
@@ -1477,8 +1478,11 @@ fn draw_wwise_event_player(
         let language = edit.sound_language.unwrap_or("");
         let clips: Vec<PlayerClip> = events
             .iter()
-            .map(|(label, name)| PlayerClip {
-                id: format!("event:{name}:{language}"),
+            .enumerate()
+            // The index keeps two fields naming the same event apart, as the
+            // other players' ids do; the name alone gave them one id.
+            .map(|(index, (label, name))| PlayerClip {
+                id: format!("event:{index}:{name}:{language}"),
                 name: name.clone(),
                 group: grouped.then(|| (*label).to_owned()),
                 duration: None,
@@ -1528,11 +1532,6 @@ fn draw_wwise_event_player(
     });
 }
 
-/// Stand-in for a Campaign Evolved `sound` tag that reaches no Wwise event.
-///
-/// About a tenth of the game's sound tags are like this — Reach metadata kept
-/// for the simulation with no audio asset behind them. Saying so is the whole
-/// point: the alternative is a player that looks playable and never is.
 /// A sound card's footer: a band along the card's foot, edge to edge, its
 /// contents in one row, as the Model Preview's stats footer has them.
 fn sound_card_footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
@@ -1598,6 +1597,11 @@ fn sound_card(ui: &mut Ui, title: &str, note: &str, body: impl FnOnce(&mut Ui, O
     );
 }
 
+/// Stand-in for a Campaign Evolved `sound` tag that reaches no Wwise event.
+///
+/// About a tenth of the game's sound tags are like this — Reach metadata kept
+/// for the simulation with no audio asset behind them. Saying so is the whole
+/// point: the alternative is a player that looks playable and never is.
 fn draw_ce_unbound_note(ui: &mut Ui) {
     sound_card(ui, "Sound Player", "no audio bound", |ui, _| {
             ui.label(
@@ -1701,17 +1705,11 @@ fn draw_ce_wwise_player(
                     .set_title("Extract Wwise media")
                     .pick_folder()
             {
-                let items = media
-                    .iter()
-                    .map(|m| ExtractItem {
-                        out_path: base
-                            .join(format!("{}.wav", sanitize_component(&m.display_name()))),
-                        source: ExtractSource::CeMedia {
-                            paks_root: root.to_path_buf(),
-                            media: Box::new((*m).clone()),
-                        },
-                    })
-                    .collect();
+                let items = crate::app::export::sound_extract::ce_media_extract_items(
+                    &base,
+                    root,
+                    media.iter().map(|m| (*m).clone()),
+                );
                 *edit.sound_extract_request = Some(ExtractRequest {
                     items,
                     tags_root: None,
@@ -1816,7 +1814,7 @@ fn row_details(row: &SoundPermRow, h2: Option<&H2Sound>) -> String {
             codec_label(*codec),
             channel_label(*channels),
             format_rate(*sample_rate),
-            format_bytes(row.inline_bytes)
+            crate::app::editor::fields::format_byte_count(row.inline_bytes)
         ),
         RowKind::InlineH2 { lpi } => {
             let Some(h2) = h2 else {
@@ -1845,7 +1843,7 @@ fn row_details(row: &SoundPermRow, h2: Option<&H2Sound>) -> String {
                     language_label(&entry.language),
                     entry.compression,
                     format_rate(rate),
-                    format_bytes(entry.sample_bytes)
+                    crate::app::editor::fields::format_byte_count(entry.sample_bytes)
                 ));
             }
             lines.join("\n")
@@ -1968,6 +1966,12 @@ fn sound_player_model(
     model
 }
 
+/// Audition panel for a `sound` (`snd!`) tag. Halo 3+ page the actual samples
+/// out to the FMOD bank (`<game>/fmod/pc/*.fsb`) — the tag itself carries only
+/// zeroed placeholder buffers — so the tag's pitch-range/permutation names are
+/// listed and each plays by resolving its name against the opened banks;
+/// Halo CE's and Halo 2's audio is read from the tag itself. Clicking
+/// Play/Stop queues an action the app drains after rendering.
 pub(in crate::app) fn draw_sound_player(
     ui: &mut Ui,
     tag: &TagFile,
@@ -1983,8 +1987,9 @@ pub(in crate::app) fn draw_sound_player(
         if binding.is_empty() {
             draw_ce_unbound_note(ui);
         } else {
-            let binding = binding.clone();
-            draw_ce_wwise_player(ui, &binding, edit);
+            // The binding is borrowed for the context's lifetime, not from
+            // `edit` itself, so it passes as it is, uncopied.
+            draw_ce_wwise_player(ui, binding, edit);
         }
         return;
     }
@@ -2035,7 +2040,11 @@ pub(in crate::app) fn draw_sound_player(
     if shared_fmod_audio {
         language = None;
     }
-    let languages = if shared_fmod_audio {
+    // A single-stream classic sound (CE, or Halo 2 without its language
+    // table) has no languages to pick from; the full Halo 2 list, which
+    // dialogue and looping players offer for the sounds they reference, would
+    // only offer choices that change nothing.
+    let languages = if shared_fmod_audio || is_unlocalized_classic(edit.game, h2.is_some()) {
         Vec::new()
     } else {
         language_choices(ui.ctx(), edit, h2.as_ref())
@@ -2105,7 +2114,7 @@ pub(in crate::app) fn draw_sound_player(
                     reimport_base_dir_lang(layout, tag_path, data_language(language).as_deref())
                 })
         };
-        let extract_base = base_for(if shared_fmod_audio {
+        let extract_base = base_for(if shared_fmod_audio || is_unlocalized_classic(edit.game, h2.is_some()) {
             None
         } else if h2.is_some() {
             language
@@ -2352,13 +2361,6 @@ fn draw_ref_cell(ui: &mut Ui, refs: &[(u32, String)]) -> Option<OpenTagRequest> 
     open
 }
 
-/// Cross-game-normalized overview of a `dialogue` (`udlg`) tag: one row per
-/// vocalization with its identifier and referenced sound(s), each clickable to
-/// open the sound tag. Reads whichever layout the game uses — the `sound`
-/// reference sits directly on the vocalization (H2/H3/ODST) or nested under a
-/// per-vocalization `stimuli` block (Reach/H4/H2A). Classic Halo CE has no
-/// vocalization block (fixed per-context fields), so we note that and defer to
-/// the field tree.
 /// Load a referenced `.sound` tag (from a dialogue or looping container) so its
 /// audio can be auditioned/extracted like the primary tag. Classic-aware.
 fn load_referenced_sound(
@@ -2367,13 +2369,12 @@ fn load_referenced_sound(
     definitions_root: Option<&std::path::Path>,
     rel_path: &str,
     group: u32,
-) -> Option<(TagFile, std::path::PathBuf)> {
-    let tags_root = tags_root?;
+) -> Result<(TagFile, std::path::PathBuf), String> {
+    let tags_root = tags_root.ok_or("There is no tags folder to read it from.")?;
     let abs = blam_tags::paths::resolve_tag_path(tags_root, rel_path, "sound");
-    let tag =
-        crate::core::source::read_tag_at_path(&abs, game, definitions_root, group)
-            .ok()?;
-    Some((tag, abs))
+    let tag = crate::core::source::read_tag_at_path(&abs, game, definitions_root, group)
+        .map_err(|error| error.to_string())?;
+    Ok((tag, abs))
 }
 
 /// The chosen language when `h2` carries it, else the default — a referenced
@@ -2382,6 +2383,16 @@ fn language_for<'a>(h2: Option<&H2Sound>, language: Option<&'a str>) -> Option<&
     match h2 {
         Some(h2) => language.filter(|language| h2.has_language(language)),
         None => language,
+    }
+}
+
+/// A tag's name for a status line, from its key: a loose tag's file name
+/// without its extension (the key holds a file system path, whose separator
+/// is not a tag path's), or any other key as it reads.
+fn tag_key_name(key: &str) -> String {
+    match crate::core::tag_key::file_key_path(key).and_then(std::path::Path::file_stem) {
+        Some(stem) => stem.to_string_lossy().into_owned(),
+        None => tag_path::name(crate::core::tag_key::key_label(key)).to_owned(),
     }
 }
 
@@ -2496,7 +2507,8 @@ fn referenced_clip_play(
             definitions_root.as_deref(),
             &path,
             group,
-        )?;
+        )
+        .ok()?;
         referenced_sound_play_action(
             &sound,
             game,
@@ -2517,6 +2529,9 @@ struct ReferencedSoundClick {
     select: Option<usize>,
     extract: Option<ExtractRequest>,
     ce_ref: Option<CeSoundRefRequest>,
+    /// Why a press did nothing (the referenced tag would not read), for the
+    /// status line.
+    status: Option<String>,
 }
 
 impl ReferencedSoundClick {
@@ -2527,6 +2542,7 @@ impl ReferencedSoundClick {
         self.select = other.select.or(self.select.take());
         self.extract = other.extract.or(self.extract.take());
         self.ce_ref = other.ce_ref.or(self.ce_ref.take());
+        self.status = other.status.or(self.status.take());
     }
 
     /// Hand every collected request to the app; a row's ▶ plays through the
@@ -2550,6 +2566,11 @@ impl ReferencedSoundClick {
         }
         if self.ce_ref.is_some() {
             *edit.ce_sound_ref_request = self.ce_ref;
+        }
+        if let Some(status) = self.status
+            && let Some(line) = edit.status.as_deref_mut()
+        {
+            *line = status;
         }
     }
 }
@@ -2615,26 +2636,36 @@ fn draw_referenced_sound_cell(
                             clip: None,
                             preview: false,
                         });
-                    } else if let Some((sound, abs)) =
-                        load_referenced_sound(game, tags_root, definitions_root, path, *group)
-                    {
-                        let (bank_language, folder) =
-                            referenced_sound_languages(&sound, game, Some(path.as_str()), language);
-                        if let Some(base) = kit_layout
-                            .and_then(|layout| reimport_base_dir_lang(layout, &abs, folder))
-                        {
-                            let items = referenced_sound_extract_items(
-                                &sound,
-                                game,
-                                &base,
-                                Some(path.as_str()),
-                                bank_language,
-                            );
-                            click.extract = Some(ExtractRequest {
-                                items,
-                                tags_root: tags_root.map(std::path::Path::to_path_buf),
-                                label,
-                            });
+                    } else {
+                        // A press that can't extract says why, rather than
+                        // doing nothing.
+                        match load_referenced_sound(game, tags_root, definitions_root, path, *group) {
+                            Ok((sound, abs)) => {
+                                let (bank_language, folder) =
+                                    referenced_sound_languages(&sound, game, Some(path.as_str()), language);
+                                match kit_layout.and_then(|layout| reimport_base_dir_lang(layout, &abs, folder)) {
+                                    Some(base) => {
+                                        let items = referenced_sound_extract_items(
+                                            &sound,
+                                            game,
+                                            &base,
+                                            Some(path.as_str()),
+                                            bank_language,
+                                        );
+                                        click.extract = Some(ExtractRequest {
+                                            items,
+                                            tags_root: tags_root.map(std::path::Path::to_path_buf),
+                                            label,
+                                        });
+                                    }
+                                    None => {
+                                        click.status = Some(format!(
+                                            "Can't extract {path}: there is no kit data folder to extract it to."
+                                        ));
+                                    }
+                                }
+                            }
+                            Err(error) => click.status = Some(format!("Can't extract {path}: {error}")),
                         }
                     }
                 }
@@ -2647,6 +2678,13 @@ fn draw_referenced_sound_cell(
     click
 }
 
+/// Cross-game-normalized overview of a `dialogue` (`udlg`) tag: one row per
+/// vocalization with its identifier and referenced sound(s), each clickable to
+/// open the sound tag. Reads whichever layout the game uses — the `sound`
+/// reference sits directly on the vocalization (H2/H3/ODST) or nested under a
+/// per-vocalization `stimuli` block (Reach/H4/H2A). Classic Halo CE has no
+/// vocalization block (fixed per-context fields), so that is noted and the
+/// field tree shown.
 pub(in crate::app) fn draw_dialogue_summary(
     ui: &mut Ui,
     tag: &TagFile,
@@ -2745,7 +2783,8 @@ pub(in crate::app) fn draw_dialogue_summary(
     };
     egui::CollapsingHeader::new(
         RichText::new(format!(
-            "Dialogue Overview ({total} vocalizations, {total_sounds} sounds)"
+            "Dialogue Overview ({total} vocalizations, {})",
+            partial_count(total_sounds, "sounds", (total > MAX_ROWS).then_some("vocalizations").map(|rows| (MAX_ROWS, rows)))
         ))
         .strong()
         .color(text_dark()),
@@ -2823,14 +2862,64 @@ pub(in crate::app) fn draw_dialogue_summary(
     ui.add_space(6.0);
 }
 
+/// A header count, saying when it covers only the rows listed: the overviews
+/// stop building rows at their cap, and a full count beside a partial one
+/// would read as covering the whole tag.
+fn partial_count(count: usize, noun: &str, first: Option<(usize, &str)>) -> String {
+    match first {
+        Some((shown, rows)) => format!("{count} {noun} in the first {shown} {rows}"),
+        None => format!("{count} {noun}"),
+    }
+}
+
 /// The `sound_looping` (`lsnd`) tag group — a container of `.sound` refs.
 pub(in crate::app) fn is_sound_looping_group(group_tag: u32) -> bool {
     &group_tag.to_be_bytes() == b"lsnd"
 }
 
-/// Collect labeled `.sound` refs from a `sound_looping` (`lsnd`) tag: each
-/// track's in/loop/out/alt* references, plus each detail sound.
-fn sound_looping_refs(tag: &TagFile) -> Vec<(String, u32, String)> {
+/// Who in a `sound_looping` tag owns a component sound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LoopOwner {
+    /// A track, by its name (or `track {n}` when it has none).
+    Track(String),
+    /// The detail sound at this index.
+    Detail(usize),
+}
+
+/// One component `.sound` reference of a `sound_looping` tag, kept as its
+/// parts rather than one label, so nothing has to parse a track name back
+/// out of display text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoopingRef {
+    owner: LoopOwner,
+    /// The reference's own field label (`in`, `loop`, `sound`...).
+    part: String,
+    group: u32,
+    path: String,
+}
+
+impl LoopingRef {
+    /// The list label: owner, then the part.
+    #[cfg(test)]
+    fn label(&self) -> String {
+        match &self.owner {
+            LoopOwner::Track(name) => format!("{name} \u{00B7} {}", self.part),
+            LoopOwner::Detail(index) => format!("detail {index} \u{00B7} {}", self.part),
+        }
+    }
+
+    /// The player group the clip is listed under.
+    fn player_group(&self) -> String {
+        match &self.owner {
+            LoopOwner::Track(name) => name.clone(),
+            LoopOwner::Detail(_) => "detail sounds".to_owned(),
+        }
+    }
+}
+
+/// Collect the `.sound` refs of a `sound_looping` (`lsnd`) tag: each track's
+/// in/loop/out/alt* references, plus each detail sound.
+fn sound_looping_refs(tag: &TagFile) -> Vec<LoopingRef> {
     let root = tag.root();
     let mut out = Vec::new();
     if let Some(tracks) = find_block_field(&root, "track") {
@@ -2844,7 +2933,7 @@ fn sound_looping_refs(tag: &TagFile) -> Vec<(String, u32, String)> {
                 .unwrap_or_else(|| format!("track {index}"));
             for (label, group, path) in struct_tag_refs_labeled(&track) {
                 if &group.to_be_bytes() == b"snd!" {
-                    out.push((format!("{track_name} \u{00B7} {label}"), group, path));
+                    out.push(LoopingRef { owner: LoopOwner::Track(track_name.clone()), part: label, group, path });
                 }
             }
         }
@@ -2856,7 +2945,7 @@ fn sound_looping_refs(tag: &TagFile) -> Vec<(String, u32, String)> {
             };
             for (label, group, path) in struct_tag_refs_labeled(&detail) {
                 if &group.to_be_bytes() == b"snd!" {
-                    out.push((format!("detail {index} \u{00B7} {label}"), group, path));
+                    out.push(LoopingRef { owner: LoopOwner::Detail(index), part: label, group, path });
                 }
             }
         }
@@ -2890,23 +2979,18 @@ pub(in crate::app) fn draw_sound_looping_player(
     let clips: Vec<PlayerClip> = refs
         .iter()
         .enumerate()
-        .map(|(index, (label, _, path))| {
-            let (owner, part) = label.split_once(" \u{00B7} ").unwrap_or((label, ""));
-            let group = if owner.starts_with("detail ") {
-                "detail sounds".to_owned()
-            } else {
-                owner.to_owned()
-            };
+        .map(|(index, component)| {
+            let path = &component.path;
             let leaf = tag_path::name(path);
             referenced_clip(
                 format!("ref:{index}:{path}:{language_key}"),
-                Some(group),
-                format!("{part} \u{00B7} {leaf}"),
+                Some(component.player_group()),
+                format!("{} \u{00B7} {leaf}", component.part),
             )
         })
         .collect();
     let mut play = |index: usize| {
-        let (_, group, path) = &refs[index];
+        let LoopingRef { group, path, .. } = &refs[index];
         referenced_clip_play(
             *group,
             path,
@@ -2921,6 +3005,7 @@ pub(in crate::app) fn draw_sound_looping_player(
     // A referenced sound's files, extracted beside it in its data folder.
     let extract_items = |group: u32, path: &str| -> Vec<ExtractItem> {
         load_referenced_sound(game, tags_root, defs, path, group)
+            .ok()
             .and_then(|(sound, abs)| {
                 let (bank_language, folder) =
                     referenced_sound_languages(&sound, game, Some(path), language);
@@ -2940,7 +3025,7 @@ pub(in crate::app) fn draw_sound_looping_player(
     };
     sound_card(ui, title, "", |ui, header| {
         let selected = draw_clip_player(ui, header, edit, "looping", &clips, &languages, &mut play);
-        let (_, group, path) = &refs[selected];
+        let LoopingRef { group, path, .. } = &refs[selected];
         let leaf = tag_path::name(path).to_owned();
         // The footer, as a sound's: About, the sounds it plays (the selected
         // one opens), then extracting them.
@@ -2950,11 +3035,11 @@ pub(in crate::app) fn draw_sound_looping_player(
             {
                 edit.sound_help_requested = true;
             }
-            let unique: Vec<&(String, u32, String)> = refs
+            let unique: Vec<&LoopingRef> = refs
                 .iter()
                 .enumerate()
-                .filter(|(index, (_, _, path))| {
-                    refs[..*index].iter().all(|(_, _, earlier)| earlier != path)
+                .filter(|(index, component)| {
+                    refs[..*index].iter().all(|earlier| earlier.path != component.path)
                 })
                 .map(|(_, entry)| entry)
                 .collect();
@@ -3008,13 +3093,13 @@ pub(in crate::app) fn draw_sound_looping_player(
                 {
                     let items: Vec<ExtractItem> = unique
                         .iter()
-                        .flat_map(|(_, group, path)| extract_items(*group, path))
+                        .flat_map(|component| extract_items(component.group, &component.path))
                         .collect();
                     if !items.is_empty() {
                         clicked.extract = Some(ExtractRequest {
                             items,
                             tags_root: tags_root.map(std::path::Path::to_path_buf),
-                            label: tag_path::name(&edit.tag_key.replace('\\', "/")).to_owned(),
+                            label: tag_key_name(edit.tag_key),
                         });
                     }
                 }
@@ -3041,6 +3126,13 @@ pub(super) fn block_fields<'a>(element: &TagStruct<'a>) -> Vec<(String, TagBlock
                 .map(|block| (clean_field_name(name), block))
         })
         .collect()
+}
+
+/// Whether a material-effects block is a deprecated one, such as `old
+/// materials (DO NOT USE)`: its clean label begins with the word "old". A
+/// label merely holding those letters (`threshold`) is not.
+fn is_deprecated_old_block(label: &str) -> bool {
+    label.get(..4).is_some_and(|head| head.eq_ignore_ascii_case("old "))
 }
 
 /// Every set tag reference (group, path) on a struct (skips empty references).
@@ -3094,18 +3186,25 @@ pub(in crate::app) fn draw_material_effects_summary(
     const MAX_ROWS: usize = 600;
     let mut rows: Vec<MaterialEffectRow> = Vec::new();
     let mut total_refs = 0usize;
+    // Set only when a row is left out: a tag of exactly MAX_ROWS rows shows
+    // them all and says nothing of more.
+    let mut truncated = false;
     'outer: for effect_index in 0..effects.len() {
         let Some(effect) = effects.element(effect_index) else {
             continue;
         };
         for (block_label, materials) in block_fields(&effect) {
-            if block_label.to_ascii_lowercase().contains("old") {
-                continue; // skip deprecated "old materials (DO NOT USE)" blocks
+            if is_deprecated_old_block(&block_label) {
+                continue;
             }
             for material_index in 0..materials.len() {
                 let Some(material) = materials.element(material_index) else {
                     continue;
                 };
+                if rows.len() >= MAX_ROWS {
+                    truncated = true;
+                    break 'outer;
+                }
                 let name = find_field_name_containing(&material, "material name")
                     .and_then(|full| read_name_text(&material, full))
                     .filter(|name| !name.is_empty())
@@ -3119,19 +3218,16 @@ pub(in crate::app) fn draw_material_effects_summary(
                     name,
                     tags,
                 });
-                if rows.len() >= MAX_ROWS {
-                    break 'outer;
-                }
             }
         }
     }
 
-    let truncated = rows.len() >= MAX_ROWS;
     let mut to_open: Option<OpenTagRequest> = None;
     egui::CollapsingHeader::new(
         RichText::new(format!(
-            "Material Effects Overview ({} effects, {total_refs} references)",
-            effects.len()
+            "Material Effects Overview ({} effects, {})",
+            effects.len(),
+            partial_count(total_refs, "references", truncated.then_some((MAX_ROWS, "rows")))
         ))
         .strong()
         .color(text_dark()),
@@ -3183,6 +3279,30 @@ pub(in crate::app) fn draw_material_effects_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_block_named_old_is_skipped_as_deprecated() {
+        assert!(is_deprecated_old_block("old materials (DO NOT USE)"));
+        assert!(is_deprecated_old_block("Old Materials"));
+        assert!(!is_deprecated_old_block("threshold materials"));
+        assert!(!is_deprecated_old_block("sounds"));
+    }
+
+    #[test]
+    fn a_typed_percentage_must_be_a_finite_non_negative_number() {
+        assert_eq!(parse_percent("150%"), Some(1.5));
+        assert_eq!(parse_percent(" 50 "), Some(0.5));
+        assert_eq!(parse_percent("nan"), None);
+        assert_eq!(parse_percent("-20"), None);
+        assert_eq!(parse_percent("inf"), None);
+    }
+
+    /// A loose tag's status line names the tag, not its whole key.
+    #[test]
+    fn an_extract_status_names_the_tag_rather_than_its_key() {
+        assert_eq!(tag_key_name("file:/kit/tags/sound/loop/x.sound_looping"), "x");
+        assert_eq!(tag_key_name(r"cache:sound\loop\x"), "x");
+    }
 
     #[test]
     fn a_field_is_found_by_its_clean_name_whatever_the_markup_and_letter_case() {
@@ -4055,7 +4175,7 @@ mod tests {
         let duration = pcm.duration_secs();
         let mut audio = super::audio::AudioState::default();
         audio.pending.push_back(play.into());
-        audio.process(None, &egui::Context::default());
+        audio.process(&egui::Context::default());
         audio.wait_for_audio_jobs();
         assert!(
             audio.status.as_deref().is_some_and(|status| status.starts_with('\u{25B6}')),
@@ -4236,7 +4356,7 @@ mod tests {
     #[test]
     fn sound_classes_summary_reads_modern_and_classic_layouts() {
         // Modern (Reach): scalar distances nested under "distance parameters".
-        let mut tag = TagFile::new("definitions/haloreach_mcc/sound_classes.json").unwrap();
+        let mut tag = new_tag_for("haloreach_mcc", "sound_classes");
         add_block_element(&mut tag, "sound classes").unwrap();
         let classes = tag
             .root()
@@ -4255,7 +4375,7 @@ mod tests {
         );
 
         // Classic (H3): `distance bounds` real_bounds directly on the entry.
-        let mut tag = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
+        let mut tag = new_tag_for("halo3_mcc", "sound_classes");
         add_block_element(&mut tag, "sound classes").unwrap();
         let classes = tag
             .root()
@@ -4278,7 +4398,7 @@ mod tests {
     #[test]
     fn material_effects_summary_walks_effects_and_materials_cross_game() {
         // CE: effect → `materials` block with `effect` + `sound` tag references.
-        let mut tag = TagFile::new("definitions/haloce_mcc/material_effects.json").unwrap();
+        let mut tag = new_tag_for("haloce_mcc", "material_effects");
         add_block_element(&mut tag, "effects").unwrap();
         add_block_element(&mut tag, "effects[0]/materials").unwrap();
         let materials = tag
@@ -4292,7 +4412,7 @@ mod tests {
 
         // Modern (H3): effect → `sounds` block; materials use a `tag (effect or
         // sound)` reference and a `material name` string_id.
-        let mut tag = TagFile::new("definitions/halo3_mcc/material_effects.json").unwrap();
+        let mut tag = new_tag_for("halo3_mcc", "material_effects");
         add_block_element(&mut tag, "effects").unwrap();
         let effects = tag
             .root()
@@ -4334,14 +4454,14 @@ mod tests {
     #[test]
     fn dialogue_summary_detects_direct_vs_nested_and_classic() {
         // Classic CE: no vocalizations block (flat per-context fields).
-        let tag = TagFile::new("definitions/haloce_mcc/dialogue.json").unwrap();
+        let tag = new_tag_for("haloce_mcc", "dialogue");
         assert!(
             find_block_field(&tag.root(), "vocali").is_none(),
             "CE has no vocalizations block"
         );
 
         // H3/ODST: `sound` reference directly on the vocalization.
-        let mut tag = TagFile::new("definitions/halo3_mcc/dialogue.json").unwrap();
+        let mut tag = new_tag_for("halo3_mcc", "dialogue");
         add_block_element(&mut tag, "vocalizations").unwrap();
         let vocals = tag
             .root()
@@ -4359,7 +4479,7 @@ mod tests {
         );
 
         // Reach/H4/H2A: `sound` nested under a per-vocalization `stimuli` block.
-        let mut tag = TagFile::new("definitions/haloreach_mcc/dialogue.json").unwrap();
+        let mut tag = new_tag_for("haloreach_mcc", "dialogue");
         add_block_element(&mut tag, "vocalizations").unwrap();
         let vocals = tag
             .root()
@@ -4429,6 +4549,24 @@ mod tests {
                 .expect("set the samples");
         }
         tag
+    }
+
+    /// A Halo CE permutation with no samples has no audio, and is not
+    /// listed as an FMOD bank row the kit has no bank for.
+    #[test]
+    fn a_ce_permutation_without_samples_is_not_a_bank_row() {
+        let tag = ce_sound(2, 0);
+        let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::HaloCe));
+        assert!(rows.is_empty(), "{} rows", rows.len());
+    }
+
+    /// A sound with hundreds of permutations lists, and so extracts, every
+    /// one of them.
+    #[test]
+    fn every_permutation_is_a_row_however_many_there_are() {
+        let tag = ce_sound(401, 1);
+        let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::HaloCe));
+        assert_eq!(rows.len(), 401);
     }
 
     /// Every permutation of an inline CE sound is a row that plays its own
@@ -4573,6 +4711,32 @@ mod tests {
             .map(|row| root.join("data/sound/test/thing").join(format!("{}.wav", row.name)))
             .collect();
         assert_eq!(paths, expected);
+    }
+
+    /// A Halo CE sound has one stream in no language: a language picked
+    /// for some other sound does not send its single-language extract into
+    /// `data_<language>\`.
+    #[test]
+    fn a_ce_sound_extracts_under_data_whatever_language_is_picked() {
+        let tag = ce_sound(1, 32);
+        let root = std::env::temp_dir().join("baboon-sound-synthetic-language");
+        let layout = KitLayout {
+            root: root.clone(),
+            tags: root.join("tags"),
+            data: root.join("data"),
+        };
+        let items = browser_sound_extract_items(
+            &tag,
+            &root.join("tags/sound/test/thing.sound"),
+            &layout,
+            Some(GameId::HaloCe),
+            Some("german"),
+            false,
+            None,
+        );
+        assert!(!items.is_empty());
+        assert!(items.iter().all(|item| item.out_path.starts_with(root.join("data"))), "{:?}",
+            items.iter().map(|item| &item.out_path).collect::<Vec<_>>());
     }
 
     /// Draw the CE sound player for a few frames; see [`run_drawing`].
@@ -4746,6 +4910,23 @@ mod tests {
     /// A looping sound lists the sounds its tracks and detail sounds reference,
     /// one clip each, under the part that plays it — the first selected.
     #[test]
+    fn a_header_count_over_capped_rows_says_it_covers_only_those_rows() {
+        assert_eq!(partial_count(1200, "sounds", Some((600, "vocalizations"))), "1200 sounds in the first 600 vocalizations");
+        assert_eq!(partial_count(12, "references", None), "12 references");
+    }
+
+    #[test]
+    fn a_track_named_like_a_detail_sound_stays_under_its_own_name() {
+        let mut tag = h3_tag("sound_looping");
+        add_element(&mut tag, "tracks");
+        set_field(&mut tag, "tracks[0]/name", "detail wind");
+        set_field(&mut tag, "tracks[0]/in", "sound\\test\\loop_in.sound");
+        let refs = sound_looping_refs(&tag);
+        assert_eq!(refs[0].player_group(), "detail wind");
+        assert_eq!(refs[0].part, "in");
+    }
+
+    #[test]
     fn a_looping_sound_lists_its_component_sounds() {
         let mut tag = h3_tag("sound_looping");
         add_element(&mut tag, "tracks");
@@ -4755,16 +4936,16 @@ mod tests {
         add_element(&mut tag, "detail sounds");
         set_field(&mut tag, "detail sounds[0]/sound", "sound\\test\\chirp.sound");
         let refs = sound_looping_refs(&tag);
-        let labels: Vec<(&str, &str)> = refs
+        let labels: Vec<(String, &str)> = refs
             .iter()
-            .map(|(label, _, path)| (label.as_str(), path.as_str()))
+            .map(|component| (component.label(), component.path.as_str()))
             .collect();
         assert_eq!(
             labels,
             [
-                ("ambience \u{b7} in", "sound\\test\\loop_in"),
-                ("ambience \u{b7} loop", "sound\\test\\loop"),
-                ("detail 0 \u{b7} sound", "sound\\test\\chirp"),
+                ("ambience \u{b7} in".to_owned(), "sound\\test\\loop_in"),
+                ("ambience \u{b7} loop".to_owned(), "sound\\test\\loop"),
+                ("detail 0 \u{b7} sound".to_owned(), "sound\\test\\chirp"),
             ]
         );
         let (painted, queued) = run_drawing("halo3_mcc", &[], &|ui, edit| {

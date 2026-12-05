@@ -337,6 +337,15 @@ impl MaterialColorPopup {
         }
     }
 
+    /// A change from the R, G or B rows. The Hex box follows it, and an
+    /// error left there by earlier text goes, as after any other way of
+    /// picking a color; only the Hex box's own typing leaves its text alone.
+    fn set_rgb_from_rows(&mut self, red: f32, green: f32, blue: f32) {
+        self.set_rgb_components(red, green, blue);
+        self.hex_input = format_rgb_hex(self.red, self.green, self.blue);
+        self.hex_error = None;
+    }
+
     fn update_rgb_from_hsb(&mut self) {
         let (red, green, blue) = hsb_to_rgb(
             self.hue as f32 / 255.0,
@@ -446,9 +455,6 @@ pub(in crate::app) enum ColorPopupResult {
     },
 }
 
-/// Draw the color inspector / editor popup.
-///
-/// Returns a write result when the user clicks OK on an editable popup.
 impl MaterialColorPopup {
     /// What OK writes, picked as the popup stands: the live preview of a
     /// picker opened in the Material Editor shows exactly this.
@@ -572,6 +578,9 @@ impl MaterialColorPopup {
     }
 }
 
+/// Draw the color inspector / editor popup.
+///
+/// Returns a write result when the user clicks OK on an editable popup.
 pub(in crate::app) fn draw_color_popup(
     ctx: &egui::Context,
     color_popup: &mut Option<MaterialColorPopup>,
@@ -977,39 +986,36 @@ fn draw_color_numeric_headers(ui: &mut Ui) {
 }
 
 pub(in crate::app) fn draw_color_numeric_editor(ui: &mut Ui, color: &mut MaterialColorPopup) {
-    let (mut h, mut s, mut b) = (color.hue, color.saturation, color.brightness);
+    let (h, s, b) = (color.hue, color.saturation, color.brightness);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
         draw_color_numeric_headers(ui);
-        let h_pc = h as f32 / 255.0;
-        let s_pc = s as f32 / 255.0;
-        let b_pc = b as f32 / 255.0;
-        let h_changed = draw_color_byte_row(ui, "H:", &mut h, h_pc);
-        let s_changed = draw_color_byte_row(ui, "S:", &mut s, s_pc);
-        let b_changed = draw_color_byte_row(ui, "B:", &mut b, b_pc);
+        // Hue, saturation and brightness are held as bytes, so their float
+        // column lands on the byte grid.
+        let (mut h_pc, mut s_pc, mut b_pc) = (byte_to_float(h), byte_to_float(s), byte_to_float(b));
+        let h_changed = draw_color_channel_edit_row(ui, "H:", &mut h_pc);
+        let s_changed = draw_color_channel_edit_row(ui, "S:", &mut s_pc);
+        let b_changed = draw_color_channel_edit_row(ui, "B:", &mut b_pc);
         if h_changed || s_changed || b_changed {
-            color.hue = h;
-            color.saturation = s;
-            color.brightness = b;
+            color.hue = float_channel_to_u8(h_pc);
+            color.saturation = float_channel_to_u8(s_pc);
+            color.brightness = float_channel_to_u8(b_pc);
             color.update_rgb_from_hsb();
         }
 
         ui.separator();
-        let mut r = float_channel_to_u8(color.red);
-        let mut g = float_channel_to_u8(color.green);
-        let mut blue = float_channel_to_u8(color.blue);
-        let mut a = float_channel_to_u8(color.alpha);
-        if draw_color_byte_row(ui, "R:", &mut r, color.red) {
-            color.set_rgb_components(byte_to_float(r), color.green, color.blue);
+        let (mut r, mut g, mut blue, mut a) = (color.red, color.green, color.blue, color.alpha);
+        if draw_color_channel_edit_row(ui, "R:", &mut r) {
+            color.set_rgb_from_rows(r, color.green, color.blue);
         }
-        if draw_color_byte_row(ui, "G:", &mut g, color.green) {
-            color.set_rgb_components(color.red, byte_to_float(g), color.blue);
+        if draw_color_channel_edit_row(ui, "G:", &mut g) {
+            color.set_rgb_from_rows(color.red, g, color.blue);
         }
-        if draw_color_byte_row(ui, "B:", &mut blue, color.blue) {
-            color.set_rgb_components(color.red, color.green, byte_to_float(blue));
+        if draw_color_channel_edit_row(ui, "B:", &mut blue) {
+            color.set_rgb_from_rows(color.red, color.green, blue);
         }
-        if color.alpha_available && draw_color_byte_row(ui, "A:", &mut a, color.alpha) {
-            color.alpha = byte_to_float(a);
+        if color.alpha_available && draw_color_channel_edit_row(ui, "A:", &mut a) {
+            color.alpha = a;
         }
 
         ui.separator();
@@ -1017,16 +1023,18 @@ pub(in crate::app) fn draw_color_numeric_editor(ui: &mut Ui, color: &mut Materia
     });
 }
 
-pub(in crate::app) fn draw_color_byte_row(
+/// One channel's row: a 0-255 box and a float box. The byte box sets the
+/// channel to that byte's float; the float box sets it exactly, so a real
+/// colour field can hold a value off the 1/255 grid.
+pub(in crate::app) fn draw_color_channel_edit_row(
     ui: &mut Ui,
     label: &str,
-    value: &mut u8,
-    pc: f32,
+    channel: &mut f32,
 ) -> bool {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         draw_color_row_label(ui, label);
-        let mut v = *value as i32;
+        let mut v = i32::from(float_channel_to_u8(*channel));
         let changed = ui
             .add_sized(
                 Vec2::new(48.0, 20.0),
@@ -1034,9 +1042,9 @@ pub(in crate::app) fn draw_color_byte_row(
             )
             .changed();
         if changed {
-            *value = v.clamp(0, 255) as u8;
+            *channel = byte_to_float(v.clamp(0, 255) as u8);
         }
-        let mut pc_value = pc;
+        let mut pc_value = *channel;
         let pc_changed = ui
             .add_sized(
                 Vec2::new(54.0, 20.0),
@@ -1046,7 +1054,7 @@ pub(in crate::app) fn draw_color_byte_row(
             )
             .changed();
         if pc_changed {
-            *value = float_channel_to_u8(pc_value);
+            *channel = pc_value.clamp(0.0, 1.0);
         }
         changed || pc_changed
     })
@@ -1302,11 +1310,8 @@ pub(in crate::app) fn save_custom_palette(
     custom_swatches: &[Option<ColorPaletteSwatch>],
     palette_last_dir: &mut Option<PathBuf>,
 ) -> Result<Option<PathBuf>, String> {
-    let start_dir = palette_last_dir
-        .clone()
-        .or_else(documents_dir)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let Some(mut path) = rfd::FileDialog::new()
+    let start_dir = palette_start_dir(palette_last_dir);
+    let Some(path) = rfd::FileDialog::new()
         .set_title("Save Baboon Palette")
         .add_filter("Baboon Palette", &["baboon_palette"])
         .set_directory(start_dir)
@@ -1315,9 +1320,7 @@ pub(in crate::app) fn save_custom_palette(
     else {
         return Ok(None);
     };
-    if path.extension().and_then(|ext| ext.to_str()) != Some("baboon_palette") {
-        path.set_extension("baboon_palette");
-    }
+    let path = with_extension_appended(path, "baboon_palette");
     let name = path
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -1331,15 +1334,26 @@ pub(in crate::app) fn save_custom_palette(
     Ok(Some(path))
 }
 
+/// The path a palette saver writes: the one the dialog returned, with
+/// `extension` added after any other it has rather than in its place. The
+/// dialog confirmed overwriting the name the user typed; replacing the
+/// extension would write over a different file without asking.
+fn with_extension_appended(path: PathBuf, extension: &str) -> PathBuf {
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension)) {
+        return path;
+    }
+    let mut name = path.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(".");
+    name.push(extension);
+    path.with_file_name(name)
+}
+
 pub(in crate::app) fn save_halo3_palette(
     custom_swatches: &[Option<ColorPaletteSwatch>],
     palette_last_dir: &mut Option<PathBuf>,
 ) -> Result<Option<PathBuf>, String> {
-    let start_dir = palette_last_dir
-        .clone()
-        .or_else(documents_dir)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let Some(mut path) = rfd::FileDialog::new()
+    let start_dir = palette_start_dir(palette_last_dir);
+    let Some(path) = rfd::FileDialog::new()
         .set_title("Save Halo 3 Color Preferences")
         .add_filter("Halo 3 Color Preferences", &["txt"])
         .set_directory(start_dir)
@@ -1348,9 +1362,7 @@ pub(in crate::app) fn save_halo3_palette(
     else {
         return Ok(None);
     };
-    if path.extension().and_then(|ext| ext.to_str()) != Some("txt") {
-        path.set_extension("txt");
-    }
+    let path = with_extension_appended(path, "txt");
     std::fs::write(&path, encode_halo3_color_preferences(custom_swatches))
         .map_err(|error| format!("Could not save Halo 3 palette: {error}"))?;
     if let Some(parent) = path.parent() {
@@ -1362,10 +1374,7 @@ pub(in crate::app) fn save_halo3_palette(
 pub(in crate::app) fn load_custom_palette(
     palette_last_dir: &mut Option<PathBuf>,
 ) -> Result<Option<Vec<Option<ColorPaletteSwatch>>>, String> {
-    let start_dir = palette_last_dir
-        .clone()
-        .or_else(documents_dir)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let start_dir = palette_start_dir(palette_last_dir);
     let Some(path) = rfd::FileDialog::new()
         .set_title("Load Color Palette")
         .add_filter("Color Palettes", &["baboon_palette", "txt"])
@@ -1401,8 +1410,7 @@ pub(in crate::app) fn encode_baboon_palette(
     for index in 0..CUSTOM_COLOR_SWATCH_COUNT {
         match swatches.get(index).and_then(Option::as_ref) {
             Some(swatch) => {
-                let [r, g, b, a] = swatch.rgba;
-                let _ = write!(out, "#{r:02X}{g:02X}{b:02X}{a:02X}");
+                out.push_str(&swatch.rgba_hex());
                 if let Some(name) = swatch.name.as_deref() {
                     out.push('\t');
                     out.push_str(&name.replace(['\r', '\n', '\t'], " "));
@@ -1442,6 +1450,10 @@ pub(in crate::app) fn default_color_swatches() -> Vec<Option<ColorPaletteSwatch>
 pub(in crate::app) fn decode_color_palette(
     text: &str,
 ) -> Result<Vec<Option<ColorPaletteSwatch>>, String> {
+    // Windows editors often save UTF-8 with a byte order mark, which `trim`
+    // keeps (it is not white space). Taken off once here, before the format
+    // is told from the first line, so both formats load such a file.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let first = text.lines().map(str::trim).find(|line| !line.is_empty());
     if first.is_some_and(|line| line.starts_with('#')) {
         decode_baboon_palette(text)
@@ -1466,7 +1478,10 @@ pub(in crate::app) fn decode_baboon_palette(
             swatches.push(None);
         } else if let Some((color, name)) = parse_baboon_palette_entry(trimmed) {
             swatches.push(Some(ColorPaletteSwatch::named(color, name)));
-        } else if trimmed.starts_with('#') {
+        } else if trimmed == "#" || trimmed.starts_with("# ") {
+            // A comment is `#` and a space; anything else after a `#` was
+            // meant as a color (`#FF8000`, say), and skipping it would move
+            // every later swatch up a slot.
             continue;
         } else {
             return Err(format!("Invalid palette entry: {trimmed}"));
@@ -1481,7 +1496,7 @@ pub(in crate::app) fn decode_baboon_palette(
 
 fn parse_baboon_palette_entry(text: &str) -> Option<([u8; 4], &str)> {
     let (color, name) = text.split_once('\t').unwrap_or((text, ""));
-    Some((parse_palette_rgba(color)?, name))
+    Some((ColorPaletteSwatch::parse_rgba_hex(color)?, name))
 }
 
 pub(in crate::app) fn decode_halo3_color_preferences(
@@ -1504,11 +1519,7 @@ pub(in crate::app) fn decode_halo3_color_preferences(
         let slot = fields
             .next()
             .and_then(|value| {
-                value
-                    .trim()
-                    .trim_start_matches('\u{feff}')
-                    .parse::<usize>()
-                    .ok()
+                value.trim().parse::<usize>().ok()
             })
             .ok_or_else(invalid)?;
         let red = fields
@@ -1539,25 +1550,17 @@ pub(in crate::app) fn decode_halo3_color_preferences(
         .ok_or_else(|| "The Halo 3 palette is empty".to_owned())
 }
 
-fn parse_palette_rgba(text: &str) -> Option<[u8; 4]> {
-    let hex = text.trim().strip_prefix('#').unwrap_or(text.trim());
-    if hex.len() != 8 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some([
-        u8::from_str_radix(&hex[0..2], 16).ok()?,
-        u8::from_str_radix(&hex[2..4], 16).ok()?,
-        u8::from_str_radix(&hex[4..6], 16).ok()?,
-        u8::from_str_radix(&hex[6..8], 16).ok()?,
-    ])
-}
-
-fn documents_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .map(|home| home.join("Documents"))
-        .filter(|path| path.is_dir())
+/// Where a palette's open or save dialog starts: the folder last used, else
+/// the user's Documents folder as the platform names it (a localized one
+/// included), else the working folder.
+fn palette_start_dir(last: &Option<PathBuf>) -> PathBuf {
+    last.clone()
+        .or_else(|| {
+            directories::UserDirs::new()
+                .and_then(|dirs| dirs.document_dir().map(std::path::Path::to_path_buf))
+                .filter(|path| path.is_dir())
+        })
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
 fn draw_empty_custom_swatch(ui: &mut Ui, rect: egui::Rect) {
@@ -1587,7 +1590,7 @@ pub(in crate::app) fn draw_color_hex_rows(ui: &mut Ui, color: &mut MaterialColor
         draw_color_row_label(ui, "Hex:");
         let response = ui.add_sized(
             Vec2::new(COLOR_COMBINED_FIELD_WIDTH, COLOR_ROW_HEIGHT),
-            singleline_text_edit_with_error(ui, &mut color.hex_input, color.hex_error.is_some())
+            singleline_text_edit_with_error(&mut color.hex_input, color.hex_error.is_some())
                 .hint_text(placeholder_text("#RRGGBB"))
                 .vertical_align(egui::Align::Center)
                 .desired_width(COLOR_COMBINED_FIELD_WIDTH),
@@ -1941,6 +1944,16 @@ mod tests {
     }
 
     #[test]
+    fn an_rgb_row_change_clears_a_stale_hex_error() {
+        let mut popup = MaterialColorPopup::new("color", 0.0, 0.0, 1.0, 1.0);
+        popup.hex_input = "#zz".to_owned();
+        popup.hex_error = Some("bad".to_owned());
+        popup.set_rgb_from_rows(1.0, 0.0, 0.0);
+        assert!(popup.hex_error.is_none());
+        assert_eq!(popup.hex_input, format_rgb_hex(1.0, 0.0, 0.0));
+    }
+
+    #[test]
     fn achromatic_rgb_changes_preserve_undefined_hsb_components() {
         let mut popup = MaterialColorPopup::new("color", 0.0, 0.0, 1.0, 1.0);
         let blue_hue = popup.hue;
@@ -2025,11 +2038,27 @@ mod tests {
         );
         assert_eq!(decoded[1], None);
         assert!(decoded[2..].iter().all(Option::is_none));
+
+        // A `#` line that is neither a comment nor a full color is refused,
+        // not skipped.
+        assert!(decode_baboon_palette("# Baboon Colour Palette\n#FF8000\n").is_err());
+
+        // Saved with a byte order mark, it still reads as a Baboon palette.
+        let with_bom = super::decode_color_palette("\u{feff}# Baboon Colour Palette\n#11223344\n").unwrap();
+        assert_eq!(with_bom[0], Some(ColorPaletteSwatch::unnamed([17, 34, 51, 68])));
+    }
+
+    #[test]
+    fn a_saved_palette_keeps_the_typed_name_and_adds_its_extension() {
+        use std::path::PathBuf;
+        assert_eq!(super::with_extension_appended(PathBuf::from("/p/palette.txt"), "baboon_palette"), PathBuf::from("/p/palette.txt.baboon_palette"));
+        assert_eq!(super::with_extension_appended(PathBuf::from("/p/x.baboon_palette"), "baboon_palette"), PathBuf::from("/p/x.baboon_palette"));
+        assert_eq!(super::with_extension_appended(PathBuf::from("/p/x"), "txt"), PathBuf::from("/p/x.txt"));
     }
 
     #[test]
     fn halo3_color_preferences_load_by_slot_with_names_and_opaque_alpha() {
-        let decoded = decode_halo3_color_preferences(
+        let decoded = super::decode_color_palette(
             "\u{feff}1,0,255,0,Green\n0,255,0,0,Red\n2,255,255,255,\n",
         )
         .unwrap();

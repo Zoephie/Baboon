@@ -1043,6 +1043,7 @@ mod tests {
     fn string_references_optional_campaign_evolved_saved_container_lookup() {
         let paks = crate::core::test_kits::ce_paks();
         if !paks.exists() {
+            eprintln!("skipping: no Campaign Evolved paks at {}", paks.display());
             return;
         }
         let defs = locate_definitions_root();

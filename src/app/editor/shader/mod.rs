@@ -112,7 +112,8 @@ pub(in crate::app) enum ShaderContextAction {
 /// missing parameter, as described by the corresponding edit kind.
 #[derive(Clone)]
 pub(in crate::app) struct ShaderRowEdit {
-    /// Full tag field path (slashes in field names escaped as `\/`).
+    /// Full tag field path; a `/` inside a field name is spelled `\` (its
+    /// clean name), as `shader_param_field_path` builds it.
     path: String,
     /// Clean current value used to seed/sync the in-place editor.
     current: String,
@@ -285,6 +286,10 @@ pub(in crate::app) struct ShaderEditorModel {
     atmosphere_flags: ShaderFlagsRow,
     custom_fog_setting_index: ShaderGridRow,
     sort_layer: ShaderGridRow,
+    /// Whether a template marks any of the shader's rows, so the Simplified
+    /// grid keeps a strip for the mark. Worked out once when the model is
+    /// built (the model is remembered per revision), not every frame.
+    has_template_marks: bool,
 }
 
 /// The 7 shader types that carry a `global material type` row (the first 8
@@ -298,9 +303,14 @@ pub(in crate::app) fn shader_type_has_material_row(group_tag: u32) -> bool {
 }
 
 impl ShaderEditorModel {
-    /// Whether a template marks any of the shader's rows, so the Simplified
-    /// grid keeps a strip for the mark.
-    fn has_template_marks(&self) -> bool {
+    /// The finished model with [`Self::has_template_marks`] filled in.
+    fn with_template_marks(mut self) -> Self {
+        self.has_template_marks = self.any_template_marks();
+        self
+    }
+
+    /// Whether a template marks any of the shader's rows.
+    fn any_template_marks(&self) -> bool {
         let marks = |template: Option<&RowTemplate>| {
             template.is_some_and(|mark| mark.lock_toggle.is_none() && (mark.supplies || mark.locked))
         };
@@ -555,7 +565,7 @@ pub(in crate::app) fn build_shader_editor_model(
     let sort_layer = shader_enum_value_row(
         "Sort layer".to_owned(),
         "normal".to_owned(),
-        sort_layer_index,
+        sort_layer_index as i64,
         sort_layer_options,
         sort_layer_path,
     );
@@ -615,7 +625,10 @@ pub(in crate::app) fn build_shader_editor_model(
         _ => None,
     };
 
-    let mut unused_parameters = if options_loaded { unused_render_method_parameters(tag, &render_method, &edit_prefix, &active_names) } else { Vec::new() };
+    let mode_names = rmop_cache.values().flatten()
+        .find(|option| !option.filter_mode_names.is_empty() || !option.address_mode_names.is_empty())
+        .cloned();
+    let mut unused_parameters = if options_loaded { unused_render_method_parameters(tag, &render_method, &edit_prefix, &active_names, mode_names.as_deref()) } else { Vec::new() };
     place_unused_parameters_in_categories(source, &definition, rmop_cache, &mut unused_parameters);
     for (index, category) in definition.categories.iter().enumerate() {
         let title = category.category_name.to_ascii_uppercase();
@@ -645,7 +658,9 @@ pub(in crate::app) fn build_shader_editor_model(
         atmosphere_flags,
         custom_fog_setting_index,
         sort_layer,
-    })
+        has_template_marks: false,
+    }
+    .with_template_marks())
 }
 
 fn place_unused_parameters_in_categories(
@@ -1541,9 +1556,8 @@ mod tests {
         assert_eq!(rgba.map(float_channel_to_u8), [0, 0xff, 0, 0xff]);
     }
 
-    /// A constant colour's "f()" opens the function editor on that animated
-    /// parameter. Retyping the function there and pressing OK writes the new
-    /// function data, and leaves the parameter's wrapper fields alone.
+    /// Clear on a ranged constant colour resets it to the option default and
+    /// keeps the animated parameter element and its `input name`.
     #[test]
     fn clearing_a_color_function_restores_default_without_deleting_backing() {
         let mut grid = Grid::new(1);
@@ -1884,7 +1898,7 @@ mod tests {
             (crate::core::test_kits::hrek_tags(), GameId::HaloReach, "objects/bitmaps/decals/shaders/covenant_decals01.shader", "env_tint_color", "ENVIRONMENT_MAPPING"),
         ] {
             let path = root.join(relative);
-            if !path.exists() { continue; }
+            if !path.exists() { eprintln!("skipping: {} not found", path.display()); continue; }
             let tag = TagFile::read(&path).unwrap();
             let source = TagSource::LooseFolder { root, game: Some(game), definitions_root: locate_definitions_root() };
             let model = build_shader_editor_model(&tag, tag.header.group_tag, Some(&source), &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(), None).unwrap();
@@ -2065,6 +2079,9 @@ mod tests {
         );
     }
 
+    /// A constant colour's "f()" opens the function editor on that animated
+    /// parameter. Retyping the function there and pressing OK writes the new
+    /// function data, and leaves the parameter's wrapper fields alone.
     #[test]
     fn the_function_editor_retypes_an_animated_parameter() {
         let mut grid = Grid::new(1);

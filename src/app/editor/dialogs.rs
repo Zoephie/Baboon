@@ -27,6 +27,10 @@ pub(in crate::app) struct ShaderSwitchTarget {
     pub(in crate::app) render_model: String,
     pub(in crate::app) paths: Vec<String>,
     pub(in crate::app) slot: u16,
+    /// The render model's layout stamp when the paths were taken: the picker
+    /// stays open while its `materials` (or regions) can be reordered, and
+    /// the paths then name other elements.
+    pub(in crate::app) opened_at: (u64, u64),
 }
 
 impl Dialog for TagReferencePickerWindow {
@@ -78,6 +82,7 @@ impl Dialog for TagReferencePickerWindow {
                     paths: target.paths,
                     input,
                     slot: target.slot,
+                    opened_at: target.opened_at,
                 }));
                 return false;
             }
@@ -347,8 +352,8 @@ pub(in crate::app) enum EditorCommand {
     ApplyBlockConfirm,
     /// Commit the block table's staged changes to its tag.
     SaveBlockTable,
-    /// Put entries the block table copied on the block clipboard.
-    /// The Block Entry Table copied (or cut) its selection.
+    /// Put the entries the Block Entry Table copied (or cut) on the block
+    /// clipboard.
     SetBlockClipboard { clip: Box<BlockClipboard>, cut: bool },
     /// Apply a popup's edits to the tag at `tag_key` in the kit it was opened
     /// from, or the active kit when it recorded none.

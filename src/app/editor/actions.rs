@@ -191,19 +191,7 @@ impl Baboon {
         else {
             return;
         };
-        let items = media
-            .into_iter()
-            .map(|m| crate::app::export::sound_extract::ExtractItem {
-                out_path: base.join(format!(
-                    "{}.wav",
-                    crate::app::export::sound_extract::sanitize_component(&m.display_name())
-                )),
-                source: crate::app::export::sound_extract::ExtractSource::CeMedia {
-                    paks_root: paks_root.clone(),
-                    media: Box::new(m),
-                },
-            })
-            .collect();
+        let items = crate::app::export::sound_extract::ce_media_extract_items(&base, &paks_root, media);
         self.export.pending_sound_extract = Some(crate::app::export::sound_extract::ExtractRequest {
             items,
             tags_root: None,
@@ -339,6 +327,7 @@ impl Baboon {
         let tag_key = paste.tag_key.clone();
         let block_path = paste.block_path.clone();
         let text = paste.text.clone();
+        let opened_at = paste.opened_at;
 
         // Pasted references are written `path.extension`, and which group an
         // extension names depends on the game, so each is spelled out with
@@ -351,6 +340,10 @@ impl Baboon {
             self.set_tsv_paste_status("Tag is no longer open.");
             return;
         };
+        if opened_at.is_some_and(|stamp| stamp != doc.layout_stamp()) {
+            self.set_tsv_paste_status("The tag changed shape since this was opened. Close it and choose Update Entries from TSV again.");
+            return;
+        }
         let Some(block) = doc
             .tag
             .root()
@@ -378,10 +371,7 @@ impl Baboon {
         let mut edits = Vec::new();
         let mut data_rows = 0usize;
         let mut skipped_rows = 0usize;
-        for (row_index, line) in lines.enumerate() {
-            if line.trim().is_empty() {
-                continue;
-            }
+        for (row_index, line) in tsv_data_rows(lines) {
             data_rows += 1;
             if row_index >= element_count {
                 skipped_rows += 1;
@@ -502,6 +492,11 @@ impl Baboon {
                     .to_owned();
             return;
         }
+        if !routed && self.dialogs.close::<BlockConfirm>().is_some() {
+            // Its workspace has closed: the tag it would delete from is gone.
+            self.model.status = super::block_table_window::WORKSPACE_CLOSED.to_owned();
+            return;
+        }
         if let Some(confirm) = self.dialogs.close::<BlockConfirm>()
             && routed
         {
@@ -618,9 +613,43 @@ pub(in crate::app) fn tsv_paste_summary(
     summary
 }
 
+/// The data rows of a TSV paste (the lines after its header) with the
+/// element each one writes. A blank line writes nothing but still takes its
+/// element's place: Copy Block as TSV writes an element whose only cell is
+/// empty as a blank line, and the rows after it must land where they came
+/// from. So a blank line in a paste leaves its element as it is.
+fn tsv_data_rows<'a>(lines: impl Iterator<Item = &'a str>) -> impl Iterator<Item = (usize, &'a str)> {
+    lines.enumerate().filter(|(_, line)| !line.trim().is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A delete confirmed after its workspace closed deletes nothing and
+    /// says why, rather than closing without a word.
+    #[test]
+    fn a_block_confirm_from_a_closed_workspace_says_so() {
+        let mut app = crate::app::loose_fixture::app();
+        app.dialogs.open(BlockConfirm {
+            kit: Some(crate::app::kits::kit::KitId(u64::MAX)),
+            opened_at: None,
+            tag_key: "gone".to_owned(),
+            path: "regions".to_owned(),
+            kind: BlockOpKind::Delete(0),
+            message: String::new(),
+            confirm_label: "Delete".to_owned(),
+        });
+        app.apply_block_confirm();
+        assert!(app.dialogs.get::<BlockConfirm>().is_none());
+        assert_eq!(app.model.status, super::super::block_table_window::WORKSPACE_CLOSED);
+    }
+
+    #[test]
+    fn a_blank_tsv_line_leaves_its_element_and_keeps_later_rows_in_place() {
+        let rows: Vec<_> = tsv_data_rows("a\n\nc\n".lines()).collect();
+        assert_eq!(rows, vec![(0, "a"), (2, "c")]);
+    }
 
     #[test]
     fn header_maps_case_insensitively_reordered_and_ignores_unknown() {

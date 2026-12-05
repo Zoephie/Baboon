@@ -588,6 +588,22 @@ pub(in crate::app) struct TsvPasteState {
     pub(in crate::app) element_count: usize,
     pub(in crate::app) text: String,
     pub(in crate::app) status: Option<String>,
+    /// The tag's layout stamp when the dialog opened. `block_path` carries
+    /// the parent elements' indices, which name other elements once the tag
+    /// changes shape, so the paste is refused then. `None` checks nothing.
+    pub(in crate::app) opened_at: Option<(u64, u64)>,
+}
+
+/// The id of a field widget `salt` in the view `view_scope` of the tag
+/// `tag_key`: what [`FieldEditContext::widget_id`] gives, for code that must
+/// reach the same widget's state without a context (restoring a block's
+/// selection after the Block Entry Table saves).
+pub(in crate::app) fn field_widget_id(
+    view_scope: &str,
+    tag_key: &str,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+) -> egui::Id {
+    egui::Id::unique(("field_edit", view_scope, tag_key, salt))
 }
 
 /// Per-frame capability bundle passed through schema-driven field rendering.
@@ -637,7 +653,10 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// The tag's writer can only patch values in place: its string_ids,
     /// references and block counts are fixed, even in expert mode.
     pub(in crate::app) structure_locked: bool,
-    pub(in crate::app) index_targets: Option<Result<Arc<blam_tags::index_targets::IndexTargets>, String>>,
+    /// The definitions' block-index targets. `None` draws block-index fields
+    /// as plain numbers: in a secondary view, or when they failed to load, in
+    /// which case whoever built the context has also locked the structure.
+    pub(in crate::app) index_targets: Option<Arc<blam_tags::index_targets::IndexTargets>>,
     /// Expert mode: fields the definitions mark read-only can be edited too.
     pub(in crate::app) expert_mode: bool,
     pub(in crate::app) show_block_sizes: bool,
@@ -664,7 +683,8 @@ pub(in crate::app) struct FieldEditContext<'a> {
     pub(in crate::app) sound_play_request: super::audio::SoundRequests<'a>,
     /// Last sound-player status line (bank/resolve/playback result), for display.
     pub(in crate::app) sound_status: Option<&'a str>,
-    /// Current playback volume (linear, 0.0..=1.0), for the sound-player slider.
+    /// Current playback volume (linear: 1.0 is as recorded, up to the audio
+    /// layer's limit of 10), for the sound-player slider.
     pub(in crate::app) sound_volume: f32,
     /// Playback speed (a multiple of the recorded rate), for its slider.
     pub(in crate::app) sound_speed: f32,
@@ -785,6 +805,10 @@ pub(in crate::app) struct RowHeights {
     /// The rows being drawn around the current one, outermost first: each
     /// one's path, top on screen, and whether it was drawn the pass before.
     enclosing: Vec<(String, f32, bool)>,
+    /// Path buffers of rows already closed, reused by [`Self::enter`]: it runs
+    /// for every drawn row every frame, and copying each path into a fresh
+    /// `String` was one allocation per row.
+    spare_paths: Vec<String>,
     /// Changes whenever a row moves, grows, shrinks, appears or goes, so
     /// what is worked out from the rows' places can be kept until it does.
     revision: u64,
@@ -866,7 +890,7 @@ impl RowHeights {
         self.cull = cull;
         self.pass += 1;
         self.origin = None;
-        self.enclosing.clear();
+        self.spare_paths.extend(self.enclosing.drain(..).map(|(path, _, _)| path));
         #[cfg(test)]
         if ROW_CULLING_OFF.with(std::cell::Cell::get) {
             self.cull = false;
@@ -906,14 +930,20 @@ impl RowHeights {
     /// the rows drawn inside it, until [`Self::record`], are its own.
     pub(in crate::app) fn enter(&mut self, path: &str, top: f32) {
         let drawn_before = self.rows.get(path).is_some_and(|spot| spot.drawn + 1 == self.pass);
-        self.enclosing.push((path.to_owned(), top, drawn_before));
+        let mut owned = self.spare_paths.pop().unwrap_or_default();
+        owned.clear();
+        owned.push_str(path);
+        self.enclosing.push((owned, top, drawn_before));
     }
 
     /// Record the height the row at `path` took when drawn, closing what
     /// [`Self::enter`] opened.
     pub(in crate::app) fn record(&mut self, path: &str, height: f32, trailing_gap: f32) {
         let top = match self.enclosing.pop() {
-            Some((entered, top, _)) if entered == path => Some(top),
+            Some((entered, top, _)) if entered == path => {
+                self.spare_paths.push(entered);
+                Some(top)
+            }
             Some(other) => {
                 self.enclosing.push(other);
                 None
@@ -1168,7 +1198,7 @@ impl<'a> FieldEditContext<'a> {
             editable: false,
             open_tags: None,
             structure_locked: false,
-            index_targets: Some(Ok(Arc::new(Default::default()))),
+            index_targets: Some(Arc::new(Default::default())),
             expert_mode: false,
             show_block_sizes: false,
             hud_message_usage: Default::default(),
@@ -1263,13 +1293,9 @@ impl FieldEditContext<'_> {
         &self,
         salt: impl std::hash::Hash + std::fmt::Debug,
     ) -> egui::Id {
-        egui::Id::unique(("field_edit", self.view_scope, self.tag_key, salt))
+        field_widget_id(self.view_scope, self.tag_key, salt)
     }
 
-    /// Decide the forced open-state for a collapsible node at `node_path`,
-    /// whose normal default is `default_open`. `None` means "leave the node's
-    /// stored state alone" (no filter applied this frame); `Some(open)` forces
-    /// it this frame.
     /// The starting open state for a container whose schema-derived default is
     /// `schema_default`, after the preference is applied.
     ///
@@ -1280,6 +1306,10 @@ impl FieldEditContext<'_> {
         self.nested_default.applies_to(schema_default)
     }
 
+    /// Decide the forced open-state for a collapsible node at `node_path`,
+    /// whose normal default is `default_open`. `None` means "leave the node's
+    /// stored state alone" (no filter applied this frame); `Some(open)` forces
+    /// it this frame.
     pub(in crate::app) fn resolve_open(&self, node_path: &str, default_open: bool) -> Option<bool> {
         // An explicit expand/collapse-all wins over everything: it is a direct
         // instruction about this whole tag, issued this frame. Every container

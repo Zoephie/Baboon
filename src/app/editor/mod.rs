@@ -60,8 +60,8 @@ use crate::app::export::sound_extract::{
 pub(super) fn draw_tag(
     ui: &mut Ui,
     tag: &TagFile,
-    // `(document id, dirty revision, kit generation)`: changes whenever `tag`
-    // or what it is read against may have.
+    // `(document id, dirty revision, kit generation, render-method epoch)`:
+    // changes whenever `tag` or what it is read against may have.
     document_revision: (u64, u64, u64, u64),
     entry: &TagEntry,
     names: &TagNameIndex,
@@ -469,6 +469,9 @@ pub(in crate::app) fn paint_find_marks_on_bar<R>(
 /// What a sound, dialogue, looping sound or material effects tag shows above
 /// its fields: its player or overview, scrolling with them.
 fn draw_group_summaries(ui: &mut Ui, tag: &TagFile, entry: &TagEntry, edit: &mut FieldEditContext<'_>) {
+    // The summaries draw before any row: none of their cells is a field row
+    // Find matched, whatever row the last frame marked.
+    crate::app::search::clear_find_render_cell(ui);
     if is_sound_classes_group(entry.group_tag) {
         draw_sound_classes_summary(ui, tag);
     }
@@ -704,17 +707,16 @@ pub(in crate::app) struct EditorFeature {
     pub(in crate::app) string_row_links: Vec<string_row_clipboard::LinkedMove>,
     /// Clipboard for copy/paste of a block element between identical tags.
     pub(in crate::app) block_clipboard: Option<BlockClipboard>,
-    /// Pending play/extract of a `.sound` a container-source tag only refers to,
-    /// stamped with the kit that raised it. Resolved after rendering, since the
+    /// Pending play/extract of a `.sound` a container-source tag only refers
+    /// to, with the kit whose containers resolve it and the tab whose player
+    /// asked (which owns the playback). Resolved after rendering, since the
     /// referenced tag's audio has to be walked out to Wwise first.
-    /// A referenced sound to resolve, with the kit whose containers resolve it
-    /// and the tab whose player asked (which owns the playback).
     pub(in crate::app) pending_ce_sound_ref: Option<(KitId, String, CeSoundRefRequest)>,
-    /// One cross-frame edit popup at a time; its embedded tag/path identity
-    /// prevents applying a delayed confirmation to the newly selected tag.
     /// File-menu actions run after the editor has rendered, so an edit being
     /// committed by focus loss is applied before its save/export snapshot.
-    pub(in crate::app) deferred_file_action: Option<DeferredFileAction>,
+    /// Stamped with the kit that was active when it was asked for: a worker
+    /// result handled before it runs can move focus to another kit.
+    pub(in crate::app) deferred_file_action: Option<(KitId, DeferredFileAction)>,
 }
 
 /// What the editor derives from this kit's documents and keeps between frames:

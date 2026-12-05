@@ -483,7 +483,9 @@ pub(in crate::app) fn field_edit_ops(path: &str, input: &str) -> DeferredOps {
     DeferredOps {
         pending: vec![PendingFieldEdit {
             path: path.to_owned(),
-            input: input.trim().to_owned(),
+            // The parser trims what a number or name needs trimmed; a
+            // string keeps its edge spaces, so the text goes as typed.
+            input: input.to_owned(),
         }],
         ..DeferredOps::default()
     }
@@ -751,11 +753,25 @@ fn data_definitions(
     type Definitions = Option<Arc<blam_tags::data_text::DataDefinitions>>;
     static CACHE: OnceLock<Mutex<std::collections::HashMap<(std::path::PathBuf, GameId), Definitions>>> =
         OnceLock::new();
-    let (root, game) = (definitions_root?, game?);
+    // A source that is not a loose folder (Campaign Evolved, a monolithic
+    // cache) has no definitions folder of its own; the bundled one has the
+    // game's data definitions too. Located once: panes ask every frame.
+    static BUNDLED: OnceLock<std::path::PathBuf> = OnceLock::new();
+    let game = game?;
+    let root = definitions_root
+        .unwrap_or_else(|| BUNDLED.get_or_init(crate::core::bundled::locate_definitions_root).as_path());
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     cache
         .entry((root.to_path_buf(), game))
-        .or_insert_with(|| blam_tags::data_text::DataDefinitions::load(root.join(game.as_str())).map(Arc::new).ok())
+        .or_insert_with(|| match blam_tags::data_text::DataDefinitions::load(root.join(game.as_str())) {
+            Ok(definitions) => Some(Arc::new(definitions)),
+            // Cached as missing, so this is said once: text data fields then
+            // show only their size, and the log says why.
+            Err(error) => {
+                eprintln!("data definitions for {}: {error}", game.as_str());
+                None
+            }
+        })
         .clone()
 }
 
@@ -791,6 +807,15 @@ fn data_size_text(len: usize) -> String {
     }
 }
 
+/// Whether every line of a stored text ends with CRLF. Only then is it shown
+/// with plain line breaks and written back with CRLF: a text that mixes the
+/// two would have its bare LF lines rewritten on disk by an edit elsewhere,
+/// so it is shown and written as it is.
+fn uses_crlf_throughout(stored: &str) -> bool {
+    let crlf = stored.matches("\r\n").count();
+    crlf > 0 && stored.matches('\n').count() == crlf
+}
+
 /// A text data field's bytes as the box shows them, and whether they were
 /// stored with CRLF line ends. Decoding copies the whole text (twice with
 /// CRLF), so the result is kept per document revision rather than rebuilt
@@ -804,7 +829,7 @@ fn decoded_data_text(
 ) -> (std::sync::Arc<str>, bool) {
     let decode = || {
         let stored = blam_tags::data_text::text_from_data(bytes, definition);
-        let crlf = stored.contains("\r\n");
+        let crlf = uses_crlf_throughout(&stored);
         let shown = if crlf { stored.replace("\r\n", "\n") } else { stored };
         (std::sync::Arc::<str>::from(shown), crlf)
     };
@@ -1206,6 +1231,12 @@ pub(in crate::app) fn block_flags_names(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_committed_value_reaches_the_parser_with_its_edge_spaces() {
+        let ops = field_edit_ops("name", " padded ");
+        assert_eq!(ops.pending[0].input, " padded ");
+    }
+
     /// A text data row decodes its bytes once per document revision: the same
     /// revision reuses the decoded text, a new one decodes again, and a
     /// context with no revision never caches.
@@ -1542,7 +1573,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert!(
-            !texts.iter().any(|(text, _)| text == "0x0001 (none set)"),
+            !texts.iter().any(|(text, _)| text == "0x00000001"),
             "bsp zone flags still painted as a bare mask: {texts:?}"
         );
         let shared = texts
@@ -1699,8 +1730,6 @@ mod tests {
         }
     }
 
-    /// Click along a value row until a cell takes focus, replace its text with
-    /// `text`, press Enter, and return the edits the row queued.
     /// A `sled` field's range comes from its definition, in H3 (where only the
     /// real carries it) and in Reach (where a `sled` custom field precedes it
     /// too); a `real_slider`'s comes from the range in its name.
@@ -2052,6 +2081,14 @@ mod tests {
     /// breaks, and an edit is written back with the CRLF line ends and the NUL
     /// it was read with, once the box loses focus.
     #[test]
+    fn a_text_mixing_line_ends_keeps_its_bare_line_feeds() {
+        assert!(uses_crlf_throughout("a\r\nb\r\n"));
+        assert!(!uses_crlf_throughout("a\r\nb\nc"));
+        assert!(!uses_crlf_throughout("a\nb"));
+        assert!(!uses_crlf_throughout("ab"));
+    }
+
+    #[test]
     fn text_data_is_shown_and_edited_as_text() {
         let frames = [
             (true, vec![]),
@@ -2255,6 +2292,8 @@ mod tests {
         assert_eq!(pending[0].path, path);
     }
 
+    /// Click along a value row until a cell takes focus, replace its text with
+    /// `text`, press Enter, and return the edits the row queued.
     fn type_into_first_value_cell(
         tag: &TagFile,
         path: &str,

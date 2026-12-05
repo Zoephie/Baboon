@@ -501,8 +501,16 @@ pub(super) fn category_lock_toggle(method: &RenderMethod, index: usize, edit_pre
 }
 
 /// The green or red template mark (Foundation's "T") beside a row a template
-/// supplies or locks, at the right of the row's default cell.
-pub(super) fn draw_template_mark(ui: &Ui, default_rect: egui::Rect, mark: Option<&RowTemplate>, id: impl std::hash::Hash + std::fmt::Debug) {
+/// supplies or locks, at the right of the row's default cell. `overridden`
+/// says whether the shader sets the row itself, which the hover tells apart
+/// from leaving it to the template.
+pub(super) fn draw_template_mark(
+    ui: &Ui,
+    default_rect: egui::Rect,
+    mark: Option<&RowTemplate>,
+    overridden: bool,
+    id: impl std::hash::Hash + std::fmt::Debug,
+) {
     let Some(mark) = mark.filter(|mark| mark.lock_toggle.is_none() && (mark.supplies || mark.locked)) else {
         return;
     };
@@ -514,11 +522,17 @@ pub(super) fn draw_template_mark(ui: &Ui, default_rect: egui::Rect, mark: Option
     let color = if mark.locked { shader_template_locked() } else { shader_template_supplied() };
     paint_button_icon_at(ui, ButtonIcon::Template, badge, color);
     ui.interact(badge, ui.make_persistent_id(("shader_template_mark", id)), Sense::hover())
-        .on_hover_text(match (mark.locked, mark.supplies) {
-            (true, _) => "Locked by the template: this shader can't override it. Its own value, if any, still builds; Clear hands the row back to the template.",
-            (false, true) => "Supplied by the template while this shader leaves it unset.",
-            (false, false) => "",
-        });
+        .on_hover_text(template_mark_hover(mark, overridden));
+}
+
+/// What a template mark says on hover.
+fn template_mark_hover(mark: &RowTemplate, overridden: bool) -> &'static str {
+    match (mark.locked, mark.supplies, overridden) {
+        (true, _, _) => "Locked by the template: this shader can't override it. Its own value, if any, still builds; Clear hands the row back to the template.",
+        (false, true, false) => "Supplied by the template while this shader leaves it unset.",
+        (false, true, true) => "The template has a value here; this shader's own overrides it.",
+        (false, false, _) => "",
+    }
 }
 
 /// A template's lock toggle, a padlock left of the row's label.
@@ -569,6 +583,13 @@ fn paint_padlock(painter: &egui::Painter, center: egui::Pos2, locked: bool, colo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_template_mark_on_a_row_the_shader_sets_says_it_overrides() {
+        let mark = RowTemplate { supplies: true, ..RowTemplate::default() };
+        assert!(template_mark_hover(&mark, false).contains("leaves it unset"));
+        assert!(template_mark_hover(&mark, true).contains("overrides"));
+    }
 
     fn grid_row(label: &str, value: &str, overridden: bool) -> ShaderGridRow {
         ShaderGridRow {
@@ -822,7 +843,7 @@ mod tests {
             assert!(row.edit.is_none() && row.context_menu.is_none(), "{} is read-only", row.label);
             let name = row.label.as_str();
             assert!(
-                template.locked_parameters.iter().any(|locked| name.starts_with(locked.parameter_name.as_str())),
+                template.locked_parameters.iter().any(|locked| locked_part(&locked.parameter_name, name).is_some()),
                 "{name} is in the template's locked parameters"
             );
         }

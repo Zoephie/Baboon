@@ -207,21 +207,27 @@ pub(in crate::app) fn format_rgb_hex(red: f32, green: f32, blue: f32) -> String 
 }
 
 pub(in crate::app) fn parse_rgb_hex(input: &str) -> Result<[u8; 3], String> {
-    let hex = input.trim().strip_prefix('#').unwrap_or(input.trim());
-    if hex.len() != 6 {
+    let hex = input.trim();
+    if hex.strip_prefix('#').unwrap_or(hex).len() != 6 {
         return Err("Use #RRGGBB or RRGGBB".to_owned());
     }
-    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("Hex colour contains invalid characters".to_owned());
+    parse_hex_channels(input).ok_or_else(|| "Hex colour contains invalid characters".to_owned())
+}
+
+/// `text` as `N` bytes written in hex, two digits each (`#RRGGBB`,
+/// `#RRGGBBAA`): the `#` is optional and surrounding spaces are ignored.
+/// `None` for any other length or a character that is not a hex digit.
+pub(in crate::app) fn parse_hex_channels<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let hex = text.trim();
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    if hex.len() != N * 2 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
     }
-    Ok([
-        u8::from_str_radix(&hex[0..2], 16)
-            .map_err(|_| "Hex colour contains invalid red value".to_owned())?,
-        u8::from_str_radix(&hex[2..4], 16)
-            .map_err(|_| "Hex colour contains invalid green value".to_owned())?,
-        u8::from_str_radix(&hex[4..6], 16)
-            .map_err(|_| "Hex colour contains invalid blue value".to_owned())?,
-    ])
+    let mut channels = [0u8; N];
+    for (index, channel) in channels.iter_mut().enumerate() {
+        *channel = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(channels)
 }
 
 pub(in crate::app) fn rgb_to_hsb_255(red: f32, green: f32, blue: f32) -> (u8, u8, u8) {
@@ -253,19 +259,31 @@ pub(in crate::app) fn rgb_to_hsb_255(red: f32, green: f32, blue: f32) -> (u8, u8
     )
 }
 
+// Asked several times a frame per pane, so neither allocates: the group
+// decides, with the file extension (compared without case) as the fallback
+// for an entry whose group isn't known.
 pub(in crate::app) fn is_material_tag(entry: &TagEntry) -> bool {
     entry.group_name.as_deref() == Some("material")
         || entry.group_tag == u32::from_be_bytes(*b"mat ")
-        || entry.display_path.to_ascii_lowercase().ends_with(".mat")
+        || ends_with_ignore_ascii_case(&entry.display_path, ".material")
 }
 
 pub(in crate::app) fn is_material_shader_tag(entry: &TagEntry) -> bool {
     entry.group_name.as_deref() == Some("material_shader")
         || entry.group_tag == u32::from_be_bytes(*b"mats")
-        || entry
-            .display_path
-            .to_ascii_lowercase()
-            .ends_with(".material_shader")
+        || ends_with_ignore_ascii_case(&entry.display_path, ".material_shader")
+}
+
+fn ends_with_ignore_ascii_case(text: &str, suffix: &str) -> bool {
+    text.len() >= suffix.len()
+        && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
+/// Whether `entry` is edited in the shader grid: a shader, or a `material`
+/// (Halo 4, Halo 2 Anniversary, Halo 5), whose grid lists its material
+/// shader's parameters.
+pub(in crate::app) fn uses_shader_grid(entry: &TagEntry, groups: &GroupHierarchy) -> bool {
+    is_shader_tag(entry, groups) || is_material_tag(entry)
 }
 
 /// Whether a tag is drawn as a shader grid: Halo 2's `shad`, or from Halo 3
@@ -275,13 +293,6 @@ pub(in crate::app) fn is_material_shader_tag(entry: &TagEntry) -> bool {
 /// not by name: a list of groups missed each subclass a game added, and
 /// Halo CE's `shader_*` groups, Halo 2's `shader_template` and Reach's
 /// `rumble` (`rmbl`) share a name or FOURCC prefix but have no grid.
-/// Whether `entry` is edited in the shader grid: a shader, or a `material`
-/// (Halo 4, Halo 2 Anniversary, Halo 5), whose grid lists its material
-/// shader's parameters.
-pub(in crate::app) fn uses_shader_grid(entry: &TagEntry, groups: &GroupHierarchy) -> bool {
-    is_shader_tag(entry, groups) || is_material_tag(entry)
-}
-
 pub(in crate::app) fn is_shader_tag(entry: &TagEntry, groups: &GroupHierarchy) -> bool {
     entry.group_tag == u32::from_be_bytes(*b"shad")
         || groups.is_a(entry.group_tag, u32::from_be_bytes(*b"rm  "))
@@ -295,6 +306,15 @@ pub(in crate::app) fn is_h2ek_shader_family_group(group_tag: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hex_channels_read_any_count_and_refuse_a_wrong_length_or_digit() {
+        assert_eq!(parse_hex_channels::<3>(" #01abFF "), Some([0x01, 0xAB, 0xFF]));
+        assert_eq!(parse_hex_channels::<4>("01ABFF80"), Some([0x01, 0xAB, 0xFF, 0x80]));
+        assert_eq!(parse_hex_channels::<4>("#01ABFF"), None);
+        assert_eq!(parse_hex_channels::<3>("#01ABZZ"), None);
+        assert_eq!(parse_rgb_hex("#01AB"), Err("Use #RRGGBB or RRGGBB".to_owned()));
+    }
     use crate::app::editor::material::clean_field_key;
     use crate::app::editor::{H2TemplateCache, canonical_field_path, clean_field_name, format_rgb_hex, parse_rgb_hex, strip_node_indices};
 

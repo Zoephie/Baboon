@@ -722,8 +722,6 @@ pub(in crate::app) fn foundation_function_edit_paths(
     }
 }
 
-/// First-pass editable function types — others stay read-only (graph +
-/// controls disabled) but still round-trip on save.
 /// An enum field's dropdown: the enum row's, and a function property's variables'. It
 /// finds matches (Find highlights the chosen value), turns with the wheel, lists `!`
 /// options only in expert mode as Foundation does, and gives each option its help.
@@ -782,7 +780,7 @@ impl EnumCombo<'_> {
             })
             .inner;
         if let Some(delta) = wheel_delta
-            && let Some(next) = combo_scroll_next_i64(selected, 0, self.options.len() as i64 - 1, delta)
+            && let Some(next) = wheel_to_listed_option(self.options, edit.expert_mode, selected, delta)
         {
             selected = next;
         }
@@ -791,6 +789,24 @@ impl EnumCombo<'_> {
     }
 }
 
+/// The option a wheel turn of `delta` moves an enum combo to from `selected`:
+/// the next one the popup lists in that direction. Outside expert mode the
+/// popup hides `!` options, so the wheel steps over them rather than picking
+/// one the user can neither see nor pick from the list.
+fn wheel_to_listed_option(options: &[&str], expert_mode: bool, selected: i64, delta: i32) -> Option<i64> {
+    let mut listed = options
+        .iter()
+        .enumerate()
+        .filter(|(_, option)| expert_mode || !field_display_meta(option).advanced)
+        .map(|(index, _)| index as i64);
+    match delta.signum() {
+        1 => listed.find(|&index| index > selected),
+        -1 => listed.rev().find(|&index| index < selected),
+        _ => None,
+    }
+}
+
+/// An enum field's row: its label and an [`EnumCombo`] of its options.
 pub(in crate::app) fn draw_foundation_enum_row(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
@@ -839,6 +855,16 @@ mod tests {
         draw_foundation_function_row_contents, function_bytes_key,
     };
 
+    /// Outside expert mode the wheel skips the `!` options the popup hides;
+    /// in expert mode it stops on them, as the popup lists them.
+    #[test]
+    fn the_wheel_steps_over_enum_options_the_popup_hides() {
+        let options = ["first", "!hidden", "last"];
+        assert_eq!(super::wheel_to_listed_option(&options, false, 0, 1), Some(2));
+        assert_eq!(super::wheel_to_listed_option(&options, false, 2, -1), Some(0));
+        assert_eq!(super::wheel_to_listed_option(&options, false, 2, 1), None);
+        assert_eq!(super::wheel_to_listed_option(&options, true, 0, 1), Some(1));
+    }
 
     fn constant_view() -> FunctionView {
         let bytes = decode_hex(&constant_function_hex(0.0)).expect("constant function bytes");

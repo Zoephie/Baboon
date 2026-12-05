@@ -183,6 +183,15 @@ pub(in crate::app) fn dismiss(ctx: &egui::Context) {
     invalidate_paste_memo(ctx);
 }
 
+/// Whether an Escape this frame should end the row copy or cut. Only while one
+/// is active, and only when nothing else claims the key: a focused cell or an
+/// open popup closes on that Escape and must not also end a pending cut. An
+/// Escape that ends nothing must not read the clipboard either, or the Insert
+/// menu would stop offering rows copied in another application.
+pub(in crate::app) fn escape_dismisses(ctx: &egui::Context) -> bool {
+    active(ctx).is_some() && ctx.memory(|memory| memory.focused().is_none()) && !egui::Popup::is_any_open(ctx)
+}
+
 pub(in crate::app) fn insert_active(ctx: &egui::Context) -> bool {
     ctx.data(|data| {
         let dismissed = data.get_temp::<[u8; 32]>(egui::Id::unique(DISMISSED_ID));
@@ -470,6 +479,21 @@ fn read_paste_payload(
     external(&text, list, language, syntax).map(std::sync::Arc::new).ok()
 }
 
+/// The rows a paste event brings. Whenever the clipboard can be read, its
+/// answer stands: a refusal there (a consumed cut, a cut that cannot land in
+/// this storage, an oversized payload) holds for the shortcut as it does for
+/// the menu, and plain text there has already been parsed as external rows.
+/// Only when the clipboard cannot be read is the event's own text parsed.
+pub(in crate::app) fn paste_event_rows(ctx: &egui::Context, text: &str, list: &StringList, language: usize, syntax: &TextSyntax) -> Option<RowData> {
+    // A paste is one user event: read afresh rather than trust a memo that may
+    // predate the copy being pasted.
+    invalidate_paste_memo(ctx);
+    if let Some(data) = clipboard(ctx, list, language, syntax) { return Some(Arc::unwrap_or_clone(data)); }
+    if read(ctx).is_some() || text.len() > MAX_CLIPBOARD { return None; }
+    if ctx.data(|memory| memory.get_temp::<[u8; 32]>(egui::Id::unique(CONSUMED_ID))) == Some(fingerprint(text, None)) { return None; }
+    external(text, list, language, syntax).ok()
+}
+
 pub(in crate::app) fn external(text: &str, list: &StringList, language: usize, syntax: &TextSyntax) -> Result<RowData, String> {
     let cells = crate::app::export::string_transfer::delimited_rows(text, '\t')?;
     let expected = if list.storage == Storage::Classic { 1 } else { 2 };
@@ -496,14 +520,29 @@ pub(in crate::app) fn language_difference(data: &RowData, list: &StringList) -> 
     (missing, extra)
 }
 
+/// `name` fitted to a HUD message name with room for `suffix` after it.
+/// Characters a HUD name cannot hold are dropped and the rest cut at the
+/// engine's byte limit, since the engine refuses the whole edit over one bad
+/// name. Only ASCII survives, so counting characters counts bytes.
+pub(in crate::app) fn fit_hud_name(name: &str, suffix: &str) -> String {
+    let room = strings::MAX_HUD_NAME_LEN.saturating_sub(suffix.len());
+    let kept: String = name.trim().chars().filter(|c| c.is_ascii() && !c.is_ascii_control() && *c != '=').take(room).collect();
+    let kept = kept.trim();
+    let kept = if kept.is_empty() { "new_string" } else { kept };
+    format!("{kept}{suffix}")
+}
+
 fn numbered_id(id: &str, taken: &mut BTreeSet<String>, storage: Storage) -> String {
     let id = if id.is_empty() { "new_string" } else { id };
+    // A HUD name is fitted even when it is already unique: a long or
+    // non-ASCII name would otherwise fail the whole paste.
+    let fitted = (storage == Storage::HudMessages).then(|| fit_hud_name(id, ""));
+    let id = fitted.as_deref().unwrap_or(id);
     if taken.insert(id.to_owned()) { return id.to_owned(); }
     let base = id.rsplit_once(" (").filter(|(_, suffix)| suffix.strip_suffix(')').is_some_and(|number| number.parse::<usize>().is_ok())).map_or(id, |(base, _)| base);
     for number in 1.. {
         let suffix = format!(" ({number})");
-        let base = if storage == Storage::HudMessages { base.chars().take(31 - suffix.len()).collect::<String>() } else { base.to_owned() };
-        let candidate = format!("{base}{suffix}");
+        let candidate = if storage == Storage::HudMessages { fit_hud_name(base, &suffix) } else { format!("{base}{suffix}") };
         if taken.insert(candidate.clone()) { return candidate; }
     }
     unreachable!()
@@ -565,6 +604,21 @@ pub(in crate::app) fn replace_ops(list: &StringList, rows: Vec<StringEntry>, gam
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pasted_hud_name_that_is_already_unique_is_still_fitted_to_the_engine_limit() {
+        let mut taken = BTreeSet::new();
+        let long = "a_hud_message_name_that_runs_well_past_the_limit";
+        let fitted = numbered_id(long, &mut taken, Storage::HudMessages);
+        assert!(strings::validate_hud_name(&fitted).is_ok(), "{fitted}");
+        let accented = numbered_id("caf\u{e9}_message", &mut taken, Storage::HudMessages);
+        assert!(strings::validate_hud_name(&accented).is_ok(), "{accented}");
+        let again = numbered_id(long, &mut taken, Storage::HudMessages);
+        assert!(strings::validate_hud_name(&again).is_ok(), "{again}");
+        assert_ne!(again, fitted);
+        // Multilingual IDs have no such limit and stay as written.
+        assert_eq!(numbered_id(long, &mut taken, Storage::Multilingual), long);
+    }
 
     #[test]
     fn the_copy_mode_clipboard_check_waits_for_a_visible_string_list() {
@@ -764,6 +818,23 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_shortcut_honours_a_refused_clipboard_instead_of_reparsing_its_text() {
+        let list = list(false, &["A", "B"]);
+        let syntax = super::super::string_list::text_syntax(None, Some(GameId::Halo3));
+        let ctx = crate::app::loose_fixture::ctx();
+        let text = "pasted_id\tpasted text".to_owned();
+        ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique("test string row clipboard"), text.clone()));
+        assert!(paste_event_rows(&ctx, &text, &list, 0, &syntax).is_some(), "plain rows on the clipboard paste");
+        // The cut these rows came from has been consumed: the clipboard refuses
+        // them, and the shortcut must not paste them again as a fresh copy.
+        // Consuming drops the paste memo as well, as `consume_cut` does.
+        ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique(CONSUMED_ID), fingerprint(&text, None)));
+        invalidate_paste_memo(&ctx);
+        assert!(clipboard(&ctx, &list, 0, &syntax).is_none());
+        assert!(paste_event_rows(&ctx, &text, &list, 0, &syntax).is_none());
+    }
+
+    #[test]
     fn the_paste_payload_is_read_on_a_clock_not_once_a_frame() {
         let list = list(false, &["A", "B"]);
         let source = data(&list, &[0]);
@@ -819,6 +890,25 @@ mod tests {
     /// longer ends the app's copy mode (WP07d-01). `refresh_cut`, which the pane calls
     /// once per window, owns that check -- and the application-level tests that depend on
     /// a stale cut being dropped still pass.
+    #[test]
+    fn escape_ends_only_an_active_row_mode_and_leaves_a_foreign_copy_insertable() {
+        let list = list(false, &["A", "B"]);
+        let ctx = crate::app::loose_fixture::ctx();
+        ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique("test string row clipboard"), "copied_id\tcopied text".to_owned()));
+        ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique(CURRENT_ID), fingerprint("copied_id\tcopied text", None)));
+        assert!(!escape_dismisses(&ctx), "no row mode is active, so Escape has nothing to end");
+        assert!(insert_active(&ctx), "rows copied elsewhere stay insertable");
+        set_active(&ctx, ActiveRows {
+            cutting: true,
+            source: RowDocument { kit: KitId(0), key: "tag".to_owned(), id: 1 },
+            revision: 0,
+            indices: [0].into_iter().collect(),
+            token: "token".to_owned(),
+            data: data(&list, &[0]),
+        });
+        assert!(escape_dismisses(&ctx), "an active cut with nothing focused ends on Escape");
+    }
+
     #[test]
     fn asking_for_the_paste_payload_does_not_cancel_the_copy_mode() {
         let list = list(false, &["A", "B"]);

@@ -96,7 +96,9 @@ pub(in crate::app) fn draw_sound_mini_player(cx: &Ctx<'_>, audio: &AudioState) {
     let game = kit.and_then(|kit| kit.source.as_ref()).and_then(|source| source.game);
 
     // The tab's clips, when its player left them, and which one plays.
-    let deck = ctx.data(|data| data.get_temp::<Arc<PlayerDeck>>(deck_id(&owner.key)));
+    let deck = ctx
+        .data(|data| data.get_temp::<Arc<PlayerDeck>>(deck_id(&owner.key)))
+        .filter(|deck| deck.belongs_to(Some(owner.kit)));
     let current = deck.as_ref().and_then(|deck| {
         let id = playback.clip.as_deref()?;
         deck.clips.iter().position(|(clip, _)| clip == id)
@@ -269,7 +271,6 @@ pub(in crate::app) fn draw_sound_mini_player(cx: &Ctx<'_>, audio: &AudioState) {
     }
 }
 
-/// The clip `by` places from `current` in the player's order, wrapping.
 /// The card's bottom-right corner, `offset` from the workspace's, kept in
 /// the workspace however the window was resized since. A workspace smaller
 /// than the card pins it to the bottom right, rather than asking `clamp`
@@ -279,6 +280,7 @@ fn card_corner(area: egui::Rect, offset: Vec2) -> egui::Pos2 {
     (area.right_bottom() + offset).clamp(lowest, area.right_bottom())
 }
 
+/// The clip `by` places from `current` in the player's order, wrapping.
 fn step(deck: Option<&PlayerDeck>, current: Option<usize>, by: isize) -> Option<usize> {
     let deck = deck?;
     let rank = deck.order.iter().position(|&index| Some(index) == current)?;
@@ -339,8 +341,10 @@ fn elide_start(ui: &egui::Ui, text: &str, width: f32) -> String {
 
 /// Seconds as m:ss.
 fn clock(seconds: f64) -> String {
-    let seconds = seconds.max(0.0);
-    format!("{}:{:04.1}", (seconds / 60.0).floor() as u64, seconds % 60.0)
+    // Rounded to tenths before it is split, so 59.96 s reads 1:00.0 rather
+    // than carrying a rounded-up 60.0 under the old minute.
+    let tenths = (seconds.max(0.0) * 10.0).round() as u64;
+    format!("{}:{:02}.{}", tenths / 600, (tenths / 10) % 60, tenths % 10)
 }
 
 #[cfg(test)]
@@ -371,6 +375,8 @@ mod tests {
     #[test]
     fn its_clock_reads_minutes_and_seconds() {
         assert_eq!(clock(0.0), "0:00.0");
-        assert_eq!(clock(75.25), "1:15.2");
+        assert_eq!(clock(75.2), "1:15.2");
+        assert_eq!(clock(59.96), "1:00.0");
+        assert_eq!(clock(9.04), "0:09.0");
     }
 }

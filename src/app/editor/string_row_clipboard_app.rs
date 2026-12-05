@@ -17,8 +17,24 @@ struct LanguageWarning {
     missing: Vec<String>,
 }
 
+impl LanguageWarning {
+    /// Whether the move this dialog would confirm can still happen: its
+    /// destination, and the source of the cut it moves, must still be open.
+    fn targets_open(&self, model: &Model, ctx: &egui::Context) -> bool {
+        if self.command.document.resolve(model).is_none() { return false; }
+        let Some(token) = &self.command.cut_token else { return true; };
+        cut(ctx).is_none_or(|active| active.token != *token || active.source.resolve(model).is_some())
+    }
+}
+
 impl Dialog for LanguageWarning {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
+        // Like other deferred UI, the warning goes when a document it names
+        // has closed (or its kit has), rather than waiting for Move Rows.
+        if !self.targets_open(cx.model, cx.egui) {
+            cx.set_status("The string-list document is no longer open.".to_owned());
+            return false;
+        }
         let mut open = true;
         let mut proceed = false;
         let mut cancel = false;
@@ -56,6 +72,21 @@ impl RowDocument {
     }
 }
 
+/// Whether a linked move could still step: both documents are open and at
+/// least one still holds its step. A link that neither side can step again is
+/// dead weight; one side still holding its step keeps the link, since that is
+/// what stops it undoing or redoing only half of the move.
+fn link_is_live(link: &LinkedMove, model: &Model) -> bool {
+    let mut holds = false;
+    for (document, step) in link.documents.iter().zip(link.steps) {
+        let Some(index) = document.resolve(model) else { return false; };
+        let Some(doc) = model.kits[index].parsed_tags.get(&document.key) else { return false; };
+        let (undo, redo) = doc.journal.stacks();
+        holds |= if link.redo { redo } else { undo }.iter().any(|snapshot| snapshot.id == step);
+    }
+    holds
+}
+
 impl Baboon {
     pub(in crate::app) fn apply_string_row_command(&mut self, command: RowCommand, ctx: &egui::Context) {
         if let Err(error) = self.try_string_row_command(command, ctx) { self.model.status = error; }
@@ -63,14 +94,19 @@ impl Baboon {
     }
 
     fn try_string_row_command(&mut self, mut command: RowCommand, ctx: &egui::Context) -> Result<(), String> {
+        // The cut as it stood before this command's checks, so a paste that
+        // finds it cancelled can say the rows were copied, not moved.
+        let cut_before = cut(ctx).map(|active| active.token.clone());
         refresh_cut(&self.model, ctx);
         let index = command.document.resolve(&self.model).ok_or("The string-list document is no longer open.")?;
         let document = &self.model.kits[index].parsed_tags[&command.document.key];
         if command.revision.is_some_and(|revision| revision != document.dirty.revision()) {
             return Err("The destination changed while the move warning was open. Paste again to review the current rows.".to_owned());
         }
-        if self.views[command.document.kit].edit_buffers.has_changed_prefix(&format!("{}|strings|", command.document.key)) {
-            return Err("Finish or cancel the current string edit before copying or pasting rows.".to_owned());
+        // Any unfinished edit in the tag, on the Fields tab too: moving rows
+        // rebuilds the tag's drafts, which would drop it.
+        if self.views[command.document.kit].edit_buffers.has_changed_prefix(&format!("{}|", command.document.key)) {
+            return Err("Finish or cancel the current edit in this tag before copying or pasting rows.".to_owned());
         }
         let list = strings::read_string_list(&document.tag).ok_or("This tag has no readable string list.")?;
         let game = self.model.kits[index].source.as_ref().and_then(|source| source.game);
@@ -95,7 +131,7 @@ impl Baboon {
             }
             RowAction::Paste { mode, data } => {
                 if self.model.editing_kit_is_read_only(index) { return Err("This tag is read-only.".to_owned()); }
-                if cut(ctx).is_some_and(|active| self.views[active.source.kit].edit_buffers.has_changed_prefix(&format!("{}|strings|", active.source.key))) {
+                if cut(ctx).is_some_and(|active| self.views[active.source.kit].edit_buffers.has_changed_prefix(&format!("{}|", active.source.key))) {
                     cancel_cut(ctx);
                 }
                 let active = cut(ctx).filter(|active| active.token == data.token && active.data == data);
@@ -107,6 +143,11 @@ impl Baboon {
                 if let Some(active) = &active {
                     let source_index = active.source.resolve(&self.model).ok_or("The cut source is no longer open.")?;
                     if self.model.editing_kit_is_read_only(source_index) { return Err("The cut source is read-only.".to_owned()); }
+                    // Rewriting a document whose read is in flight would drop
+                    // the fresh read, and Save would then write the old one.
+                    if self.model.kits[source_index].loading_tags.contains(&active.source.key) {
+                        return Err("The other tag is reloading; try again in a moment.".to_owned());
+                    }
                     let source_doc = &self.model.kits[source_index].parsed_tags[&active.source.key];
                     let source_list = strings::read_string_list(&source_doc.tag).ok_or("The cut source is not a readable string list.")?;
                     if source_list.storage != list.storage { return Err("Cut cannot move between CE and multilingual lists. Copy the rows instead.".to_owned()); }
@@ -143,19 +184,31 @@ impl Baboon {
                     doc.tag = candidate;
                     doc.dirty.touch();
                     doc.note_layout_change();
+                    // The cut rows left the source, so its selection now names
+                    // the rows that moved up into their places. The
+                    // destination keeps the selection of the pasted rows.
+                    if address != command.document {
+                        super::string_list::clear_selection_after_history(&self.egui_ctx, doc.id);
+                    }
                     linked.push((address.clone(), doc.journal.top_id().unwrap()));
                     self.views[address.kit].edit_buffers.forget_tag(&address.key);
                     self.invalidate_tag_caches_in(kit_index, &address.key);
                 }
                 if linked.len() == 2 {
+                    // Links otherwise leave only when a step finds a peer closed,
+                    // so drop the dead ones here before adding another.
+                    let model = &self.model;
+                    self.editor.string_row_links.retain(|link| link_is_live(link, model));
                     self.editor.string_row_links.push(LinkedMove { documents: [linked[0].0.clone(), linked[1].0.clone()], steps: [linked[0].1, linked[1].1], redo: false });
                 }
                 let clipboard_error = if active.is_some() { consume_cut(ctx, &data).err() } else { None };
                 super::super::string_list::select_pasted_rows(ctx, &command.request.scope, &command.document.key, plan.selected);
                 if !self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows)
                     && self.search.find.string_context.as_ref().is_some_and(|context| context.kit == command.document.kit && context.tag_key == command.document.key) { self.search.find.filter_results = false; }
-                self.model.status = if unsupported.is_empty() && missing.is_empty() { "Pasted string rows.".to_owned() }
-                    else { format!("Pasted string rows. Unsupported source languages: {}. Destination languages absent from source: {}.", unsupported.join(", "), missing.join(", ")) };
+                self.model.status = pasted_rows_status(&unsupported, &missing);
+                if active.is_none() && cut_before.as_deref() == Some(data.token.as_str()) {
+                    self.model.status.push_str(" The cut source changed, so the rows were copied instead of moved.");
+                }
                 if let Some(error) = clipboard_error {
             let _ = write!(self.model.status, " {error}");
         }
@@ -220,6 +273,18 @@ impl Baboon {
                 return true;
             }
             if self.model.editing_kit_is_read_only(indices[i]) { self.model.status = "Both tags must be writable to undo this linked move.".to_owned(); return true; }
+            // The step replaces both documents and forgets their drafts:
+            // refuse while either holds an unfinished edit, which would be
+            // lost, or is being read again, whose fresh read would be dropped.
+            let key = &link.documents[i].key;
+            if self.views[link.documents[i].kit].edit_buffers.has_changed_prefix(&format!("{key}|")) {
+                self.model.status = "Finish or cancel the current edit in both tags before stepping this linked move.".to_owned();
+                return true;
+            }
+            if self.model.kits[indices[i]].loading_tags.contains(key) {
+                self.model.status = "One of the tags is reloading; try again in a moment.".to_owned();
+                return true;
+            }
             if doc.tag.write_to_bytes().is_err() {
                 self.model.status = "Finish correcting the tag before undoing this linked move.".to_owned();
                 return true;
@@ -251,9 +316,32 @@ impl Baboon {
     }
 }
 
+/// The status after pasting string rows: what languages did not carry over,
+/// naming only the lists that have any.
+fn pasted_rows_status<S: AsRef<str>>(unsupported: &[S], missing: &[S]) -> String {
+    let mut status = "Pasted string rows.".to_owned();
+    for (what, languages) in [
+        ("Unsupported source languages", unsupported),
+        ("Destination languages absent from source", missing),
+    ] {
+        if !languages.is_empty() {
+            let names: Vec<&str> = languages.iter().map(AsRef::as_ref).collect();
+            let _ = write!(status, " {what}: {}.", names.join(", "));
+        }
+    }
+    status
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paste_status_names_only_the_language_lists_that_have_any() {
+        let none: [&str; 0] = [];
+        assert_eq!(pasted_rows_status(&["German"], &none), "Pasted string rows. Unsupported source languages: German.");
+        assert_eq!(pasted_rows_status(&none, &none), "Pasted string rows.");
+    }
     use crate::app::loose_fixture::LooseKit;
 
     fn fixture() -> (Baboon, LooseKit, egui::Context, String, String) {
@@ -439,6 +527,41 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_move_stays_live_while_both_tags_are_open_and_dies_when_one_closes() {
+        let (mut app, _kit, ctx, a, b) = fixture();
+        copy(&mut app, &ctx, &a, &[0], true);
+        paste(&mut app, &ctx, &b, &[0], PasteMode::Above);
+        assert!(link_is_live(&app.editor.string_row_links[0], &app.model));
+        app.model.kits[0].parsed_tags.remove(&b);
+        assert!(!link_is_live(&app.editor.string_row_links[0], &app.model), "a link to a closed tag can never step again");
+    }
+
+    #[test]
+    fn the_language_warning_closes_once_its_cut_source_or_destination_has_closed() {
+        let (mut app, _kit, ctx, a, b) = fixture();
+        copy(&mut app, &ctx, &a, &[0], true);
+        let token = cut(&ctx).unwrap().token.clone();
+        let document = |key: &str| {
+            let doc = &app.model.kits[0].parsed_tags[key];
+            RowDocument { kit: app.model.kits[0].id, key: key.to_owned(), id: doc.id }
+        };
+        let warning = LanguageWarning {
+            command: RowCommand {
+                document: document(&b),
+                revision: None,
+                request: RowRequest { action: RowAction::Paste { mode: PasteMode::Above, data: cut(&ctx).unwrap().data.clone() }, selected: BTreeSet::new(), language: 0, scope: String::new() },
+                confirmed: false,
+                cut_token: Some(token),
+            },
+            unsupported: Vec::new(),
+            missing: Vec::new(),
+        };
+        assert!(warning.targets_open(&app.model, &ctx));
+        app.model.kits[0].parsed_tags.remove(&a);
+        assert!(!warning.targets_open(&app.model, &ctx), "the cut source has closed");
+    }
+
+    #[test]
     fn branching_a_peer_history_never_redoes_only_half_of_a_move() {
         let (mut app, _kit, ctx, a, b) = fixture();
         copy(&mut app, &ctx, &a, &[0], true);
@@ -464,9 +587,11 @@ mod tests {
         }], ..Default::default() }, UndoStep::Own);
         paste(&mut app, &ctx, &b, &[0], PasteMode::Above);
         assert!(cut(&ctx).is_none());
+        assert!(app.model.status.contains("copied instead of moved"), "{}", app.model.status);
         assert_eq!(list(&app, &a).entries.len(), 3);
         assert_eq!(list(&app, &b).entries[0].id.as_deref(), Some("A"));
         paste(&mut app, &ctx, &b, &[1], PasteMode::Above);
+        assert!(!app.model.status.contains("copied instead of moved"), "a plain copy paste has nothing to explain");
         assert_eq!(list(&app, &b).entries[1].id.as_deref(), Some("A (1)"));
     }
 
