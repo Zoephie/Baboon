@@ -30,6 +30,24 @@ pub(in crate::app) const SOUND_PLAYER_HELP_SECTION: &str = "Sound Player";
 pub(in crate::app) const BLOCK_EDITING_HELP_SECTION: &str = "Block and array editing";
 pub(in crate::app) const COMPARING_TAGS_HELP_SECTION: &str = "Comparing tags";
 
+/// A bundled SQLite database a Help tab opens on first use: not yet tried,
+/// open, or refused with the reason the tab shows instead.
+enum LazyDatabase {
+    Unloaded,
+    Loaded(rusqlite::Connection),
+    Failed(String),
+}
+
+impl LazyDatabase {
+    /// Why the database could not be opened or read, once it failed.
+    fn error(&self) -> Option<&str> {
+        match self {
+            LazyDatabase::Failed(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 /// `text` made literal for a SQL `LIKE ... ESCAPE '\'` pattern. Tag group
 /// and HaloScript names are full of underscores, which `LIKE` would otherwise
 /// read as "any one character".

@@ -84,14 +84,8 @@ pub(in crate::app) struct TypeUsage {
     pub(in crate::app) signature: String,
 }
 
-enum ScriptDocsDatabase {
-    Unloaded,
-    Loaded(Connection),
-    Failed(String),
-}
-
 pub(in crate::app) struct ScriptDocsUiState {
-    database: ScriptDocsDatabase,
+    database: LazyDatabase,
     pub(in crate::app) game: String,
     pub(in crate::app) category: ScriptDocCategory,
     pub(in crate::app) network_filter: ScriptDocNetworkFilter,
@@ -105,7 +99,7 @@ pub(in crate::app) struct ScriptDocsUiState {
 impl Default for ScriptDocsUiState {
     fn default() -> Self {
         Self {
-            database: ScriptDocsDatabase::Unloaded,
+            database: LazyDatabase::Unloaded,
             game: GameId::HaloCe.as_str().to_owned(),
             category: ScriptDocCategory::Functions,
             network_filter: ScriptDocNetworkFilter::All,
@@ -120,20 +114,17 @@ impl Default for ScriptDocsUiState {
 
 impl ScriptDocsUiState {
     pub(in crate::app) fn error(&self) -> Option<&str> {
-        match &self.database {
-            ScriptDocsDatabase::Failed(error) => Some(error),
-            _ => None,
-        }
+        self.database.error()
     }
 
     pub(in crate::app) fn ensure_loaded(&mut self, docs_root: &Path) {
-        if !matches!(self.database, ScriptDocsDatabase::Unloaded) {
+        if !matches!(self.database, LazyDatabase::Unloaded) {
             return;
         }
         let path = docs_root.join(SCRIPT_DOCS_FILE);
         self.database = match open_database(&path) {
-            Ok(connection) => ScriptDocsDatabase::Loaded(connection),
-            Err(error) => ScriptDocsDatabase::Failed(error),
+            Ok(connection) => LazyDatabase::Loaded(connection),
+            Err(error) => LazyDatabase::Failed(error),
         };
     }
 
@@ -154,7 +145,7 @@ impl ScriptDocsUiState {
             self.network_filter,
             self.search.clone(),
         );
-        let ScriptDocsDatabase::Loaded(connection) = &self.database else {
+        let LazyDatabase::Loaded(connection) = &self.database else {
             return;
         };
         match query_rows(
@@ -183,7 +174,7 @@ impl ScriptDocsUiState {
                     self.detail = None;
                 }
             }
-            Err(error) => self.database = ScriptDocsDatabase::Failed(error),
+            Err(error) => self.database = LazyDatabase::Failed(error),
         }
     }
 
@@ -191,7 +182,7 @@ impl ScriptDocsUiState {
         if self.selected.as_ref() == Some(&key) {
             return;
         }
-        let ScriptDocsDatabase::Loaded(connection) = &self.database else {
+        let LazyDatabase::Loaded(connection) = &self.database else {
             return;
         };
         match query_detail(connection, &self.game, self.category, &key) {
@@ -199,7 +190,7 @@ impl ScriptDocsUiState {
                 self.selected = Some(key);
                 self.detail = detail;
             }
-            Err(error) => self.database = ScriptDocsDatabase::Failed(error),
+            Err(error) => self.database = LazyDatabase::Failed(error),
         }
     }
 }
