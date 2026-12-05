@@ -28,9 +28,6 @@ pub(crate) struct CheapField {
     random: Vec<Random>,
     /// Each kind of turbulence's `(u, v)` phase.
     pub(super) phases: Vec<[f32; 2]>,
-    /// The emitters' definitions the field runs, so a list of the same
-    /// length with other emitters starts it again.
-    definitions: Vec<Arc<super::emitter::CheapEmitterDefinition>>,
 }
 
 impl Default for CheapField {
@@ -58,7 +55,6 @@ impl CheapField {
                 .map(|at| Random((at as u32 + 1).wrapping_mul(977)))
                 .collect(),
             phases: Vec::new(),
-            definitions: Vec::new(),
         }
     }
 
@@ -76,15 +72,8 @@ impl CheapField {
         to: SimFrame<'_>,
     ) {
         let SimFrame { bones, eye, time } = to;
-        let same_emitters = self.definitions.len() == emitters.len()
-            && self
-                .definitions
-                .iter()
-                .zip(emitters)
-                .all(|(held, at)| Arc::ptr_eq(held, &at.definition));
-        if !same_emitters || self.random.len() != emitters.len() || self.clock.needs_reset(time) {
+        if self.random.len() != emitters.len() || self.clock.needs_reset(time) {
             *self = Self::fresh(emitters.len());
-            self.definitions = emitters.iter().map(|at| Arc::clone(&at.definition)).collect();
             self.clock.start(time - PRE_ROLL);
         }
         let (Some(now), Some(first)) = (self.clock.last(), emitters.first()) else {
