@@ -5,7 +5,6 @@
 //! 204 `pointphysicallycorrect`, added into the light.
 
 use super::super::common::time::TICKS_PER_SECOND;
-use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::sync::Arc;
 
@@ -19,7 +18,7 @@ use super::super::functions::object_value;
 use super::super::{RenderModelPreviewMarker, TagReader};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::attached::{
-    ObjectAttachment, Placement, object_attachments, placed_at_markers,
+    MemoByPath, ObjectAttachment, Placement, object_attachments, placed_at_markers,
 };
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{cross, unit_unless_under_micro};
@@ -552,7 +551,8 @@ pub(crate) fn read_h4_lights(
     let (mut lights, mut cheap) = (Vec::new(), Vec::new());
     let light_group = u32::from_be_bytes(*b"ligh");
     let cheap_group = u32::from_be_bytes(*b"gldf");
-    let mut light_tags: HashMap<String, Option<Arc<H4LightTag>>> = HashMap::new();
+    let mut light_tags: MemoByPath<Option<Arc<H4LightTag>>> = MemoByPath::default();
+    let mut cheap_lights: MemoByPath<Option<H4CheapLight>> = MemoByPath::default();
     for attachment in object_attachments(object, &[light_group, cheap_group]) {
         let ObjectAttachment {
             group,
@@ -564,10 +564,8 @@ pub(crate) fn read_h4_lights(
             force_on,
         } = attachment;
         if group == light_group {
-            let tag = light_tags
-                .entry(path.clone())
-                .or_insert_with(|| read_light_tag(reader, &path).map(Arc::new));
-            let Some(tag) = tag.clone().filter(|tag| !tag.first_person_only) else {
+            let tag = light_tags.get_or_read(&path, |path| read_light_tag(reader, path).map(Arc::new));
+            let Some(tag) = tag.filter(|tag| !tag.first_person_only) else {
                 continue;
             };
             for Placement {
@@ -590,7 +588,7 @@ pub(crate) fn read_h4_lights(
                     tag: Arc::clone(&tag),
                 });
             }
-        } else if let Some(read) = read_cheap_light(reader, &path) {
+        } else if let Some(read) = cheap_lights.get_or_read(&path, |path| read_cheap_light(reader, path)) {
             for Placement {
                 place,
                 node,

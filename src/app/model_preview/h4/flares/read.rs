@@ -6,7 +6,7 @@ use super::{
     rotation_function, tag_function_at,
 };
 use blam_tags::{TagFile, TagFunction, TagStruct};
-use crate::app::model_preview::common::attached::{Placement, placed_at_markers};
+use crate::app::model_preview::common::attached::{MemoByPath, Placement, placed_at_markers};
 use crate::app::model_preview::common::flares::{
     CoronaRotation, FlareColorCurve, bitmap_aspect, block_function,
 };
@@ -343,7 +343,7 @@ pub(crate) fn read_h4_flares(
 ) -> Vec<H4FlareAt> {
     let mut flares = Vec::new();
     let lens_group = u32::from_be_bytes(*b"lens");
-    let mut read: Vec<(String, Option<Arc<H4LensFlare>>)> = Vec::new();
+    let mut read: MemoByPath<Option<Arc<H4LensFlare>>> = MemoByPath::default();
     for attachment in object_attachments(object, &[lens_group]) {
         let ObjectAttachment {
             path,
@@ -353,14 +353,7 @@ pub(crate) fn read_h4_flares(
             change_color,
             ..
         } = attachment;
-        let flare = match read.iter().find(|(known, _)| *known == path) {
-            Some((_, flare)) => flare.clone(),
-            None => {
-                let flare = read_h4_lens_flare(reader, &path).map(Arc::new);
-                read.push((path.clone(), flare.clone()));
-                flare
-            }
-        };
+        let flare = read.get_or_read(&path, |path| read_h4_lens_flare(reader, path).map(Arc::new));
         let Some(flare) = flare.filter(|flare| !flare.flags.first_person_only) else {
             continue;
         };

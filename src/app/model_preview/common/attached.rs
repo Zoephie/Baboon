@@ -135,6 +135,33 @@ pub(in crate::app::model_preview) fn placed_at_markers(
         .collect()
 }
 
+/// What each attached tag read to, by path, so an object that attaches one
+/// tag at several markers (or several times) reads it once: Halo 4's and
+/// Reach's lights, cheap lights and lens flares.
+pub(in crate::app::model_preview) struct MemoByPath<T>(std::collections::HashMap<String, T>);
+
+impl<T> Default for MemoByPath<T> {
+    fn default() -> Self {
+        Self(std::collections::HashMap::new())
+    }
+}
+
+impl<T: Clone> MemoByPath<T> {
+    /// What `path` read to, by `read` the first time it is asked for.
+    pub(in crate::app::model_preview) fn get_or_read(
+        &mut self,
+        path: &str,
+        read: impl FnOnce(&str) -> T,
+    ) -> T {
+        if let Some(known) = self.0.get(path) {
+            return known.clone();
+        }
+        let read = read(path);
+        self.0.insert(path.to_owned(), read.clone());
+        read
+    }
+}
+
 /// What an attached object brings, renamed after it when it has a name, so
 /// its owner's panel can tell its effects apart.
 pub(in crate::app::model_preview) fn named<T: Attached>(
@@ -182,3 +209,24 @@ macro_rules! attached {
     };
 }
 pub(in crate::app::model_preview) use attached;
+
+#[cfg(test)]
+mod tests {
+    use super::MemoByPath;
+
+    /// A tag attached at several markers reads once, and another path reads
+    /// on its own (WP17a-22).
+    #[test]
+    fn a_path_asked_for_again_is_not_read_again() {
+        let mut memo = MemoByPath::default();
+        let mut reads = Vec::new();
+        for path in ["objects\\light\\a", "objects\\light\\a", "objects\\light\\b"] {
+            let read = memo.get_or_read(path, |path| {
+                reads.push(path.to_owned());
+                Some(path.len())
+            });
+            assert_eq!(read, Some(path.len()));
+        }
+        assert_eq!(reads, ["objects\\light\\a", "objects\\light\\b"]);
+    }
+}
