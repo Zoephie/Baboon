@@ -5,6 +5,7 @@ use super::super::{
     KitStamp, MAX_PREVIEW_BONES, ModelPreviewState, WorkerMessage, is_object_family_group,
     spawn_worker,
 };
+use super::super::load::OwnClip;
 use super::decode::decode_held_animation;
 use super::graph::list_model_animations;
 use super::playback::{PreviewAnimationEntry, PreviewAnimationPlayback};
@@ -206,13 +207,15 @@ impl Baboon {
             Ok(entries) => {
                 if let Some(Ok(data)) = state.data.as_mut() {
                     // Taken only by the game it is for: the rest read it below.
-                    if let Some(selected) = super::super::load::own_clip_after_listing(
+                    match super::super::load::own_clip_after_listing(
                         data,
                         &mut state.clip_after_load,
                         state.weapon.as_ref(),
                         &entries,
                     ) {
-                        state.animation.selected = selected;
+                        OwnClip::NotOwn => {}
+                        OwnClip::NoClip => state.animation.selected = None,
+                        OwnClip::Clip(index) => state.animation.selected = Some(index),
                     }
                     if let Some(weapons) = data.weapons.as_mut() {
                         let (class, kinds) = weapons

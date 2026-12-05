@@ -69,11 +69,7 @@ pub(super) fn read_object_features(
         object: model_tag,
         model,
     } = *object;
-    let game = match &reader.source {
-        TagSource::LooseFolder { game, .. } => *game,
-        _ => None,
-    };
-    match game {
+    match reader.source.game() {
         Some(GameId::Halo3 | GameId::Halo3Odst) => {
             object.read_colors_and_functions(data, notes);
             let preview = std::sync::Arc::make_mut(&mut data.preview);
@@ -255,23 +251,42 @@ pub(in crate::app::model_preview) fn own_shield_gates(data: &ModelPreviewData) -
     data.preview.reach.shield.is_some() || data.preview.h4.shield.is_some()
 }
 
+/// What [`own_clip_after_listing`] picked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::app::model_preview) enum OwnClip {
+    /// Not a model whose game picks its own clip, or no clip was waiting:
+    /// the selection is left to the rest.
+    NotOwn,
+    /// The game picks no clip.
+    NoClip,
+    /// The game picks this clip.
+    Clip(usize),
+}
+
 /// Once the clips are listed after a weapon change, the clip to play where
 /// the game picks it its own way: a Halo CE unit's, taking the `waiting`
-/// one. `None` for any other model, or with no clip waiting.
+/// one. [`OwnClip::NotOwn`] for any other model, or with no clip waiting.
 pub(in crate::app::model_preview) fn own_clip_after_listing(
     data: &ModelPreviewData,
     waiting: &mut Option<String>,
     held: Option<&String>,
     clips: &[PreviewAnimationEntry],
-) -> Option<Option<usize>> {
-    let weapons = data.ce.weapons.as_ref()?;
-    let clip = waiting.take()?;
-    Some(super::super::ce::weapons::clip_after_listing(
+) -> OwnClip {
+    let Some(weapons) = data.ce.weapons.as_ref() else {
+        return OwnClip::NotOwn;
+    };
+    let Some(clip) = waiting.take() else {
+        return OwnClip::NotOwn;
+    };
+    match super::super::ce::weapons::clip_after_listing(
         weapons,
         clips,
         &clip,
         held.map(String::as_str),
-    ))
+    ) {
+        Some(index) => OwnClip::Clip(index),
+        None => OwnClip::NoClip,
+    }
 }
 
 /// An object whose game loads it its own way: a Halo CE object, which names
