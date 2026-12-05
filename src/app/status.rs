@@ -132,7 +132,8 @@ mod tests {
     #[test]
     fn appending_keeps_the_kind_and_escalating_only_raises_it() {
         let mut status = Status::error("Save failed");
-        let _ = write!(status, ": {}", "disk full");
+        let reason = "disk full";
+        let _ = write!(status, ": {reason}");
         assert_eq!(status, "Save failed: disk full");
         assert!(status.is_error());
         status.escalate(StatusKind::Warning);
