@@ -22,6 +22,9 @@ struct BlamImportJob {
     schema_dir: PathBuf,
     /// The source's names, so a filed tag's entry matches the folder scan's.
     names: TagNameIndex,
+    /// Every `render_method` child group's extension and tag (`shader`,
+    /// `rmsh`, …): the tags a BSP material's shader is searched among.
+    render_method_groups: Vec<(String, u32)>,
     render: bool,
     prt: bool,
     collision: bool,
@@ -85,6 +88,7 @@ impl Baboon {
             .filter(|root| !root.as_os_str().is_empty())
             .map_or_else(locate_definitions_root, Path::to_path_buf);
         let asset_name = tag_path::name(&asset_rel).to_owned();
+        let render_method_groups = render_method_groups(&definitions_root, game);
         let blam = &self.views[view].blam;
         let job = BlamImportJob {
             data_dir: layout.data.join(tag_path::to_relative(&asset_rel)),
@@ -93,6 +97,7 @@ impl Baboon {
             asset_name,
             schema_dir: definitions_root.join(game.as_str()),
             names,
+            render_method_groups,
             render: blam.import_render,
             prt: blam.import_prt,
             collision: blam.import_collision,
@@ -518,12 +523,19 @@ fn import_structures(
         return Err(format!("no .ass file in {}", dir.display()));
     }
     let schema = schema_path(&job.schema_dir, "scenario_structure_bsp")?;
+    // Read once for every BSP: the kit's `shader_collections.txt` and the
+    // shader tags under each collection, which tool searches for each
+    // material's shader.
+    progress(tx, stamp, ctx, "scenario_structure_bsp: indexing the kit's shader collections…".to_owned());
+    let groups: Vec<(&str, u32)> =
+        job.render_method_groups.iter().map(|(name, group)| (name.as_str(), *group)).collect();
+    let shaders = blam_tags::shader_collections::ShaderCollections::read(&job.tags_root, &groups);
     // Each BSP stands alone, so one that fails does not stop the rest: the
     // ones already filed stay filed, and the summary says which failed.
     let mut summaries = Vec::new();
     let mut failures = Vec::new();
     for source in sources {
-        match import_structure(job, tx, stamp, ctx, &schema, &source) {
+        match import_structure(job, tx, stamp, ctx, &schema, &shaders, &source) {
             Ok((summary, entry, tag)) => {
                 summaries.push(summary);
                 created.push((entry, tag));
@@ -555,6 +567,7 @@ fn import_structure(
     stamp: KitStamp,
     ctx: &egui::Context,
     schema: &Path,
+    shaders: &blam_tags::shader_collections::ShaderCollections,
     source: &Path,
 ) -> Result<(String, TagEntry, TagFile), String> {
     let file_name = source
@@ -584,8 +597,16 @@ fn import_structure(
             "scenario_structure_bsp: {file_name} is ASS v{version}, building the sealed world…"
         ),
     );
-    let (tag, report) = blam_tags::sbsp_import::structure_bsp_from_ass(&ass, schema)
-        .map_err(|error| format!("{file_name}: {error}"))?;
+    // Each material's shader resolved as H3 tool resolves it: through the
+    // kit's shader collections, else `shaders\invalid`, which the report
+    // names.
+    let (tag, report) = blam_tags::sbsp_import::structure_bsp_from_ass_resolving(
+        &ass,
+        schema,
+        blam_tags::sbsp_import::SbspOptions::default(),
+        shaders,
+    )
+    .map_err(|error| format!("{file_name}: {error}"))?;
     progress(
         tx,
         stamp,
@@ -596,11 +617,40 @@ fn import_structure(
         ),
     );
     let (entry, tag) = file_tag(job, &tag, &stem, "scenario_structure_bsp")?;
-    let summary = format!(
+    let mut summary = format!(
         "{stem}: {} vertices, {} triangles, {} portals",
         report.vertices, report.triangles, report.portals_written
     );
+    for note in material_notes(&report) {
+        summary.push_str("; ");
+        summary.push_str(note);
+    }
     Ok((summary, entry, tag))
+}
+
+/// The report's notes about materials: shaders tool would not find (written
+/// as `shaders\invalid`), unknown material types, and materials given no
+/// sbsp material. The rest of `not_written` is blocks this importer does not
+/// fill, the same for every BSP, and stays out of the summary.
+fn material_notes(report: &blam_tags::sbsp_import::SbspReport) -> impl Iterator<Item = &str> {
+    report
+        .not_written
+        .iter()
+        .map(String::as_str)
+        .filter(|note| note.starts_with("material"))
+}
+
+/// Every group descended from `render_method` in `game`, with the name its
+/// tag files take as their extension.
+fn render_method_groups(definitions_root: &Path, game: GameId) -> Vec<(String, u32)> {
+    let render_method = u32::from_be_bytes(*b"rm  ");
+    let hierarchy = crate::core::group_hierarchy::group_hierarchy(Some(definitions_root), Some(game));
+    hierarchy
+        .expand(&[render_method])
+        .into_iter()
+        .filter(|&group| group != render_method)
+        .filter_map(|group| Some((hierarchy.name(group)?.to_owned(), group)))
+        .collect()
 }
 
 fn schema_path(schema_dir: &Path, group: &str) -> Result<PathBuf, String> {
@@ -649,6 +699,29 @@ fn file_tag(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bsp_summary_names_its_unresolved_shaders_and_not_the_unfilled_blocks() {
+        let report = blam_tags::sbsp_import::SbspReport {
+            not_written: vec![
+                "material render methods: unable to find shader (rock) anywhere, so they are shaders\\invalid".to_owned(),
+                "decorators".to_owned(),
+            ],
+            ..Default::default()
+        };
+        let notes: Vec<&str> = material_notes(&report).collect();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("unable to find shader (rock)"));
+    }
+
+    #[test]
+    fn render_method_groups_are_the_shader_types_not_render_method_itself() {
+        let root = crate::core::game_cache::bundled_definitions_root();
+        let groups = render_method_groups(root, GameId::Halo3);
+        let rmsh = u32::from_be_bytes(*b"rmsh");
+        assert!(groups.iter().any(|(name, group)| name == "shader" && *group == rmsh), "{groups:?}");
+        assert!(!groups.iter().any(|(_, group)| *group == u32::from_be_bytes(*b"rm  ")));
+    }
 
     #[test]
     fn one_failing_bsp_does_not_hide_the_ones_that_were_built() {
@@ -740,6 +813,7 @@ mod tests {
             asset_name: "ghost_aa".to_owned(),
             schema_dir: locate_definitions_root().join("halo3_mcc"),
             names: TagNameIndex::default(),
+            render_method_groups: render_method_groups(&locate_definitions_root(), GameId::Halo3),
             render: true,
             prt: false,
             collision: true,
@@ -788,6 +862,7 @@ mod tests {
             asset_name: "test_level".to_owned(),
             schema_dir: locate_definitions_root().join("halo3_mcc"),
             names: TagNameIndex::default(),
+            render_method_groups: render_method_groups(&locate_definitions_root(), GameId::Halo3),
             render: false,
             prt: false,
             collision: false,
@@ -824,6 +899,7 @@ mod tests {
             asset_name: "test".to_owned(),
             schema_dir: schema_dir.clone(),
             names: TagNameIndex::default(),
+            render_method_groups: render_method_groups(&locate_definitions_root(), GameId::Halo3),
             render: false,
             prt: false,
             collision: false,
