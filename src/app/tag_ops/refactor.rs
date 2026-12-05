@@ -1050,47 +1050,110 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
         scan_folder_subtree_entries(&root, &source_rel, names).map_err(|e| e.to_string())?;
     let rewrites =
         build_folder_reference_rewrites(&root, &source, &destination, &old_entries, names);
-    let mut reverse_dependencies = existing_reverse_dependencies.or_else(|| {
-        game.and_then(|game| {
-            crate::core::source::load_reverse_dependency_index(game.as_str(), &root)
-        })
-    });
-    let dependency_schema_path = game
-        .map(|game| crate::core::bundled::dependency_schema_path(&locate_definitions_root(), game.as_str()))
-        .filter(|path| path.is_file());
-    let rewrite_source = TagSource::LooseFolder {
-        root: root.clone(),
-        game,
-        definitions_root: locate_definitions_root(),
-    };
-
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
     }
     let new_entries = transform_folder_entries(&root, &source, &old_entries, &destination);
     copy_new_folder_progress(&source, &destination, label, tx)?;
+    // The destination did not exist before the copy, so removing it takes
+    // back everything after this point too.
+    let made = [destination.clone()];
+    let lines = vec![format!(
+        "Copied folder: {} -> {}",
+        tag_path::relative_tag_path(source.strip_prefix(&root).unwrap_or(&source)),
+        tag_path::relative_tag_path(destination.strip_prefix(&root).unwrap_or(&destination)),
+    )];
+    finish_copy(
+        CopyFinish {
+            root: &root,
+            game,
+            label,
+            rewrites: &rewrites,
+            old_entries,
+            new_entries,
+            existing_entries: existing_all_entries,
+            existing_index: existing_reverse_dependencies,
+            lines,
+        },
+        &made,
+        tx,
+    )
+}
+
+/// What a copy hands [`finish_copy`] once its files are in place.
+struct CopyFinish<'a> {
+    root: &'a Path,
+    game: Option<GameId>,
+    label: &'a str,
+    /// Each copied tag's old reference path to its copy's.
+    rewrites: &'a HashMap<(u32, String), String>,
+    /// The copied tags, and their copies, in the same order.
+    old_entries: Vec<TagEntry>,
+    new_entries: Vec<TagEntry>,
+    /// The kit's entries and reverse-dependency index as the job started.
+    existing_entries: Arc<Vec<TagEntry>>,
+    existing_index: Option<ReverseDependencyIndex>,
+    /// What was copied where, ahead of the counts in the terminal.
+    lines: Vec<String>,
+}
+
+/// The second half of every loose copy, once its files are in place: point
+/// the copies at each other, rebuild the tree, add the copies to the entry
+/// list and the reverse-dependency index, persist both, and report.
+///
+/// A failure removes `made` (what the copy created) and says whether
+/// anything was left: only the copies were written, so taking them away
+/// undoes it all. With no index in memory the one on disk is loaded, as the
+/// kit load does; an empty entry list stays empty rather than becoming a
+/// list of the copies alone.
+fn finish_copy(
+    copy: CopyFinish<'_>,
+    made: &[PathBuf],
+    tx: &Sender<WorkerMessage>,
+) -> Result<FolderRefactorFinished, String> {
+    let CopyFinish {
+        root,
+        game,
+        label,
+        rewrites,
+        old_entries,
+        new_entries,
+        existing_entries,
+        existing_index,
+        mut lines,
+    } = copy;
+    let undo = |error: String| take_back_copy(error, made);
     send_folder_refactor_progress(tx, label, "Rewriting copied references", None);
+    let definitions_root = locate_definitions_root();
+    let dependency_schema_path = game
+        .map(|game| crate::core::bundled::dependency_schema_path(&definitions_root, game.as_str()))
+        .filter(|path| path.is_file());
+    let rewrite_source = TagSource::LooseFolder {
+        root: root.to_owned(),
+        game,
+        definitions_root,
+    };
     let rewrite_result = rewrite_references_in_entries(
         &rewrite_source,
         &new_entries,
-        &rewrites,
+        rewrites,
         label,
         tx,
         dependency_schema_path.as_deref(),
-    )?;
-    let references_changed = rewrite_result.references_changed;
-    let tags_changed = rewrite_result.tags_changed;
-    let failed = rewrite_result.failed.clone();
+    )
+    .map_err(undo)?;
 
     send_folder_refactor_progress(tx, label, "Refreshing browser", None);
-    let tree =
-        crate::core::source::build_folder_directory_tree(&root).map_err(|e| e.to_string())?;
-    let all_entries = if existing_all_entries.is_empty() {
+    let tree = crate::core::source::build_folder_directory_tree(root).map_err(|e| undo(e.to_string()))?;
+    let all_entries = if existing_entries.is_empty() {
         Vec::new()
     } else {
-        merge_refactored_entries(existing_all_entries, &old_entries, &new_entries, false)
+        merge_refactored_entries(existing_entries, &old_entries, &new_entries, false)
     };
+    let mut reverse_dependencies = existing_index.or_else(|| {
+        game.and_then(|game| crate::core::source::load_reverse_dependency_index(game.as_str(), root))
+    });
     if let Some(index) = reverse_dependencies.as_mut() {
         refresh_reverse_dependency_index_after_refactor(
             index,
@@ -1103,41 +1166,21 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
         );
     }
     let mut index_changes = RefactorIndexChanges::default();
-    index_changes
-        .touched
-        .extend(new_entries.iter().map(|entry| entry.key.clone()));
-    index_changes
-        .touched
-        .extend(rewrite_result.changed_keys.iter().cloned());
-    persist_refactor_indexes(
-        &root,
-        game,
-        &all_entries,
-        reverse_dependencies.as_ref(),
-        &index_changes,
-        tx,
-    );
+    index_changes.touched.extend(new_entries.iter().map(|entry| entry.key.clone()));
+    index_changes.touched.extend(rewrite_result.changed_keys.iter().cloned());
+    persist_refactor_indexes(root, game, &all_entries, reverse_dependencies.as_ref(), &index_changes, tx);
 
+    let ReferenceRewriteResult { references_changed, tags_changed, failed, .. } = rewrite_result;
     let mut status = format!(
-        "Copied {} tag(s), updated {} reference(s) in {} tag(s)",
-        old_entries.len(),
-        references_changed,
-        tags_changed
+        "Copied {} tag(s), updated {references_changed} reference(s) in {tags_changed} tag(s)",
+        new_entries.len(),
     );
     if !failed.is_empty() {
         let _ = write!(status, "; {} tag(s) could NOT be updated and may still reference the old path (see terminal)",
             failed.len());
     }
-    let mut lines = vec![format!(
-        "Copied folder: {} -> {}",
-        tag_path::relative_tag_path(source.strip_prefix(&root).unwrap_or(&source)),
-        tag_path::relative_tag_path(destination.strip_prefix(&root).unwrap_or(&destination)),
-    )];
-    lines.push(format!(
-        "Updated {references_changed} reference(s) in {tags_changed} tag(s)"
-    ));
+    lines.push(format!("Updated {references_changed} reference(s) in {tags_changed} tag(s)"));
     lines.extend(rewrite_failure_lines(&failed));
-
     Ok(FolderRefactorFinished {
         status,
         lines,
@@ -1275,68 +1318,10 @@ pub(in crate::app) fn copy_items_to_free_targets_in(
         }
         Ok(())
     })();
-    let undo = |error: String| {
-        let left = remove_made_paths(&made);
-        if left.is_empty() {
-            format!("{error}; no files changed")
-        } else {
-            format!("{error}; could not remove: {}", left.join(", "))
-        }
-    };
     if let Err(error) = copy_all {
-        return Err(undo(error));
+        return Err(take_back_copy(error, &made));
     }
-    send_folder_refactor_progress(tx, label, "Rewriting copied references", None);
-    let rewrite_source = TagSource::LooseFolder {
-        root: root.to_owned(),
-        game,
-        definitions_root: locate_definitions_root(),
-    };
-    let dependency_schema_path = game
-        .map(|game| crate::core::bundled::dependency_schema_path(&locate_definitions_root(), game.as_str()))
-        .filter(|path| path.is_file());
-    let rewrite_result = rewrite_references_in_entries(
-        &rewrite_source,
-        &new_entries,
-        &rewrites,
-        label,
-        tx,
-        dependency_schema_path.as_deref(),
-    )
-    // Only the copies were rewritten, so taking them away undoes it all.
-    .map_err(undo)?;
-
-    send_folder_refactor_progress(tx, label, "Refreshing browser", None);
-    let tree = crate::core::source::build_folder_directory_tree(root).map_err(|e| undo(e.to_string()))?;
-    let all_entries = merge_refactored_entries(existing_all_entries, &old_entries, &new_entries, false);
-    let mut reverse_dependencies = existing_reverse_dependencies;
-    if let Some(index) = reverse_dependencies.as_mut() {
-        refresh_reverse_dependency_index_after_refactor(
-            index,
-            &rewrite_source,
-            false,
-            &old_entries,
-            &new_entries,
-            &rewrite_result.changed_keys,
-            &all_entries,
-        );
-    }
-    let mut index_changes = RefactorIndexChanges::default();
-    index_changes.touched.extend(new_entries.iter().map(|entry| entry.key.clone()));
-    index_changes.touched.extend(rewrite_result.changed_keys.iter().cloned());
-    persist_refactor_indexes(root, game, &all_entries, reverse_dependencies.as_ref(), &index_changes, tx);
-
-    let mut status = format!(
-        "Copied {} tag(s), updated {} reference(s) in {} tag(s)",
-        new_entries.len(),
-        rewrite_result.references_changed,
-        rewrite_result.tags_changed
-    );
-    if !rewrite_result.failed.is_empty() {
-        let _ = write!(status, "; {} tag(s) could NOT be updated and may still reference the old path (see terminal)",
-            rewrite_result.failed.len());
-    }
-    let mut lines: Vec<_> = roots
+    let lines = roots
         .iter()
         .map(|(source, target)| {
             format!(
@@ -1346,18 +1331,22 @@ pub(in crate::app) fn copy_items_to_free_targets_in(
             )
         })
         .collect();
-    lines.extend(rewrite_failure_lines(&rewrite_result.failed));
-    Ok(Some(FolderRefactorFinished {
-        status,
-        lines,
-        tree,
-        all_entries,
-        reverse_dependencies,
-        old_to_new_keys: HashMap::new(),
-        moved: false,
-        moved_folders: Vec::new(),
-        moved_folder: None,
-    }))
+    finish_copy(
+        CopyFinish {
+            root,
+            game,
+            label,
+            rewrites: &rewrites,
+            old_entries,
+            new_entries,
+            existing_entries: existing_all_entries,
+            existing_index: existing_reverse_dependencies,
+            lines,
+        },
+        &made,
+        tx,
+    )
+    .map(Some)
 }
 
 pub(in crate::app) fn send_folder_refactor_progress(
@@ -1876,6 +1865,17 @@ pub(in crate::app) fn rewrite_references_and_dependencies(
     Ok((changed, rebuild_error))
 }
 
+/// Remove what a failed copy made and say so after `error`: "no files
+/// changed", or the paths that could not be removed.
+fn take_back_copy(error: String, made: &[PathBuf]) -> String {
+    let left = remove_made_paths(made);
+    if left.is_empty() {
+        format!("{error}; no files changed")
+    } else {
+        format!("{error}; could not remove: {}", left.join(", "))
+    }
+}
+
 /// Remove what a failed copy made, newest first, and name what could not be
 /// removed (a file locked by a virus scan, say): "no files changed" would
 /// otherwise be said over files left behind. A path already gone with the
@@ -2102,6 +2102,39 @@ mod tests {
         assert!(error.ends_with("no files changed"), "{error}");
         assert!(!made.exists(), "the first copy and the folder made for it are gone");
         assert!(blocker.is_file() && first.is_file() && second.is_file(), "nothing else is touched");
+    }
+
+    /// A quick copy finishes as a folder copy does (both go through
+    /// `finish_copy`): its terminal lines count the references it updated.
+    #[test]
+    fn a_quick_copy_reports_its_references_like_a_folder_copy() {
+        let kit = LooseKit::new("quick-copy-finish", "halo3_mcc");
+        let first = kit.write_mcc("objects\\a", "model", |_| {});
+        let roots = vec![(first.clone(), kit.root.join("copies").join("a.model"))];
+        let names = kit.names();
+        let mut snapshot = RefactorSnapshot {
+            root: &kit.root,
+            names: &names,
+            game: Some(GameId::Halo3),
+            all_entries: kit.entries().into(),
+            reverse_dependencies: None,
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let finished = copy_items_to_free_targets_in(
+            &mut snapshot,
+            &roots,
+            &super::super::folder_merge_ops::MergeContext::unreviewed(),
+            "Copying",
+            &tx,
+        )
+        .expect("the copy succeeds")
+        .expect("nothing is in the way, so the quick copy runs");
+        assert!(
+            finished.lines.iter().any(|line| line.starts_with("Updated ") && line.contains("reference(s)")),
+            "{:?}",
+            finished.lines
+        );
+        assert!(roots[0].1.is_file() && first.is_file());
     }
 
     /// A copy's rollback names what it could not remove, and treats a path
