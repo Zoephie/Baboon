@@ -512,17 +512,6 @@ pub(in crate::app) fn fixed_height_row<R>(ui: &mut Ui, height: f32, add: impl Fn
     .inner
 }
 
-impl Model {
-    /// The active kit's game, if its source says.
-    pub(in crate::app) fn source_game(&self) -> Option<GameId> {
-        self.source().and_then(|source| source.game)
-    }
-
-    pub(in crate::app) fn source_definitions_root(&self) -> Option<&std::path::Path> {
-        self.source().and_then(|source| source.source.definitions_root())
-    }
-}
-
 /// Results of a tag query (find-references / unreferenced), shown in a floating
 /// results window. Each entry is clickable to open the tag.
 pub(in crate::app) struct TagQueryResults {
