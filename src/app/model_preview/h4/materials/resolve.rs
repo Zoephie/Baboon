@@ -15,7 +15,9 @@ use super::{
     H4ScreenMaterial, H4Submit, Sampler, SamplerKind, Stage, TextureKind, elements, translate_pass,
 };
 use super::submit::HologramKind;
-use blam_tags::material::{BakedMaterial, Material, MaterialShader, bake, shader_flags};
+use blam_tags::material::{
+    BakedMaterial, BakedTexture, Material, MaterialShader, bake, shader_flags,
+};
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use std::collections::HashMap;
 use crate::app::model_preview::common::image::Image;
@@ -75,12 +77,7 @@ fn screen_material(
         }
     };
     let pixel = translate_pass(&shader.program, "", "screen", Stage::Pixel);
-    let baked = {
-        let lookup = std::cell::RefCell::new(|path: &str| bitmap_kind(reader, path, caches));
-        bake(&material, &shader.shader, &|path: &str| {
-            (lookup.borrow_mut())(path)
-        })
-    };
+    let baked = bake_material(reader, &material, &shader.shader, caches);
     caches
         .h4
         .shaders
@@ -95,19 +92,11 @@ fn screen_material(
     });
     let mut textures: Vec<Gen3Texture> = Vec::new();
     for texture in &baked.textures {
-        let Some((uniform, kind)) = texture_uniform(&pass.textures, &texture.parameter) else {
-            continue;
-        };
-        if textures.iter().any(|known| known.uniform == uniform) {
-            continue;
+        if let Some((texture, _)) =
+            baked_texture(reader, texture, &pass.textures, &textures, Frames::None)
+        {
+            textures.push(texture);
         }
-        let Some((image, texels, mips)) =
-            read_gen3_bitmap(reader, &texture.bitmap, 0, sampler_kind(*kind))
-        else {
-            continue;
-        };
-        let sampler = h4_sampler(texture);
-        textures.push(Gen3Texture::sampled(uniform, image, texels, mips, Some(sampler)));
     }
     // `set_explicit_shaders` (X360 0x82AA4FC8) submits for every phase.
     let submit = H4Submit::new(baked, 0, 0, None);
@@ -200,8 +189,72 @@ pub(super) fn sampler_kind(kind: TextureKind) -> SamplerKind {
     }
 }
 
+/// What a baked texture's sampler holds besides its first image.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Frames {
+    /// The first image alone.
+    None,
+    /// Every image as a texture array's layers, where the pass samples an
+    /// array (an effect material's).
+    Array,
+    /// Every image, where the texture's frame-index function picks one per
+    /// draw.
+    Indexed,
+}
+
+/// `texture` read for the pass sampler it names in `wanted`, with its
+/// sampler and the images `frames` asks for, and the bitmap's image count
+/// where those were read (0 otherwise). None where no sampler wants it, a
+/// texture in `known` already took that sampler, or its bitmap does not
+/// read.
+pub(super) fn baked_texture(
+    reader: &TagReader,
+    texture: &BakedTexture,
+    wanted: &[(String, TextureKind)],
+    known: &[Gen3Texture],
+    frames: Frames,
+) -> Option<(Gen3Texture, usize)> {
+    let (uniform, kind) = texture_uniform(wanted, &texture.parameter)?;
+    if known.iter().any(|known| known.uniform == uniform) {
+        return None;
+    }
+    let (image, texels, mips) =
+        read_gen3_bitmap(reader, &texture.bitmap, 0, sampler_kind(*kind))?;
+    let image_count = || {
+        let tag = reader.load(&texture.bitmap, "bitmap", *b"bitm").ok();
+        tag.as_ref()
+            .map_or(0, |tag| elements(tag.root(), "bitmaps*").len())
+    };
+    let (frames, count) = match frames {
+        // A texture array holds the bitmap's images as its layers.
+        Frames::Array if *kind == TextureKind::FlatArray => {
+            let count = image_count().max(1);
+            let layers =
+                bitmap_frames(reader, &texture.bitmap, count, SamplerKind::Texture2D, &image);
+            (layers, count)
+        }
+        Frames::Indexed if texture.frame_index_function.is_some() => {
+            let count = image_count();
+            let images = bitmap_frames(reader, &texture.bitmap, count, sampler_kind(*kind), &image);
+            (images, count)
+        }
+        _ => (Vec::new(), 0),
+    };
+    Some((
+        Gen3Texture {
+            uniform: uniform.to_owned(),
+            image,
+            texels,
+            mips,
+            sampler: Some(h4_sampler(texture)),
+            frames,
+        },
+        count,
+    ))
+}
+
 /// `material` baked over its `shader`, each bitmap's kind looked up once.
-fn bake_material(
+pub(super) fn bake_material(
     reader: &TagReader,
     material: &Material,
     shader: &MaterialShader,
@@ -390,40 +443,18 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                 .flat_map(|pass| pass.textures.iter().cloned())
                 .collect();
             for texture in &baked.textures {
-                let Some((uniform, kind)) = texture_uniform(&wanted, &texture.parameter) else {
-                    continue;
-                };
-                let uniform = uniform.to_owned();
-                if h3.textures.iter().any(|known| known.uniform == uniform) {
-                    continue;
-                }
-                let Some((image, texels, mips)) =
-                    read_gen3_bitmap(reader, &texture.bitmap, 0, sampler_kind(*kind))
+                let Some((read, count)) =
+                    baked_texture(reader, texture, &wanted, &h3.textures, Frames::Indexed)
                 else {
                     continue;
                 };
                 // A frame-index function picks among the bitmap's images per draw.
-                let frames: Vec<_> = match texture.frame_index_function {
-                    Some(function) => {
-                        let tag = reader.load(&texture.bitmap, "bitmap", *b"bitm").ok();
-                        let count = tag
-                            .as_ref()
-                            .map_or(0, |tag| elements(tag.root(), "bitmaps*").len());
-                        if count > 1 {
-                            submit_frames.push((uniform.clone(), function, count));
-                        }
-                        bitmap_frames(reader, &texture.bitmap, count, sampler_kind(*kind), &image)
-                    }
-                    None => Vec::new(),
-                };
-                h3.textures.push(Gen3Texture {
-                    uniform,
-                    image,
-                    texels,
-                    mips,
-                    sampler: Some(h4_sampler(texture)),
-                    frames,
-                });
+                if let Some(function) = texture.frame_index_function
+                    && count > 1
+                {
+                    submit_frames.push((read.uniform.clone(), function, count));
+                }
+                h3.textures.push(read);
             }
             // `c_render_active_camo` binds `globals`' distortion texture at s13.
             let camo_texture = caches

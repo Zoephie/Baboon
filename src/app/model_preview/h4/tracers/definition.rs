@@ -3,7 +3,7 @@
 use super::super::super::TagReader;
 use super::properties::{
     ANGLE_FADED, EDGE_FADED, ORIGIN_FADED, PROPERTY_NAMES, RADIANS, SORT_BIAS_STEP, TracerProperty,
-    UPLOADED_STATES,
+    UPLOADED_STATES, read_appearance_flags,
 };
 use super::{H4EffectMaterial, has_flag, resolve_h4_effect_material};
 use blam_tags::TagStruct;
@@ -12,8 +12,8 @@ use blam_tags::TagStruct;
 /// (X 0x831FC270) leaves it, but for its material.
 #[derive(Debug)]
 pub(crate) struct TracerDefinition {
-    /// `profile shape`: 0 ribbon, 1 cross, 2 n-gon, 3 horizontal, 4 vertical.
-    pub(super) shape: u32,
+    /// `profile shape`.
+    pub(super) shape: TracerShape,
     pub(super) ngon_sides: u32,
     /// The tag's appearance flags and the runtime fade bits.
     pub(super) appearance: u32,
@@ -52,14 +52,40 @@ pub(crate) struct H4TracerDefinition {
     pub(super) sort_layer: i32,
 }
 
-/// `tracerProfileShapeEnum`'s index.
-fn shape_named(name: &str) -> u32 {
-    match name {
-        "cross" => 1,
-        "n-gon" => 2,
-        "horizontal" => 3,
-        "vertical" => 4,
-        _ => 0,
+/// `tracerProfileShapeEnum`, by option name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TracerShape {
+    /// `aligned ribbon`.
+    #[default]
+    Ribbon,
+    Cross,
+    NGon,
+    Horizontal,
+    Vertical,
+}
+
+impl TracerShape {
+    /// The option named `name`; an unknown one reads as the first, a ribbon.
+    pub(super) fn named(name: &str) -> Self {
+        match name {
+            "cross" => Self::Cross,
+            "n-gon" => Self::NGon,
+            "horizontal" => Self::Horizontal,
+            "vertical" => Self::Vertical,
+            _ => Self::Ribbon,
+        }
+    }
+
+    /// The shape as the tracer shader reads it: the option's place in
+    /// `tracerProfileShapeEnum`.
+    pub(super) fn shader_index(self) -> f32 {
+        match self {
+            Self::Ribbon => 0.0,
+            Self::Cross => 1.0,
+            Self::NGon => 2.0,
+            Self::Horizontal => 3.0,
+            Self::Vertical => 4.0,
+        }
     }
 }
 
@@ -73,7 +99,7 @@ pub(super) fn read_tracer(
     let material =
         blam_tags::material::Material::from_struct(&element.descend("actual material?")?);
     let resolved = resolve_h4_effect_material(reader, &material, "tracer")
-        .map_err(|error| eprintln!("h4 tracer material: {error}"))
+        .map_err(|error| reader.note(format!("Halo 4 tracer material not drawn: {error}")))
         .ok()?;
     let mut properties = Vec::with_capacity(PROPERTY_NAMES.len());
     for name in PROPERTY_NAMES {
@@ -107,7 +133,7 @@ pub(super) fn read_tracer(
     let real = |name: &str| element.read_real(name).unwrap_or(0.0);
     let (origin_range, origin_cutoff) = (real("origin fade range"), real("origin fade cutoff"));
     let (edge_range, edge_cutoff) = (real("edge fade range"), real("edge fade cutoff"));
-    let mut appearance = element.read_int_any("appearance flags").unwrap_or(0) as u32 & 0x3F;
+    let mut appearance = read_appearance_flags(element);
     if origin_range != 0.0 || origin_cutoff != 0.0 {
         appearance |= ORIGIN_FADED;
     }
@@ -125,7 +151,7 @@ pub(super) fn read_tracer(
     let uv_tiling = vector("uv tiling").map(|tiling| if tiling == 0.0 { 1.0 } else { tiling });
     let most_profiles = (length.most() * density.most()) as i32;
     let tracer = TracerDefinition {
-        shape: shape_named(
+        shape: TracerShape::named(
             &element
                 .read_enum_option("profile shape")
                 .unwrap_or_default(),
@@ -173,9 +199,9 @@ impl TracerDefinition {
     /// n-gon one a side.
     pub(super) fn strips(&self) -> u32 {
         match self.shape {
-            1 => 2,
-            2 => self.ngon_sides,
-            _ => 1,
+            TracerShape::Cross => 2,
+            TracerShape::NGon => self.ngon_sides,
+            TracerShape::Ribbon | TracerShape::Horizontal | TracerShape::Vertical => 1,
         }
     }
 }

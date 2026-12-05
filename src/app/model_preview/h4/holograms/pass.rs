@@ -47,7 +47,9 @@ impl H4Game {
                         old.delete(gl);
                         program
                     }
-                    None => crate::app::model_preview::gl::screen::screen_program(gl, WINDOW_COPY_FRAGMENT)?,
+                    None => crate::app::model_preview::gl::program::Linked::new(
+                        crate::app::model_preview::gl::screen::screen_program(gl, WINDOW_COPY_FRAGMENT)?,
+                    ),
                 };
                 // The program lives beside its target; with no target it is
                 // deleted rather than dropped, so a failing allocation does
@@ -55,7 +57,7 @@ impl H4Game {
                 let Some(target) =
                     ColorTarget::new(gl, size, Texels::RGBA16F, Sampling::LINEAR_CLAMPED)
                 else {
-                    gl.delete_program(program);
+                    gl.delete_program(program.program);
                     return None;
                 };
                 self.pane.hologram_window = Some((program, target));
@@ -66,12 +68,13 @@ impl H4Game {
             gl.disable(glow::BLEND);
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::SCISSOR_TEST);
-            gl.use_program(Some(*program));
+            gl.use_program(Some(program.program));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(held));
-            gl.uniform_1_i32(gl.get_uniform_location(*program, "source").as_ref(), 0);
-            gl.uniform_4_f32_slice(gl.get_uniform_location(*program, "window").as_ref(), &window);
-            gl.uniform_2_f32(gl.get_uniform_location(*program, "size").as_ref(), size[0] as f32, size[1] as f32);
+            // Each looked up once for the program's life (`Linked`).
+            gl.uniform_1_i32(program.location(gl, "source").as_ref(), 0);
+            gl.uniform_4_f32_slice(program.location(gl, "window").as_ref(), &window);
+            gl.uniform_2_f32(program.location(gl, "size").as_ref(), size[0] as f32, size[1] as f32);
             gl.bind_vertex_array(Some(vertices));
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
@@ -415,35 +418,34 @@ impl H4Game {
         } = screen;
         unsafe {
             let holograms = self.pane.surfaces.as_mut().expect("the hologram surfaces");
-            if !uploaded_from(holograms.uploaded.as_ref().map(|(known, _)| known), post) {
-                for texture in holograms
-                    .uploaded
-                    .take()
-                    .into_iter()
-                    .flat_map(|(_, maps)| maps)
-                    .flat_map(HashMap::into_values)
-                {
-                    gl.delete_texture(texture);
-                }
-                let mut maps = [HashMap::new(), HashMap::new()];
-                for (map, screen) in maps.iter_mut().zip([&post.combine, &post.composite]) {
-                    for texture in &screen.textures {
-                        if let Some(uploaded) = upload_image_linear(
-                            gl,
-                            &texture.image,
-                            texture.texels,
-                            texture.mips.as_deref(),
-                            texture.sampler,
-                        ) {
-                            map.insert(texture.uniform.clone(), uploaded);
+            holograms.uploaded.get_or_upload(
+                Some(post),
+                |post| {
+                    let mut maps = [HashMap::new(), HashMap::new()];
+                    for (map, screen) in maps.iter_mut().zip([&post.combine, &post.composite]) {
+                        for texture in &screen.textures {
+                            if let Some(uploaded) = upload_image_linear(
+                                gl,
+                                &texture.image,
+                                texture.texels,
+                                texture.mips.as_deref(),
+                                texture.sampler,
+                            ) {
+                                map.insert(texture.uniform.clone(), uploaded);
+                            }
                         }
                     }
-                }
-                holograms.uploaded = Some((post.clone(), maps));
-            }
+                    maps
+                },
+                |old| {
+                    for texture in old.into_iter().flat_map(HashMap::into_values) {
+                        gl.delete_texture(texture);
+                    }
+                },
+            );
             // This material's own bitmaps, borrowed for the draw.
             let which = usize::from(std::ptr::eq(material, &post.composite));
-            let uploaded = holograms.uploaded.as_ref().map(|(_, maps)| &maps[which]);
+            let uploaded = holograms.uploaded.get().map(|maps| &maps[which]);
             let pass: &Arc<Gen3Pass> = &material.pass;
             state.with_program(core, gl, pass, |state, this, program| {
                 gl.use_program(Some(program.program));
@@ -509,10 +511,4 @@ pub(in crate::app::model_preview) struct ScreenPass<'a> {
     pub(in crate::app::model_preview) owner: u8,
     pub(in crate::app::model_preview) engine: &'a [(&'a str, Gen3Value)],
     pub(in crate::app::model_preview) targets: &'a [(&'a str, Option<glow::NativeTexture>)],
-}
-
-/// Whether the uploaded bitmaps are `post`'s: the same post, not one equal to
-/// it, since another load's can differ after an edit.
-pub(super) fn uploaded_from<T>(held: Option<&Arc<T>>, post: &Arc<T>) -> bool {
-    held.is_some_and(|held| Arc::ptr_eq(held, post))
 }

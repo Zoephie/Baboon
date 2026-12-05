@@ -7,6 +7,7 @@
 
 use eframe::glow::{self, HasContext};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::super::super::common::image::Image;
 use super::super::super::gen3::shaders::{Gen3Pass, Gen3Value, Gen3Values};
@@ -86,10 +87,14 @@ pub(in crate::app::model_preview) struct MaterialValues<'a> {
 /// by material and sampler, and the buffer the states go through.
 #[derive(Default)]
 pub(in crate::app::model_preview) struct H4EffectGl {
-    programs: HashMap<usize, Option<Linked>>,
-    /// By material, then by sampler name, so a draw looks one up by `&str`
-    /// without building a key.
-    textures: HashMap<usize, HashMap<String, Option<glow::NativeTexture>>>,
+    /// By the pass's address, each entry holding the pass itself: the held
+    /// `Arc` keeps that address from being reused by another pass after a
+    /// reload while the program is still cached.
+    programs: HashMap<usize, (Arc<Gen3Pass>, Option<Linked>)>,
+    /// By material ([`H4EffectMaterial::id`], handed out once per resolve,
+    /// so never reused), then by sampler name, so a draw looks one up by
+    /// `&str` without building a key.
+    textures: HashMap<u64, HashMap<String, Option<glow::NativeTexture>>>,
     buffer: Option<(glow::NativeBuffer, glow::NativeTexture)>,
     /// `mesh_vertices`: a particle model's strip, 20 bytes a vertex.
     mesh: Option<(glow::NativeBuffer, glow::NativeTexture)>,
@@ -98,6 +103,9 @@ pub(in crate::app::model_preview) struct H4EffectGl {
     /// map did not upload, made the first time a draw binds textures (the
     /// 2D one is the renderer's placeholder).
     fallbacks: Option<SamplerFallbacks>,
+    /// Why a pass did not link, once each, for the panel's notes
+    /// ([`Self::failures`]): its effect draws nothing.
+    failures: Vec<String>,
 }
 
 impl H4EffectGl {
@@ -106,19 +114,27 @@ impl H4EffectGl {
     /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn clear(&mut self, gl: &glow::Context) {
         unsafe {
-            for linked in self.programs.drain().filter_map(|(_, known)| known) {
+            for linked in self.programs.drain().filter_map(|(_, (_, known))| known) {
                 gl.delete_program(linked.program);
             }
             let textures = self.textures.drain().flat_map(|(_, by_name)| by_name.into_values());
             for texture in textures.flatten() {
                 gl.delete_texture(texture);
             }
+            self.failures.clear();
             if let Some(made) = self.fallbacks.take() {
                 for texture in [made.cube, made.volume, made.array].into_iter().flatten() {
                     gl.delete_texture(texture);
                 }
             }
         }
+    }
+
+    /// Why each pass that did not link failed, since the slot's geometry
+    /// came: the renderer notes them every frame, as the effects stay
+    /// missing.
+    pub(in crate::app::model_preview) fn failures(&self) -> &[String] {
+        &self.failures
     }
 
     /// The fallbacks for every sampler kind: `placeholder` for a 2D map, a
@@ -153,20 +169,27 @@ impl H4EffectGl {
     unsafe fn program(
         &mut self,
         gl: &glow::Context,
-        pass: &Gen3Pass,
+        pass: &Arc<Gen3Pass>,
     ) -> Option<glow::NativeProgram> {
-        let key = pass as *const Gen3Pass as usize;
-        if let Some(known) = self.programs.get(&key) {
+        let key = Arc::as_ptr(pass) as usize;
+        if let Some((_, known)) = self.programs.get(&key) {
             return known.as_ref().map(|linked| linked.program);
         }
         let stages = [
             (glow::VERTEX_SHADER, pass.vertex.as_str()),
             (glow::FRAGMENT_SHADER, pass.pixel.as_str()),
         ];
-        let linked = unsafe { super::super::super::gl::link::link(gl, &stages, &[]) }
-            .map_err(|error| eprintln!("h4 effect program: {error}"))
-            .ok();
-        self.programs.insert(key, linked.map(Linked::new));
+        let linked = match unsafe { super::super::super::gl::link::link(gl, &stages, &[]) } {
+            Ok(linked) => Some(linked),
+            Err(error) => {
+                let note = format!("a Halo 4 effect pass did not link: {error}");
+                if !self.failures.contains(&note) {
+                    self.failures.push(note);
+                }
+                None
+            }
+        };
+        self.programs.insert(key, (Arc::clone(pass), linked.map(Linked::new)));
         linked
     }
 
@@ -203,8 +226,10 @@ impl H4EffectGl {
         pass: &Gen3Pass,
         name: &str,
     ) -> Option<glow::NativeUniformLocation> {
+        // Only a pass `program` cached is found, and that entry holds the
+        // pass, so its address names no other pass.
         let key = pass as *const Gen3Pass as usize;
-        unsafe { self.programs.get(&key)?.as_ref()?.location(gl, name) }
+        unsafe { self.programs.get(&key)?.1.as_ref()?.location(gl, name) }
     }
 
     /// A sampler's bitmap: a texture array of all its images where the pass
@@ -220,7 +245,7 @@ impl H4EffectGl {
         uniform: &str,
         kind: &TextureKind,
     ) -> Option<glow::NativeTexture> {
-        let key = material as *const H4EffectMaterial as usize;
+        let key = material.id;
         if let Some(known) = self.textures.get(&key).and_then(|by_name| by_name.get(uniform)) {
             return *known;
         }
@@ -416,6 +441,95 @@ impl H4EffectGl {
             gl.enable(glow::BLEND);
             gl.blend_equation(glow::FUNC_ADD);
         }
+    }
+}
+
+/// `k_maxRowsPerInstance` and `k_maxRowsPerStrip`: the rows of a tracer's or
+/// light volume's strip.
+pub(in crate::app::model_preview) const ROWS_PER_STRIP: usize = 8;
+
+/// A tracer's or light volume's strip rows: its profiles fill the buffer in
+/// strip order, so row `n` of the strip is buffer row `n`.
+pub(in crate::app::model_preview) fn strip_rows() -> [f32; ROWS_PER_STRIP] {
+    std::array::from_fn(|row| row as f32)
+}
+
+/// What a state-strip effect (a tracer, a light volume) draws: its packed
+/// states, its overall state's uniform and the members `each_member` hands
+/// over in `SetMaterialState`'s order, its strip's uniform and that
+/// strip's first row, and its instanced triangle strip.
+pub(in crate::app::model_preview) struct StateEffect<'a, const WORDS: usize> {
+    pub(in crate::app::model_preview) states: EffectStates<'a, WORDS>,
+    pub(in crate::app::model_preview) overall: &'a str,
+    pub(in crate::app::model_preview) each_member: &'a dyn Fn(&mut dyn FnMut(&'static str, &[f32])),
+    pub(in crate::app::model_preview) strip: [&'a str; 2],
+    pub(in crate::app::model_preview) vertices: i32,
+    pub(in crate::app::model_preview) instances: i32,
+}
+
+/// Draw a state-strip effect through `material` into the bound light
+/// target: begin, bind its states and maps, then each of the pass's
+/// uniforms in order (the overall state, the strip, then what `own` sets of
+/// the effect's own, else what every effect gives), draw, and end. A pass
+/// that does not bind ends as a drawn one does.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
+pub(in crate::app::model_preview) unsafe fn draw_state_effect<const WORDS: usize>(
+    cx: &mut H4EffectCx<'_>,
+    material: &H4EffectMaterial,
+    effect: StateEffect<'_, WORDS>,
+    mut own: impl FnMut(&glow::Context, &mut H4EffectGl, &Gen3Pass, &str) -> bool,
+) {
+    let H4EffectCx {
+        gl,
+        ref mut state,
+        frame,
+        depth,
+        size,
+        placeholder,
+        object,
+    } = *cx;
+    let pass = &*material.pass;
+    unsafe {
+        if state.begin(gl, material).is_none() {
+            return;
+        }
+        if state
+            .bind_textures(gl, material, effect.states, None, depth, placeholder)
+            .is_none()
+        {
+            // `begin` has set the effect's blend, mask and culling: put them
+            // back as a drawn one does, as the particle pass does.
+            state.end(gl);
+            return;
+        }
+        let functions = material_functions(frame, material, object);
+        let [strip, first_row] = effect.strip;
+        for (name, ty) in &pass.uniforms {
+            match name.as_str() {
+                name if name == effect.overall => {
+                    (effect.each_member)(&mut |member, value| {
+                        state.set_floats(gl, pass, member, value);
+                    });
+                }
+                name if name == strip => {
+                    let location = state.location(gl, pass, first_row);
+                    gl.uniform_1_f32_slice(location.as_ref(), &strip_rows());
+                }
+                name if own(gl, state, pass, name) => {}
+                _ => {
+                    if state.location(gl, pass, name).is_none() && !matches!(ty, Type::Named(_)) {
+                        continue;
+                    }
+                    let values = MaterialValues { material, functions: &functions };
+                    state.set_shared_uniform(gl, frame, values, name, ty, size);
+                }
+            }
+        }
+        gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, effect.vertices, effect.instances);
+        state.end(gl);
     }
 }
 

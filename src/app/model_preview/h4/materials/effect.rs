@@ -1,14 +1,10 @@
 //! An effect's material: its shader resolved for the effect passes.
 
-use super::super::super::gen3::materials::read_gen3_bitmap;
 use super::super::super::{ResolveCaches, TagReader};
-use super::options::{ENTRY_DEFAULT, bitmap_kind, h4_sampler, read_shader};
-use super::resolve::{sampler_kind, texture_uniform};
-use super::{
-    Gen3Pass, Gen3Texture, H4Submit, SamplerKind, Stage, TextureKind, elements,
-    translate_pass,
-};
-use blam_tags::material::{Material, bake};
+use super::options::{ENTRY_DEFAULT, read_shader};
+use super::resolve::{Frames, bake_material, baked_texture};
+use super::{Gen3Pass, Gen3Texture, H4Submit, Stage, translate_pass};
+use blam_tags::material::Material;
 use std::sync::Arc;
 
 /// An effect's `material` (a particle's, tracer's or light volume's embedded
@@ -16,6 +12,10 @@ use std::sync::Arc;
 /// of the shader's `_default` technique (`particle_techniques.fxh`).
 #[derive(Debug)]
 pub(crate) struct H4EffectMaterial {
+    /// Handed out once per resolve and never reused, so the slot's effect
+    /// GL can key this material's uploads by it across reloads (an address
+    /// can come back for another material).
+    pub(crate) id: u64,
     pub(crate) pass: Arc<Gen3Pass>,
     pub(crate) submit: H4Submit,
     pub(crate) values: crate::app::model_preview::gen3::shaders::Gen3Values,
@@ -45,6 +45,12 @@ impl H4EffectMaterial {
     }
 }
 
+/// A fresh [`H4EffectMaterial::id`]: never one handed out before.
+fn next_material_id() -> u64 {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Bake `material` and translate its `_default` technique's `vertex_pass`
 /// with its `_default` pixel shader.
 pub(in crate::app::model_preview) fn resolve_h4_effect_material(
@@ -66,12 +72,7 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
         super::shaders::rewire_depth_fade(&mut pass)?;
     }
     let pass = Arc::new(pass);
-    let baked = {
-        let lookup = std::cell::RefCell::new(|path: &str| bitmap_kind(reader, path, caches));
-        bake(material, &shader.shader, &|path: &str| {
-            (lookup.borrow_mut())(path)
-        })
-    };
+    let baked = bake_material(reader, material, &shader.shader, caches);
     // A parameter's value: the material's, else the shader's default.
     let mut reals = std::collections::BTreeMap::new();
     let mut bools = std::collections::BTreeMap::new();
@@ -82,42 +83,11 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
     }
     let mut textures: Vec<Gen3Texture> = Vec::new();
     for texture in &baked.textures {
-        let Some((uniform, kind)) = texture_uniform(&pass.textures, &texture.parameter) else {
-            continue;
-        };
-        if textures.iter().any(|known| known.uniform == uniform) {
-            continue;
+        if let Some((texture, _)) =
+            baked_texture(reader, texture, &pass.textures, &textures, Frames::Array)
+        {
+            textures.push(texture);
         }
-        let Some((image, texels, mips)) =
-            read_gen3_bitmap(reader, &texture.bitmap, 0, sampler_kind(*kind))
-        else {
-            continue;
-        };
-        // A texture array holds the bitmap's images as its layers.
-        let frames = if *kind == TextureKind::FlatArray {
-            let tag = reader.load(&texture.bitmap, "bitmap", *b"bitm").ok();
-            let count = tag
-                .as_ref()
-                .map_or(1, |tag| elements(tag.root(), "bitmaps*").len().max(1));
-            super::resolve::bitmap_frames(
-                reader,
-                &texture.bitmap,
-                count,
-                SamplerKind::Texture2D,
-                &image,
-            )
-        } else {
-            Vec::new()
-        };
-        let sampler = h4_sampler(texture);
-        textures.push(Gen3Texture {
-            uniform: uniform.to_owned(),
-            image,
-            texels,
-            mips,
-            sampler: Some(sampler),
-            frames,
-        });
     }
     let first_bitmap = baked
         .textures
@@ -127,6 +97,7 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
     let blend_mode = baked.alpha_blend_mode;
     let submit = H4Submit::new(baked, ENTRY_DEFAULT, ENTRY_DEFAULT, None);
     Ok(H4EffectMaterial {
+        id: next_material_id(),
         pass,
         values: submit.baked_values(),
         submit,
@@ -136,4 +107,18 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
         reals,
         bools,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// Each resolve's material gets an id no other material had, so the
+    /// slot's effect GL never takes a reloaded material's uploads for an
+    /// earlier one's, as an address it reused could (WP17a-33).
+    #[test]
+    fn material_ids_are_never_reused() {
+        let ids: Vec<u64> = (0..64).map(|_| super::next_material_id()).collect();
+        let distinct: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len());
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+    }
 }

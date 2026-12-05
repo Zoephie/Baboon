@@ -198,7 +198,7 @@ pub(in crate::app::model_preview) struct ModelGpuSlot {
     /// the slot follows.
     pub(in crate::app::model_preview) uploads: u64,
     /// Per batch, where its transparent passes sort from.
-    pub(in crate::app::model_preview) sort_points: Vec<[f32; 3]>,
+    pub(in crate::app::model_preview) sort_points: Vec<([f32; 3], Option<usize>)>,
     /// The vertices [`Self::rewrite_vertices`] sends, kept so a moving
     /// sheet does not allocate them every frame.
     cloth_vertices: Vec<RenderModelPreviewVertex>,
@@ -215,9 +215,13 @@ pub(in crate::app::model_preview) struct ModelGpuSlot {
     /// the slots' maps, and the DX9 passes'.
     slot_pool: TexturePool<(usize, bool, bool), Arc<Vec<u8>>>,
     pass_pool: TexturePool<usize, Arc<super::super::common::image::Image>>,
-    /// Halo 3's and Halo 4's lens flares: per flare, then per image, of
-    /// `flare_geometry`.
-    pub(in crate::app::model_preview) flare_textures: Vec<Vec<Option<glow::NativeTexture>>>,
+    /// Halo 3's and Halo 4's lens flares of `flare_geometry`: per distinct
+    /// flare, then per image, each uploaded once however many markers it is
+    /// on. [`Self::flare_images`] finds a flare instance's.
+    flare_textures: Vec<Vec<Option<glow::NativeTexture>>>,
+    /// Each flare instance's entry in `flare_textures`: the gen3 flares,
+    /// then the game's own.
+    flare_texture_of: Vec<usize>,
     pub(in crate::app::model_preview) gen3_textures: gen3::pipeline::Gen3SlotTextures,
     pub(in crate::app::model_preview) flare_geometry: Option<u64>,
     /// Halo 3's, ODST's, Reach's and Halo 4's flares' occlusion queries, by
@@ -320,6 +324,7 @@ impl ModelGpuSlot {
                 slot_pool: TexturePool::default(),
                 pass_pool: TexturePool::default(),
                 flare_textures: Vec::new(),
+                flare_texture_of: Vec::new(),
                 gen3_textures: Default::default(),
                 flare_geometry: None,
                 flare_occlusion: Default::default(),
@@ -379,6 +384,7 @@ impl ModelGpuSlot {
         self.mesh_id = None;
         self.uploaded_textures = None;
         self.flare_geometry = None;
+        self.flare_texture_of = Vec::new();
         self.grid_built = false;
         self.grid_vertex_count = 0;
         self.grid_axis_start = 0;
@@ -509,19 +515,24 @@ impl ModelGpuSlot {
             // Another geometry's flares are other flares.
             self.flare_occlusion
                 .clear(&mut super::super::gl::occlusion::GlQueries::new(gl));
-            self.flare_textures = frame
-                .preview
-                .gen3
-                .flares
-                .iter()
-                .map(|at| {
+            // A flare on many markers is one flare: uploaded once (its
+            // bitmap's image is the one `Arc` each instance holds).
+            let (mut textures, mut taken) = crate::app::model_preview::gl::upload::upload_distinct(
+                &frame.preview.gen3.flares,
+                |at| Arc::as_ptr(&at.bitmap().0) as usize,
+                |at| {
                     let (image, texels, mips) = at.bitmap();
                     vec![crate::app::model_preview::gl::texture::upload_image_linear(
                         gl, image, *texels, mips.as_deref(), None,
                     )]
-                })
-                .chain(super::game::game_flare_images(gl, frame))
-                .collect();
+                },
+            );
+            let (game_textures, game_taken) = super::game::game_flare_images(gl, frame);
+            let offset = textures.len();
+            textures.extend(game_textures);
+            taken.extend(game_taken.into_iter().map(|at| offset + at));
+            self.flare_textures = textures;
+            self.flare_texture_of = taken;
             for texture in self.antenna_textures.drain(..).flatten() {
                 gl.delete_texture(texture);
             }
@@ -563,6 +574,16 @@ impl ModelGpuSlot {
                 .collect();
             self.flare_geometry = Some(frame.geometry_id);
         }
+    }
+
+    /// The images flare instance `index` draws (the gen3 flares first, then
+    /// the game's own), shared with every instance of the same flare.
+    pub(in crate::app::model_preview) fn flare_images(
+        &self,
+        index: usize,
+    ) -> Option<&[Option<glow::NativeTexture>]> {
+        let at = *self.flare_texture_of.get(index)?;
+        self.flare_textures.get(at).map(Vec::as_slice)
     }
 
     /// How many models the slot has taken.

@@ -143,7 +143,7 @@ impl ScreenChain {
     ) -> ChainRun {
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let scope = PostScope::capture(gl);
+            let scope = PostScope::capture(super::current::CurrentGl::assume_current(gl));
             chain_state(self.program.program, vertex_array).apply(gl);
             gl.uniform_1_i32(self.uniform(gl, "source").as_ref(), 0);
             gl.uniform_1_i32(self.uniform(gl, "added").as_ref(), 1);
@@ -288,7 +288,7 @@ impl ScreenChain {
                 gl.tex_parameter_i32(glow::TEXTURE_2D, name, glow::NEAREST as i32);
             }
             gl.bind_texture(glow::TEXTURE_2D, None);
-            run.scope.restore(gl);
+            run.scope.restore(super::current::CurrentGl::assume_current(gl));
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(scene));
         }
     }

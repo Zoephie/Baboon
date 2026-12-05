@@ -19,10 +19,34 @@ pub(super) const EDGE_FADED: u32 = 1 << 7;
 
 pub(super) const ANGLE_FADED: u32 = 1 << 9;
 
+/// `tracerAppearanceFlags`: `profile opacity from scale a`.
+pub(super) const OPACITY_FROM_SCALE_A: u32 = 1 << 2;
+
 /// `tracerAppearanceFlags`: `random u offset`, `random v offset`.
 pub(super) const RANDOM_U_OFFSET: u32 = 1 << 3;
 
 pub(super) const RANDOM_V_OFFSET: u32 = 1 << 4;
+
+/// `tracerAppearanceFlags`' options by name, each with the bit the tracer
+/// shader and the trail read it at: the game packs the tag's word as it
+/// stands, so a flag's bit is its option's place.
+pub(super) const APPEARANCE_FLAGS: [(&str, u32); 6] = [
+    ("tint from lightmap", 1 << 0),
+    ("double-sided", 1 << 1),
+    ("profile opacity from scale a", OPACITY_FROM_SCALE_A),
+    ("random u offset", RANDOM_U_OFFSET),
+    ("random v offset", RANDOM_V_OFFSET),
+    ("can render low res", 1 << 5),
+];
+
+/// A tracer's `appearance flags`, each read by name and packed into the
+/// shader's word in one place (the runtime fade bits go on after).
+pub(super) fn read_appearance_flags(element: blam_tags::TagStruct<'_>) -> u32 {
+    APPEARANCE_FLAGS
+        .iter()
+        .filter(|(name, _)| super::has_flag(element, "appearance flags", name))
+        .fold(0, |packed, (_, bit)| packed | bit)
+}
 
 /// `tracerStateInputEnum`, by index; `profile random` and `tracer random`
 /// never reach the card, the postprocess swapping each for a seed.

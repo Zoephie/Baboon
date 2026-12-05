@@ -67,7 +67,12 @@ pub(in crate::app::model_preview) fn read_reach_light_passes(
         ];
         preview.reach.light_passes = files
             .iter()
-            .map(|file| sources.reach_light_pass(file).ok())
+            .map(|file| {
+                sources
+                    .reach_light_pass(file)
+                    .map_err(|error| reader.note(format!("Reach {file} not translated: {error}")))
+                    .ok()
+            })
             .collect();
     }
 }

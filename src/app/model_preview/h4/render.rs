@@ -19,6 +19,17 @@ use super::holograms::{HologramPicture, draws_as_hologram};
 use crate::app::model_preview::common::sprites::layered_distance;
 use crate::app::model_preview::particles::{LiveFrame, SimFrame};
 
+/// [`H4Game::flare_geometry`]: the reflections' vertex array and buffer,
+/// laid out once for the pass and program that last drew them.
+pub(super) struct FlareGeometry {
+    pub(super) vertex_array: glow::NativeVertexArray,
+    pub(super) buffer: glow::NativeBuffer,
+    pub(super) laid_out_for: Option<(
+        std::sync::Arc<super::super::gen3::shaders::Gen3Pass>,
+        glow::NativeProgram,
+    )>,
+}
+
 /// Halo 4's hooks, and what it carries through a frame: the holograms and
 /// their picture, the camo and what it draws over, and the shadow mask.
 #[derive(Default)]
@@ -32,8 +43,10 @@ pub(in crate::app::model_preview) struct H4Game {
     panes: SlotSurfaces<H4Pane>,
     /// The final composite's program.
     pub(super) composite_program: Option<crate::app::model_preview::gl::program::Linked>,
-    /// The corners the flare reflections draw from.
-    pub(super) flare_geometry: Option<(glow::NativeVertexArray, glow::NativeBuffer)>,
+    /// The corners the flare reflections draw from, and the pass and
+    /// program whose attributes the vertex array is laid out for (the pass
+    /// held, so its address is not another's after a reload).
+    pub(super) flare_geometry: Option<FlareGeometry>,
     holograms: Vec<Gen3Batch>,
     hologram: Option<HologramPicture>,
     camo: Option<H4CamoDraw>,
@@ -63,15 +76,18 @@ pub(in crate::app::model_preview) struct H4Pane {
     pub(super) held_hologram_bloom: Option<glow::NativeTexture>,
     /// A held draw's window of `held_hologram_bloom`, at its size, and the
     /// program that copies it.
-    pub(super) hologram_window: Option<(glow::NativeProgram, crate::app::model_preview::gl::target::ColorTarget)>,
+    pub(super) hologram_window: Option<(
+        crate::app::model_preview::gl::program::Linked,
+        crate::app::model_preview::gl::target::ColorTarget,
+    )>,
     /// The colour grading lookup and the image it was uploaded from. Holding
     /// the image keeps its address from going to a later preview's, so a new
     /// load always uploads its own. A failed upload keeps its image with no
     /// texture, so it is not tried again every frame.
-    pub(super) grading: Option<(
-        std::sync::Arc<super::super::common::image::Image>,
+    pub(super) grading: crate::app::model_preview::gl::upload::ArcKeyed<
+        super::super::common::image::Image,
         Option<glow::NativeTexture>,
-    )>,
+    >,
 }
 
 impl H4Game {
@@ -218,6 +234,13 @@ impl Gen3Game for H4Game {
     }
 
     unsafe fn late_sprites(&mut self, cx: &mut Gen3Cx<'_>) {
+        // The effects that did not link, said each frame they stay missing.
+        let uploads = cx.core.slot_uploads(cx.slot);
+        if let Some(h4) = self.slots.current(cx.slot, uploads) {
+            for failure in h4.effects.failures() {
+                cx.core.note(failure.clone());
+            }
+        }
         unsafe { self.draw_flares(cx.core, cx.state, cx.gl, cx.frame, cx.slot) }
     }
 

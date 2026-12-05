@@ -10,7 +10,7 @@ use super::super::dx9::passes::{
 use super::super::dx9::stage::Dx9VertexStage;
 use super::super::gl::buffer::model_draw_range;
 use super::super::gl::pass_state::{PassState, TextureUnit};
-use super::super::gl::program::Linked;
+use super::super::gl::program::{Linked, LocationTable};
 use super::super::gl::scope::PostScope;
 use super::super::gl::target::SceneTarget;
 use super::super::load::has_vertex_stream;
@@ -221,10 +221,15 @@ pub(in crate::app::model_preview) fn dx9_passes_done_state(
         .active_texture(TextureUnit(0))
 }
 
-/// Where a batch sorts from. The game keys a part by the depth of its rigid
-/// node, and a skinned part by node 0, so skinned parts keep their order among
-/// themselves: they all share one point here, and the sort is stable.
-pub(in crate::app::model_preview) fn sort_points(preview: &RenderModelPreview) -> Vec<[f32; 3]> {
+/// Where a batch sorts from, in the rest pose, and the node that carries it:
+/// a rigid part (every vertex on one node, unblended) from its vertices'
+/// centre, carried by that node as the model animates; a skinned part from
+/// the whole model's centre, carried by none, so skinned parts all share one
+/// point and keep their order among themselves (the sort is stable).
+/// [`draw_order`] poses each by the frame's bones.
+pub(in crate::app::model_preview) fn sort_points(
+    preview: &RenderModelPreview,
+) -> Vec<([f32; 3], Option<usize>)> {
     let center = preview.vertices.iter().fold([0.0f32; 3], |sum, vertex| {
         std::array::from_fn(|axis| sum[axis] + vertex.position[axis])
     });
@@ -245,7 +250,7 @@ pub(in crate::app::model_preview) fn sort_points(preview: &RenderModelPreview) -
                 })
             });
             if !rigid || indices.is_empty() {
-                return center;
+                return (center, None);
             }
             let sum = indices
                 .iter()
@@ -253,19 +258,39 @@ pub(in crate::app::model_preview) fn sort_points(preview: &RenderModelPreview) -
                 .fold([0.0f32; 3], |sum, vertex| {
                     std::array::from_fn(|axis| sum[axis] + vertex.position[axis])
                 });
-            sum.map(|sum| sum / indices.len() as f32)
+            let node = indices
+                .first()
+                .and_then(vertex)
+                .map(|first| first.node_indices[0].max(0.0) as usize);
+            (sum.map(|sum| sum / indices.len() as f32), node)
         })
         .collect()
+}
+
+/// A [`sort_points`] point where `bones` pose it: a rigid part's moved with
+/// its node, as the CE sort poses its own (`ce::draw::transparents`); a
+/// skinned part's, or any without bones, as it rests.
+pub(in crate::app::model_preview) fn posed_sort_point(
+    (point, node): ([f32; 3], Option<usize>),
+    bones: Option<&[[f32; 4]]>,
+) -> [f32; 3] {
+    match node {
+        Some(node) => crate::app::model_preview::common::view::posed_on(node, point, [0.0; 3], bones).0,
+        None => point,
+    }
 }
 
 /// Visible batches farthest first; the eye looks along +Y in view space.
 pub(in crate::app::model_preview) fn draw_order(
     frame: &ModelGpuFrame,
-    points: &[[f32; 3]],
+    points: &[([f32; 3], Option<usize>)],
 ) -> Vec<usize> {
     let camera = &frame.camera;
+    let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
     let depth = |index: usize| {
-        let point = points.get(index).copied().unwrap_or(camera.center);
+        let point = points
+            .get(index)
+            .map_or(camera.center, |&point| posed_sort_point(point, bones));
         let offset = std::array::from_fn(|axis| point[axis] - camera.center[axis]);
         rotate_view_vector(camera.yaw, camera.pitch, offset)[1]
     };
@@ -460,7 +485,7 @@ impl RenderCore {
             return;
         }
         unsafe {
-            let state = PostScope::capture(gl);
+            let state = PostScope::capture(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
             let size = state.size();
             let wanted = (size, self.frame_texels);
             if self
@@ -505,7 +530,7 @@ impl RenderCore {
                 self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::Texaccum, None, own);
                 self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::LightAlbedo, None, own);
             }
-            state.restore(gl);
+            state.restore(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
         }
     }
 
@@ -683,7 +708,10 @@ impl RenderCore {
                             .active_texture(TextureUnit(texture.slot))
                             .bind_texture(target, bound);
                         // A sampler the program compiled away keeps its unit unset.
-                        let location = program.location(gl, &format!("s{}", texture.slot));
+                        let slot = texture.slot;
+                        let location = program.indexed_location(gl, LocationTable::Sampler, slot as usize, |gl, program| {
+                            gl.get_uniform_location(program, &format!("s{slot}"))
+                        });
                         match location {
                             Some(location) => {
                                 state.uniform_1_i32(Some(location), texture.slot as i32)
@@ -692,23 +720,7 @@ impl RenderCore {
                         }
                         .apply(gl);
                     }
-                    // A Halo 2 decorator's fade, with the Distance card's on:
-                    // `SCALE = clamp(3 − distance · k, 0, 1)` (`c53`).
-                    if let Some(rate) = frame.preview.h2.decorator_fade.get(&batch_index)
-                        && matches!(pass.stage, Dx9VertexStage::Decorator(_))
-                        && frame.preview.decorators.as_ref().is_some_and(|set| set.layout.fade)
-                    {
-                        let location = program.location(gl, "c[53]");
-                        gl.uniform_4_f32(location.as_ref(), *rate, 3.0, 0.0, 1.0);
-                    }
-                    // A Halo 2 decorator model's placement: its own constants.
-                    if let Some(rigid) = frame.preview.h2.decorator_rigid.get(&batch_index)
-                        && matches!(pass.stage, Dx9VertexStage::Decorator(_))
-                    {
-                        let at = crate::app::model_preview::decorators::HALO_2_RIGID_CONSTANTS;
-                        let location = program.location(gl, &format!("c[{at}]"));
-                        gl.uniform_4_f32_slice(location.as_ref(), rigid.as_flattened());
-                    }
+                    own.bind_own_batch(gl, frame, batch_index, &program, pass);
                     dx9_pass_state(pass).apply(gl);
                     gl.draw_elements(
                         glow::TRIANGLES,
@@ -736,19 +748,7 @@ impl RenderCore {
         let Dx9LayerDraw { frame, eye, light, own } = layer;
         unsafe {
             own.bind_own_lights(gl, frame, material, program, pass);
-            if matches!(pass.stage, Dx9VertexStage::Decorator(_)) {
-                let constants = crate::app::model_preview::decorators::halo_2_vertex_constants(frame);
-                let location = program.location(gl, "c");
-                gl.uniform_4_f32_slice(location.as_ref(), constants.as_flattened());
-            }
-            if let (Dx9VertexStage::DetailObject(_), Some(set)) = (pass.stage, frame.preview.decorators.as_ref())
-                && let Some(collection) = &set.halo_ce
-            {
-                let constants =
-                    crate::app::model_preview::decorators::halo_ce_vertex_constants(frame, collection, set.layout.fade);
-                let location = program.location(gl, "c");
-                gl.uniform_4_f32_slice(location.as_ref(), constants.as_flattened());
-            }
+            own.bind_own_stage(gl, frame, program, pass);
             if matches!(
                 pass.stage,
                 Dx9VertexStage::ShadowCaster | Dx9VertexStage::ShadowMask
@@ -889,9 +889,11 @@ impl RenderCore {
                         }
                     }
                 }
-                let location = program.location(gl, &format!("c{register}"));
-                let location =
-                    location.or_else(|| program.location(gl, &format!("ce_registers[{register}]")));
+                // Named once per program and register, not every frame.
+                let location = program.indexed_location(gl, LocationTable::Constant, *register as usize, |gl, program| {
+                    gl.get_uniform_location(program, &format!("c{register}"))
+                        .or_else(|| own.own_register_location(gl, program, *register))
+                });
                 gl.uniform_4_f32_slice(location.as_ref(), &value);
             }
             if let Some(light) = light {

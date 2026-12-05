@@ -67,8 +67,12 @@ pub(in crate::app::model_preview) fn resolve_caches(source: &TagSource) -> Resol
 /// own textures, not the batch. The worker would catch the panic anyway; catching
 /// it here is what keeps the other materials on screen and names the one that
 /// failed.
+///
+/// What a deep reader left out of this material (`TagReader::note`, such as
+/// a camo pass that could not be rewritten) joins its error, so the panel
+/// names the material it belongs to.
 fn guarded_resolve(reader: &TagReader, material: &RenderModelPreviewMaterial, caches: &mut ResolveCaches) -> MaterialTextures {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolve_one_material(reader, material, caches)))
+    let mut textures = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolve_one_material(reader, material, caches)))
         .unwrap_or_else(|panic| {
             // Any reader can crash here, not only on names this build does
             // not know (a bad register in a material shader did), so the
@@ -77,7 +81,14 @@ fn guarded_resolve(reader: &TagReader, material: &RenderModelPreviewMaterial, ca
                 "reading this shader crashed: {}",
                 crate::app::shell::worker::panic_detail(panic.as_ref())
             ))
-        })
+        });
+    let notes = reader.take_notes();
+    if !notes.is_empty() {
+        let mut error = textures.error.take().into_iter().chain(notes).collect::<Vec<_>>();
+        error.dedup();
+        textures.error = Some(error.join("; "));
+    }
+    textures
 }
 
 /// What follows every material's resolve: each keeps its own DX9 passes,

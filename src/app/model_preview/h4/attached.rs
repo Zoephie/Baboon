@@ -63,6 +63,7 @@ pub(in crate::app::model_preview) fn read_h4_attached_features<
     preview.h4.flares.extend(named(flares, name));
     if !preview.h4.flares.is_empty() && preview.h4.flare_pass.is_none() {
         preview.h4.flare_pass = super::super::h4::flares::h4_flare_pass(reader)
+            .map_err(|error| reader.note(format!("Halo 4 lens flare pass not translated: {error}")))
             .ok()
             .map(Arc::new);
     }

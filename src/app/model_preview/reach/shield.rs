@@ -50,7 +50,12 @@ pub(crate) fn read_reach_shield(reader: &TagReader, model: &TagFile) -> Option<A
     let path = shield_impact_path(model)?;
     let settings = ShieldSettings::read(reader, &path)?;
     let mut sources = Gen3Sources::new(&reader.source);
-    let pass = Arc::new(shield_pass(&*sources.explicit_pass("shield_impact").ok()?).ok()?);
+    let pass = sources
+        .explicit_pass("shield_impact")
+        .and_then(|pass| shield_pass(&pass))
+        .map_err(|error| reader.note(format!("Reach shield pass not translated: {error}")))
+        .ok()?;
+    let pass = Arc::new(pass);
     let procedural = sources
         .explicit_pass("shield_impact_procedural_uv")
         .ok()

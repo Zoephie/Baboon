@@ -25,7 +25,7 @@ pub(in crate::app::model_preview) fn read_h4_definition(
     let material =
         blam_tags::material::Material::from_struct(&element.descend("actual material?")?);
     let resolved = resolve_h4_effect_material(reader, &material, "light_volume")
-        .map_err(|error| eprintln!("h4 light volume material: {error}"))
+        .map_err(|error| reader.note(format!("Halo 4 light volume material not drawn: {error}")))
         .ok()?;
     let appearance = element.read_int_any("appearance flags").unwrap_or(0) as u32;
     let sort_layer = i32::from(material.sort_layer).clamp(1, 3);

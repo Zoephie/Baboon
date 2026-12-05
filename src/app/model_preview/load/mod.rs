@@ -73,6 +73,14 @@ pub(super) fn load_model_preview(
     preview.game = game;
     preview.generation = Some(generation);
     games::read_model_features(reader, &mut data);
+    // What readers with no notes of their own left out (`TagReader::note`).
+    if let Some(reader) = reader {
+        for note in reader.take_notes() {
+            if !data.notes.contains(&note) {
+                data.notes.push(note);
+            }
+        }
+    }
     Ok(data)
 }
 

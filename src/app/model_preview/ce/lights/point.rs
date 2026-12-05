@@ -147,6 +147,44 @@ fn is_ce_lit(pass: &Dx9DrawPass) -> bool {
 }
 
 impl Dx9Binds for CePointBinds {
+    /// A Halo CE detail object's vertex constants.
+    unsafe fn bind_own_stage(
+        &self,
+        gl: &glow::Context,
+        frame: &ModelGpuFrame,
+        program: &Linked,
+        pass: &Dx9DrawPass,
+    ) {
+        if let (Dx9VertexStage::DetailObject(_), Some(set)) = (pass.stage, frame.preview.decorators.as_ref())
+            && let Some(collection) = &set.halo_ce
+        {
+            let constants =
+                crate::app::model_preview::decorators::halo_ce_vertex_constants(frame, collection, set.layout.fade);
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            unsafe {
+                let location = program.location(gl, "c");
+                gl.uniform_4_f32_slice(location.as_ref(), constants.as_flattened());
+            }
+        }
+    }
+
+    /// Halo CE's game shaders keep their constants in one register array
+    /// (`shader_translate::ce`).
+    unsafe fn own_register_location(
+        &self,
+        gl: &glow::Context,
+        program: glow::NativeProgram,
+        register: u32,
+    ) -> Option<glow::NativeUniformLocation> {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe {
+            gl.get_uniform_location(
+                program,
+                &format!("{}[{register}]", crate::core::shader_translate::ce::REGISTER_ARRAY),
+            )
+        }
+    }
+
     unsafe fn bind_own_lights(
         &self,
         gl: &glow::Context,

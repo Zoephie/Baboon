@@ -17,10 +17,43 @@ pub(in crate::app::model_preview) fn model_draw_range(
     Some((i32::try_from(byte_offset).ok()?, count as i32))
 }
 
-pub(in crate::app::model_preview) fn slice_bytes<T>(slice: &[T]) -> &[u8] {
+/// A type whose values GL can take as raw bytes: every byte of it is
+/// initialized, so it has no padding (between fields or after the last),
+/// and every field is plain data (no pointers, references or niches).
+///
+/// # Safety
+///
+/// Implement it only for a `Copy` type with no padding bytes: a primitive
+/// number, an array of such, or a `#[repr(C)]` struct of such whose fields
+/// sum to its size with every field at its natural alignment. Each impl
+/// says why its type has none.
+pub(in crate::app::model_preview) unsafe trait GpuBytes: Copy {}
+
+// SAFETY: primitive numbers: every bit pattern a value, every byte part of it.
+unsafe impl GpuBytes for f32 {}
+// SAFETY: as above.
+unsafe impl GpuBytes for u32 {}
+// SAFETY: as above.
+unsafe impl GpuBytes for u16 {}
+// SAFETY: as above.
+unsafe impl GpuBytes for u8 {}
+// SAFETY: as above.
+unsafe impl GpuBytes for i32 {}
+// SAFETY: an array lays its elements end to end with no padding between
+// them, and an element with none of its own leaves none.
+unsafe impl<T: GpuBytes, const N: usize> GpuBytes for [T; N] {}
+
+// SAFETY: epaint's vertex is `repr(C)`: a position and a texture
+// coordinate of two `f32`s each, then four colour bytes, 20 bytes at an
+// alignment of 4, nothing between or after (the size is checked below).
+unsafe impl GpuBytes for eframe::egui::epaint::Vertex {}
+const _: () = assert!(std::mem::size_of::<eframe::egui::epaint::Vertex>() == 2 * 8 + 4);
+
+/// `slice`'s elements as the bytes GL takes.
+pub(in crate::app::model_preview) fn slice_bytes<T: GpuBytes>(slice: &[T]) -> &[u8] {
     // SAFETY: the slice's own `size_of_val(slice)` bytes, borrowed as long as
-    // it is, and u8 has no alignment; callers pass padding-free vertex and
-    // float types, so every byte is initialized.
+    // it is, and u8 has no alignment; `T: GpuBytes` has no padding, so every
+    // byte is initialized.
     unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), std::mem::size_of_val(slice)) }
 }
 

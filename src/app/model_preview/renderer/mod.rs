@@ -107,6 +107,9 @@ pub(in crate::app::model_preview) fn paint_model_gl(
     frame: &ModelGpuFrame,
 ) {
     let gl = painter.gl();
+    // SAFETY: egui runs paint callbacks with its context current on this
+    // thread for the whole callback: the `gl` module's `# Safety` contract.
+    let current = unsafe { crate::app::model_preview::gl::current::CurrentGl::assume_current(gl) };
     let viewport = info.viewport_in_pixels();
     let clip = info.clip_rect_in_pixels();
     let left = viewport.left_px.max(clip.left_px);
@@ -151,8 +154,7 @@ pub(in crate::app::model_preview) fn paint_model_gl(
         renderer.core.notes.clear();
         // A panic part way through leaves the scene target bound; what the
         // frame drew into goes back, so the rest of the window still draws.
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        let state = unsafe { PostScope::capture(gl) };
+        let state = PostScope::capture(current);
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             renderer.paint(gl, frame)
@@ -181,8 +183,8 @@ pub(in crate::app::model_preview) fn paint_model_gl(
         notes.retain(|&id, _| id == frame.geometry_id || resident.holds(id));
         if let Err(panic) = painted {
             // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            state.restore(current);
             unsafe {
-                state.restore(gl);
                 gl.use_program(None);
                 gl.bind_vertex_array(None);
             }

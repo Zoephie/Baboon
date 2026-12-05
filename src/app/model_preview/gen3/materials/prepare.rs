@@ -170,7 +170,12 @@ fn compile_passes(
     .then(|| sources.pass(&definition, &options, "active_camo", false))
     .transpose()?;
     let camo = match rules.camo_pass {
-        Some(camo_pass) => camo.and_then(|pass| camo_pass(&pass)).map(Arc::new),
+        Some(camo_pass) => camo.and_then(|pass| {
+            camo_pass(&pass)
+                .map_err(|error| reader.note(format!("active camo not drawn: {error}")))
+                .ok()
+                .map(Arc::new)
+        }),
         None => camo,
     };
     let shadow_generate = (rules.shadow_generate && opaque && has("shadow_generate"))

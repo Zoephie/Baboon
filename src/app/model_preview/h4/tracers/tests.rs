@@ -149,7 +149,7 @@ fn fixed(value: f32) -> TracerProperty {
 /// A ribbon two profiles a unit, each living `lifespan`.
 fn trail(lifespan: f32, origin_fade: Option<[f32; 2]>) -> TracerDefinition {
     TracerDefinition {
-        shape: 0,
+        shape: super::definition::TracerShape::Ribbon,
         ngon_sides: 0,
         appearance: 0,
         fade: [0.0; 4],
@@ -336,6 +336,30 @@ fn two_tracers_get_different_seeds_inside_the_unit_range() {
             .chain(&second)
             .all(|seed| (0.0..1.0).contains(seed))
     );
+}
+
+/// Each appearance flag the tracer reads by name is an option of Halo 4's
+/// `tracerAppearanceFlags`, at the bit its place gives, so the word packed
+/// by name is the word the game packs (WP17b-04). A misspelt or misplaced
+/// name fails here; `has_flag` alone would read it as never set.
+#[test]
+fn appearance_flags_are_the_definitions_options_at_their_places() {
+    let path = crate::core::bundled::locate_definitions_root().join("halo4_mcc/tracer_system.json");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("the tracer definitions"))
+            .expect("JSON");
+    let options: Vec<&str> = json
+        .pointer("/enums_flags/tracerAppearanceFlags/options")
+        .and_then(serde_json::Value::as_array)
+        .expect("tracerAppearanceFlags")
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    for (name, bit) in super::properties::APPEARANCE_FLAGS {
+        let place = options.iter().position(|option| *option == name);
+        assert_eq!(place.map(|place| 1u32 << place), Some(bit), "{name}");
+    }
+    assert_eq!(options.len(), super::properties::APPEARANCE_FLAGS.len(), "every option is read");
 }
 
 /// With `BLAM_TEST_H4EK`: the beam hole's tracer reads, draws its

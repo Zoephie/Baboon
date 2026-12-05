@@ -14,8 +14,9 @@ use super::super::ModelGpuFrame;
 use super::super::dx9::binds::Dx9Binds;
 use super::super::dx9::passes::{
     DEFAULT_AMBIENT, DEFAULT_DIRECT_COLOR, DEFAULT_INDIRECT_COLOR, DEFAULT_INDIRECT_VECTOR,
-    DEFAULT_LIGHTS, Dx9Light, light_direction,
+    DEFAULT_LIGHTS, Dx9DrawPass, Dx9Light, light_direction,
 };
+use super::super::dx9::stage::Dx9VertexStage;
 use super::super::gl::program::Linked;
 use super::super::load::preview_mesh_order;
 use eframe::glow::{self, HasContext as _};
@@ -281,6 +282,54 @@ pub(crate) fn h2_prt_lights() -> [H2PrtLight; 2] {
 pub(in crate::app::model_preview) struct H2Binds;
 
 impl Dx9Binds for H2Binds {
+    /// A Halo 2 decorator's vertex constants.
+    unsafe fn bind_own_stage(
+        &self,
+        gl: &glow::Context,
+        frame: &ModelGpuFrame,
+        program: &Linked,
+        pass: &Dx9DrawPass,
+    ) {
+        if matches!(pass.stage, Dx9VertexStage::Decorator(_)) {
+            let constants = crate::app::model_preview::decorators::halo_2_vertex_constants(frame);
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            unsafe {
+                let location = program.location(gl, "c");
+                gl.uniform_4_f32_slice(location.as_ref(), constants.as_flattened());
+            }
+        }
+    }
+
+    /// A Halo 2 decorator's fade, with the Distance card's on
+    /// (`SCALE = clamp(3 − distance · k, 0, 1)`, `c53`), and a decorator
+    /// model's placement, its own constants.
+    unsafe fn bind_own_batch(
+        &self,
+        gl: &glow::Context,
+        frame: &ModelGpuFrame,
+        batch: usize,
+        program: &Linked,
+        pass: &Dx9DrawPass,
+    ) {
+        if !matches!(pass.stage, Dx9VertexStage::Decorator(_)) {
+            return;
+        }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe {
+            if let Some(rate) = frame.preview.h2.decorator_fade.get(&batch)
+                && frame.preview.decorators.as_ref().is_some_and(|set| set.layout.fade)
+            {
+                let location = program.location(gl, "c[53]");
+                gl.uniform_4_f32(location.as_ref(), *rate, 3.0, 0.0, 1.0);
+            }
+            if let Some(rigid) = frame.preview.h2.decorator_rigid.get(&batch) {
+                let at = crate::app::model_preview::decorators::HALO_2_RIGID_CONSTANTS;
+                let location = program.location(gl, &format!("c[{at}]"));
+                gl.uniform_4_f32_slice(location.as_ref(), rigid.as_flattened());
+            }
+        }
+    }
+
     unsafe fn bind_own_vertex_lighting(
         &self,
         gl: &glow::Context,

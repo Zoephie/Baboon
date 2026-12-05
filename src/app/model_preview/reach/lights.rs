@@ -16,7 +16,7 @@ use super::super::gen3::lights::SHADOWS_AND_GELS;
 use super::super::{RenderModelPreviewMarker, TagReader};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::attached::{
-    ObjectAttachment, Placement, object_attachments, placed_at_markers,
+    MemoByPath, ObjectAttachment, Placement, object_attachments, placed_at_markers,
 };
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{cross, unit_unless_under_micro};
@@ -458,6 +458,8 @@ pub(crate) fn read_reach_lights(
     let (mut lights, mut cheap) = (Vec::new(), Vec::new());
     let light_group = u32::from_be_bytes(*b"ligh");
     let cheap_group = u32::from_be_bytes(*b"gldf");
+    let mut light_tags: MemoByPath<Option<Arc<ReachLightTag>>> = MemoByPath::default();
+    let mut cheap_lights: MemoByPath<Option<CheapLight>> = MemoByPath::default();
     for attachment in object_attachments(object, &[light_group, cheap_group]) {
         let ObjectAttachment {
             group,
@@ -469,10 +471,8 @@ pub(crate) fn read_reach_lights(
             force_on,
         } = attachment;
         if group == light_group {
-            let Some(tag) = read_light_tag(reader, &path)
-                .filter(|tag| !tag.first_person_only)
-                .map(Arc::new)
-            else {
+            let tag = light_tags.get_or_read(&path, |path| read_light_tag(reader, path).map(Arc::new));
+            let Some(tag) = tag.filter(|tag| !tag.first_person_only) else {
                 continue;
             };
             for Placement {
@@ -494,7 +494,7 @@ pub(crate) fn read_reach_lights(
                     tag: Arc::clone(&tag),
                 });
             }
-        } else if let Some(read) = read_cheap_light(reader, &path) {
+        } else if let Some(read) = cheap_lights.get_or_read(&path, |path| read_cheap_light(reader, path)) {
             for Placement {
                 place,
                 node,

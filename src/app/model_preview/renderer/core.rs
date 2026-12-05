@@ -691,20 +691,21 @@ impl RenderCore {
     pub(in crate::app::model_preview) unsafe fn set_composite_window(
         &mut self,
         gl: &glow::Context,
-        program: glow::NativeProgram,
+        program: &crate::app::model_preview::gl::program::Linked,
         view_scale: f32,
     ) {
         let tiled = self.bloom_window != WHOLE_WINDOW;
         if tiled {
             self.tile_view_scale = view_scale;
         }
+        // Looked up once for the program's life (`Linked`), not every composite.
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             gl.uniform_1_f32(
-                gl.get_uniform_location(program, "view_scale").as_ref(),
+                program.location(gl, "view_scale").as_ref(),
                 if tiled { 1.0 } else { view_scale },
             );
-            gl.uniform_4_f32_slice(gl.get_uniform_location(program, "bloom_window").as_ref(), &self.bloom_window);
+            gl.uniform_4_f32_slice(program.location(gl, "bloom_window").as_ref(), &self.bloom_window);
         }
     }
 
@@ -760,7 +761,7 @@ impl RenderCore {
         }
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let state = PostScope::capture(gl);
+            let state = PostScope::capture(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
             let size = state.size();
             let texels = self.frame_texels;
             let fits = |scene: &SceneTarget| scene.size == size && scene.texels == texels;
@@ -779,7 +780,7 @@ impl RenderCore {
                 }
             }
             let Some(scene) = &self.scene else {
-                state.restore(gl);
+                state.restore(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
                 return None;
             };
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(scene.framebuffer));
@@ -847,7 +848,7 @@ impl RenderCore {
                 glow::COLOR_BUFFER_BIT,
                 glow::NEAREST,
             );
-            state.restore(gl);
+            state.restore(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
         }
     }
 

@@ -17,6 +17,7 @@ fn animation(kind: Dx9AnimationKind, period: f32, value: f32) -> Dx9Animation {
             )
             .unwrap(),
         ),
+        moves: Default::default(),
     }
 }
 
@@ -122,6 +123,10 @@ fn only_a_non_constant_function_moves() {
     };
     assert!(ramping(Dx9AnimationKind::Rotation).moves());
     assert!(ramping(Dx9AnimationKind::Value).moves());
+    // Asked again, the kept answer stands, and a clone keeps it.
+    let value = ramping(Dx9AnimationKind::Value);
+    assert!(value.moves() && value.moves());
+    assert_eq!(value.clone().moves.get(), Some(&true));
 }
 
 #[test]
@@ -202,10 +207,39 @@ fn dx9_names_no_halo_ce() {
                         && supers.split("::").all(|segment| segment == "super")
                         && supers.split("::").count() == depth + 1
                 });
-            if names_game {
+            // Halo CE's and Halo 2's own constants and register names go
+            // through `Dx9Binds`, not the shared binder (WP14b-17).
+            let names_own = [
+                concat!("halo", "_ce"),
+                concat!("ce_", "registers"),
+                concat!("decorator", "_fade"),
+                concat!("decorator", "_rigid"),
+                concat!("HALO_2_", "RIGID"),
+                concat!("halo_2_", "vertex_constants"),
+            ]
+            .iter()
+            .any(|name| line.contains(name));
+            if names_game || names_own {
                 naming.push(format!("{}:{}", path.display(), number + 1));
             }
         }
     }
     assert!(naming.is_empty(), "dx9 names Halo CE at {naming:?}");
+}
+
+/// A rigid transparent part sorts from where its node carries it in the
+/// frame, not where it rests (WP14-b-S3-02): node 1 moved two units back
+/// takes the part's point with it; a skinned part's shared point, and any
+/// point without bones, stays put.
+#[test]
+fn a_rigid_transparent_part_sorts_where_its_node_poses_it() {
+    use crate::app::model_preview::dx9::draw::posed_sort_point;
+    let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    let moved = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 2.0], [0.0, 0.0, 1.0, 0.0]];
+    let bones: Vec<[f32; 4]> = identity.into_iter().chain(moved).collect();
+    let point = [0.5, 0.0, 1.0];
+    assert_eq!(posed_sort_point((point, Some(1)), Some(&bones)), [0.5, 2.0, 1.0]);
+    assert_eq!(posed_sort_point((point, Some(0)), Some(&bones)), point);
+    assert_eq!(posed_sort_point((point, None), Some(&bones)), point, "a skinned part rests");
+    assert_eq!(posed_sort_point((point, Some(1)), None), point, "no bones, no pose");
 }
