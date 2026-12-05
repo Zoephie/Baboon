@@ -73,4 +73,15 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn transitions_read_their_tables_and_linear_reads_none() {
+        assert_eq!(transition_evaluate(0, 0.3), 0.3);
+        assert_eq!(transition_evaluate(0, 1.7), 1.0);
+        assert_eq!(transition_evaluate(0, f32::NAN), 0.0);
+        // Squared, a byte to the step: near enough a quarter at a half.
+        assert!((transition_evaluate(3, 0.5) - 0.25).abs() < 0.01);
+        assert!((transition_evaluate(1, 0.25) - 0.5).abs() < 0.01);
+        assert_eq!(transition_evaluate(4, 0.0), 0.0);
+    }
 }

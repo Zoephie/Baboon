@@ -350,4 +350,16 @@ mod tests {
             bits(unit_by_reciprocal(skew))
         );
     }
+
+    #[test]
+    fn a_square_vector_comes_from_the_two_largest_parts() {
+        assert_eq!(perpendicular([0.0, 0.0, -1.0]), [0.0, -1.0, -0.0]);
+        assert_eq!(perpendicular([1.0, 0.0, 0.0]), [-0.0, 0.0, 1.0]);
+        assert_eq!(perpendicular([0.6, 0.8, 0.0]), [0.8, -0.6, 0.0]);
+        for a in [[0.3, -0.5, 0.8], [-0.9, 0.1, 0.2], [0.0, 1.0, 0.0]] {
+            let b = perpendicular(a);
+            assert!(dot(a, b).abs() < 1e-6);
+            assert!(dot(b, b) > 0.0);
+        }
+    }
 }
