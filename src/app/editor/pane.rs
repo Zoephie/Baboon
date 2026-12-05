@@ -686,6 +686,7 @@ pub(in crate::app) fn draw_tag_body(
                 source_game: source.and_then(|source| source.game),
             },
             &mut ShaderPageState {
+                shader_models: &mut view.caches.shader_models,
                 rmdf_cache: &mut view.caches.rmdf_cache,
                 rmop_cache: &mut view.caches.rmop_cache,
                 shader_templates: &mut view.caches.shader_templates,

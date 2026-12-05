@@ -84,10 +84,24 @@ pub(in crate::app) struct DrawnTag<'a> {
     pub(in crate::app) source_game: Option<GameId>,
 }
 
+/// The shader grid built for one revision of a document, kept so it is not
+/// rebuilt every frame. A failed build is kept too, with its reason, so a
+/// definition that does not load is not retried every frame.
+#[derive(Clone)]
+pub(in crate::app) struct ShaderModelMemo {
+    pub(in crate::app) revision: DrawRevision,
+    pub(in crate::app) model: Option<Arc<ShaderEditorModel>>,
+    pub(in crate::app) failure: Option<Arc<str>>,
+}
+
+/// Shader grid memos by tag key, dropped with their document.
+pub(in crate::app) type ShaderModelCache = HashMap<String, ShaderModelMemo>;
+
 /// What a shader or material page keeps between frames: the render-method
 /// caches the shader grid is built from, and the grid's open colour and
 /// function popups.
 pub(in crate::app) struct ShaderPageState<'a> {
+    pub(in crate::app) shader_models: &'a mut ShaderModelCache,
     pub(in crate::app) rmdf_cache: &'a mut RenderMethodDefinitionCache,
     pub(in crate::app) rmop_cache: &'a mut RenderMethodOptionCache,
     pub(in crate::app) shader_templates: &'a mut ShaderTemplateCache,
@@ -498,6 +512,7 @@ mod responsive_page_tests {
         let names = TagNameIndex::default();
         let drawn = DrawnTag { tag, revision: DrawRevision::default(), entry, names: &names, source: None, source_game: None };
         let mut state = ShaderPageState {
+            shader_models: &mut HashMap::new(),
             rmdf_cache: &mut HashMap::new(),
             rmop_cache: &mut HashMap::new(),
             shader_templates: &mut ShaderTemplateCache::default(),
@@ -719,6 +734,9 @@ pub(in crate::app) struct EditorFeature {
 pub(in crate::app) struct EditorCaches {
     pub(in crate::app) bitmap_previews: HashMap<String, BitmapPreviewState>,
     pub(in crate::app) model_previews: HashMap<String, ModelPreviewState>,
+    /// Each open shader's grid, built once per revision; forgotten with the
+    /// document and carried by a rename.
+    pub(in crate::app) shader_models: ShaderModelCache,
     /// Source-local render-method definition cache; `None` is a cached miss.
     pub(in crate::app) rmdf_cache: RenderMethodDefinitionCache,
     /// Source-local render-method option cache; `None` is a cached miss.
