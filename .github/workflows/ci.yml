@@ -126,8 +126,7 @@ jobs:
       - name: Clippy (enforced rules)
         run: cargo clippy --locked --all-targets -- -A clippy::all -D clippy::disallowed_methods
 
-      # Everything else is reported, not enforced: the code has a few hundred
-      # existing warnings. Switch this to `-- -D warnings` once it has none.
-      - name: Clippy (report only)
-        continue-on-error: true
-        run: cargo clippy --locked --all-targets
+      # Enforced: the app is at zero clippy warnings (the default lints plus
+      # the [lints] table in Cargo.toml), and any new warning fails the job.
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
