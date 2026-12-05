@@ -149,7 +149,7 @@ impl Baboon {
         // are not.
         let kit = self.model.kits[self.model.active].id;
         self.close_tag_popups(kit, |_| true);
-        self.apply_loaded_source_identity(game);
+        self.apply_loaded_source_identity(self.model.active, game);
         if let Some((key, tag)) = initial_tag {
             let mut kit = self.kit_and_view(self.model.active);
             kit.kit.parsed_tags.insert(key.clone(), TagDocument::clean(tag));
@@ -204,10 +204,11 @@ impl Baboon {
 
     /// Apply the per-kit identity that follows from the freshly installed
     /// source: where its terminal runs, whether the terminal starts open for
-    /// this game, and which keyword sidecar it uses.
-    fn apply_loaded_source_identity(&mut self, game: Option<GameId>) {
+    /// this game, and which keyword sidecar it uses. `kit_index` is the kit
+    /// the source was installed in, not necessarily the focused one.
+    fn apply_loaded_source_identity(&mut self, kit_index: usize, game: Option<GameId>) {
         let terminal_open = game.is_some_and(|game| self.kit_tools.terminal_open_games.contains(game.as_str()));
-        let kit = &mut self.model.kits[self.model.active];
+        let kit = &mut self.model.kits[kit_index];
         let view = &mut self.views[kit.id];
         view.terminal.work_dir = kit
             .source
@@ -1981,7 +1982,7 @@ mod tests {
                 definitions_root: PathBuf::new(),
             }, Vec::new())
         });
-        app.apply_loaded_source_identity(GameId::from_id(game));
+        app.apply_loaded_source_identity(app.model.active, GameId::from_id(game));
         app
     }
 
