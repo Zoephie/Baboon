@@ -1292,6 +1292,7 @@ pub(in crate::app) fn picker_button(
 }
 
 /// A searchable picker's button: what [`picker_button`] draws.
+#[derive(Clone, Copy)]
 pub(in crate::app) struct PickerButton<'a> {
     /// The popup's id, from a stable salt (never an auto id or the label);
     /// the button's id and the search text's key are derived from it.
@@ -1304,6 +1305,7 @@ pub(in crate::app) struct PickerButton<'a> {
 }
 
 /// What a searchable picker's popup shows around its rows.
+#[derive(Clone, Copy)]
 pub(in crate::app) struct PickerSearch<'a> {
     /// The search text is kept in temp data under `popup_id.with(salt)`.
     pub(in crate::app) salt: &'static str,

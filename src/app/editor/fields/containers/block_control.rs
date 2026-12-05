@@ -44,6 +44,7 @@ pub(super) const PASTE_OTHER_GAME: &str =
 
 /// What a block or array header shows and allows: the arguments
 /// [`draw_foundation_block_control`] draws from, apart from its closures.
+#[derive(Clone, Copy)]
 pub(in crate::app) struct BlockControl<'a> {
     pub(in crate::app) name: &'a str,
     pub(in crate::app) selected_label: &'a str,
