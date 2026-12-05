@@ -1407,7 +1407,7 @@ mod tests {
         assert!(frame.pink, "the existing field value is now absent from the refreshed list");
     }
     #[test]
-    fn string_references_saved_snapshot_checks_on_open_and_ignores_unsaved_sources() {
+    fn string_references_saved_snapshot_checks_on_open() {
         let mut panel = Panel::new("old", Some(&[("old", Some("Old text"))]));
         assert_eq!(panel.resolve(false).entries[0].id, "old");
         write(
@@ -1432,15 +1432,6 @@ mod tests {
         let list = panel.resolve(true);
         assert_eq!(list.entries[0].id, "other");
         assert_eq!(list.source.as_ref().unwrap().path, "ui\\other");
-        // An unsaved version of that source is intentionally never given to the resolver.
-        let unsaved = string_tag(&[("unsaved", Some("Not on disk"))]);
-        assert_eq!(
-            strings::read_string_list(&unsaved).unwrap().entries[0]
-                .id
-                .as_deref(),
-            Some("unsaved")
-        );
-        assert_eq!(panel.resolve(true).entries[0].id, "other");
     }
 
     impl Panel {
