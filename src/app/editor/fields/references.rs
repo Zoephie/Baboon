@@ -310,7 +310,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     value_width: f32,
 ) {
     let suffix = "tag reference";
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("tag_ref", &buffer_key));
     let droppable = edit.can_edit(meta);
     let draft = edit.buffers.draft_mut(&buffer_key, value);
@@ -616,6 +616,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                 });
             }
     }
+    edit.buffers.give_back_row_key(buffer_key);
 }
 
 /// The groups a reference takes: those its schema allows and every group

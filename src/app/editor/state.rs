@@ -190,6 +190,9 @@ pub(in crate::app) struct EditDrafts {
     entries: HashMap<String, EditDraft>,
     /// The pass rows are being drawn on, stamped on each draft they touch.
     pass: u64,
+    /// The buffer [`Self::row_key`] writes a row's key into, given back by
+    /// the last row that used it.
+    row_key: String,
 }
 
 impl EditDrafts {
@@ -197,6 +200,24 @@ impl EditDrafts {
     /// any row draws.
     pub(in crate::app) fn begin_pass(&mut self, pass: u64) {
         self.pass = pass;
+    }
+
+    /// `tag_key|path`, the key a field row's draft is kept under, written into
+    /// the buffer the last row gave back with [`Self::give_back_row_key`]: a
+    /// row drawn every frame then builds its key without allocating. A row
+    /// that never gives its key back costs only that allocation.
+    pub(in crate::app) fn row_key(&mut self, tag_key: &str, path: &str) -> String {
+        let mut key = std::mem::take(&mut self.row_key);
+        key.clear();
+        key.push_str(tag_key);
+        key.push('|');
+        key.push_str(path);
+        key
+    }
+
+    /// Keeps `key`'s buffer for the next row's [`Self::row_key`].
+    pub(in crate::app) fn give_back_row_key(&mut self, key: String) {
+        self.row_key = key;
     }
 
     pub(in crate::app) fn draft_mut(&mut self, key: &str, value: &str) -> &mut EditDraft {
@@ -1489,6 +1510,23 @@ pub(in crate::app) struct SliderRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A row's key reads `tag|path` as the `format!` it replaced did, and a
+    /// key given back lends its buffer to the next row instead of a new one.
+    #[test]
+    fn a_row_key_given_back_is_reused_by_the_next_row() {
+        let mut drafts = EditDrafts::default();
+        let key = drafts.row_key("objects\\a.biped", "flags#3");
+        assert_eq!(key, format!("{}|{}", "objects\\a.biped", "flags#3"));
+        let buffer = key.as_ptr();
+        drafts.give_back_row_key(key);
+        let next = drafts.row_key("objects\\b", "x");
+        assert_eq!(next, "objects\\b|x");
+        assert_eq!(next.as_ptr(), buffer, "the given-back buffer is reused");
+        // A key not given back costs the next row one allocation, nothing else.
+        let after = drafts.row_key("t", "p");
+        assert_eq!(after, "t|p");
+    }
 
     /// A draft whose left-behind commit was taken away is not committed by a
     /// sweep: only its row commits it.

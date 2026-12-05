@@ -292,7 +292,7 @@ pub(in crate::app) fn draw_string_editor_row(
         _ => format!("Search {caption}"),
     };
     let enabled = edit.can_edit(meta);
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("text", &buffer_key));
     let menu_id = edit.widget_id(("string editor", &buffer_key));
     let draft = edit.buffers.draft_mut(&buffer_key, value);
@@ -367,6 +367,7 @@ pub(in crate::app) fn draw_string_editor_row(
         menu_for(edit, editors, editor, path, true);
         ui.ctx().request_repaint();
     }
+    edit.buffers.give_back_row_key(buffer_key);
 }
 
 /// Reuse the string-menu tag cache for HUD usage classification.

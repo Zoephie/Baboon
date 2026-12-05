@@ -332,7 +332,7 @@ pub(in crate::app) fn draw_foundation_value_row(
             }
         });
         let enabled = edit.can_edit(meta);
-        let buffer_key = format!("{}|{}", edit.tag_key, path);
+        let buffer_key = edit.buffers.row_key(edit.tag_key, path);
         let id = edit.widget_id(("text", &buffer_key));
         let function_menu_id = edit.widget_id(("function choices", &buffer_key));
         let draft = edit.buffers.draft_mut(&buffer_key, value);
@@ -353,6 +353,7 @@ pub(in crate::app) fn draw_foundation_value_row(
                 draft.mark_committed();
             }
         });
+        edit.buffers.give_back_row_key(buffer_key);
         return;
     }
     if edit.can_edit(meta) && is_text_editable_value(value) {
@@ -756,7 +757,7 @@ pub(in crate::app) fn draw_foundation_editable_text_row(
     path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("text", &buffer_key));
     let draft = edit.buffers.draft_mut(&buffer_key, value);
     draw_foundation_cell_row_with_min_width(ui, meta, suffix, depth, minimum_width, |ui, available_width| {
@@ -768,6 +769,7 @@ pub(in crate::app) fn draw_foundation_editable_text_row(
         }
         draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
     });
+    edit.buffers.give_back_row_key(buffer_key);
 }
 
 /// The game's data definitions, read once per definitions folder and game. A
@@ -927,7 +929,7 @@ fn draw_foundation_data_row(
     };
     let editable = edit.can_edit(meta);
     let tag_key = edit.tag_key;
-    let buffer_key = format!("{tag_key}|{path}");
+    let buffer_key = edit.buffers.row_key(tag_key, path);
     let id = edit.widget_id(("data_text", &buffer_key));
     let (shown, crlf) = decoded_data_text(ui, id, edit.document_revision, bytes, definition);
     let draft = edit.buffers.draft_mut(&buffer_key, &shown);
@@ -1055,6 +1057,7 @@ fn draw_foundation_data_row(
             });
     });
     if !draft.changed {
+        edit.buffers.give_back_row_key(buffer_key);
         return;
     }
     let owned_path = path.to_owned();
@@ -1064,6 +1067,7 @@ fn draw_foundation_data_row(
             Ok(data_edit(&owned_path, bytes))
         })
     });
+    edit.buffers.give_back_row_key(buffer_key);
     if let Some(error) = &refused {
         ui.horizontal(|ui| {
             ui.add_space(if stacked_field_row(ui) { FOUNDATION_LABEL_INSET } else { FOUNDATION_LABEL_WIDTH + ui.spacing().item_spacing.x });
@@ -1142,7 +1146,7 @@ fn draw_foundation_slider_row(
     edit: &mut FieldEditContext<'_>,
 ) {
     let editable = edit.can_edit(meta);
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("text", &buffer_key));
     let draft = edit.buffers.draft_mut(&buffer_key, value);
     draw_foundation_labelled_cell_row(ui, meta, suffix, depth, |ui, _| {
@@ -1205,6 +1209,7 @@ fn draw_foundation_slider_row(
             ui.label(RichText::new("outside recommended range").color(subtle_dark()).small());
         }
     });
+    edit.buffers.give_back_row_key(buffer_key);
 }
 
 /// A labelled row holding one value box, read-only or editable: `cell`
