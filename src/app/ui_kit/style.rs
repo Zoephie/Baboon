@@ -920,18 +920,6 @@ pub(in crate::app) fn material_text() -> Color32 {
     themes::color(themes::Token::ShaderText)
 }
 
-#[cfg(test)]
-pub(in crate::app) fn material_text_for_bg(bg: Color32) -> Color32 {
-    // fixed: weighted in gamma space on purpose; the 128 threshold was set
-    // against these sums, and a linear luminance would move the split.
-    let luminance = 0.2126 * bg.r() as f32 + 0.7152 * bg.g() as f32 + 0.0722 * bg.b() as f32;
-    if luminance < 128.0 {
-        Color32::from_gray(232)
-    } else {
-        Color32::from_gray(20)
-    }
-}
-
 pub(in crate::app) fn material_muted_text() -> Color32 {
     themes::color(themes::Token::ShaderTextMuted)
 }
@@ -1554,8 +1542,8 @@ pub(in crate::app) const FOUNDATION_LABEL_WIDTH: f32 = 280.0;
 /// A keyword pill's colours, from its Manage Keywords colour.
 pub(in crate::app) struct KeywordPillColours {
     pub(in crate::app) fill: Color32,
-    pub(in crate::app) border: Option<Color32>,
-    pub(in crate::app) dot: Option<Color32>,
+    pub(in crate::app) border: Color32,
+    pub(in crate::app) dot: Color32,
     pub(in crate::app) text: Color32,
 }
 
@@ -1600,15 +1588,15 @@ pub(in crate::app) fn keyword_pill_colours(
     if dark {
         KeywordPillColours {
             fill: mix(background, hue, 0.32),
-            border: Some(mix(background, hue, 0.58)),
-            dot: Some(hue),
+            border: mix(background, hue, 0.58),
+            dot: hue,
             text: mix(Color32::from_rgb(240, 240, 240), hue, 0.18),
         }
     } else {
         KeywordPillColours {
             fill: mix(background, hue, 0.38),
-            border: Some(mix(hue, Color32::from_rgb(96, 88, 84), 0.45)),
-            dot: Some(hue),
+            border: mix(hue, Color32::from_rgb(96, 88, 84), 0.45),
+            dot: hue,
             text: mix(Color32::from_rgb(44, 40, 38), hue, 0.22),
         }
     }
@@ -1873,18 +1861,6 @@ mod tests {
             assert_eq!(selection.bg_fill, Color32::from_rgb(146, 192, 226));
             assert_eq!(selection.stroke.color, Color32::from_rgb(38, 63, 78));
         });
-    }
-
-    #[test]
-    fn material_text_for_bg_chooses_contrasting_foreground() {
-        assert_eq!(
-            material_text_for_bg(Color32::from_rgb(42, 43, 41)),
-            Color32::from_gray(232)
-        );
-        assert_eq!(
-            material_text_for_bg(Color32::from_rgb(232, 191, 171)),
-            Color32::from_gray(20)
-        );
     }
 
     #[test]

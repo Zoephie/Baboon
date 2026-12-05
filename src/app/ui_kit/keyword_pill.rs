@@ -37,13 +37,9 @@ pub(in crate::app) fn paint_keyword_pill(
     let colours = keyword_pill_colours(colour);
     let radius = egui::CornerRadius::same((rect.height() / 2.0).round() as u8);
     painter.rect_filled(rect, radius, colours.fill);
-    if let Some(border) = colours.border {
-        painter.rect_stroke(rect, radius, Stroke::new(1.0, border), egui::StrokeKind::Inside);
-    }
-    if let Some(dot) = colours.dot {
-        let center = egui::pos2(rect.left() + DOT_LEFT + DOT / 2.0, rect.center().y);
-        painter.circle(center, DOT / 2.0, dot, Stroke::new(1.0, colours.border.unwrap_or(dot)));
-    }
+    painter.rect_stroke(rect, radius, Stroke::new(1.0, colours.border), egui::StrokeKind::Inside);
+    let center = egui::pos2(rect.left() + DOT_LEFT + DOT / 2.0, rect.center().y);
+    painter.circle(center, DOT / 2.0, colours.dot, Stroke::new(1.0, colours.border));
     let galley = painter.layout_no_wrap(label.to_owned(), font.clone(), colours.text);
     let at = egui::pos2(
         rect.left() + TEXT_LEFT,
