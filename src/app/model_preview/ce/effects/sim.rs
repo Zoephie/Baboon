@@ -69,6 +69,34 @@ pub(super) struct CeParticle {
     undrawn: u32,
 }
 
+impl CeParticle {
+    /// Its place, direction and velocity where they are drawn: posed on its
+    /// node for one that stays attached to its marker, which keeps them in
+    /// the node's space, else as they are.
+    fn posed(&self, bones: Option<&[[f32; 4]]>) -> ([f32; 3], [f32; 3], [f32; 3]) {
+        match self.node {
+            Some(node) => {
+                let (place, direction) = posed_on(node, self.place, self.direction, bones);
+                let (_, velocity) = posed_on(node, self.place, self.velocity, bones);
+                (place, direction, velocity)
+            }
+            None => (self.place, self.direction, self.velocity),
+        }
+    }
+}
+
+/// What one game frame's step of the particles goes by: the object's pose,
+/// the ground, the frame's length, the ticks it ran, and how many particles
+/// of the shared array other fields hold.
+#[derive(Clone, Copy)]
+struct FrameStep<'a> {
+    bones: Option<&'a [[f32; 4]]>,
+    ground: f32,
+    dt: f32,
+    ticked: f32,
+    others: usize,
+}
+
 /// `particles_update` (360 and MCC) deletes a particle not drawn for more
 /// than this many render frames; `render_particles` leaves one at or below
 /// its `fade end size` on screen undrawn, so small and distant ones die.
@@ -261,10 +289,13 @@ impl CeParticleField {
             }
             let made = self.frame_parts(
                 list,
-                ground,
-                dt,
-                ticks as f32 * STEP,
-                others,
+                FrameStep {
+                    bones,
+                    ground,
+                    dt,
+                    ticked: ticks as f32 * STEP,
+                    others,
+                },
                 &mut random,
             );
             self.spawned = spawned;
@@ -378,12 +409,16 @@ impl CeParticleField {
     fn frame_parts(
         &mut self,
         effects: EffectList<'_>,
-        ground: f32,
-        dt: f32,
-        ticked: f32,
-        others: usize,
+        step: FrameStep<'_>,
         random: &mut CeRandom,
     ) -> Vec<CeEffectAt> {
+        let FrameStep {
+            bones,
+            ground,
+            dt,
+            ticked,
+            others,
+        } = step;
         let mut system_room =
             MOST_SYSTEM_PARTICLES.saturating_sub(self.system_particle_count() + others);
         // Those with no type in a state go.
@@ -412,10 +447,10 @@ impl CeParticleField {
             let (fate, collided) = update_particle(particle, def, random, ground, ticked);
             // `particle_effect_new` for what it hit, then what it died of.
             if let (Some(scale), Some(effect)) = (collided, &def.collision_effect) {
-                made.extend(spawn_effect(effect, particle, scale));
+                made.extend(spawn_effect(effect, particle, scale, bones));
             }
             if let (Fate::Died, Some(effect)) = (fate, &def.death_effect) {
-                made.extend(spawn_effect(effect, particle, 0.0));
+                made.extend(spawn_effect(effect, particle, 0.0, bones));
             }
             fate == Fate::Alive
         });
@@ -570,10 +605,7 @@ impl CeParticleField {
                 continue;
             };
             let def = &effect.def.particles[particle.def];
-            let (center, direction) = match particle.node {
-                Some(node) => posed_on(node, particle.place, particle.direction, bones),
-                None => (particle.place, particle.direction),
-            };
+            let (center, direction, _) = particle.posed(bones);
             let radius = def.radius_scale(particle.age, particle.lifespan) * particle.radius;
             let diameter = pixels(center, radius);
             if diameter <= def.fade_end_size {
@@ -731,13 +763,19 @@ pub(super) enum Fate {
 /// `particle_effect_new` for an effect: `effect_new_unattached_from_markers`
 /// with two markers where the particle is, `velocity` along its way and
 /// `gravity` straight down; a location naming neither takes the first.
-fn spawn_effect(def: &Arc<CeEffectDef>, particle: &CeParticle, scale: f32) -> Option<CeEffectAt> {
-    let along = unit_or_unchanged(particle.direction);
+fn spawn_effect(
+    def: &Arc<CeEffectDef>,
+    particle: &CeParticle,
+    scale: f32,
+    bones: Option<&[[f32; 4]]>,
+) -> Option<CeEffectAt> {
+    let (place, direction, velocity) = particle.posed(bones);
+    let along = unit_or_unchanged(direction);
     let frame = |forward: [f32; 3]| {
         let up = unit_or_unchanged(perpendicular(forward));
         CeLocation {
             node: WORLD_NODE,
-            position: particle.place,
+            position: place,
             axes: [forward, cross(up, forward), up],
         }
     };
@@ -758,7 +796,7 @@ fn spawn_effect(def: &Arc<CeEffectDef>, particle: &CeParticle, scale: f32) -> Op
         spawn: Some(CeSpawn {
             scales: [scale, 0.0],
             color: [1.0; 3],
-            velocity: particle.velocity.map(|axis| axis * crate::app::model_preview::ce::ticks::STEP),
+            velocity: velocity.map(|axis| axis * crate::app::model_preview::ce::ticks::STEP),
         }),
         event: None,
         primary: None,
@@ -1176,4 +1214,54 @@ pub(super) fn generate_particles(
         }
     }
     running.last_fraction = fraction;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn particle(node: Option<usize>) -> CeParticle {
+        CeParticle {
+            effect: 0,
+            def: 0,
+            node,
+            place: [1.0, 0.0, 0.0],
+            direction: [1.0, 0.0, 0.0],
+            velocity: [0.0, 2.0, 0.0],
+            age: 0.0,
+            lifespan: 1.0,
+            frame_time: 0.0,
+            frame_span: 0.0,
+            sequence: 0,
+            frame: 0,
+            phase: 0,
+            rotation: 0.0,
+            angular_velocity: 0.0,
+            radius: 1.0,
+            color: [1.0; 4],
+            flags: 0,
+            undrawn: 0,
+        }
+    }
+
+    /// A particle that stays attached to its marker keeps its place,
+    /// direction and velocity in its node's space and is posed where it is
+    /// drawn; what it makes when it hits something or dies starts there too,
+    /// not where its marker sits in the rest pose.
+    #[test]
+    fn an_attached_particle_makes_its_effects_where_it_is_drawn() {
+        // Node 0 turned a quarter about z (x to y) and moved 10 up.
+        let bones = [
+            [0.0, -1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 10.0],
+        ];
+        let (place, direction, velocity) = particle(Some(0)).posed(Some(&bones));
+        assert_eq!(place, [0.0, 1.0, 10.0]);
+        assert_eq!(direction, [0.0, 1.0, 0.0]);
+        assert_eq!(velocity, [-2.0, 0.0, 0.0], "a velocity turns, never moves");
+        // One let go into the world is where it is.
+        let free = particle(None).posed(Some(&bones));
+        assert_eq!(free, ([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]));
+    }
 }
