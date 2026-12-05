@@ -85,18 +85,10 @@ fn segment_is_portable(segment: &str) -> bool {
     !is_windows_device_name(segment)
 }
 
-/// Whether Windows reserves `name` for a device, so no file or folder can
-/// have it: `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9` and `LPT1`-`LPT9`, in
-/// any case. The reservation covers the part before the first dot, so
-/// `nul.wav` is the device too, and ignores trailing spaces there.
-pub(crate) fn is_windows_device_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    let numbered = |prefix: &str| {
-        stem.strip_prefix(prefix)
-            .is_some_and(|digit| digit.len() == 1 && digit.bytes().all(|byte| (b'1'..=b'9').contains(&byte)))
-    };
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
-}
+/// Whether Windows reserves `name` for a device (`CON`, `NUL`, `COM1`, ...,
+/// with or without an extension): the engine's rule, under the name the app
+/// already calls it by.
+pub(crate) use blam_tags::paths::is_windows_reserved_name as is_windows_device_name;
 
 /// A tag path's last segment: `objects\props\crate` is `crate`.
 pub(crate) fn name(path: &str) -> &str {
