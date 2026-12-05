@@ -370,7 +370,6 @@ fn draw_planned_rows(
                     ui,
                     &title.clone(),
                     ("section", strip_node_indices(path_prefix), index),
-                    depth,
                     default_open,
                     open_override,
                     bar_fill,

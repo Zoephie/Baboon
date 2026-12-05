@@ -45,10 +45,6 @@ pub(in crate::app) fn block_index_target_options(
     targets.resolve(root.unwrap_or(*tag_struct), &path)
 }
 
-/// A block-index field rendered like Foundation: a dropdown of the target
-/// block's elements with a leading `<none>` (value −1), plus a "go to" button
-/// that scrolls to the referenced element.
-#[allow(clippy::too_many_arguments)]
 /// What a block-index row shows for a value naming no element: `<none>` for
 /// an unset (negative) index, and the stored number marked out of range for
 /// one past the end of its block, which would otherwise read as unset.
@@ -60,6 +56,9 @@ pub(super) fn unresolved_block_index_text(current: i64) -> String {
     }
 }
 
+/// A block-index field rendered like Foundation: a dropdown of the target
+/// block's elements with a leading `<none>` (value −1), plus a "go to" button
+/// that scrolls to the referenced element.
 pub(in crate::app) fn draw_foundation_block_index_row(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
@@ -109,13 +108,11 @@ pub(in crate::app) fn draw_foundation_block_index_row(
             let (response, selection, popup_open) = searchable_block_selector_with_none(
                 ui,
                 popup_id,
-                &selected_text,
-                if in_range {
-                    current as usize
-                } else {
-                    usize::MAX
+                BlockSelection {
+                    label: &selected_text,
+                    index: if in_range { current as usize } else { usize::MAX },
+                    count: target.len,
                 },
-                target.len,
                 value_width,
                 &|index| {
                     let block = block.get_or_init(|| {

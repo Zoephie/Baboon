@@ -52,7 +52,7 @@ pub(super) fn draw_lanes(
         if frames_per_column < 1.0 {
             // Closer than a sample a pixel: a line through the samples, and
             // a dot on each once they are far enough apart to tell.
-            draw_samples(painter, waveform, channel, track, lane, first, last, head);
+            draw_samples(painter, waveform, channel, lane, TrackFrames { track, first, last, head });
             continue;
         }
         for column in 0..columns {
@@ -107,19 +107,26 @@ pub(super) fn draw_lanes(
     }
 }
 
+/// The timeline's track, the frames from `first` to `last` it shows across
+/// its width, and the play head's x.
+#[derive(Clone, Copy)]
+pub(super) struct TrackFrames {
+    pub(super) track: egui::Rect,
+    pub(super) first: f64,
+    pub(super) last: f64,
+    pub(super) head: f32,
+}
+
 /// One channel's samples from frame `first` to `last` as a line across
 /// `track`, in `lane`; past six points a sample, with a dot on each.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_samples(
     painter: &egui::Painter,
     waveform: &crate::app::audio::Waveform,
     channel: usize,
-    track: egui::Rect,
     lane: egui::Rect,
-    first: f64,
-    last: f64,
-    head: f32,
+    frames: TrackFrames,
 ) {
+    let TrackFrames { track, first, last, head } = frames;
     let pcm = waveform.pcm();
     let channels = pcm.channels as usize;
     let span = (last - first).max(1e-9);

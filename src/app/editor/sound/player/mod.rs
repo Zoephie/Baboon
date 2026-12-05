@@ -122,7 +122,6 @@ fn track_height(channels: Option<u16>) -> f32 {
 }
 
 /// Search clips while retaining their grouped natural order and source indices.
-#[allow(clippy::too_many_arguments)]
 fn draw_clip_selector(
     ui: &mut Ui,
     id_salt: &str,

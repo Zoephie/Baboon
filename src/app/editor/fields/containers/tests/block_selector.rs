@@ -59,9 +59,7 @@ fn picker_popup_matches_button_width_with_long_entries_and_reference_none() {
                             button_rect = searchable_block_selector_with_none(
                                 ui,
                                 popup_id,
-                                "<none>",
-                                usize::MAX,
-                                2,
+                                BlockSelection { label: "<none>", index: usize::MAX, count: 2 },
                                 width,
                                 &|index| {
                                     format!(
@@ -96,9 +94,7 @@ fn picker_popup_matches_button_width_with_long_entries_and_reference_none() {
                         *choice = searchable_block_selector_with_none(
                             ui,
                             popup_id,
-                            "<none>",
-                            usize::MAX,
-                            0,
+                            BlockSelection { label: "<none>", index: usize::MAX, count: 0 },
                             width,
                             &|_| unreachable!("empty blocks have no entry labels"),
                             Some("<none>"),
@@ -160,9 +156,7 @@ fn clearing_search_restores_the_full_popup_height() {
                     response = Some(searchable_block_selector(
                         ui,
                         popup_id,
-                        "0. entry 0",
-                        0,
-                        40,
+                        BlockSelection { label: "0. entry 0", index: 0, count: 40 },
                         240.0,
                         &|index| format!("{index}. entry {index}"),
                     ));
@@ -259,9 +253,7 @@ fn typing_filters_without_closing_and_selects_the_original_entry_index() {
                     result = Some(searchable_block_selector(
                         ui,
                         popup_id,
-                        labels[0],
-                        0,
-                        labels.len(),
+                        BlockSelection { label: labels[0], index: 0, count: labels.len() },
                         240.0,
                         &|index| {
                             labels_built.set(labels_built.get() + 1);

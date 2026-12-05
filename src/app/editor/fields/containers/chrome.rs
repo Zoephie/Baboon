@@ -6,26 +6,24 @@ pub(in crate::app) fn draw_foundation_group(
     ui: &mut Ui,
     title: &str,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
-    depth: usize,
+    // The header draws the same at every depth; callers still pass theirs.
+    _depth: usize,
     default_open: bool,
     // `Some(open)` forces the open-state this frame (Search-fields filter);
     // `None` leaves the node's stored / default state untouched.
     open_override: Option<bool>,
     add_contents: impl FnOnce(&mut Ui),
 ) {
-    draw_foundation_group_with_bar(ui, title, id_salt, depth, default_open, open_override,
+    draw_foundation_group_with_bar(ui, title, id_salt, default_open, open_override,
         foundation_section_bar(), add_contents);
 }
 
 /// A [`draw_foundation_group`] whose header bar is `bar_fill`: a section of
 /// fields the game's own editor colours.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_foundation_group_with_bar(
     ui: &mut Ui,
     title: &str,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
-    // The header draws the same at every depth; callers still pass theirs.
-    _depth: usize,
     default_open: bool,
     open_override: Option<bool>,
     bar_fill: Color32,

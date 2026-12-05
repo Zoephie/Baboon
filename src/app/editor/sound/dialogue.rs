@@ -161,19 +161,29 @@ pub(super) fn referenced_clip(id: String, group: Option<String>, name: String) -
     }
 }
 
+/// Where a player's referenced sounds are read from, copied out of `edit` so
+/// a grid closure needn't borrow it: the game, the tags folder and the kit's
+/// layout (for extracting), the definitions, the sound language, and whether
+/// the source is a Campaign Evolved mount.
+///
+/// `container_source` marks a Campaign Evolved mount, where there is no tags
+/// root to load the referenced tag from — and nothing worth loading if there
+/// were, since CE sound tags carry no samples.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ReferencedSounds<'a> {
+    pub(super) game: Option<GameId>,
+    pub(super) tags_root: Option<&'a std::path::Path>,
+    pub(super) kit_layout: Option<&'a KitLayout>,
+    pub(super) definitions_root: Option<&'a std::path::Path>,
+    pub(super) language: Option<&'a str>,
+    pub(super) container_source: bool,
+}
+
 /// How a referenced sound plays: its tag's first permutation (or Halo 4
 /// event), loaded from the tags folder — or, on a Campaign Evolved mount, a
 /// reference the app resolves to the tag's Wwise media.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn referenced_clip_play(
-    group: u32,
-    path: &str,
-    game: Option<GameId>,
-    tags_root: Option<&std::path::Path>,
-    definitions_root: Option<&std::path::Path>,
-    language: Option<&str>,
-    container_source: bool,
-) -> Option<ClipPlay> {
+pub(super) fn referenced_clip_play(group: u32, path: &str, sounds: ReferencedSounds<'_>) -> Option<ClipPlay> {
+    let ReferencedSounds { game, tags_root, definitions_root, language, container_source, .. } = sounds;
     let label = tag_path::name(path).to_owned();
     if container_source {
         return Some(ClipPlay::CeRef(CeSoundRefRequest {
@@ -273,22 +283,13 @@ impl ReferencedSoundClick {
 ///
 /// `clips[i]` is the player clip ref `i` plays as; ▶ selects and plays it in
 /// the player. Without `clips` there is no ▶ (the player already has one).
-///
-/// `container_source` marks a Campaign Evolved mount, where there is no tags
-/// root to load the referenced tag from — and nothing worth loading if there
-/// were, since CE sound tags carry no samples.
-#[allow(clippy::too_many_arguments)] // copies out of `edit`, so the grid closure needn't borrow it
 pub(super) fn draw_referenced_sound_cell(
     ui: &mut Ui,
     refs: &[(u32, String)],
     clips: Option<&[Option<usize>]>,
-    game: Option<GameId>,
-    tags_root: Option<&std::path::Path>,
-    kit_layout: Option<&KitLayout>,
-    definitions_root: Option<&std::path::Path>,
-    language: Option<&str>,
-    container_source: bool,
+    sounds: ReferencedSounds<'_>,
 ) -> ReferencedSoundClick {
+    let ReferencedSounds { game, tags_root, kit_layout, definitions_root, language, container_source } = sounds;
     let mut click = ReferencedSoundClick::default();
     if refs.is_empty() {
         ui.label(RichText::new("(none)").color(subtle_dark()));
@@ -508,18 +509,11 @@ pub(in crate::app) fn draw_dialogue_summary(
     let defs = edit.definitions_root;
     let language = edit.sound_language;
     let container_source = edit.ce_paks_root.is_some();
+    let sounds = ReferencedSounds { game, tags_root, kit_layout, definitions_root: defs, language, container_source };
     let languages = language_choices(ui.ctx(), edit, None);
     let mut play = |index: usize| {
         let (group, path) = &clip_refs[index];
-        referenced_clip_play(
-            *group,
-            path,
-            game,
-            tags_root,
-            defs,
-            language,
-            container_source,
-        )
+        referenced_clip_play(*group, path, sounds)
     };
     egui::CollapsingHeader::new(
         RichText::new(format!(
@@ -574,12 +568,7 @@ pub(in crate::app) fn draw_dialogue_summary(
                                     ui,
                                     &row.sounds,
                                     Some(row_clips),
-                                    game,
-                                    tags_root,
-                                    kit_layout,
-                                    defs,
-                                    language,
-                                    container_source,
+                                    sounds,
                                 );
                                 clicked.take_from(click);
 
