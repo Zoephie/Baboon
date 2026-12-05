@@ -693,7 +693,7 @@ fn draw_recovery_folder_input(
 ) {
     use crate::app::kits::recovery::{
         abbreviated_path_display, draft_default_recovery_folder, draft_recovery_folder,
-        profile_recovery_folder, validate_draft_recovery,
+        draft_recovery_folder_to_open, profile_recovery_folder,
     };
     editing_kit_field_label(ui, "Deleted Tags Folder");
     let context = ui.ctx().clone();
@@ -750,26 +750,14 @@ fn draw_recovery_folder_input(
         )
         .clicked()
         {
-            let result = (|| -> Result<(), String> {
-                if let Some(error) = validate_draft_recovery(draft, profiles) {
-                    return Err(error);
-                }
-                let path = draft_recovery_folder(draft);
-                crate::core::recovery::validate_folder(&path, loaded_tags_roots)?;
-                crate::core::recovery::prepare_custom_location(
-                    &crate::core::storage::data_path("deleted-tags"),
-                    &path,
-                )?;
-                fs::create_dir_all(&path)
-                    .map_err(|e| format!("Could not create Deleted Tags Folder: {e}"))?;
-                if let Some(error) = validate_draft_recovery(draft, profiles) {
-                    return Err(error);
-                }
-                crate::core::recovery::validate_folder(&path, loaded_tags_roots)?;
-                crate::app::shell::worker::spawn_detached(&mut crate::app::browser::actions::folder_opener(&path))
+            let result = draft_recovery_folder_to_open(draft, profiles, loaded_tags_roots)
+                .and_then(|path| {
+                    crate::app::shell::worker::spawn_detached(
+                        &mut crate::app::browser::actions::folder_opener(&path),
+                    )
                     .map(drop)
                     .map_err(|e| format!("Could not open Deleted Tags Folder: {e}"))
-            })();
+                });
             if let Err(error) = result {
                 draft.error = Some(error);
             }
