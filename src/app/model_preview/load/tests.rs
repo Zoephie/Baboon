@@ -14,10 +14,11 @@ use crate::app::model_preview::state::ModelTagPanelTab;
 use crate::app::{Baboon, LoadedSourceData, ModelPreviewState, TagDocument};
 use crate::core::format::TagNameIndex;
 use crate::core::game::GameId;
-use crate::core::source::{TagEntry, TagEntryLocation, TagSource, TagTree};
+use crate::core::source::{TagEntry, TagEntryLocation, TagSource};
 use crate::core::tag_key::file_entry_key;
 use blam_tags::TagFile;
 use eframe::egui;
+use crate::app::loose_fixture::{LooseKit, classic_ce_tag};
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -541,24 +542,16 @@ fn fixture(tags: &Path, game: &str, rel: &str) -> Option<Fixture> {
         location: TagEntryLocation::LooseFile(path.clone()),
     };
     let mut app = Baboon::for_test();
+    let source = TagSource::LooseFolder {
+        root: tags.to_path_buf(),
+        game: GameId::from_id(game),
+        definitions_root: definitions.to_path_buf(),
+    };
     app.install_loaded_source(LoadedSourceData {
         label: game.to_owned(),
-        source: TagSource::LooseFolder {
-            root: tags.to_path_buf(),
-            game: GameId::from_id(game),
-            definitions_root: definitions.to_path_buf(),
-        },
         names,
         game: GameId::from_id(game),
-        entries: vec![entry.clone()].into(),
-        tree: TagTree::default(),
-        group_tree: TagTree::default(),
-        all_entries: vec![entry.clone()].into(),
-        reverse_dependencies: None,
-        initial_tag: None,
-        key_hints: Default::default(),
-        complete_scan: true,
-        chosen_kit_layout: None,
+        ..LoadedSourceData::for_test(source, vec![entry.clone()])
     });
     let preview = ModelPreviewState {
         active_tab: ModelTagPanelTab::ModelPreview,
@@ -893,10 +886,8 @@ fn a_scenario_with_an_unloadable_bsp_previews_with_a_note() {
     }
     // The scenario alone, so its BSP reference has nothing to find.
     // Removed on drop too, so a failed assertion leaves nothing behind.
-    let guard = crate::core::test_kits::guarded_temp_dir("lone-scenario");
+    let guard = crate::app::loose_fixture::lone_tag_kit(&tags, rel);
     let root = guard.to_path_buf();
-    std::fs::create_dir_all(root.join("levels/multi/guardian")).unwrap();
-    std::fs::copy(tags.join(rel), root.join(rel)).unwrap();
     let source = TagSource::LooseFolder {
         root: root.clone(),
         game: Some(GameId::Halo3),
@@ -1048,42 +1039,6 @@ fn new_tag_for(game: &str, group: &str) -> TagFile {
     .unwrap_or_else(|error| panic!("{game}/{group}.json: {error:?}"))
 }
 
-/// A fresh Halo CE tag of `group` in its classic container.
-///
-/// `TagFile::new` only builds MCC containers, and a CE tag in one is not
-/// read as Halo CE by anything downstream. So this assembles the smallest
-/// classic file there is — the 64-byte header and an all-zero root struct —
-/// and reads it back the way a loose CE kit reads its tags.
-fn classic_ce_tag(group: &str) -> TagFile {
-    let definitions = crate::core::bundled::locate_definitions_root();
-    let path = definitions.join("haloce_mcc").join(format!("{group}.json"));
-    let json: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).expect("read the definition")).unwrap();
-    let root_block = json["block"].as_str().unwrap();
-    let root_struct = json["blocks"][root_block]["struct"].as_str().unwrap();
-    let size = json["structs"][root_struct]["size"].as_u64().unwrap() as usize;
-    let group_tag: [u8; 4] = json["tag"].as_str().unwrap().as_bytes().try_into().unwrap();
-    let version = json["version"].as_u64().unwrap() as u16;
-    let mut bytes = vec![0u8; 64];
-    bytes[36..40].copy_from_slice(&group_tag);
-    bytes[40..44].copy_from_slice(&u32::MAX.to_be_bytes());
-    bytes[56..58].copy_from_slice(&version.to_be_bytes());
-    bytes[60..64].copy_from_slice(b"blam");
-    bytes.resize(64 + size, 0);
-    let tag = crate::core::source::read_tag_from_bytes(
-        &bytes,
-        Some(GameId::HaloCe),
-        Some(&definitions),
-        u32::from_be_bytes(group_tag),
-    )
-    .unwrap_or_else(|error| panic!("a fresh classic {group}: {error:#}"));
-    assert_eq!(
-        blam_tags::game::Game::of(&tag),
-        blam_tags::game::Game::Halo1
-    );
-    tag
-}
-
 fn set(tag: &mut TagFile, path: &str, input: &str) {
     crate::core::document::apply::apply_field_edit(tag, path, input)
         .unwrap_or_else(|error| panic!("{path} = {input}: {error}"));
@@ -1186,40 +1141,6 @@ fn load(
     )
 }
 
-/// A fresh temporary tags folder, removed when dropped.
-struct LooseKit {
-    root: PathBuf,
-    game: &'static str,
-}
-
-impl LooseKit {
-    fn new(name: &str, game: &'static str) -> Self {
-        let root = crate::core::test_kits::unique_temp_dir(&format!("preview-{name}"));
-        Self { root, game }
-    }
-
-    fn write(&self, relative: &str, tag: &TagFile) -> PathBuf {
-        let path = self.root.join(relative);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, tag.write_to_bytes().expect("serialize the tag")).unwrap();
-        path
-    }
-
-    fn source(&self) -> TagSource {
-        TagSource::LooseFolder {
-            root: self.root.clone(),
-            game: GameId::from_id(self.game),
-            definitions_root: crate::core::bundled::locate_definitions_root(),
-        }
-    }
-}
-
-impl Drop for LooseKit {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
 fn assert_one_triangle(preview: &RenderModelPreview) {
     assert_eq!(preview.regions.len(), 1);
     assert_eq!(preview.regions[0].name, "body");
@@ -1267,9 +1188,9 @@ fn an_empty_render_tag_is_refused() {
 /// loaded source — refusing without one, or without a reference.
 #[test]
 fn a_halo_ce_object_previews_the_gbxmodel_it_names() {
-    let kit = LooseKit::new("ce-object", "haloce_mcc");
-    kit.write("objects/thing/thing.gbxmodel", &gbxmodel());
-    let source = kit.source();
+    let kit = LooseKit::new("preview-ce-object", "haloce_mcc");
+    kit.write_tag("objects/thing/thing.gbxmodel", &gbxmodel());
+    let source = kit.tag_source();
 
     let mut scenery = classic_ce_tag("scenery");
     assert_eq!(
@@ -1324,8 +1245,8 @@ fn a_halo_ce_object_previews_the_gbxmodel_it_names() {
 /// which of the steps on the way failed.
 #[test]
 fn a_model_resolves_its_render_model_in_the_loose_folder() {
-    let kit = LooseKit::new("h3-model", "halo3_mcc");
-    let source = kit.source();
+    let kit = LooseKit::new("preview-h3-model", "halo3_mcc");
+    let source = kit.tag_source();
     let mut model = new_tag_for("halo3_mcc", "model");
     assert_eq!(
         load(&model, "objects/thing/thing.model", Some(&source))
@@ -1354,7 +1275,7 @@ fn a_model_resolves_its_render_model_in_the_loose_folder() {
     assert!(error.ends_with("thing.render_model"), "{error}");
 
     // Present, but a fresh render_model has nothing to draw.
-    kit.write(
+    kit.write_tag(
         "objects/thing/thing.render_model",
         &new_tag_for("halo3_mcc", "render_model"),
     );
@@ -1437,26 +1358,17 @@ fn other_groups_take_the_paths_their_group_names() {
 #[test]
 fn a_gbxmodel_preview_loads_on_a_worker() {
     for edited in [false, true] {
-        let kit = LooseKit::new("worker", "haloce_mcc");
+        let kit = LooseKit::new("preview-worker", "haloce_mcc");
         let relative = "objects/thing/thing.gbxmodel";
-        let path = kit.write(relative, &gbxmodel());
+        let path = kit.write_tag(relative, &gbxmodel());
         let tag = gbxmodel();
         let entry = entry(relative, &tag, TagEntryLocation::LooseFile(path));
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "synthetic".to_owned(),
-            source: kit.source(),
             names: names(),
             game: Some(GameId::HaloCe),
-            entries: vec![entry.clone()].into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: vec![entry.clone()].into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: true,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(kit.tag_source(), vec![entry.clone()])
         });
         if edited {
             // Moved the triangle's apex: the worker must parse these bytes,

@@ -31,10 +31,8 @@ fn an_overlay_that_will_not_load_says_why() {
     }
     // The model alone, so its collision model has nothing to find.
     // Removed on drop too, so a failed assertion leaves nothing behind.
-    let guard = crate::core::test_kits::guarded_temp_dir("lone-model");
+    let guard = crate::app::loose_fixture::lone_tag_kit(&tags, rel);
     let root = guard.to_path_buf();
-    std::fs::create_dir_all(root.join("objects/vehicles/warthog")).unwrap();
-    std::fs::copy(tags.join(rel), root.join(rel)).unwrap();
     let model = blam_tags::TagFile::read(root.join(rel)).unwrap();
     let source = TagSource::LooseFolder {
         root: root.clone(),
