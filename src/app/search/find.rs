@@ -1252,23 +1252,26 @@ impl Baboon {
             // The kit's id as well as its generation: generations count per
             // kit, so two kits of matching shape could otherwise share a
             // signature and one would show the other's closed-tag hits.
-            let signature = format!(
-                "{:?}|{}|{:?}|{}|{}|{}|{}|{}|{}",
-                kit.id,
-                kit.generation,
-                self.search.find.look_in,
-                self.search.find.match_case,
-                self.search.find.whole_word,
-                self.model.prefs.expert_mode,
-                self.search.find.query,
-                entries.len(),
-                entries
-                    .first()
-                    .map(|entry| entry.key.as_str())
-                    .unwrap_or(""),
-            );
+            // Hashed, as the results key is, rather than written out.
+            let signature = {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                (
+                    kit.id,
+                    kit.generation,
+                    self.search.find.look_in,
+                    self.search.find.match_case,
+                    self.search.find.whole_word,
+                    self.model.prefs.expert_mode,
+                    &self.search.find.query,
+                    entries.len(),
+                    entries.first().map(|entry| entry.key.as_str()).unwrap_or(""),
+                )
+                    .hash(&mut hasher);
+                hasher.finish()
+            };
             let fresh =
-                (self.search.find.all_signature.as_deref() != Some(signature.as_str())).then(|| {
+                (self.search.find.all_signature != Some(signature)).then(|| {
                     let order = entries.iter().map(|entry| entry.key.clone()).collect();
                     (entries.to_vec(), order)
                 });
@@ -1594,7 +1597,7 @@ mod tests {
         app.search.find.query = "needle".into();
         app.search.find.all_requested = true;
         app.search.find.searching = true;
-        app.search.find.all_signature = Some("kit a".into());
+        app.search.find.all_signature = Some(1);
         let mut stamp = app.model.kit_stamp();
         stamp.generation = stamp.generation.wrapping_add(1);
         let request_id = app.search.find.all_request_id;
@@ -1641,7 +1644,7 @@ mod tests {
 
         app.model.active = 0;
         app.refresh_all_tag_find(&ctx);
-        let first = app.search.find.all_signature.clone();
+        let first = app.search.find.all_signature;
         app.model.active = 1;
         app.refresh_all_tag_find(&ctx);
 
@@ -1680,7 +1683,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.refresh_all_tag_find(&ctx);
         let request = app.search.find.all_request_id;
-        let signature = app.search.find.all_signature.clone();
+        let signature = app.search.find.all_signature;
 
         let tag = TagFile::new(crate::core::test_kits::definitions().join("halo3_mcc/test_tag.json")).unwrap();
         app.model.kits[0]
@@ -1691,6 +1694,12 @@ mod tests {
         assert!(signature.is_some());
         assert_eq!(app.search.find.all_signature, signature);
         assert_eq!(app.search.find.all_request_id, request, "no new worker search was started");
+
+        // A new query does need the kit read again.
+        app.search.find.query = "elite".to_owned();
+        app.refresh_all_tag_find(&ctx);
+        assert_ne!(app.search.find.all_signature, signature);
+        assert_ne!(app.search.find.all_request_id, request, "a new worker search was started");
     }
 
     /// A full scan that failed is not restarted by Find every frame at the

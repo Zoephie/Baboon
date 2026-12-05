@@ -246,7 +246,7 @@ pub(in crate::app) struct FindDialogState {
     /// next refresh, through the same navigation used by Find Next.
     pub(in crate::app) reveal_restored_active: bool,
     pub(in crate::app) all_request_id: u64,
-    pub(in crate::app) all_signature: Option<String>,
+    pub(in crate::app) all_signature: Option<u64>,
     /// Every tag's matches as read from disk by the last All Tags worker
     /// search. Open tags are answered from their documents instead, so a tab
     /// opening or closing needs no new read of the kit.
