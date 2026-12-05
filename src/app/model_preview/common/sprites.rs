@@ -403,6 +403,44 @@ pub(crate) struct AntennaQuad {
     pub(crate) color: [f32; 4],
 }
 
+/// A screen-facing quad's two axes, turned by `cos` and `sin` in the view's
+/// plane: its side (the view's right at no turn) and its lift (the view's up).
+pub(in crate::app::model_preview) fn screen_axes(
+    cos: f32,
+    sin: f32,
+    view: &super::view::ViewFrame,
+) -> ([f32; 3], [f32; 3]) {
+    let side = std::array::from_fn(|axis| view.right[axis] * cos + view.up[axis] * sin);
+    let lift = std::array::from_fn(|axis| view.up[axis] * cos - view.right[axis] * sin);
+    (side, lift)
+}
+
+/// A quad about `center`, `half[0]` along `side` and `half[1]` along `lift`
+/// each way, its map across it from the top left, in `color`.
+pub(in crate::app::model_preview) fn facing_quad(
+    center: [f32; 3],
+    side: [f32; 3],
+    lift: [f32; 3],
+    half: [f32; 2],
+    color: [f32; 4],
+) -> AntennaQuad {
+    let corner = |x: f32, y: f32, u: f32, v: f32| -> [f32; 5] {
+        let [a, b, c] = std::array::from_fn(|axis| {
+            center[axis] + side[axis] * x * half[0] + lift[axis] * y * half[1]
+        });
+        [a, b, c, u, v]
+    };
+    AntennaQuad {
+        corners: [
+            corner(-1.0, 1.0, 0.0, 0.0),
+            corner(1.0, 1.0, 1.0, 0.0),
+            corner(-1.0, -1.0, 0.0, 1.0),
+            corner(1.0, -1.0, 1.0, 1.0),
+        ],
+        color,
+    }
+}
+
 /// A distance to sort by, far first, that puts `sort layer` before it.
 pub(in crate::app::model_preview) fn layered_distance(layer: i32, distance: f32) -> f32 {
     distance - layer as f32 * SORT_LAYER_SPAN

@@ -21,7 +21,7 @@ use super::effect_part::H2EffectPart;
 use super::lights::AttachmentDraw;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::dot;
-use crate::app::model_preview::common::sprites::AntennaQuad;
+use crate::app::model_preview::common::sprites::{AntennaQuad, facing_quad, screen_axes};
 use crate::core::h2_pixel_shader::SamplerKind;
 
 /// `sprites[256]`.
@@ -674,10 +674,7 @@ impl H2LightVolume {
         } else {
             (1.0, 0.0)
         };
-        let side: [f32; 3] =
-            std::array::from_fn(|axis| view.right[axis] * cos + view.up[axis] * sin);
-        let lift: [f32; 3] =
-            std::array::from_fn(|axis| view.up[axis] * cos - view.right[axis] * sin);
+        let (side, lift) = screen_axes(cos, sin, view);
         let geometric = (volume.spacing == Spacing::Geometric)
             .then(|| Geometric::of(&volume.radius, volume.count, facing));
         (0..volume.count)
@@ -712,24 +709,11 @@ impl H2LightVolume {
                 });
                 let center: [f32; 3] =
                     std::array::from_fn(|axis| origin[axis] + forward[axis] * offset);
-                let corner = |x: f32, y: f32, u: f32, v: f32| -> [f32; 5] {
-                    let [a, b, c] = std::array::from_fn(|axis| {
-                        center[axis] + side[axis] * x * half_wide + lift[axis] * y * half_high
-                    });
-                    [a, b, c, u, v]
-                };
-                Some(AntennaQuad {
-                    corners: [
-                        corner(-1.0, 1.0, 0.0, 0.0),
-                        corner(1.0, 1.0, 1.0, 0.0),
-                        corner(-1.0, -1.0, 0.0, 1.0),
-                        corner(1.0, -1.0, 1.0, 1.0),
-                    ],
-                    // `widget_light_volume`'s pixel shader: colour by its alpha by the
-                    // map's colour, and an alpha of 0, so under `ONE, INV_SRC_ALPHA`
-                    // it only adds light and never darkens what is behind.
-                    color: [tint[0], tint[1], tint[2], 0.0],
-                })
+                // `widget_light_volume`'s pixel shader: colour by its alpha by the
+                // map's colour, and an alpha of 0, so under `ONE, INV_SRC_ALPHA`
+                // it only adds light and never darkens what is behind.
+                let color = [tint[0], tint[1], tint[2], 0.0];
+                Some(facing_quad(center, side, lift, [half_wide, half_high], color))
             })
             .collect()
     }
