@@ -35,8 +35,9 @@ pub(crate) struct Halo2Set {
     pub classes: Vec<Class>,
     /// Each model's range of `indices`, a triangle list.
     pub models: Vec<std::ops::Range<usize>>,
-    pub vertices: Vec<RawVertex>,
-    pub indices: Vec<u32>,
+    /// Shared with the set's every scatter, which changes only `records`.
+    pub vertices: std::sync::Arc<[RawVertex]>,
+    pub indices: std::sync::Arc<[u32]>,
     /// Where the preview stands each decorator.
     pub records: Vec<Record>,
 }
