@@ -2689,9 +2689,7 @@ mod tests {
                     let mut area = ScrollArea::vertical().id_salt("refresh_scroll_test").auto_shrink([false, false]);
                     if let Some(offset) = offset { area = area.vertical_scroll_offset(offset); }
                     let shown = area.show(ui, |ui| {
-                        crate::app::browser::draw_tree(ui, &source.tree, &source.entries, None,
-                            "", crate::app::browser::FolderOpening::AllOpen, false, false, false, None, crate::app::browser::BrowserSort::Natural,
-                            false, None, false, None);
+                        crate::app::browser::draw_tree(ui, &source.tree, crate::app::browser::TreeDrawCx { entries: &source.entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: crate::app::browser::BrowserSort::Natural, folders_before_tags: false, favorite_keys: None, game: None, is_container: false, groups_mode: false }, crate::app::browser::FolderOpening::AllOpen, None);
                     });
                     scroll = shown.state.clamped_offset().y;
                 });

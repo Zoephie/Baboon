@@ -324,32 +324,6 @@ pub(in crate::app) fn search_entry_is_beneath(entry: &TagEntry, prefix: &str) ->
                 .all(|(a, b)| a.eq_ignore_ascii_case(b)))
 }
 
-pub(in crate::app) fn node_matches(node: &TagTreeNode, entries: &[TagEntry], filter: &str) -> bool {
-    node_holds_match(node, entries, &ScopedSearchQuery::new(filter))
-}
-
-pub(in crate::app) fn lazy_node_matches(
-    node: &TagTreeNode,
-    entries: &[TagEntry],
-    filter: &str,
-) -> bool {
-    // Only show a folder node if it contains files whose NAME matches —
-    // don't keep a folder open just because its own path contains the term.
-    node_holds_match(node, entries, &ScopedSearchQuery::new(filter))
-}
-
-/// Whether any tag in `node` or beneath it matches, with the query parsed
-/// once for the whole walk.
-fn node_holds_match(node: &TagTreeNode, entries: &[TagEntry], query: &ScopedSearchQuery) -> bool {
-    node.entries
-        .iter()
-        .any(|&index| entries.get(index).is_some_and(|entry| query.tags_only(entry)))
-        || node
-            .children
-            .iter()
-            .any(|child| node_holds_match(child, entries, query))
-}
-
 /// Whether `haystack` contains `needle`, ignoring ASCII case, without
 /// lowercasing a copy of either. For filters that test every row, every frame.
 pub(in crate::app) fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {

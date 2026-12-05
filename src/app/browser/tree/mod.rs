@@ -412,9 +412,9 @@ struct HeaderOpening<'a> {
 }
 
 impl<'a> HeaderOpening<'a> {
-    fn new(opening: FolderOpening<'a>, path: &'a Path, filter: &str, force_open: bool) -> Self {
+    fn new(opening: FolderOpening<'a>, path: &'a Path, force_open: bool) -> Self {
         HeaderOpening {
-            default_open: matches!(opening, FolderOpening::AllOpen) || !filter.is_empty(),
+            default_open: matches!(opening, FolderOpening::AllOpen),
             force_open,
             path,
             search: match opening {
@@ -492,26 +492,37 @@ fn subtree_open_menu_items(ui: &mut Ui, path: &Path, search: Option<&SearchFolde
     }
 }
 
-/// `filter` narrows what is drawn; pass `""` for a tree that is already
-/// filtered. A non-empty `filter` opens folders, as [`FolderOpening::AllOpen`]
-/// does: a pre-filtered tree is drawn with its search's own opening instead.
+/// What every row of one tree draw reads, the same from the first row to the
+/// last: handed down the folders whole rather than as a dozen arguments.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct TreeDrawCx<'a> {
+    /// The source's entries, which the tree's nodes index.
+    pub(in crate::app) entries: &'a [TagEntry],
+    pub(in crate::app) selected: Option<&'a str>,
+    pub(in crate::app) show_prefixes: bool,
+    pub(in crate::app) double_click_to_open: bool,
+    pub(in crate::app) sort: BrowserSort,
+    pub(in crate::app) folders_before_tags: bool,
+    /// The favourites a row's star reads; `None` where rows have no star.
+    pub(in crate::app) favorite_keys: Option<&'a HashSet<String>>,
+    pub(in crate::app) game: Option<GameId>,
+    /// Mounted containers: folders take the container menu, and the tree
+    /// ends in a drop target for the root. The lazy tree ignores it.
+    pub(in crate::app) is_container: bool,
+    /// Grouped by tag type rather than by folder. The lazy tree ignores it.
+    pub(in crate::app) groups_mode: bool,
+}
+
+/// Draw a tree already narrowed to what it should show: a search draws its
+/// own pruned tree, with its own opening.
 pub(in crate::app) fn draw_tree(
     ui: &mut Ui,
     tree: &TagTree,
-    entries: &[TagEntry],
-    selected: Option<&str>,
-    filter: &str,
+    cx: TreeDrawCx,
     opening: FolderOpening,
-    show_prefixes: bool,
-    double_click_to_open: bool,
-    groups_mode: bool,
     reveal: Option<Reveal>,
-    sort: BrowserSort,
-    folders_before_tags: bool,
-    favorite_keys: Option<&HashSet<String>>,
-    is_container: bool,
-    game: Option<GameId>,
 ) -> Option<BrowserAction> {
+    let TreeDrawCx { sort, folders_before_tags, groups_mode, is_container, .. } = cx;
     begin_folder_chevron_collection(ui);
     begin_open_requests(ui, match opening {
         FolderOpening::Remembered(open_all) => open_all,
@@ -519,19 +530,7 @@ pub(in crate::app) fn draw_tree(
     });
     let mut clicked = None;
     if !folders_before_tags {
-        let action = draw_entry_list(
-            ui,
-            &tree.entries,
-            entries,
-            selected,
-            filter,
-            show_prefixes,
-            double_click_to_open,
-            reveal.and_then(Reveal::leaf_key),
-            sort,
-            favorite_keys,
-            game,
-        );
+        let action = draw_entry_list(ui, &tree.entries, cx, reveal.and_then(Reveal::leaf_key));
         clicked = clicked.or(action);
     }
     let child_sort = if groups_mode {
@@ -541,39 +540,11 @@ pub(in crate::app) fn draw_tree(
     };
     for index in ordered_child_indices(ui, &tree.children, child_sort) {
         let node = &tree.children[index];
-        let action = draw_tree_node(
-            ui,
-            node,
-            entries,
-            selected,
-            filter,
-            opening,
-            show_prefixes,
-            double_click_to_open,
-            groups_mode,
-            reveal,
-            sort,
-            folders_before_tags,
-            favorite_keys,
-            is_container,
-            game,
-        );
+        let action = draw_tree_node(ui, node, cx, opening, reveal);
         clicked = clicked.or(action);
     }
     if folders_before_tags {
-        let action = draw_entry_list(
-            ui,
-            &tree.entries,
-            entries,
-            selected,
-            filter,
-            show_prefixes,
-            double_click_to_open,
-            reveal.and_then(Reveal::leaf_key),
-            sort,
-            favorite_keys,
-            game,
-        );
+        let action = draw_entry_list(ui, &tree.entries, cx, reveal.and_then(Reveal::leaf_key));
         clicked = clicked.or(action);
     }
     // Last, so it covers whatever the tree left over. Groups mode is excluded
@@ -593,71 +564,26 @@ pub(in crate::app) fn draw_tree(
 pub(in crate::app) fn draw_tree_lazy(
     ui: &mut Ui,
     tree: &TagTree,
-    entries: &[TagEntry],
-    selected: Option<&str>,
-    filter: &str,
-    show_prefixes: bool,
-    double_click_to_open: bool,
+    cx: TreeDrawCx,
     load_requests: &mut Vec<PathBuf>,
     reveal: Option<Reveal>,
-    sort: BrowserSort,
-    folders_before_tags: bool,
-    favorite_keys: Option<&HashSet<String>>,
-    game: Option<GameId>,
     open_all: Option<bool>,
 ) -> Option<BrowserAction> {
+    let TreeDrawCx { sort, folders_before_tags, .. } = cx;
     begin_folder_chevron_collection(ui);
     begin_open_requests(ui, open_all);
     let mut clicked = None;
     if !folders_before_tags {
-        let action = draw_entry_list(
-            ui,
-            &tree.entries,
-            entries,
-            selected,
-            filter,
-            show_prefixes,
-            double_click_to_open,
-            reveal.and_then(Reveal::leaf_key),
-            sort,
-            favorite_keys,
-            game,
-        );
+        let action = draw_entry_list(ui, &tree.entries, cx, reveal.and_then(Reveal::leaf_key));
         clicked = clicked.or(action);
     }
     for index in ordered_child_indices(ui, &tree.children, sort) {
         let node = &tree.children[index];
-        let action = draw_tree_node_lazy(
-            ui,
-            node,
-            entries,
-            selected,
-            filter,
-            show_prefixes,
-            double_click_to_open,
-            load_requests,
-            reveal,
-            sort,
-            folders_before_tags,
-            favorite_keys,
-            game,
-        );
+        let action = draw_tree_node_lazy(ui, node, cx, load_requests, reveal);
         clicked = clicked.or(action);
     }
     if folders_before_tags {
-        let action = draw_entry_list(
-            ui,
-            &tree.entries,
-            entries,
-            selected,
-            filter,
-            show_prefixes,
-            double_click_to_open,
-            reveal.and_then(Reveal::leaf_key),
-            sort,
-            favorite_keys,
-            game,
-        );
+        let action = draw_entry_list(ui, &tree.entries, cx, reveal.and_then(Reveal::leaf_key));
         clicked = clicked.or(action);
     }
     clicked
@@ -669,7 +595,6 @@ pub(in crate::app) fn draw_tree_lazy(
 struct FolderLayoutKey<'a> {
     node: &'a TagTreeNode,
     entries: &'a [TagEntry],
-    filter: &'a str,
     /// [`FolderOpening::revision`].
     opening: u64,
     folders_before_tags: bool,
@@ -685,7 +610,6 @@ impl FolderLayoutKey<'_> {
         self.node.children.len().hash(&mut hasher);
         self.entries.as_ptr().hash(&mut hasher);
         self.entries.len().hash(&mut hasher);
-        self.filter.hash(&mut hasher);
         self.opening.hash(&mut hasher);
         self.folders_before_tags.hash(&mut hasher);
         self.groups_mode.hash(&mut hasher);
@@ -791,73 +715,38 @@ fn with_folder_block_skipping(
     clicked
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_tree_node_lazy(
     ui: &mut Ui,
     node: &TagTreeNode,
-    entries: &[TagEntry],
-    selected: Option<&str>,
-    filter: &str,
-    show_prefixes: bool,
-    double_click_to_open: bool,
+    cx: TreeDrawCx,
     load_requests: &mut Vec<PathBuf>,
     reveal: Option<Reveal>,
-    sort: BrowserSort,
-    folders_before_tags: bool,
-    favorite_keys: Option<&HashSet<String>>,
-    game: Option<GameId>,
 ) -> Option<BrowserAction> {
-    if !filter.is_empty() && !lazy_node_matches(node, entries, filter) {
-        return None;
-    }
+    let TreeDrawCx { entries, folders_before_tags, .. } = cx;
     let on_path = reveal.is_some_and(|reveal| reveal.matches_node(&node.label));
     let is_target = reveal.is_some_and(|reveal| reveal.is_target_folder(&node.label));
     let layout_key = FolderLayoutKey {
         node,
         entries,
-        filter,
         opening: FolderOpening::Remembered(None).revision(ui),
         folders_before_tags,
         groups_mode: false,
     }
     .hash(ui);
     with_folder_block_skipping(ui, &node.label, layout_key, on_path || is_target, |ui| {
-        draw_tree_node_lazy_block(
-            ui,
-            node,
-            entries,
-            selected,
-            filter,
-            show_prefixes,
-            double_click_to_open,
-            load_requests,
-            reveal,
-            on_path,
-            sort,
-            folders_before_tags,
-            favorite_keys,
-            game,
-        )
+        draw_tree_node_lazy_block(ui, node, cx, load_requests, reveal, on_path)
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_tree_node_lazy_block(
     ui: &mut Ui,
     node: &TagTreeNode,
-    entries: &[TagEntry],
-    selected: Option<&str>,
-    filter: &str,
-    show_prefixes: bool,
-    double_click_to_open: bool,
+    cx: TreeDrawCx,
     load_requests: &mut Vec<PathBuf>,
     reveal: Option<Reveal>,
     on_path: bool,
-    sort: BrowserSort,
-    folders_before_tags: bool,
-    favorite_keys: Option<&HashSet<String>>,
-    game: Option<GameId>,
 ) -> Option<BrowserAction> {
+    let TreeDrawCx { entries, selected, show_prefixes, sort, folders_before_tags, .. } = cx;
     let inner_reveal = on_path.then(|| reveal.expect("on_path implies reveal").descend());
     let mut clicked = None;
     let folder_label = prefixed_folder_label(&node.label, show_prefixes);
@@ -866,7 +755,7 @@ fn draw_tree_node_lazy_block(
         &node.label,
         &folder_label,
         folder_label_color(ui, node),
-        HeaderOpening::new(FolderOpening::Remembered(None), &node.rel_path, filter, on_path),
+        HeaderOpening::new(FolderOpening::Remembered(None), &node.rel_path, on_path),
         is_current_folder(selected, &node.rel_path),
         Some(&node.rel_path),
         |ui| {
@@ -876,58 +765,20 @@ fn draw_tree_node_lazy_block(
             }
             let leaf_key = inner_reveal.and_then(Reveal::leaf_key);
             if !folders_before_tags {
-                let action = draw_entry_list(
-                    ui,
-                    &node.entries,
-                    entries,
-                    selected,
-                    filter,
-                    show_prefixes,
-                    double_click_to_open,
-                    leaf_key,
-                    sort,
-                    favorite_keys,
-                    game,
-                );
+                let action = draw_entry_list(ui, &node.entries, cx, leaf_key);
                 if clicked.is_none() {
                     clicked = action;
                 }
             }
             for index in ordered_child_indices(ui, &node.children, sort) {
                 let child = &node.children[index];
-                let action = draw_tree_node_lazy(
-                    ui,
-                    child,
-                    entries,
-                    selected,
-                    filter,
-                    show_prefixes,
-                    double_click_to_open,
-                    load_requests,
-                    inner_reveal,
-                    sort,
-                    folders_before_tags,
-                    favorite_keys,
-                    game,
-                );
+                let action = draw_tree_node_lazy(ui, child, cx, load_requests, inner_reveal);
                 if clicked.is_none() {
                     clicked = action;
                 }
             }
             if folders_before_tags {
-                let action = draw_entry_list(
-                    ui,
-                    &node.entries,
-                    entries,
-                    selected,
-                    filter,
-                    show_prefixes,
-                    double_click_to_open,
-                    leaf_key,
-                    sort,
-                    favorite_keys,
-                    game,
-                );
+                let action = draw_entry_list(ui, &node.entries, cx, leaf_key);
                 if clicked.is_none() {
                     clicked = action;
                 }
@@ -985,140 +836,60 @@ fn draw_tree_node_lazy_block(
 pub(in crate::app) fn draw_tree_node(
     ui: &mut Ui,
     node: &TagTreeNode,
-    entries: &[TagEntry],
-    selected: Option<&str>,
-    filter: &str,
+    cx: TreeDrawCx,
     opening: FolderOpening,
-    show_prefixes: bool,
-    double_click_to_open: bool,
-    groups_mode: bool,
     reveal: Option<Reveal>,
-    sort: BrowserSort,
-    folders_before_tags: bool,
-    favorite_keys: Option<&HashSet<String>>,
-    is_container: bool,
-    game: Option<GameId>,
 ) -> Option<BrowserAction> {
-    if !filter.is_empty() && !node_matches(node, entries, filter) {
-        return None;
-    }
+    let TreeDrawCx { entries, folders_before_tags, groups_mode, .. } = cx;
     let on_path = reveal.is_some_and(|reveal| reveal.matches_node(&node.label));
     let is_target = reveal.is_some_and(|reveal| reveal.is_target_folder(&node.label));
     let layout_key = FolderLayoutKey {
         node,
         entries,
-        filter,
         opening: opening.revision(ui),
         folders_before_tags,
         groups_mode,
     };
     let layout_key = layout_key.hash(ui);
     with_folder_block_skipping(ui, &node.label, layout_key, on_path || is_target, |ui| {
-        draw_tree_node_block(
-            ui,
-            node,
-            entries,
-            selected,
-            filter,
-            opening,
-            show_prefixes,
-            double_click_to_open,
-            groups_mode,
-            reveal,
-            on_path,
-            sort,
-            folders_before_tags,
-            favorite_keys,
-            is_container,
-            game,
-        )
+        draw_tree_node_block(ui, node, cx, opening, reveal, on_path)
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_tree_node_block(
     ui: &mut Ui,
     node: &TagTreeNode,
-    entries: &[TagEntry],
-    selected: Option<&str>,
-    filter: &str,
+    cx: TreeDrawCx,
     opening: FolderOpening,
-    show_prefixes: bool,
-    double_click_to_open: bool,
-    groups_mode: bool,
     reveal: Option<Reveal>,
     on_path: bool,
-    sort: BrowserSort,
-    folders_before_tags: bool,
-    favorite_keys: Option<&HashSet<String>>,
-    is_container: bool,
-    game: Option<GameId>,
 ) -> Option<BrowserAction> {
+    let TreeDrawCx { entries, selected, show_prefixes, sort, folders_before_tags, favorite_keys, is_container, groups_mode, .. } = cx;
     let inner_reveal = on_path.then(|| reveal.expect("on_path implies reveal").descend());
     let mut clicked = None;
     let body = |ui: &mut Ui| {
         let leaf_key = inner_reveal.and_then(Reveal::leaf_key);
         if !folders_before_tags {
-            let action = draw_entry_list(
-                ui,
-                &node.entries,
-                entries,
-                selected,
-                filter,
-                show_prefixes,
-                double_click_to_open,
-                leaf_key,
-                sort,
-                favorite_keys,
-                game,
-            );
+            let action = draw_entry_list(ui, &node.entries, cx, leaf_key);
             if clicked.is_none() {
                 clicked = action;
             }
         }
         for index in ordered_child_indices(ui, &node.children, sort) {
             let child = &node.children[index];
-            let action = draw_tree_node(
-                ui,
-                child,
-                entries,
-                selected,
-                filter,
-                opening,
-                show_prefixes,
-                double_click_to_open,
-                groups_mode,
-                inner_reveal,
-                sort,
-                folders_before_tags,
-                favorite_keys,
-                is_container,
-                game,
-            );
+            let action = draw_tree_node(ui, child, cx, opening, inner_reveal);
             if clicked.is_none() {
                 clicked = action;
             }
         }
         if folders_before_tags {
-            let action = draw_entry_list(
-                ui,
-                &node.entries,
-                entries,
-                selected,
-                filter,
-                show_prefixes,
-                double_click_to_open,
-                leaf_key,
-                sort,
-                favorite_keys,
-                game,
-            );
+            let action = draw_entry_list(ui, &node.entries, cx, leaf_key);
             if clicked.is_none() {
                 clicked = action;
             }
         }
     };
-    let header_opening = HeaderOpening::new(opening, &node.rel_path, filter, on_path);
+    let header_opening = HeaderOpening::new(opening, &node.rel_path, on_path);
     let header_response = if groups_mode {
         show_group_tree_header(
             ui,
@@ -1485,29 +1256,12 @@ fn tree_skips_rows() -> bool {
 pub(in crate::app) fn draw_entry_list(
     ui: &mut Ui,
     entry_indices: &[usize],
-    entries: &[TagEntry],
-    selected: Option<&str>,
-    filter: &str,
-    show_prefixes: bool,
-    double_click_to_open: bool,
+    cx: TreeDrawCx,
     reveal_key: Option<&str>,
-    sort: BrowserSort,
-    favorite_keys: Option<&HashSet<String>>,
-    game: Option<GameId>,
 ) -> Option<BrowserAction> {
+    let TreeDrawCx { entries, selected, show_prefixes, double_click_to_open, sort, favorite_keys, game, .. } = cx;
     let ordered = ordered_indices(ui, entry_indices, entries, sort);
-    let matching: std::borrow::Cow<'_, [usize]> = if filter.is_empty() {
-        ordered
-    } else {
-        let query = ScopedSearchQuery::new(filter);
-        std::borrow::Cow::Owned(
-            ordered
-                .iter()
-                .copied()
-                .filter(|&index| query.tags_only(&entries[index]))
-                .collect(),
-        )
-    };
+    let matching = ordered;
     // Every row is one fixed height, so the rows the clip rect can show
     // are arithmetic; the rest are reserved as one block of space each side
     // instead of being laid out one by one.

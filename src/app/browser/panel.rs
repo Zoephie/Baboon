@@ -775,22 +775,19 @@ fn draw_folder_pane_tree(
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 note_tree_generation(ui, tree_generation);
-                let tree_action = draw_tree_lazy(
-                    ui,
-                    &pane.tree,
-                    &source.entries,
-                    reads.selected,
-                    "",
-                    reads.show_prefixes,
-                    reads.double_click_to_open,
-                    load_requests,
-                    None,
-                    pane.sort,
-                    reads.folders_before_tags,
-                    Some(reads.favorite_keys),
+                let cx = TreeDrawCx {
+                    entries: &source.entries,
+                    selected: reads.selected,
+                    show_prefixes: reads.show_prefixes,
+                    double_click_to_open: reads.double_click_to_open,
+                    sort: pane.sort,
+                    folders_before_tags: reads.folders_before_tags,
+                    favorite_keys: Some(reads.favorite_keys),
                     game,
-                    open_all,
-                );
+                    is_container: false,
+                    groups_mode: false,
+                };
+                let tree_action = draw_tree_lazy(ui, &pane.tree, cx, load_requests, None, open_all);
                 if action.is_none() {
                     *action = tree_action;
                 }
@@ -861,23 +858,19 @@ fn draw_folder_pane_tree(
             // Already filtered by `filter_cache`: drawn with the search's own
             // opening rather than matched a second time.
             note_tree_generation(ui, tree_generation);
-            let tree_action = draw_tree(
-                ui,
-                tree,
-                visible_entries,
-                reads.selected,
-                "",
-                opening,
-                reads.show_prefixes,
-                reads.double_click_to_open,
-                groups_mode,
-                None,
-                pane.sort,
-                !groups_mode && reads.folders_before_tags,
-                reads.is_loose.then_some(reads.favorite_keys),
-                reads.is_container,
+            let cx = TreeDrawCx {
+                entries: visible_entries,
+                selected: reads.selected,
+                show_prefixes: reads.show_prefixes,
+                double_click_to_open: reads.double_click_to_open,
+                sort: pane.sort,
+                folders_before_tags: !groups_mode && reads.folders_before_tags,
+                favorite_keys: reads.is_loose.then_some(reads.favorite_keys),
                 game,
-            );
+                is_container: reads.is_container,
+                groups_mode,
+            };
+            let tree_action = draw_tree(ui, tree, cx, opening, None);
             if action.is_none() {
                 *action = tree_action;
             }
@@ -1338,63 +1331,52 @@ fn draw_kit_browser_inner(
                         } else {
                             // Empty filter: the tree is already pruned, and
                             // opens as the search's folders say.
-                            draw_tree(
-                                ui,
-                                &cache.tree,
-                                &cache.entries,
-                                selected.as_deref(),
-                                "",
-                                FolderOpening::Search(&view.browser.search_folders),
+                            let cx = TreeDrawCx {
+                                entries: &cache.entries,
+                                selected: selected.as_deref(),
                                 show_prefixes,
                                 double_click_to_open,
-                                groups_mode,
-                                reveal,
                                 sort,
-                                !groups_mode && folders_before_tags,
-                                favorite_context,
-                                is_container_source,
+                                folders_before_tags: !groups_mode && folders_before_tags,
+                                favorite_keys: favorite_context,
                                 game,
-                            )
+                                is_container: is_container_source,
+                                groups_mode,
+                            };
+                            draw_tree(ui, &cache.tree, cx, FolderOpening::Search(&view.browser.search_folders), reveal)
                         }
                     }
                 } else {
                     match mode {
                         BrowserMode::Flat | BrowserMode::Folders => {
                             if let TagSource::LooseFolder { .. } = &source.source {
-                                draw_tree_lazy(
-                                    ui,
-                                    &source.tree,
-                                    &source.entries,
-                                    selected.as_deref(),
-                                    &filter,
+                                let cx = TreeDrawCx {
+                                    entries: &source.entries,
+                                    selected: selected.as_deref(),
                                     show_prefixes,
                                     double_click_to_open,
-                                    &mut load_requests,
-                                    reveal,
                                     sort,
                                     folders_before_tags,
-                                    favorite_context,
+                                    favorite_keys: favorite_context,
                                     game,
-                                    open_all,
-                                )
+                                    is_container: false,
+                                    groups_mode: false,
+                                };
+                                draw_tree_lazy(ui, &source.tree, cx, &mut load_requests, reveal, open_all)
                             } else {
-                                draw_tree(
-                                    ui,
-                                    &source.tree,
-                                    &source.entries,
-                                    selected.as_deref(),
-                                    &filter,
-                                    FolderOpening::Remembered(open_all),
+                                let cx = TreeDrawCx {
+                                    entries: &source.entries,
+                                    selected: selected.as_deref(),
                                     show_prefixes,
                                     double_click_to_open,
-                                    false,
-                                    reveal,
                                     sort,
                                     folders_before_tags,
-                                    None,
-                                    is_container_source,
+                                    favorite_keys: None,
                                     game,
-                                )
+                                    is_container: is_container_source,
+                                    groups_mode: false,
+                                };
+                                draw_tree(ui, &source.tree, cx, FolderOpening::Remembered(open_all), reveal)
                             }
                         }
                         BrowserMode::Groups => {
@@ -1411,23 +1393,19 @@ fn draw_kit_browser_inner(
                                 } else {
                                     &source.entries[..]
                                 };
-                                draw_tree(
-                                    ui,
-                                    &source.group_tree,
+                                let cx = TreeDrawCx {
                                     entries,
-                                    selected.as_deref(),
-                                    &filter,
-                                    FolderOpening::Remembered(open_all),
+                                    selected: selected.as_deref(),
                                     show_prefixes,
                                     double_click_to_open,
-                                    true,
-                                    reveal,
                                     sort,
-                                    false,
-                                    favorite_context,
-                                    false,
+                                    folders_before_tags: false,
+                                    favorite_keys: favorite_context,
                                     game,
-                                )
+                                    is_container: false,
+                                    groups_mode: true,
+                                };
+                                draw_tree(ui, &source.group_tree, cx, FolderOpening::Remembered(open_all), reveal)
                             }
                         }
                     }

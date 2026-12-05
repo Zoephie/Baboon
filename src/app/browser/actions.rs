@@ -1360,8 +1360,7 @@ mod tests {
                         begin_browser_navigation(ui, egui::Id::unique(("folder_keyboard_test", pane_key.as_deref())));
                         ScrollArea::vertical().show(ui, |ui| {
                             top = ui.cursor().top();
-                            draw_tree(ui, &tree, &entries, None, "", FolderOpening::Remembered(None), false, true, false, None,
-                                BrowserSort::Name, false, None, false, Some(GameId::Halo3));
+                            draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: true, sort: BrowserSort::Name, folders_before_tags: false, favorite_keys: None, game: Some(GameId::Halo3), is_container: false, groups_mode: false }, FolderOpening::Remembered(None), None);
                         });
                         finish_browser_navigation(ui);
                         *selected = browser_selected_tag(ui);
@@ -1462,7 +1461,7 @@ mod tests {
                         TREE_ROW_TOPS.with(|tops| tops.borrow_mut().clear());
                         ScrollArea::vertical().id_salt("navigation_test_scroll").auto_shrink([false, false]).show(ui, |ui| {
                             row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ui.spacing().interact_size.y));
-                            draw_entry_list(ui, &indices, &entries, None, "", false, true, None, BrowserSort::Name, None, None);
+                            draw_entry_list(ui, &indices, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: true, sort: BrowserSort::Name, folders_before_tags: false, favorite_keys: None, game: None, is_container: false, groups_mode: false }, None);
                             visible = TREE_ROW_TOPS.with(|tops| tops.borrow().iter()
                                 .filter(|(_, y)| *y >= ui.clip_rect().top() && *y < ui.clip_rect().bottom())
                                 .map(|(key, _)| key.clone()).collect());
