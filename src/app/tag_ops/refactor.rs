@@ -119,16 +119,20 @@ impl Baboon {
             move || WorkerMessage::FolderRefactorFinished {
                 stamp,
                 result: run_folder_refactor_job_inner(
-                    &root,
-                    &rel_path,
-                    &destination_parent,
-                    new_name.as_deref(),
-                    move_folder,
+                    RefactorSnapshot {
+                        root: &root,
+                        names: &names,
+                        game,
+                        all_entries: existing_all_entries,
+                        reverse_dependencies: existing_reverse_dependencies,
+                    },
+                    FolderMove {
+                        rel_path: &rel_path,
+                        destination_parent: &destination_parent,
+                        new_name: new_name.as_deref(),
+                        move_folder,
+                    },
                     &job_label,
-                    &names,
-                    game,
-                    existing_all_entries,
-                    existing_reverse_dependencies,
                     merge_context,
                     &tx,
                 ),
@@ -540,15 +544,17 @@ impl Baboon {
             move || WorkerMessage::FolderRefactorFinished {
                 stamp,
                 result: run_tag_rename_job_in(
-                    &root,
+                    RefactorSnapshot {
+                        root: &root,
+                        names: &names,
+                        game,
+                        all_entries,
+                        reverse_dependencies,
+                    },
                     data,
                     &entry,
                     &new_rel,
                     job_label,
-                    &names,
-                    game,
-                    all_entries,
-                    reverse_dependencies,
                     &tx,
                 ),
             },
@@ -607,34 +613,62 @@ pub(in crate::app) fn run_tag_rename_job(
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
     run_tag_rename_job_in(
-        root,
+        RefactorSnapshot {
+            root,
+            names,
+            game,
+            all_entries: all_entries_before,
+            reverse_dependencies: existing_reverse_dependencies,
+        },
         None,
         entry,
         new_rel,
         job_label,
-        names,
-        game,
-        all_entries_before,
-        existing_reverse_dependencies,
         tx,
     )
 }
 
+/// The kit as a refactor job starts from: its tags folder, names and game,
+/// every entry and the reverse-dependency index, captured on the UI thread
+/// and handed to the worker. The entries and index are taken, since the job
+/// returns them updated.
+pub(in crate::app) struct RefactorSnapshot<'a> {
+    pub(in crate::app) root: &'a Path,
+    pub(in crate::app) names: &'a TagNameIndex,
+    pub(in crate::app) game: Option<GameId>,
+    pub(in crate::app) all_entries: Vec<TagEntry>,
+    pub(in crate::app) reverse_dependencies: Option<ReverseDependencyIndex>,
+}
+
+/// Which folder a folder refactor moves or copies, and where to.
+pub(in crate::app) struct FolderMove<'a> {
+    /// The folder, relative to the tags folder.
+    pub(in crate::app) rel_path: &'a Path,
+    /// The folder it goes into.
+    pub(in crate::app) destination_parent: &'a Path,
+    /// Its new name, if it is renamed on the way.
+    pub(in crate::app) new_name: Option<&'a str>,
+    /// Moved rather than copied.
+    pub(in crate::app) move_folder: bool,
+}
+
 /// [`run_tag_rename_job`] for a kit whose data folder (for its scripts) is
 /// `data`, as its layout chooses; `None` is the one beside the tags folder.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn run_tag_rename_job_in(
-    root: &Path,
+    snapshot: RefactorSnapshot<'_>,
     data: Option<PathBuf>,
     entry: &TagEntry,
     new_rel: &str,
     job_label: String,
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    all_entries_before: Vec<TagEntry>,
-    existing_reverse_dependencies: Option<ReverseDependencyIndex>,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
+    let RefactorSnapshot {
+        root,
+        names,
+        game,
+        all_entries: all_entries_before,
+        reverse_dependencies: existing_reverse_dependencies,
+    } = snapshot;
     let label = job_label;
     send_folder_refactor_progress(tx, &label, "Preparing", None);
     let root = lexical_normalize_path(root);
@@ -908,23 +942,36 @@ pub(in crate::app) fn run_folder_refactor_job(
     existing_reverse_dependencies: Option<ReverseDependencyIndex>,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
-    run_folder_refactor_job_inner(root, rel_path, destination_parent, new_name, move_folder, label, names, game, existing_all_entries, existing_reverse_dependencies, None, tx)
+    run_folder_refactor_job_inner(
+        RefactorSnapshot {
+            root,
+            names,
+            game,
+            all_entries: existing_all_entries,
+            reverse_dependencies: existing_reverse_dependencies,
+        },
+        FolderMove { rel_path, destination_parent, new_name, move_folder },
+        label,
+        None,
+        tx,
+    )
 }
 
 pub(in crate::app) fn run_folder_refactor_job_inner(
-    root: &Path,
-    rel_path: &Path,
-    destination_parent: &Path,
-    new_name: Option<&str>,
-    move_folder: bool,
+    snapshot: RefactorSnapshot<'_>,
+    folder: FolderMove<'_>,
     label: &str,
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    existing_all_entries: Vec<TagEntry>,
-    existing_reverse_dependencies: Option<ReverseDependencyIndex>,
     merge_context: Option<super::folder_merge_ops::MergeContext>,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
+    let RefactorSnapshot {
+        root,
+        names,
+        game,
+        all_entries: existing_all_entries,
+        reverse_dependencies: existing_reverse_dependencies,
+    } = snapshot;
+    let FolderMove { rel_path, destination_parent, new_name, move_folder } = folder;
     send_folder_refactor_progress(tx, label, "Preparing", None);
     let root = lexical_normalize_path(root);
     let source_rel = validate_relative_folder_path(rel_path)?;
