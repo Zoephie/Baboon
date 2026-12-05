@@ -24,17 +24,24 @@ fn entry_name_field(element: TagStruct<'_>, prefix: &str) -> Option<(String, Str
     None
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What an entry without a name field is labelled from: the kit's names, the
+/// game, and its definitions.
+#[derive(Clone, Copy)]
+struct EntryLabels<'a> {
+    names: &'a TagNameIndex,
+    game: Option<GameId>,
+    definitions_root: Option<&'a std::path::Path>,
+}
+
 fn table_row(
     tag: &TagFile,
     path: &str,
     index: usize,
     id: u64,
     original: Option<usize>,
-    names: &TagNameIndex,
-    game: Option<GameId>,
-    definitions_root: Option<&std::path::Path>,
+    labels: EntryLabels<'_>,
 ) -> Result<BlockTableRow, String> {
+    let EntryLabels { names, game, definitions_root } = labels;
     let field = tag
         .root()
         .field_path(path)
@@ -162,9 +169,7 @@ impl BlockTableState {
                             index,
                             next_id,
                             None,
-                            names,
-                            self.game,
-                            self.definitions_root.as_deref(),
+                            EntryLabels { names, game: self.game, definitions_root: self.definitions_root.as_deref() },
                         )?,
                     );
                     next_id += 1;
@@ -176,9 +181,7 @@ impl BlockTableState {
                         rows.len(),
                         next_id,
                         None,
-                        names,
-                        self.game,
-                        self.definitions_root.as_deref(),
+                        EntryLabels { names, game: self.game, definitions_root: self.definitions_root.as_deref() },
                     )?);
                     next_id += 1;
                 }
@@ -202,9 +205,7 @@ impl BlockTableState {
                                 index,
                                 next_id,
                                 None,
-                                names,
-                                self.game,
-                                self.definitions_root.as_deref(),
+                                EntryLabels { names, game: self.game, definitions_root: self.definitions_root.as_deref() },
                             )?,
                         );
                         next_id += 1;
@@ -504,7 +505,7 @@ pub(in crate::app) fn block_table_for(
         .ok_or("Field is not a block")?
         .len();
     let rows = (0..count)
-        .map(|index| table_row(&tag, &request.path, index, index as u64, Some(index), names, game, definitions_root.as_deref()))
+        .map(|index| table_row(&tag, &request.path, index, index as u64, Some(index), EntryLabels { names, game, definitions_root: definitions_root.as_deref() }))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(BlockTableState {
         kit,
@@ -676,7 +677,7 @@ mod tests {
         let game = GameId::from_id("halo3_mcc");
         let tag = crate::core::source::read_tag_at_path(&chud, game, Some(&defs), u32::from_be_bytes(*b"chgd")).unwrap();
         let names = TagNameIndex::default();
-        let row = table_row(&tag, "skins", 1, 1, Some(1), &names, game, Some(&defs)).unwrap();
+        let row = table_row(&tag, "skins", 1, 1, Some(1), EntryLabels { names: &names, game, definitions_root: Some(&defs) }).unwrap();
         assert_eq!(row.name_field, None);
         assert_eq!(row.name, "dervish");
     }
@@ -703,7 +704,7 @@ mod tests {
         let names = TagNameIndex::default();
         let rows = (0..3)
             .map(|index| {
-                table_row(&tag, "variants", index, index as u64, Some(index), &names, None, None).unwrap()
+                table_row(&tag, "variants", index, index as u64, Some(index), EntryLabels { names: &names, game: None, definitions_root: None }).unwrap()
             })
             .collect();
         BlockTableState {
