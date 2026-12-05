@@ -281,6 +281,7 @@ fn a_screen_shader_overlays_its_alpha_once_a_pass() {
 /// and a success forgets the failure.
 #[test]
 fn a_failed_make_is_not_retried_until_its_key_changes() {
+    use crate::app::model_preview::gl::target::FailedAt;
     let mut failed = FailedAt::default();
     let mut tries = 0;
     let mut attempt = |failed: &mut FailedAt<[i32; 2]>, size, works: bool| {

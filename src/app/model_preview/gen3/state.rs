@@ -81,7 +81,7 @@ pub(in crate::app::model_preview) struct Gen3State {
     /// The scene size and depth renderbuffer `Gen3Targets::new` last failed
     /// at, not retried each frame.
     pub(in crate::app::model_preview) targets_failed:
-        super::pipeline::FailedAt<([i32; 2], eframe::glow::NativeRenderbuffer)>,
+        crate::app::model_preview::gl::target::FailedAt<([i32; 2], eframe::glow::NativeRenderbuffer)>,
     /// This frame's copy of the H3 scene's depth, for soft particles; set
     /// only while an H3 picture draws its sprites.
     pub(in crate::app::model_preview) depth_copy: Option<glow::NativeTexture>,

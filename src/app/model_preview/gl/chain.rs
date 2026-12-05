@@ -7,7 +7,7 @@ use super::pass_state::{PassState, TextureUnit};
 use super::program::Linked;
 use super::scope::PostScope;
 use super::screen::screen_program;
-use super::target::{ColorTarget, Made, Sampling, Texels};
+use super::target::{ColorTarget, FailedAt, Made, Sampling, Texels};
 
 /// The program a chain draws every pass with, its uniforms looked up once,
 /// and what a pass that adds nothing leaves bound (the program samples
@@ -68,13 +68,30 @@ impl<const N: usize> SurfaceSet<N> {
         frame: [i32; 2],
         sizes: impl FnOnce([i32; 2]) -> [[i32; 2]; N],
     ) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe { Self::ensure_once(slot, &mut FailedAt::default(), gl, frame, sizes) };
+    }
+
+    /// [`Self::ensure`], but a frame size whose surfaces failed is not asked
+    /// for again until the frame changes size (`failed` remembers it).
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn ensure_once(
+        slot: &mut Option<Self>,
+        failed: &mut FailedAt<[i32; 2]>,
+        gl: &glow::Context,
+        frame: [i32; 2],
+        sizes: impl FnOnce([i32; 2]) -> [[i32; 2]; N],
+    ) {
         if slot.as_ref().is_none_or(|held| held.frame != frame) {
             if let Some(old) = slot.take() {
                 // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
                 unsafe { old.delete(gl) };
             }
             // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-            *slot = unsafe { Self::new(gl, frame, sizes(frame)) };
+            *slot = failed.make(frame, || unsafe { Self::new(gl, frame, sizes(frame)) });
         }
     }
 
