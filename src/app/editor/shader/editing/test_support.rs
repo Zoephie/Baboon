@@ -1,17 +1,6 @@
 //! Test-only Halo 2 range helpers: the range checks the editing and h2 tests read function bytes with.
 
-use super::*;
 use blam_tags::tag_function::h2::flags as h2_flags;
-
-/// The range control a row offers, for a scalar function only: a color
-/// function's bytes 4-19 hold its colors, not a range, so a range written there
-/// overwrote color slot 1 (the engine's `set_clamp_range` refuses the same).
-pub(super) fn h2_range_control_for_row(row: &ShaderGridRow) -> Option<H2RangeControl> {
-    h2_range_control_candidate(row).filter(|control| match control {
-        H2RangeControl::Existing { data, .. } => !h2_is_color_function(data),
-        H2RangeControl::Create { data, .. } => !h2_is_color_function(data),
-    })
-}
 
 pub(in crate::app::editor::shader) fn h2_function_range_enabled(data: &[u8]) -> bool {
     data.get(1)

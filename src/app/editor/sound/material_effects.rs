@@ -71,7 +71,7 @@ pub(in crate::app) fn draw_material_effects_summary(
     tag: &TagFile,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let Some(effects) = find_block_field(&tag.root(), "effect") else {
+    let Some(effects) = tag.root().block_containing("effect") else {
         return;
     };
 
@@ -97,7 +97,7 @@ pub(in crate::app) fn draw_material_effects_summary(
                     truncated = true;
                     break 'outer;
                 }
-                let name = find_field_name_containing(&material, "material name")
+                let name = material.field_containing("material name").map(|f| f.name())
                     .and_then(|full| read_name_text(&material, full))
                     .filter(|name| !name.is_empty())
                     .unwrap_or_else(|| format!("#{material_index}"));

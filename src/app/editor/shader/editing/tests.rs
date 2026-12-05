@@ -499,17 +499,24 @@ fn pending_h2_scalar_row() -> ShaderGridRow {
 #[test]
 fn h2_range_controls_support_missing_and_existing_scalar_functions() {
     let mut row = pending_h2_scalar_row();
-    assert!(h2_range_control_for_row(&row).is_some());
+    let control = shader_range_control(&row).expect("a pending scalar takes a range");
+    assert!(shader_range_values_ops(&control, "0", "1").is_ok());
     row.edit.as_mut().unwrap().kind = ShaderRowEditKind::H2FunctionScalar {
         block_path: "parameters[0]/animation properties[0]/function/data".to_owned(),
         legacy_data: Some(h2_constant_scalar_function_data(1.0, None)),
     };
-    assert!(h2_range_control_for_row(&row).is_some());
+    let control = shader_range_control(&row).expect("an existing scalar takes a range");
+    assert!(shader_range_values_ops(&control, "0", "1").is_ok());
+    // Disagreeing case: a color function keeps its control (for paste and
+    // the range flag) but offers no range values, and writing one is refused,
+    // so color slot 1 (bytes 8-11) is never overwritten.
     row.edit.as_mut().unwrap().kind = ShaderRowEditKind::H2FunctionColor {
         block_path: "parameters[0]/animation properties[0]/function/data".to_owned(),
         legacy_data: Some(h2_constant_color_function_data(1.0, 0.0, 0.0, 1.0, None)),
     };
-    assert!(h2_range_control_for_row(&row).is_none());
+    let control = shader_range_control(&row).expect("a color function keeps its control");
+    assert_ne!(control.function.color_graph_type(), ColorGraphType::Scalar);
+    assert!(shader_range_values_ops(&control, "0", "1").is_err());
 }
 
 #[test]

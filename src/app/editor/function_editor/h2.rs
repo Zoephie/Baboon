@@ -267,9 +267,9 @@ mod tests {
 
     #[test]
     fn foundation_color_stop_slots_match_engine_header_layout() {
-        assert_eq!(color_graph_slots(ColorGraphType::TwoColor), &[0, 3]);
-        assert_eq!(color_graph_slots(ColorGraphType::ThreeColor), &[0, 1, 3]);
-        assert_eq!(color_graph_slots(ColorGraphType::FourColor), &[0, 1, 2, 3]);
+        assert_eq!(blam_tags::tag_function::editor::color_slots(ColorGraphType::TwoColor), &[0, 3]);
+        assert_eq!(blam_tags::tag_function::editor::color_slots(ColorGraphType::ThreeColor), &[0, 1, 3]);
+        assert_eq!(blam_tags::tag_function::editor::color_slots(ColorGraphType::FourColor), &[0, 1, 2, 3]);
     }
 
     /// An H2 byte-block of `len` bytes with the given header.

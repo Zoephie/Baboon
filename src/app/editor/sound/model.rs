@@ -57,12 +57,12 @@ pub(in crate::app::editor) fn inline_permutation_chain(
     perm_index: usize,
 ) -> Option<(Vec<u8>, Vec<usize>)> {
     let root = tag.root();
-    let pitch_ranges = find_block_field(&root, "pitch range")?;
+    let pitch_ranges = root.block_containing("pitch range")?;
     let pitch_range = pitch_ranges.element(pr_index)?;
-    let permutations = find_block_field(&pitch_range, "permutation")?;
+    let permutations = pitch_range.block_containing("permutation")?;
     let samples = |index: usize| -> Option<Vec<u8>> {
         let perm = permutations.element(index)?;
-        let data = perm.field(find_full_field_name(&perm, "samples")?)?.as_data()?;
+        let data = perm.field(perm.field_ci("samples").map(|f| f.name())?)?.as_data()?;
         (!data.is_empty()).then(|| data.to_vec())
     };
     let mut bytes = samples(perm_index)?;
@@ -81,7 +81,7 @@ pub(in crate::app::editor) fn inline_permutation_chain(
 /// A CE pitch range's `actual permutation count`: how many of its permutations
 /// are sounds rather than pieces chained after one. 0 where it has none.
 pub(super) fn actual_permutation_count(pitch_range: &TagStruct) -> usize {
-    find_full_field_name(pitch_range, "actual permutation count")
+    pitch_range.field_ci("actual permutation count").map(|f| f.name())
         .and_then(|full| pitch_range.read_int_any(full))
         .and_then(|count| usize::try_from(count).ok())
         .unwrap_or(0)
@@ -109,14 +109,14 @@ pub(super) fn chained_pieces(pitch_range: &TagStruct, permutations: &TagBlock, p
 pub(super) fn permutation_samples_len(permutations: &TagBlock, index: usize) -> usize {
     permutations
         .element(index)
-        .and_then(|perm| perm.field(find_full_field_name(&perm, "samples")?)?.as_data().map(<[u8]>::len))
+        .and_then(|perm| perm.field(perm.field_ci("samples").map(|f| f.name())?)?.as_data().map(<[u8]>::len))
         .unwrap_or(0)
 }
 
 /// The permutation chained after `index`, if it names one in range.
 pub(super) fn next_permutation(permutations: &TagBlock, index: usize) -> Option<usize> {
     let perm = permutations.element(index)?;
-    let next = perm.read_int_any(find_full_field_name(&perm, "next permutation index")?)?;
+    let next = perm.read_int_any(perm.field_ci("next permutation index").map(|f| f.name())?)?;
     usize::try_from(next).ok().filter(|&next| next < permutations.len())
 }
 
@@ -169,7 +169,7 @@ pub(in crate::app::editor) fn permutation_inline_params(
     perm: &TagStruct,
 ) -> (super::audio::InlineCodec, u16, u32) {
     let read = |element: &TagStruct, clean: &str| {
-        find_full_field_name(element, clean).and_then(|full| element.read_enum_name(full))
+        element.field_ci(clean).map(|f| f.name()).and_then(|full| element.read_enum_name(full))
     };
     let compression = read(perm, "compression")
         .or_else(|| read(root, "compression"))
@@ -208,7 +208,7 @@ pub(in crate::app::editor) fn h4_event_names(tag: &TagFile) -> Vec<(&'static str
         ("Player event", "player event name"),
         ("Fallback event", "fallback event name"),
     ] {
-        if let Some(name) = find_full_field_name(&root, field)
+        if let Some(name) = root.field_ci(field).map(|f| f.name())
             .and_then(|full| read_name_text(&root, full))
             .filter(|name| !name.is_empty())
         {
@@ -261,7 +261,7 @@ pub(in crate::app::editor) fn sound_permutation_rows_for_game(
         Some(GameId::HaloCe | GameId::Halo2 | GameId::Halo2Amp | GameId::Halo4)
     );
     let root = tag.root();
-    let Some(pitch_ranges) = find_block_field(&root, "pitch range") else {
+    let Some(pitch_ranges) = root.block_containing("pitch range") else {
         return Vec::new();
     };
     // Every permutation is a row, however many: extraction (Extract All,
@@ -276,11 +276,11 @@ pub(in crate::app::editor) fn sound_permutation_rows_for_game(
         let Some(pitch_range) = pitch_ranges.element(pr_index) else {
             continue;
         };
-        let pr_name = find_full_field_name(&pitch_range, "name")
+        let pr_name = pitch_range.field_ci("name").map(|f| f.name())
             .and_then(|full| read_name_text(&pitch_range, full))
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| format!("pitch range {pr_index}"));
-        let Some(permutations) = find_block_field(&pitch_range, "permutation") else {
+        let Some(permutations) = pitch_range.block_containing("permutation") else {
             continue;
         };
         // Past a CE pitch range's actual count are the pieces its sounds chain
@@ -290,11 +290,11 @@ pub(in crate::app::editor) fn sound_permutation_rows_for_game(
             let Some(perm) = permutations.element(perm_index) else {
                 continue;
             };
-            let name = find_full_field_name(&perm, "name")
+            let name = perm.field_ci("name").map(|f| f.name())
                 .and_then(|full| read_name_text(&perm, full))
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| format!("#{perm_index}"));
-            let inline_bytes = find_full_field_name(&perm, "samples")
+            let inline_bytes = perm.field_ci("samples").map(|f| f.name())
                 .and_then(|full| perm.field(full))
                 .and_then(|field| field.as_data())
                 .map_or(0, <[u8]>::len);
@@ -340,8 +340,8 @@ pub(in crate::app::editor) fn sound_permutation_rows_for_game(
                 pr_index,
                 perm_index,
                 kind,
-                gain_db: find_full_field_name(&perm, "gain").and_then(|full| perm.read_real(full)),
-                skip_fraction: find_full_field_name(&perm, "skip fraction")
+                gain_db: perm.field_ci("gain").map(|f| f.name()).and_then(|full| perm.read_real(full)),
+                skip_fraction: perm.field_ci("skip fraction").map(|f| f.name())
                     .and_then(|full| perm.read_real(full)),
                 inline_bytes,
             });

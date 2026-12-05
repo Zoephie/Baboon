@@ -148,10 +148,10 @@ pub(super) fn row_extract_ext(kind: &RowKind, raw_ce: bool) -> &'static str {
 /// A compact `(sound class, codec)` readout for the player header.
 pub(super) fn sound_class_and_compression(tag: &TagFile) -> (Option<String>, String) {
     let root = tag.root();
-    let class = find_full_field_name(&root, "class")
+    let class = root.field_ci("class").map(|f| f.name())
         .and_then(|full| root.read_enum_name(full))
         .filter(|value| !value.is_empty());
-    let compression = find_full_field_name(&root, "compression")
+    let compression = root.field_ci("compression").map(|f| f.name())
         .and_then(|full| root.read_enum_name(full))
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "FMOD Vorbis bank".to_owned());

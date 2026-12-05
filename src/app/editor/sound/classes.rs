@@ -82,9 +82,9 @@ pub(in crate::app::editor) fn sound_class_distance_row(element: &TagStruct) -> S
         };
     }
     // Classic (H2/H3/ODST): `distance bounds` real_bounds directly on the entry.
-    if let Some(bounds_name) = find_full_field_name(element, "distance bounds") {
+    if let Some(bounds_name) = element.field_ci("distance bounds").map(|f| f.name()) {
         let bounds = element.read_real_bounds(bounds_name);
-        let detail = if let Some(attack_name) = find_full_field_name(element, "attack bounds") {
+        let detail = if let Some(attack_name) = element.field_ci("attack bounds").map(|f| f.name()) {
             let attack = element.read_real_bounds(attack_name);
             format!("attack {:.1}..{:.1}", attack.lower, attack.upper)
         } else if let Some(silence) = element
@@ -123,20 +123,19 @@ pub(in crate::app) fn read_name_text(element: &TagStruct<'_>, full: &str) -> Opt
         .filter(|name| !name.is_empty())
 }
 
-/// Resolve a field by its cleaned (display) name, ignoring letter case: the
-/// stored names carry `:units#tooltip` / `{alias}` suffixes. Returns the full
-/// stored name to pass to typed readers.
+/// Resolve a field by its cleaned (display) name, ignoring letter case, and
+/// return the full stored name to pass to typed readers. A thin wrapper over
+/// the engine's `TagStruct::field_ci` kept for the source listings in
+/// `search/`; the sound views call `field_ci` directly.
 pub(in crate::app) fn find_full_field_name<'a>(
     element: &TagStruct<'a>,
     clean: &str,
 ) -> Option<&'a str> {
-    element
-        .field_names()
-        .find(|name| blam_tags::clean_field_name(name).eq_ignore_ascii_case(clean))
+    element.field_ci(clean).map(|field| field.name())
 }
 
 pub(super) fn read_real_clean(element: &TagStruct, clean: &str) -> Option<f32> {
-    element.read_real(find_full_field_name(element, clean)?)
+    element.read_real(element.field_ci(clean).map(|f| f.name())?)
 }
 
 pub(super) fn fmt_real_opt(value: Option<f32>) -> String {
