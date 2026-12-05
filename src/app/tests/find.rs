@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::tests::shots::install_kit_subtree;
 
 /// Typing in Find over a tag too large to search within a frame: the
 /// keystroke's frame doesn't wait for the search, the counter says

@@ -1,0 +1,1212 @@
+use super::*;
+
+impl Harness {
+    /// Paint the last frame, the 3D viewport included, through egui's own
+    /// GL painter into an offscreen framebuffer, and save it as a PNG.
+    /// Needs [`Harness::recording`]. Nothing is shown, so this works with
+    /// no screen: what a screenshot of the window would be, without one.
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) fn shoot(&self, path: &std::path::Path) {
+        use eframe::glow::{self, HasContext as _};
+        let recording = self.recording.as_ref().expect("a recording harness");
+        let pixels_per_point = recording.pixels_per_point;
+        let width = (self.screen.x * pixels_per_point).round() as u32;
+        let height = (self.screen.y * pixels_per_point).round() as u32;
+        let gl = std::sync::Arc::new(crate::app::model_preview::headless_gl());
+        let mut painter =
+            eframe::egui_glow::Painter::new(std::sync::Arc::clone(&gl), "", None, false)
+                .expect("egui's GL painter");
+        for (id, delta) in &recording.textures {
+            painter.set_texture(*id, delta);
+        }
+        let primitives = self.ctx.tessellate(recording.shapes.clone(), pixels_per_point);
+        let mut pixels = vec![0_u8; width as usize * height as usize * 4];
+        let (gl_width, gl_height) = (
+            i32::try_from(width).expect("the shot's width fits GL"),
+            i32::try_from(height).expect("the shot's height fits GL"),
+        );
+        // SAFETY: `headless_gl()` made its context current on this thread
+        // and `painter` draws through that same context, so every call
+        // below goes to a live context on the thread that owns it. The
+        // objects made here are used only inside this block and deleted
+        // before it ends; `pixels` holds exactly width × height RGBA bytes,
+        // the size `read_pixels` writes.
+        unsafe {
+            let color = gl.create_renderbuffer().unwrap();
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
+            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, gl_width, gl_height);
+            let depth = gl.create_renderbuffer().unwrap();
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
+            gl.renderbuffer_storage(
+                glow::RENDERBUFFER,
+                glow::DEPTH24_STENCIL8,
+                gl_width,
+                gl_height,
+            );
+            let framebuffer = gl.create_framebuffer().unwrap();
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            gl.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::RENDERBUFFER,
+                Some(color),
+            );
+            gl.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                glow::DEPTH_STENCIL_ATTACHMENT,
+                glow::RENDERBUFFER,
+                Some(depth),
+            );
+            assert_eq!(
+                gl.check_framebuffer_status(glow::FRAMEBUFFER),
+                glow::FRAMEBUFFER_COMPLETE
+            );
+            gl.viewport(0, 0, gl_width, gl_height);
+            let background = self.ctx.global_style().visuals.panel_fill;
+            let [r, g, b, _] = egui::Rgba::from(background).to_array();
+            gl.disable(glow::SCISSOR_TEST);
+            gl.clear_color(r, g, b, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            painter.paint_primitives([width, height], pixels_per_point, &primitives);
+            // The viewport's own passes may leave another framebuffer
+            // bound; read the one painted into.
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            gl.read_pixels(
+                0,
+                0,
+                gl_width,
+                gl_height,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut pixels)),
+            );
+            // One shot after another on the same context would otherwise
+            // leak a framebuffer and two renderbuffers each time.
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.delete_framebuffer(framebuffer);
+            gl.delete_renderbuffer(color);
+            gl.delete_renderbuffer(depth);
+        }
+        painter.destroy();
+        let row = width as usize * 4;
+        let upright: Vec<u8> = pixels
+            .chunks_exact(row)
+            .rev()
+            .flatten()
+            .copied()
+            .enumerate()
+            // Opaque: the window has no see-through parts.
+            .map(|(index, byte)| if index % 4 == 3 { 255 } else { byte })
+            .collect();
+        let image = image::RgbaImage::from_raw(width, height, upright).unwrap();
+        if let Some(folder) = path.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        image.save(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    }
+}
+
+/// Opens a kit's `subtree` as the active kit, from the kit at `root`.
+pub(super) fn install_kit_subtree(
+    h: &mut Harness,
+    root: &std::path::Path,
+    game: GameId,
+    subtree: &str,
+) -> Vec<TagEntry> {
+    let names = TagNameIndex::load_game(&locate_definitions_root(), game).expect("group names");
+    // The kit's own separators, as a folder load names its tags.
+    let subtree = subtree.replace('/', std::path::MAIN_SEPARATOR_STR);
+    let entries = crate::core::source::scan_folder_subtree_entries(
+        root,
+        std::path::Path::new(&subtree),
+        &names,
+    )
+    .expect("scan the kit");
+    h.app.install_loaded_source(LoadedSourceData {
+        label: format!("{game:?}"),
+        source: TagSource::LooseFolder {
+            root: root.to_owned(),
+            game: Some(game),
+            definitions_root: locate_definitions_root(),
+        },
+        names,
+        game: Some(game),
+        entries: entries.clone().into(),
+        tree: crate::core::source::build_folder_directory_tree(root).unwrap(),
+        group_tree: crate::core::source::build_group_tree(&entries),
+        all_entries: entries.clone(),
+        reverse_dependencies: None,
+        initial_tag: None,
+        key_hints: Default::default(),
+        complete_scan: true,
+        chosen_kit_layout: None,
+    });
+    entries
+}
+
+/// The entry of `entries` whose path ends `rel` (with its extension),
+/// either separator and any letter case on either side, as the shot
+/// variables are typed by hand.
+fn entry_ending_with<'a>(entries: &'a [TagEntry], rel: &str) -> &'a TagEntry {
+    let wanted = rel.replace('/', "\\").to_ascii_lowercase();
+    entries
+        .iter()
+        .find(|entry| entry.display_path.replace('/', "\\").to_ascii_lowercase().ends_with(&wanted))
+        .unwrap_or_else(|| panic!("{rel} is not in the kit: {:?}", entries.first().map(|entry| &entry.display_path)))
+}
+
+/// Opens the tag of `entries` whose path ends `rel` (with its
+/// extension), and runs frames until its model preview has loaded and
+/// settled.
+pub(super) fn open_model_page(h: &mut Harness, entries: &[TagEntry], rel: &str) -> String {
+    let key = entry_ending_with(entries, rel).key.clone();
+    h.app.select_entry(key.clone(), &h.ctx.clone());
+    let started = Instant::now();
+    loop {
+        h.frame(Vec::new());
+        // The page opens on its fields; the preview is its other tab.
+        if h.painted.iter().any(|text| text == "Model Preview")
+            && !h.painted.iter().any(|text| text.trim() == "Refresh Model")
+        {
+            h.click("Model Preview", 0);
+        }
+        let id = h.app.model.kits[h.app.model.active].id;
+        let loaded = h.app.views[id]
+            .caches
+            .model_previews
+            .get(&key)
+            .is_some_and(|state| {
+                state.loaded_key.as_ref() == Some(&key) && !state.needs_preview_load(&key)
+            });
+        if loaded && h.painted.iter().any(|text| text.trim() == "Refresh Model") {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 120, "{rel} never loaded: {:?}", h.painted);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Textures and the layout settle over a few more.
+    for _ in 0..60 {
+        h.frame(Vec::new());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    key
+}
+
+/// Screenshots of the whole app with Reach's banshee imposter open, on
+/// its own and beside its model, as PNGs in `BABOON_APP_SHOTS`, with
+/// `BLAM_TEST_HREK` naming the kit's tags.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_the_banshee_imposter() {
+    let (Some(dir), Ok(root)) = (
+        std::env::var_os("BABOON_APP_SHOTS"),
+        std::env::var("BLAM_TEST_HREK"),
+    ) else {
+        return;
+    };
+    // The kit's own separators, as a folder load would name its tags.
+    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let dir = std::path::PathBuf::from(dir);
+    let mut h = Harness::recording();
+    h.frame(Vec::new());
+    let entries = install_kit_subtree(
+        &mut h,
+        &root,
+        GameId::HaloReach,
+        "objects/vehicles/covenant/banshee",
+    );
+    let base = "objects/vehicles/covenant/banshee/banshee";
+    open_model_page(&mut h, &entries, &format!("{base}.imposter_model"));
+    h.shoot(&dir.join("app_banshee_imposter.png"));
+    let key = open_model_page(&mut h, &entries, &format!("{base}.model"));
+    h.shoot(&dir.join("app_banshee_model.png"));
+    let id = h.app.model.kits[h.app.model.active].id;
+    if let Some(state) = h.app.views[id].caches.model_previews.get_mut(&key) {
+        state.show_imposter = true;
+    }
+    for _ in 0..10 {
+        h.frame(Vec::new());
+    }
+    h.shoot(&dir.join("app_banshee_model_with_imposter.png"));
+}
+
+/// A shader page in its Simplified and Classic views, as
+/// `shader_simplified.png` and `shader_classic.png` in `BABOON_APP_SHOTS`.
+/// `BLAM_TEST_H2EK` names the kit's tags (any game's, with
+/// `BABOON_SHOT_GAME`), and `BABOON_SHOT_TAG` the shader.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_a_shader_page() {
+    let (Some(dir), Ok(root), Ok(tag)) = (
+        std::env::var_os("BABOON_APP_SHOTS"),
+        std::env::var("BLAM_TEST_H2EK"),
+        std::env::var("BABOON_SHOT_TAG"),
+    ) else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let dir = std::path::PathBuf::from(dir);
+    let game = std::env::var("BABOON_SHOT_GAME")
+        .map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
+    let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
+    let mut h = Harness::recording();
+    h.app.model.prefs.follow_system_theme = false;
+    h.app.model.prefs.dark_mode = std::env::var_os("BABOON_SHOT_DARK").is_some();
+    h.frame(Vec::new());
+    let entries = install_kit_subtree(&mut h, &root, game, &subtree);
+    let key = entry_ending_with(&entries, &tag).key.clone();
+    h.app.select_entry(key, &h.ctx.clone());
+    frames_until(&mut h, "the shader page", |h| h.painted.iter().any(|text| text == "Classic"));
+    settle(&mut h, 30);
+    // BABOON_SHOT_SCROLL scrolls the page down by that many points first.
+    let scroll = std::env::var("BABOON_SHOT_SCROLL").ok().map(|points| points.parse::<f32>().unwrap());
+    let scroll_down = |h: &mut Harness| {
+        if let Some(points) = scroll {
+            h.frame(vec![pointer_at(egui::pos2(1000.0, 700.0))]);
+            h.frame(vec![egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Unknown,
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -points),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            settle(h, 30);
+        }
+    };
+    scroll_down(&mut h);
+    h.shoot(&dir.join("shader_simplified.png"));
+    h.click("Classic", 0);
+    settle(&mut h, 30);
+    h.shoot(&dir.join("shader_classic.png"));
+}
+
+/// The Help window on each of its tabs, as PNGs in `BABOON_APP_SHOTS`.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes pictures; run with BABOON_APP_SHOTS"]
+fn app_shots_of_the_help_window() {
+    let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    for (tab, name) in [
+        (HelpPanelTab::About, "about"),
+        (HelpPanelTab::Doc, "doc"),
+        (HelpPanelTab::Tutorials, "tutorials"),
+        (HelpPanelTab::ScriptDoc, "script_doc"),
+        (HelpPanelTab::TagCompat, "tag_compat"),
+        (HelpPanelTab::MapNames, "map_names"),
+    ] {
+        let mut h = Harness::recording();
+        h.frame(Vec::new());
+        h.app.dialogs.open(HelpWindow::new(&h.app.help, tab));
+        for _ in 0..6 {
+            h.frame(Vec::new());
+        }
+        h.shoot(&dir.join(format!("help_{name}.png")));
+    }
+}
+
+/// The Compare Tags window over a real weapon and an edited copy: changed
+/// values, an added entry, a removed one and a move. With
+/// `BABOON_APP_SHOTS` naming a folder for the pictures and
+/// `BLAM_TEST_H3EK` the kit's tags.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes pictures; run with BABOON_APP_SHOTS and BLAM_TEST_H3EK"]
+fn app_shots_of_the_compare_view() {
+    let (Some(dir), Ok(root)) = (
+        std::env::var_os("BABOON_APP_SHOTS"),
+        std::env::var("BLAM_TEST_H3EK"),
+    ) else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let dir = std::path::PathBuf::from(dir);
+    // The block list, each edit's status and the diff as text, for
+    // working out why a shot looks wrong; quiet unless asked for.
+    let verbose = std::env::var_os("BABOON_SHOT_VERBOSE").is_some();
+    let mut h = Harness::recording();
+    h.frame(Vec::new());
+    let folder = "objects/weapons/rifle/assault_rifle";
+    let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, folder);
+    let mut path = root.clone();
+    for part in folder.split('/') {
+        path.push(part);
+    }
+    path.push("assault_rifle.weapon");
+    let bytes = std::fs::read(&path).expect("read the weapon");
+    let shipped = TagFile::read_from_bytes(&bytes).expect("parse the weapon");
+    let mut edited = TagFile::read_from_bytes(&bytes).expect("parse the weapon");
+    let mut dirty = Dirty::default();
+    for (field, value) in [
+        ("magazines[0]/rounds loaded maximum", "36"),
+        ("magazines[0]/rounds total initial", "200"),
+        ("magazines[0]/flags", "3"),
+        ("barrels[0]/shots per fire", "2"),
+        ("barrels[0]/error angle", "1.5"),
+    ] {
+        let applied = crate::core::document::apply::apply_pending_edits(
+            &mut edited,
+            vec![PendingFieldEdit {
+                path: field.to_owned(),
+                input: value.to_owned(),
+            }],
+            &mut dirty,
+            Some(GameId::Halo3),
+        );
+        if verbose {
+            eprintln!("{field}: {:?}", applied.status);
+        }
+    }
+    fn blocks(st: blam_tags::TagStruct<'_>, path: &str, out: &mut Vec<(String, usize)>) {
+        for field in st.fields_all() {
+            let here = crate::core::document::value::append_field_path(path, field.name());
+            if let Some(block) = field.as_block() {
+                out.push((here, block.len()));
+            } else if let Some(inner) = field.as_struct() {
+                blocks(inner, &here, out);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    blocks(edited.root(), "", &mut found);
+    if verbose {
+        eprintln!("{found:?}");
+    }
+    let path_of = |name: &str| {
+        found
+            .iter()
+            .find(|(path, len)| path.rsplit('/').next() == Some(name) && *len > 1)
+            .map(|(path, _)| path.clone())
+    };
+    let mut ops = vec![BlockOp {
+        path: "barrels".to_owned(),
+        kind: BlockOpKind::Duplicate(0),
+    }];
+    if let Some(path) = path_of("attachments") {
+        ops.push(BlockOp {
+            path,
+            kind: BlockOpKind::Delete(0),
+        });
+    }
+    if let Some(path) = path_of("first person") {
+        ops.push(BlockOp {
+            path,
+            kind: BlockOpKind::Reorder { order: vec![1, 0] },
+        });
+    }
+    for op in ops {
+        let status = crate::core::document::apply::apply_block_ops(&mut edited, vec![op], &mut dirty);
+        if verbose {
+            eprintln!("{status:?}");
+        }
+    }
+    let results =
+        crate::app::compare::tag_compare::comparison_results_with_missing(
+            Some(&shipped),
+            Some(&edited),
+            &h.app.model.kits[h.app.model.active].names,
+        );
+    if verbose {
+        eprintln!("{}", results.tree.copy_text("Before", "After"));
+    }
+    let kit = h.app.model.kits[h.app.model.active].id;
+    let key = entries
+        .iter()
+        .find(|entry| entry.display_path.ends_with("assault_rifle.weapon"))
+        .map(|entry| entry.key.clone())
+        .unwrap_or_default();
+    h.app.dialogs.open(TagDiffState {
+        results: Some(results.clone()),
+        ..TagDiffState::new(kit, key, TagCompareSource::File)
+    });
+    for _ in 0..6 {
+        h.frame(Vec::new());
+    }
+    h.shoot(&dir.join("app_compare_collapsed.png"));
+    if let Some(state) = h.app.dialogs.get_mut::<TagDiffState>() {
+        state.view.expand_all(&results.tree.collapsible_entries());
+    }
+    for _ in 0..4 {
+        h.frame(Vec::new());
+    }
+    h.shoot(&dir.join("app_compare_expanded.png"));
+    crate::app::ui_kit::style::with_built_in(crate::app::ui_kit::themes::BuiltIn::Dark, || {
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        h.shoot(&dir.join("app_compare_expanded_dark.png"));
+    });
+    // Only the added barrel open: its own blocks, named after barrels.
+    if let Some(state) = h.app.dialogs.get_mut::<TagDiffState>() {
+        state.view.clear();
+        use crate::app::compare::DiffNode;
+        let barrel = results.tree.nodes.iter().find_map(|node| match node {
+            DiffNode::Group(group) if group.label == "barrels" => group.children.iter().find_map(|child| match child {
+                DiffNode::Entry(entry) => Some(entry.id),
+                _ => None,
+            }),
+            _ => None,
+        });
+        if let Some(barrel) = barrel {
+            state.view.toggle(barrel, false);
+        }
+    }
+    for _ in 0..4 {
+        h.frame(Vec::new());
+    }
+    // Scrolled to the barrel, which opens below the window's edge.
+    let over_list = egui::pos2(330.0, 600.0);
+    h.frame(vec![egui::Event::PointerMoved(over_list)]);
+    for _ in 0..12 {
+        h.frame(vec![egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -150.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        }]);
+    }
+    for _ in 0..4 {
+        h.frame(Vec::new());
+    }
+    h.shoot(&dir.join("app_compare_nested_blocks.png"));
+}
+
+/// A screenshot of Halo 2's brute on its Model Preview tab in light
+/// mode, as `model_light.png` in `BABOON_APP_SHOTS`, with
+/// `BLAM_TEST_H2EK` naming the kit's tags. With `BABOON_SHOT_CLICK` as
+/// `x,y`, it then clicks there (the Other menu, say) and saves
+/// `model_light_clicked.png`.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_the_model_preview() {
+    let (Some(dir), Ok(root)) = (
+        std::env::var_os("BABOON_APP_SHOTS"),
+        std::env::var("BLAM_TEST_H2EK"),
+    ) else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let dir = std::path::PathBuf::from(dir);
+    let tag = std::env::var("BABOON_SHOT_TAG")
+        .unwrap_or_else(|_| "objects/characters/brute/brute.model".to_owned());
+    let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
+    // BABOON_SHOT_GAME names the kit's game ("halo3_mcc"; Halo 2 by
+    // default), and BABOON_SHOT_DARK shoots the dark theme instead.
+    let game = std::env::var("BABOON_SHOT_GAME")
+        .map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
+    let dark = std::env::var_os("BABOON_SHOT_DARK").is_some();
+    let theme = if dark { "dark" } else { "light" };
+    let mut h = Harness::recording();
+    h.app.model.prefs.follow_system_theme = false;
+    h.app.model.prefs.dark_mode = dark;
+    h.frame(Vec::new());
+    let entries = install_kit_subtree(&mut h, &root, game, &subtree);
+    let key = open_model_page(&mut h, &entries, &tag);
+    // BABOON_SHOT_SHADERS turns Game Shaders on, for the Effects and
+    // Object Functions cards; BABOON_SHOT_WEAPON holds a weapon tag;
+    // BABOON_SHOT_OVERLAYS shows collision and physics ("physics" for
+    // physics alone); BABOON_SHOT_LOD picks a level of detail, lowest
+    // first (Halo CE and Halo 2).
+    let shaders = std::env::var_os("BABOON_SHOT_SHADERS").is_some();
+    let weapon = std::env::var("BABOON_SHOT_WEAPON").ok();
+    let overlays = std::env::var("BABOON_SHOT_OVERLAYS").ok();
+    let physics_only = overlays.as_deref() == Some("physics");
+    let overlays = overlays.is_some();
+    let lod = std::env::var("BABOON_SHOT_LOD").ok().map(|level| level.parse::<usize>().unwrap());
+    if shaders || weapon.is_some() || overlays || lod.is_some() {
+        let id = h.app.model.kits[h.app.model.active].id;
+        let state = h.app.views[id].caches.model_previews.get_mut(&key).unwrap();
+        if shaders {
+            state.set_shading(crate::app::model_preview::ModelShading::GameShaders);
+        }
+        if weapon.is_some() {
+            state.weapon = weapon;
+        }
+        if overlays {
+            state.show_collision = !physics_only;
+            state.show_physics = true;
+        }
+        if lod.is_some() {
+            state.detail_level = lod;
+        }
+        let started = Instant::now();
+        loop {
+            h.frame(Vec::new());
+            let state = &h.app.views[id].caches.model_previews[&key];
+            if !state.needs_preview_load(&key)
+                && state.data.as_ref().is_some_and(|data| data.is_ok())
+                && (!overlays || state.overlays_loaded)
+            {
+                break;
+            }
+            assert!(started.elapsed().as_secs() < 120, "{tag} never reloaded");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for _ in 0..60 {
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    // BABOON_SHOT_SCROLL ("x,y,points") turns the wheel over a point
+    // first, as to scroll the setup cards.
+    if let Ok(scroll) = std::env::var("BABOON_SHOT_SCROLL") {
+        let parts: Vec<f32> = scroll.split(',').map(|part| part.trim().parse().unwrap()).collect();
+        let at = egui::pos2(parts[0], parts[1]);
+        h.frame(vec![pointer_at(at)]);
+        h.frame(vec![egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -parts[2]),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        for _ in 0..30 {
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    // BABOON_SHOT_POSE turns Pose mode on, for its strip of tools.
+    if std::env::var_os("BABOON_SHOT_POSE").is_some() {
+        let id = h.app.model.kits[h.app.model.active].id;
+        let state = h.app.views[id].caches.model_previews.get_mut(&key).unwrap();
+        state.pose.on = true;
+        for _ in 0..30 {
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    h.shoot(&dir.join(format!("model_{theme}.png")));
+    // BABOON_SHOT_CLIP names an animation to play, by part of its name,
+    // for a shot of the Animation Player's scrubber.
+    if let Ok(clip) = std::env::var("BABOON_SHOT_CLIP") {
+        let id = h.app.model.kits[h.app.model.active].id;
+        let started = Instant::now();
+        let mut picked = false;
+        while started.elapsed().as_secs() < 60 {
+            h.frame(Vec::new());
+            let state = h.app.views[id].caches.model_previews.get_mut(&key).unwrap();
+            if !picked
+                && let Some(Ok(data)) = &state.data
+                && let Some(animations) = &data.animations
+            {
+                state.animation.selected =
+                    animations.iter().position(|entry| entry.name.contains(&clip));
+                assert!(state.animation.selected.is_some(), "no clip matches {clip}");
+                picked = true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            if picked && h.painted.iter().any(|text| text.contains(" / ") && !text.contains("0 / 0")) {
+                break;
+            }
+        }
+        for _ in 0..40 {
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h.shoot(&dir.join(format!("model_{theme}_clip.png")));
+    }
+    let Ok(click) = std::env::var("BABOON_SHOT_CLICK") else {
+        return;
+    };
+    let (x, y) = click.split_once(',').expect("x,y");
+    let target = egui::pos2(x.trim().parse().unwrap(), y.trim().parse().unwrap());
+    let button = |pressed| egui::Event::PointerButton {
+        pos: target,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.frame(vec![pointer_at(target)]);
+    h.frame(vec![button(true)]);
+    h.frame(vec![button(false)]);
+    for _ in 0..20 {
+        h.frame(Vec::new());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.shoot(&dir.join(format!("model_{theme}_clicked.png")));
+}
+
+/// `BABOON_APP_SHOTS` shots of the sound player on `BABOON_SHOT_TAG`
+/// (under `BLAM_TEST_H2EK`'s tags, in `BABOON_SHOT_GAME`'s kit), light and
+/// dark, at the full width and about half of it, and its mini player after
+/// moving on to `BABOON_SHOT_OTHER`.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_the_sound_players() {
+    let (Some(dir), Ok(root), Ok(tag), Ok(other)) = (
+        std::env::var_os("BABOON_APP_SHOTS"),
+        std::env::var("BLAM_TEST_H2EK"),
+        std::env::var("BABOON_SHOT_TAG"),
+        std::env::var("BABOON_SHOT_OTHER"),
+    ) else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let dir = std::path::PathBuf::from(dir);
+    let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
+    let game = std::env::var("BABOON_SHOT_GAME")
+        .map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
+    // The whole window, then about half its width for the player's
+    // two-row header.
+    for (dark, width) in [(false, SCREEN.x), (true, SCREEN.x), (false, 960.0), (true, 960.0)] {
+        let mut h = Harness::recording();
+        h.screen = egui::vec2(width, SCREEN.y);
+        h.app.model.prefs.follow_system_theme = false;
+        h.app.model.prefs.dark_mode = dark;
+        h.frame(Vec::new());
+        let entries = install_kit_subtree(&mut h, &root, game, &subtree);
+        let key_of = |path: &str| entry_ending_with(&entries, path).key.clone();
+        let (key, other) = (key_of(&tag), key_of(&other));
+        let settle = |h: &mut Harness| {
+            for _ in 0..120 {
+                h.frame(Vec::new());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        h.app.select_entry(key.clone(), &h.ctx.clone());
+        settle(&mut h);
+        let theme = if dark { "dark" } else { "light" };
+        let theme = format!("{theme}_{width}");
+        h.shoot(&dir.join(format!("player_{theme}.png")));
+        // BABOON_SHOT_CLICK ("x,y") opens something there, as the Zoom
+        // menu, for a shot of it.
+        if let Ok(at) = std::env::var("BABOON_SHOT_CLICK")
+            && width == SCREEN.x
+        {
+            let parts: Vec<f32> = at.split(',').map(|part| part.trim().parse().unwrap()).collect();
+            let at = egui::pos2(parts[0], parts[1]);
+            h.frame(vec![pointer_at(at)]);
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            h.frame(vec![button(true)]);
+            h.frame(vec![button(false)]);
+            settle(&mut h);
+            h.shoot(&dir.join(format!("clicked_{theme}.png")));
+            h.frame(vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        let kit = h.app.model.kits[h.app.model.active].id;
+        h.app.audio.load_paused_for_shot(crate::app::audio::SoundOwner { kit, key }, 0.4);
+        settle(&mut h);
+        h.app.select_entry(other, &h.ctx.clone());
+        settle(&mut h);
+        h.shoot(&dir.join(format!("mini_{theme}.png")));
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_git_review_loading() {
+    let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    for dark in [false, true] {
+        let mut h = Harness::recording();
+        h.app.model.prefs.follow_system_theme = false;
+        h.app.model.prefs.dark_mode = dark;
+        h.frame(Vec::new());
+        staged_git_review(&mut h);
+        let theme = if dark { "dark" } else { "light" };
+        for (name, changes, diff) in [("idle", false, false), ("changes", true, false), ("diff", false, true)] {
+            set_git_review_loading(&mut h, changes, diff);
+            h.shoot(&dir.join(format!("git_review_loading_{name}_{theme}.png")));
+        }
+    }
+}
+
+/// Port Tags, light and dark: as a typical port shows it, with every
+/// hint, and asking about one conflict. `BABOON_APP_SHOTS` names the
+/// folder for the PNGs.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_port_tags() {
+    let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    for dark in [false, true] {
+        for shot in [
+            "port_tags",
+            "port_tags_missing",
+            "port_tags_missing_menu",
+            "port_tags_missing_alongside",
+            "port_tags_decide",
+            "port_tags_menu",
+            "port_tags_conversion",
+            "port_tags_cant_port",
+            "port_tags_losses",
+            "port_tags_losses_open",
+            "port_tags_losses_many",
+            "port_tags_lock",
+            "port_tags_done",
+            "port_tags_converting",
+            "port_tags_unticked",
+            "port_tags_major",
+            "port_tags_close",
+            "port_tags_routed",
+        ] {
+            let mut h = Harness::recording();
+            h.app.model.prefs.follow_system_theme = false;
+            h.app.model.prefs.dark_mode = dark;
+            h.frame(Vec::new());
+            loose_kit(&mut h);
+            h.frame(Vec::new());
+            if matches!(shot, "port_tags_converting" | "port_tags_conversion" | "port_tags_cant_port" | "port_tags_losses" | "port_tags_losses_open" | "port_tags_losses_many" | "port_tags_major" | "port_tags_close" | "port_tags_routed") {
+                seed_port_conversion(&mut h);
+            } else {
+                seed_port_review(&mut h);
+            }
+            let dialog =
+                h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+            // Another source game, keeping the staged conversion.
+            let regame = |dialog: &mut crate::app::import::TagImportDialog, game: &str| {
+                dialog.source_game = game.to_owned();
+                let key = dialog.stage_key();
+                dialog.copy.staged.as_mut().unwrap().key = key;
+            };
+            if shot == "port_tags_major" {
+                regame(dialog, "halo2_mcc");
+            }
+            if shot == "port_tags_close" {
+                regame(dialog, "halo3odst_mcc");
+            }
+            if shot == "port_tags_routed" {
+                let staged = dialog.copy.staged.as_mut().unwrap();
+                for _ in 0..2 {
+                    let via = vec!["halo2_mcc".to_owned()];
+                    staged.routed.push(crate::app::import::Routed { output: None, via });
+                }
+            }
+            if shot == "port_tags_cant_port" {
+                dialog.copy.tab = crate::app::import::PortTab::CantPort;
+            }
+            if shot == "port_tags_losses" || shot == "port_tags_losses_open" || shot == "port_tags_losses_many" {
+                dialog.copy.tab = crate::app::import::PortTab::FieldLosses;
+            }
+            if shot == "port_tags_losses_many" {
+                dialog.copy.staged.as_mut().unwrap().losses = many_field_losses();
+            }
+            if shot == "port_tags_decide" {
+                dialog.copy.review.as_mut().unwrap().choices = vec![None, None];
+                dialog.copy.deciding = true;
+            }
+            if shot == "port_tags_converting" {
+                converting(dialog);
+            }
+            if shot == "port_tags_menu" || shot == "port_tags_decide" {
+                dialog.copy.tab = crate::app::import::PortTab::Conflicts;
+            }
+            if shot == "port_tags_unticked" {
+                // barrel.model unticked, as a check would then find it.
+                dialog.tick_port_tags(["barrel.model"], false);
+                let review = dialog.copy.review.as_mut().unwrap();
+                review.items.truncate(1);
+                review.choices.truncate(1);
+                review.unsaved.truncate(1);
+                dialog.copy.checked_for = Some(dialog.copy_key());
+            }
+            if shot == "port_tags_lock" {
+                dialog.copy.applying = true;
+                dialog.copy.cancel =
+                    Some(std::sync::Arc::new(crate::app::tag_ops::folder_merge_review::MergeControl::default()));
+                h.app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+                    label: crate::app::import::PORT_LOCK_TITLE.to_owned(),
+                    phase: "Copying 58 of 145 tags".to_owned(),
+                    progress: Some(0.2),
+                });
+            } else if shot == "port_tags_done" {
+                dialog.copy.summary = Some(
+                    "136 converted \u{b7} 12 references fixed \u{b7} 5 references still missing".to_owned(),
+                );
+                dialog.copy.can_undo = true;
+                dialog.copy.missing_after = 5;
+                dialog.copy.landed = vec![(std::path::PathBuf::from("a.biped"), 0)];
+            }
+            for _ in 0..30 {
+                h.frame(Vec::new());
+            }
+            if shot.starts_with("port_tags_missing") {
+                h.click("Missing References", 0);
+                for _ in 0..5 {
+                    h.frame(Vec::new());
+                }
+            }
+            if shot == "port_tags_missing_menu" {
+                h.click("Choose\u{2026}", 0);
+                h.idle(5);
+            }
+            if shot == "port_tags_missing_alongside" {
+                let dialog =
+                    h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                dialog.copy.include_missing = true;
+                dialog.copy.include_place = crate::app::import::copy_import::IncludePlace::Alongside;
+                dialog.copy.missing_chosen = true;
+                // The seeded review, as a check would make it for a folder
+                // in `objects` ported into `objects\ported`: the tags the
+                // source has land under it, less the `objects` they share.
+                let review = dialog.copy.review.as_mut().unwrap();
+                for row in review.chain.iter().filter(|row| row.in_source) {
+                    let rest = row.path.strip_prefix("objects\\").unwrap_or(&row.path);
+                    review.included.push(crate::app::import::copy_import::IncludedTag {
+                        from: row.path.clone(),
+                        to: format!("objects\\ported\\{rest}"),
+                    });
+                }
+                dialog.copy.checked_for = Some(dialog.copy_key());
+                h.idle(5);
+            }
+            if shot == "port_tags_losses_open" {
+                h.click("2 fields left behind", 0);
+                for _ in 0..5 {
+                    h.frame(Vec::new());
+                }
+            }
+            if shot == "port_tags_losses_many" {
+                // Drawn taller, as someone reading a long list would.
+                let window = h
+                    .ctx
+                    .memory(|memory| memory.area_rect(egui::Id::unique("port_tags")))
+                    .expect("Port Tags is showing");
+                drag(&mut h, egui::pos2(window.center().x, window.bottom() - 1.0), egui::vec2(0.0, 260.0));
+                h.idle(3);
+                // Open the biped and the weapon, so open and closed
+                // tags sit together.
+                h.click("4 fields left behind", 0);
+                h.idle(3);
+                h.click("6 fields left behind", 0);
+                h.idle(3);
+            }
+            if shot == "port_tags_menu" {
+                h.click("Choose\u{2026}", 0);
+                for _ in 0..5 {
+                    h.frame(Vec::new());
+                }
+            }
+            let theme = if dark { "dark" } else { "light" };
+            h.shoot(&dir.join(format!("{shot}_{theme}.png")));
+        }
+    }
+}
+
+/// `BABOON_APP_SHOTS` shots of the changed-on-disk banner over
+/// `BABOON_SHOT_TAG` (under `BLAM_TEST_H2EK`'s tags), light and dark, at
+/// the full width and about half of it.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_the_disk_banner() {
+    let (Some(dir), Ok(root), Ok(tag)) = (
+        std::env::var_os("BABOON_APP_SHOTS"),
+        std::env::var("BLAM_TEST_H2EK"),
+        std::env::var("BABOON_SHOT_TAG"),
+    ) else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let dir = std::path::PathBuf::from(dir);
+    let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
+    for (dark, width) in [(false, SCREEN.x), (true, SCREEN.x), (false, 960.0), (true, 960.0)] {
+        let mut h = Harness::recording();
+        h.screen = egui::vec2(width, SCREEN.y);
+        h.app.model.prefs.follow_system_theme = false;
+        h.app.model.prefs.dark_mode = dark;
+        h.frame(Vec::new());
+        let entries = install_kit_subtree(&mut h, &root, GameId::Halo2, &subtree);
+        let entry = entry_ending_with(&entries, &tag).clone();
+        let settle = |h: &mut Harness| {
+            for _ in 0..90 {
+                h.frame(Vec::new());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        h.app.select_entry(entry.key.clone(), &h.ctx.clone());
+        settle(&mut h);
+        let TagEntryLocation::LooseFile(path) = &entry.location else {
+            panic!("a loose tag");
+        };
+        let now = DiskStamp::of_file(path).unwrap();
+        h.app.model.kits[h.app.model.active]
+            .disk
+            .notices
+            .insert(entry.key.clone(), crate::app::documents::DiskNotice::Changed(now));
+        settle(&mut h);
+        let theme = if dark { "dark" } else { "light" };
+        h.shoot(&dir.join(format!("disk_banner_{theme}_{width}.png")));
+        // Save over the changed file: the window that makes the user choose.
+        h.app.dialogs.open(crate::app::documents::DiskSaveConfirm {
+            kit: h.app.model.kits[h.app.model.active].id,
+            key: entry.key.clone(),
+            display_path: entry.display_path.clone(),
+            group_tag: entry.group_tag,
+        });
+        settle(&mut h);
+        h.shoot(&dir.join(format!("disk_save_window_{theme}_{width}.png")));
+        h.app.dialogs.close::<crate::app::documents::DiskSaveConfirm>();
+        // The same tag deleted with unsaved edits: the red banner and dot.
+        let kit = &mut h.app.model.kits[h.app.model.active];
+        kit.disk.notices.insert(entry.key.clone(), crate::app::documents::DiskNotice::Missing(entry.clone()));
+        kit.parsed_tags.get_mut(&entry.key).expect("the tag is open").dirty.touch();
+        settle(&mut h);
+        h.shoot(&dir.join(format!("disk_missing_{theme}_{width}.png")));
+    }
+}
+
+/// `BABOON_APP_SHOTS` shots of a folder's keywords: `BABOON_SHOT_FOLDER`
+/// (under `BLAM_TEST_H2EK`'s tags) open in a folder tab, its subfolders
+/// and tags carrying keywords, then the keyword field's suggestions with
+/// "bru" typed. Light and dark.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_folder_keywords() {
+    let (Some(dir), Ok(root), Ok(folder)) = (
+        std::env::var_os("BABOON_APP_SHOTS"),
+        std::env::var("BLAM_TEST_H2EK"),
+        std::env::var("BABOON_SHOT_FOLDER"),
+    ) else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let dir = std::path::PathBuf::from(dir);
+    let game = std::env::var("BABOON_SHOT_GAME")
+        .map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
+    let settle = |h: &mut Harness| {
+        for _ in 0..60 {
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    for dark in [false, true] {
+        let mut h = Harness::recording();
+        h.app.model.prefs.follow_system_theme = false;
+        h.app.model.prefs.dark_mode = dark;
+        h.frame(Vec::new());
+        let entries = install_kit_subtree(&mut h, &root, game, &folder);
+        let active = h.app.model.active;
+        let tags_root = h.app.model.loaded_tags_root_for(active).unwrap();
+        let relative = folder.replace('/', "\\");
+        let folder_key = |sub: &str| {
+            let path = if sub.is_empty() { relative.clone() } else { format!("{relative}\\{sub}") };
+            crate::core::tag_key::folder_entry_key(&tags_root, &path)
+        };
+        let keywords = &mut h.app.model.kits[active].keywords;
+        keywords.add(&folder_key(""), "covenant");
+        keywords.add(&folder_key(""), "brute");
+        keywords.add(&folder_key("bitmaps"), "textures");
+        keywords.add(&folder_key("fx"), "effects");
+        keywords.add(&folder_key("fx"), "brute");
+        for (index, entry) in entries.iter().take(6).enumerate() {
+            keywords.add(&entry.key, if index % 3 == 0 { "brutes" } else { "brute" });
+            if index == 1 {
+                keywords.add(&entry.key, "brute ai");
+            }
+        }
+        h.app.handle_browser_action(
+            BrowserAction::OpenFolderBrowser {
+                rel_path: folder.clone().into(),
+                label: folder.rsplit('/').next().unwrap().into(),
+                open_in_new_tab: true,
+            },
+            h.ctx.clone(),
+        );
+        settle(&mut h);
+        let theme = if dark { "dark" } else { "light" };
+        h.shoot(&dir.join(format!("folder_keywords_{theme}.png")));
+        // The pointer on a keyword shows its remove button, then on the
+        // button its hover.
+        let pill = h
+            .painted_rects
+            .iter()
+            .find(|(text, _)| text == "covenant")
+            .map(|(_, rect)| *rect)
+            .expect("the covenant keyword");
+        h.frame(vec![pointer_at(pill.center())]);
+        settle(&mut h);
+        h.shoot(&dir.join(format!("keyword_hover_{theme}.png")));
+        h.frame(vec![pointer_at(egui::pos2(pill.right() + 8.0 + 10.0 - 2.0, pill.center().y))]);
+        settle(&mut h);
+        h.shoot(&dir.join(format!("keyword_remove_hover_{theme}.png")));
+        h.click("add keyword", 0);
+        h.frame(vec![egui::Event::Text("bru".to_owned())]);
+        settle(&mut h);
+        h.shoot(&dir.join(format!("keyword_suggestions_{theme}.png")));
+    }
+}
+
+/// `BABOON_APP_SHOTS` shots of the theme with `BABOON_SHOT_TAG` open.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_the_themes() {
+    let (Some(dir), Ok(root)) = (
+        std::env::var_os("BABOON_APP_SHOTS"),
+        std::env::var("BLAM_TEST_H2EK"),
+    ) else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let dir = std::path::PathBuf::from(dir);
+    // The H2 Rebalance brute by default; BABOON_SHOT_TAG names another
+    // model in the kit, as objects/characters/elite/elite.model.
+    let tag = std::env::var("BABOON_SHOT_TAG")
+        .unwrap_or_else(|_| "objects/characters/brute/brute.model".to_owned());
+    let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
+    // BABOON_SHOT_GAME names the kit's game ("halo3_mcc"; Halo 2 by default).
+    let game = std::env::var("BABOON_SHOT_GAME")
+        .map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
+    // The built-ins, then the example themes in docs/theme-examples.
+    crate::app::ui_kit::themes::state::use_folder(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs")
+            .join("theme-examples"),
+    );
+    for (theme, dark, name) in [
+        ("baboon-light", false, "theme_light.png"),
+        ("baboon-light-classic", false, "theme_classic_light.png"),
+        ("baboon-dark", true, "theme_dark.png"),
+        ("ember", true, "theme_ember.png"),
+        ("harbor", false, "theme_harbor.png"),
+        ("nightfall", true, "theme_nightfall.png"),
+        ("assembly", true, "theme_assembly.png"),
+    ] {
+        let mut h = Harness::recording();
+        h.app.model.prefs.follow_system_theme = false;
+        h.app.model.prefs.dark_mode = dark;
+        if dark {
+            h.app.model.prefs.dark_theme = theme.to_owned();
+        } else {
+            h.app.model.prefs.light_theme = theme.to_owned();
+        }
+        // The status bar's one coloured message, to judge it on the bar.
+        h.app.shell.available_update = Some(UpdateCheckResult {
+            channel: UpdateChannel::Stable,
+            latest_tag: "v9.9.9".to_owned(),
+            release_url: String::new(),
+            commit: String::new(),
+        });
+        h.frame(Vec::new());
+        let entries = install_kit_subtree(&mut h, &root, game, &subtree);
+        let key = entry_ending_with(&entries, &tag).key.clone();
+        h.app.select_entry(key, &h.ctx.clone());
+        for _ in 0..120 {
+            h.frame(Vec::new());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // BABOON_SHOT_SCROLL ("x,y,points") turns the wheel over a point,
+        // to bring fields further down the page into view.
+        if let Ok(scroll) = std::env::var("BABOON_SHOT_SCROLL") {
+            let parts: Vec<f32> = scroll.split(',').map(|part| part.trim().parse().unwrap()).collect();
+            let at = egui::pos2(parts[0], parts[1]);
+            h.frame(vec![pointer_at(at)]);
+            h.frame(vec![egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Unknown,
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -parts[2]),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            for _ in 0..30 {
+                h.frame(Vec::new());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        h.shoot(&dir.join(name));
+    }
+}
+
+/// `BABOON_APP_SHOTS` shots of Settings' Interface tab in each theme,
+/// to compare its sliders.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_the_interface_settings() {
+    let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    use crate::app::ui_kit::themes::BuiltIn;
+    for (built_in, name) in [
+        (BuiltIn::Light, "settings_light.png"),
+        (BuiltIn::ClassicLight, "settings_classic_light.png"),
+        (BuiltIn::Dark, "settings_dark.png"),
+    ] {
+        let mut h = Harness::recording();
+        h.app.model.prefs.follow_system_theme = false;
+        h.app.model.prefs.dark_mode = built_in.appearance().is_dark();
+        if built_in.appearance().is_dark() {
+            h.app.model.prefs.dark_theme = built_in.id().to_owned();
+        } else {
+            h.app.model.prefs.light_theme = built_in.id().to_owned();
+        }
+        h.app.open_settings(Some(SettingsTab::Interface));
+        for _ in 0..30 {
+            h.frame(Vec::new());
+        }
+        h.shoot(&dir.join(name));
+    }
+}
+
+/// `BABOON_APP_SHOTS` shots of the Theme Editor in a light and a dark
+/// built-in, with the accent edited live and the picker open on it.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+fn app_shots_of_the_theme_editor() {
+    let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    use crate::app::shell::ThemeEditorWindow;
+    use crate::app::ui_kit::themes::{BuiltIn, Token};
+    for (built_in, name) in [
+        (BuiltIn::Light, "theme_editor_light.png"),
+        (BuiltIn::Dark, "theme_editor_dark.png"),
+    ] {
+        let mut h = Harness::recording();
+        h.app.model.prefs.follow_system_theme = false;
+        h.app.model.prefs.dark_mode = built_in.appearance().is_dark();
+        for _ in 0..5 {
+            h.frame(Vec::new());
+        }
+        let mut editor = ThemeEditorWindow::for_active_theme();
+        // fixed: a sample edit for the shot
+        editor.edit_for_shot(
+            Token::Accent,
+            egui::Color32::from_rgb(0xE8, 0x86, 0x2A),
+            Token::Accent,
+        );
+        h.app.dialogs.open(editor);
+        for _ in 0..30 {
+            h.frame(Vec::new());
+        }
+        h.shoot(&dir.join(name));
+        // An open editor is kept when opened again, so close this one first.
+        h.app.dialogs.close::<ThemeEditorWindow>();
+        h.app.dialogs.open(ThemeEditorWindow::for_active_theme().with_gallery());
+        for _ in 0..30 {
+            h.frame(Vec::new());
+        }
+        h.shoot(&dir.join(name.replace("editor", "gallery")));
+        // Cancel puts the built-in back for the next shot.
+        crate::app::ui_kit::themes::install(&built_in.colors());
+    }
+}

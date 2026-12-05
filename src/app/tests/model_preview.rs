@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::tests::shots::install_kit_subtree;
+use crate::app::tests::shots::open_model_page;
 use crate::app::tests::typed_edits::press_key;
 
 /// The preview's snapshot: a camera right of the View menu, then its
