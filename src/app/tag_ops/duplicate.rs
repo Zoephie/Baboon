@@ -117,10 +117,8 @@ pub(in crate::app) fn validate_leaf_characters(
     if name.contains('.') {
         return Err(format!("{noun} cannot contain a dot or extension"));
     }
-    if name
-        .chars()
-        .any(|character| matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
-    {
+    // The separators were refused above, with their own reason.
+    if name.chars().any(crate::app::kits::is_windows_invalid_file_char) {
         return Err(format!("{noun} cannot contain a Windows-illegal character"));
     }
     if is_windows_reserved_name(name) {

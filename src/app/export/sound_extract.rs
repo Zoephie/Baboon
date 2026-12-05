@@ -106,10 +106,7 @@ pub(in crate::app) fn extract_status_line(
 pub(in crate::app) fn sanitize_component(name: &str) -> String {
     let cleaned: String = name
         .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c => c,
-        })
+        .map(|c| if crate::app::kits::is_windows_invalid_file_char(c) { '_' } else { c })
         .collect();
     let trimmed = cleaned.trim().trim_matches('.');
     if trimmed.is_empty() {
