@@ -911,7 +911,7 @@ pub(super) fn execute(plan: PokePlan) -> Result<(LastPoke, PokeReport), String> 
     let (mut originals, report) = apply_transaction(&memory, &plan.patches)?;
     for (original, chain_original) in originals.iter_mut().zip(&plan.chain_originals) {
         if let Some(chain_original) = chain_original {
-            *original = chain_original.clone();
+            original.clone_from(chain_original);
         }
     }
     Ok((LastPoke { plan, originals }, report))
