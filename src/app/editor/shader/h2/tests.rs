@@ -1,5 +1,235 @@
 use super::*;
 
+fn h2_template_parameter_rows(
+    shader_root: TagStruct<'_>,
+    template_root: TagStruct<'_>,
+    names: &TagNameIndex,
+) -> Vec<ShaderGridRow> {
+    h2_template_parameter_sections(shader_root, template_root, names)
+        .into_iter()
+        .flat_map(|section| section.rows)
+        .collect()
+}
+
+fn first_halo2_byte_block_function_row(
+    model: &ShaderEditorModel,
+) -> Option<(Vec<u8>, String)> {
+    for row in model
+        .sections
+        .iter()
+        .flat_map(|section| section.rows.iter())
+        .chain(model.top_rows.iter())
+    {
+        if let Some(view) = row.function.as_ref()
+            && let Some(edit) = view.edit.as_ref()
+                && let FunctionDataStorage::Halo2ByteBlock(path) = &edit.data {
+                    return Some((view.function.to_bytes(), path.clone()));
+                }
+    }
+    None
+}
+
+fn shader_row_edit_path_and_kind(
+    model: &ShaderEditorModel,
+    label: &str,
+) -> Option<(String, &'static str)> {
+    let edit = model
+        .sections
+        .iter()
+        .flat_map(|section| section.rows.iter())
+        .chain(model.top_rows.iter())
+        .find(|row| row.label == label)?
+        .edit
+        .as_ref()?;
+    let kind = shader_row_edit_kind_name(&edit.kind);
+    Some((edit.path.clone(), kind))
+}
+
+fn shader_row_value_text_for_test(
+    model: &ShaderEditorModel,
+    label: &str,
+) -> Option<String> {
+    model
+        .sections
+        .iter()
+        .flat_map(|section| section.rows.iter())
+        .chain(model.top_rows.iter())
+        .find(|row| row.label == label)
+        .map(|row| row.value_cell.text.clone())
+}
+
+fn h2_function_data_range_for_test(data: &[u8]) -> (bool, Option<f32>) {
+    (
+        h2_function_range_enabled(data),
+        h2_function_range_value(data),
+    )
+}
+
+fn h2_function_data_with_range_for_test(
+    data: &[u8],
+    enabled: bool,
+    value: Option<f32>,
+) -> Vec<u8> {
+    h2_function_data_with_range(data, enabled, value)
+}
+
+fn shader_row_edit_kind_name(kind: &ShaderRowEditKind) -> &'static str {
+    match kind {
+        ShaderRowEditKind::Scalar => "scalar",
+        ShaderRowEditKind::Int => "int",
+        ShaderRowEditKind::StringId => "string_id",
+        ShaderRowEditKind::BitmapRef { .. } => "bitmap_ref",
+        ShaderRowEditKind::ShaderTemplateRef => "shader_template_ref",
+        ShaderRowEditKind::StructuralRef { .. } => "structural_ref",
+        ShaderRowEditKind::Bool { .. } => "bool",
+        ShaderRowEditKind::Enum(_) => "enum",
+        ShaderRowEditKind::Flags(_) => "flags",
+        ShaderRowEditKind::FunctionScalar { .. } => "function_scalar",
+        ShaderRowEditKind::FunctionColor { .. } => "function_color",
+        ShaderRowEditKind::ColorField { .. } => "color",
+        ShaderRowEditKind::CreateFunctionColor { .. } => "create_function_color",
+        ShaderRowEditKind::CreateFunctionScalar { .. } => "create_function_scalar",
+        ShaderRowEditKind::H2FunctionScalar { .. } => "h2_function_scalar",
+        ShaderRowEditKind::H2CreateFunctionScalar { .. } => "h2_create_function_scalar",
+        ShaderRowEditKind::H2FunctionColor { .. } => "h2_function_color",
+        ShaderRowEditKind::H2CreateFunctionColor { .. } => "h2_create_function_color",
+        ShaderRowEditKind::CreateScalarParam { .. } => "create_scalar_param",
+        ShaderRowEditKind::H2CreateTemplateValue { .. } => "h2_create_template_value",
+        ShaderRowEditKind::H2CreateTemplateColor { .. } => "h2_create_template_color",
+        ShaderRowEditKind::CreateFromAction(_) => "create_from_action",
+    }
+}
+
+fn h2_template_row_labels_for_test(
+    shader: &TagFile,
+    template: &TagFile,
+) -> Vec<String> {
+    h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default())
+        .into_iter()
+        .map(|row| row.label)
+        .collect()
+}
+
+fn h2_template_row_edit_kind_for_test(
+    shader: &TagFile,
+    template: &TagFile,
+    label: &str,
+) -> Option<&'static str> {
+    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let edit = rows.iter().find(|row| row.label == label)?.edit.as_ref()?;
+    Some(shader_row_edit_kind_name(&edit.kind))
+}
+
+fn h2_template_row_value_text_for_test(
+    shader: &TagFile,
+    template: &TagFile,
+    label: &str,
+) -> Option<String> {
+    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    rows.into_iter()
+        .find(|row| row.label == label)
+        .map(|row| row.value_cell.text)
+}
+
+/// What a row's override would parse out of its `current` text -- the one thing
+/// `push_shader_override_create` reads for a template colour or value.
+fn h2_template_row_edit_current_for_test(
+    shader: &TagFile,
+    template: &TagFile,
+    label: &str,
+) -> Option<String> {
+    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    rows.into_iter()
+        .find(|row| row.label == label)?
+        .edit
+        .map(|edit| edit.current)
+}
+
+fn h2_template_row_value_color_for_test(
+    shader: &TagFile,
+    template: &TagFile,
+    label: &str,
+) -> Option<(u8, u8, u8, u8)> {
+    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    rows.into_iter()
+        .find(|row| row.label == label)
+        .and_then(|row| row.value_cell.color)
+        .map(|color| {
+            let color = color.color32();
+            (color.r(), color.g(), color.b(), color.a())
+        })
+}
+
+fn h2_template_row_function_data_path_for_test(
+    shader: &TagFile,
+    template: &TagFile,
+    label: &str,
+) -> Option<String> {
+    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let row = rows.into_iter().find(|row| row.label == label)?;
+    let view = row
+        .function
+        .as_ref()
+        .or(row.constant_function_view.as_ref())?;
+    let edit = view.edit.as_ref()?;
+    let FunctionDataStorage::Halo2ByteBlock(path) = &edit.data else {
+        return None;
+    };
+    Some(path.clone())
+}
+
+fn h2_shader_template_reference_for_test(tag: &TagFile) -> Option<String> {
+    h2_shader_template_reference(tag.root())
+}
+
+struct H2FunctionEditSummary {
+    bytes: Vec<u8>,
+    output_index: Option<i32>,
+    input_name: String,
+    range_name: String,
+    time_period: f32,
+    data_path: String,
+    parameter_type_path: String,
+    input_name_path: String,
+    range_name_path: String,
+    time_period_path: String,
+}
+
+fn first_h2_function_edit_summary(
+    model: &ShaderEditorModel,
+) -> Option<H2FunctionEditSummary> {
+    for row in model
+        .sections
+        .iter()
+        .flat_map(|section| section.rows.iter())
+        .chain(model.top_rows.iter())
+    {
+        let Some(view) = row.function.as_ref() else {
+            continue;
+        };
+        let Some(edit) = view.edit.as_ref() else {
+            continue;
+        };
+        let FunctionDataStorage::Halo2ByteBlock(data_path) = &edit.data else {
+            continue;
+        };
+        return Some(H2FunctionEditSummary {
+            bytes: view.function.to_bytes(),
+            output_index: view.output_index,
+            input_name: view.input_name.clone(),
+            range_name: view.range_name.clone(),
+            time_period: view.time_period_in_seconds,
+            data_path: data_path.clone(),
+            parameter_type_path: edit.parameter_type.clone(),
+            input_name_path: edit.input_name.clone(),
+            range_name_path: edit.range_name.clone(),
+            time_period_path: edit.time_period.clone(),
+        });
+    }
+    None
+}
+
+
 #[test]
 fn h2_shader_gauge_color_uses_primary_charged_as_range_input() {
     let root = crate::core::test_kits::h2ek_tags();
@@ -65,14 +295,8 @@ fn h2_shader_gauge_color_uses_primary_charged_as_range_input() {
 }
 use crate::app::editor::{
     H2TemplateCache, build_h2ek_shader_editor_model, extract_constant_color,
-    first_h2_function_edit_summary, first_halo2_byte_block_function_row,
-    h2_constant_color_function_data, h2_constant_scalar_function_data,
-    h2_function_data_range_for_test, h2_function_data_with_range_for_test,
-    h2_shader_template_reference_for_test, h2_tag_function, h2_template_row_edit_kind_for_test,
-    h2_template_row_function_data_path_for_test, h2_template_row_labels_for_test,
-    h2_template_row_value_color_for_test, h2_template_row_value_text_for_test,
-    halo2_function_bytes_from_struct, shader_row_edit_path_and_kind,
-    shader_row_value_text_for_test,
+    h2_constant_color_function_data, h2_constant_scalar_function_data, h2_tag_function,
+    halo2_function_bytes_from_struct,
 };
 use crate::core::document::apply::{
     apply_field_edit, apply_one_block_op, apply_one_h2_shader_param_op,
