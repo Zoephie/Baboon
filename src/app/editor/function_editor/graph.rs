@@ -1303,6 +1303,7 @@ fn paste_shape_refusal(source: &TagFunction, editor: &TagFunctionEditor) -> &'st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blam_tags::PeriodicParams;
 
     fn interactive_graph_frame(
         ctx: &egui::Context,
