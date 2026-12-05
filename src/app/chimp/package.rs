@@ -726,7 +726,7 @@ pub(super) fn chimp_texture_mip_data(
         height: surface.height,
         image_count: layer_count,
         mip_count,
-        format_name: surface.pixel_format.clone(),
+        format_name: surface.pixel_format.to_string(),
         type_name,
         rgba,
     })

@@ -1448,19 +1448,21 @@ fn write_stitched_layer(
         return write_flat_image(&rgba, width, height, format, path).map(|()| level);
     }
 
-    let dxgi = blam_tags::bitmap::dds::ue_dxgi_format("PF_R8G8B8A8")
+    let dxgi = blam_tags::bitmap::unreal::UePixelFormat::R8G8B8A8
+        .dxgi_format()
         .ok_or_else(|| "RGBA8 has no DDS equivalent".to_owned())?;
     let mut file = fs::File::create(path)
         .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
     blam_tags::bitmap::dds::write_dds_dxgi(
         &mut file,
         dxgi,
-        width,
-        height,
-        1,
-        1,
-        None,
-        Some(32),
+        &blam_tags::bitmap::dds::DdsSurface {
+            width,
+            height,
+            mipmap_levels: 1,
+            layers: 1,
+            size: blam_tags::bitmap::dds::DdsSize::bits(width, 32),
+        },
         &rgba,
     )
     .map(|()| level)
@@ -1508,7 +1510,7 @@ fn write_dds_block(
     block_y: u32,
     path: &Path,
 ) -> Result<(), String> {
-    let mut format_name: Option<String> = None;
+    let mut format_name: Option<blam_tags::bitmap::unreal::UePixelFormat> = None;
     let mut dimensions: Option<(u32, u32)> = None;
     let mut payload = Vec::new();
     let mut levels = 0u32;
@@ -1540,7 +1542,8 @@ fn write_dds_block(
             break;
         }
         let (unit_x, unit_y, unit_bytes) =
-            blam_tags::iostore::asset::texture2d::ue_format_info(&surface.pixel_format)
+            surface.pixel_format
+                .block_info()
                 .ok_or_else(|| format!("{} has no DDS block size", surface.pixel_format))?;
         let surface_bw = surface.width.div_ceil(unit_x);
         let surface_bh = surface.height.div_ceil(unit_y);
@@ -1571,11 +1574,12 @@ fn write_dds_block(
 
     let format_name = format_name.ok_or_else(|| "no mip decoded".to_owned())?;
     let (width, height) = dimensions.ok_or_else(|| "no mip decoded".to_owned())?;
-    let dxgi = blam_tags::bitmap::dds::ue_dxgi_format(&format_name)
+    let dxgi = format_name
+        .dxgi_format()
         .ok_or_else(|| format!("{format_name} has no DDS equivalent"))?;
-    let (unit_x, unit_y, unit_bytes) =
-        blam_tags::iostore::asset::texture2d::ue_format_info(&format_name)
-            .ok_or_else(|| format!("{format_name} has no DDS block size"))?;
+    let (unit_x, unit_y, unit_bytes) = format_name
+        .block_info()
+        .ok_or_else(|| format!("{format_name} has no DDS block size"))?;
     let compressed = unit_x > 1 || unit_y > 1;
 
     let mut file = fs::File::create(path)
@@ -1583,12 +1587,17 @@ fn write_dds_block(
     blam_tags::bitmap::dds::write_dds_dxgi(
         &mut file,
         dxgi,
-        width,
-        height,
-        levels,
-        1,
-        compressed.then_some((unit_x, unit_y, unit_bytes)),
-        (!compressed).then_some(unit_bytes * 8),
+        &blam_tags::bitmap::dds::DdsSurface {
+            width,
+            height,
+            mipmap_levels: levels,
+            layers: 1,
+            size: if compressed {
+                blam_tags::bitmap::dds::DdsSize::blocks(width, height, (unit_x, unit_y, unit_bytes))
+            } else {
+                blam_tags::bitmap::dds::DdsSize::bits(width, unit_bytes * 8)
+            },
+        },
         &payload,
     )
     .map_err(|error| format!("Could not encode {}: {error}", path.display()))
@@ -1855,13 +1864,13 @@ mod tests {
         let surface = |edge: u32, data: Result<Vec<u8>, String>| TextureSurface {
             width: edge,
             height: edge,
-            pixel_format: "PF_R8G8B8A8".to_owned(),
+            pixel_format: blam_tags::bitmap::unreal::UePixelFormat::R8G8B8A8,
             data,
             missing_tiles: Vec::new(),
             tile_size: 0,
         };
         let layer = TextureLayerSurfaces {
-            pixel_format: "PF_R8G8B8A8".to_owned(),
+            pixel_format: blam_tags::bitmap::unreal::UePixelFormat::R8G8B8A8,
             mips: vec![surface(4, Err("bulk missing".to_owned())), surface(2, Ok(vec![0; 16])), surface(1, Ok(vec![0; 4]))],
         };
         assert_eq!(first_readable_mip(&layer), 1);
@@ -2266,7 +2275,7 @@ mod tests {
         assert!(surfaces.is_virtual, "{package} should be a virtual texture");
         assert!(surfaces.is_udim(), "{package} should be a UDIM set");
         // Tiles were cropped in block space, so the surface is still compressed.
-        assert_eq!(surfaces.layers[0].mips[0].pixel_format, "PF_DXT1");
+        assert_eq!(surfaces.layers[0].mips[0].pixel_format, blam_tags::bitmap::unreal::UePixelFormat::Dxt1);
 
         let directory = std::env::temp_dir().join(format!("baboon-dds-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
