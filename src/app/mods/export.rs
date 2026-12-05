@@ -1000,9 +1000,9 @@ mod tests {
     fn mount() -> Option<crate::core::source::LoadedSourceData> {
         let paks = paks()?;
         let defs = crate::core::test_kits::definitions();
-        let names = crate::core::format::TagNameIndex::load_from_definitions(&defs);
+        let names = crate::core::format::TagNameIndex::load_from_definitions(defs);
         Some(
-            crate::core::source::load_iostore_container_set(paks, &names, &defs)
+            crate::core::source::load_iostore_container_set(paks, &names, defs)
                 .expect("mount container set"),
         )
     }
@@ -1270,11 +1270,11 @@ mod tests {
         }
 
         let defs = crate::core::test_kits::definitions();
-        let names = crate::core::format::TagNameIndex::load_from_definitions(&defs);
+        let names = crate::core::format::TagNameIndex::load_from_definitions(defs);
         // Mounted against the real Paks, as the app does: an override container ships
         // no directory index, so only the containers it overrides can name its chunks.
         let mut loaded =
-            crate::core::source::load_iostore_container(target.clone(), Some(paks), &names, &defs)
+            crate::core::source::load_iostore_container(target.clone(), Some(paks), &names, defs)
                 .expect("mount the copied mod");
 
         assert_eq!(

@@ -284,8 +284,8 @@ impl<'a> SoundRequests<'a> {
     fn push(&mut self, action: SoundAction, clip: Option<String>, preview: bool) {
         self.queue.push_back(SoundRequest {
             owner: self.owner.clone(),
-            clip: clip,
-            preview: preview,
+            clip,
+            preview,
             action,
         });
     }

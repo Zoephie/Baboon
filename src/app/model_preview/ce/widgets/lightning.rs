@@ -160,7 +160,7 @@ pub(in crate::app::model_preview) fn read_ce_lightning(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Vec<CeLightning> {
-    super::ce_widget_paths(object, b"elec")
+    super::ce_widget_paths(object, *b"elec")
         .into_iter()
         .filter_map(|path| read_lightning(reader, &path, owner, markers))
         .collect()

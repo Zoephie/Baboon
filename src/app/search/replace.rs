@@ -613,7 +613,7 @@ impl Baboon {
                                             Ok(text) => text,
                                             Err(_) => {
                                                 drafts.push(ReplaceDraft { tag_key: key.clone(),
-                                                    key: crate::app::editor::string_list::string_cell_key(&key, row, crate::app::editor::string_list::StringCell::Text(language)), kind: hit.kind,
+                                                    key: crate::app::editor::string_list::string_cell_key(key, row, crate::app::editor::string_list::StringCell::Text(language)), kind: hit.kind,
                                                     original: current, input, syntax: Arc::new(syntax), game: context.game });
                                                 return Ok(());
                                             }

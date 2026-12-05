@@ -400,7 +400,7 @@ pub(in crate::app) fn fix_tag_dependencies_in_tag(
         let candidates = index.get(&key).map(Vec::as_slice).unwrap_or(&[]);
         match candidates {
             [candidate] if !candidate.eq_ignore_ascii_case(&reference.rel_path) => {
-                fixes.push((reference.clone(), candidate.clone()));
+                fixes.push((reference, candidate.clone()));
             }
             [] => {
                 report.unresolved += 1;

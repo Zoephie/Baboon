@@ -18,11 +18,11 @@ use crate::core::h2_pixel_shader::SamplerKind;
 
 /// The paths of `object`'s widgets of `group`, in the order its `widgets`
 /// block lists them, empty references left out.
-fn ce_widget_paths(object: &blam_tags::TagFile, group: &[u8; 4]) -> Vec<String> {
+fn ce_widget_paths(object: &blam_tags::TagFile, group: [u8; 4]) -> Vec<String> {
     let Some(block) = object_block(object, "widgets") else {
         return Vec::new();
     };
-    let group = u32::from_be_bytes(*group);
+    let group = u32::from_be_bytes(group);
     elements(block, "widgets")
         .iter()
         .filter_map(|widget| widget.read_tag_ref_with_group("reference"))

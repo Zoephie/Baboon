@@ -533,11 +533,10 @@ impl FindWalk<'_> {
         } else {
             self.look_in.includes_field_names()
         };
-        if include_label && !resuming {
-            if field_plan.label_matches {
+        if include_label && !resuming
+            && field_plan.label_matches {
                 self.append(label_kind, &field_plan.label);
             }
-        }
         let stop = if let Some(block) = field.as_block() {
             self.collect_elements(block.len(), |index| block.element(index), element, inner)
         } else if let Some(array) = field.as_array() {

@@ -1601,8 +1601,8 @@ mod tests {
     #[test]
     fn suggested_drops_name_the_animation_graph_losses() {
         let reports = reach_to_ce();
-        let suggestion = suggest_drops(&reports, Some("model_animation_graph")).expect("jmad is compared");
-        assert!(suggest_drops(&reports, Some("no_such_group")).is_err(), "a misspelt group is an error");
+        let suggestion = suggest_drops(reports, Some("model_animation_graph")).expect("jmad is compared");
+        assert!(suggest_drops(reports, Some("no_such_group")).is_err(), "a misspelt group is an error");
         let parsed: serde_json::Value =
             serde_json::from_str(&suggestion).expect("the suggestion is valid JSON");
         let entries = parsed["accepted_field_drops"]
@@ -1643,7 +1643,7 @@ mod tests {
         let reports = reach_to_ce();
         let directory = unique_scratch("baboon-tag-compat-csv-test");
         let path = directory.join("sheet.csv");
-        write_csv(&reports, &path).expect("write the sheet");
+        write_csv(reports, &path).expect("write the sheet");
         let text = std::fs::read_to_string(&path).expect("read it back");
         let _ = std::fs::remove_dir_all(&directory);
 

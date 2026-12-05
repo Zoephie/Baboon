@@ -265,19 +265,19 @@ fn progress(tx: &Sender<WorkerMessage>, stamp: KitStamp, ctx: &egui::Context, me
     ctx.request_repaint();
 }
 
-/// Append `({seconds}s)` so every finished pipeline says what it cost.
 /// File a built tag among those created, and its summary with how long it took.
 fn landed(
     created: &mut Vec<(TagEntry, TagFile)>,
-    summary: String,
+    summary: &str,
     entry: TagEntry,
     tag: TagFile,
     started: std::time::Instant,
 ) -> String {
     created.push((entry, tag));
-    timed(&summary, started)
+    timed(summary, started)
 }
 
+/// Append `({seconds}s)` so every finished pipeline says what it cost.
 fn timed(summary: &str, started: std::time::Instant) -> String {
     format!("{summary} ({:.1}s)", started.elapsed().as_secs_f32())
 }
@@ -325,7 +325,7 @@ fn run_blam_import(
                 ),
             ))
         })
-        .map(|(summary, entry, tag)| landed(&mut created, summary, entry, tag, started));
+        .map(|(summary, entry, tag)| landed(&mut created, &summary, entry, tag, started));
         outcomes.push((label.to_owned(), result));
     }
     if job.collision {
@@ -359,7 +359,7 @@ fn run_blam_import(
                 ))
             },
         )
-        .map(|(summary, entry, tag)| landed(&mut created, summary, entry, tag, started));
+        .map(|(summary, entry, tag)| landed(&mut created, &summary, entry, tag, started));
         outcomes.push(("collision".to_owned(), result));
     }
     if job.physics {
@@ -393,7 +393,7 @@ fn run_blam_import(
                 ))
             },
         )
-        .map(|(summary, entry, tag)| landed(&mut created, summary, entry, tag, started));
+        .map(|(summary, entry, tag)| landed(&mut created, &summary, entry, tag, started));
         outcomes.push(("physics".to_owned(), result));
     }
     if job.structure {

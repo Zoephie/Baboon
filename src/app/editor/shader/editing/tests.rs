@@ -1159,7 +1159,7 @@ fn pick_in(kind: ShaderRowEditKind, game: GameId, typed: &str) -> (Vec<String>, 
                     let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
                     edit.game = Some(game);
                     edit.definitions_root = Some(definitions_root.as_path());
-                    edit.tags_root = Some(&root);
+                    edit.tags_root = Some(root);
                     edit.names = Some(&names);
                     edit.editable = true;
                     draw_shader_editable_value(ui, rect, "Reference", &row_edit, &mut edit, &mut None);
@@ -1191,7 +1191,7 @@ fn pick_in(kind: ShaderRowEditKind, game: GameId, typed: &str) -> (Vec<String>, 
     frame(vec![egui::Event::Key {
         key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
     }]);
-    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
     (listed, committed)
 }
 

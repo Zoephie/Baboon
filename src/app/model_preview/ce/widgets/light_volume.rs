@@ -143,7 +143,7 @@ pub(in crate::app::model_preview) fn read_ce_light_volumes(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Vec<CeLightVolume> {
-    super::ce_widget_paths(object, b"mgs2")
+    super::ce_widget_paths(object, *b"mgs2")
         .into_iter()
         .filter_map(|path| read_light_volume(reader, &path, owner, markers))
         .collect()

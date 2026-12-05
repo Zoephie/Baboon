@@ -264,7 +264,7 @@ pub(in crate::app::model_preview) fn read_ce_glows(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Vec<CeGlow> {
-    super::ce_widget_paths(object, b"glw!")
+    super::ce_widget_paths(object, *b"glw!")
         .into_iter()
         .filter_map(|path| read_glow(reader, &path, owner, markers))
         .collect()
