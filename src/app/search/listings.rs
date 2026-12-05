@@ -30,8 +30,15 @@ impl Baboon {
     /// thread. The results window says what it is reading meanwhile.
     pub(in crate::app) fn show_source_listing(&mut self, listing: SourceListing, ctx: &egui::Context) {
         let kit = self.model.active_kit_id();
-        let entries = match self.model.listing_entries() {
-            Ok(entries) => entries.to_vec(),
+        // Only the listing's own group goes to the worker: the rest of a
+        // whole kit's entries were copied on the UI thread to be skipped.
+        let wanted = listing.group();
+        let entries: Vec<TagEntry> = match self.model.listing_entries() {
+            Ok(entries) => entries
+                .iter()
+                .filter(|entry| entry.group_tag.to_be_bytes() == *wanted)
+                .cloned()
+                .collect(),
             Err(note) => {
                 self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
                     kit,
@@ -47,29 +54,29 @@ impl Baboon {
         let Some(source) = self.model.source().map(|source| source.source.clone()) else {
             return;
         };
-        let wanted = listing.group();
-        let count = entries
-            .iter()
-            .filter(|entry| entry.group_tag.to_be_bytes() == *wanted)
-            .count();
-        self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
+        let count = entries.len();
+        let waiting = QueryResultsWindow::new(TagQueryResults {
             kit,
             title: listing.title().to_owned(),
             entries: Vec::new(),
             annotations: Vec::new(),
-            note: Some(format!("Reading {count} tag(s)…")),
+            note: Some(format!("{LISTING_READING}{count} tag(s)…")),
             ref_target: None,
-        }));
+        });
+        let request = waiting.request;
+        self.dialogs.open(waiting);
         let stamp = self.model.kit_stamp();
         spawn_worker(
             &self.tx,
             ctx,
             move || WorkerMessage::SourceListingReady {
                 stamp,
+                request,
                 results: build_source_listing(listing, &source, &entries, stamp.kit),
             },
             move |error| WorkerMessage::SourceListingReady {
                 stamp,
+                request,
                 results: TagQueryResults {
                     kit: stamp.kit,
                     title: listing.title().to_owned(),
@@ -83,19 +90,43 @@ impl Baboon {
     }
 
     /// Applies `WorkerMessage::SourceListingReady` if its kit still has the
-    /// source it was read from.
+    /// source it was read from and the results window has not moved on to a
+    /// query started after it (`request` is the waiting window's).
     pub(in crate::app) fn handle_source_listing_ready(
         &mut self,
         stamp: KitStamp,
+        request: u64,
         results: TagQueryResults,
     ) -> bool {
-        if self.model.resolve_stamp(stamp).is_none() {
+        // There is one results window. A listing that took longer than the
+        // query run after it would otherwise replace the newer results.
+        if self
+            .dialogs
+            .get::<QueryResultsWindow>()
+            .is_some_and(|window| window.shows_newer_than(request))
+        {
             return true;
         }
-        self.dialogs.open(QueryResultsWindow::new(results));
+        if self.model.resolve_stamp(stamp).is_none() {
+            // The window opened on "Reading N tag(s)…" would wait for this
+            // answer forever; say why it is not coming.
+            if let Some(window) = self.dialogs.get_mut::<QueryResultsWindow>()
+                && window.results.kit == stamp.kit
+                && window.results.entries.is_empty()
+                && window.results.note.as_deref().is_some_and(|note| note.starts_with(LISTING_READING))
+            {
+                window.results.note =
+                    Some("The tags changed while they were being read. Run the listing again.".to_owned());
+            }
+            return true;
+        }
+        self.dialogs.open(QueryResultsWindow::for_request(results, request));
         false
     }
 }
+
+/// How a listing's window starts its note while the worker reads.
+const LISTING_READING: &str = "Reading ";
 
 /// The whole-source listings in the Tools menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,13 +160,27 @@ pub(in crate::app) fn build_source_listing(
     entries: &[TagEntry],
     kit: KitId,
 ) -> TagQueryResults {
-    let (entries, annotations, note) = match listing {
-        SourceListing::MapIds => listing_map_ids(source, entries),
-        SourceListing::SoundsByClass => listing_sounds_by_class(scan_sound_tags(source, entries)),
+    let mut unreadable = 0;
+    let (entries, annotations, mut note) = match listing {
+        SourceListing::MapIds => listing_map_ids(source, entries, &mut unreadable),
+        SourceListing::SoundsByClass => {
+            listing_sounds_by_class(scan_sound_tags(source, entries, &mut unreadable))
+        }
         SourceListing::UncompressedSounds => {
-            listing_uncompressed_sounds(scan_sound_tags(source, entries))
+            listing_uncompressed_sounds(scan_sound_tags(source, entries, &mut unreadable))
         }
     };
+    // "None found" is only true of the tags that could be read.
+    if unreadable > 0 {
+        let unread = format!(
+            "{unreadable} {} could not be read.",
+            if unreadable == 1 { "tag" } else { "tags" }
+        );
+        note = Some(match note {
+            Some(note) => format!("{note} {unread}"),
+            None => unread,
+        });
+    }
     TagQueryResults {
         kit,
         title: format!("{} ({})", listing.title(), entries.len()),
@@ -148,7 +193,7 @@ pub(in crate::app) fn build_source_listing(
 
 type ListingRows = (Vec<TagEntry>, Vec<String>, Option<String>);
 
-pub(in crate::app) fn listing_map_ids(source: &TagSource, listed: &[TagEntry]) -> ListingRows {
+pub(in crate::app) fn listing_map_ids(source: &TagSource, listed: &[TagEntry], unreadable: &mut usize) -> ListingRows {
     let mut entries = Vec::new();
     let mut annotations = Vec::new();
     for entry in listed {
@@ -156,6 +201,7 @@ pub(in crate::app) fn listing_map_ids(source: &TagSource, listed: &[TagEntry]) -
             continue;
         }
         let Ok(tag) = crate::core::source::read_entry(source, entry) else {
+            *unreadable += 1;
             continue;
         };
         let root = tag.root();
@@ -181,23 +227,26 @@ pub(in crate::app) fn listing_map_ids(source: &TagSource, listed: &[TagEntry]) -
 }
 
 /// Every `snd!` tag's `class` and `compression` enum names, as
-/// `(class, compression, entry)`. Shared by both sound listings.
-fn scan_sound_tags(source: &TagSource, listed: &[TagEntry]) -> Vec<(String, String, TagEntry)> {
+/// `(class, compression, entry)`. Shared by both sound listings. Tags that
+/// cannot be read are counted in `unreadable`.
+fn scan_sound_tags(source: &TagSource, listed: &[TagEntry], unreadable: &mut usize) -> Vec<(String, String, TagEntry)> {
     let mut rows = Vec::new();
     for entry in listed {
         if &entry.group_tag.to_be_bytes() != b"snd!" {
             continue;
         }
         let Ok(tag) = crate::core::source::read_entry(source, entry) else {
+            *unreadable += 1;
             continue;
         };
         let root = tag.root();
+        // Options by the names the editor shows, without their markup.
         let class = find_full_field_name(&root, "class")
-            .and_then(|full| root.read_enum_name(full))
+            .and_then(|full| root.read_enum_option(full))
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "(none)".to_owned());
         let compression = find_full_field_name(&root, "compression")
-            .and_then(|full| root.read_enum_name(full))
+            .and_then(|full| root.read_enum_option(full))
             .unwrap_or_default();
         rows.push((class, compression, entry.clone()));
     }
@@ -237,10 +286,20 @@ pub(in crate::app) fn listing_sounds_by_class(mut rows: Vec<(String, String, Tag
     (entries, annotations, note)
 }
 
+/// Whether a sound's `compression` option, by its shown name, stores the
+/// samples uncompressed: `none`, or Halo 2 onwards' `none (big endian)` and
+/// `none (little endian)`. A substring match would also take any option that
+/// merely mentions the word.
+fn is_uncompressed(compression: &str) -> bool {
+    let compression = compression.trim();
+    compression.eq_ignore_ascii_case("none")
+        || compression.get(..6).is_some_and(|head| head.eq_ignore_ascii_case("none ("))
+}
+
 pub(in crate::app) fn listing_uncompressed_sounds(rows: Vec<(String, String, TagEntry)>) -> ListingRows {
     let mut hits: Vec<(String, String, TagEntry)> = rows
         .into_iter()
-        .filter(|(_, comp, _)| comp.to_ascii_lowercase().contains("none"))
+        .filter(|(_, comp, _)| is_uncompressed(comp))
         .collect();
     hits.sort_by(|a, b| a.2.display_path.cmp(&b.2.display_path));
     let entries: Vec<TagEntry> = hits.iter().map(|(_, _, e)| e.clone()).collect();
@@ -269,7 +328,7 @@ impl Model {
         let source = self
             .source()
             .ok_or_else(|| "No source loaded.".to_owned())?;
-        if matches!(source.source, TagSource::LooseFolder { .. }) && source.all_entries.is_empty() {
+        if loose_folder_unscanned(source) {
             return Err(
                 "The tag index is still being built; try again once indexing finishes.".to_owned(),
             );
@@ -360,7 +419,97 @@ mod tests {
             results.title, "Sounds by class (0)",
             "the one sound is unreadable"
         );
-        assert_eq!(results.note.as_deref(), Some("No sound tags found."));
+        assert_eq!(
+            results.note.as_deref(),
+            Some("No sound tags found. 1 tag could not be read."),
+            "an unreadable sound is not a missing one"
+        );
+    }
+
+    /// A listing answered for a source that has since changed is dropped,
+    /// and its waiting window says so rather than reading forever.
+    #[test]
+    fn a_stale_listing_does_not_leave_its_window_reading() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        app.dialogs.open(QueryResultsWindow::new(TagQueryResults {
+            kit,
+            title: "Sounds by class".to_owned(),
+            entries: Vec::new(),
+            annotations: Vec::new(),
+            note: Some("Reading 3 tag(s)…".to_owned()),
+            ref_target: None,
+        }));
+        let request = app.dialogs.get::<QueryResultsWindow>().map_or(0, |window| window.request);
+        let stamp = KitStamp { kit, generation: app.model.kits[0].generation.wrapping_sub(1) };
+        let results = TagQueryResults {
+            kit,
+            title: "Sounds by class (0)".to_owned(),
+            entries: Vec::new(),
+            annotations: Vec::new(),
+            note: None,
+            ref_target: None,
+        };
+        app.handle_source_listing_ready(stamp, request, results);
+        let note = app.dialogs.get::<QueryResultsWindow>().and_then(|window| window.results.note.clone());
+        assert!(note.as_deref().is_some_and(|note| note.contains("Run the listing again")), "{note:?}");
+    }
+
+    /// A listing started twice shows the later run, and a listing that
+    /// answers after a newer query opened in the one results window leaves
+    /// that window alone.
+    #[test]
+    fn a_listing_overtaken_by_a_newer_query_does_not_replace_it() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        let stamp = KitStamp { kit, generation: app.model.kits[0].generation };
+        let listing = |title: &str| TagQueryResults {
+            kit,
+            title: title.to_owned(),
+            entries: Vec::new(),
+            annotations: Vec::new(),
+            note: None,
+            ref_target: None,
+        };
+        let first = QueryResultsWindow::new(listing("Sounds by class"));
+        let first_request = first.request;
+        app.dialogs.open(first);
+        app.dialogs.open(QueryResultsWindow::new(listing("References to x")));
+
+        app.handle_source_listing_ready(stamp, first_request, listing("Sounds by class (0)"));
+
+        let title = app.dialogs.get::<QueryResultsWindow>().map(|window| window.results.title.clone());
+        assert_eq!(title.as_deref(), Some("References to x"));
+    }
+
+    /// Uncompressed means a `none` option, not any option naming the word.
+    #[test]
+    fn only_none_compression_options_are_uncompressed() {
+        assert!(is_uncompressed("none"));
+        assert!(is_uncompressed("none (big endian)"));
+        assert!(is_uncompressed("none (little endian)"));
+        assert!(!is_uncompressed("xbox adpcm"));
+        assert!(!is_uncompressed("nonelike codec"));
+        assert!(!is_uncompressed(""));
+    }
+
+    /// A loose folder whose scan finished and found no tags is scanned: the
+    /// listing runs (and finds nothing) rather than waiting for a scan that
+    /// already happened.
+    #[test]
+    fn an_empty_scanned_loose_folder_is_listed() {
+        let mut app = Baboon::for_test();
+        let mut loaded = source(
+            TagSource::LooseFolder {
+                root: PathBuf::from("/kit/tags"),
+                game: None,
+                definitions_root: PathBuf::new(),
+            },
+            Vec::new(),
+        );
+        loaded.complete_scan = true;
+        app.install_loaded_source(loaded);
+        assert!(app.model.listing_entries().is_ok());
     }
 
     /// A loose folder mid-scan has only the folders browsed so far. Saying

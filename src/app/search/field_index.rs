@@ -8,7 +8,9 @@
 pub(in crate::app) struct FieldValueIndex {
     generation: u64,
     ready: bool,
-    building: bool,
+    /// The generation a build in flight is reading, if one is. Named, so a
+    /// stale build ending clears only its own mark and never a newer one's.
+    building: Option<u64>,
     /// (entry key, lowercased searchable blob) for every non-empty tag.
     blobs: Vec<(String, String)>,
 }
@@ -19,11 +21,19 @@ impl FieldValueIndex {
     }
 
     pub(in crate::app) fn is_building(&self) -> bool {
-        self.building
+        self.building.is_some()
     }
 
-    pub(in crate::app) fn mark_building(&mut self) {
-        self.building = true;
+    pub(in crate::app) fn mark_building(&mut self, generation: u64) {
+        self.building = Some(generation);
+    }
+
+    /// The build of `generation` has ended, whatever became of it. Clears
+    /// the building mark only if that build is the one marked.
+    pub(in crate::app) fn build_ended(&mut self, generation: u64) {
+        if self.building == Some(generation) {
+            self.building = None;
+        }
     }
 
     /// Install freshly-built blobs from the worker.
@@ -31,7 +41,7 @@ impl FieldValueIndex {
         self.generation = generation;
         self.blobs = blobs;
         self.ready = true;
-        self.building = false;
+        self.build_ended(generation);
     }
 
     /// Replace one tag's blob after it was saved: a save bumps no
@@ -48,19 +58,35 @@ impl FieldValueIndex {
         }
     }
 
-    /// Drop the index (called on source reload).
+    /// Drop the index (called on source reload). A build in flight stays
+    /// marked: it is still running, and clearing its mark let a second full
+    /// build start beside it. Its stale result ends it when it lands.
     pub(in crate::app) fn invalidate(&mut self) {
         self.ready = false;
-        self.building = false;
         self.blobs.clear();
     }
 
     /// Substring query over the cached blobs → (entry key, snippet) pairs, up to
     /// `cap`. `query_lower` must already be lowercased.
+    #[cfg(test)]
     pub(in crate::app) fn query(&self, query_lower: &str, cap: usize) -> Vec<(String, String)> {
+        self.query_where(query_lower, cap, |_| true)
+    }
+
+    /// [`Self::query`] over the keys `keep` accepts. The filter runs before
+    /// the cap, so a group filter finds its tags however many others match
+    /// first.
+    pub(in crate::app) fn query_where(
+        &self,
+        query_lower: &str,
+        cap: usize,
+        keep: impl Fn(&str) -> bool,
+    ) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for (key, blob) in &self.blobs {
-            if let Some(byte_pos) = blob.find(query_lower) {
+            if let Some(byte_pos) = blob.find(query_lower)
+                && keep(key)
+            {
                 out.push((
                     key.clone(),
                     index_snippet(blob, byte_pos, query_lower.len()),
@@ -74,21 +100,27 @@ impl FieldValueIndex {
     }
 }
 
-/// A short context window around a match for display as a result annotation.
+/// A short context window around a match for display as a result annotation:
+/// up to `PAD` characters either side, found by walking from the match rather
+/// than decoding the whole blob for every hit.
 fn index_snippet(blob: &str, byte_pos: usize, query_byte_len: usize) -> String {
     const PAD: usize = 24;
-    let chars: Vec<char> = blob.chars().collect();
-    let char_pos = blob[..byte_pos].chars().count();
-    let match_chars = blob[byte_pos..(byte_pos + query_byte_len).min(blob.len())]
-        .chars()
-        .count();
-    let start = char_pos.saturating_sub(PAD);
-    let end = (char_pos + match_chars + PAD).min(chars.len());
-    let mut snippet: String = chars[start..end].iter().collect();
+    let match_end = (byte_pos + query_byte_len).min(blob.len());
+    let start = blob[..byte_pos]
+        .char_indices()
+        .rev()
+        .nth(PAD - 1)
+        .map_or(0, |(index, _)| index);
+    let end = blob[match_end..]
+        .char_indices()
+        .nth(PAD)
+        .map_or(blob.len(), |(index, _)| match_end + index);
+    let mut snippet = String::with_capacity(end - start + 6);
     if start > 0 {
-        snippet.insert(0, '…');
+        snippet.push('…');
     }
-    if end < chars.len() {
+    snippet.push_str(&blob[start..end]);
+    if end < blob.len() {
         snippet.push('…');
     }
     snippet
@@ -124,6 +156,50 @@ mod tests {
         index.invalidate();
         assert!(!index.is_ready_for(1));
         assert!(index.query("rifle", 10).is_empty());
+    }
+
+    /// A source change while a build runs leaves that build marked, so no
+    /// second one starts beside it, and its stale end clears only its own
+    /// mark: a newer build stays marked and an installed index stays.
+    #[test]
+    fn a_stale_build_ending_clears_only_its_own_mark() {
+        let mut index = FieldValueIndex::default();
+        index.mark_building(1);
+        index.invalidate();
+        assert!(index.is_building(), "the build of generation 1 is still running");
+        index.build_ended(1);
+        assert!(!index.is_building());
+        index.mark_building(2);
+        index.build_ended(1);
+        assert!(index.is_building(), "a stale end leaves the newer build marked");
+        index.install(2, vec![("a".to_owned(), "rifle".to_owned())]);
+        index.build_ended(1);
+        assert!(index.is_ready_for(2) && !index.query("rifle", 10).is_empty());
+    }
+
+    /// A filtered query applies its filter before the cap, so the wanted
+    /// tags are found behind any number of others.
+    #[test]
+    fn a_filtered_query_caps_after_the_filter() {
+        let mut index = FieldValueIndex::default();
+        let mut blobs: Vec<(String, String)> =
+            (0..10).map(|i| (format!("other{i}"), "rifle".to_owned())).collect();
+        blobs.push(("wanted".to_owned(), "rifle".to_owned()));
+        index.install(1, blobs);
+        let hits = index.query_where("rifle", 1, |key| key == "wanted");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, "wanted");
+    }
+
+    /// The snippet keeps up to 24 characters either side of the match, on
+    /// character boundaries, and marks what it cut.
+    #[test]
+    fn a_snippet_pads_by_characters() {
+        let blob = format!("{}needle{}", "é".repeat(30), "ü".repeat(30));
+        let at = blob.find("needle").unwrap();
+        let snippet = index_snippet(&blob, at, "needle".len());
+        assert_eq!(snippet, format!("…{}needle{}…", "é".repeat(24), "ü".repeat(24)));
+        assert_eq!(index_snippet("a needle b", 2, 6), "a needle b");
     }
 
     /// A saved tag answers with its new values, not the ones indexed before.

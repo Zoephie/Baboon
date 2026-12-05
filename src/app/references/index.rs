@@ -48,7 +48,7 @@ impl Baboon {
                 .index_jobs
                 .references_changed_during_build,
         );
-        self.dialogs.close::<IndexingNotice>();
+        self.close_indexing_notice_when_idle();
         // The build read every tag before it started returning; a tag saved,
         // refreshed, created or deleted since then was read as it was. Those
         // changes are laid over the result, or replacing the index (and the
@@ -155,7 +155,10 @@ impl Baboon {
                     self.dialogs.open(crate::app::shell::OperationNotice {
                         title: "File Operation Stopped".to_owned(),
                         message: error.clone(),
-                        failed: true,
+                        // A loose-folder refactor that stops may have moved
+                        // files, or failed to put them back; the message says
+                        // which, and a fixed "nothing changed" would contradict it.
+                        failure_note: None,
                     });
                 }
                 self.model.status = error;

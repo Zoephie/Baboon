@@ -1,5 +1,5 @@
-//! Document and tab-selection helpers.
-//! It owns application actions and workflow coordination; widget layout and persistent state definitions belong elsewhere.
+//! Selecting and loading tags: opening a tag's document, the loads behind
+//! it, and dropping what was drawn from a document that changed.
 
 use super::*;
 
@@ -112,6 +112,15 @@ impl Baboon {
                         }
                     }
                 }
+                // A jump waiting for this tag to load will not get it; left
+                // queued, it fired at the next successful load, perhaps much
+                // later, on a field nobody asked for then.
+                if self.search.pending_find_jump.as_ref().is_some_and(|(jump_kit, hit)| *jump_kit == kit_id && hit.tag_key == key) {
+                    self.search.pending_find_jump = None;
+                }
+                if self.references.pending_ref_jump.as_ref().is_some_and(|jump| jump.kit == kit_id && jump.tag_key == key) {
+                    self.references.pending_ref_jump = None;
+                }
                 self.model.status = message;
             }
         }
@@ -121,18 +130,18 @@ impl Baboon {
     /// Applies `WorkerMessage::BitmapReimportFinished` and reloads an open bitmap document.
     pub(in crate::app) fn handle_bitmap_reimport_finished(
         &mut self,
+        run_id: u64,
         kit: KitId,
         key: &str,
         result: Result<TagFile, String>,
     ) -> bool {
         // The terminal reset is global and must run even when the owning kit
-        // has closed, so it happens before the routing check.
-        self.kit_tools.terminal.running = false;
-        self.kit_tools.terminal.running_id = None;
-        self.kit_tools.terminal.running_command = None;
-        self.kit_tools.terminal.process = None;
-        self.kit_tools.terminal.scroll_to_bottom = true;
-        self.kit_tools.terminal.refocus_input = true;
+        // has closed, so it happens before the routing check. A reimport the
+        // user stopped has already freed the terminal, perhaps for a command
+        // still running now, which this must not mark finished.
+        if self.kit_tools.terminal.running_id == Some(run_id) {
+            self.kit_tools.terminal.finish_run();
+        }
         let Some(index) = self.model.resolve_kit(kit) else {
             return true;
         };
@@ -160,10 +169,6 @@ fn tag_read_warning_status(name: &str, warnings: &[String]) -> String {
 }
 
 impl Baboon {
-
-
-
-
     pub(in crate::app) fn select_entry(&mut self, key: String, ctx: &egui::Context) {
         self.kit_and_view(self.model.active).open_tag_pane(&key);
         self.model.kits[self.model.active].selected_key = Some(key.clone());
@@ -236,15 +241,6 @@ impl Baboon {
         );
     }
 
-
-
-
-
-
-
-    /// Drop cached previews derived from a tag's contents so they rebuild from
-    /// the (newly restored) tag bytes after an undo/redo.
-    /// Drop derived previews for `key` in `kit`, after its document changed.
     /// Take a tag a tool has just rewritten on disk (a reimport) into the
     /// document that is open for it, if one is.
     ///
@@ -296,6 +292,8 @@ impl Baboon {
         self.model.kits[kit].disk.notices.remove(key);
     }
 
+    /// Drop the previews drawn from `key`'s contents in `kit`, after its
+    /// document changed (an undo or redo, a reload), so they rebuild from it.
     pub(in crate::app) fn invalidate_tag_caches_in(&mut self, kit: usize, key: &str) {
         if let Some(preview) = self.views[self.model.kits[kit].id].caches.model_previews.get_mut(key) {
             preview.invalidate_load();
@@ -328,8 +326,8 @@ impl Model {
         Some(root.clone())
     }
 
-    /// Kept for save/export paths that address "the current tag".
-    #[allow(dead_code)]
+    /// The entry of the active kit's selected tag. Poke Current Tag's menu
+    /// gate reads it on every platform, so it is never dead.
     pub(in crate::app) fn selected_entry(&self) -> Option<&TagEntry> {
         let key = self.kits[self.active].selected_key.as_ref()?;
         self.entry_for_key(key)
@@ -486,7 +484,7 @@ mod tests {
         app.model.kits[0].parsed_tags.insert(key.clone(), document);
 
         let fresh = reimported(&file);
-        app.handle_bitmap_reimport_finished(kit, &key, Ok(fresh));
+        app.handle_bitmap_reimport_finished(0, kit, &key, Ok(fresh));
 
         // Everything the assertions need is in memory now, so the folder and the
         // test's row in the entry index go first: a failing assert must not leave
@@ -597,7 +595,7 @@ mod tests {
             .insert(key.clone(), DiskNotice::Changed(stale.unwrap()));
 
         let fresh = reimported(&file);
-        app.handle_bitmap_reimport_finished(kit, &key, Ok(fresh));
+        app.handle_bitmap_reimport_finished(0, kit, &key, Ok(fresh));
 
         let root = file.parent().unwrap().parent().unwrap().to_path_buf();
         crate::core::source::remove_test_index_source(

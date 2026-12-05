@@ -28,7 +28,7 @@ pub(in crate::app) use field_index::*;
 pub(in crate::app) mod field_search;
 pub(in crate::app) use field_search::*;
 pub(in crate::app) mod result_windows;
-pub(in crate::app) use result_windows::{FieldValueSearchWindow, QueryResultAction, QueryResultsWindow};
+pub(in crate::app) use result_windows::{FieldValueSearchWindow, QueryResultAction, QueryResultsWindow, next_query_request};
 pub(in crate::app) mod listings;
 
 
@@ -124,7 +124,6 @@ impl Baboon {
                 self.search.find.all_closed_occurrences.clear();
                 self.search.find.searching = false;
                 self.search.find.progress = None;
-                self.search.find.unreadable = 0;
                 self.search.pending_find_jump = None;
                 self.search.find.occurrences.clear();
                 self.search.find.capped = false;

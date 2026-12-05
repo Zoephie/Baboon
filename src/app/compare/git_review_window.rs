@@ -619,19 +619,21 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
     // Read for the draw, which writes only locals until the end: the commit
     // list, the change list and a diff of up to 5,000 rows used to be
     // copied out every frame.
-    let branch = state.branch.clone();
-    let repo = state.repo_root.clone();
+    // The text, selection and error are borrowed for the same reason; the
+    // two filters the draw edits are taken and put back at the end.
+    let branch = &state.branch;
+    let repo = &state.repo_root;
     // Looking for GitHub Desktop stats the disk (on macOS, every folder on
     // PATH), so it is asked once a second rather than every frame.
     let github_desktop =
         recheck_cached(ui.ctx(), "github_desktop_launcher", github_desktop_launcher);
     let commits = &state.commits;
     let files = &state.files;
-    let selection = state.selection.clone();
-    let revision_title = selected_revision_title(&selection, commits);
-    let selected_path = state.selected_path.clone();
+    let selection = &state.selection;
+    let revision_title = selected_revision_title(selection, commits);
+    let selected_path = &state.selected_path;
     let results = &state.results;
-    let error = state.error.clone();
+    let error = &state.error;
     // A refresh Baboon started on its own replaces the page quietly.
     let loading = if state.loading && !state.background {
         state.loading_panes
@@ -639,12 +641,12 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
         GitReviewPanes::default()
     };
     let local_count = state.local_files.len();
-    let mut commit_filter = state.commit_filter.clone();
-    let mut filter_text = state.filter.clone();
+    let mut commit_filter = std::mem::take(&mut state.commit_filter);
+    let mut filter_text = std::mem::take(&mut state.filter);
     let mut view = std::mem::take(&mut state.view);
     // Another tag or commit starts closed; the same one, refreshed, keeps
     // its open entries.
-    view.compare((&selection, &selected_path));
+    view.compare((selection, selected_path));
     let mut action = None;
 
     Frame::NONE
@@ -752,6 +754,7 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                                         ui.add_space(4.0);
                                         browser_search_field(
                                             ui,
+                                            ("git_review_commit_search", kit),
                                             &mut commit_filter,
                                             "search commits",
                                         );
@@ -778,7 +781,7 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                                                     date: String::new(),
                                                     subject: "Local Changes".to_owned(),
                                                 };
-                                                let local_selected = selection == GitReviewSelection::Local;
+                                                let local_selected = *selection == GitReviewSelection::Local;
                                                 if commit_row(ui, &local, local_selected).clicked() {
                                                     action = Some(GitReviewAction::SelectRevision(
                                                         GitReviewSelection::Local,
@@ -786,7 +789,7 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                                                 }
                                                 continue;
                                             };
-                                            let selected = matches!(&selection, GitReviewSelection::Commit(hash) if hash == &commit.hash);
+                                            let selected = matches!(selection, GitReviewSelection::Commit(hash) if hash == &commit.hash);
                                             if commit_row(ui, commit, selected).clicked() {
                                                 action = Some(GitReviewAction::SelectRevision(
                                                     GitReviewSelection::Commit(commit.hash.clone()),
@@ -804,7 +807,12 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                                         Sense::hover(),
                                     );
                                     ui.add_space(4.0);
-                                    browser_search_field(ui, &mut filter_text, "search tags");
+                                    browser_search_field(
+                                        ui,
+                                        ("git_review_tag_search", kit),
+                                        &mut filter_text,
+                                        "search tags",
+                                    );
                                     let filter = ListFilter::new(&filter_text);
                                     visible_files = files
                                         .iter()
@@ -858,7 +866,7 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                                 });
                         });
                         row.col(|ui| {
-                            let (before, after) = match &selection {
+                            let (before, after) = match selection {
                                 GitReviewSelection::Local => ("HEAD", "Working copy"),
                                 GitReviewSelection::Commit(_) => ("Before", "After"),
                             };

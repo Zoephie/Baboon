@@ -17,10 +17,11 @@ impl Dialog for ContentExplorer {
         let mut open = true;
         let mut act: Option<ExplorerAct> = None;
         let explorer_kit = self.kit;
-        let explorer_kit_index = cx
-            .model
-            .resolve_kit(explorer_kit)
-            .unwrap_or(cx.model.active);
+        // The graph is one kit's; with that kit gone there is nothing to
+        // show, and another kit's game or index would describe the wrong one.
+        let Some(explorer_kit_index) = cx.model.resolve_kit(explorer_kit) else {
+            return false;
+        };
         let mut filter = self.filter.clone();
         let game = cx.model.kits[explorer_kit_index].source.as_ref().and_then(|source| source.source.game());
         {
@@ -62,7 +63,7 @@ impl Dialog for ContentExplorer {
                             );
                         });
                         if explorer.index_unavailable {
-                            let note = if cx.model.kits[cx.model.active]
+                            let note = if cx.model.kits[explorer_kit_index]
                                 .index_jobs
                                 .building_references
                                 || cx.model.kits[explorer_kit_index].scanning_entries
@@ -80,13 +81,22 @@ impl Dialog for ContentExplorer {
                         // explorer's lists, and path and group to draw),
                         // built when the tag or filter changes rather than
                         // copied every frame.
+                        // One slot holds the lists with what they were
+                        // built for: keyed by revision and filter text, each
+                        // tag and each filter typed left an entry behind.
                         let lists = {
-                            let id = egui::Id::unique(("ce_rows", &explorer.focus.key, query, explorer.parents.len(), explorer.children.len()));
-                            match ui.data(|data| data.get_temp::<Arc<[ExplorerRows; 2]>>(id)) {
-                                Some(lists) => lists,
-                                None => {
+                            let id = egui::Id::unique("ce_rows");
+                            let cached = ui.data(|data| data.get_temp::<(u64, Arc<str>, Arc<[ExplorerRows; 2]>)>(id));
+                            match cached {
+                                Some((revision, built_for, lists))
+                                    if revision == explorer.revision && *built_for == *query =>
+                                {
+                                    lists
+                                }
+                                _ => {
                                     let lists = Arc::new([explorer_rows(&explorer.parents, query), explorer_rows(&explorer.children, query)]);
-                                    ui.data_mut(|data| data.insert_temp(id, lists.clone()));
+                                    let built_for: Arc<str> = Arc::from(query);
+                                    ui.data_mut(|data| data.insert_temp(id, (explorer.revision, built_for, lists.clone())));
                                     lists
                                 }
                             }
@@ -113,11 +123,16 @@ impl Dialog for ContentExplorer {
                                         } else {
                                             format!("({} of {total})", rows.len())
                                         };
-                                        let notes = match (rows.len(), total) {
-                                            (0, 0) => vec![empty.to_owned()],
+                                        let missing = if id == "ce_children" { explorer.missing_children.as_slice() } else { &[] };
+                                        let mut notes = match (rows.len(), total) {
+                                            (0, 0) if missing.is_empty() => vec![empty.to_owned()],
+                                            (0, 0) => Vec::new(),
                                             (0, _) => vec!["None match the filter.".to_owned()],
                                             _ => Vec::new(),
                                         };
+                                        if !missing.is_empty() {
+                                            notes.push(missing_references_note(missing));
+                                        }
                                         if let Some(row) = draw_links_box(
                                             ui,
                                             id,
@@ -194,7 +209,7 @@ impl Baboon {
             Some(parents) => (parents, false),
             None => (Vec::new(), true),
         };
-        let (children, children_unavailable) = self.model.children_of_entry(key);
+        let (children, missing_children, children_unavailable) = self.model.children_of_entry(key);
         self.dialogs.open(ContentExplorer {
             kit: self.model.active_kit_id(),
             focus,
@@ -204,6 +219,8 @@ impl Baboon {
             index_unavailable: parents_unavailable && children_unavailable,
             back: Vec::new(),
             forward: Vec::new(),
+            revision: crate::app::browser::next_explorer_revision(),
+            missing_children,
         });
     }
 
@@ -214,13 +231,15 @@ impl Baboon {
             Some(parents) => (parents, false),
             None => (Vec::new(), true),
         };
-        let (children, children_unavailable) = self.model.children_of_entry(&key);
+        let (children, missing_children, children_unavailable) = self.model.children_of_entry(&key);
         if let Some(explorer) = self.dialogs.get_mut::<ContentExplorer>() {
             explorer.back.push(explorer.focus.clone());
             explorer.forward.clear();
             explorer.focus = entry;
             explorer.parents = parents;
             explorer.children = children;
+            explorer.revision = crate::app::browser::next_explorer_revision();
+            explorer.missing_children = missing_children;
             explorer.index_unavailable = parents_unavailable && children_unavailable;
         }
     }
@@ -255,7 +274,7 @@ impl Baboon {
             Some(parents) => (parents, false),
             None => (Vec::new(), true),
         };
-        let (children, children_unavailable) = self.model.children_of_entry(&key);
+        let (children, missing_children, children_unavailable) = self.model.children_of_entry(&key);
         if let Some(explorer) = self.dialogs.get_mut::<ContentExplorer>() {
             let current = std::mem::replace(&mut explorer.focus, entry);
             if going_back {
@@ -265,6 +284,8 @@ impl Baboon {
             }
             explorer.parents = parents;
             explorer.children = children;
+            explorer.revision = crate::app::browser::next_explorer_revision();
+            explorer.missing_children = missing_children;
             explorer.index_unavailable = parents_unavailable && children_unavailable;
         }
     }
@@ -348,12 +369,14 @@ impl Model {
 
     /// Resolve the dependencies a tag declares (children) into browseable
     /// entries, via a one-shot dependency-key → entry lookup over all entries.
-    pub(in crate::app) fn children_of_entry(&self, key: &str) -> (Vec<TagEntry>, bool) {
+    /// The tags `key` references, the references that name no tag in the
+    /// source (as paths), and whether no reference index was available.
+    pub(in crate::app) fn children_of_entry(&self, key: &str) -> (Vec<TagEntry>, Vec<String>, bool) {
         let Some(source) = self.source() else {
-            return (Vec::new(), true);
+            return (Vec::new(), Vec::new(), true);
         };
         let Some(index) = source.reverse_dependencies.as_ref() else {
-            return (Vec::new(), true);
+            return (Vec::new(), Vec::new(), true);
         };
         let deps = index.dependencies_of(key);
         let mut by_key: HashMap<String, &TagEntry> = HashMap::new();
@@ -364,18 +387,39 @@ impl Model {
                     .or_insert(entry);
             }
         }
-        let mut children: Vec<TagEntry> = deps
-            .iter()
-            .filter_map(|dep| {
-                by_key
-                    .get(&crate::core::source::dependency_key(dep.group_tag, &dep.rel_path))
-                    .map(|entry| (*entry).clone())
-            })
-            .collect();
+        let mut children: Vec<TagEntry> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
+        for dep in deps {
+            match by_key.get(&crate::core::source::dependency_key(dep.group_tag, &dep.rel_path)) {
+                Some(entry) => children.push((*entry).clone()),
+                None => missing.push(format_reference_path(
+                    self.names(),
+                    dep.group_tag,
+                    &dep.rel_path,
+                )),
+            }
+        }
         children.sort_by_cached_key(|entry| crate::core::source::natural_key(&entry.display_path));
         children.dedup_by(|a, b| a.key == b.key);
-        (children, false)
+        missing.sort_by_cached_key(|path| crate::core::source::natural_key(path));
+        missing.dedup();
+        (children, missing, false)
     }
+}
+
+/// The note under References naming the references that resolve to no tag,
+/// the first few by path.
+fn missing_references_note(missing: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let mut note = format!(
+        "{} missing: {}",
+        missing.len(),
+        missing.iter().take(SHOWN).map(String::as_str).collect::<Vec<_>>().join(", ")
+    );
+    if missing.len() > SHOWN {
+        note.push_str(", …");
+    }
+    note
 }
 
 /// One Content Explorer list as drawn: each shown row's position in the
@@ -389,4 +433,58 @@ fn explorer_rows(entries: &[TagEntry], query: &str) -> ExplorerRows {
         .filter(|(_, entry)| contains_ignore_ascii_case(&entry.display_path, query))
         .map(|(position, entry)| (position, (entry.display_path.clone(), entry.group_tag)))
         .unzip()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::loose_fixture::{LooseKit, app};
+
+    /// Every recenter rebuilds the lists, so each gets a revision of its own:
+    /// the drawn rows are cached by it, and Back to a tag whose lists changed
+    /// but kept their lengths must not find the old rows.
+    #[test]
+    fn every_recenter_gives_the_lists_a_new_revision() {
+        let fixture = LooseKit::new("explorer-revision", "halo3_mcc");
+        fixture.write_mcc("a", "model", |_| {});
+        fixture.write_mcc("b", "model", |_| {});
+        let mut app = app();
+        fixture.install(&mut app);
+        let a = fixture.key("a.model");
+        let b = app.model.entry_for_key(&fixture.key("b.model")).unwrap().clone();
+        app.open_content_explorer(&a);
+        let revision = |app: &Baboon| app.dialogs.get::<ContentExplorer>().expect("open").revision;
+        let opened = revision(&app);
+        app.content_explorer_navigate(b);
+        let navigated = revision(&app);
+        app.content_explorer_back();
+        let back = revision(&app);
+        assert_ne!(opened, navigated);
+        assert_ne!(opened, back, "back on the same tag still rebuilt its lists");
+        assert_ne!(navigated, back);
+    }
+
+    /// A reference to a tag the source does not have is reported as missing,
+    /// not dropped: a reference browser is where broken links are looked for.
+    #[test]
+    fn a_reference_to_a_missing_tag_is_listed_as_missing() {
+        use crate::core::source::{DependencyRef, ReverseDependencyIndex};
+        let fixture = LooseKit::new("explorer-missing", "halo3_mcc");
+        fixture.write_mcc("a", "model", |_| {});
+        let key = fixture.key("a.model");
+        let mut index = ReverseDependencyIndex::default();
+        index.set_tag_dependencies(
+            key.clone(),
+            vec![DependencyRef { group_tag: u32::from_be_bytes(*b"mode"), rel_path: "objects\\gone".to_owned() }],
+        );
+        let mut source = fixture.source();
+        source.reverse_dependencies = Some(index);
+        let mut app = app();
+        app.install_loaded_source(source);
+        let (children, missing, unavailable) = app.model.children_of_entry(&key);
+        assert!(!unavailable);
+        assert!(children.is_empty());
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(missing[0].starts_with("objects\\gone"), "{missing:?}");
+    }
 }

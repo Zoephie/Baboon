@@ -1,5 +1,5 @@
-//! Definition discovery and validated new-tag output paths.
-//! It owns application actions and workflow coordination; widget layout and persistent state definitions belong elsewhere.
+//! Saving tags: Save, Save As, the workers' save and export results, and
+//! the paths a new or saved tag is written to.
 
 use super::*;
 use crate::app::mods::in_place::ContainerSaveRoute;
@@ -158,9 +158,10 @@ impl Baboon {
                         "Extraction finished".to_owned()
                     },
                     message,
-                    // A cancelled run did what was asked of it. Only the tags
-                    // that could not be written are a failure.
-                    failed: report.failed > 0,
+                    // An extraction writes to an output folder, not the
+                    // container, so a failed one has no "nothing changed" note:
+                    // the tags that were written are still there.
+                    failure_note: None,
                 });
             }
             Err(error) => {
@@ -168,7 +169,7 @@ impl Baboon {
                 self.dialogs.open(OperationNotice {
                     title: "Extraction failed".to_owned(),
                     message: error,
-                    failed: true,
+                    failure_note: None,
                 });
             }
         }
@@ -421,11 +422,31 @@ pub(in crate::app) fn new_tag_output_path_from_dialog(
 ) -> Result<(PathBuf, String), String> {
     let extension = extension.trim_start_matches('.');
     let mut output = picked_path.to_path_buf();
-    output.set_extension(extension);
+    // Only an extension that names a tag group is replaced: a dot inside the
+    // name (`scale_1.5`, `rock.v2`) is part of it, and replacing what follows
+    // it lost the end of the name without a word.
+    let names_a_group = output
+        .extension()
+        .and_then(|current| current.to_str())
+        .is_some_and(|current| {
+            current.eq_ignore_ascii_case(extension)
+                || crate::core::document::value::extension_to_group_tag(&current.to_ascii_lowercase()).is_some()
+        });
+    if names_a_group {
+        output.set_extension("");
+    }
+    let mut named = output.into_os_string();
+    named.push(".");
+    named.push(extension);
+    let output = PathBuf::from(named);
     let root = lexical_normalize_path(tags_root);
-    let output = lexical_normalize_path(&output);
+    let mut output = lexical_normalize_path(&output);
     if !output.starts_with(&root) {
-        return Err("Choose a location inside the loaded tags folder".to_owned());
+        // The dialog may spell the folder another way than the kit root (a
+        // kit opened through a symlink or junction). Save As decides by the
+        // canonical paths, so New Tag does too, keeping the root's spelling.
+        output = respelled_under_root(tags_root, &output)
+            .ok_or_else(|| "Choose a location inside the loaded tags folder".to_owned())?;
     }
     let rel = output
         .strip_prefix(&root)
@@ -442,6 +463,14 @@ pub(in crate::app) fn new_tag_output_path_from_dialog(
     }
     let display = tag_path::relative_tag_path(rel);
     Ok((output, display))
+}
+
+/// `path`, whose file need not exist yet, spelled under `root` when its
+/// folder is inside `root` once both are canonical.
+fn respelled_under_root(root: &Path, path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?;
+    let folder = crate::core::source::path_on_root(root, path.parent()?).ok()??;
+    Some(folder.join(name))
 }
 
 pub(in crate::app) fn lexical_normalize_path(path: &Path) -> PathBuf {
@@ -580,7 +609,7 @@ impl Baboon {
             doc.mark_saved();
             // Baboon's own write, so the next check for changes on disk
             // does not take it for someone else's.
-            doc.disk = DiskStamp::of_file(&output).ok();
+            doc.disk = DiskStamp::of_written(&output).ok();
         }
         self.model.kits[self.model.active].disk.note_own_write(&output);
         // Back in the browser before the banner holding its entry goes. The
@@ -589,7 +618,11 @@ impl Baboon {
         if restoring
             && let Err(error) = self.register_saved_copy_if_in_loaded_folder(&output)
         {
-            eprintln!("Saved {} but could not add it back to the browser: {error}", output.display());
+            // To the terminal: a Windows GUI build has no console to print to.
+            let _ = self.tx.send(WorkerMessage::TerminalLine(format!(
+                "Warning: saved {} but could not add it back to the browser: {error}",
+                output.display()
+            )));
             let ctx = self.egui_ctx.clone();
             self.refresh_entry_index_soon(self.model.active, &ctx);
         }
@@ -598,16 +631,23 @@ impl Baboon {
         // edited) shows the saved version.
         let ctx = self.egui_ctx.clone();
         self.reload_previews_reading(self.model.active, &Changed::Files(&[&output]), &ctx);
-        // The save also writes the index row, so the periodic refresh will
-        // not see this file change; the shader grid has to hear it here.
-        let game = self.model.kits[self.model.active].source.as_ref().and_then(|source| source.game);
-        if is_render_method_layout_group(entry.group_tag) {
-            self.views[self.model.kits[self.model.active].id].caches.forget_render_methods();
-        } else if is_render_method_group(entry.group_tag, game) {
-            self.views[self.model.kits[self.model.active].id].caches.forget_shader_templates();
-        }
+        self.forget_render_caches_for(self.model.active, entry.group_tag);
         self.record_saved_tag_in_indexes(&entry, dependencies);
         Ok(output)
+    }
+
+    /// Drop the shader grid's caches a saved tag of `group_tag` feeds. A save
+    /// also writes the index row, so the periodic refresh, the other place
+    /// that drops them, will not see the file change; Save and Save As both
+    /// have to say it here.
+    fn forget_render_caches_for(&mut self, kit: usize, group_tag: u32) {
+        let game = self.model.kits[kit].source.as_ref().and_then(|source| source.game);
+        let caches = &mut self.views[self.model.kits[kit].id].caches;
+        if is_render_method_layout_group(group_tag) {
+            caches.forget_render_methods();
+        } else if is_render_method_group(group_tag, game) {
+            caches.forget_shader_templates();
+        }
     }
 
     /// Bring the on-disk indexes and the reference index up to date with a tag
@@ -773,11 +813,16 @@ impl Baboon {
         if let Some(doc) = kit.parsed_tags.get_mut(&new) {
             doc.mark_saved();
             doc.disk = match &saved.location {
-                TagEntryLocation::LooseFile(path) => DiskStamp::of_file(path).ok(),
+                TagEntryLocation::LooseFile(path) => DiskStamp::of_written(path).ok(),
                 _ => None,
             };
         }
+        // The copy was just written from this document, so the original's
+        // changed-on-disk banner or pending reload, moved here by the rekey
+        // (or left here by a Save As onto its own path), says nothing true.
+        kit.disk.forget(&new);
         kit.selected_key = Some(new);
+        self.forget_render_caches_for(active, saved.group_tag);
         self.record_saved_tag_in_indexes(saved, dependencies);
     }
 
@@ -855,6 +900,30 @@ mod tests {
     use crate::app::kits::loading::persist_entry_index_changes;
     use std::path::{Path, PathBuf};
 
+    /// A loose folder of `entries` under `root`, as a scan with no trees
+    /// leaves it; tests change the fields they are about.
+    fn loose_source(root: &Path, game: Option<GameId>, names: TagNameIndex, entries: Vec<TagEntry>) -> LoadedSourceData {
+        LoadedSourceData {
+            label: "test".to_owned(),
+            source: TagSource::LooseFolder {
+                root: root.to_path_buf(),
+                game,
+                definitions_root: PathBuf::new(),
+            },
+            names,
+            game,
+            entries: entries.clone().into(),
+            tree: TagTree::default(),
+            group_tree: TagTree::default(),
+            all_entries: entries,
+            reverse_dependencies: None,
+            initial_tag: None,
+            key_hints: Default::default(),
+            complete_scan: false,
+            chosen_kit_layout: None,
+        }
+    }
+
     /// Right-click a collapsed bitmaps folder → Extract Bitmaps did nothing: the
     /// menu counts tags from the full catalogue, but the handler looked them up
     /// in the lazy list, which holds only expanded folders.
@@ -901,6 +970,49 @@ mod tests {
         assert!(!app.model.kits[0].open_tabs.contains(&source));
     }
 
+    /// Save As writes a clean copy: the original's changed-on-disk notice is
+    /// not carried onto it, whether it lands elsewhere or on its own path.
+    #[test]
+    fn save_as_leaves_no_disk_notice_on_the_copy() {
+        use crate::app::documents::disk_changes::DiskNotice;
+        use crate::app::loose_fixture::{LooseKit, app};
+        let fixture = LooseKit::new("save-as-notice", "halo3_mcc");
+        for name in ["source", "destination"] {
+            fixture.write_mcc(name, "model", |_| {});
+        }
+        let mut app = app();
+        fixture.install(&mut app);
+        let source = fixture.open(&mut app, "source.model");
+        let entry = app.model.entry_for_key(&source).unwrap().clone();
+        app.model.kits[0].disk.notices.insert(source.clone(), DiskNotice::Missing(entry.clone()));
+        app.switch_to_saved_copy(&source, &entry, Vec::new());
+        assert!(!app.model.kits[0].disk.notices.contains_key(&source), "Save As onto its own path");
+
+        let destination = fixture.key("destination.model");
+        let saved = app.model.entry_for_key(&destination).unwrap().clone();
+        app.model.kits[0].disk.notices.insert(source.clone(), DiskNotice::Missing(entry));
+        app.switch_to_saved_copy(&source, &saved, Vec::new());
+        assert!(!app.model.kits[0].disk.notices.contains_key(&destination), "Save As elsewhere");
+        assert!(!app.model.kits[0].disk.notices.contains_key(&source));
+    }
+
+    /// Save As of a render method option onto its own path drops the cached
+    /// options, as Save does.
+    #[test]
+    fn save_as_of_a_render_method_option_drops_the_cached_ones() {
+        use crate::app::loose_fixture::{LooseKit, app};
+        let fixture = LooseKit::new("save-as-rmop", "halo3_mcc");
+        fixture.write_mcc("shaders\\bump", "render_method_option", |_| {});
+        let mut app = app();
+        fixture.install(&mut app);
+        let key = fixture.open(&mut app, "shaders\\bump.render_method_option");
+        let entry = app.model.entry_for_key(&key).unwrap().clone();
+        let id = app.model.kits[0].id;
+        app.views[id].caches.rmop_cache.insert("rmop:shaders\\bump".to_owned(), None);
+        app.switch_to_saved_copy(&key, &entry, Vec::new());
+        assert!(app.views[id].caches.rmop_cache.is_empty());
+    }
+
     /// Many exports share `ExportFinished`; one finishing while a level export
     /// runs used to end the level's job, hiding its progress and releasing
     /// the container-write guard while its worker was still reading.
@@ -940,14 +1052,7 @@ mod tests {
     /// reference index knows what the saved tag now points at.
     #[test]
     fn a_saved_tag_updates_its_index_row_and_references() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-save-index-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("save-index");
         // Rows under a real game are told apart by this test's own folder.
         let game = GameId::Halo3;
         std::fs::create_dir_all(root.join("objects")).unwrap();
@@ -962,23 +1067,8 @@ mod tests {
 
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
-            label: "test".to_owned(),
-            source: TagSource::LooseFolder {
-                root: root.clone(),
-                game: Some(game),
-                definitions_root: PathBuf::new(),
-            },
-            names: names.clone(),
-            game: Some(game),
-            entries: entries.clone().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: entries,
             reverse_dependencies: Some(ReverseDependencyIndex::default()),
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            ..loose_source(&root, Some(game), names.clone(), entries)
         });
         crate::core::document::apply::apply_field_edit(&mut tag, "render model", "mode:objects/crate")
             .unwrap();
@@ -1014,14 +1104,7 @@ mod tests {
     /// saved tag's fingerprint was current, so no refresh ever fixed it.
     #[test]
     fn a_tag_saved_during_a_reference_build_keeps_its_new_references() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-save-during-build-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("save-during-build");
         // Rows under a real game are told apart by this test's own folder.
         let game = GameId::Halo3;
         std::fs::create_dir_all(root.join("objects")).unwrap();
@@ -1035,25 +1118,7 @@ mod tests {
         let entry = entries[0].clone();
 
         let mut app = Baboon::for_test();
-        app.install_loaded_source(LoadedSourceData {
-            label: "test".to_owned(),
-            source: TagSource::LooseFolder {
-                root: root.clone(),
-                game: Some(game),
-                definitions_root: PathBuf::new(),
-            },
-            names,
-            game: None,
-            entries: entries.clone().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: entries,
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
-        });
+        app.install_loaded_source(LoadedSourceData { game: None, ..loose_source(&root, Some(game), names, entries) });
         // A build starts, and reads the tag as it is: pointing at nothing.
         let stamp = app.model.kit_stamp();
         app.model.kits[0].index_jobs.building_references = true;
@@ -1145,14 +1210,7 @@ mod tests {
     /// showing the old parameters until the source was reloaded.
     #[test]
     fn saving_a_render_method_option_drops_the_cached_ones() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-save-rmop-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("save-rmop");
         // Rows under a real game are told apart by this test's own folder.
         let game = GameId::Halo3;
         std::fs::create_dir_all(root.join("shaders")).unwrap();
@@ -1170,23 +1228,8 @@ mod tests {
             crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
-            label: "test".to_owned(),
-            source: TagSource::LooseFolder {
-                root: root.clone(),
-                game: Some(game),
-                definitions_root: PathBuf::new(),
-            },
-            names,
-            game: Some(game),
-            entries: entries.clone().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
             all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            ..loose_source(&root, Some(game), names, entries.clone())
         });
         let key_of = |group: &[u8; 4]| {
             entries
@@ -1344,6 +1387,16 @@ mod tests {
         assert_eq!(output, PathBuf::from("C:/kit/tags/objects/foo.shader"));
         assert_eq!(display, r"objects\foo.shader");
 
+        // A dot inside the name is not an extension to replace.
+        let (output, display) =
+            new_tag_output_path_from_dialog(root, Path::new("C:/kit/tags/fx/scale_1.5"), "model")
+                .unwrap();
+        assert_eq!(output, PathBuf::from("C:/kit/tags/fx/scale_1.5.model"));
+        assert_eq!(display, r"fx\scale_1.5.model");
+        let (output, _) =
+            new_tag_output_path_from_dialog(root, Path::new("C:/kit/tags/rock.v2"), "model").unwrap();
+        assert_eq!(output, PathBuf::from("C:/kit/tags/rock.v2.model"));
+
         assert!(
             new_tag_output_path_from_dialog(root, Path::new("C:/other/foo.shader"), "shader")
                 .is_err()
@@ -1356,5 +1409,22 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// A folder picked through a symlink to the tags folder is inside it, as
+    /// Save As decides, and the new tag is spelled under the kit's root.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_tag_picked_through_a_symlinked_root_is_inside_it() {
+        let base = crate::core::test_kits::unique_temp_dir("new-tag-symlink");
+        let root = base.join("tags");
+        std::fs::create_dir_all(root.join("objects")).unwrap();
+        let alias = base.join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let result = new_tag_output_path_from_dialog(&root, &alias.join("objects").join("crate"), "model");
+        std::fs::remove_dir_all(&base).unwrap();
+        let (output, display) = result.expect("inside the tags folder");
+        assert_eq!(output, root.join("objects").join("crate.model"));
+        assert_eq!(display, r"objects\crate.model");
     }
 }

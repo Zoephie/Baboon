@@ -6,7 +6,9 @@ use super::*;
 /// One differing leaf field between two compared tags (Tag Diff).
 #[derive(Debug, Clone)]
 pub(in crate::app) struct TagFieldDiff {
-    /// Path in the edited tag.
+    /// Path in the edited tag. A removed element has no edited-side path, so
+    /// its rows carry the edited-side ancestors with the shipped element's
+    /// index; resolve `base_path` against the shipped tag for those.
     pub(in crate::app) path: String,
     /// Path in the tag as shipped, when it differs -- deleting an element
     /// shifts every index below it, so the same field lives at two paths and a
@@ -101,6 +103,9 @@ pub(in crate::app) struct DiffViewState {
     /// What is being compared (a tag, a revision), so a different one
     /// starts closed while a rebuilt one keeps its open entries.
     pub(in crate::app) subject: u64,
+    /// Moves whenever `expanded` or `closed` changes through the methods
+    /// below, so the drawn rows are laid out again then and only then.
+    pub(in crate::app) revision: u64,
 }
 
 impl DiffViewState {
@@ -112,6 +117,7 @@ impl DiffViewState {
             let present: HashSet<u64> = tree.collapsible_entries().into_iter().collect();
             self.expanded.retain(|id| present.contains(id));
             self.closed.retain(|id| present.contains(id));
+            self.revision = self.revision.wrapping_add(1);
         }
     }
 
@@ -125,12 +131,28 @@ impl DiffViewState {
         if !set.remove(&id) {
             set.insert(id);
         }
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Back to how a comparison starts: only lone entries open.
     pub(in crate::app) fn clear(&mut self) {
         self.expanded.clear();
         self.closed.clear();
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Open every one of `collapsible`.
+    pub(in crate::app) fn expand_all(&mut self, collapsible: &[u64]) {
+        self.closed.clear();
+        self.expanded.extend(collapsible.iter().copied());
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Close everything, `lone` entries included.
+    pub(in crate::app) fn collapse_all(&mut self, lone: &HashSet<u64>) {
+        self.expanded.clear();
+        self.closed.extend(lone.iter().copied());
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Close everything when the comparison is of something else: another

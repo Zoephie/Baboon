@@ -426,12 +426,14 @@ fn write_nodes(nodes: &[DiffNode], swapped: bool, depth: usize, lines: &mut Vec<
 fn decimal_places(value: &str) -> usize {
     let (mantissa, exponent) = value
         .split_once(['e', 'E'])
-        .map(|(mantissa, exponent)| (mantissa, exponent.parse::<i32>().unwrap_or(0)))
+        .map(|(mantissa, exponent)| (mantissa, exponent.parse::<i64>().unwrap_or(0)))
         .unwrap_or((value, 0));
+    // Wide and saturating: the text can come from a string field, so an
+    // exponent near the integer limits must not overflow before the clamp.
     let fraction = mantissa
         .split_once('.')
-        .map_or(0, |(_, fraction)| fraction.len()) as i32;
-    (fraction - exponent).clamp(0, 15) as usize
+        .map_or(0, |(_, fraction)| i64::try_from(fraction.len()).unwrap_or(i64::MAX));
+    fraction.saturating_sub(exponent).clamp(0, 15) as usize
 }
 
 /// How a number changed, signed: `+4`, `−0.25`. `Greater` is an increase.
@@ -1005,6 +1007,24 @@ mod tests {
         out
     }
 
+    /// A changed reference reads as the field editor writes it, with its
+    /// tag type's extension, which takes the kit's group names: with none
+    /// (as every other test here passes) the extension cannot be found.
+    #[test]
+    fn a_changed_reference_reads_with_its_tag_types_extension() {
+        use crate::app::loose_fixture::{LooseKit, definition, group_tag, set_reference};
+        let kit = LooseKit::new("compare-named-reference", "halo3_mcc");
+        let names = kit.names();
+        let render = group_tag("halo3_mcc", "render_model");
+        let mut a = TagFile::new(definition("halo3_mcc", "model")).unwrap();
+        let mut b = TagFile::new(definition("halo3_mcc", "model")).unwrap();
+        set_reference(&mut a, "render model", render, "objects\\a");
+        set_reference(&mut b, "render model", render, "objects\\b");
+        let text = DiffTree::between(&a, &b, &names).copy_text("Before", "After");
+        assert!(text.contains("objects\\a.render_model"), "{text}");
+        assert!(text.contains("objects\\b.render_model"), "{text}");
+    }
+
     #[test]
     fn identical_tags_have_no_changes() {
         let names = TagNameIndex::default();
@@ -1250,6 +1270,16 @@ mod tests {
         assert_eq!(numeric_change("1", "1"), None);
         assert_eq!(numeric_change("NONE", "1"), None);
         assert_eq!(numeric_change("inf", "1"), None);
+    }
+
+    /// An exponent at the integer limit parses as a finite number, and its
+    /// precision must clamp rather than overflow.
+    #[test]
+    fn an_extreme_exponent_does_not_overflow_the_precision() {
+        assert_eq!(decimal_places("1.5e-2147483647"), 15);
+        assert_eq!(decimal_places("1.5e-9223372036854775808"), 15);
+        assert_eq!(decimal_places("1.5e9223372036854775807"), 0);
+        assert!(numeric_change("1.5e-2147483647", "1").is_some());
     }
 
     /// A new tag lists its blocks' entries as rows to open, not every field.

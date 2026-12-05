@@ -140,8 +140,26 @@ pub(in crate::app) fn explain_git_error(message: &str) -> String {
     message.to_owned()
 }
 
-fn git_output(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+/// Git's output, with launch failures and errors explained. Every Git call
+/// in Compare and Git Review goes through here or [`git_succeeds`], so they
+/// all read paths unquoted and explain failures the same way.
+pub(super) fn git_output(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     git_output_with_index(root, args, None)
+}
+
+/// Whether Git answers yes: for questions such as `cat-file -e`, whose
+/// failure is an answer rather than an error. Only a Git that cannot run is
+/// an error.
+pub(super) fn git_succeeds(root: &Path, args: &[&str]) -> Result<bool, String> {
+    let status = background_command("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotePath=false"])
+        .args(args)
+        .output()
+        .map_err(|error| explain_git_launch_error(&error))?
+        .status;
+    Ok(status.success())
 }
 
 /// Git, optionally reading and writing `index` in place of the
@@ -157,6 +175,10 @@ fn git_output_with_index(root: &Path, args: &[&str], index: Option<&Path>) -> Re
         // Paths as they are, not C-quoted: otherwise a folder named outside
         // plain ASCII ("Hálo") prints quoted and escaped and matches no tag.
         .args(["-c", "core.quotePath=false"])
+        // Plain text whatever the user's colour settings: `always` colours
+        // even through a pipe, and the escapes would land in every parsed
+        // status letter and path.
+        .args(["-c", "color.ui=never", "-c", "color.status=never", "-c", "color.diff=never"])
         .args(args)
         .output()
         .map_err(|error| explain_git_launch_error(&error))?;
@@ -434,21 +456,23 @@ fn local_moves(repo: &Path, files: &[GitReviewFile]) -> Vec<(String, String)> {
 fn retain_source_tags(files: &mut Vec<GitReviewFile>, tags_prefix: &str, groups: &GroupHierarchy) {
     let inside = |path: &str| path_in_tags_folder(path, tags_prefix).is_some();
     files.retain_mut(|file| {
-        let Some(from) = file.from.clone() else {
+        // Taken rather than cloned, and put back where the move stays one.
+        let Some(from) = file.from.take() else {
             return inside(&file.path);
         };
         match (inside(&from), inside(&file.path)) {
-            (true, true) => true,
+            (true, true) => {
+                file.from = Some(from);
+                true
+            }
             (false, true) => {
                 file.status = "A".to_owned();
-                file.from = None;
                 true
             }
             (true, false) => {
                 file.group_tag = tag_group_for_path(&from, groups).unwrap_or(file.group_tag);
                 file.status = "D".to_owned();
                 file.path = from;
-                file.from = None;
                 true
             }
             (false, false) => false,
@@ -557,10 +581,17 @@ impl GitReviewView {
             )?));
             let tags_prefix = git_tags_prefix(source_root)?;
             let branch = git_text(&repo, &["branch", "--show-current"])?;
-            let log = git_text(
-                &repo,
-                &["log", "-n", "100", "--format=%H%x09%h%x09%cs%x09%an%x09%s"],
-            )?;
+            // A repository with no commits yet (just put under `git init`)
+            // has no history to list, but its working copy still has local
+            // changes; `log` itself refuses an unborn branch.
+            let log = if git_text(&repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
+                git_text(
+                    &repo,
+                    &["log", "-n", "100", "--format=%H%x09%h%x09%cs%x09%an%x09%s"],
+                )?
+            } else {
+                String::new()
+            };
             let groups = kit.groups();
             let mut files = local_status(&repo, &groups)?;
             retain_source_tags(&mut files, &tags_prefix, &groups);
@@ -608,8 +639,18 @@ impl GitReviewView {
                 }
             }
             Err(error) => {
+                // Nothing from before survives a failed refresh: a commit or
+                // file list under "No Git repository found" would still be
+                // clickable, and belongs to a repository no longer read.
                 self.repo_root = None;
                 self.tags_prefix.clear();
+                self.branch.clear();
+                self.commits.clear();
+                self.local_files.clear();
+                self.files.clear();
+                self.selection = GitReviewSelection::Local;
+                self.selected_path = None;
+                self.results = None;
                 self.error = Some(error);
             }
         }
@@ -624,9 +665,13 @@ impl GitReviewView {
             GitReviewSelection::Local => local_status(&repo, &groups),
             GitReviewSelection::Commit(hash) => git_text(
                 &repo,
+                // A merge lists nothing without `-m`; against its first
+                // parent, as the comparison of a selected file is.
                 &[
                     "diff-tree",
                     "--root",
+                    "-m",
+                    "--first-parent",
                     "--no-commit-id",
                     "--name-status",
                     "-M",
@@ -643,14 +688,16 @@ impl GitReviewView {
         if local_selected && let Ok(files) = &mut files {
             sort_files_by_full_path(files);
         }
-        self.selection = selection;
         self.selected_path = None;
         self.results = None;
+        // The list is titled by the selection, so the selection moves only
+        // with a list to show under it.
         match files {
             Ok(files) => {
                 if local_selected {
                     self.local_files.clone_from(&files);
                 }
+                self.selection = selection;
                 self.files = files;
                 self.error = None;
             }
@@ -695,13 +742,7 @@ impl GitReviewView {
             .unwrap_or(file.group_tag);
         let load_revision = |revision: &str, path: &str, group: u32| -> Result<Option<TagFile>, String> {
             let object = format!("{revision}:{path}");
-            let exists = background_command("git")
-                .arg("-C")
-                .arg(repo)
-                .args(["cat-file", "-e", &object])
-                .output()
-                .map_err(|error| format!("Could not run Git: {error}"))?;
-            if !exists.status.success() {
+            if !git_succeeds(repo, &["cat-file", "-e", &object])? {
                 return Ok(None);
             }
             let bytes = git_output(repo, &["show", &object])?;
@@ -847,6 +888,12 @@ impl Baboon {
         // new source's first job was waiting for, and land over it.
         static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         state.request = NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // A quiet refresh this job supersedes is dropped with its answer, so
+        // it comes due again once this job is done. A refresh needs no
+        // second one: it reads everything the dropped one would have.
+        if state.loading && state.background && !matches!(job, GitReviewJob::Refresh) {
+            state.refresh_due = true;
+        }
         state.loading = true;
         state.background = false;
         state.loading_panes = match &job {
@@ -903,7 +950,11 @@ impl Baboon {
     /// refreshes when it is next idle. A closed one refreshes when opened.
     pub(in crate::app) fn git_review_refresh_due(&mut self, kit_index: usize) {
         let view = &mut self.views[self.model.kits[kit_index].id];
-        if view.has_pane(GIT_REVIEW_KEY) && view.git_review.repo_root.is_some() {
+        // A review showing an error retries too: the repository may have
+        // just been made, or had its first commit.
+        if view.has_pane(GIT_REVIEW_KEY)
+            && (view.git_review.repo_root.is_some() || view.git_review.error.is_some())
+        {
             view.git_review.refresh_due = true;
         }
     }
@@ -1002,15 +1053,33 @@ impl Model {
     }
 }
 
+/// Git for a test's own repository, apart from the developer's global and
+/// system settings: a `commit.gpgsign` there would ask for a key, and a
+/// `core.hooksPath` hook would run on every test commit.
+#[cfg(test)]
+pub(super) fn isolated_test_git(root: &Path) -> std::process::Command {
+    let empty = std::env::temp_dir().join(format!("baboon-test-gitconfig-{}", std::process::id()));
+    if !empty.exists() {
+        let _ = std::fs::write(&empty, b"");
+    }
+    let mut command = background_command("git");
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &empty)
+        .arg("-C")
+        .arg(root);
+    command
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::help::bundled_group_hierarchy;
-    use crate::app::loose_fixture::{LooseKit, app, ctx};
+    use crate::app::loose_fixture::{LooseKit, app, ctx, drain_messages};
     use std::time::{Duration, Instant};
 
     fn git(root: &Path, args: &[&str]) {
-        let output = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        let output = isolated_test_git(root).args(args).output().unwrap();
         assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     }
 
@@ -1096,6 +1165,139 @@ mod tests {
         let state = &app.views[id].git_review;
         assert_ne!(state.request, 7, "a new job, with a new number");
         assert!(state.background && !state.refresh_due);
+    }
+
+    fn review_kit(fixture: &LooseKit) -> GitReviewKit {
+        GitReviewKit {
+            source_root: fixture.root.clone(),
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            game: Some(GameId::Halo3),
+            names: fixture.names(),
+        }
+    }
+
+    /// A repository with no commits yet still lists its local changes: `log`
+    /// refusing the unborn branch used to fail the whole refresh.
+    #[test]
+    fn a_repository_with_no_commits_lists_its_local_changes() {
+        let fixture = LooseKit::new("git-review-unborn", "halo3_mcc");
+        fixture.write_mcc("vehicles\\warthog", "model", |_| {});
+        git(&fixture.root, &["init", "-q"]);
+        let mut view = GitReviewView::default();
+        view.run(&review_kit(&fixture), GitReviewJob::Refresh);
+        assert_eq!(view.error, None);
+        assert!(view.commits.is_empty());
+        assert!(
+            view.local_files.iter().any(|file| file.path.ends_with("warthog.model")),
+            "{:?}",
+            view.local_files.iter().map(|file| &file.path).collect::<Vec<_>>()
+        );
+    }
+
+    /// A user's `color.status=always` would wrap every status line in escapes
+    /// that the parser then reads as part of the path.
+    #[test]
+    fn local_changes_ignore_a_forced_colour_setting() {
+        let fixture = LooseKit::new("git-review-colour", "halo3_mcc");
+        fixture.write_mcc("vehicles\\warthog", "model", |_| {});
+        git(&fixture.root, &["init", "-q"]);
+        git(&fixture.root, &["config", "color.status", "always"]);
+        git(&fixture.root, &["config", "color.ui", "always"]);
+        let mut view = GitReviewView::default();
+        view.run(&review_kit(&fixture), GitReviewJob::Refresh);
+        assert_eq!(view.error, None);
+        assert!(
+            view.local_files.iter().any(|file| file.path == "vehicles/warthog.model"),
+            "{:?}",
+            view.local_files.iter().map(|file| &file.path).collect::<Vec<_>>()
+        );
+    }
+
+    /// A failed refresh leaves no list from before under its error.
+    #[test]
+    fn a_failed_refresh_clears_the_previous_lists() {
+        let fixture = LooseKit::new("git-review-failed", "halo3_mcc");
+        let kit = review_kit(&fixture);
+        // Not a repository, unless the temp folder sits inside one.
+        if git_text(&fixture.root, &["rev-parse", "--show-toplevel"]).is_ok() {
+            eprintln!("skipping: the temp folder is inside a Git repository");
+            return;
+        }
+        let file = GitReviewFile {
+            status: "M".to_owned(),
+            path: "tags/old.model".to_owned(),
+            group_tag: u32::from_be_bytes(*b"hlmt"),
+            from: None,
+        };
+        let mut view = GitReviewView {
+            commits: vec![GitReviewCommit {
+                hash: "abc".to_owned(),
+                short_hash: "abc".to_owned(),
+                author: String::new(),
+                date: String::new(),
+                subject: String::new(),
+            }],
+            local_files: vec![file.clone()],
+            files: vec![file],
+            ..Default::default()
+        };
+        view.run(&kit, GitReviewJob::Refresh);
+        assert!(view.error.is_some());
+        assert!(view.commits.is_empty() && view.files.is_empty() && view.local_files.is_empty());
+    }
+
+    /// A merge commit lists the tags it changed against its first parent.
+    #[test]
+    fn a_merge_commit_lists_its_changed_tags() {
+        let fixture = LooseKit::new("git-review-merge", "halo3_mcc");
+        fixture.write_mcc("vehicles\\warthog", "model", |_| {});
+        let commit = |message: &str| {
+            git(
+                &fixture.root,
+                &["-c", "user.name=Baboon Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", message],
+            );
+        };
+        git(&fixture.root, &["init", "-q", "-b", "main"]);
+        git(&fixture.root, &["add", "-A"]);
+        commit("kit");
+        git(&fixture.root, &["checkout", "-q", "-b", "side"]);
+        fixture.write_mcc("vehicles\\ghost", "model", |_| {});
+        git(&fixture.root, &["add", "-A"]);
+        commit("ghost");
+        git(&fixture.root, &["checkout", "-q", "main"]);
+        git(
+            &fixture.root,
+            &["-c", "user.name=Baboon Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "-m", "merge", "side"],
+        );
+        let kit = review_kit(&fixture);
+        let mut view = GitReviewView::default();
+        view.run(&kit, GitReviewJob::Refresh);
+        assert_eq!(view.error, None);
+        let merge = view.commits.first().expect("the merge commit").hash.clone();
+        view.run(&kit, GitReviewJob::SelectRevision(GitReviewSelection::Commit(merge)));
+        assert_eq!(view.error, None);
+        assert!(
+            view.files.iter().any(|file| file.path.ends_with("ghost.model")),
+            "{:?}",
+            view.files.iter().map(|file| &file.path).collect::<Vec<_>>()
+        );
+    }
+
+    /// A user's job that supersedes a quiet refresh puts the refresh back on
+    /// the list, rather than losing what it would have found.
+    #[test]
+    fn a_job_that_supersedes_a_quiet_refresh_brings_it_due_again() {
+        let fixture = LooseKit::new("git-review-supersede", "halo3_mcc");
+        fixture.write_mcc("vehicles\\warthog", "model", |_| {});
+        let mut app = app();
+        fixture.install(&mut app);
+        app.kit_and_view(0).open_tag_pane(GIT_REVIEW_KEY);
+        let id = app.model.kits[0].id;
+        app.views[id].git_review.loading = true;
+        app.views[id].git_review.background = true;
+        app.run_git_review_job(0, GitReviewJob::SelectFile("tags/vehicles/warthog.model".to_owned()), &ctx());
+        assert!(app.views[id].git_review.refresh_due);
+        drain_messages(&mut app, Duration::from_millis(300));
     }
 
     /// A closed review is not refreshed; opening it reads Git anyway.
@@ -1552,7 +1754,7 @@ R100	tags/c.weapon	tags/d.weapon
         );
     }
 
-    fn review_kit(source_root: PathBuf) -> GitReviewKit {
+    fn review_kit_at(source_root: PathBuf) -> GitReviewKit {
         GitReviewKit {
             source_root,
             definitions_root: crate::core::bundled::locate_definitions_root(),
@@ -1581,7 +1783,7 @@ R100	tags/c.weapon	tags/d.weapon
         fs::copy(&warthog, other_tags.join("mongoose.model")).unwrap();
         let ghost = fixture.write_mcc("vehicles\\ghost", "model", |_| {});
 
-        let kit = review_kit(plain(&fixture.root));
+        let kit = review_kit_at(plain(&fixture.root));
         let mut view = GitReviewView::default();
         view.run(&kit, GitReviewJob::Refresh);
         assert_eq!(view.error, None);
@@ -1611,7 +1813,7 @@ R100	tags/c.weapon	tags/d.weapon
         let hog = warthog.with_file_name("hog.model");
         fs::rename(&warthog, &hog).unwrap();
 
-        let kit = review_kit(plain(&fixture.root));
+        let kit = review_kit_at(plain(&fixture.root));
         let mut view = GitReviewView::default();
         view.run(&kit, GitReviewJob::Refresh);
         assert_eq!(view.error, None);
@@ -1667,7 +1869,7 @@ R100	tags/c.weapon	tags/d.weapon
         bytes.push(0);
         fs::write(&hog, bytes).unwrap();
 
-        let kit = review_kit(plain(&fixture.root));
+        let kit = review_kit_at(plain(&fixture.root));
         let mut view = GitReviewView::default();
         view.run(&kit, GitReviewJob::Refresh);
         assert_eq!(view.error, None);
@@ -1688,7 +1890,7 @@ R100	tags/c.weapon	tags/d.weapon
         commit_all(&fixture.base);
         let ghost = fixture.write_mcc("véhicules\\ghost", "model", |_| {});
 
-        let kit = review_kit(plain(&fixture.root));
+        let kit = review_kit_at(plain(&fixture.root));
         let mut view = GitReviewView::default();
         view.run(&kit, GitReviewJob::Refresh);
         assert_eq!(view.error, None);
@@ -1721,7 +1923,7 @@ R100	tags/c.weapon	tags/d.weapon
 
         let folder_name = kit_folder.file_name().unwrap().to_string_lossy().to_uppercase();
         let typed = plain(&fixture.base).join(folder_name).join("TAGS");
-        let kit = review_kit(typed.clone());
+        let kit = review_kit_at(typed.clone());
         let mut view = GitReviewView::default();
         view.run(&kit, GitReviewJob::Refresh);
         assert_eq!(view.error, None);

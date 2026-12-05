@@ -249,6 +249,8 @@ impl Baboon {
             return;
         }
         let id = kit.id;
+        #[cfg(test)]
+        DISK_CHECKS_STARTED.with(|started| started.set(started.get() + 1));
         spawn_worker(
             &self.tx,
             ctx,
@@ -372,6 +374,14 @@ impl Baboon {
             }
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Disk checks started on this thread, so a test can tell that none
+    /// started without waiting on the absence of a worker's answer, which a
+    /// slow machine delivers late.
+    static DISK_CHECKS_STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -499,8 +509,6 @@ mod tests {
         assert_eq!(app.model.kits[0].parsed_tags[&key].id, first);
     }
 
-    /// A tag edited to 3 whose file was then rewritten with 7.5, checked: the
-    /// state a banner is up in.
     /// The folder watch notices a change with no focus change and no
     /// explicit check: only the frame's settled-burst poll runs.
     #[test]
@@ -550,14 +558,16 @@ mod tests {
         fixture.write_mcc("warthog", "model", |tag| set_distance(tag, 7.5));
         bump_modified(&path);
         let ctx = ctx();
+        let started = DISK_CHECKS_STARTED.with(std::cell::Cell::get);
         app.check_open_tags_on_disk(&ctx);
         app.check_open_tags_on_watch(&ctx);
-        assert!(app.rx.recv_timeout(Duration::from_millis(200)).is_err(), "no check during the move");
+        assert_eq!(DISK_CHECKS_STARTED.with(std::cell::Cell::get), started, "no check during the move");
         assert!(app.model.kits[0].disk.check_due);
 
         app.tag_ops.folder_refactor = None;
         app.check_open_tags_on_watch(&ctx);
         assert!(!app.model.kits[0].disk.check_due);
+        assert_eq!(DISK_CHECKS_STARTED.with(std::cell::Cell::get), started + 1, "the put-off check runs");
         pump_until(&mut app, "the reload", |app| {
             real_of(&app.model.kits[0].parsed_tags[&key].tag, DISTANCE) == Some(7.5)
         });
@@ -635,6 +645,7 @@ mod tests {
         assert!(!app.model.kits[0].disk.own_writes.is_empty(), "the save is noted");
 
         let ctx = ctx();
+        let started = DISK_CHECKS_STARTED.with(std::cell::Cell::get);
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while !app.model.kits[0].disk.own_writes.is_empty() {
             assert!(std::time::Instant::now() < deadline, "timed out waiting for the save's burst");
@@ -643,7 +654,7 @@ mod tests {
         }
 
         assert_eq!(app.model.kits[0].index_jobs.next_refresh_at, f64::INFINITY, "no rescan");
-        assert!(app.rx.try_recv().is_err(), "and no check of the open tags");
+        assert_eq!(DISK_CHECKS_STARTED.with(std::cell::Cell::get), started, "and no check of the open tags");
         assert!(app.model.kits[0].disk.trusted(), "the save shows the watch is running");
     }
 
@@ -833,6 +844,8 @@ mod tests {
         }
     }
 
+    /// A tag edited to 3 whose file was then rewritten with 7.5, checked: the
+    /// state a banner is up in.
     fn edited_then_changed_on_disk(name: &str) -> (LooseKit, Baboon, String, PathBuf) {
         let fixture = LooseKit::new(name, "halo3_mcc");
         let path = fixture.write_mcc("warthog", "model", |_| {});

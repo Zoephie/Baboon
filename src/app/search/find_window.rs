@@ -359,7 +359,8 @@ impl Dialog for FindWindow {
                     }
                     let can_navigate = !changed && !find.occurrences.is_empty() && !find.busy();
                     // A large tag's search takes a few frames; until it
-                    // finishes, the matches shown are the last query's.
+                    // finishes, the matches shown are the ones from before an
+                    // edit, or none after a change of query.
                     let counter = if find.run.is_some() {
                         "Searching\u{2026}".to_owned()
                     } else {
@@ -550,6 +551,8 @@ fn window_headers_id() -> egui::Id {
 }
 
 /// Note where a pop-out window's header is, so the window moves only by it.
+/// Headers note themselves every pass and the map is taken at the start of
+/// the next, so a closed window's header does not linger in it.
 fn header_moves_window(ui: &Ui, header: egui::Rect) {
     let layer = ui.layer_id().id;
     ui.ctx().data_mut(|data| {
@@ -563,6 +566,11 @@ fn header_moves_window(ui: &Ui, header: egui::Rect) {
 /// drag that misses a control in its body leaves it where it is. Runs at the
 /// start of each pass, before any window is placed.
 pub(in crate::app) fn keep_windows_to_header_drags(ctx: &egui::Context) {
+    // Last pass's headers, taken rather than copied: the headers drawn this
+    // pass note themselves again, so windows that have closed drop out.
+    let headers = ctx
+        .data_mut(|data| data.remove_temp::<std::collections::HashMap<egui::Id, egui::Rect>>(window_headers_id()))
+        .unwrap_or_default();
     // The drag already let through: the window follows it until it ends.
     let allowed_id = window_headers_id().with("allowed_drag");
     let Some(dragged) = ctx.dragged_id() else {
@@ -575,12 +583,8 @@ pub(in crate::app) fn keep_windows_to_header_drags(ctx: &egui::Context) {
     let Some(origin) = ctx.input(|input| input.pointer.press_origin()) else {
         return;
     };
-    let off_header = ctx.data(|data| {
-        data.get_temp::<std::collections::HashMap<egui::Id, egui::Rect>>(window_headers_id())
-            .is_some_and(|headers| {
-                headers.iter().any(|(layer, header)| dragged == layer.with("move") && !header.contains(origin))
-            })
-    });
+    let off_header =
+        headers.iter().any(|(layer, header)| dragged == layer.with("move") && !header.contains(origin));
     if off_header {
         ctx.stop_dragging();
     } else {
@@ -658,7 +662,9 @@ fn draw_icon_window_header_impl(
                 ui.scope_id().with("window_header_close"),
                 Sense::click_and_drag(),
             )
-            .on_hover_text(format!("Close {title}"));
+            .on_hover_ui(|ui| {
+                ui.label(format!("Close {title}"));
+            });
         let cross = close_rect.shrink(5.0);
         let stroke = Stroke::new(1.5_f32, ui.style().interact(&close).fg_stroke.color);
         ui.painter().line_segment([cross.left_top(), cross.right_bottom()], stroke);
@@ -786,6 +792,34 @@ mod tests {
         );
         let off_close = drag(&mut frame, close);
         assert_eq!(off_close.min, header.min, "a drag that started on Close moved the window");
+    }
+
+    /// A closed window's header is not kept: the map of headers is rebuilt
+    /// each pass from the windows still drawing one.
+    #[test]
+    fn a_closed_windows_header_is_forgotten() {
+        let ctx = egui::Context::default();
+        Baboon::configure_context(&ctx);
+        let frame = |show: bool| {
+            crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                if show {
+                    let mut open = true;
+                    egui::Window::new("Closing").title_bar(false).show(ui.ctx(), |ui| {
+                        draw_icon_window_header(ui, "Closing", ButtonIcon::Find, &mut open);
+                    });
+                }
+            });
+        };
+        let headers = || {
+            ctx.data(|data| {
+                data.get_temp::<std::collections::HashMap<egui::Id, egui::Rect>>(window_headers_id())
+                    .map_or(0, |headers| headers.len())
+            })
+        };
+        frame(true);
+        assert_eq!(headers(), 1);
+        frame(false);
+        assert_eq!(headers(), 0, "the closed window's header is still noted");
     }
 
     #[test]

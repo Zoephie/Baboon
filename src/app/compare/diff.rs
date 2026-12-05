@@ -1,5 +1,6 @@
-//! Structural tag comparison.
-//! It owns tag-editor presentation and deferred edit construction; source loading and application lifecycle coordination belong elsewhere.
+//! Structural tag comparison: pairing two tags' fields and block elements
+//! (by identity, then content, then position) and listing what differs, for
+//! Tag Compare, Mod Review and Git Review.
 
 use super::*;
 
@@ -145,7 +146,8 @@ fn element_identity(element: Option<TagStruct<'_>>, names: &TagNameIndex) -> Opt
 const FINGERPRINT_DEPTH: usize = 6;
 
 /// A fingerprint of an element's whole contents, for matching elements that
-/// have nothing naming them.
+/// have nothing naming them: its fixed fields, its tag references and string
+/// IDs (which live outside the fixed bytes), its data, and what is nested.
 ///
 /// Nested data is included, and that is the point. `raw()` covers only a
 /// struct's fixed-size fields, and for a good many blocks everything that
@@ -208,6 +210,29 @@ fn hash_struct(
             hash_struct(&inner, hasher, depth + 1);
         } else if let Some(data) = field.as_data() {
             hasher.write(data);
+        } else if matches!(
+            field.field_type(),
+            blam_tags::TagFieldType::TagReference
+                | blam_tags::TagFieldType::StringId
+                | blam_tags::TagFieldType::OldStringId
+        ) {
+            // These values are kept beside the struct, not in `raw()`: left
+            // out, elements told apart only by a reference or a name hashed
+            // alike and were paired with the wrong ones.
+            use blam_tags::TagFieldData;
+            match field.value() {
+                Some(TagFieldData::TagReference(reference)) => match reference.group_tag_and_name {
+                    Some((group, path)) => {
+                        hasher.write_u32(group);
+                        hasher.write(path.to_ascii_lowercase().as_bytes());
+                    }
+                    None => hasher.write_u8(0),
+                },
+                Some(TagFieldData::StringId(id) | TagFieldData::OldStringId(id)) => {
+                    hasher.write(id.string.as_bytes());
+                }
+                _ => hasher.write_u8(0),
+            }
         }
     }
 }
@@ -285,15 +310,16 @@ fn align_by_content(
             .copied()
             .filter(|index| !paired_to.contains(index))
             .collect();
-        for (from, to) in matched {
-            pairs.push((Some(from), Some(to)));
-        }
         // Whatever is still unaccounted for is paired in order, then reported
-        // as gained or lost.
+        // as gained or lost. The pairs go out in base order, as the identity
+        // aligner's do: finding moves reads them that way, and shallow
+        // matches first made a later element look moved ahead of an earlier
+        // one.
         let zipped = rest_from.len().min(rest_to.len());
-        for index in 0..zipped {
-            pairs.push((Some(rest_from[index]), Some(rest_to[index])));
-        }
+        let mut both: Vec<(usize, usize)> = matched;
+        both.extend((0..zipped).map(|index| (rest_from[index], rest_to[index])));
+        both.sort_unstable_by_key(|&(from, _)| from);
+        pairs.extend(both.into_iter().map(|(from, to)| (Some(from), Some(to))));
         for &index in &rest_from[zipped..] {
             pairs.push((Some(index), None));
         }
@@ -549,10 +575,10 @@ fn diff_structs(
                             dump_struct(
                                 &element,
                                 &format!("{field_path}[{bi}]"),
+                                None,
                                 names,
                                 out,
                                 limit,
-                                true,
                             );
                         }
                     }
@@ -565,13 +591,16 @@ fn diff_structs(
                             b: String::new(),
                         });
                         if let Some(element) = ba.element(ai) {
+                            // The edited side's ancestors may sit at other
+                            // indices than the shipped side's, so the removed
+                            // contents are named by the shipped path too.
                             dump_struct(
                                 &element,
                                 &format!("{field_path}[{ai}]"),
+                                Some(&format!("{base_field_path}[{ai}]")),
                                 names,
                                 out,
                                 limit,
-                                false,
                             );
                         }
                     }
@@ -641,7 +670,7 @@ pub(in crate::app) fn describe_tag(
     limit: usize,
 ) -> (Vec<TagFieldDiff>, bool) {
     let mut out = Vec::new();
-    dump_struct(&tag.root(), "", names, &mut out, limit, true);
+    dump_struct(&tag.root(), "", None, names, &mut out, limit);
     let truncated = out.len() > limit;
     out.truncate(limit);
     (out, truncated)
@@ -649,29 +678,34 @@ pub(in crate::app) fn describe_tag(
 
 /// Emit every scalar in a struct that has no counterpart, so an added or
 /// removed element shows what it actually contains.
+///
+/// `base_path` is the struct's path in the shipped tag for removed contents,
+/// and `None` for added ones, which exist only on the edited side.
 fn dump_struct(
     st: &TagStruct<'_>,
     path: &str,
+    base_path: Option<&str>,
     names: &TagNameIndex,
     out: &mut Vec<TagFieldDiff>,
     limit: usize,
-    added: bool,
 ) {
+    let added = base_path.is_none();
     for field in st.fields_all() {
         if out.len() > limit {
             return;
         }
         let field_path = append_field_path(path, field.name());
+        let base_field_path = base_path.map(|base| append_field_path(base, field.name()));
         if let Some(block) = field.as_block() {
             for i in 0..block.len() {
                 if let Some(element) = block.element(i) {
                     dump_struct(
                         &element,
                         &format!("{field_path}[{i}]"),
+                        base_field_path.as_ref().map(|base| format!("{base}[{i}]")).as_deref(),
                         names,
                         out,
                         limit,
-                        added,
                     );
                 }
             }
@@ -681,20 +715,31 @@ fn dump_struct(
                     dump_struct(
                         &element,
                         &format!("{field_path}[{i}]"),
+                        base_field_path.as_ref().map(|base| format!("{base}[{i}]")).as_deref(),
                         names,
                         out,
                         limit,
-                        added,
                     );
                 }
             }
         } else if let Some(inner) = field.as_struct() {
-            dump_struct(&inner, &field_path, names, out, limit, added);
+            dump_struct(&inner, &field_path, base_field_path.as_deref(), names, out, limit);
+        } else if let Some(data) = field.as_data() {
+            // Function curves and shader source have no readable form here,
+            // but an added element that seems to hold none of them is worse
+            // than one that says how much it holds, as the modified rows do.
+            let text = format!("{} bytes", data.len());
+            out.push(TagFieldDiff {
+                path: field_path,
+                base_path: base_field_path,
+                a: if added { String::new() } else { text.clone() },
+                b: if added { text } else { String::new() },
+            });
         } else if let Some(value) = field.value() {
             let text = crate::app::editor::fields::format_foundation_scalar_value(names, &value);
             out.push(TagFieldDiff {
-                path: field_path.clone(),
-                base_path: (!added).then_some(field_path),
+                path: field_path,
+                base_path: base_field_path,
                 a: if added { String::new() } else { text.clone() },
                 b: if added { text } else { String::new() },
             });
@@ -924,6 +969,127 @@ mod tests {
         );
     }
 
+    /// A data field has no readable form, but an added element's function
+    /// curves or shader source are still part of what it ships.
+    #[test]
+    fn a_new_tag_lists_its_data_fields() {
+        let names = TagNameIndex::default();
+        let tag = TagFile::new("definitions/halo3_mcc/hlsl_include.json").unwrap();
+        let (rows, _) = describe_tag(&tag, &names, 5000);
+        assert!(
+            rows.iter()
+                .any(|row| row.path.starts_with("include file") && row.b.ends_with("bytes")),
+            "the include file data should be listed: {rows:?}"
+        );
+    }
+
+    /// A removed element's contents are named in the shipped tag. When an
+    /// ancestor shifted (shipped region 1 is edited region 0), the shipped
+    /// path has to carry the shipped index, or a side-by-side view reads the
+    /// wrong region.
+    #[test]
+    fn removed_contents_under_a_shifted_ancestor_name_the_shipped_element() {
+        let names = TagNameIndex::default();
+        let mut base = TagFile::new("definitions/halo3_mcc/render_model.json").unwrap();
+        add_block_element(&mut base, "regions").unwrap();
+        add_block_element(&mut base, "regions").unwrap();
+        add_block_element(&mut base, "regions[1]/permutations").unwrap();
+        let mut dirty = Dirty::default();
+        let applied = crate::core::document::apply::apply_pending_edits(
+            &mut base,
+            vec![
+                PendingFieldEdit {
+                    path: "regions[0]/name".to_owned(),
+                    input: "alpha".to_owned(),
+                },
+                PendingFieldEdit {
+                    path: "regions[1]/name".to_owned(),
+                    input: "beta".to_owned(),
+                },
+            ],
+            &mut dirty,
+            None,
+        );
+        assert!(applied.status.is_some(), "the names have to land to give the regions identities");
+        let bytes = base.write_to_bytes().expect("serialize");
+        let mut edited = TagFile::read_from_bytes(&bytes).expect("read back");
+        crate::core::document::apply::apply_block_ops(
+            &mut edited,
+            vec![BlockOp {
+                path: "regions".to_owned(),
+                kind: BlockOpKind::Delete(0),
+            }],
+            &mut dirty,
+        );
+        crate::core::document::apply::apply_block_ops(
+            &mut edited,
+            vec![BlockOp {
+                path: "regions[0]/permutations".to_owned(),
+                kind: BlockOpKind::Delete(0),
+            }],
+            &mut dirty,
+        );
+        let (rows, _) = diff_tags(&base, &edited, &names, 5000);
+        let inside: Vec<&TagFieldDiff> = rows
+            .iter()
+            .filter(|row| row.path.contains("permutations") && row.base_path.is_some())
+            .collect();
+        assert!(!inside.is_empty(), "the removed permutation should be reported: {rows:?}");
+        for row in inside {
+            let base_path = row.base_path.as_deref().unwrap_or_default();
+            let region = base_path.split('/').next().unwrap_or_default();
+            assert!(
+                region.ends_with("[1]"),
+                "a removed permutation of shipped region 1 named as {base_path}"
+            );
+        }
+    }
+
+    /// Content alignment hands its pairs to the move finder in base order:
+    /// two leftovers matched on different grounds (one by its fixed fields,
+    /// one zipped) used to come out reversed and read as a move.
+    #[test]
+    fn content_aligned_leftovers_report_no_move() {
+        // Elements 3 and 4 both edited: 3 in a fixed field (so only zipping
+        // pairs it), 4 below (so its fixed fields still match).
+        let a = distinct(6);
+        let mut b = distinct(6);
+        b[3] = 900;
+        b[4] = 901;
+        let a_shallow: Vec<u64> = (0..6).collect();
+        let mut b_shallow: Vec<u64> = (0..6).collect();
+        b_shallow[3] = 800;
+        let pairs = align_by_content(&a, &b, &a_shallow, &b_shallow).expect("aligns");
+        let matched: Vec<(usize, usize)> = pairs
+            .iter()
+            .filter_map(|pair| match *pair {
+                (Some(ai), Some(bi)) => Some((ai, bi)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(matched, (0..6).map(|i| (i, i)).collect::<Vec<_>>());
+        assert!(moved_pairs(&matched).is_empty(), "nothing moved");
+    }
+
+    /// Elements told apart only by a string ID fingerprint apart.
+    #[test]
+    fn a_string_id_tells_elements_apart_in_the_fingerprint() {
+        let mut tag = TagFile::new("definitions/halo3_mcc/render_model.json").unwrap();
+        add_block_element(&mut tag, "regions").unwrap();
+        add_block_element(&mut tag, "regions").unwrap();
+        let mut dirty = Dirty::default();
+        crate::core::document::apply::apply_pending_edits(
+            &mut tag,
+            vec![PendingFieldEdit { path: "regions[0]/name".to_owned(), input: "alpha".to_owned() }],
+            &mut dirty,
+            None,
+        );
+        let regions = tag.root().field_path("regions").and_then(|field| field.as_block()).expect("regions");
+        let (first, second) = (regions.element(0), regions.element(1));
+        assert_eq!(shallow_fingerprint(first), shallow_fingerprint(second), "the name is not in the fixed bytes");
+        assert_ne!(element_fingerprint(first), element_fingerprint(second));
+    }
+
     static PAKS: std::sync::LazyLock<&'static str> =
         std::sync::LazyLock::new(|| crate::core::test_kits::leak(&crate::core::test_kits::ce_paks()));
 
@@ -1121,9 +1287,6 @@ mod tests {
             "the deleted element should be reported"
         );
     }
-
-    // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     #[test]
     fn diff_detects_value_and_block_count_changes() {

@@ -159,23 +159,16 @@ fn flatten(
 /// rather than walking the tree from the top.
 #[derive(Clone, Default)]
 struct RowLayout {
-    key: (u64, bool, usize, usize, u64, u64),
+    key: (u64, bool, u64),
     bottoms: std::sync::Arc<Vec<f32>>,
     rows: std::sync::Arc<Vec<RowRef>>,
 }
 
 /// What the rows' layout depends on: the comparison, which way round, and
-/// which entries are open (a sum, which any change to the sets moves).
-fn row_layout_key(tree: &DiffTree, view: &DiffViewState) -> (u64, bool, usize, usize, u64, u64) {
-    let sum = |set: &HashSet<u64>| set.iter().fold(0u64, |sum, id| sum.wrapping_add(id.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
-    (
-        tree.generation,
-        view.swapped,
-        view.expanded.len(),
-        view.closed.len(),
-        sum(&view.expanded),
-        sum(&view.closed),
-    )
+/// which entries are open, by the view's revision. A sum over the open sets
+/// walked both every frame, and two sets of one size and sum collided.
+fn row_layout_key(tree: &DiffTree, view: &DiffViewState) -> (u64, bool, u64) {
+    (tree.generation, view.swapped, view.revision)
 }
 
 fn row_layout(tree: &DiffTree, view: &DiffViewState, id: egui::Id, ctx: &egui::Context) -> RowLayout {
@@ -339,21 +332,31 @@ fn paint_fitted(
     align: Align2,
 ) -> bool {
     let width = rect.width().max(0.0);
-    let measure = |text: &str| measure(painter, text, &font);
-    let shown = if keep_end {
-        super::tag_compare::truncate_start(text, width, measure)
+    // The galley measured to see whether the text fits is the one painted,
+    // so text that fits (most of it) is laid out once, not twice.
+    let whole = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+    let (galley, cut) = if whole.size().x <= width {
+        (whole, false)
     } else {
-        super::tag_compare::truncate_end(text, width, measure)
+        let measure = |text: &str| measure(painter, text, &font);
+        let shown = if keep_end {
+            super::tag_compare::truncate_start(text, width, measure)
+        } else {
+            super::tag_compare::truncate_end(text, width, measure)
+        };
+        let cut = shown != text;
+        (painter.layout_no_wrap(shown, font, color), cut)
     };
-    let cut = shown != text;
     let pos = match align {
         Align2::CENTER_CENTER => rect.center(),
         Align2::RIGHT_CENTER => rect.right_center(),
         _ => rect.left_center(),
     };
+    // Placed as `Painter::text` places it.
+    let at = align.anchor_size(pos, galley.size()).min;
     painter
         .with_clip_rect(rect.intersect(painter.clip_rect()))
-        .text(pos, align, shown, font, color);
+        .galley(at, galley, color);
     cut
 }
 
@@ -808,13 +811,11 @@ pub(in crate::app) fn diff_menu(
             .on_hover_text("Show the fields of every added and removed entry")
             .clicked()
         {
-            view.closed.clear();
-            view.expanded.extend(collapsible.iter().copied());
+            view.expand_all(&collapsible);
             close_menu(ui);
         }
         if icon_text_button(ui, ButtonIcon::Closed, "Collapse All", any_open).clicked() {
-            view.expanded.clear();
-            view.closed.extend(lone.iter().copied());
+            view.collapse_all(&lone);
             close_menu(ui);
         }
         ui.separator();
@@ -970,6 +971,23 @@ mod tests {
 
     fn group(label: &str, children: Vec<DiffNode>) -> DiffNode {
         DiffNode::Group(DiffGroup { label: label.to_owned(), counts: None, children })
+    }
+
+    /// Opening a different set of entries lays the rows out again, even
+    /// when the new set has the old one's size and id sum (which a key made
+    /// of a sum could not tell apart).
+    #[test]
+    fn opening_other_entries_changes_the_row_layout_key() {
+        let tree = DiffTree::default();
+        let mut view = DiffViewState::default();
+        view.expand_all(&[1, 4]);
+        let first = row_layout_key(&tree, &view);
+        view.clear();
+        view.expand_all(&[2, 3]);
+        assert_ne!(row_layout_key(&tree, &view), first);
+        let before = row_layout_key(&tree, &view);
+        view.toggle(2, false);
+        assert_ne!(row_layout_key(&tree, &view), before);
     }
 
     /// A swapped view reads the one tree the other way round: an added

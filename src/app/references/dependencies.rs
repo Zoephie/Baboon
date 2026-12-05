@@ -20,6 +20,9 @@ impl Baboon {
             self.model.status = "No tag selected".to_owned();
             return;
         };
+        if self.refuse_while_reloading(&key) {
+            return;
+        }
         let Some(entry) = self.model.entry_for_key(&key).cloned() else {
             self.model.status = "Selected tag is no longer in the source".to_owned();
             return;
@@ -32,6 +35,19 @@ impl Baboon {
             self.model.status = "Fix Tag Dependencies requires a loaded tags folder".to_owned();
             return;
         };
+        // Checked before the entries are gathered and indexed: that is the
+        // costly part, and a tag that cannot be fixed needs none of it.
+        match self.model.kits[self.model.active].parsed_tags.get(&key) {
+            None => {
+                self.model.status = "Load the selected tag before fixing dependencies".to_owned();
+                return;
+            }
+            Some(doc) if doc.tag.endian != Endian::Le => {
+                self.model.status = "Only little-endian loose tags can be edited".to_owned();
+                return;
+            }
+            Some(_) => {}
+        }
 
         let entries = match self.model.dependency_database_entries() {
             Ok(entries) => entries,
@@ -402,6 +418,17 @@ pub(in crate::app) fn fix_tag_dependencies_in_tag(
                     format_reference_path(names, reference.group_tag, &reference.rel_path)
                 ));
             }
+            // The one tag with that name is the referenced path itself, in
+            // other letters: there is nothing to choose between, and nothing
+            // to rewrite it to.
+            [_] => {
+                report.unresolved += 1;
+                report.lines.push(format!(
+                    "Unresolved {}: {} exists only in another letter case",
+                    reference.field_path,
+                    format_reference_path(names, reference.group_tag, &reference.rel_path)
+                ));
+            }
             _ => {
                 report.ambiguous += 1;
                 report.lines.push(format!(
@@ -478,7 +505,7 @@ pub(in crate::app) fn collect_tag_references(
             Some(_) => continue,
             None => {}
         }
-        if let Some(nested) = field.as_struct() {
+        if let Some(nested) = struct_or_resource(&field) {
             collect_tag_references(nested, &field_path, refs);
         } else if let Some(block) = field.as_block() {
             for (index, element) in block.iter().enumerate() {
@@ -522,7 +549,7 @@ pub(in crate::app) fn collect_tag_dependency_refs(
             Some(_) => continue,
             None => {}
         }
-        if let Some(nested) = field.as_struct() {
+        if let Some(nested) = struct_or_resource(&field) {
             collect_tag_dependency_refs(nested, refs);
         } else if let Some(block) = field.as_block() {
             for element in block.iter() {
@@ -534,6 +561,14 @@ pub(in crate::app) fn collect_tag_dependency_refs(
             }
         }
     }
+}
+
+/// The struct a field holds: a nested struct, or an exploded pageable
+/// resource's header struct. The editor draws a resource's fields inline
+/// under the resource's own path, and the walkers that skipped resources
+/// missed every reference and value in them.
+pub(in crate::app) fn struct_or_resource<'a>(field: &blam_tags::TagField<'a>) -> Option<TagStruct<'a>> {
+    field.as_struct().or_else(|| field.as_resource().and_then(|resource| resource.as_struct()))
 }
 
 pub(in crate::app) fn build_dependency_candidate_index(
@@ -680,7 +715,13 @@ impl Model {
     /// periodic refresh, so it is used as it is; before it exists, this says
     /// so rather than blocking on a scan of its own.
     pub(in crate::app) fn dependency_database_entries(&self) -> Result<Vec<TagEntry>, String> {
-        let source = self.kits[self.active]
+        self.dependency_database_entries_in(self.active)
+    }
+
+    /// [`Self::dependency_database_entries`] for kit `kit`, which need not be
+    /// the focused one.
+    pub(in crate::app) fn dependency_database_entries_in(&self, kit: usize) -> Result<Vec<TagEntry>, String> {
+        let source = self.kits[kit]
             .source
             .as_ref()
             .ok_or_else(|| "no tag source is loaded".to_owned())?;
@@ -892,10 +933,9 @@ mod tests {
     fn a_new_container_tag_has_the_expected_capabilities() {
         let camera_track = parse_group_tag("trak").unwrap();
         let entry = new_container_entry("test\\example.camera_track", camera_track, "camera_track");
-        let tag = TagFile::new("definitions/haloce_evolved/camera_track.json").unwrap();
 
         assert!(
-            crate::core::document::value::is_editable_tag(&entry, &tag),
+            crate::core::document::value::is_editable_tag(&entry),
             "fields and block controls must be live for a new tag"
         );
         assert!(
@@ -1282,6 +1322,57 @@ mod tests {
         let (_, label) = doc.journal.undo(&doc.tag).expect("the fix can be undone");
         assert_eq!(label, "Fix Tag Dependencies");
         assert!(!doc.journal.can_undo(), "the fix was not folded into another step");
+    }
+
+    /// A broken reference whose only candidate is its own path in another
+    /// letter case is not ambiguous: there is one candidate, and it says so.
+    #[test]
+    fn a_reference_found_only_in_another_letter_case_is_not_ambiguous() {
+        use crate::app::loose_fixture::{definition, group_tag, set_reference};
+        let mode = group_tag("halo3_mcc", "render_model");
+        let mut tag = TagFile::new(definition("halo3_mcc", "model")).unwrap();
+        set_reference(&mut tag, "render model", mode, "objects\\Props\\Crate");
+        let root = crate::core::test_kits::unique_temp_dir("fix-deps-letter-case");
+        let mut index = DependencyCandidateIndex::new();
+        index.insert(
+            (mode, dependency_leaf_key("objects\\props\\crate")),
+            vec!["objects\\props\\crate".to_owned()],
+        );
+        let report = fix_tag_dependencies_in_tag(&mut tag, &root, &TagNameIndex::default(), &index);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(report.ambiguous, 0, "{:?}", report.lines);
+        assert_eq!(report.unresolved, 1, "{:?}", report.lines);
+        assert!(
+            report.lines.iter().any(|line| line.contains("another letter case")),
+            "{:?}",
+            report.lines
+        );
+    }
+
+    /// A tag reading again from disk is not fixed: marking the old document
+    /// dirty would drop the fresh read, and Save would write the old paths
+    /// back.
+    #[test]
+    fn fixing_dependencies_waits_while_the_tag_reloads() {
+        use crate::app::loose_fixture::{LooseKit, app, group_tag, reference_of, set_reference};
+        let kit = LooseKit::new("fix-deps-reloading", "halo3_mcc");
+        let mode = group_tag("halo3_mcc", "render_model");
+        kit.write_mcc("objects\\moved\\crate", "render_model", |_| {});
+        kit.write_mcc("objects\\props\\crate", "model", |tag| {
+            set_reference(tag, "render model", mode, "objects\\props\\crate");
+        });
+        let mut app = app();
+        kit.install(&mut app);
+        let key = kit.open(&mut app, "objects\\props\\crate.model");
+        app.model.kits[0].selected_key = Some(key.clone());
+        app.model.kits[0].loading_tags.insert(key.clone());
+
+        app.fix_current_tag_dependencies();
+
+        let doc = &app.model.kits[0].parsed_tags[&key];
+        assert_eq!(reference_of(&doc.tag, "render model").as_deref(), Some("objects\\props\\crate"));
+        assert!(!doc.dirty.is_set());
+        assert!(app.model.status.contains("reloading"), "{}", app.model.status);
     }
 
     static CE_PAKS: std::sync::LazyLock<&'static str> =

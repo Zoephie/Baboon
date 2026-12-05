@@ -3,10 +3,13 @@ use super::*;
 use blam_tags::string_list::{self as strings, StringListEdit};
 use std::fmt::Write as _;
 
+/// What a locked-field confirmation agreed to. The documents are pinned by
+/// id and content stamp, which is what a real change moves; the kit's
+/// generation is not here, as an index refresh moves it without touching an
+/// open document and would refuse the confirmation for nothing.
 #[derive(PartialEq)]
 struct ReplaceApproval {
     kit: KitId,
-    generation: u64,
     query: FindQuery,
     replacement: String,
     hits: Vec<FindOccurrence>,
@@ -50,8 +53,10 @@ impl Dialog for LockedReplaceNotice {
     }
 }
 
-fn field_requires_expert(tag: &TagFile, docs: Option<&DefDocs>, path: &str) -> Result<bool, String> {
-    let mut plans = FindPlans::new(docs, "", false, false);
+/// Whether the field at `path` is locked to expert mode. `plans` is the
+/// tag's, shared by every hit in it: Replace All over many hits built every
+/// ancestor's struct plan again for each one.
+fn field_requires_expert(tag: &TagFile, plans: &mut FindPlans<'_>, path: &str) -> Result<bool, String> {
     let path = blam_tags::TagFieldPath::parse(path);
     let mut node = tag.root();
     let mut hidden = false;
@@ -168,7 +173,6 @@ impl Baboon {
         let kit = &self.model.kits[self.model.active];
         self.dialogs.open(LockedReplaceConfirm { approval: ReplaceApproval {
             kit: kit.id,
-            generation: kit.generation,
             query: self.search.find.query(),
             replacement: "replacement".to_owned(),
             hits: vec![FindOccurrence {
@@ -439,17 +443,35 @@ impl Baboon {
         if hits.is_empty() {
             return Err("No matches to replace.".to_owned());
         }
+        // A tag reading again from disk is not written: its dirty document
+        // would drop the fresh read, and Save would write the old contents
+        // back.
+        if let Some(hit) = hits.iter().find(|hit| self.model.kits[index].loading_tags.contains(&hit.tag_key)) {
+            return Err(format!(
+                "{}: {}",
+                self.model.tag_path_label(&hit.tag_key),
+                crate::app::documents::undo::RELOADING_REFUSAL
+            ));
+        }
         let total = hits.len();
         let mut locked = std::collections::HashSet::new();
         let mut checked = std::collections::HashSet::new();
-        for hit in &hits {
-            if hit.kind != FindTargetKind::Value { continue; }
-            if !checked.insert((hit.tag_key.clone(), hit.field_path.clone())) { continue; }
-            let entry = self.model.entry_for_key(&hit.tag_key).cloned().ok_or("A matching tag is no longer open.")?;
+        let mut tags: Vec<&str> = Vec::new();
+        for hit in hits.iter().filter(|hit| hit.kind == FindTargetKind::Value) {
+            if !tags.contains(&hit.tag_key.as_str()) {
+                tags.push(&hit.tag_key);
+            }
+        }
+        for tag_key in tags {
+            let entry = self.model.entry_for_key(tag_key).cloned().ok_or("A matching tag is no longer open.")?;
             let docs = self.def_docs_for_entry(index, &entry);
-            let doc = self.model.kits[index].parsed_tags.get(&hit.tag_key).ok_or("A matching tag is no longer open.")?;
-            if field_requires_expert(&doc.tag, docs.as_deref(), &hit.field_path)? {
-                locked.insert((hit.tag_key.clone(), hit.field_path.clone()));
+            let doc = self.model.kits[index].parsed_tags.get(tag_key).ok_or("A matching tag is no longer open.")?;
+            let mut plans = FindPlans::new(docs.as_deref(), "", false, false);
+            for hit in hits.iter().filter(|hit| hit.kind == FindTargetKind::Value && hit.tag_key == tag_key) {
+                if !checked.insert((hit.tag_key.clone(), hit.field_path.clone())) { continue; }
+                if field_requires_expert(&doc.tag, &mut plans, &hit.field_path)? {
+                    locked.insert((hit.tag_key.clone(), hit.field_path.clone()));
+                }
             }
         }
         let skipped = if self.model.prefs.expert_mode { 0 } else {
@@ -471,7 +493,7 @@ impl Baboon {
             let doc = &self.model.kits[index].parsed_tags[&hit.tag_key];
             documents.push((hit.tag_key.clone(), doc.id, format!("{:?}", doc.content_stamp())));
         }
-        let approval = ReplaceApproval { kit: self.model.active_kit_id(), generation: self.model.kits[index].generation,
+        let approval = ReplaceApproval { kit: self.model.active_kit_id(),
             query: self.search.find.query(), replacement: self.search.find.replacement.clone(), hits: hits.clone(),
             documents, locked_fields: locked.len(), all };
         if approved.is_some_and(|approved| approved != &approval) || (approved.is_some() && !self.model.prefs.expert_mode) {
@@ -514,6 +536,10 @@ impl Baboon {
         // Serialize originals, then edit independent candidates. No journal,
         // draft, or live value changes until every candidate has succeeded.
         let mut candidates: Vec<(String, TagFile)> = Vec::new();
+        // Each document's bytes before and after, serialized once each: they
+        // also say whether the replacement changed anything.
+        let mut original_bytes: HashMap<String, Vec<u8>> = HashMap::new();
+        let mut candidate_bytes: HashMap<String, Vec<u8>> = HashMap::new();
         let mut drafts = Vec::new();
         for group in &groups {
             let hit = &group[0];
@@ -539,10 +565,11 @@ impl Baboon {
                     hit.tag_key.clone(),
                     self.parse_replace_tag(index, &hit.tag_key, &bytes)?,
                 ));
+                original_bytes.insert(hit.tag_key.clone(), bytes);
             }
         }
         for (key, candidate) in &mut candidates {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
                 let mut edits = Vec::new();
                 let string_list = self.search.find.strings.as_ref().and_then(|_| strings::read_string_list(candidate));
                 for group in groups.iter().filter(|group| group[0].tag_key == *key) {
@@ -580,7 +607,8 @@ impl Baboon {
                                 if context.kit != self.model.kits[index].id || context.tag_key != *key { return Err("The string context changed. Run Find again.".to_owned()); }
                                 let list = string_list.as_ref().ok_or("The string list is unavailable.")?;
                                 let entry = list.entries.get(row).ok_or("The string row has changed.")?;
-                                let syntax = crate::app::editor::string_list::tag_text_syntax(context.definitions_root.as_deref(), context.game, &context.tag_key);
+                                let syntax = crate::app::editor::string_list::text_syntax(context.definitions_root.as_deref(), context.game)
+                                    .with_hud_messages(list.storage == strings::Storage::HudMessages);
                                 let current = match hit.kind {
                                     FindTargetKind::StringId(_) => entry.id.clone().ok_or("This list has no string IDs.")?,
                                     FindTargetKind::StringText { language, .. } => strings::format_shown(entry.texts.get(language).and_then(Option::as_deref).unwrap_or_default(), &syntax),
@@ -617,16 +645,18 @@ impl Baboon {
                 if !edits.is_empty() {
                     strings::apply_string_list_edits(candidate, self.search.find.string_context.as_ref().and_then(|context| context.game), &edits)?;
                 }
-                candidate.write_to_bytes().map_err(|error| error.to_string())?;
-                Ok(())
+                candidate.write_to_bytes().map_err(|error| error.to_string())
             })).map_err(|_| format!("{key}: the editor could not apply the replacement."))?;
-            result.map_err(|error| format!("{key}: {error}"))?;
+            candidate_bytes.insert(key.clone(), result.map_err(|error| format!("{key}: {error}"))?);
         }
         let mut updated_text = HashMap::new();
         for (key, candidate) in &candidates {
             let context = self.search.find.string_context.as_ref();
             let list = context.and_then(|_| strings::read_string_list(candidate));
-            let syntax = context.map(|context| crate::app::editor::string_list::tag_text_syntax(context.definitions_root.as_deref(), context.game, &context.tag_key));
+            let syntax = context.map(|context| {
+                crate::app::editor::string_list::text_syntax(context.definitions_root.as_deref(), context.game)
+                    .with_hud_messages(list.as_ref().is_some_and(|list| list.storage == strings::Storage::HudMessages))
+            });
             for group in groups.iter().filter(|group| group[0].tag_key == *key) {
                 let hit = &group[0];
                 let text = match hit.kind {
@@ -661,7 +691,7 @@ impl Baboon {
         };
         for (key, candidate) in candidates {
             let doc = self.model.kits[index].parsed_tags.get_mut(&key).unwrap();
-            if doc.tag.write_to_bytes().ok() == candidate.write_to_bytes().ok()
+            if original_bytes.get(&key) == candidate_bytes.get(&key)
                 && !drafts.iter().any(|draft| draft.tag_key == key) {
                 continue;
             }
@@ -805,7 +835,8 @@ impl Baboon {
             if let Some(list) = strings::read_string_list(&doc.tag) {
                 let mapping = (0..list.entries.len()).map(Some).collect();
                 let stamp = format!("{:?}", doc.content_stamp());
-                self.rebase_selected_string_find(list.entries, Some(mapping), stamp);
+                let hud_messages = list.storage == strings::Storage::HudMessages;
+                self.rebase_selected_string_find(list.entries, hud_messages, Some(mapping), stamp);
             }
         } else {
             for hit in self.search.find.occurrences.iter_mut() {
@@ -959,7 +990,7 @@ mod tests {
         );
         for field in visible {
             let path = crate::core::document::value::append_field_path_for("", &field);
-            assert!(field_requires_expert(&tag, None, &path).is_ok(), "{path}");
+            assert!(field_requires_expert(&tag, &mut FindPlans::new(None, "", false, false), &path).is_ok(), "{path}");
         }
     }
 
@@ -1273,6 +1304,29 @@ mod tests {
         for field in ["node list checksum", "runtime import info checksum", "don't draw over camera cosine angle"] {
             assert_eq!(field_text(&app, &key, field), "18");
         }
+    }
+
+    /// A tag reading again from disk is not rewritten by Replace.
+    #[test]
+    fn replace_waits_while_a_matching_tag_reloads() {
+        let (mut app, _fixture, ctx, key) = locked_fields_fixture(false);
+        let before = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+        app.model.kits[0].loading_tags.insert(key.clone());
+        app.replace_find_matches(true, &ctx);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
+        assert!(!app.model.kits[0].parsed_tags[&key].dirty.is_set());
+    }
+
+    /// An index refresh while the confirmation is up changes no open
+    /// document, so Confirm still replaces.
+    #[test]
+    fn an_index_refresh_does_not_refuse_the_locked_confirmation() {
+        let (mut app, _fixture, ctx, key) = locked_fields_fixture(true);
+        app.replace_find_matches(true, &ctx);
+        assert!(app.dialogs.get::<LockedReplaceConfirm>().is_some());
+        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+        app.confirm_locked_replace(&ctx);
+        assert_eq!(field_text(&app, &key, "node list checksum"), "18", "{}", app.model.status);
     }
 
     #[test]

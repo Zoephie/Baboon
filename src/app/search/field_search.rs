@@ -8,31 +8,49 @@ impl Baboon {
     pub(in crate::app) fn handle_field_value_search_finished(
         &mut self,
         stamp: KitStamp,
+        request: u64,
         query: &str,
         result: Result<Vec<FieldValueMatch>, String>,
     ) -> bool {
         self.search.field_value_searching = false;
+        // There is one results window: a query opened there after this search
+        // started is newer, and these results must not replace it.
+        if self
+            .dialogs
+            .get::<QueryResultsWindow>()
+            .is_some_and(|window| window.shows_newer_than(request))
+        {
+            self.model.status =
+                format!("Field search for \"{query}\" finished after a newer query; its results were dropped.");
+            return true;
+        }
         // The results name tags in the kit the search ran in, which may not be
         // the one focused by the time they arrive.
         if self.model.resolve_stamp(stamp).is_none() {
+            // The status still says the search is running; it is not, and
+            // its results are gone.
+            self.model.status = format!(
+                "Field search for \"{query}\" was dropped: the tags changed while it ran. Search again."
+            );
             return true;
         }
         match result {
             Ok(matches) => {
                 let entries: Vec<TagEntry> = matches.iter().map(|m| m.entry.clone()).collect();
                 let annotations: Vec<String> = matches.iter().map(|m| m.label.clone()).collect();
-                let note = entries
-                    .is_empty()
-                    .then(|| format!("No tag field values contain \"{query}\"."));
+                let note = field_search_note(query, entries.len());
                 self.model.status = format!("Field search for \"{query}\": {} match(es)", entries.len());
-                self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
-                    kit: stamp.kit,
-                    title: format!("Field value '{query}' ({})", entries.len()),
-                    entries,
-                    annotations,
-                    note,
-                    ref_target: None,
-                }));
+                self.dialogs.open(QueryResultsWindow::for_request(
+                    TagQueryResults {
+                        kit: stamp.kit,
+                        title: format!("Field value '{query}' ({})", entries.len()),
+                        entries,
+                        annotations,
+                        note,
+                        ref_target: None,
+                    },
+                    request,
+                ));
             }
             Err(error) => self.model.status = format!("Field search failed: {error}"),
         }
@@ -45,13 +63,13 @@ impl Baboon {
         stamp: KitStamp,
         blobs: Result<Vec<(String, String)>, String>,
     ) -> bool {
-        // Only one build runs at a time, so a stale one ending means nothing
-        // is building now; still marked building, the index was never built
-        // again.
+        // A stale build ending clears its own building mark, so the index
+        // can build again, and touches nothing else: a newer build may be
+        // running or already installed.
         if self.model.resolve_stamp(stamp).is_none()
             && let Some(kit_index) = self.model.resolve_kit(stamp.kit)
         {
-            self.model.kits[kit_index].field_index.invalidate();
+            self.model.kits[kit_index].field_index.build_ended(stamp.generation);
         }
         if let Some(kit_index) = self.model.resolve_stamp(stamp) {
             match blobs {
@@ -61,6 +79,7 @@ impl Baboon {
                 Err(error) => {
                     // Not building and not ready, so the next search tries
                     // again rather than waiting on a build that ended.
+                    self.model.kits[kit_index].field_index.build_ended(stamp.generation);
                     self.model.kits[kit_index].field_index.invalidate();
                     self.model.status = error;
                 }
@@ -70,15 +89,31 @@ impl Baboon {
     }
 }
 
+/// The most matches a field-value search lists.
+const FIELD_SEARCH_CAP: usize = 1000;
+
+/// The results window's note: none found, or that the list stopped at the
+/// cap. A capped list otherwise reads as exactly that many matches.
+fn field_search_note(query: &str, found: usize) -> Option<String> {
+    if found == 0 {
+        Some(format!("No tag field values contain \"{query}\"."))
+    } else if found >= FIELD_SEARCH_CAP {
+        Some(format!(
+            "Showing the first {FIELD_SEARCH_CAP} matches; there may be more. Narrow the search or add a group filter."
+        ))
+    } else {
+        None
+    }
+}
+
 pub(in crate::app) fn run_field_value_search(
     source: &TagSource,
     entries: &[TagEntry],
     query_lower: &str,
 ) -> Result<Vec<FieldValueMatch>, String> {
-    const MATCH_CAP: usize = 1000;
     let mut matches = Vec::new();
     for entry in entries {
-        if matches.len() >= MATCH_CAP {
+        if matches.len() >= FIELD_SEARCH_CAP {
             break;
         }
         let Ok(tag) = crate::core::source::read_entry(source, entry) else {
@@ -154,7 +189,7 @@ pub(in crate::app) fn collect_searchable_text(element: &TagStruct, blob: &mut St
             }
             continue;
         }
-        if let Some(nested) = field.as_struct() {
+        if let Some(nested) = crate::app::references::struct_or_resource(&field) {
             collect_searchable_text(&nested, blob, depth + 1);
             continue;
         }
@@ -207,7 +242,7 @@ pub(in crate::app) fn first_field_value_match(
             }
             continue;
         }
-        if let Some(nested) = field.as_struct() {
+        if let Some(nested) = crate::app::references::struct_or_resource(&field) {
             if let Some(hit) = first_field_value_match(&nested, query_lower, &field_path) {
                 return Some(hit);
             }
@@ -229,9 +264,13 @@ pub(in crate::app) fn field_searchable_text(value: Option<TagFieldData>) -> Opti
         TagFieldData::String(s) | TagFieldData::LongString(s) => Some(s),
         TagFieldData::StringId(d) | TagFieldData::OldStringId(d) => Some(d.string),
         TagFieldData::TagReference(r) => r.group_tag_and_name.map(|(_, path)| path),
+        // An option is searched and shown by the name the editor shows, not
+        // the stored one with its `#help`, `!` or `{alias}` markup.
         TagFieldData::CharEnum { name, .. }
         | TagFieldData::ShortEnum { name, .. }
-        | TagFieldData::LongEnum { name, .. } => name,
+        | TagFieldData::LongEnum { name, .. } => {
+            name.map(|name| blam_tags::option_display_name(&name).into_owned())
+        }
         _ => None,
     }
 }
@@ -271,30 +310,28 @@ impl Baboon {
             .field_index
             .is_ready_for(stamp.generation)
         {
-            // Over-fetch when group-filtering so the cap applies post-filter.
-            let raw_cap = if group_filter.is_empty() { 1000 } else { 8000 };
-            let hits = self.model.kits[self.model.active]
-                .field_index
-                .query(&query_lower, raw_cap);
+            // The group filter runs inside the query, before its cap, as the
+            // live search filters before it reads: capping first could leave
+            // the wanted group's tags behind thousands of others.
+            let model = &self.model;
+            let hits = model.kits[model.active].field_index.query_where(
+                &query_lower,
+                FIELD_SEARCH_CAP,
+                |key| {
+                    model.entry_for_key(key).is_some_and(|entry| {
+                        group_filter.is_empty() || model.group_label_matches(entry.group_tag, &group_filter)
+                    })
+                },
+            );
             let mut entries = Vec::new();
             let mut annotations = Vec::new();
             for (key, snippet) in hits {
-                if let Some(entry) = self.model.entry_for_key(&key).cloned() {
-                    if !group_filter.is_empty()
-                        && !self.model.group_label_matches(entry.group_tag, &group_filter)
-                    {
-                        continue;
-                    }
+                if let Some(entry) = model.entry_for_key(&key).cloned() {
                     entries.push(entry);
                     annotations.push(snippet);
-                    if entries.len() >= 1000 {
-                        break;
-                    }
                 }
             }
-            let note = entries
-                .is_empty()
-                .then(|| format!("No tag field values contain \"{display}\"."));
+            let note = field_search_note(&display, entries.len());
             self.model.status = format!(
                 "Field search for \"{display}\": {} match(es) (indexed)",
                 entries.len()
@@ -313,12 +350,20 @@ impl Baboon {
         if self.model.source().is_none() {
             return;
         }
-        let base_entries: Vec<TagEntry> = {
-            let source = self.model.source().expect("checked");
-            if source.all_entries.is_empty() {
-                source.entries.to_vec()
-            } else {
-                source.all_entries.clone()
+        // A loose folder mid-scan lists only the folders browsed so far:
+        // searching those would report "none found" for the rest.
+        let base_entries: Vec<TagEntry> = match self.model.listing_entries() {
+            Ok(entries) => entries.to_vec(),
+            Err(note) => {
+                self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
+                    kit: self.model.active_kit_id(),
+                    title: format!("Field value '{display}'"),
+                    entries: Vec::new(),
+                    annotations: Vec::new(),
+                    note: Some(note),
+                    ref_target: None,
+                }));
+                return;
             }
         };
         let entries: Vec<TagEntry> = if group_filter.is_empty() {
@@ -333,16 +378,19 @@ impl Baboon {
         self.search.field_value_searching = true;
         self.model.status = format!("Searching field values for \"{display}\"…");
         let panic_query = display.clone();
+        let request = next_query_request();
         spawn_worker(
             &self.tx,
             ctx,
             move || WorkerMessage::FieldValueSearchFinished {
                 stamp,
+                request,
                 query: display,
                 result: run_field_value_search(&tag_source, &entries, &query_lower),
             },
             move |error| WorkerMessage::FieldValueSearchFinished {
                 stamp,
+                request,
                 query: panic_query,
                 result: Err(error),
             },
@@ -367,13 +415,13 @@ impl Baboon {
         let Some(source) = self.model.source() else {
             return;
         };
-        let entries: Vec<TagEntry> = if source.all_entries.is_empty() {
-            source.entries.to_vec()
-        } else {
-            source.all_entries.clone()
-        };
         let tag_source = source.source.clone();
-        self.model.kits[self.model.active].field_index.mark_building();
+        // An index of a part-scanned loose folder would be marked ready and
+        // answer for the whole kit; wait for the full entry set.
+        let Ok(entries) = self.model.listing_entries().map(<[TagEntry]>::to_vec) else {
+            return;
+        };
+        self.model.kits[self.model.active].field_index.mark_building(stamp.generation);
         // A build that panicked used to leave the index building forever, and
         // a building index is never started again.
         spawn_worker(
@@ -412,6 +460,15 @@ mod tests {
     use super::*;
     use crate::core::document::apply::apply_model_variant_ops;
 
+    /// A list stopped at the cap says so, rather than reading as exactly
+    /// that many matches.
+    #[test]
+    fn a_capped_field_search_says_there_may_be_more() {
+        assert!(field_search_note("x", 0).is_some_and(|note| note.contains("No tag field values")));
+        assert_eq!(field_search_note("x", 5), None);
+        assert!(field_search_note("x", FIELD_SEARCH_CAP).is_some_and(|note| note.contains("may be more")));
+    }
+
     /// Results belong to the kit the search ran in. They were tagged with the
     /// kit focused when they arrived, so switching workspace mid-search gave
     /// rows whose keys resolve nowhere.
@@ -427,7 +484,7 @@ mod tests {
         app.push_kit(Kit::empty(other, TagNameIndex::default()));
         app.model.active = 1;
 
-        app.handle_field_value_search_finished(stamp, "grass", Ok(Vec::new()));
+        app.handle_field_value_search_finished(stamp, next_query_request(), "grass", Ok(Vec::new()));
 
         let results = app
             .dialogs
@@ -435,6 +492,29 @@ mod tests {
             .expect("results")
             .results;
         assert_eq!(results.kit, searched);
+    }
+
+    /// There is one results window. A field search that answers after a
+    /// newer query opened there must not replace that query's results.
+    #[test]
+    fn a_field_search_overtaken_by_a_newer_query_is_dropped() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        let stamp = KitStamp { kit, generation: app.model.kits[0].generation };
+        let request = next_query_request();
+        app.dialogs.open(QueryResultsWindow::new(TagQueryResults {
+            kit,
+            title: "References to x".to_owned(),
+            entries: Vec::new(),
+            annotations: Vec::new(),
+            note: None,
+            ref_target: None,
+        }));
+
+        app.handle_field_value_search_finished(stamp, request, "grass", Ok(Vec::new()));
+
+        let title = app.dialogs.get::<QueryResultsWindow>().map(|window| window.results.title.clone());
+        assert_eq!(title.as_deref(), Some("References to x"));
     }
 
     #[test]
@@ -488,6 +568,15 @@ mod tests {
             }))
             .as_deref(),
             Some("alert")
+        );
+        assert_eq!(
+            field_searchable_text(Some(TagFieldData::ShortEnum {
+                value: 1,
+                name: Some("alert#the help text".to_owned()),
+            }))
+            .as_deref(),
+            Some("alert"),
+            "an option's markup is not searchable text"
         );
         // Numbers / padding carry no searchable text.
         assert_eq!(

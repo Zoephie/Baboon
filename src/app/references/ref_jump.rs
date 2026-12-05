@@ -39,22 +39,44 @@ impl Baboon {
         {
             self.references.field_nav = None;
         }
-        if let Some((kit, hit)) = self.search.pending_find_jump.clone() {
+        // The queued jumps are read in place while they wait, which is most
+        // frames; only one that fires is copied out.
+        if let Some((kit, hit)) = &self.search.pending_find_jump {
             // Fires in the kit it was found in, once that tag has loaded there.
             // Another kit with a tag under the same key is a different tag.
-            match self.model.kit_index(kit) {
-                None => self.search.pending_find_jump = None,
+            // `Some(true)` fires, `Some(false)` drops, `None` waits.
+            let step = match self.model.kit_index(*kit) {
+                None => Some(false),
                 Some(index)
                     if index == self.model.active
                         && self.model.kits[index].selected_key.as_deref() == Some(hit.tag_key.as_str())
                         && self.model.kits[index].parsed_tags.contains_key(&hit.tag_key) =>
                 {
-                    self.activate_find_occurrence(ctx, hit);
+                    Some(true)
                 }
-                Some(_) => {}
+                // The user picked another tag in that kit while this one was
+                // loading: the jump is no longer wanted.
+                Some(index)
+                    if self.model.kits[index]
+                        .selected_key
+                        .as_deref()
+                        .is_some_and(|selected| selected != hit.tag_key) =>
+                {
+                    Some(false)
+                }
+                Some(_) => None,
+            };
+            match step {
+                Some(true) => {
+                    if let Some((_, hit)) = self.search.pending_find_jump.clone() {
+                        self.activate_find_occurrence(ctx, hit);
+                    }
+                }
+                Some(false) => self.search.pending_find_jump = None,
+                None => {}
             }
         }
-        let Some(jump) = self.references.pending_ref_jump.clone() else {
+        let Some(jump) = &self.references.pending_ref_jump else {
             return;
         };
         // The jump belongs to the kit it was queued from; if that kit closed
@@ -64,8 +86,14 @@ impl Baboon {
             return;
         };
         // Wait until the referrer is the focused tab and finished loading.
-        if self.model.kits[kit].selected_key.as_deref() != Some(jump.tag_key.as_str()) {
-            return;
+        // Another tag picked meanwhile means the jump is no longer wanted.
+        match self.model.kits[kit].selected_key.as_deref() {
+            Some(selected) if selected == jump.tag_key => {}
+            Some(_) => {
+                self.references.pending_ref_jump = None;
+                return;
+            }
+            None => return,
         }
         let Some(doc) = self.model.kits[kit].parsed_tags.get(&jump.tag_key) else {
             return; // still loading — retry next frame
@@ -76,7 +104,9 @@ impl Baboon {
         let hit = refs.into_iter().find(|reference| {
             reference.group_tag == jump.group_tag && normalize_ref(&reference.rel_path) == target
         });
-        self.references.pending_ref_jump = None;
+        let Some(jump) = self.references.pending_ref_jump.take() else {
+            return;
+        };
         match hit {
             // The jump lands in the kit it was queued from, which need not be
             // the active one by the time the referrer has loaded.
@@ -139,6 +169,15 @@ impl Baboon {
         let Some(window) = self.dialogs.get::<QueryResultsWindow>() else {
             return;
         };
+        // This runs every frame the results are open; with every expanded row
+        // walked or being walked there is nothing to start.
+        if window
+            .expanded
+            .iter()
+            .all(|index| window.occurrences.contains_key(index) || window.loading.contains(index))
+        {
+            return;
+        }
         let Some((group_tag, rel_path)) = window.results.ref_target.clone() else {
             return;
         };
@@ -232,7 +271,10 @@ impl Baboon {
         let Some(window) = self.dialogs.get_mut::<QueryResultsWindow>() else {
             return true;
         };
-        window.loading.remove(&index);
+        // A collapsed row dropped its cache so a re-expand reads fresh, and
+        // a row of another window or target is someone else's walk. Only once
+        // the message is known to be this row's does it clear the in-flight
+        // marker: clearing it for a stale message would start a second read.
         let current = kit == window.results.kit
             && window.results.ref_target.as_ref() == Some(target)
             && window
@@ -243,10 +285,15 @@ impl Baboon {
         if !current {
             return true;
         }
+        window.loading.remove(&index);
+        if !window.expanded.contains(&index) {
+            return true;
+        }
         let occurrences = match result {
             Ok(occurrences) => occurrences,
             Err(error) => {
                 self.model.status = format!("Could not read the referring tag: {error}");
+                window.unreadable.insert(index, error);
                 Vec::new()
             }
         };
@@ -333,16 +380,20 @@ impl Baboon {
         // Ensure an entry exists so the tag can be loaded. Built by the
         // scanner's own constructor: this used to derive the display path
         // from the unstripped reference, which could double the extension.
+        // A key with no entry would load nothing, silently, so a file that
+        // is not a readable tag is an error here.
         if self.model.entry_for_key_in(kit_index, &key).is_none() {
-            let names = source.names.clone();
-            if let Ok(Some(entry)) = loose_file_entry(&root, &abs, &names) {
-                let kit = &mut self.model.kits[kit_index];
-                let folder_seeds = kit.folder_seeds();
-                if let Some(source) = kit.source.as_mut() {
-                    source.upsert_entry(entry, &folder_seeds);
-                }
-                kit.generation = kit.generation.wrapping_add(1);
+            let entry = match loose_file_entry(&root, &abs, &kit.names) {
+                Ok(Some(entry)) => entry,
+                Ok(None) => return Err(format!("{} is not a tag file", abs.display())),
+                Err(error) => return Err(format!("Could not read {}: {error:#}", abs.display())),
+            };
+            let kit = &mut self.model.kits[kit_index];
+            let folder_seeds = kit.folder_seeds();
+            if let Some(source) = kit.source.as_mut() {
+                source.upsert_entry(entry, &folder_seeds);
             }
+            kit.generation = kit.generation.wrapping_add(1);
         }
         Ok(key)
     }
@@ -580,6 +631,130 @@ mod tests {
         app.dialogs
             .get::<QueryResultsWindow>()
             .is_some_and(|window| window.occurrences.contains_key(&0))
+    }
+
+    /// A referenced file that is not a readable tag is refused, rather than
+    /// handing back a key with no entry, whose load then does nothing.
+    #[test]
+    fn a_reference_to_an_unreadable_file_is_an_error() {
+        use crate::app::loose_fixture::{LooseKit, app};
+        let fixture = LooseKit::new("ref-entry-unreadable", "halo3_mcc");
+        fixture.write_mcc("objects\\crate", "model", |_| {});
+        let mut app = app();
+        fixture.install(&mut app);
+        let path = fixture.root.join("objects").join("junk.bitmap");
+        std::fs::write(&path, b"not a tag").unwrap();
+        let result = app.reference_entry_key(0, u32::from_be_bytes(*b"bitm"), "objects\\junk");
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    /// Jumping to a field of a referrer that was walked on a worker, and so
+    /// never opened, waits for its load instead of navigating a tag that is
+    /// not there yet.
+    #[test]
+    fn a_jump_into_an_unopened_referrer_waits_for_its_load() {
+        let (mut app, root) = referrer_in_open_results("ref-jump-queued");
+        let kit = app.model.active_kit_id();
+        let key = app.dialogs.get::<QueryResultsWindow>().unwrap().results.entries[0].key.clone();
+        let ctx = egui::Context::default();
+        app.apply_query_result_action(
+            kit,
+            crate::app::search::QueryResultAction::Jump { key: key.clone(), field_path: "model".to_owned() },
+            &ctx,
+        );
+        let queued = app.search.pending_find_jump.clone();
+        crate::app::loose_fixture::drain_messages(&mut app, Duration::from_millis(300));
+        std::fs::remove_dir_all(&root).unwrap();
+        let (_, hit) = queued.expect("the jump waits for the referrer to load");
+        assert_eq!(hit.tag_key, key);
+        assert_eq!(hit.field_path, "model");
+    }
+
+    /// A queued jump goes when the user picks another tag in its kit, rather
+    /// than firing whenever its tag is next selected and loaded.
+    #[test]
+    fn a_queued_jump_is_dropped_when_another_tag_is_picked() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        app.references.pending_ref_jump = Some(PendingRefJump {
+            kit,
+            tag_key: "file:/tags/a.model".to_owned(),
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            rel_path: "bitmaps/target".to_owned(),
+        });
+        app.search.pending_find_jump = Some((
+            kit,
+            crate::app::search::FindOccurrence {
+                tag_key: "file:/tags/a.model".to_owned(),
+                field_path: "model".to_owned(),
+                kind: crate::app::search::FindTargetKind::Value,
+                text: "".into(),
+                range: 0..0,
+            },
+        ));
+        app.model.kits[0].selected_key = Some("file:/tags/b.model".to_owned());
+        app.apply_field_nav(&egui::Context::default());
+        assert!(app.references.pending_ref_jump.is_none());
+        assert!(app.search.pending_find_jump.is_none());
+    }
+
+    /// A late answer for a row collapsed in the meantime is dropped, so the
+    /// re-expand reads the tag again rather than showing the old walk.
+    #[test]
+    fn a_collapsed_rows_late_answer_is_not_kept() {
+        let (mut app, root) = referrer_in_open_results("ref-jump-collapsed");
+        let (kit, key, target) = {
+            let window = app.dialogs.get_mut::<QueryResultsWindow>().unwrap();
+            window.expanded.remove(&0);
+            window.loading.insert(0);
+            (
+                window.results.kit,
+                window.results.entries[0].key.clone(),
+                window.results.ref_target.clone().unwrap(),
+            )
+        };
+        app.handle_ref_jump_occurrences(kit, 0, &key, &target, Ok(Vec::new()));
+        std::fs::remove_dir_all(&root).unwrap();
+        let window = app.dialogs.get::<QueryResultsWindow>().unwrap();
+        assert!(!window.occurrences.contains_key(&0), "the collapsed row keeps no walk");
+        assert!(!window.loading.contains(&0), "its read has answered");
+    }
+
+    /// A message for another target leaves the current row's in-flight read
+    /// marked, or the next frame would start a second read of the same tag.
+    #[test]
+    fn a_stale_answer_does_not_clear_the_current_rows_read() {
+        let (mut app, root) = referrer_in_open_results("ref-jump-stale");
+        let (kit, key) = {
+            let window = app.dialogs.get_mut::<QueryResultsWindow>().unwrap();
+            window.loading.insert(0);
+            (window.results.kit, window.results.entries[0].key.clone())
+        };
+        let other = (u32::from_be_bytes(*b"bitm"), "bitmaps/other".to_owned());
+        app.handle_ref_jump_occurrences(kit, 0, &key, &other, Ok(Vec::new()));
+        std::fs::remove_dir_all(&root).unwrap();
+        let window = app.dialogs.get::<QueryResultsWindow>().unwrap();
+        assert!(window.loading.contains(&0), "the current row's read is still in flight");
+        assert!(!window.occurrences.contains_key(&0));
+    }
+
+    /// A referrer that could not be read is marked so, rather than reading
+    /// as a tag with no field pointing at the target.
+    #[test]
+    fn an_unreadable_referrer_is_not_shown_as_having_no_field() {
+        let (mut app, root) = referrer_in_open_results("ref-jump-unreadable");
+        let (kit, key, target) = {
+            let window = app.dialogs.get::<QueryResultsWindow>().unwrap();
+            (
+                window.results.kit,
+                window.results.entries[0].key.clone(),
+                window.results.ref_target.clone().unwrap(),
+            )
+        };
+        app.handle_ref_jump_occurrences(kit, 0, &key, &target, Err("truncated".to_owned()));
+        std::fs::remove_dir_all(&root).unwrap();
+        let window = app.dialogs.get::<QueryResultsWindow>().unwrap();
+        assert_eq!(window.unreadable.get(&0).map(String::as_str), Some("truncated"));
     }
 
     /// An expanded row for a referrer that is not open must be read once. It used

@@ -35,6 +35,13 @@ pub(in crate::app) fn mark_find_render_cell(ui: &egui::Ui, tag_key: &str, field_
     }
 }
 
+/// Forget the field row last marked, before drawing widgets that belong to
+/// no row (a tag's summaries and players): they would otherwise look up
+/// Find's matches against whichever row was drawn last.
+pub(in crate::app) fn clear_find_render_cell(ui: &egui::Ui) {
+    ui.data_mut(|data| data.remove::<FindRenderCell>(find_render_cell_id()));
+}
+
 /// Return non-overlapping byte ranges matching `query` in `text`.
 pub(in crate::app) fn find_text_ranges(
     text: &str,
@@ -62,8 +69,10 @@ pub(in crate::app) fn find_text_has_match(
 /// lowercasing each candidate cost more than the whole tree traversal.
 ///
 /// Case folding is ASCII-only, so a match's byte range is the same in the
-/// folded and original text. A match rejected by `whole_word` still consumes
-/// its bytes; the search resumes at its end.
+/// folded and original text. Accepted matches don't overlap, but a match
+/// rejected by `whole_word` consumes only its first byte: a whole word can
+/// start inside it (`a a` in `aa a a`). Every match starts at a char
+/// boundary, since the needle's first byte is never a continuation byte.
 fn find_text_matches<'a>(
     text: &'a str,
     query: &'a str,
@@ -90,7 +99,6 @@ fn find_text_matches<'a>(
                 })?;
             let start = offset + found;
             let end = start + needle.len();
-            offset = end;
             let boundary_ok = !whole_word
                 || (!text[..start]
                     .chars()
@@ -98,10 +106,22 @@ fn find_text_matches<'a>(
                     .is_some_and(is_find_word_char)
                     && !text[end..].chars().next().is_some_and(is_find_word_char));
             if boundary_ok {
+                offset = end;
                 return Some(start..end);
             }
+            offset = start + 1;
         }
     })
+}
+
+/// Whether `source` is a loose folder whose full scan has not finished, so
+/// only the folders browsed so far are listed. A scan that finished and found
+/// no tags leaves `all_entries` empty too; taking that for "not scanned"
+/// started the scan again every frame, and listings waited for it forever.
+pub(in crate::app) fn loose_folder_unscanned(source: &LoadedSourceData) -> bool {
+    matches!(source.source, TagSource::LooseFolder { .. })
+        && !source.complete_scan
+        && source.all_entries.is_empty()
 }
 
 fn is_find_word_char(ch: char) -> bool {
@@ -153,11 +173,13 @@ pub(in crate::app) struct FindFieldPlan {
 
 /// Every character a value of `field_type` can show as Find text (see
 /// `format_foundation_scalar_value`), or `None` when any can. `f32`s
-/// print without exponents, and as `inf` or `NaN` when not finite.
+/// print without exponents, and as `inf` or `NaN` when not finite, except
+/// a lone angle under 1e-4 degrees, which `fmt_angle` writes as `1.5e-6`.
 fn value_text_alphabet(field_type: TagFieldType) -> Option<&'static [u8]> {
     const INTEGER: &[u8] = b"-0123456789";
     const HEX: &[u8] = b"x0123456789ABCDEF";
     const REAL: &[u8] = b"-.0123456789infNa";
+    const ANGLE: &[u8] = b"-.0123456789infNae";
     const POINT: &[u8] = b"-.0123456789infNaxyz=, ";
     const VECTOR: &[u8] = b"-.0123456789infNaijkwd=, ";
     const EULER: &[u8] = b"-.0123456789infNayawpitchrol=, ";
@@ -174,7 +196,8 @@ fn value_text_alphabet(field_type: TagFieldType) -> Option<&'static [u8]> {
         | T::CustomShortBlockIndex | T::LongBlockIndex | T::CustomLongBlockIndex => {
             b"-0123456789NOE"
         }
-        T::Angle | T::Real | T::RealSlider | T::RealFraction
+        T::Angle => ANGLE,
+        T::Real | T::RealSlider | T::RealFraction
         | T::AngleBounds | T::RealBounds | T::FractionBounds => REAL,
         T::RealPoint2d | T::RealPoint3d => POINT,
         T::RealVector2d | T::RealVector3d | T::RealQuaternion
@@ -431,10 +454,11 @@ struct FindWalk<'a> {
 }
 
 impl FindWalk<'_> {
-    /// Time to stop: past the deadline, or holding as many matches as
-    /// were asked for.
+    /// Time to stop: past the deadline, or holding one match more than were
+    /// asked for. The one more is what says there are more: stopping at
+    /// exactly the limit could not tell "more" from "that was all".
     fn past_deadline(&self) -> bool {
-        self.limit.is_some_and(|limit| self.out.len() >= limit)
+        self.limit.is_some_and(|limit| self.out.len() > limit)
             || self.deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
     }
 
@@ -796,10 +820,15 @@ impl Baboon {
                 if doc.id != run.document_id { return None; }
                 let stamp = format!("{:?}", doc.content_stamp());
                 if stamp == run.document_stamp { Some((stamp, None)) }
-                else { blam_tags::string_list::read_string_list(&doc.tag).map(|list| (stamp, Some(list.entries))) }
+                else {
+                    blam_tags::string_list::read_string_list(&doc.tag).map(|list| {
+                        let hud_messages = list.storage == blam_tags::string_list::Storage::HudMessages;
+                        (stamp, Some((list.entries, hud_messages)))
+                    })
+                }
             });
             if let Some((stamp, rows)) = current {
-                if let Some(rows) = rows { self.rebase_selected_string_find(rows, None, stamp); }
+                if let Some((rows, hud_messages)) = rows { self.rebase_selected_string_find(rows, hud_messages, None, stamp); }
             } else {
                 if self.search.find.selection_run.is_some() { self.search.find.filter_results = false; }
                 self.search.find.selection_run = None;
@@ -973,9 +1002,10 @@ impl Baboon {
                 ),
                 _ => true,
             };
-            if let Some(limit) = run.limit.filter(|&limit| run.occurrences.len() >= limit) {
-                // Enough for now; the rest are searched for on request.
-                capped = run.occurrences.len() > limit || !finished || run.tag + 1 < run.tags.len();
+            if let Some(limit) = run.limit.filter(|&limit| run.occurrences.len() > limit) {
+                // Enough for now, and at least one more exists; the rest are
+                // searched for on request.
+                capped = true;
                 run.occurrences.truncate(limit);
                 break;
             }
@@ -1024,8 +1054,13 @@ impl Baboon {
         let kit = &self.model.kits[self.model.active];
         let find = &self.search.find;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        // Hidden (`!`) fields are searched only in expert mode.
-        (kit.id, kit.generation, find.within, find.look_in, find.match_case, find.whole_word, self.model.prefs.expert_mode)
+        // Hidden (`!`) fields are searched only in expert mode, and angle
+        // values are matched as the text the unit setting formats them in.
+        // The kit's generation is All Tags' alone: it moves on every index
+        // refresh, and Current or Open Tags results depend only on their
+        // documents, whose content stamps are hashed below. In their key it
+        // restarted a running search and emptied the remembered results.
+        (kit.id, find.within, find.look_in, find.match_case, find.whole_word, self.model.prefs.expert_mode, self.model.prefs.angles_in_degrees)
             .hash(&mut hasher);
         // Every edit of the query moves the All Tags request: only its own
         // searches depend on it, and others are remembered across queries.
@@ -1048,15 +1083,13 @@ impl Baboon {
             FindWithin::OpenTags => kit.open_tabs.iter().for_each(&mut hash_tag),
             FindWithin::AllTags => {
                 let source = kit.source.as_ref()?;
-                if matches!(source.source, TagSource::LooseFolder { .. })
-                    && source.all_entries.is_empty()
-                {
+                if loose_folder_unscanned(source) {
                     return None;
                 }
                 let mut keys = kit.parsed_tags.keys().collect::<Vec<_>>();
                 keys.sort();
                 keys.into_iter().for_each(&mut hash_tag);
-                (source.entries.len(), source.all_entries.len()).hash(&mut hasher);
+                (kit.generation, source.entries.len(), source.all_entries.len()).hash(&mut hasher);
             }
         }
         Some(hasher.finish())
@@ -1118,15 +1151,38 @@ impl Baboon {
             self.search.find.explicit_find() && self.search.find.filter_results && run.kit == self.model.active_kit_id());
         let run = self.search.find.selection_run.as_ref()
             .filter(|_| self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows));
+        // This runs every frame Find is open. egui keeps temp data between
+        // frames, so a snapshot equal to the installed one is left in place
+        // rather than rebuilt, which cloned the query, the active occurrence
+        // and the string context each time.
+        let find = &self.search.find;
+        let query = filter.map_or_else(|| run.map_or(find.query.as_str(), |run| run.query.text.as_str()), |run| run.query.text.as_str());
+        let match_case = filter.map_or_else(|| run.map_or(find.match_case, |run| run.query.match_case), |run| run.query.match_case);
+        let whole_word = filter.map_or_else(|| run.map_or(find.whole_word, |run| run.query.whole_word), |run| run.query.whole_word);
+        let matching_cells = filter.map_or_else(|| find.replace_run.as_ref().filter(|_| find.replace_mode)
+            .map_or(&find.matching_cells, |run| &run.matching_cells), |run| &run.cells);
+        let string_context = filter.map_or(find.string_context.as_ref(), |run| run.context.as_ref());
+        let active = find.active_occurrence();
+        let installed = ctx.data(|data| data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id()));
+        if installed.is_some_and(|shown| {
+            shown.query == query
+                && shown.match_case == match_case
+                && shown.whole_word == whole_word
+                && shown.filter_results == find.filter_results
+                && shown.active.as_ref() == active
+                && std::sync::Arc::ptr_eq(&shown.matching_cells, matching_cells)
+                && shown.string_context.as_ref() == string_context
+        }) {
+            return;
+        }
         let snapshot = std::sync::Arc::new(FindRenderSnapshot {
-            query: filter.map_or_else(|| run.map_or_else(|| self.search.find.query.clone(), |run| run.query.text.clone()), |run| run.query.text.clone()),
-            match_case: filter.map_or_else(|| run.map_or(self.search.find.match_case, |run| run.query.match_case), |run| run.query.match_case),
-            whole_word: filter.map_or_else(|| run.map_or(self.search.find.whole_word, |run| run.query.whole_word), |run| run.query.whole_word),
-            active: self.search.find.active_occurrence().cloned(),
-            matching_cells: filter.map_or_else(|| self.search.find.replace_run.as_ref().filter(|_| self.search.find.replace_mode)
-                .map_or_else(|| self.search.find.matching_cells.clone(), |run| run.matching_cells.clone()), |run| run.cells.clone()),
-            string_context: filter.map_or_else(|| self.search.find.string_context.clone(), |run| run.context.clone()),
-            filter_results: self.search.find.filter_results,
+            query: query.to_owned(),
+            match_case,
+            whole_word,
+            active: active.cloned(),
+            matching_cells: matching_cells.clone(),
+            string_context: string_context.cloned(),
+            filter_results: find.filter_results,
         });
         ctx.data_mut(|data| data.insert_temp(find_render_snapshot_id(), snapshot));
     }
@@ -1136,9 +1192,7 @@ impl Baboon {
     /// other search of open tags. `false` while that walk is still going, and
     /// the results shown are left as they were.
     fn refresh_all_tag_find(&mut self, ctx: &egui::Context) -> bool {
-        let needs_full_scan = self.model.source().is_some_and(|source| {
-            matches!(source.source, TagSource::LooseFolder { .. }) && source.all_entries.is_empty()
-        });
+        let needs_full_scan = self.model.source().is_some_and(loose_folder_unscanned);
         if needs_full_scan {
             if !self.model.kits[self.model.active].scanning_entries {
                 self.begin_scan_all_entries_with_label(&ctx.clone(), "Indexing tags for Find...");
@@ -1270,7 +1324,6 @@ impl Baboon {
         self.search.find.searching = true;
         self.search.find.progress = Some((0, total));
         self.model.status = format!("Find: searching all tags… 0/{total}");
-        self.search.find.unreadable = 0;
         let worker_ctx = ctx.clone();
         let progress_tx = tx.clone();
         spawn_worker(
@@ -1324,14 +1377,17 @@ impl Baboon {
                     request_id,
                     occurrences,
                     unreadable,
+                    error: None,
                 }
             },
-            // A crashed search ends like an empty one, so Find stops waiting.
-            move |_| WorkerMessage::FindAllFinished {
+            // A crashed search ends, so Find stops waiting, but says it
+            // stopped rather than reading as a search that found nothing.
+            move |error| WorkerMessage::FindAllFinished {
                 stamp,
                 request_id,
                 occurrences: Vec::new(),
                 unreadable: 0,
+                error: Some(error),
             },
         );
     }
@@ -1424,6 +1480,16 @@ fn order_find_occurrences(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn widgets_outside_a_row_see_no_marked_cell_once_it_is_cleared() {
+        let ctx = egui::Context::default();
+        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+            ui.data_mut(|data| data.insert_temp(find_render_cell_id(), FindRenderCell { tag_key: "tag".into(), field_path: "row".into() }));
+            clear_find_render_cell(ui);
+            assert!(ui.data(|data| data.get_temp::<FindRenderCell>(find_render_cell_id())).is_none());
+        });
+    }
     use crate::core::document::value::append_field_path_for;
 
     #[test]
@@ -1439,7 +1505,7 @@ mod tests {
         let request_id = app.search.find.all_request_id;
         app.apply_worker_message(WorkerMessage::FindAllProgress { stamp, request_id, processed: 2, total: 3 }, &ctx);
         assert_eq!(app.model.status, "Find: searching all tags… 2/3");
-        app.apply_worker_message(WorkerMessage::FindAllFinished { stamp, request_id, unreadable: 2,
+        app.apply_worker_message(WorkerMessage::FindAllFinished { stamp, request_id, unreadable: 2, error: None,
             occurrences: vec![FindOccurrence { tag_key: "closed-tag".into(), field_path: "field".into(),
                 kind: FindTargetKind::Value, text: "needle".into(), range: 0..6 }] }, &ctx);
         assert_eq!(app.model.status, "Find: 1 match; 2 tags could not be read");
@@ -1447,6 +1513,52 @@ mod tests {
         app.search.find.close();
         app.apply_worker_message(WorkerMessage::FindAllProgress { stamp, request_id, processed: 3, total: 3 }, &ctx);
         assert_eq!(app.model.status, "Find: 1 match; 2 tags could not be read", "late progress cannot overwrite status after Find closes");
+    }
+
+    /// An index refresh moves the kit's generation without touching an open
+    /// document, so a Current Tag search keeps its key and its results.
+    #[test]
+    fn an_index_refresh_keeps_the_current_tag_find_key() {
+        let mut app = Baboon::for_test();
+        app.open_find();
+        app.search.find.within = FindWithin::CurrentTag;
+        app.search.find.query = "x".into();
+        let before = app.find_results_key().map(|key| key.base);
+        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+        assert!(before.is_some());
+        assert_eq!(app.find_results_key().map(|key| key.base), before);
+    }
+
+    /// Angle values are matched as formatted text, so switching the unit is
+    /// a different search: the results found in the old unit are not kept.
+    #[test]
+    fn switching_the_angle_unit_changes_the_find_results_key() {
+        let mut app = Baboon::for_test();
+        app.open_find();
+        app.search.find.query = "90".into();
+        let before = app.find_results_key();
+        app.model.prefs.angles_in_degrees = !app.model.prefs.angles_in_degrees;
+        let after = app.find_results_key();
+        assert!(before.is_some());
+        assert_ne!(before.map(|key| key.base), after.map(|key| key.base));
+    }
+
+    /// A crashed All Tags search says it stopped, not that it found nothing.
+    #[test]
+    fn a_crashed_all_tag_search_says_it_stopped() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        app.open_find();
+        app.search.find.within = FindWithin::AllTags;
+        app.search.find.query = "needle".into();
+        app.search.find.all_requested = true;
+        app.search.find.searching = true;
+        let stamp = app.model.kit_stamp();
+        let request_id = app.search.find.all_request_id;
+        app.apply_worker_message(WorkerMessage::FindAllFinished { stamp, request_id, unreadable: 0,
+            error: Some("index out of bounds".to_owned()), occurrences: Vec::new() }, &ctx);
+        assert_eq!(app.model.status, "Find stopped: index out of bounds");
+        assert!(!app.search.find.searching);
     }
 
     /// An All Tags result that lands after a switch to another kit is not
@@ -1465,7 +1577,7 @@ mod tests {
         let mut stamp = app.model.kit_stamp();
         stamp.generation = stamp.generation.wrapping_add(1);
         let request_id = app.search.find.all_request_id;
-        app.apply_worker_message(WorkerMessage::FindAllFinished { stamp, request_id, unreadable: 0,
+        app.apply_worker_message(WorkerMessage::FindAllFinished { stamp, request_id, unreadable: 0, error: None,
             occurrences: Vec::new() }, &ctx);
         assert!(!app.search.find.searching);
         assert_eq!(app.search.find.all_signature, None, "the next refresh searches again");
@@ -1913,10 +2025,11 @@ mod tests {
         assert_eq!(out[1].kind, FindTargetKind::Value);
     }
 
-    /// A match rejected as a partial word still consumes its bytes, as it did
-    /// when the search ran over lowercased copies.
+    /// A match rejected as a partial word gives way to a whole word that
+    /// starts inside it.
     #[test]
-    fn rejected_word_match_resumes_after_itself() {
+    fn a_rejected_word_match_does_not_hide_a_whole_word_inside_it() {
+        assert_eq!(find_text_ranges("aa a a", "a a", false, true), vec![3..6]);
         assert_eq!(find_text_ranges("aaa a", "aa", false, true), Vec::<std::ops::Range<usize>>::new());
         assert_eq!(find_text_ranges("xaa aa", "aa", false, true), vec![4..6]);
         assert_eq!(find_text_ranges("Ünit UNIT", "unit", false, false), vec![6..10]);
@@ -2210,5 +2323,26 @@ mod tests {
         let ordered = order_find_occurrences(&["a".to_owned(), "b".to_owned()], by_key);
         assert_eq!(ordered[0].tag_key, "a");
         assert_eq!(ordered[1].tag_key, "b");
+    }
+
+    /// The render snapshot is installed again only when what it holds
+    /// changes, not every frame Find is open.
+    #[test]
+    fn an_unchanged_find_snapshot_is_left_in_place() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        let installed = || {
+            ctx.data(|data| data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id()))
+                .expect("a snapshot")
+        };
+        app.search.find.query = "grass".to_owned();
+        app.publish_find_snapshot(&ctx);
+        let first = installed();
+        app.publish_find_snapshot(&ctx);
+        assert!(std::sync::Arc::ptr_eq(&first, &installed()), "an unchanged snapshot was rebuilt");
+
+        app.search.find.query = "dirt".to_owned();
+        app.publish_find_snapshot(&ctx);
+        assert_eq!(installed().query, "dirt");
     }
 }

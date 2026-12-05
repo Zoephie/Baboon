@@ -122,7 +122,7 @@ impl Default for StringFindOptions {
 
 /// The pane that opened string Find. The kit and pane scope prevent identical
 /// tag paths in another workspace or split pane from receiving its navigation.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) struct StringFindContext {
     pub(in crate::app) selected: std::collections::BTreeSet<usize>,
     pub(in crate::app) kit: crate::app::kits::KitId,
@@ -234,15 +234,16 @@ pub(in crate::app) struct FindDialogState {
     pub(in crate::app) all_order: Vec<String>,
     pub(in crate::app) searching: bool,
     pub(in crate::app) progress: Option<(usize, usize)>,
-    pub(in crate::app) unreadable: usize,
     /// Inputs `occurrences` was last computed from. Find refreshes every frame,
     /// and walking a large scenario takes far longer than a frame, so the walk
     /// runs only when this changes.
     pub(in crate::app) results_key: Option<FindResultsKey>,
     /// Render lookup built from `occurrences`, shared by every field widget.
     pub(in crate::app) matching_cells: std::sync::Arc<FindMatchingCells>,
-    /// A Current Tag or Open Tags search under way. `occurrences` keeps the
-    /// last results until it finishes.
+    /// A Current Tag or Open Tags search under way. After an edit to the
+    /// searched tags, `occurrences` keeps the last results until it
+    /// finishes; a change of query clears them first (`FindChanged`), so
+    /// highlights stay blank while a slow run for the new query walks.
     pub(in crate::app) run: Option<FindRun>,
     /// Find was pressed in Replace mode and `run` is walking the tags for
     /// it: the results are captured for replacing once it finishes. The key

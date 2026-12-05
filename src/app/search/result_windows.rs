@@ -17,21 +17,92 @@ pub(in crate::app) struct QueryResultsWindow {
     /// thread and never kept as a document: it is not open, so there is no tab
     /// to keep it for.
     pub(in crate::app) loading: HashSet<usize>,
+    /// Rows whose tag could not be read, with why. Their occurrence list is
+    /// empty, but "no direct field found" would claim the tag was read.
+    pub(in crate::app) unreadable: HashMap<usize, String>,
+    /// Which query this window shows, from [`next_query_request`]. There is
+    /// one results window, so an answer from a worker started before this
+    /// window opened belongs to an older query and must not replace it.
+    pub(in crate::app) request: u64,
+    /// The rows last laid out and what they were laid out from, so a list of
+    /// thousands of tags is not rebuilt every frame. See [`Self::rows`].
+    rows: Option<(RowLayoutKey, Vec<QueryResultRow>)>,
+}
+
+/// Everything the row list depends on: the entry count, whether rows expand,
+/// and each expanded row with its walked occurrence count (absent while
+/// loading) and whether its tag could not be read.
+type RowLayoutKey = (usize, bool, Vec<(usize, Option<usize>, bool)>);
+
+/// Numbers queries in the order they start, so a late worker answer can tell
+/// whether the results window has since moved on to a newer query.
+pub(in crate::app) fn next_query_request() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl QueryResultsWindow {
     pub(in crate::app) fn new(results: TagQueryResults) -> Self {
+        Self::for_request(results, next_query_request())
+    }
+
+    /// A window showing the answer to `request`, which started earlier.
+    pub(in crate::app) fn for_request(results: TagQueryResults, request: u64) -> Self {
         Self {
+            request,
             results,
             expanded: HashSet::new(),
             occurrences: HashMap::new(),
             loading: HashSet::new(),
+            unreadable: HashMap::new(),
+            rows: None,
         }
+    }
+
+    /// The results as lines, laid out again only when what they show changed.
+    /// The key costs one entry per expanded row, not one per result.
+    fn rows(&mut self) -> &[QueryResultRow] {
+        let mut expanded: Vec<(usize, Option<usize>, bool)> = self
+            .expanded
+            .iter()
+            .map(|&index| (index, self.occurrences.get(&index).map(Vec::len), self.unreadable.contains_key(&index)))
+            .collect();
+        expanded.sort_unstable();
+        let key = (self.results.entries.len(), self.results.ref_target.is_some(), expanded);
+        if self.rows.as_ref().is_none_or(|(built, _)| *built != key) {
+            #[cfg(test)]
+            tests::ROW_LISTS_BUILT.with(|built| built.set(built.get() + 1));
+            let (expanded, occurrences, unreadable) = (&self.expanded, &self.occurrences, &self.unreadable);
+            let rows = query_result_rows(key.0, key.1, |index| {
+                expanded.contains(&index).then(|| occurrences.get(&index).map(Vec::len))
+            })
+            .into_iter()
+            .map(|row| match row {
+                QueryResultRow::NoOccurrences(index) if unreadable.contains_key(&index) => {
+                    QueryResultRow::Unreadable(index)
+                }
+                row => row,
+            })
+            .collect();
+            self.rows = Some((key, rows));
+        }
+        self.rows.as_ref().map_or(&[], |(_, rows)| rows.as_slice())
+    }
+
+    /// Whether this window shows a query started after `request`, whose
+    /// answer is then out of date and must be dropped.
+    pub(in crate::app) fn shows_newer_than(&self, request: u64) -> bool {
+        self.request > request
     }
 }
 
 impl Dialog for QueryResultsWindow {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
+        // One line per row, entries and their expanded fields alike, so only
+        // the rows in view are drawn. A query over a whole source lists
+        // thousands of tags.
+        self.rows();
+        let rows = self.rows.as_ref().map_or(&[][..], |(_, rows)| rows.as_slice());
         let results = &self.results;
         let ctx = cx.egui;
         let mut open = true;
@@ -41,6 +112,7 @@ impl Dialog for QueryResultsWindow {
         let mut to_jump: Option<(String, String)> = None;
         let expanded = &self.expanded;
         let occurrences = &self.occurrences;
+        let unreadable = &self.unreadable;
         egui::Window::new(&results.title)
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("tag_query_results"))
@@ -77,14 +149,6 @@ impl Dialog for QueryResultsWindow {
                     // A references popup lets each row expand to its per-occurrence
                     // list; other query kinds render a plain clickable row.
                     let expandable = results.ref_target.is_some();
-                    // One line per row, entries and their expanded fields
-                    // alike, so only the rows in view are drawn. A query over
-                    // a whole source lists thousands of tags.
-                    let rows = query_result_rows(results.entries.len(), expandable, |index| {
-                        expanded
-                            .contains(&index)
-                            .then(|| occurrences.get(&index).map(Vec::len))
-                    });
                     let row_height = ui.spacing().interact_size.y;
                     crate::app::ScrollArea::vertical().max_height(460.0).show_rows(
                         ui,
@@ -94,7 +158,10 @@ impl Dialog for QueryResultsWindow {
                             for row in &rows[range] {
                                 #[cfg(test)]
                                 tests::ROWS_BUILT.with(|built| built.set(built.get() + 1));
-                                fixed_height_row(ui, row_height, |ui| match *row {
+                                // Scoped by what the row shows, not by its slot in view: the k-th
+                                // visible row otherwise kept one id whatever entry filled it, and a
+                                // context menu left open while scrolling acted on another entry.
+                                ui.push_id(*row, |ui| fixed_height_row(ui, row_height, |ui| match *row {
                                     QueryResultRow::Entry(index) => {
                                         let entry = &results.entries[index];
                                         let path = entry.display_path.clone();
@@ -128,10 +195,12 @@ impl Dialog for QueryResultsWindow {
                                                 )
                                                 .sense(Sense::click()),
                                             )
-                                            .on_hover_text(
+                                            .on_hover_text(if expandable {
                                                 "Click to jump to the first reference · \
-                                                 right-click to reveal",
-                                            );
+                                                 right-click for more"
+                                            } else {
+                                                "Click to open · right-click for more"
+                                            });
                                         if row.clicked() {
                                             to_open = Some(entry.key.clone());
                                         }
@@ -180,6 +249,17 @@ impl Dialog for QueryResultsWindow {
                                                 .small(),
                                         );
                                     }
+                                    QueryResultRow::Unreadable(index) => {
+                                        ui.add_space(22.0);
+                                        let error = unreadable.get(&index).map_or("", String::as_str);
+                                        ui.label(
+                                            RichText::new("could not be read")
+                                                .italics()
+                                                .color(subtle_dark())
+                                                .small(),
+                                        )
+                                        .on_hover_text(error);
+                                    }
                                     QueryResultRow::Loading(_) => {
                                         ui.add_space(22.0);
                                         ui.label(
@@ -189,7 +269,7 @@ impl Dialog for QueryResultsWindow {
                                                 .small(),
                                         );
                                     }
-                                });
+                                }));
                             }
                         },
                     );
@@ -199,6 +279,7 @@ impl Dialog for QueryResultsWindow {
             if self.expanded.remove(&index) {
                 // Collapsed — drop the cache so a re-expand re-reads fresh.
                 self.occurrences.remove(&index);
+                self.unreadable.remove(&index);
             } else {
                 self.expanded.insert(index);
             }
@@ -234,10 +315,18 @@ impl Baboon {
         }
         match action {
             QueryResultAction::Jump { key, field_path } => {
-                // The referrer is already loaded (it was walked for its
-                // occurrences), so focus it and go straight to the field.
-                self.select_entry(key.clone(), &ctx.clone());
-                self.navigate_to_field(ctx, &key, &field_path);
+                // A referrer walked on a worker was read but not opened, so
+                // the jump waits for its load, as a Find result's does.
+                self.activate_find_occurrence(
+                    ctx,
+                    FindOccurrence {
+                        tag_key: key,
+                        field_path,
+                        kind: FindTargetKind::Value,
+                        text: "".into(),
+                        range: 0..0,
+                    },
+                );
             }
             QueryResultAction::Open { key, ref_target } => {
                 // For a "References to X" result, queue a jump to the exact
@@ -374,7 +463,7 @@ impl Dialog for FieldValueSearchWindow {
 }
 
 /// One line of the query results window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum QueryResultRow {
     Entry(usize),
     /// An expanded entry's field, by position in its occurrence list.
@@ -383,6 +472,8 @@ enum QueryResultRow {
     NoOccurrences(usize),
     /// An expanded entry whose walk has not finished.
     Loading(usize),
+    /// An expanded entry whose tag could not be read.
+    Unreadable(usize),
 }
 
 /// The results as lines. `expansion(index)` is `None` for a collapsed entry,
@@ -428,13 +519,6 @@ impl Model {
         self.source().and_then(|source| source.game)
     }
 
-    pub(in crate::app) fn source_tags_root(&self) -> Option<&std::path::Path> {
-        self.source().and_then(|source| match &source.source {
-            TagSource::LooseFolder { root, .. } => Some(root.as_path()),
-            _ => None,
-        })
-    }
-
     pub(in crate::app) fn source_definitions_root(&self) -> Option<&std::path::Path> {
         self.source().and_then(|source| match &source.source {
             TagSource::LooseFolder {
@@ -453,6 +537,42 @@ mod tests {
         /// Result rows laid out, to tell a virtualized list from one that
         /// lays out every row and lets egui cull the painting.
         pub(super) static ROWS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Times the row list was laid out from the results.
+        pub(super) static ROW_LISTS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The row list is laid out once and again only when an expansion
+    /// changes what it shows, not every frame.
+    #[test]
+    fn the_result_rows_are_laid_out_again_only_when_an_expansion_changes() {
+        let entries: Vec<TagEntry> = (0..3)
+            .map(|index| TagEntry {
+                key: format!("file:sound/row_{index}.sound"),
+                display_path: format!(r"sound\row_{index}.sound"),
+                group_tag: u32::from_be_bytes(*b"snd!"),
+                group_name: Some("sound".to_owned()),
+                location: TagEntryLocation::LooseFile(format!("sound/row_{index}.sound").into()),
+            })
+            .collect();
+        let mut window = QueryResultsWindow::new(TagQueryResults {
+            kit: KitId(0),
+            title: "References".to_owned(),
+            entries,
+            annotations: Vec::new(),
+            note: None,
+            ref_target: Some((u32::from_be_bytes(*b"snd!"), "x".to_owned())),
+        });
+        ROW_LISTS_BUILT.with(|built| built.set(0));
+        assert_eq!(window.rows().len(), 3);
+        assert_eq!(window.rows().len(), 3);
+        assert_eq!(ROW_LISTS_BUILT.with(std::cell::Cell::get), 1);
+
+        window.expanded.insert(1);
+        assert_eq!(window.rows()[2], QueryResultRow::Loading(1));
+        window.occurrences.insert(1, Vec::new());
+        window.unreadable.insert(1, "bad".to_owned());
+        assert_eq!(window.rows()[2], QueryResultRow::Unreadable(1));
+        assert_eq!(ROW_LISTS_BUILT.with(std::cell::Cell::get), 3);
     }
 
     #[test]

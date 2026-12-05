@@ -2,25 +2,32 @@
 
 use super::*;
 use std::path::{Path, PathBuf};
+use crate::app::compare::git_review::{git_output, git_succeeds};
 
 /// `text`, cut from the start with an ellipsis until `measure` says it fits.
 pub(in crate::app) fn truncate_start(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String {
     if measure(text) <= max_width {
         return text.to_owned();
     }
-    let chars: Vec<char> = text.chars().collect();
+    // Candidates are slices of `text` at character boundaries, written into
+    // one reused buffer rather than a new string per probe.
+    let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let suffix = |count: usize| &text[if count == 0 { text.len() } else { starts[starts.len() - count] }..];
+    let mut probe = String::with_capacity(text.len() + '…'.len_utf8());
     let mut low = 0;
-    let mut high = chars.len();
+    let mut high = starts.len();
     while low < high {
         let mid = (low + high).div_ceil(2);
-        let suffix: String = chars[chars.len() - mid..].iter().collect();
-        if measure(&format!("…{suffix}")) <= max_width {
+        probe.clear();
+        probe.push('…');
+        probe.push_str(suffix(mid));
+        if measure(&probe) <= max_width {
             low = mid;
         } else {
             high = mid - 1;
         }
     }
-    format!("…{}", chars[chars.len() - low..].iter().collect::<String>())
+    format!("…{}", suffix(low))
 }
 
 /// Paint a path with a muted parent and a full-opacity name, preserving the name when space is tight.
@@ -101,19 +108,24 @@ pub(in crate::app) fn truncate_end(text: &str, max_width: f32, measure: impl Fn(
     if measure(text) <= max_width {
         return text.to_owned();
     }
-    let chars: Vec<char> = text.chars().collect();
+    // As in `truncate_start`: boundary slices into one reused buffer.
+    let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let prefix = |count: usize| &text[..starts.get(count).copied().unwrap_or(text.len())];
+    let mut probe = String::with_capacity(text.len() + '…'.len_utf8());
     let mut low = 0;
-    let mut high = chars.len();
+    let mut high = starts.len();
     while low < high {
         let mid = (low + high).div_ceil(2);
-        let prefix: String = chars[..mid].iter().collect();
-        if measure(&format!("{prefix}…")) <= max_width {
+        probe.clear();
+        probe.push_str(prefix(mid));
+        probe.push('…');
+        if measure(&probe) <= max_width {
             low = mid;
         } else {
             high = mid - 1;
         }
     }
-    format!("{}…", chars[..low].iter().collect::<String>())
+    format!("{}…", prefix(low))
 }
 
 fn commit_text(commit: &GitHistoryCommit) -> String {
@@ -181,9 +193,18 @@ fn git_relative_tag_path(kit_root: &Path, tag_path: &Path) -> Result<String, Str
     let repo_root = repo_root
         .canonicalize()
         .map_err(|error| format!("Could not resolve Git repository path: {error}"))?;
-    let tag_path = tag_path
-        .canonicalize()
-        .map_err(|error| format!("Could not resolve current tag path: {error}"))?;
+    // A deleted tag kept open with its Missing banner is exactly when its
+    // committed copy matters, so a missing file is resolved by its folder.
+    let tag_path = match tag_path.canonicalize() {
+        Ok(path) => path,
+        Err(error) => match (tag_path.parent(), tag_path.file_name()) {
+            (Some(folder), Some(name)) => folder
+                .canonicalize()
+                .map(|folder| folder.join(name))
+                .map_err(|_| format!("Could not resolve current tag path: {error}"))?,
+            _ => return Err(format!("Could not resolve current tag path: {error}")),
+        },
+    };
     let relative = tag_path
         .strip_prefix(&repo_root)
         .map_err(|_| "The current tag is outside this editing kit's Git repository.".to_owned())?;
@@ -197,6 +218,11 @@ fn git_relative_tag_path(kit_root: &Path, tag_path: &Path) -> Result<String, Str
 }
 
 fn git_tag_bytes(kit_root: &Path, tag_path: &Path, revision: &str) -> Result<Vec<u8>, String> {
+    git_object_bytes(kit_root, &git_relative_tag_path(kit_root, tag_path)?, revision)
+}
+
+/// The bytes of `relative` (a path from the repository's top) at `revision`.
+fn git_object_bytes(kit_root: &Path, relative: &str, revision: &str) -> Result<Vec<u8>, String> {
     if revision != "HEAD"
         && (revision.len() < 40
             || revision.len() > 64
@@ -204,59 +230,37 @@ fn git_tag_bytes(kit_root: &Path, tag_path: &Path, revision: &str) -> Result<Vec
     {
         return Err("Invalid Git commit selection.".to_owned());
     }
-    let relative = git_relative_tag_path(kit_root, tag_path)?;
-    let output = background_command("git")
-        .arg("-C")
-        .arg(kit_root)
-        .arg("show")
-        .arg(format!("{revision}:{relative}"))
-        .output()
-        .map_err(|error| format!("Could not run Git: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Could not read this tag from Git {revision}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(output.stdout)
+    git_output(kit_root, &["show", &format!("{revision}:{relative}")])
+        .map_err(|error| format!("Could not read this tag from Git {revision}: {error}"))
 }
 
 fn git_commit_parent(kit_root: &Path, revision: &str) -> Result<Option<String>, String> {
-    let output = background_command("git")
-        .arg("-C")
-        .arg(kit_root)
-        .args(["rev-list", "--parents", "-n", "1", revision])
-        .output()
-        .map_err(|error| format!("Could not run Git: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Could not read the selected commit's parent: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
+    let output = git_output(kit_root, &["rev-list", "--parents", "-n", "1", revision])
+        .map_err(|error| format!("Could not read the selected commit's parent: {error}"))?;
+    Ok(String::from_utf8_lossy(&output)
         .split_whitespace()
         .nth(1)
         .map(str::to_owned))
 }
 
+/// [`git_tag_bytes`], or `None` where `revision` has no such file. The
+/// comparison resolves the path once and calls the object form instead.
+#[cfg(test)]
 fn git_tag_bytes_if_present(
     kit_root: &Path,
     tag_path: &Path,
     revision: &str,
 ) -> Result<Option<Vec<u8>>, String> {
-    let relative = git_relative_tag_path(kit_root, tag_path)?;
+    git_object_bytes_if_present(kit_root, &git_relative_tag_path(kit_root, tag_path)?, revision)
+}
+
+/// [`git_object_bytes`], or `None` where `revision` has no such file.
+fn git_object_bytes_if_present(kit_root: &Path, relative: &str, revision: &str) -> Result<Option<Vec<u8>>, String> {
     let object = format!("{revision}:{relative}");
-    let exists = background_command("git")
-        .arg("-C")
-        .arg(kit_root)
-        .args(["cat-file", "-e", &object])
-        .output()
-        .map_err(|error| format!("Could not run Git: {error}"))?;
-    if !exists.status.success() {
+    if !git_succeeds(kit_root, &["cat-file", "-e", &object])? {
         return Ok(None);
     }
-    git_tag_bytes(kit_root, tag_path, revision).map(Some)
+    git_object_bytes(kit_root, relative, revision).map(Some)
 }
 
 const GIT_HISTORY_PAGE: usize = 10;
@@ -267,25 +271,20 @@ fn git_tag_history(
     skip: usize,
 ) -> Result<(Vec<GitHistoryCommit>, bool), String> {
     let relative = git_relative_tag_path(kit_root, tag_path)?;
-    let output = background_command("git")
-        .arg("-C")
-        .arg(kit_root)
-        .arg("log")
-        .arg(format!("--max-count={}", GIT_HISTORY_PAGE + 1))
-        .arg(format!("--skip={skip}"))
-        .arg("--format=%H%x09%h%x09%cs%x09%an%x09%s")
-        .arg("HEAD")
-        .arg("--")
-        .arg(format!(":(top,literal){relative}"))
-        .output()
-        .map_err(|error| format!("Could not run Git: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Could not load Git history: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let mut commits: Vec<GitHistoryCommit> = String::from_utf8_lossy(&output.stdout)
+    let output = git_output(
+        kit_root,
+        &[
+            "log",
+            &format!("--max-count={}", GIT_HISTORY_PAGE + 1),
+            &format!("--skip={skip}"),
+            "--format=%H%x09%h%x09%cs%x09%an%x09%s",
+            "HEAD",
+            "--",
+            &format!(":(top,literal){relative}"),
+        ],
+    )
+    .map_err(|error| format!("Could not load Git history: {error}"))?;
+    let mut commits: Vec<GitHistoryCommit> = String::from_utf8_lossy(&output)
         .lines()
         .filter_map(|line| {
             let mut fields = line.splitn(5, '\t');
@@ -314,8 +313,10 @@ fn git_revision_comparison(
     group: u32,
     names: &TagNameIndex,
 ) -> Result<TagDiffResults, String> {
+    // Resolved once for both sides: each resolve runs Git and canonicalizes.
+    let relative = git_relative_tag_path(tags_root, path)?;
     let load_tag = |revision: &str| -> Result<Option<TagFile>, String> {
-        git_tag_bytes_if_present(tags_root, path, revision)?
+        git_object_bytes_if_present(tags_root, &relative, revision)?
             .map(|bytes| {
                 let tag = crate::core::source::read_tag_from_bytes(&bytes, game, definitions_root, group)
                     .map_err(|error| {
@@ -430,18 +431,20 @@ impl Baboon {
                 Err(error) => state.git_history.error = Some(error),
             },
             TagCompareGitUpdate::Head(result) => {
-                let kit = self.model.kits.iter().find(|kit| kit.id == state.kit);
-                let current = kit.and_then(|kit| kit.parsed_tags.get(&state.a_key));
+                // The kit with the open tag: its names are borrowed, not
+                // copied out of an `Option` that is `Some` whenever the tag is.
+                let current = self
+                    .model
+                    .kits
+                    .iter()
+                    .find(|kit| kit.id == state.kit)
+                    .and_then(|kit| Some((kit, kit.parsed_tags.get(&state.a_key)?)));
                 match (result, current) {
                     (_, None) => {
                         state.error = Some("The tag is no longer open.".to_owned());
                     }
-                    (Ok(head), Some(current)) if head.group().tag == current.tag.group().tag => {
-                        state.results = Some(comparison_results(
-                            &head,
-                            &current.tag,
-                            &kit.map(|kit| kit.names.clone()).unwrap_or_default(),
-                        ));
+                    (Ok(head), Some((kit, current))) if head.group().tag == current.tag.group().tag => {
+                        state.results = Some(comparison_results(&head, &current.tag, &kit.names));
                         state.error = None;
                     }
                     (Ok(_), Some(_)) => {
@@ -621,7 +624,13 @@ impl Dialog for TagDiffState {
             state.results = None;
         }
         let current_game = current.map(|doc| blam_tags::game::Game::of(&doc.tag));
-        let open_tags: Vec<OpenTagGroup> = cx
+        // Only the Open Tag source lists other kits' open tabs. Walking every
+        // kit's tabs, labels and locations each frame for the other sources
+        // built a list nothing read.
+        let open_tags: Vec<OpenTagGroup> = if state.source != TagCompareSource::OpenTag {
+            Vec::new()
+        } else {
+            cx
             .model
             .kits
             .iter()
@@ -674,7 +683,8 @@ impl Dialog for TagDiffState {
                     tags,
                 })
             })
-            .collect();
+            .collect()
+        };
 
         let matched = state
             .comparison_kit_root
@@ -1205,7 +1215,14 @@ impl Dialog for TagDiffState {
 
         if browse
             && let Some(group) = group {
-                let ext = group_tag_to_extension(group).unwrap_or("");
+                // The kit's own name for the group first: the merged table
+                // names some groups as another game does (Halo 4's `ldsc`),
+                // and the dialog's one filter would hide the real files.
+                let ext = cx.model.kits[diff_kit]
+                    .names
+                    .name_for(group)
+                    .or_else(|| group_tag_to_extension(group))
+                    .unwrap_or("");
                 let mut dialog = rfd::FileDialog::new().set_title("Select tag to compare");
                 if !ext.is_empty() {
                     dialog = dialog.add_filter(ext, &[ext]);
@@ -1333,9 +1350,7 @@ mod tests {
         let tag = kit.join("tags").join("objects").join("example.model");
         std::fs::create_dir_all(tag.parent().unwrap()).unwrap();
         let git = |args: &[&str]| {
-            let output = Command::new("git")
-                .arg("-C")
-                .arg(&root)
+            let output = crate::app::compare::git_review::isolated_test_git(&root)
                 .args(args)
                 .output()
                 .unwrap();
@@ -1362,7 +1377,11 @@ mod tests {
             git_tag_bytes(&kit.join("tags"), &tag, "HEAD").unwrap(),
             b"committed tag"
         );
+        // Deleted on disk, the tag still has its committed copy.
+        std::fs::remove_file(&tag).unwrap();
+        let deleted = git_tag_bytes(&kit.join("tags"), &tag, "HEAD");
         std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(deleted.unwrap(), b"committed tag", "a missing file is read from Git");
     }
 
     #[test]
@@ -1372,9 +1391,7 @@ mod tests {
         let tag = root.join("kit/tags/objects/example.model");
         std::fs::create_dir_all(tag.parent().unwrap()).unwrap();
         let git = |args: &[&str]| {
-            let output = Command::new("git")
-                .arg("-C")
-                .arg(&root)
+            let output = crate::app::compare::git_review::isolated_test_git(&root)
                 .args(args)
                 .output()
                 .unwrap();
@@ -1475,7 +1492,6 @@ mod tests {
             shown,
             path.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR)
         );
-        assert_eq!(path, r"C:\kit/tags\objects/example.model");
     }
 
     #[test]

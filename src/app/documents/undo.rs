@@ -4,6 +4,9 @@
 use super::*;
 use anyhow::Context as _;
 
+/// Why an edit is refused on a tag whose read from disk has not landed.
+pub(in crate::app) const RELOADING_REFUSAL: &str = "This tag is reloading; try again in a moment";
+
 impl Baboon {
     pub(in crate::app) fn undo_current_tag(&mut self) {
         if let Some(window) = self.dialogs.get_mut::<crate::app::editor::FunctionPopupWindow>()
@@ -25,11 +28,7 @@ impl Baboon {
         };
         if self.refuse_while_reloading(&key) { return; }
         if self.step_linked_replace(&key, false) || self.step_linked_string_rows(&key, false) { return; }
-        let restored = self.model.kits[self.model.active]
-            .parsed_tags
-            .get_mut(&key)
-            .and_then(|doc| doc.journal.undo(&doc.tag));
-        self.restore_snapshot(&key, restored, "Undo");
+        self.step_tag_history(&key, false);
     }
 
     pub(in crate::app) fn redo_current_tag(&mut self) {
@@ -52,11 +51,63 @@ impl Baboon {
         };
         if self.refuse_while_reloading(&key) { return; }
         if self.step_linked_replace(&key, true) || self.step_linked_string_rows(&key, true) { return; }
-        let restored = self.model.kits[self.model.active]
+        self.step_tag_history(&key, true);
+    }
+
+    /// Undo or Redo one step of `key`'s journal. The step's bytes are parsed
+    /// before the journal moves: taking the step first lost it for good when
+    /// they failed to parse, and the next Undo skipped past it.
+    fn step_tag_history(&mut self, key: &str, redo: bool) {
+        let verb = if redo { "Redo" } else { "Undo" };
+        let peeked = self.model.kits[self.model.active].parsed_tags.get(key).and_then(|doc| {
+            (if redo { doc.journal.peek_redo() } else { doc.journal.peek_undo() }).cloned()
+        });
+        let Some(bytes) = peeked else {
+            self.model.status = format!("Nothing to {}", verb.to_ascii_lowercase());
+            return;
+        };
+        let tag = match self.parse_snapshot(key, &bytes) {
+            Ok(tag) => tag,
+            Err(error) => {
+                self.model.status = format!("{verb} failed: {error}");
+                return;
+            }
+        };
+        let label = self.model.kits[self.model.active].parsed_tags.get_mut(key).and_then(|doc| {
+            if redo { doc.journal.redo(&doc.tag) } else { doc.journal.undo(&doc.tag) }
+        });
+        if let Some((_, label)) = label {
+            self.install_restored_tag(key, tag, &label, verb);
+        }
+    }
+
+    /// Parse a journal snapshot of `key` the way its document was read.
+    /// Classic (Halo CE / Halo 2) snapshots are serialized in classic format,
+    /// which `read_from_bytes` can't parse, so they go through the layout.
+    fn parse_snapshot(&self, key: &str, bytes: &[u8]) -> anyhow::Result<TagFile> {
+        let group_tag = self.model.kits[self.model.active]
             .parsed_tags
-            .get_mut(&key)
-            .and_then(|doc| doc.journal.redo(&doc.tag));
-        self.restore_snapshot(&key, restored, "Redo");
+            .get(key)
+            .map(|doc| doc.tag.group().tag)
+            .context("no open tag to restore")?;
+        let game = self.model.source_game();
+        let definitions_root = self.model.source_definitions_root().map(Path::to_owned);
+        crate::core::source::read_tag_from_bytes(bytes, game, definitions_root.as_deref(), group_tag)
+    }
+
+    /// Put a restored `tag` in `key`'s document and drop what was derived
+    /// from the old one.
+    fn install_restored_tag(&mut self, key: &str, tag: TagFile, label: &str, verb: &str) {
+        if let Some(doc) = self.model.kits[self.model.active].parsed_tags.get_mut(key) {
+            doc.tag = tag;
+            doc.dirty.touch();
+            doc.note_layout_change();
+            doc.settle_after_step();
+            crate::app::editor::string_list::clear_selection_after_history(&self.egui_ctx,doc.id);
+        }
+        let active = self.model.active;
+        self.invalidate_tag_caches_in(active, key);
+        self.model.status = format!("{verb}: {label}");
     }
 
     /// The document Undo and Redo act on: one a window over the tabs claimed
@@ -72,62 +123,31 @@ impl Baboon {
     }
 
     /// A tag reading again from disk (after a move rewrote it, say) is
-    /// read-only until the read lands. Undo or Redo then would mark the old
-    /// document dirty, the fresh read would be dropped, and Save would write
-    /// the old paths back.
-    fn refuse_while_reloading(&mut self, key: &str) -> bool {
+    /// read-only until the read lands. Undo, Redo, Replace or Fix Tag
+    /// Dependencies then would mark the old document dirty, the fresh read
+    /// would be dropped, and Save would write the old paths back.
+    pub(in crate::app) fn refuse_while_reloading(&mut self, key: &str) -> bool {
         let reloading = self.model.kits[self.model.active].loading_tags.contains(key);
         if reloading {
-            self.model.status = "This tag is reloading; try again in a moment".to_owned();
+            self.model.status = RELOADING_REFUSAL.to_owned();
         }
         reloading
     }
 
     /// Apply a snapshot returned by the journal: re-parse the bytes into the
     /// document and invalidate derived caches.
+    #[cfg(test)]
     pub(in crate::app) fn restore_snapshot(
         &mut self,
         key: &str,
         restored: Option<(Arc<Vec<u8>>, String)>,
         verb: &str,
     ) {
-        // Classic (Halo CE / Halo 2) snapshots are serialized in classic format,
-        // which `read_from_bytes` can't parse — re-parse with the JSON layout.
-        let group_tag = self.model.kits[self.model.active]
-            .parsed_tags
-            .get(key)
-            .map(|doc| doc.tag.group().tag);
-        let game = self.model.source_game();
-        let definitions_root = self.model.source_definitions_root().map(Path::to_owned);
         match restored {
-            Some((bytes, label)) => {
-                match group_tag
-                    .context("no open tag to restore")
-                    .and_then(|group_tag| {
-                        crate::core::source::read_tag_from_bytes(
-                            &bytes,
-                            game,
-                            definitions_root.as_deref(),
-                            group_tag,
-                        )
-                    }) {
-                    Ok(tag) => {
-                        if let Some(doc) = self.model.kits[self.model.active].parsed_tags.get_mut(key) {
-                            doc.tag = tag;
-                            doc.dirty.touch();
-                            doc.note_layout_change();
-                            doc.settle_after_step();
-                            crate::app::editor::string_list::clear_selection_after_history(&self.egui_ctx,doc.id);
-                        }
-                        let active = self.model.active;
-                        self.invalidate_tag_caches_in(active, key);
-                        self.model.status = format!("{verb}: {label}");
-                    }
-                    Err(error) => {
-                        self.model.status = format!("{verb} failed: {error}");
-                    }
-                }
-            }
+            Some((bytes, label)) => match self.parse_snapshot(key, &bytes) {
+                Ok(tag) => self.install_restored_tag(key, tag, &label, verb),
+                Err(error) => self.model.status = format!("{verb} failed: {error}"),
+            },
             None => {
                 self.model.status = format!("Nothing to {}", verb.to_ascii_lowercase());
             }
@@ -263,5 +283,24 @@ mod tests {
         app.model.kits[0].loading_tags.clear();
         app.undo_current_tag();
         assert!(!can_undo_tag(&app));
+    }
+
+    /// A step whose bytes cannot be parsed stays where it is: Undo says it
+    /// failed, and neither history loses a step.
+    #[test]
+    fn a_failed_undo_keeps_its_step() {
+        let mut app = app_with_undoable_tag();
+        app.model.kits[0]
+            .parsed_tags
+            .get_mut(KEY)
+            .unwrap()
+            .journal
+            .push_undo_bytes_for_test(b"not a tag".to_vec(), "Broken");
+        app.undo_current_tag();
+        assert!(app.model.status.starts_with("Undo failed"), "{}", app.model.status);
+        let journal = &app.model.kits[0].parsed_tags[KEY].journal;
+        assert!(journal.can_undo(), "the broken step is still there");
+        assert!(!journal.can_redo(), "nothing was stepped past");
+        assert_eq!(journal.peek_undo().map(|bytes| bytes.as_slice()), Some(&b"not a tag"[..]));
     }
 }
