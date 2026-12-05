@@ -39,6 +39,34 @@ pub(in crate::app::model_preview) struct ObjectAttachment {
     pub(in crate::app::model_preview) force_on: bool,
 }
 
+/// Each entry of `object`'s `attachments` block (found where its object
+/// definition holds it) that names a tag: the tag's group and path, and the
+/// entry, for what else a reader wants of it. An entry with no type or an
+/// empty path is skipped, as every reader skips it.
+pub(in crate::app::model_preview) fn attachment_refs(
+    object: &blam_tags::TagFile,
+) -> impl Iterator<Item = (u32, String, blam_tags::TagStruct<'_>)> {
+    use crate::app::model_preview::common::fields::{elements, object_block};
+    object_block(object, "attachments")
+        .map(|block| elements(block, "attachments"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|attachment| {
+            let (group, path) = attachment.read_tag_ref_with_group("type")?;
+            (!path.is_empty()).then_some((group, path, attachment))
+        })
+}
+
+/// [`attachment_refs`] of one `group`: each one's path and entry.
+pub(in crate::app::model_preview) fn attachments_of(
+    object: &blam_tags::TagFile,
+    group: u32,
+) -> impl Iterator<Item = (String, blam_tags::TagStruct<'_>)> {
+    attachment_refs(object)
+        .filter(move |(found, ..)| *found == group)
+        .map(|(_, path, attachment)| (path, attachment))
+}
+
 /// `object`'s attachments whose type is one of `groups`, with a path, as
 /// Reach and Halo 4 read them. Halo 3 and earlier read theirs differently
 /// (no root default, the change colour as stored) and keep their own scans.
@@ -46,18 +74,11 @@ pub(in crate::app::model_preview) fn object_attachments(
     object: &blam_tags::TagFile,
     groups: &[u32],
 ) -> Vec<ObjectAttachment> {
-    use crate::app::model_preview::common::fields::{
-        elements, function_slot_of, has_flag, object_block,
-    };
+    use crate::app::model_preview::common::fields::{function_slot_of, has_flag};
     use crate::app::model_preview::effects::marker_name;
-    let Some(block) = object_block(object, "attachments") else {
-        return Vec::new();
-    };
-    elements(block, "attachments")
-        .into_iter()
-        .filter_map(|attachment| {
-            let (group, path) = attachment.read_tag_ref_with_group("type")?;
-            if path.is_empty() || !groups.contains(&group) {
+    attachment_refs(object)
+        .filter_map(|(group, path, attachment)| {
+            if !groups.contains(&group) {
                 return None;
             }
             let marker = marker_name(attachment, "marker");

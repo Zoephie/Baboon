@@ -13,7 +13,7 @@
 
 use super::random::CeRandom;
 use super::super::common::color::{rgb_colors_interpolate, rgb_interpolation_flags};
-use super::super::common::fields::{elements, function_slot_of, has_flag, object_block};
+use super::super::common::fields::{elements, function_slot_of, has_flag};
 use super::super::common::image::Image;
 use super::super::common::point_physics::PointPhysics;
 use super::super::common::view::{ViewFrame, posed_on};

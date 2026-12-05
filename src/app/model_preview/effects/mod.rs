@@ -4,7 +4,7 @@
 
 use crate::app::model_preview::common::math::perpendicular;
 
-use super::common::fields::{elements, function_slot_of, has_flag, object_block};
+use super::common::fields::{elements, function_slot_of, has_flag};
 use super::functions::FunctionValues;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{cross, dot, unit_by_reciprocal};

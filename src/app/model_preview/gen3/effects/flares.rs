@@ -3,11 +3,12 @@
 //! `lens_flare_render_internal` occludes and colors it. Halo 4 shares the
 //! occlusion offset and rotation function readers.
 
+use crate::app::model_preview::common::attached::attachments_of;
 use std::sync::Arc;
 
 use blam_tags::{TagFile, TagFunction, TagStruct};
 
-use super::super::super::common::fields::{elements, has_flag, object_block};
+use super::super::super::common::fields::{elements, has_flag};
 use super::super::super::common::view::{ViewFrame, posed_on};
 use super::super::super::effects::{
     EffectTimes, for_each_attached_part, marker_name, part_frame, part_markers,
@@ -330,9 +331,10 @@ pub(in crate::app::model_preview) fn read_h3_flares(
     frame: impl Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 ) -> Vec<Gen3FlareAt> {
     let mut flares = Vec::new();
-    let Some(block) = object_block(object, "attachments") else {
+    // An object with no attachments block reads no attached effects either.
+    if crate::app::model_preview::common::fields::object_block(object, "attachments").is_none() {
         return flares;
-    };
+    }
     let flare_group = u32::from_be_bytes(*b"lens");
     let mut place_flare =
         |path: &str,
@@ -367,28 +369,23 @@ pub(in crate::app::model_preview) fn read_h3_flares(
                 });
             }
         };
-    for attachment in elements(block, "attachments") {
-        let Some((group, path)) = attachment.read_tag_ref_with_group("type") else {
-            continue;
-        };
-        if group == flare_group && !path.is_empty() {
-            let name = marker_name(attachment, "marker");
-            let scale_by = attachment
-                .read_string_id("primary scale")
-                .unwrap_or_default();
-            // Reach's `render_object_attachments` (0x8274f128) scales by both.
-            let secondary_by = attachment
-                .read_string_id("secondary scale")
-                .unwrap_or_default();
-            place_flare(
-                &path,
-                part_markers(markers, &name, false),
-                scale_by,
-                secondary_by,
-                None,
-                &|place, node| (place, node),
-            );
-        }
+    for (path, attachment) in attachments_of(object, flare_group) {
+        let name = marker_name(attachment, "marker");
+        let scale_by = attachment
+            .read_string_id("primary scale")
+            .unwrap_or_default();
+        // Reach's `render_object_attachments` (0x8274f128) scales by both.
+        let secondary_by = attachment
+            .read_string_id("secondary scale")
+            .unwrap_or_default();
+        place_flare(
+            &path,
+            part_markers(markers, &name, false),
+            scale_by,
+            secondary_by,
+            None,
+            &|place, node| (place, node),
+        );
     }
     for_each_attached_part(reader, object, |part| {
         if part.group == flare_group {

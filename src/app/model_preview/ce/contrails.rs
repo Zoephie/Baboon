@@ -4,12 +4,13 @@
 //! `render_contrail` through the `effect` shader. Read from the Xbox 360
 //! build's symbols. Halo 2's are its descendant, in `h2::contrails`.
 
+use crate::app::model_preview::common::attached::attachments_of;
 use std::sync::Arc;
 
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFile, TagStruct};
 
-use super::super::common::fields::{elements, function_slot_of, has_flag, object_block};
+use super::super::common::fields::{elements, function_slot_of, has_flag};
 use super::super::common::image::Image;
 use super::super::common::view::{ViewFrame, posed_on};
 use super::super::materials::decode_image;
@@ -271,18 +272,9 @@ pub(in crate::app::model_preview) fn read_ce_contrails(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Vec<CeContrailAt> {
-    let Some(block) = object_block(object, "attachments") else {
-        return Vec::new();
-    };
     let group = u32::from_be_bytes(*b"cont");
     let mut found = Vec::new();
-    for attachment in elements(block, "attachments") {
-        let Some((kind, path)) = attachment.read_tag_ref_with_group("type") else {
-            continue;
-        };
-        if kind != group || path.is_empty() {
-            continue;
-        }
+    for (path, attachment) in attachments_of(object, group) {
         let Some(def) = read_contrail(reader, &path) else {
             continue;
         };

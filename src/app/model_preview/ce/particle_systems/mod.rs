@@ -11,7 +11,7 @@
 
 use super::random::CeRandom;
 use super::super::common::fields::{
-    elements, function_slot_of, has_flag, has_flag_after, object_block,
+    elements, function_slot_of, has_flag, has_flag_after,
 };
 use super::super::common::view::{ViewFrame, posed_on};
 use crate::app::model_preview::ce::blend::FramebufferBlend;

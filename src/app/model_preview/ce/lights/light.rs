@@ -1,12 +1,12 @@
 //! A Halo CE object's lights: their reflections, coronas and colours, read off the object and what it holds.
 
+use crate::app::model_preview::common::attached::attachments_of;
 use super::super::super::{TagFile, TagReader};
 use super::super::markers::{CeFound, CeMarker, CeObjectMarkers};
 use super::flare::CeFlare;
 use super::point::read_light_tag;
 use super::{
-    FlareSprite, OcclusionOffset, ViewFrame, cross, dot, elements, function_slot_of, lerp,
-    object_block, periodic_evaluate, posed_on, rgb_colors_interpolate,
+    FlareSprite, OcclusionOffset, ViewFrame, cross, dot, function_slot_of, lerp, periodic_evaluate, posed_on, rgb_colors_interpolate,
 };
 use std::sync::Arc;
 
@@ -384,17 +384,8 @@ pub(in crate::app::model_preview) fn read_ce_lights(
 ) -> Vec<CeLight> {
     const MOST_FLARES: usize = 8;
     let mut lights = Vec::new();
-    let Some(block) = object_block(object, "attachments") else {
-        return lights;
-    };
     let light_group = u32::from_be_bytes(*b"ligh");
-    for attachment in elements(block, "attachments") {
-        let Some((group, path)) = attachment.read_tag_ref_with_group("type") else {
-            continue;
-        };
-        if group != light_group || path.is_empty() {
-            continue;
-        }
+    for (path, attachment) in attachments_of(object, light_group) {
         let Some(template) = read_light_tag(reader, &path) else {
             continue;
         };

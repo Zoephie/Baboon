@@ -1,11 +1,12 @@
 //! Halo 2's `light_volume`: sprites strung along a marker's forward, each a
 //! quad facing the screen, stretched along the axis as the view turns side on.
 
+use crate::app::model_preview::common::attached::attachment_refs;
 use std::sync::Arc;
 
 use blam_tags::{TagFile, TagFunction, TagStruct};
 
-use super::super::common::fields::{elements, function_slot_of, has_flag, object_block};
+use super::super::common::fields::{elements, function_slot_of, has_flag};
 use super::super::common::image::Image;
 use super::super::common::named_function::tag_function_at;
 use super::super::common::view::{ViewFrame, posed_on};
@@ -201,15 +202,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
     let (volume_group, light_group) = (u32::from_be_bytes(*b"MGS2"), u32::from_be_bytes(*b"ligh"));
     let mut found = Vec::new();
     let mut glow = None;
-    let attachments =
-        object_block(object, "attachments").map(|block| elements(block, "attachments"));
-    for attachment in attachments.unwrap_or_default() {
-        let Some((kind, path)) = attachment
-            .read_tag_ref_with_group("type")
-            .filter(|(_, path)| !path.is_empty())
-        else {
-            continue;
-        };
+    for (kind, path, attachment) in attachment_refs(object) {
         let (path, attached) = if kind == volume_group {
             (path, true)
         } else if kind == light_group {
