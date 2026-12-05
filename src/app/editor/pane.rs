@@ -608,14 +608,10 @@ pub(in crate::app) fn draw_tag_body(
         draw_bitmap_tag(
             ui,
             ctx,
-            &doc.tag,
-            entry,
-            names,
-            &mut grid_color_popup,
+            BitmapPage { tag: &doc.tag, entry, names, stamp: (doc.id, doc.dirty.revision()) },
             preview,
             cx.model.prefs.expert_mode,
             &mut edit_context,
-            (doc.id, doc.dirty.revision()),
         );
         if std::mem::take(&mut preview.refresh_clicked) {
             cx.send(crate::app::editor::EditorCommand::RefreshBitmap { kit: kit_id, key: key.clone() });

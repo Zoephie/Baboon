@@ -11,19 +11,26 @@ use super::bitmap_sprites::{
 use blam_tags::bitmap::BitmapDefinition;
 use std::fmt::Write as _;
 
-#[allow(clippy::too_many_arguments)]
+/// The bitmap tag a page draws: the document, its browser entry, the kit's
+/// names, and its (document id, edit revision) stamp, which keys the
+/// preview's decoded images.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct BitmapPage<'a> {
+    pub(in crate::app) tag: &'a TagFile,
+    pub(in crate::app) entry: &'a TagEntry,
+    pub(in crate::app) names: &'a TagNameIndex,
+    pub(in crate::app) stamp: (u64, u64),
+}
+
 pub(in crate::app) fn draw_bitmap_tag(
     ui: &mut Ui,
     ctx: &egui::Context,
-    tag: &TagFile,
-    entry: &TagEntry,
-    names: &TagNameIndex,
-    _color_popup: &mut Option<MaterialColorPopup>,
+    page: BitmapPage<'_>,
     preview: &mut BitmapPreviewState,
     expert_mode: bool,
     edit: &mut FieldEditContext<'_>,
-    stamp: (u64, u64),
 ) {
+    let BitmapPage { tag, entry, names, stamp } = page;
     if expert_mode {
         draw_tag_metadata(ui, tag, entry, names);
     }
@@ -465,9 +472,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
                 ModelPreviewSectionPart::Body => {
                     draw_bitmap_canvas_and_footer(
                         ui,
-                        &texture,
-                        checker_texture.as_ref(),
-                        image_size,
+                        CanvasImage { texture: &texture, checker_texture: checker_texture.as_ref(), image_size },
                         &data,
                         preview,
                         canvas.as_ref(),
@@ -891,18 +896,25 @@ fn draw_bitmap_camera_menu(ui: &mut Ui, preview: &mut BitmapPreviewState, has_se
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The image a bitmap canvas shows: its texture, the checkerboard drawn
+/// under it, and its size in pixels.
+#[derive(Clone, Copy)]
+struct CanvasImage<'a> {
+    texture: &'a egui::TextureHandle,
+    checker_texture: Option<&'a egui::TextureHandle>,
+    image_size: Vec2,
+}
+
 fn draw_bitmap_canvas_and_footer(
     ui: &mut Ui,
-    texture: &egui::TextureHandle,
-    checker_texture: Option<&egui::TextureHandle>,
-    image_size: Vec2,
+    image: CanvasImage<'_>,
     data: &BitmapPreviewData,
     preview: &mut BitmapPreviewState,
     sprites: Option<&SpriteCanvas<'_>>,
     picked: &mut SpritePick,
 ) {
     const FOOTER_HEIGHT: f32 = 32.0;
+    let CanvasImage { texture, checker_texture, image_size } = image;
 
     // Allocate the whole remaining area as a fixed canvas and handle pan/zoom
     // manually. Using a ScrollArea here causes the scroll wheel to both zoom
