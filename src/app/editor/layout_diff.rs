@@ -260,7 +260,7 @@ fn draw_field_pane(
 /// the editor's field filter names them.
 fn collect_field_paths(prefix: &str, field: blam_tags::TagField<'_>, out: &mut std::collections::HashSet<String>) {
     let path = crate::core::document::value::append_field_path_for(prefix, &field);
-    out.insert(strip_node_indices(&path));
+    out.insert(strip_node_indices(&path).into_owned());
     let mut inside = |inner: TagStruct<'_>, inner_path: &str| {
         for child in inner.fields_all() {
             collect_field_paths(inner_path, child, out);

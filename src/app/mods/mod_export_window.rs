@@ -229,7 +229,7 @@ fn diff_field_filter(rows: &[TagFieldDiff]) -> FieldFilter {
             let canonical = strip_node_indices(path);
             // Ancestors too: a container has to render for what is inside
             // it to be reachable.
-            let mut prefix = canonical.as_str();
+            let mut prefix: &str = &canonical;
             loop {
                 visible_paths.insert(prefix.to_owned());
                 match prefix.rfind('/') {

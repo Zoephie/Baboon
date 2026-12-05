@@ -398,8 +398,10 @@ impl BlockClipboard {
         path: &str,
         element_size: Option<usize>,
     ) -> crate::app::editor::fields::PasteGate {
-        use crate::app::editor::fields::{strip_element_indices, PasteGate};
-        if self.group_tag != group_tag || strip_element_indices(&self.block_path) != strip_element_indices(path) {
+        use crate::app::editor::fields::PasteGate;
+        if self.group_tag != group_tag
+            || !blam_tags::field_path::strip_indices_eq(&self.block_path, path, true)
+        {
             PasteGate::Empty
         } else if self.game != game {
             PasteGate::OtherGame
@@ -1468,7 +1470,7 @@ impl FieldEditContext<'_> {
                 // Every rendered container is on a match path (others are hidden
                 // by `field_visible`), so expand it to reveal the match in
                 // context. The implicit root group has no path — always open.
-                if canon.is_empty() || filter.visible_paths.contains(&canon) {
+                if canon.is_empty() || filter.visible_paths.contains(&*canon) {
                     Some(true)
                 } else {
                     Some(false)
@@ -1509,7 +1511,7 @@ impl FieldEditContext<'_> {
     pub(in crate::app) fn field_visible(&self, path: &str) -> bool {
         match self.field_filter {
             Some(FieldFilterAction::Apply(filter)) => {
-                filter.visible_paths.contains(&strip_node_indices(path))
+                filter.visible_paths.contains(&*strip_node_indices(path))
             }
             _ => true,
         }
@@ -1622,7 +1624,7 @@ mod tests {
                 || target == ancestor
                 || (target.len() > ancestor.len()
                     && target.as_bytes()[ancestor.len()] == b'/'
-                    && target.starts_with(&ancestor))
+                    && target.starts_with(&*ancestor))
         }
         let target = "custom references#4[3]/sounds#1[1]/melee sound#2";
         for (ancestor, expected) in [

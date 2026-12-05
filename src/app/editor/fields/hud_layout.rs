@@ -79,7 +79,7 @@ fn section(
     draw_foundation_group(
         ui,
         title,
-        ("hud_section", strip_element_indices(path), title),
+        ("hud_section", blam_tags::field_path::strip_indices(path, true), title),
         depth,
         default_open,
         open,
