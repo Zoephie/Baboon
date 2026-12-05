@@ -3,6 +3,7 @@
 use super::super::TagReader;
 use super::elements;
 use super::object::ObjectEffect;
+use super::times::EffectTimes;
 use super::parts::{part_disabled, part_made, part_runs};
 use blam_tags::TagStruct;
 
@@ -36,7 +37,10 @@ pub(in crate::app::model_preview) fn adopt_event_function(
 const MOST_NESTING: usize = 3;
 
 /// Each effect, then those its parts name, at those parts' locations. A part's
-/// effect is played by its event, once, under the same function.
+/// effect is played by its event, once, under the same function, from when
+/// that event begins: `event_generate_parts` makes it as the event enters its
+/// duration (Ares `effects.cpp` 5489-5541, 6088), after the events before it
+/// (none for parallel events) and its own delay.
 pub(super) fn with_nested_effects(
     reader: &TagReader,
     mut effects: Vec<ObjectEffect>,
@@ -50,10 +54,16 @@ pub(super) fn with_nested_effects(
                 continue;
             };
             let locations = elements(tag.root(), "locations");
+            let baked = reader.rules().particles.bakes_event_durations;
+            let times = EffectTimes::read(tag.root(), baked);
             let parts = elements(tag.root(), "events")
                 .into_iter()
-                .flat_map(|event| elements(event, "parts"));
-            for part in parts {
+                .enumerate()
+                .flat_map(|(at, event)| {
+                    let begins = times.begins_at(at).unwrap_or(0.0);
+                    elements(event, "parts").into_iter().map(move |part| (begins, part))
+                });
+            for (begins, part) in parts {
                 let Some((group, path)) = part.read_tag_ref_with_group("type") else {
                     continue;
                 };
@@ -67,13 +77,7 @@ pub(super) fn with_nested_effects(
                     (group == effect_group, path.is_empty(), location, made)
                 {
                     let marker = outer.marker_of(*location);
-                    nested.push(ObjectEffect {
-                        path,
-                        marker,
-                        once: true,
-                        vectors: false,
-                        ..outer.clone()
-                    });
+                    nested.push(nested_effect(outer, path, marker, begins));
                 }
             }
         }
@@ -85,6 +89,19 @@ pub(super) fn with_nested_effects(
         }
     }
     effects
+}
+
+/// The effect a part of `outer` names, at `marker`, beginning `begins`
+/// seconds into `outer`'s run: once, under `outer`'s function.
+pub(super) fn nested_effect(outer: &ObjectEffect, path: String, marker: String, begins: f32) -> ObjectEffect {
+    ObjectEffect {
+        path,
+        marker,
+        once: true,
+        vectors: false,
+        offset: outer.offset + begins,
+        ..outer.clone()
+    }
 }
 
 /// The name an event's effect goes by among the object's functions.

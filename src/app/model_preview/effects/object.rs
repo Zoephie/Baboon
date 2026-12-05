@@ -30,6 +30,9 @@ pub(in crate::app::model_preview) struct ObjectEffect {
     /// `effect_new_attached_from_marker_name` (the 360's 0x82EA7CF8) makes an
     /// attachment's.
     pub(super) vectors: bool,
+    /// Seconds after its onset that it begins: for a nested effect, when the
+    /// outer effect's event that names it begins (`with_nested_effects`).
+    pub(in crate::app::model_preview) offset: f32,
 }
 
 impl ObjectEffect {
@@ -55,6 +58,7 @@ impl ObjectEffect {
     ) -> EffectTimes {
         EffectTimes {
             once: self.once,
+            offset: self.offset,
             ..EffectTimes::read(effect, baked)
         }
     }
@@ -212,6 +216,7 @@ pub(in crate::app::model_preview) fn object_effects(
             change_color: function_slot_of(attachment, "change color"),
             once: false,
             vectors,
+            offset: 0.0,
         });
     }
     let mut named = Vec::new();
@@ -255,6 +260,7 @@ pub(in crate::app::model_preview) fn object_effects(
             secondary_by: String::new(),
             change_color: None,
             vectors: false,
+            offset: 0.0,
         });
     }
     with_nested_effects(reader, effects)

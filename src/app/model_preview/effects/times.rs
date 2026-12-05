@@ -98,6 +98,11 @@ pub(in crate::app::model_preview) struct EffectTimes {
     pub(super) parallel: bool,
     /// Over after one run, as an event's effect is.
     pub(super) once: bool,
+    /// Seconds after its onset that it begins: a nested effect is made when
+    /// the outer event that names it enters its duration
+    /// (`effect_start_event`, Ares `effects.cpp` 5489-5541), and nothing of
+    /// it runs before.
+    pub(super) offset: f32,
 }
 
 impl EffectTimes {
@@ -112,13 +117,31 @@ impl EffectTimes {
             loop_start: usize::try_from(effect.read_block_index("loop start event")).unwrap_or(0),
             parallel: has_flag(effect, "flags", PARALLEL),
             once: false,
+            offset: 0.0,
         }
+    }
+
+    /// `time` after the onset as a time into this run, none before
+    /// [`Self::offset`] brings it on.
+    fn from_offset(&self, time: f32) -> Option<f32> {
+        let time = time - self.offset;
+        (time >= 0.0).then_some(time)
+    }
+
+    /// Seconds into the run that event `index` begins, its delay over
+    /// (`effect_start_event` then `event_generate_parts`): after every
+    /// earlier event's delay and duration, or for parallel events its own
+    /// delay alone.
+    pub(super) fn begins_at(&self, index: usize) -> Option<f32> {
+        let event = *self.events.get(index)?;
+        Some(self.before(index) + event.delay)
     }
 
     /// `event_update_time`: event `index`'s age at `time`, or none while
     /// something else runs. Parallel events restart once all have finished.
     /// Otherwise one follows another, returning to the loop start.
     pub(in crate::app::model_preview) fn age(&self, index: usize, time: f32) -> Option<f32> {
+        let time = self.from_offset(time)?;
         let event = *self.events.get(index)?;
         if self.once && !(0.0..self.once()).contains(&time) {
             return None;
@@ -173,6 +196,7 @@ impl EffectTimes {
         index: usize,
         time: f32,
     ) -> Option<f32> {
+        let time = self.from_offset(time)?;
         let event = *self.events.get(index)?;
         let age = self.pass_time(time) - self.before(index) - event.delay;
         (age >= 0.0).then_some(age)
@@ -243,6 +267,7 @@ impl EffectTimes {
             loop_start: 0,
             parallel: false,
             once: false,
+            offset: 0.0,
         }
     }
 
@@ -265,6 +290,7 @@ impl EffectTimes {
             loop_start: 0,
             parallel: false,
             once: false,
+            offset: 0.0,
         }
     }
 
@@ -275,12 +301,13 @@ impl EffectTimes {
             loop_start: 0,
             parallel: false,
             once: false,
+            offset: 0.0,
         }
     }
 
     /// Whether a run that does not loop has finished.
     pub(in crate::app::model_preview) fn is_over(&self, time: f32) -> bool {
-        self.once && time >= self.once()
+        self.once && time - self.offset >= self.once()
     }
 
     /// How long a run that does not loop takes.
@@ -304,9 +331,11 @@ impl EffectTimes {
         from: f32,
         to: f32,
     ) -> Option<f32> {
-        let event = *self.events.get(index)?;
-        let begin = self.before(index) + event.delay;
-        let inside = |begin: f32| (from < begin && begin <= to).then_some(begin + ONE_TICK * 0.5);
+        let (from, to) = (from - self.offset, to - self.offset);
+        let begin = self.begins_at(index)?;
+        let inside = |begin: f32| {
+            (from < begin && begin <= to).then_some(begin + ONE_TICK * 0.5 + self.offset)
+        };
         if let Some(found) = inside(begin) {
             return Some(found);
         }
@@ -333,6 +362,7 @@ impl EffectTimes {
     /// effect that only ticks over has been running all along.
     pub(in crate::app::model_preview) fn elapsed(&self, index: usize, time: f32) -> Option<f32> {
         self.age(index, time)?;
+        let time = self.from_offset(time)?;
         if !self.moves() {
             return Some(time);
         }
@@ -343,6 +373,7 @@ impl EffectTimes {
     /// Whether the event's age or its being on changes as time passes.
     pub(in crate::app::model_preview) fn moves(&self) -> bool {
         self.once
+            || self.offset > 0.0
             || self.events.len() > 1
             || self
                 .events
