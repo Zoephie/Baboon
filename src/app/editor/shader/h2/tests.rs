@@ -1767,16 +1767,16 @@ fn an_h2_packed_block_index_reads_as_a_nine_bit_start_and_seven_bit_count() {
 /// scale x, and value/colour animations carry none.
 #[test]
 fn an_h2_animation_type_selects_the_overlay_transform_tool_writes() {
-    assert_eq!(h2_overlay_transform_index(0), Some(1));
-    assert_eq!(h2_overlay_transform_index(1), Some(1));
-    assert_eq!(h2_overlay_transform_index(4), Some(4));
-    assert_eq!(h2_overlay_transform_index(5), Some(5));
-    assert_eq!(h2_overlay_transform_index(8), Some(7));
-    assert_eq!(h2_overlay_transform_index(10), Some(9));
-    assert_eq!(h2_overlay_transform_index(11), None);
-    assert_eq!(h2_overlay_transform_index(12), None);
-    assert_eq!(h2_overlay_transform_index(13), Some(0));
-    assert_eq!(h2_overlay_transform_index(14), None);
+    use Halo2ShaderAnimationType as T;
+    assert_eq!(h2_overlay_transform_index(T::BitmapScaleUniform), Some(1));
+    assert_eq!(h2_overlay_transform_index(T::BitmapScaleX), Some(1));
+    assert_eq!(h2_overlay_transform_index(T::BitmapTranslationX), Some(4));
+    assert_eq!(h2_overlay_transform_index(T::BitmapTranslationY), Some(5));
+    assert_eq!(h2_overlay_transform_index(T::BitmapRotationAxisX), Some(7));
+    assert_eq!(h2_overlay_transform_index(T::BitmapRotationAxisZ), Some(9));
+    assert_eq!(h2_overlay_transform_index(T::Value), None);
+    assert_eq!(h2_overlay_transform_index(T::Color), None);
+    assert_eq!(h2_overlay_transform_index(T::BitmapIndex), Some(0));
 }
 
 #[test]

@@ -237,7 +237,7 @@ pub(super) fn h2_template_base_parameter_row(
         });
     if parameter_type == 2
         && let Some(function) = instance.and_then(|instance| {
-            h2_find_animation_by_type(instance.element, 12).and_then(|(anim_index, anim)| {
+            h2_find_animation_by_type(instance.element, Halo2ShaderAnimationType::Color).and_then(|(anim_index, anim)| {
                 let path = format!(
                     "parameters[{}]/animation properties[{anim_index}]",
                     instance.index
@@ -401,7 +401,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
             instance,
             postprocess,
             template_index,
-            0,
+            Halo2ShaderAnimationType::BitmapScaleUniform,
             "scale",
         ));
     }
@@ -411,7 +411,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
             instance,
             postprocess,
             template_index,
-            1,
+            Halo2ShaderAnimationType::BitmapScaleX,
             "scale_x",
         ));
         rows.push(h2_template_animation_row(
@@ -419,7 +419,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
             instance,
             postprocess,
             template_index,
-            2,
+            Halo2ShaderAnimationType::BitmapScaleY,
             "scale_y",
         ));
         if is_3d {
@@ -428,7 +428,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
                 instance,
                 postprocess,
                 template_index,
-                3,
+                Halo2ShaderAnimationType::BitmapScaleZ,
                 "scale_z",
             ));
         }
@@ -439,7 +439,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
             instance,
             postprocess,
             template_index,
-            4,
+            Halo2ShaderAnimationType::BitmapTranslationX,
             "translation_x",
         ));
         rows.push(h2_template_animation_row(
@@ -447,7 +447,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
             instance,
             postprocess,
             template_index,
-            5,
+            Halo2ShaderAnimationType::BitmapTranslationY,
             "translation_y",
         ));
         if is_3d {
@@ -456,7 +456,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
                 instance,
                 postprocess,
                 template_index,
-                6,
+                Halo2ShaderAnimationType::BitmapTranslationZ,
                 "translation_z",
             ));
         }
@@ -467,7 +467,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
             instance,
             postprocess,
             template_index,
-            7,
+            Halo2ShaderAnimationType::BitmapRotationAngle,
             "rotation",
         ));
     }
@@ -477,7 +477,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
             instance,
             postprocess,
             template_index,
-            13,
+            Halo2ShaderAnimationType::BitmapIndex,
             "index",
         ));
     }
@@ -496,7 +496,11 @@ pub(super) fn h2_template_value_animation_row(
         instance,
         postprocess,
         template_index,
-        if is_color { 12 } else { 11 },
+        if is_color {
+            Halo2ShaderAnimationType::Color
+        } else {
+            Halo2ShaderAnimationType::Value
+        },
         "",
     )
 }
@@ -506,9 +510,11 @@ pub(super) fn h2_template_animation_row(
     instance: Option<&H2ParameterInstance<'_>>,
     postprocess: &H2PostprocessBindings<'_>,
     template_index: usize,
-    animation_type: i32,
+    animation_type: Halo2ShaderAnimationType,
     suffix: &str,
 ) -> ShaderGridRow {
+    // The row helpers below still take the stored index.
+    let animation_type_index = animation_type as i32;
     let base = h2_template_parameter_name(template_param);
     let label = if suffix.is_empty() { base.clone() } else { format!("{base}_{suffix}") };
     let function = postprocess
@@ -533,29 +539,29 @@ pub(super) fn h2_template_animation_row(
             })
         });
     let mut row = if let Some(function) = function {
-        h2_function_template_row(label, function, template_param, animation_type)
+        h2_function_template_row(label, function, template_param, animation_type_index)
     } else if let Some(row) =
         h2_postprocess_constant_animation_row(&label, postprocess, template_index, animation_type)
     {
         row
     } else {
         let initial_function_data =
-            h2_template_initial_function_data(template_param, animation_type);
+            h2_template_initial_function_data(template_param, animation_type_index);
         h2_missing_function_row(
             label,
-            h2_template_animation_default_value(template_param, animation_type),
-            h2_template_animation_default_color(template_param, animation_type),
+            h2_template_animation_default_value(template_param, animation_type_index),
+            h2_template_animation_default_color(template_param, animation_type_index),
             H2ShaderParamOp::EnsureAnimationProperty {
                 parameters_block_path: "parameters".to_owned(),
                 parameter_name: base,
                 parameter_type_index: h2_template_parameter_type_index(template_param),
-                animation_type_index: animation_type,
+                animation_type_index,
                 initial_function_data,
                 wrapper_fields: Vec::new(),
             },
         )
     };
-    let default_color = h2_template_animation_default_color(template_param, animation_type)
+    let default_color = h2_template_animation_default_color(template_param, animation_type_index)
         .map(|rgba| MaterialColorPopup::new(&row.label, rgba[0], rgba[1], rgba[2], rgba[3]));
     row.default_cell = Some(ShaderGridCell {
         text: if default_color.is_some() {
@@ -565,7 +571,7 @@ pub(super) fn h2_template_animation_row(
                 "value: {}",
                 format_shader_float(h2_template_animation_default_value(
                     template_param,
-                    animation_type
+                    animation_type_index
                 ))
             )
         },
@@ -576,15 +582,15 @@ pub(super) fn h2_template_animation_row(
 
 pub(super) fn h2_find_animation_by_type(
     instance: TagStruct<'_>,
-    animation_type: i32,
+    animation_type: Halo2ShaderAnimationType,
 ) -> Option<(usize, TagStruct<'_>)> {
     let block = instance
         .field("animation properties")
         .and_then(|field| field.as_block())?;
     block.iter().enumerate().find(|(_, animation)| {
         animation
-            .read_int_any("type")
-            .and_then(|value| i32::try_from(value).ok())
+            .read_enum_name("type")
+            .and_then(|name| Halo2ShaderAnimationType::from_schema_name(&name))
             == Some(animation_type)
     })
 }
@@ -723,16 +729,16 @@ pub(super) fn h2_postprocess_constant_animation_row(
     label: &str,
     postprocess: &H2PostprocessBindings<'_>,
     template_index: usize,
-    animation_type: i32,
+    animation_type: Halo2ShaderAnimationType,
 ) -> Option<ShaderGridRow> {
     let (live, field_name, parameter_type) = match animation_type {
-        11 => (postprocess.value(template_index)?, "value", "value"),
-        12 => (postprocess.color(template_index)?, "color", "color"),
+        Halo2ShaderAnimationType::Value => (postprocess.value(template_index)?, "value", "value"),
+        Halo2ShaderAnimationType::Color => (postprocess.color(template_index)?, "color", "color"),
         _ => (
             postprocess
                 .bitmap_transform(template_index, animation_type)
                 .or_else(|| {
-                    (animation_type == 0)
+                    (animation_type == Halo2ShaderAnimationType::BitmapScaleUniform)
                         .then(|| postprocess.value(template_index))
                         .flatten()
                 })?,

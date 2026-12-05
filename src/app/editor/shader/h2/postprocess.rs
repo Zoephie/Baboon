@@ -106,25 +106,32 @@ impl<'a> H2PostprocessBindings<'a> {
     pub(super) fn bitmap_transform(
         &self,
         parameter_index: usize,
-        animation_type: i32,
+        animation_type: Halo2ShaderAnimationType,
     ) -> Option<&H2LiveElement<'a>> {
         h2_find_postprocess_transform(&self.bitmap_transforms, parameter_index, animation_type)
     }
 
-    pub(super) fn function(&self, parameter_index: usize, animation_type: i32) -> Option<FunctionView> {
-        // This module still carries the animation type as its stored index;
-        // name it at the boundary.
-        let typed = u32::try_from(animation_type)
-            .ok()
-            .and_then(Halo2ShaderAnimationType::from_index);
+    pub(super) fn function(
+        &self,
+        parameter_index: usize,
+        animation_type: Halo2ShaderAnimationType,
+    ) -> Option<FunctionView> {
         self.function_view(parameter_index, animation_type)
-            .map(|view| view.with_color_types(h2_animation_color_types(typed)))
+            .map(|view| view.with_color_types(h2_animation_color_types(Some(animation_type))))
     }
 
-    fn function_view(&self, parameter_index: usize, animation_type: i32) -> Option<FunctionView> {
+    fn function_view(
+        &self,
+        parameter_index: usize,
+        animation_type: Halo2ShaderAnimationType,
+    ) -> Option<FunctionView> {
         let legacy = match animation_type {
-            11 => h2_find_postprocess_by_parameter(&self.value_overlays, parameter_index),
-            12 => h2_find_postprocess_by_parameter(&self.color_overlays, parameter_index),
+            Halo2ShaderAnimationType::Value => {
+                h2_find_postprocess_by_parameter(&self.value_overlays, parameter_index)
+            }
+            Halo2ShaderAnimationType::Color => {
+                h2_find_postprocess_by_parameter(&self.color_overlays, parameter_index)
+            }
             _ => h2_find_postprocess_transform(
                 &self.bitmap_transform_overlays,
                 parameter_index,
@@ -155,7 +162,7 @@ impl<'a> H2PostprocessBindings<'a> {
     fn new_layout_overlay(
         &self,
         parameter_index: usize,
-        animation_type: i32,
+        animation_type: Halo2ShaderAnimationType,
     ) -> Option<&H2LiveElement<'a>> {
         let animated_index = self
             .animated_parameter_references
@@ -178,7 +185,10 @@ impl<'a> H2PostprocessBindings<'a> {
             // A value or colour parameter gets a single reference, written
             // with transform -1 when animated and 0 when Tool fills in a
             // constant, so any reference in its run is the one.
-            matches!(animation_type, 11 | 12)
+            matches!(
+                animation_type,
+                Halo2ShaderAnimationType::Value | Halo2ShaderAnimationType::Color
+            )
                 || wanted_transform.is_some_and(|wanted| {
                     h2_read_i32(reference.element, "transform index") == Some(wanted)
                 })
@@ -225,7 +235,7 @@ pub(super) fn h2_find_postprocess_by_parameter<'a, 'b>(
 pub(super) fn h2_find_postprocess_transform<'a, 'b>(
     elements: &'b [H2LiveElement<'a>],
     parameter_index: usize,
-    animation_type: i32,
+    animation_type: Halo2ShaderAnimationType,
 ) -> Option<&'b H2LiveElement<'a>> {
     elements.iter().find(|element| {
         if h2_read_usize(element.element, "parameter index") != Some(parameter_index) {
@@ -234,7 +244,8 @@ pub(super) fn h2_find_postprocess_transform<'a, 'b>(
         let transform_index = h2_read_i32(element.element, "bitmap transform index")
             .or_else(|| h2_read_i32(element.element, "transform index"));
         let overlay_type = h2_read_i32(element.element, "animation property type");
-        overlay_type == Some(animation_type)
+        // The compiled element stores the type as its plain index.
+        overlay_type == Some(animation_type as i32)
             || transform_index.is_some_and(|index| {
                 h2_bitmap_transform_index_aliases(animation_type).contains(&index)
             })
@@ -258,25 +269,37 @@ pub(super) fn h2_tag_block_index_range(packed: i128) -> std::ops::Range<usize> {
 /// drives transform 1 (Tool adds 2 and 3 beside it), the rotation angle and
 /// rotation axis x share 7, the bitmap index is 0, and value and colour
 /// animations carry none.
-pub(super) fn h2_overlay_transform_index(animation_type: i32) -> Option<i32> {
-    const TRANSFORM_BY_ANIMATION_TYPE: [i32; 14] = [1, 1, 2, 3, 4, 5, 6, 7, 7, 8, 9, -1, -1, 0];
-    usize::try_from(animation_type)
-        .ok()
-        .and_then(|index| TRANSFORM_BY_ANIMATION_TYPE.get(index).copied())
-        .filter(|&transform| transform >= 0)
+pub(super) fn h2_overlay_transform_index(animation_type: Halo2ShaderAnimationType) -> Option<i32> {
+    use Halo2ShaderAnimationType as T;
+    match animation_type {
+        T::BitmapScaleUniform | T::BitmapScaleX => Some(1),
+        T::BitmapScaleY => Some(2),
+        T::BitmapScaleZ => Some(3),
+        T::BitmapTranslationX => Some(4),
+        T::BitmapTranslationY => Some(5),
+        T::BitmapTranslationZ => Some(6),
+        T::BitmapRotationAngle | T::BitmapRotationAxisX => Some(7),
+        T::BitmapRotationAxisY => Some(8),
+        T::BitmapRotationAxisZ => Some(9),
+        T::Value | T::Color => None,
+        T::BitmapIndex => Some(0),
+    }
 }
 
-pub(super) fn h2_bitmap_transform_index_aliases(animation_type: i32) -> &'static [i32] {
+pub(super) fn h2_bitmap_transform_index_aliases(
+    animation_type: Halo2ShaderAnimationType,
+) -> &'static [i32] {
+    use Halo2ShaderAnimationType as T;
     match animation_type {
-        0 => &[0],
-        1 => &[0, 1],
-        2 => &[1, 2],
-        3 => &[2, 3],
-        4 => &[1, 2, 4],
-        5 => &[2, 3, 5],
-        6 => &[3, 6],
-        7 => &[4, 7],
-        13 => &[5, 13],
+        T::BitmapScaleUniform => &[0],
+        T::BitmapScaleX => &[0, 1],
+        T::BitmapScaleY => &[1, 2],
+        T::BitmapScaleZ => &[2, 3],
+        T::BitmapTranslationX => &[1, 2, 4],
+        T::BitmapTranslationY => &[2, 3, 5],
+        T::BitmapTranslationZ => &[3, 6],
+        T::BitmapRotationAngle => &[4, 7],
+        T::BitmapIndex => &[5, 13],
         _ => &[],
     }
 }
