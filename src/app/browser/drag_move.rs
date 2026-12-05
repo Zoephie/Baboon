@@ -346,24 +346,7 @@ pub(in crate::app) fn drop_target(
         set_hint(ctx, frame, None);
         return None;
     }
-    if verdict.is_ok() {
-        painter.rect_stroke(
-            rect.shrink(1.0),
-            3.0,
-            Stroke::new(1.5, foundation_blue()),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let allowed = verdict.is_ok();
-    set_hint(ctx, frame, Some(verdict));
-    if !ctx.input(|input| input.pointer.any_released()) {
-        return None;
-    }
-    // Taken either way: a refused drop lands nowhere else.
-    let drag = egui::DragAndDrop::take_payload::<DraggedItems>(ctx)?;
-    if !allowed {
-        return None;
-    }
+    let drag = finish_target(ctx, painter, rect, frame, verdict)?;
     if let Some(source) = copy_from {
         return Some(BrowserAction::CopyFromKit {
             from: drag.kit,
@@ -401,7 +384,19 @@ pub(in crate::app) fn kit_tab_target(
     if drag.kit == kit {
         return None;
     }
-    let verdict = verdict(&drag);
+    finish_target(ctx, painter, rect, frame, verdict(&drag))
+}
+
+/// The end both drop targets share: outline `rect` when `verdict` allows the
+/// drop, claim this frame's hint with it, and on release take the drag,
+/// returned only when the drop was allowed.
+fn finish_target(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    frame: u64,
+    verdict: Result<String, String>,
+) -> Option<Arc<DraggedItems>> {
     let allowed = verdict.is_ok();
     if allowed {
         painter.rect_stroke(
