@@ -100,7 +100,7 @@ pub(in crate::app) fn draw_sound_player(
         matches!(
             row.kind,
             RowKind::InlinePermutation {
-                codec: super::audio::InlineCodec::OggVorbis,
+                codec: Some(super::audio::InlineCodec::OggVorbis),
                 ..
             }
         )

@@ -36,7 +36,8 @@ pub(in crate::app) enum ExtractSource {
     /// `chunk_offsets` = H2 per-chunk byte offsets (empty = single stream / CE).
     Inline {
         bytes: Vec<u8>,
-        codec: InlineCodec,
+        /// The decoder, or the error to report for a compression with none.
+        codec: Result<InlineCodec, String>,
         channels: u16,
         sample_rate: u32,
         chunk_offsets: Vec<usize>,

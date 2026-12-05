@@ -140,7 +140,8 @@ pub(super) enum SoundAction {
     /// one stream (CE).
     PlayInline {
         bytes: Vec<u8>,
-        codec: InlineCodec,
+        /// The decoder, or the error to report for a compression with none.
+        codec: Result<InlineCodec, String>,
         channels: u16,
         sample_rate: u32,
         chunk_offsets: Vec<usize>,
@@ -1147,7 +1148,8 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> Status {
                 channels,
                 sample_rate,
                 chunk_offsets,
-            } => decode_inline_chunked(codec, &bytes, &chunk_offsets, channels, sample_rate)
+            } => codec
+                .and_then(|codec| decode_inline_chunked(codec, &bytes, &chunk_offsets, channels, sample_rate))
                 .and_then(|pcm| write(&item.out_path, &pcm)),
             ExtractSource::Bank { id, key, language } => {
                 let banks = fmod_by_language
@@ -2016,7 +2018,9 @@ impl AudioState {
             } => {
                 // Classic CE/H2: audio is inline in the tag (H2 is chunked).
                 self.spawn_decode(label, None, ctx, move || {
-                    decode_inline_chunked(codec, &bytes, &chunk_offsets, channels, sample_rate)
+                    codec.and_then(|codec| {
+                        decode_inline_chunked(codec, &bytes, &chunk_offsets, channels, sample_rate)
+                    })
                 });
                 return;
             }

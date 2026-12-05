@@ -16,9 +16,13 @@ pub(in crate::app::editor) enum RowKind {
     /// (PCM / Xbox-ADPCM / IMA-ADPCM / Ogg Vorbis), so the codec is read from
     /// the tag rather than assumed.
     InlinePermutation {
-        codec: super::audio::InlineCodec,
+        /// `None` when the `compression` has no decoder (see [`h2_codec_for`]).
+        codec: Option<super::audio::InlineCodec>,
         channels: u16,
         sample_rate: u32,
+        /// The `compression` option name, for the error an unsupported one
+        /// reports.
+        compression: String,
     },
     /// Index into the tag's `language permutation info` block.
     InlineH2 {
@@ -29,8 +33,18 @@ pub(in crate::app::editor) enum RowKind {
 /// One audition row: a permutation's name (which for the bank path is the
 /// subsound key) + where its audio comes from.
 pub(in crate::app::editor) struct SoundPermRow {
+    /// The pitch range's label: its name, or `pitch range {n}` when unnamed.
     pub(in crate::app::editor) pitch_range: String,
+    /// The permutation's label: its name, or `#{n}` when unnamed.
     pub(in crate::app::editor) name: String,
+    /// The pitch range's name as the tag holds it, empty when unnamed: what
+    /// the FMOD subsound id hashes (see [`row_bank_id`]), never the label.
+    pub(in crate::app::editor) pitch_range_raw: String,
+    /// The permutation's name as the tag holds it, empty when unnamed.
+    pub(in crate::app::editor) name_raw: String,
+    /// How many pitch ranges the tag has, whether or not each gave rows:
+    /// the subsound id folds the range name in when there is more than one.
+    pub(in crate::app::editor) pitch_range_count: usize,
     pub(in crate::app::editor) pr_index: usize,
     pub(in crate::app::editor) perm_index: usize,
     pub(in crate::app::editor) kind: RowKind,
@@ -167,16 +181,16 @@ pub(super) fn chunk_offsets_of(raw_el: &TagStruct) -> Vec<usize> {
 pub(in crate::app::editor) fn permutation_inline_params(
     root: &TagStruct,
     perm: &TagStruct,
-) -> (super::audio::InlineCodec, u16, u32) {
+) -> (Option<super::audio::InlineCodec>, u16, u32, String) {
     let read = |element: &TagStruct, clean: &str| {
         element.field_ci(clean).map(|f| f.name()).and_then(|full| element.read_enum_name(full))
     };
     let compression = read(perm, "compression")
         .or_else(|| read(root, "compression"))
         .unwrap_or_default();
-    let channels = read(root, "encoding").map_or(1, |name| h2_channels_for(&name));
-    let rate = read(root, "sample rate").map_or(22_050, |name| h2_rate_for(&name));
-    (h2_codec_for(&compression), channels, rate)
+    let channels = read(root, "encoding").and_then(|name| h2_channels_for(&name)).unwrap_or(1);
+    let rate = read(root, "sample rate").and_then(|name| h2_rate_for(&name)).unwrap_or(22_050);
+    (h2_codec_for(&compression), channels, rate, compression)
 }
 
 /// Seconds of audio in `bytes` of a fixed-rate codec; `None` for Opus and Ogg,
@@ -276,10 +290,10 @@ pub(in crate::app::editor) fn sound_permutation_rows_for_game(
         let Some(pitch_range) = pitch_ranges.element(pr_index) else {
             continue;
         };
-        let pr_name = pitch_range.field_ci("name").map(|f| f.name())
+        let pr_raw = pitch_range.field_ci("name").map(|f| f.name())
             .and_then(|full| read_name_text(&pitch_range, full))
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| format!("pitch range {pr_index}"));
+            .unwrap_or_default();
+        let pr_name = if pr_raw.is_empty() { format!("pitch range {pr_index}") } else { pr_raw.clone() };
         let Some(permutations) = pitch_range.block_containing("permutation") else {
             continue;
         };
@@ -290,10 +304,10 @@ pub(in crate::app::editor) fn sound_permutation_rows_for_game(
             let Some(perm) = permutations.element(perm_index) else {
                 continue;
             };
-            let name = perm.field_ci("name").map(|f| f.name())
+            let name_raw = perm.field_ci("name").map(|f| f.name())
                 .and_then(|full| read_name_text(&perm, full))
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| format!("#{perm_index}"));
+                .unwrap_or_default();
+            let name = if name_raw.is_empty() { format!("#{perm_index}") } else { name_raw.clone() };
             let inline_bytes = perm.field_ci("samples").map(|f| f.name())
                 .and_then(|full| perm.field(full))
                 .and_then(|field| field.as_data())
@@ -319,11 +333,12 @@ pub(in crate::app::editor) fn sound_permutation_rows_for_game(
             let kind = if bank_backed {
                 RowKind::Bank
             } else if inline_bytes > 0 {
-                let (codec, channels, sample_rate) = permutation_inline_params(&root, &perm);
+                let (codec, channels, sample_rate, compression) = permutation_inline_params(&root, &perm);
                 RowKind::InlinePermutation {
                     codec,
                     channels,
                     sample_rate,
+                    compression,
                 }
             } else if let Some(h2) = h2 {
                 let lpi = permutation_lpi_index(&perm)
@@ -337,6 +352,9 @@ pub(in crate::app::editor) fn sound_permutation_rows_for_game(
             rows.push(SoundPermRow {
                 pitch_range: pr_name.clone(),
                 name,
+                pitch_range_raw: pr_raw.clone(),
+                name_raw,
+                pitch_range_count: pitch_ranges.len(),
                 pr_index,
                 perm_index,
                 kind,
@@ -371,12 +389,15 @@ pub(in crate::app::editor) fn sound_tag_rel(abs: &std::path::Path, tags_root: &s
 /// the collision-free key that resolves to the exact intended variant. Needs the
 /// owning `.sound` tag's rel path (e.g. `sound\dialog\...\ambush`); returns
 /// `None` when it's unknown, and playback then falls back to leaf-name lookup.
-/// Folds in the pitch-range folder per the engine rule, and hashes the
-/// permutation's raw string-id (`row.name`) — matching the tool's own build.
+/// Hashes the raw names, never the row labels, as H3's sound postprocess
+/// does (halo3_sapien `sub_140600800`): with more than one pitch range the
+/// range's name is always folded in, an unnamed one as an empty component
+/// (`tag\\perm`); with one range it is folded in unless it is `|default|`;
+/// an unnamed permutation hashes as the empty string.
 pub(super) fn row_bank_id(sound_rel: Option<&str>, multi_pr: bool, row: &SoundPermRow) -> Option<u32> {
     let sound_rel = sound_rel?;
-    let pitch = blam_tags::audio::fmod_pitch_range_folder(&row.pitch_range, multi_pr);
+    let pitch = blam_tags::audio::fmod_pitch_range_folder(&row.pitch_range_raw, multi_pr);
     Some(blam_tags::audio::fmod_bank_subsound_id_hash(
-        sound_rel, pitch, &row.name,
+        sound_rel, pitch, &row.name_raw,
     ))
 }

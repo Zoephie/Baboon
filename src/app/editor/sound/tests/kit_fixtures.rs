@@ -588,7 +588,8 @@ fn ce_inline_xbox_adpcm_extracts_and_decodes() {
         .and_then(|range| range.block_containing("permutation"))
         .and_then(|perms| perms.element(0))
         .expect("first permutation");
-    let (codec, channels, sample_rate) = permutation_inline_params(&root, &perm);
+    let (codec, channels, sample_rate, _) = permutation_inline_params(&root, &perm);
+    let codec = codec.expect("xbox adpcm has a decoder");
     assert!(
         matches!(codec, InlineCodec::XboxAdpcm),
         "sniper fire.sound is xbox adpcm, got {codec:?}"
@@ -600,7 +601,7 @@ fn ce_inline_xbox_adpcm_extracts_and_decodes() {
     assert!(matches!(
         rows.first().map(|r| &r.kind),
         Some(RowKind::InlinePermutation {
-            codec: InlineCodec::XboxAdpcm,
+            codec: Some(InlineCodec::XboxAdpcm),
             ..
         })
     ));
