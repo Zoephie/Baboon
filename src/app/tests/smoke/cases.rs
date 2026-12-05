@@ -1279,7 +1279,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "overwrite_confirm",
             &["dialog:OverwriteConfirm"],
-            &["mods/overwrite_confirm.rs"],
+            &["ui_kit/window_header.rs"],
             container_kit,
             |h| {
                 h.app.dialogs.open(OverwriteConfirm {
@@ -1293,7 +1293,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "clear_stash_confirm",
             &["dialog:ClearStashConfirm"],
-            &["mods/clear_stash_confirm.rs"],
+            &["ui_kit/window_header.rs"],
             container_kit,
             |h| {
                 h.app.dialogs.open(ClearStashConfirm {
@@ -1388,7 +1388,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "exported_mod",
             &["dialog:ExportedMod"],
-            &["mods/exported_mod_window.rs"],
+            &["ui_kit/window_header.rs"],
             container_kit,
             |h| {
                 h.app.dialogs.open(ExportedMod {
