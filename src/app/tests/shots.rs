@@ -617,15 +617,9 @@ fn app_shots_of_the_model_preview() {
     };
     let (x, y) = click.split_once(',').expect("x,y");
     let target = egui::pos2(x.trim().parse().unwrap(), y.trim().parse().unwrap());
-    let button = |pressed| egui::Event::PointerButton {
-        pos: target,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
     h.frame(vec![pointer_at(target)]);
-    h.frame(vec![button(true)]);
-    h.frame(vec![button(false)]);
+    h.frame(vec![primary(target, true)]);
+    h.frame(vec![primary(target, false)]);
     for _ in 0..20 {
         h.frame(Vec::new());
         std::thread::sleep(Duration::from_millis(10));
@@ -684,14 +678,8 @@ fn app_shots_of_the_sound_players() {
             let parts: Vec<f32> = at.split(',').map(|part| part.trim().parse().unwrap()).collect();
             let at = egui::pos2(parts[0], parts[1]);
             h.frame(vec![pointer_at(at)]);
-            let button = |pressed| egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            h.frame(vec![button(true)]);
-            h.frame(vec![button(false)]);
+            h.frame(vec![primary(at, true)]);
+            h.frame(vec![primary(at, false)]);
             settle(&mut h);
             h.shoot(&dir.join(format!("clicked_{theme}.png")));
             h.frame(vec![egui::Event::Key {
@@ -887,7 +875,7 @@ fn app_shots_of_port_tags() {
                     .ctx
                     .memory(|memory| memory.area_rect(egui::Id::unique("port_tags")))
                     .expect("Port Tags is showing");
-                drag(&mut h, egui::pos2(window.center().x, window.bottom() - 1.0), egui::vec2(0.0, 260.0));
+                h.drag(egui::pos2(window.center().x, window.bottom() - 1.0), egui::vec2(0.0, 260.0));
                 h.idle(3);
                 // Open the biped and the weapon, so open and closed
                 // tags sit together.

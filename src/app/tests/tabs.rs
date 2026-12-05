@@ -1,7 +1,6 @@
 use super::*;
 use crate::app::shell::frame::pane_header::navigate_folder_browser;
 use crate::app::tests::typed_edits::CTRL;
-use crate::app::tests::typed_edits::click_point;
 use crate::app::tests::typed_edits::press_key;
 
 // A kit's tag tabs: pressing in a pane focuses its tag, a middle-click closes
@@ -29,13 +28,9 @@ pub(super) fn three_tabs() -> (Harness, Vec<String>) {
 /// Slide onto the first painting of `text` and press and release `button`
 /// on it, as [`Harness::click`] does with the primary button.
 fn press(h: &mut Harness, text: &str, button: egui::PointerButton) {
-    let target = h
-        .painted_rects
-        .iter()
-        .find(|(painted, _)| painted == text)
-        .map(|(_, rect)| rect.center())
-        .unwrap_or_else(|| panic!("{text:?} is not painted: {:?}", h.painted));
-    press_at(h, target, button);
+    let target = h.painted_rect(text).center();
+    h.press_at(target, button);
+    h.idle(4);
 }
 
 /// Press a tag tab, distinguishing its title from matching browser entries
@@ -51,24 +46,7 @@ fn press_tab(h: &mut Harness, text: &str, button: egui::PointerButton) {
         .find(|(painted, rect)| painted == text && tabs.iter().any(|tab| tab.contains(rect.center())))
         .map(|(_, rect)| rect.center())
         .unwrap_or_else(|| panic!("no tab {text:?} is painted: {:?}", h.painted));
-    press_at(h, target, button);
-}
-
-pub(super) fn press_at(h: &mut Harness, target: egui::Pos2, button: egui::PointerButton) {
-    let from = target - egui::vec2(30.0, 30.0);
-    for step in 1..=3 {
-        h.frame(vec![egui::Event::PointerMoved(
-            from + (target - from) * step as f32 / 3.0,
-        )]);
-    }
-    for pressed in [true, false] {
-        h.frame(vec![egui::Event::PointerButton {
-            pos: target,
-            button,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        }]);
-    }
+    h.press_at(target, button);
     h.idle(4);
 }
 
@@ -98,9 +76,9 @@ fn a_press_in_a_pane_focuses_its_tag() {
 fn tab_geometry_stays_fixed_when_a_document_becomes_dirty_and_clean_again() {
     let (mut h, keys) = three_tabs();
     let kit = h.app.model.kits[h.app.model.active].id;
-    let ids: Vec<_> = keys.iter().map(|key| h.app.views[kit].tag_tree.tiles.iter()
-        .find_map(|(id, tile)| matches!(tile, egui_tiles::Tile::Pane(open) if open == key)
-            .then(|| id.egui_id(crate::app::kits::tag_tree_id(kit)))).unwrap()).collect();
+    let ids: Vec<_> = keys.iter()
+        .map(|key| h.tag_tile(kit, key).egui_id(crate::app::kits::tag_tree_id(kit)))
+        .collect();
     let rects = |h: &Harness| ids.iter().map(|id| h.ctx.read_response(*id).expect("tab response").rect).collect::<Vec<_>>();
     let clean = rects(&h);
     for key in &keys {
@@ -120,39 +98,19 @@ fn split_page_gaps_and_browser_edges_remain_resizable() {
     h.app.views[kit].tag_tree = egui_tiles::Tree::new_horizontal(
         crate::app::kits::tag_tree_id(kit), keys[..2].to_vec());
     h.idle(4);
-    let page = |h: &Harness, key: &str| {
-        let tree = &h.app.views[kit].tag_tree;
-        tree.tiles.iter().find_map(|(id, tile)|
-            matches!(tile, egui_tiles::Tile::Pane(open) if open == key)
-                .then(|| tree.tiles.rect(*id)).flatten()).unwrap()
-    };
+    let page = |h: &Harness, key: &str| h.tag_page_rect(kit, key);
     let left = page(&h, &keys[0]);
     let right = page(&h, &keys[1]);
     assert!((right.left() - left.right() - 5.0).abs() < 0.1);
-    let drag = |h: &mut Harness, from: egui::Pos2, to: egui::Pos2| {
-        for _ in 0..3 { h.frame(vec![egui::Event::PointerMoved(from)]); }
-        h.frame(vec![egui::Event::PointerButton {
-            pos: from, button: egui::PointerButton::Primary, pressed: true,
-            modifiers: egui::Modifiers::NONE,
-        }]);
-        for step in 1..=3 {
-            h.frame(vec![egui::Event::PointerMoved(from.lerp(to, step as f32 / 3.0))]);
-        }
-        h.frame(vec![egui::Event::PointerButton {
-            pos: to, button: egui::PointerButton::Primary, pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        }]);
-        h.idle(4);
-    };
     let divider = egui::pos2((left.right() + right.left()) * 0.5, left.center().y);
-    drag(&mut h, divider, divider + egui::vec2(40.0, 0.0));
+    h.drag(divider, egui::vec2(40.0, 0.0));
     assert!(page(&h, &keys[0]).width() > left.width() + 25.0);
 
     // The browser sits left of the pages with a 5 point gap, its edge in
     // the middle; dragging that edge moves the pages over.
     let before = page(&h, &keys[0]);
     let edge = egui::pos2(before.left() - 2.5, before.center().y);
-    drag(&mut h, edge, edge + egui::vec2(40.0, 0.0));
+    h.drag(edge, egui::vec2(40.0, 0.0));
     let after = page(&h, &keys[0]);
     assert!(after.left() > before.left() + 25.0, "the browser edge resizes alongside its scroll area");
 }
@@ -161,21 +119,11 @@ fn split_page_gaps_and_browser_edges_remain_resizable() {
 fn dirty_tag_tabs_are_amber_and_inactive_neighbors_have_dividers() {
     let (mut h, keys) = three_tabs();
     h.app.model.kits[0].parsed_tags.get_mut(&keys[0]).unwrap().dirty.touch();
-    let mut output = None;
-    for _ in 0..2 {
-        output = Some(crate::app::run_ui_test(&h.ctx, egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
-            focused: true,
-            ..Default::default()
-        }, |ui| h.app.run_frame(ui)));
-    }
+    h.frame(Vec::new());
+    let shapes = h.frame_shapes();
     let kit = h.app.model.kits[0].id;
-    let tree = &h.app.views[kit].tag_tree;
-    let pane = tree.tiles.iter().find_map(|(id, tile)|
-        matches!(tile, egui_tiles::Tile::Pane(key) if key == &keys[0]).then_some(*id)).unwrap();
-    let tab = h.ctx.read_response(pane.egui_id(tree.id())).unwrap().rect;
+    let tab = h.tag_tab_rect(kit, &keys[0]);
     let amber = crate::app::browser::modified_text();
-    let shapes = output.unwrap().shapes;
     assert!(shapes.iter().any(|shape| matches!(&shape.shape,
         egui::Shape::Circle(circle) if circle.fill == amber && tab.contains(circle.center))), "dirty tabs have an amber dot");
     assert!(shapes.iter().any(|shape| matches!(&shape.shape,
@@ -190,19 +138,11 @@ fn dirty_tag_tabs_are_amber_and_inactive_neighbors_have_dividers() {
 #[test]
 fn tag_content_keeps_the_shared_bottom_gutter() {
     let (mut h, keys) = three_tabs();
-    let mut output = None;
-    for _ in 0..2 {
-        output = Some(crate::app::run_ui_test(&h.ctx, egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
-            focused: true,
-            ..Default::default()
-        }, |ui| h.app.run_frame(ui)));
-    }
+    h.frame(Vec::new());
+    let shapes = h.frame_shapes();
     let kit = h.app.model.kits[0].id;
-    let tree = &h.app.views[kit].tag_tree;
-    let page = tree.tiles.iter().find_map(|(id, tile)|
-        matches!(tile, egui_tiles::Tile::Pane(key) if key == &keys[2]).then(|| tree.tiles.rect(*id)).flatten()).unwrap();
-    let clip = output.unwrap().shapes.iter().find_map(|shape| match &shape.shape {
+    let page = h.tag_page_rect(kit, &keys[2]);
+    let clip = shapes.iter().find_map(|shape| match &shape.shape {
         egui::Shape::Text(text) if text.galley.text().starts_with("OBJECT") => Some(shape.clip_rect),
         _ => None,
     }).expect("the actual field group was painted");
@@ -213,9 +153,7 @@ fn tag_content_keeps_the_shared_bottom_gutter() {
 
 pub(super) fn home_group(h: &Harness) -> egui_tiles::TileId {
     let kit = h.app.model.kits[h.app.model.active].id;
-    let pane = h.app.kit_tree.tiles.iter().find_map(|(id, tile)|
-        matches!(tile, egui_tiles::Tile::Pane(open) if *open == kit).then_some(*id)).unwrap();
-    h.app.kit_tree.tiles.parent_of(pane).unwrap()
+    h.app.kit_tree.tiles.parent_of(h.kit_tile(kit)).unwrap()
 }
 #[test]
 fn regression_home_only_appears_in_the_primary_split() {
@@ -226,11 +164,8 @@ fn regression_home_only_appears_in_the_primary_split() {
     fixture::open_document(&mut h.app, "folder_00\\sub_00\\tag_003.biped", fixture::new_tag("biped"));
     h.app.kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("home_split_regression"), vec![left, right]);
     h.idle(4);
-    let pane_id = |h: &Harness, kit| h.app.kit_tree.tiles.iter().find_map(|(id, tile)| {
-        matches!(tile, egui_tiles::Tile::Pane(open) if *open == kit).then_some(*id)
-    }).unwrap();
-    let left_pane = pane_id(&h, left);
-    let right_pane = pane_id(&h, right);
+    let left_pane = h.kit_tile(left);
+    let right_pane = h.kit_tile(right);
     let left_group = h.app.kit_tree.tiles.parent_of(left_pane).unwrap();
     let right_group = h.app.kit_tree.tiles.parent_of(right_pane).unwrap();
     let left_rect = h.app.kit_tree.tiles.rect(left_group).unwrap();
@@ -238,11 +173,11 @@ fn regression_home_only_appears_in_the_primary_split() {
     assert!(h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(left_group)).is_some());
     assert!(h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(right_group)).is_none(),
         "only the top-left Editing Kit split has a Home tab");
-    click_point(&mut h, left_rect.min + egui::vec2(16.0, 13.0));
+    h.press_at(left_rect.min + egui::vec2(16.0, 13.0), egui::PointerButton::Primary);
     h.idle(4);
     assert!(h.painted.iter().any(|text| text == "tag_003.biped"),
         "opening Home on the left must keep the right-hand tag page visible");
-    let right_tab = h.ctx.read_response(right_pane.egui_id(h.app.kit_tree.id())).unwrap().rect;
+    let right_tab = h.kit_tab_rect(right);
     assert!(right_tab.left() >= right_rect.left(), "the other split's kit tabs must not move into the left tab bar");
     assert_eq!(h.app.kit_tree.tiles.rect(left_group), Some(left_rect));
     assert_eq!(h.app.kit_tree.tiles.rect(right_group), Some(right_rect));
@@ -261,7 +196,7 @@ fn home_tab_preserves_dirty_documents_and_split_layout_and_returns_to_the_kit() 
     let before = layout(&h);
     let root = h.app.views[kit].tag_tree.root();
     let home = h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(home_group(&h))).unwrap().rect.center();
-    click_point(&mut h, home);
+    h.press_at(home, egui::PointerButton::Primary);
     h.idle(4);
     assert!(h.app.shell.home_open);
     assert!(h.painted.iter().any(|text| text.contains("Open a tags folder")), "Home draws the welcome page");
@@ -277,11 +212,8 @@ fn home_tab_preserves_dirty_documents_and_split_layout_and_returns_to_the_kit() 
     h.idle(4);
     assert_eq!(open_tabs(&h), keys, "Ctrl+W on Home must not close the hidden tag");
     assert!(h.app.shell.home_open);
-    let tab_id = h.app.kit_tree.tiles.iter().find_map(|(id, tile)| {
-        matches!(tile, egui_tiles::Tile::Pane(id) if *id == kit).then_some(*id)
-    }).unwrap().egui_id(h.app.kit_tree.id());
-    let tab = h.ctx.read_response(tab_id).unwrap().rect.center();
-    click_point(&mut h, tab);
+    let tab = h.kit_tab_rect(kit).center();
+    h.press_at(tab, egui::PointerButton::Primary);
     h.idle(4);
     assert!(!h.app.shell.home_open);
     assert_eq!(h.app.views[kit].tag_tree.root(), root);
@@ -298,11 +230,7 @@ fn add_workspace_tab_follows_the_last_kit_and_opens_the_load_menu() {
     memory_kit(&mut h);
     h.app.focus_kit(0);
     h.idle(4);
-    let output = crate::app::run_ui_test(&h.ctx, egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
-        focused: true,
-        ..Default::default()
-    }, |ui| h.app.run_frame(ui));
+    let shapes = h.frame_shapes();
     let group = home_group(&h);
     let add = h.ctx.read_response(egui::Id::unique("workspace_add_tab").with(group)).unwrap().rect;
     let tree = &h.app.kit_tree;
@@ -313,12 +241,12 @@ fn add_workspace_tab_follows_the_last_kit_and_opens_the_load_menu() {
     let tab = h.ctx.read_response(last.egui_id(tree.id())).unwrap().rect;
     assert!((add.left() - tab.right()).abs() < 1.0, "Add follows the last kit, rather than the window edge");
     assert!((add.width() - 32.0).abs() < 1.0);
-    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+    assert!(shapes.iter().any(|shape| matches!(&shape.shape,
         egui::Shape::LineSegment { points, stroke } if stroke.color == grid_line()
             && (points[0].x - (add.left() - 0.5)).abs() < 0.1
             && points[0].x == points[1].x && points[0].y > add.top() && points[1].y < add.bottom())),
         "the last inactive kit is separated from Add");
-    click_point(&mut h, add.center());
+    h.press_at(add.center(), egui::PointerButton::Primary);
     h.idle(4);
     for label in ["Load Folder...", "Load Tag...", "Load Monolithic blob_index.dat...", "Recent"] {
         assert!(h.painted.iter().any(|text| text == label), "missing menu entry {label}");
@@ -336,18 +264,10 @@ fn loading_workspace_activates_its_kit_tab_instead_of_home() {
         h.app.apply_app_action(AppAction::ShowHome { group }, &h.ctx.clone());
         assert!(!h.app.open_kit_for(std::path::Path::new("C:/test-loading-kit")));
         h.idle(4);
-        let output = crate::app::run_ui_test(&h.ctx, egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
-            focused: true,
-            ..Default::default()
-        }, |ui| h.app.run_frame(ui));
+        let shapes = h.frame_shapes();
         let home = h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(home_group(&h))).unwrap().rect;
-        let kit = h.app.model.active_kit_id();
-        let tree = &h.app.kit_tree;
-        let pane = tree.tiles.iter().find_map(|(id, tile)|
-            matches!(tile, egui_tiles::Tile::Pane(open) if *open == kit).then_some(*id)).unwrap();
-        let tab = h.ctx.read_response(pane.egui_id(tree.id())).unwrap().rect;
-        let outlined = |rect: egui::Rect| output.shapes.iter().any(|shape| matches!(&shape.shape,
+        let tab = h.kit_tab_rect(h.app.model.active_kit_id());
+        let outlined = |rect: egui::Rect| shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Path(path) if path.points.len() > 10
                 && path.points.iter().all(|point| rect.contains(*point))));
         assert!(!outlined(home), "Home must not look active while a kit is loading");
@@ -445,7 +365,8 @@ fn folder_browser_footer_and_tab_menu_follow_its_current_folder() {
         "footer remains above global status"
     );
     let about_at = egui::pos2(footers[0].1.left() - 20.0, footers[0].1.center().y);
-    press_at(&mut h, about_at, egui::PointerButton::Primary);
+    h.press_at(about_at, egui::PointerButton::Primary);
+    h.idle(4);
     h.idle(4);
     let help = h
         .app

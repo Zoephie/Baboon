@@ -897,17 +897,8 @@ for width in [220.0, 720.0] {
     };
     let response = frame(&mut filter, Vec::new());
     let pos = egui::pos2(response.rect.right() - 10.0, response.rect.center().y);
-    let pointer = |pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: Default::default(),
-    };
-    frame(
-        &mut filter,
-        vec![egui::Event::PointerMoved(pos), pointer(true)],
-    );
-    let cleared = frame(&mut filter, vec![pointer(false)]);
+    frame(&mut filter, vec![egui::Event::PointerMoved(pos), primary(pos, true)]);
+    let cleared = frame(&mut filter, vec![primary(pos, false)]);
     assert!(filter.is_empty());
     assert!(cleared.changed(), "clearing must notify the filter cache");
     assert!(ctx.memory(|memory| memory.focused()).is_some());
@@ -963,15 +954,6 @@ fn frame(
     rect
 }
 
-fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    }
-}
-
 /// The reported interaction: grab the handle, drag it, let go. The window must
 /// not be rescaled until the release, however many frames the drag spans.
 #[test]
@@ -988,7 +970,7 @@ fn the_scale_is_applied_when_the_drag_ends_not_while_it_lasts() {
         &ctx,
         &mut pending,
         &mut live,
-        vec![button(start, true)],
+        vec![primary(start, true)],
         Some(start),
     );
 
@@ -1015,7 +997,7 @@ fn the_scale_is_applied_when_the_drag_ends_not_while_it_lasts() {
         &ctx,
         &mut pending,
         &mut live,
-        vec![button(end, false)],
+        vec![primary(end, false)],
         Some(end),
     );
     assert_eq!(
@@ -1043,14 +1025,14 @@ fn a_click_on_the_track_is_not_swallowed() {
         &ctx,
         &mut pending,
         &mut live,
-        vec![button(at, true)],
+        vec![primary(at, true)],
         Some(at),
     );
     frame(
         &ctx,
         &mut pending,
         &mut live,
-        vec![button(at, false)],
+        vec![primary(at, false)],
         Some(at),
     );
 

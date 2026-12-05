@@ -2,13 +2,7 @@ use super::*;
 
 /// Read the navigation control from a full application draw.
 fn navigation_button_rect(h: &mut Harness) -> egui::Rect {
-    h.time += 1.0 / 60.0;
-    let _ = crate::app::run_ui_test(&h.ctx, egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
-        time: Some(h.time),
-        focused: true,
-        ..Default::default()
-    }, |ui| h.app.run_frame(ui));
+    h.frame(Vec::new());
     let kit = h.app.model.kits[0].id;
     h.ctx.read_response(egui::Id::unique(("navigation_pane_toggle", kit.0)))
         .expect("navigation toggle remains available").rect
@@ -28,17 +22,7 @@ fn navigation_panel_rect(h: &mut Harness) -> egui::Rect {
 fn navigation_toggle_restores_width_and_survives_closing_all_tags() {
     let (mut h, keys) = three_tabs();
     let kit = h.app.model.kits[0].id;
-    let page = |h: &Harness| {
-        let tree = &h.app.views[kit].tag_tree;
-        tree.tiles
-            .iter()
-            .find_map(|(id, tile)| {
-                matches!(tile, egui_tiles::Tile::Pane(key) if key == &keys[2])
-                    .then(|| tree.tiles.rect(*id))
-                    .flatten()
-            })
-            .unwrap()
-    };
+    let page = |h: &Harness| h.tag_page_rect(kit, &keys[2]);
     let before = page(&h);
     let browser_rect = navigation_panel_rect(&mut h);
     let width = browser_rect.width();
@@ -47,7 +31,8 @@ fn navigation_toggle_restores_width_and_survives_closing_all_tags() {
         (toggle.left() - browser_rect.right() - 4.0).abs() < 1.0,
         "the main view contributes 4px to the shared 8px gutter"
     );
-    press_at(&mut h, toggle.center(), egui::PointerButton::Primary);
+    h.press_at(toggle.center(), egui::PointerButton::Primary);
+    h.idle(4);
     assert!(h.app.views[kit].navigation_hidden);
     h.idle(12);
     assert!(page(&h).width() > before.width() + 250.0);
@@ -56,7 +41,8 @@ fn navigation_toggle_restores_width_and_survives_closing_all_tags() {
         (toggle.left() - browser_rect.left() - 8.0).abs() < 1.0,
         "collapsed navigation leaves an 8px left gutter"
     );
-    press_at(&mut h, toggle.center(), egui::PointerButton::Primary);
+    h.press_at(toggle.center(), egui::PointerButton::Primary);
+    h.idle(4);
     assert!(!h.app.views[kit].navigation_hidden);
     h.idle(12);
     assert!((page(&h).width() - before.width()).abs() < 1.0);
@@ -98,12 +84,7 @@ fn navigation_toggle_restores_width_and_survives_closing_all_tags() {
 fn navigation_slide_has_intermediate_layout_and_restores_editor_width() {
     let (mut h, keys) = three_tabs();
     let kit = h.app.model.kits[0].id;
-    let page_width = |h: &Harness| {
-        let tree = &h.app.views[kit].tag_tree;
-        tree.tiles.iter().find_map(|(id, tile)|
-            matches!(tile, egui_tiles::Tile::Pane(key) if key == &keys[2])
-                .then(|| tree.tiles.rect(*id)).flatten()).unwrap().width()
-    };
+    let page_width = |h: &Harness| h.tag_page_rect(kit, &keys[2]).width();
     let expanded = page_width(&h);
     h.app.views[kit].navigation_hidden = true;
     h.frame(Vec::new());
@@ -146,7 +127,8 @@ fn navigation_view_menu_and_button_share_workspace_state() {
     }]);
     h.idle(4);
     let toggle = navigation_button_rect(&mut h);
-    press_at(&mut h, toggle.center(), egui::PointerButton::Primary);
+    h.press_at(toggle.center(), egui::PointerButton::Primary);
+    h.idle(4);
     assert!(!h.app.views[kit].navigation_hidden);
     h.app.views[kit].navigation_hidden = true;
     let other = h.app.add_kit();

@@ -128,9 +128,9 @@ fn ticking_leaves_port_tags_as_tall_as_it_was() {
     // As narrow as it goes, where the banner and footer wrap, and taller,
     // so the box has room to give rather than sitting at its least.
     let rect = window(&h);
-    drag(&mut h, egui::pos2(rect.right() - 1.0, rect.center().y), egui::vec2(-2000.0, 0.0));
+    h.drag(egui::pos2(rect.right() - 1.0, rect.center().y), egui::vec2(-2000.0, 0.0));
     let rect = window(&h);
-    drag(&mut h, egui::pos2(rect.center().x, rect.bottom() - 1.0), egui::vec2(0.0, 200.0));
+    h.drag(egui::pos2(rect.center().x, rect.bottom() - 1.0), egui::vec2(0.0, 200.0));
     h.idle(10);
     assert!(window(&h).width() < 500.0, "the window narrows");
     rounds(&mut h, "narrow");
@@ -245,12 +245,12 @@ fn port_tags_moves_by_its_header_and_keeps_its_height_when_widened() {
 
     // A drag in the body, away from any control, leaves it where it is.
     let body = egui::pos2(start.center().x, start.top() + 300.0);
-    drag(&mut h, body, egui::vec2(-60.0, 40.0));
+    h.drag(body, egui::vec2(-60.0, 40.0));
     assert_eq!(window(&h).min, start.min, "a body drag moved the window");
 
     // A drag on its header moves it.
     let header = egui::pos2(start.left() + 60.0, start.top() + 14.0);
-    drag(&mut h, header, egui::vec2(30.0, 20.0));
+    h.drag(header, egui::vec2(30.0, 20.0));
     let moved = window(&h);
     assert!(
         (moved.min - (start.min + egui::vec2(30.0, 20.0))).length() < 3.0,
@@ -261,7 +261,7 @@ fn port_tags_moves_by_its_header_and_keeps_its_height_when_widened() {
 
     // Made taller from its bottom edge, the boxes take the room.
     let bottom = egui::pos2(moved.center().x, moved.bottom() - 1.0);
-    drag(&mut h, bottom, egui::vec2(0.0, 150.0));
+    h.drag(bottom, egui::vec2(0.0, 150.0));
     let tall = window(&h);
     assert!(tall.height() > moved.height() + 100.0, "{moved:?} to {tall:?}");
 
@@ -269,7 +269,7 @@ fn port_tags_moves_by_its_header_and_keeps_its_height_when_widened() {
     for _ in 0..3 {
         let before = window(&h);
         let edge = egui::pos2(before.right() - 1.0, before.center().y);
-        drag(&mut h, edge, egui::vec2(20.0, 0.0));
+        h.drag(edge, egui::vec2(20.0, 0.0));
         let widened = window(&h);
         assert!(widened.width() > before.width() + 10.0, "{before:?} to {widened:?}");
         assert!(

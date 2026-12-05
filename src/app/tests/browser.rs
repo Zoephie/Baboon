@@ -56,8 +56,7 @@ fn clicking_a_group_opens_it() {
     let chevron = |h: &mut Harness, label: &str| {
         let rect = h.painted_rects.iter().find(|(t, _)| t == label).map(|(_, r)| *r).expect("label");
         let target = egui::pos2(rect.left() - 12.0, rect.center().y);
-        let press = |pressed| egui::Event::PointerButton { pos: target, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        for events in [vec![pointer_at(target)], vec![press(true)], vec![press(false)]] {
+        for events in [vec![pointer_at(target)], vec![primary(target, true)], vec![primary(target, false)]] {
             h.frame(events);
         }
         h.idle(30);

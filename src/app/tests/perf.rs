@@ -921,17 +921,7 @@ fn right_click(h: &mut Harness, text: &str) {
         .find(|(painted, _)| painted == text)
         .map(|(_, rect)| rect.center())
         .unwrap_or_else(|| panic!("{text:?} is not painted: {:?}", h.painted));
-    let button = |pressed| egui::Event::PointerButton {
-        pos: target,
-        button: egui::PointerButton::Secondary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    for step in 1..=3 {
-        h.frame(vec![pointer_at(target - egui::vec2(30.0, 30.0) * (3 - step) as f32 / 3.0)]);
-    }
-    h.frame(vec![button(true)]);
-    h.frame(vec![button(false)]);
+    h.press_at(target, egui::PointerButton::Secondary);
     h.idle(2);
 }
 

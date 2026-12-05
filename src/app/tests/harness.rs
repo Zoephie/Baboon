@@ -155,6 +155,23 @@ impl Harness {
 
     /// Run one whole application frame with `events`, timed.
     pub(super) fn frame(&mut self, events: Vec<egui::Event>) -> FrameSample {
+        self.run(events, false).0
+    }
+
+    /// [`Self::frame`] with no input, returning the shapes it painted, for a
+    /// check on what was drawn rather than on the text alone. The copy is
+    /// made outside the timed spans.
+    pub(super) fn frame_shapes(&mut self) -> Vec<egui::epaint::ClippedShape> {
+        self.run(Vec::new(), true).1
+    }
+
+    /// The frame both of the above run; `keep_shapes` copies the painted
+    /// shapes out before they are tessellated.
+    fn run(
+        &mut self,
+        events: Vec<egui::Event>,
+        keep_shapes: bool,
+    ) -> (FrameSample, Vec<egui::epaint::ClippedShape>) {
         self.time += 1.0 / 60.0;
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
@@ -197,6 +214,7 @@ impl Harness {
             })
             .collect();
         self.painted = self.painted_rects.iter().map(|(text, _)| text.clone()).collect();
+        let kept = if keep_shapes { output.shapes.clone() } else { Vec::new() };
         // Moved, as eframe hands them over, rather than copied.
         let shapes = std::mem::take(&mut output.shapes);
         let started = Instant::now();
@@ -208,11 +226,14 @@ impl Harness {
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
-        FrameSample {
-            run,
-            tessellate,
-            counters,
-        }
+        (
+            FrameSample {
+                run,
+                tessellate,
+                counters,
+            },
+            kept,
+        )
     }
 
     pub(super) fn idle(&mut self, frames: usize) {
@@ -223,6 +244,55 @@ impl Harness {
 
     pub(super) fn painted_contains(&self, needle: &str) -> bool {
         self.painted.iter().any(|text| text.contains(needle))
+    }
+
+    /// Where the first painting of exactly `text` sits, or a panic listing
+    /// what was painted.
+    pub(super) fn painted_rect(&self, text: &str) -> egui::Rect {
+        self.painted_rects
+            .iter()
+            .find(|(painted, _)| painted == text)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("{text:?} is not painted: {:?}", self.painted))
+    }
+
+    /// The tile of `kit`'s tag tree holding the tag `key`.
+    pub(super) fn tag_tile(&self, kit: KitId, key: &str) -> egui_tiles::TileId {
+        self.app.views[kit]
+            .tag_tree
+            .tiles
+            .iter()
+            .find_map(|(id, tile)| matches!(tile, egui_tiles::Tile::Pane(open) if open == key).then_some(*id))
+            .unwrap_or_else(|| panic!("{key:?} has no page in the kit's tag tree"))
+    }
+
+    /// The page `key` fills in `kit`'s tag tree, as last laid out.
+    pub(super) fn tag_page_rect(&self, kit: KitId, key: &str) -> egui::Rect {
+        let tile = self.tag_tile(kit, key);
+        self.app.views[kit].tag_tree.tiles.rect(tile).expect("the tag's page is laid out")
+    }
+
+    /// The tab of `key` in `kit`'s tag tree, as last drawn.
+    pub(super) fn tag_tab_rect(&self, kit: KitId, key: &str) -> egui::Rect {
+        let tree = &self.app.views[kit].tag_tree;
+        let id = self.tag_tile(kit, key).egui_id(tree.id());
+        self.ctx.read_response(id).expect("the tag's tab is drawn").rect
+    }
+
+    /// The tile of the workspace tree holding `kit`.
+    pub(super) fn kit_tile(&self, kit: KitId) -> egui_tiles::TileId {
+        self.app
+            .kit_tree
+            .tiles
+            .iter()
+            .find_map(|(id, tile)| matches!(tile, egui_tiles::Tile::Pane(open) if *open == kit).then_some(*id))
+            .expect("the kit has a tile in the workspace tree")
+    }
+
+    /// The workspace tab of `kit`, as last drawn.
+    pub(super) fn kit_tab_rect(&self, kit: KitId) -> egui::Rect {
+        let id = self.kit_tile(kit).egui_id(self.app.kit_tree.id());
+        self.ctx.read_response(id).expect("the kit's tab is drawn").rect
     }
 
     /// Slide onto the `nth` painting of exactly `text` over a few frames,
@@ -241,23 +311,46 @@ impl Harness {
 
     /// [`Self::click`], at `target`.
     pub(super) fn click_at(&mut self, target: egui::Pos2) -> Vec<egui::OutputCommand> {
-        let from = target - egui::vec2(30.0, 30.0);
-        let button = |pressed| egui::Event::PointerButton {
-            pos: target,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let mut steps: Vec<Vec<egui::Event>> = (1..=3)
-            .map(|step| vec![pointer_at(from + (target - from) * step as f32 / 3.0)])
-            .collect();
-        steps.extend([vec![button(true)], vec![button(false)], Vec::new()]);
+        let mut commands = self.press_at(target, egui::PointerButton::Primary);
+        self.frame(Vec::new());
+        commands.extend(self.commands.iter().cloned());
+        commands
+    }
+
+    /// Slide onto `target` over three frames, then press and release
+    /// `button` there, returning everything those frames asked the platform
+    /// to do.
+    pub(super) fn press_at(
+        &mut self,
+        target: egui::Pos2,
+        button: egui::PointerButton,
+    ) -> Vec<egui::OutputCommand> {
+        let mut steps = slide(target - egui::vec2(30.0, 30.0), target, 3);
+        steps.extend([
+            vec![pointer_button(target, button, true)],
+            vec![pointer_button(target, button, false)],
+        ]);
         let mut commands = Vec::new();
         for events in steps {
             self.frame(events);
             commands.extend(self.commands.iter().cloned());
         }
         commands
+    }
+
+    /// Hover `from` for three frames, press there, slide by `by` over four,
+    /// release, and let the app settle.
+    pub(super) fn drag(&mut self, from: egui::Pos2, by: egui::Vec2) {
+        let to = from + by;
+        for _ in 0..3 {
+            self.frame(vec![pointer_at(from)]);
+        }
+        self.frame(vec![primary(from, true)]);
+        for events in slide(from, to, 4) {
+            self.frame(events);
+        }
+        self.frame(vec![primary(to, false)]);
+        self.idle(4);
     }
 
     /// Click the chevron of the container titled `title`: its title is a

@@ -317,6 +317,30 @@ impl LooseKit {
     }
 }
 
+/// A press (`pressed`) or release of `button` at `pos`, with no modifiers:
+/// the event every pointer test builds.
+pub(in crate::app) fn pointer_button(
+    pos: egui::Pos2,
+    button: egui::PointerButton,
+    pressed: bool,
+) -> egui::Event {
+    egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE }
+}
+
+/// A primary-button press or release at `pos`.
+pub(in crate::app) fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    pointer_button(pos, egui::PointerButton::Primary, pressed)
+}
+
+/// The pointer sliding from `from` to `to` over `steps` frames, one move a
+/// frame and the last on `to`: egui only sees a widget hovered once the
+/// pointer has arrived over it on an earlier frame than the press.
+pub(in crate::app) fn slide(from: egui::Pos2, to: egui::Pos2, steps: usize) -> Vec<Vec<egui::Event>> {
+    (1..=steps)
+        .map(|step| vec![egui::Event::PointerMoved(from.lerp(to, step as f32 / steps as f32))])
+        .collect()
+}
+
 /// Input for one frame on a 1000x800 screen at `time`.
 pub(in crate::app) fn screen(events: Vec<egui::Event>, time: f64) -> egui::RawInput {
     egui::RawInput {
@@ -427,14 +451,8 @@ impl PromptDriver {
             let at = pos + egui::vec2(step, 0.0);
             pos = self.find(app, label, vec![egui::Event::PointerMoved(at)]);
         }
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        self.frame(app, vec![button(true)]);
-        self.frame(app, vec![button(false)]);
+        self.frame(app, vec![primary(pos, true)]);
+        self.frame(app, vec![primary(pos, false)]);
     }
 }
 
