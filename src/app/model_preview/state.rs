@@ -711,7 +711,7 @@ mod tests {
         let mut state = ModelPreviewState::loaded_empty_for_test("x.vehicle");
         let old = frame_of(&state);
         let source = super::super::snapshot::SnapshotSource {
-            frame: old.clone(),
+            frame: std::sync::Arc::new(old.clone()),
             points: eframe::egui::vec2(64.0, 64.0),
             pixels_per_point: 1.0,
             helpers: Vec::new(),
