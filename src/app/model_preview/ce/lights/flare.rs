@@ -3,9 +3,33 @@
 use super::super::super::TagReader;
 use super::light::CeReflection;
 use super::{
-    Image, OcclusionOffset, argb, elements, has_flag, has_flag_in_any, rgb_interpolation_flags,
+    Image, OcclusionOffset, argb, elements, has_flag, has_flag_in_any, RgbInterpolation,
 };
+use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction, ce_options};
 use std::sync::Arc;
+
+ce_options! {
+    /// A lens flare's `rotation function`, which
+    /// `lens_flare_evaluate_corona_rotation_function` turns its corona by.
+    pub(in crate::app::model_preview) enum CoronaRotation {
+        None = "none",
+        RotationA = "rotation A",
+        RotationB = "rotation B",
+        RotationTranslation = "rotation-translation",
+        Translation = "translation",
+    }
+}
+
+ce_options! {
+    /// A reflection's `brightness scaled by` (the `radius scaled by` list):
+    /// its number picks the scale `rasterizer_lens_flares_draw` works out.
+    pub(in crate::app::model_preview) enum BrightnessScale {
+        None = "none",
+        Rotation = "rotation",
+        RotationAndStrafing = "rotation and strafing",
+        DistanceFromCenter = "distance from center",
+    }
+}
 
 /// A `lens_flare` tag.
 #[derive(Debug, Clone)]
@@ -15,7 +39,7 @@ pub(crate) struct CeFlare {
     pub(super) fade: [f32; 2],
     pub(super) corona_scale: [f32; 2],
     /// `rotation function`, and its scale in radians.
-    pub(super) rotation_function: i128,
+    pub(super) rotation_function: CoronaRotation,
     pub(super) rotation_scale: f32,
     /// How big a patch `rasterizer_lens_flares_submit_occlusion_tests` tests.
     pub(crate) occlusion_radius: f32,
@@ -71,22 +95,18 @@ pub(super) fn read_flare(reader: &TagReader, path: &str) -> Option<CeFlare> {
             rotation: reflection.read_real("rotation offset").unwrap_or(0.0),
             radius: [radius.lower, radius.upper],
             brightness: [brightness.lower, brightness.upper],
-            brightness_scaled_by: reflection
-                .read_int_any("brightness scaled by")
-                .unwrap_or(0)
-                .max(0) as usize,
+            brightness_scaled_by: BrightnessScale::read(reflection, "brightness scaled by")
+                .unwrap_or_default(),
             tint: argb(reflection, "tint color"),
             lower: argb(reflection, "color lower bound"),
             upper: argb(reflection, "color upper bound"),
             // Its second `flags` field holds these.
-            interpolation: rgb_interpolation_flags(
-                has_flag_in_any(reflection, "flags", "interpolate color in hsv"),
-                has_flag_in_any(reflection, "flags", "...more colors"),
-            ),
-            animation_function: reflection
-                .read_int_any("animation function")
-                .unwrap_or(0)
-                .max(0) as usize,
+            interpolation: RgbInterpolation {
+                hsv: has_flag_in_any(reflection, "flags", "interpolate color in hsv"),
+                long_way: has_flag_in_any(reflection, "flags", "...more colors"),
+            },
+            animation_function: PeriodicFunction::read(reflection, "animation function")
+                .unwrap_or_default(),
             animation_period: reflection.read_real("animation period").unwrap_or(0.0),
             animation_phase: reflection.read_real("animation phase").unwrap_or(0.0),
         });
@@ -106,7 +126,7 @@ pub(super) fn read_flare(reader: &TagReader, path: &str) -> Option<CeFlare> {
                 .filter(|scale| *scale != 0.0)
                 .unwrap_or(1.0),
         ],
-        rotation_function: root.read_int_any("rotation function").unwrap_or(0),
+        rotation_function: CoronaRotation::read(root, "rotation function").unwrap_or_default(),
         // Tool's postprocess takes nothing, or a whole turn in degrees, for one.
         rotation_scale: match root.read_real("rotation function scale").unwrap_or(0.0) {
             scale if scale == 0.0 || scale == 360.0 => std::f32::consts::TAU,

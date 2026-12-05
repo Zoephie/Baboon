@@ -656,7 +656,7 @@ impl ModelGpuSlot {
                             pass.textures
                                 .iter()
                                 .map(|texture| {
-                                    let image = texture.image.as_ref()?;
+                                    let image = texture.bound_image()?;
                                     passes_shared.get(
                                         Arc::as_ptr(image) as usize,
                                         || Arc::clone(image),

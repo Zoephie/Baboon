@@ -16,7 +16,7 @@ use super::super::functions::FunctionValues;
 use super::super::functions::object_input;
 use super::super::materials::decode_image;
 use crate::app::model_preview::common::attached::attached;
-use crate::app::model_preview::common::color::rgb_interpolation_flags;
+use crate::app::model_preview::common::color::RgbInterpolation;
 use crate::app::model_preview::common::flares::FlareSprite;
 use crate::app::model_preview::common::flares::OcclusionOffset;
 use crate::app::model_preview::common::marker::MarkerFrame;

@@ -8,7 +8,7 @@ use super::place::{
 };
 use super::{
     Dx9Layer, Dx9Light, FunctionValues, H2EffectLight, Image, SamplerKind, UNSET, attached, cross,
-    decode_image, has_flag, posed_on, rgb_colors_interpolate, rgb_interpolation_flags,
+    decode_image, has_flag, posed_on, rgb_colors_interpolate, RgbInterpolation,
 };
 use blam_tags::{TagFunction, TagStruct};
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use std::sync::Arc;
 /// What `sub_8ED2A0` works a `light` out from, for the flare it submits.
 #[derive(Debug, Clone)]
 pub(in crate::app::model_preview::h2) struct H2Light {
-    pub(super) interpolation: i128,
+    pub(super) interpolation: RgbInterpolation,
     pub(super) size: [f32; 2],
     pub(super) specular: [[f32; 3]; 2],
     pub(super) diffuse: [[f32; 3]; 2],
@@ -159,10 +159,10 @@ pub(super) fn read_h2_light(
         .filter(|radius| *radius != 0.0);
     let saturate = |colors: [[f32; 3]; 2]| colors.map(|color| color.map(|c| c.clamp(0.0, 1.0)));
     let light = H2Light {
-        interpolation: rgb_interpolation_flags(
-            has_flag(root, "interpolation flags", "blend in hsv"),
-            has_flag(root, "interpolation flags", "...more colors"),
-        ),
+        interpolation: RgbInterpolation {
+            hsv: has_flag(root, "interpolation flags", "blend in hsv"),
+            long_way: has_flag(root, "interpolation flags", "...more colors"),
+        },
         size,
         specular: saturate(specular),
         diffuse: saturate(diffuse),

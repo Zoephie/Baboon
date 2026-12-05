@@ -1,6 +1,7 @@
 //! Halo CE's periodic functions: the tables the game builds once and evaluates by name.
 
 use super::{high16_times_inverse_65535, lcg_step};
+use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction};
 use std::sync::LazyLock;
 
 /// `periodic_functions_initialize`'s seed: every table comes out the same.
@@ -14,11 +15,8 @@ const PERIODIC_CYCLES: f32 = 28.0;
 
 const PERIODIC_RATE: f32 = 25.6;
 
-pub(super) const PERIODIC_ONE: usize = 0;
-
-pub(super) const PERIODIC_ZERO: usize = 1;
-
-const PERIODIC_SLIDES: [usize; 2] = [6, 7];
+const PERIODIC_SLIDES: [PeriodicFunction; 2] =
+    [PeriodicFunction::Slide, PeriodicFunction::SlideVariablePeriod];
 
 struct SeedRandom(u32);
 
@@ -49,7 +47,7 @@ fn variable_period_table(random: &mut SeedRandom) -> Vec<f32> {
 }
 
 /// `periodic_function_build_table`.
-fn periodic_table(function: usize, random: &mut SeedRandom) -> Vec<u8> {
+fn periodic_table(function: PeriodicFunction, random: &mut SeedRandom) -> Vec<u8> {
     use std::f32::consts::{PI, TAU};
     let x_table = variable_period_table(random);
     let wave = |x: f32| {
@@ -67,23 +65,23 @@ fn periodic_table(function: usize, random: &mut SeedRandom) -> Vec<u8> {
             let steady = index as f32 * (PERIODIC_CYCLES / PERIODIC_SAMPLES as f32);
             let varied = varied * PERIODIC_CYCLES;
             match function {
-                PERIODIC_ONE => 1.0,
-                PERIODIC_ZERO => 0.0,
-                2 => (steady * TAU).cos(),
-                3 => (varied * TAU).cos(),
-                4 => wave(steady),
-                5 => wave(varied),
-                6 => steady.fract(),
-                7 => varied.fract(),
-                8 => random.real(),
+                PeriodicFunction::One => 1.0,
+                PeriodicFunction::Zero => 0.0,
+                PeriodicFunction::Cosine => (steady * TAU).cos(),
+                PeriodicFunction::CosineVariablePeriod => (varied * TAU).cos(),
+                PeriodicFunction::DiagonalWave => wave(steady),
+                PeriodicFunction::DiagonalWaveVariablePeriod => wave(varied),
+                PeriodicFunction::Slide => steady.fract(),
+                PeriodicFunction::SlideVariablePeriod => varied.fract(),
+                PeriodicFunction::Noise => random.real(),
                 // Jitter takes wander's path through the game's table builder.
-                9 | 10 => {
+                PeriodicFunction::Jitter | PeriodicFunction::Wander => {
                     ((steady * 43.9823).cos() * (steady * PI / 2.0).sin()
                         + (steady * 25.132_742).cos() * (steady * 0.897_597_9).cos())
                         * 0.5
                         + (steady * PI).sin() * (steady * TAU).cos()
                 }
-                _ => varied.fract() * varied.fract(),
+                PeriodicFunction::Spark => varied.fract() * varied.fract(),
             }
         })
         .collect();
@@ -109,19 +107,18 @@ fn periodic_table(function: usize, random: &mut SeedRandom) -> Vec<u8> {
 
 static PERIODIC_TABLES: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
     let mut random = SeedRandom(PERIODIC_SEED);
-    (0..12)
-        .map(|function| periodic_table(function, &mut random))
+    PeriodicFunction::NAMED
+        .iter()
+        .map(|(function, _)| periodic_table(*function, &mut random))
         .collect()
 });
 
 /// `periodic_function_evaluate`.
-pub(in crate::app::model_preview) fn periodic_evaluate(function: usize, time: f32) -> f32 {
-    if function == PERIODIC_ONE {
+pub(in crate::app::model_preview) fn periodic_evaluate(function: PeriodicFunction, time: f32) -> f32 {
+    if function == PeriodicFunction::One {
         return 1.0;
     }
-    let Some(table) = PERIODIC_TABLES.get(function) else {
-        return 0.0;
-    };
+    let table = &PERIODIC_TABLES[function.number()];
     let position = time * PERIODIC_RATE;
     let blend = position.rem_euclid(1.0);
     let index = (position - blend) as i64 as usize & (PERIODIC_SAMPLES - 1);

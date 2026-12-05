@@ -518,8 +518,8 @@ fn a_halo_ce_permutation_picks_the_image_and_wraps() {
     let pass = |textures: &MaterialTextures| match textures.dx9_layers[Dx9Layer::Lightmap as usize]
         [0]
     .textures[0]
-        .image
-        .as_deref()
+        .bound_image()
+        .map(|image| &**image)
     {
         Some(Image::Flat(image)) => image.rgba.clone(),
         _ => panic!("no base map"),
@@ -701,7 +701,7 @@ fn every_h2_shader_takes_the_global_active_camo() {
     let brute = camo("objects\\characters\\brute\\shaders\\brute");
     assert_eq!(chief.len(), 1);
     assert_eq!(brute.len(), 1);
-    let bump = |passes: &[Dx9DrawPass]| match passes[0].textures[0].image.as_deref() {
+    let bump = |passes: &[Dx9DrawPass]| match passes[0].textures[0].bound_image().map(|image| &**image) {
         Some(Image::Flat(image)) => image.rgba.clone(),
         other => panic!("the bump should be a flat map: {other:?}"),
     };

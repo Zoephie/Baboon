@@ -14,6 +14,13 @@ pub(in crate::app::model_preview) struct Dx9Pipeline<G> {
     bloom_order: Option<Vec<usize>>,
 }
 
+impl<G> Dx9Pipeline<G> {
+    /// The game's own part, for what the view asks of it between frames.
+    pub(in crate::app::model_preview) fn game(&self) -> &G {
+        &self.game
+    }
+}
+
 impl<G: Dx9Game> GameRender for Dx9Pipeline<G> {
     fn begin(&mut self, frame: &ModelGpuFrame) {
         self.game.begin(frame);

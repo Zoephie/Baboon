@@ -39,6 +39,25 @@ struct CachedModelGlRenderer {
     notes: HashMap<u64, Vec<String>>,
 }
 
+/// Whether a played Halo CE event effect still ran in the slot drawing
+/// `geometry_id` when that slot's last frame stepped its effects. False with
+/// no renderer or no slot holding it: a frame that found none draws nothing.
+pub(super) fn model_gl_ce_events_running(geometry_id: u64) -> bool {
+    MODEL_GL_RENDERER.with(|cell| {
+        let cell = cell.borrow();
+        let Some(Ok(renderer)) = cell.as_ref().map(|cached| &cached.renderer) else {
+            return false;
+        };
+        renderer.core.slot_of(geometry_id).is_some_and(|slot| {
+            renderer
+                .games
+                .ce
+                .game()
+                .events_running(slot, renderer.core.slot_uploads(slot))
+        })
+    })
+}
+
 /// Why drawing `geometry_id` stopped, if it panicked.
 pub(super) fn model_gl_failure(geometry_id: u64) -> Option<String> {
     MODEL_GL_RENDERER.with(|cell| cell.borrow().as_ref()?.failed.get(&geometry_id).cloned())

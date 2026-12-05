@@ -151,7 +151,6 @@ impl RenderCore {
     }
 
     /// The slot holding `geometry_id`, if one does.
-    #[cfg(test)]
     pub(super) fn slot_of(&self, geometry_id: u64) -> Option<usize> {
         let index = self.slot_table.slot_of(geometry_id)?;
         (index < self.slots.len()).then_some(index)

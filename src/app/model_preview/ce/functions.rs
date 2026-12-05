@@ -12,23 +12,80 @@ use super::super::common::color::hsv_interpolate;
 use super::super::common::fields::has_flag;
 use super::super::common::time::TICKS_PER_SECOND;
 use super::super::functions::{ChangeColors, ChangePermutation};
-use super::shaders::{option_index, periodic_evaluate};
+use super::options::{CeOption, PeriodicFunction, TransitionFunction, ce_options};
+use super::shaders::periodic_evaluate;
+use super::transition::transition_evaluate;
 
 const INPUTS: [&str; 4] = ["A in", "B in", "C in", "D in"];
-/// `scale function by` and its like: nothing, four inputs, then four outputs.
-const SOURCES: [&str; 9] = [
-    "none", "A in", "B in", "C in", "D in", "A out", "B out", "C out", "D out",
-];
-const MAP_TO: [&str; 6] = [
-    "linear",
-    "early",
-    "very early",
-    "late",
-    "very late",
-    "cosine",
-];
-const BOUNDS_MODES: [&str; 3] = ["clip", "clip and normalize", "scale to fit"];
 const ACTIVATING_ABOVE: f32 = 0.0001;
+
+ce_options! {
+    /// `scale function by` and its like, as the `scale period by` list
+    /// names them: nothing, four inputs, then four outputs.
+    enum SourceOption {
+        None = "none",
+        AIn = "A in",
+        BIn = "B in",
+        CIn = "C in",
+        DIn = "D in",
+        AOut = "A out",
+        BOut = "B out",
+        COut = "C out",
+        DOut = "D out",
+    }
+}
+
+/// What a function reads to scale or add to its value: nothing, one of
+/// the object's inputs, or one of its outputs, each 0 to 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Source {
+    #[default]
+    None,
+    In(usize),
+    Out(usize),
+}
+
+impl Source {
+    fn read(block: TagStruct<'_>, field: &str) -> Self {
+        Self::of(SourceOption::read(block, field).unwrap_or_default())
+    }
+
+    fn of(option: SourceOption) -> Self {
+        match option.number() {
+            0 => Self::None,
+            number @ 1..=4 => Self::In(number - 1),
+            number => Self::Out(number - 5),
+        }
+    }
+}
+
+ce_options! {
+    /// A function's `bounds mode`.
+    enum BoundsMode {
+        Clip = "clip",
+        ClipAndNormalize = "clip and normalize",
+        ScaleToFit = "scale to fit",
+    }
+}
+
+/// The values a function's sources read: the object's inputs, and its
+/// outputs as worked out so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct SourceValues {
+    inputs: [f32; 4],
+    outputs: [f32; 4],
+}
+
+impl SourceValues {
+    /// What `source` reads, or none for no source.
+    fn get(&self, source: Source) -> Option<f32> {
+        match source {
+            Source::None => None,
+            Source::In(index) => Some(self.inputs[index]),
+            Source::Out(index) => Some(self.outputs[index]),
+        }
+    }
+}
 pub(super) const OUTPUTS: [&str; 4] = ["A out", "B out", "C out", "D out"];
 
 /// An input's value on an object at rest, as the `*_export_function_values`
@@ -61,19 +118,19 @@ pub(super) struct CeFunction {
     additive: bool,
     /// One over the period, which a 0 leaves at 1.
     rate: f32,
-    scale_period_by: usize,
-    function: usize,
-    scale_function_by: usize,
-    wobble_function: usize,
+    scale_period_by: Source,
+    function: PeriodicFunction,
+    scale_function_by: Source,
+    wobble_function: PeriodicFunction,
     wobble_rate: f32,
     wobble_magnitude: f32,
     square_threshold: f32,
     steps: i32,
     sawtooth: i32,
-    add: usize,
-    scale_result_by: usize,
-    map_to: usize,
-    bounds_mode: usize,
+    add: Source,
+    scale_result_by: Source,
+    map_to: TransitionFunction,
+    bounds_mode: BoundsMode,
     bounds: [f32; 2],
     scale_by: f32,
     pub(super) usage: String,
@@ -97,7 +154,7 @@ pub(in crate::app::model_preview) fn object_time(time: f32, owner: u8) -> f32 {
 
 impl CeFunction {
     fn read(block: TagStruct<'_>) -> Self {
-        let source = |field: &str| option_index(block, field, &SOURCES) as usize;
+        let source = |field: &str| Source::read(block, field);
         let bounds = match block.field("bounds").and_then(|field| field.value()) {
             Some(TagFieldData::FractionBounds(bounds)) => [bounds.lower, bounds.upper],
             _ => [0.0; 2],
@@ -113,13 +170,9 @@ impl CeFunction {
                 .filter(|period| *period > 0.0)
                 .map_or(1.0, |period| 1.0 / period),
             scale_period_by: source("scale period by"),
-            function: option_index(block, "function", &super::shaders::PERIODIC_FUNCTIONS) as usize,
+            function: PeriodicFunction::read(block, "function").unwrap_or_default(),
             scale_function_by: source("scale function by"),
-            wobble_function: option_index(
-                block,
-                "wobble function",
-                &super::shaders::PERIODIC_FUNCTIONS,
-            ) as usize,
+            wobble_function: PeriodicFunction::read(block, "wobble function").unwrap_or_default(),
             // Tool's postprocess (`sub_4A09A0`) leaves it be, and the game
             // multiplies the time by it.
             wobble_rate: real("wobble period"),
@@ -129,8 +182,8 @@ impl CeFunction {
             sawtooth: block.read_int_any("sawtooth count").unwrap_or(0) as i32,
             add: source("add"),
             scale_result_by: source("scale result by"),
-            map_to: option_index(block, "map to", &MAP_TO) as usize,
-            bounds_mode: option_index(block, "bounds mode", &BOUNDS_MODES) as usize,
+            map_to: TransitionFunction::read(block, "map to").unwrap_or_default(),
+            bounds_mode: BoundsMode::read(block, "bounds mode").unwrap_or_default(),
             // Tool's postprocess: bounds that meet become nothing to one.
             bounds: if bounds[0] == bounds[1] {
                 [0.0, 1.0]
@@ -143,22 +196,22 @@ impl CeFunction {
     }
 
     #[cfg(test)]
-    fn evaluate(&self, values: &[f32; 9], time: f32) -> f32 {
+    fn evaluate(&self, values: &SourceValues, time: f32) -> f32 {
         self.evaluate_active(values, time).0
     }
 
     /// `object_compute_function_values` for one function: its value, and
     /// whether it is on, which it stops being at its lower bound unless
     /// `always active`.
-    fn evaluate_active(&self, values: &[f32; 9], time: f32) -> (f32, bool) {
+    fn evaluate_active(&self, values: &SourceValues, time: f32) -> (f32, bool) {
         let [lower, upper] = self.bounds;
         let mut rate = self.rate;
-        if self.scale_period_by != 0 && values[self.scale_period_by] > 0.0 {
-            rate /= values[self.scale_period_by];
+        if let Some(scale) = values.get(self.scale_period_by).filter(|scale| *scale > 0.0) {
+            rate /= scale;
         }
         let mut value = periodic_evaluate(self.function, rate * time);
-        if self.scale_function_by != 0 {
-            value *= values[self.scale_function_by];
+        if let Some(scale) = values.get(self.scale_function_by) {
+            value *= scale;
         }
         if self.invert {
             value = 1.0 - value;
@@ -182,18 +235,18 @@ impl CeFunction {
         if self.sawtooth > 1 {
             value %= 1.0 / (self.sawtooth - 1) as f32;
         }
-        if self.add != 0 {
-            value = (value + values[self.add]).min(1.0);
+        if let Some(add) = values.get(self.add) {
+            value = (value + add).min(1.0);
         }
-        if self.scale_result_by != 0 {
-            value *= values[self.scale_result_by];
+        if let Some(scale) = values.get(self.scale_result_by) {
+            value *= scale;
         }
-        let mut value = super::transition::transition_evaluate(self.map_to as i32, value);
+        let mut value = transition_evaluate(self.map_to, value);
         if self.scale_by > 0.0 {
             value *= self.scale_by;
         }
         let mut active = true;
-        if self.bounds_mode == 2 {
+        if self.bounds_mode == BoundsMode::ScaleToFit {
             let value = (upper - lower) * value + lower;
             if value <= lower + ACTIVATING_ABOVE {
                 active = self.always_active;
@@ -205,7 +258,7 @@ impl CeFunction {
             active = self.always_active;
         }
         value = value.min(upper);
-        if self.bounds_mode == 1 {
+        if self.bounds_mode == BoundsMode::ClipAndNormalize {
             value = (value - lower) * inverse(upper - lower);
         }
         (value, active)
@@ -213,7 +266,7 @@ impl CeFunction {
 
     /// `evaluate`, and for an additive function what its ticks have added up
     /// to, taking the value as steady across them.
-    fn output(&self, values: &[f32; 9], time: f32) -> (f32, bool) {
+    fn output(&self, values: &SourceValues, time: f32) -> (f32, bool) {
         let (value, active) = self.evaluate_active(values, time);
         (
             if self.additive {
@@ -225,8 +278,8 @@ impl CeFunction {
         )
     }
 
-    /// The values it reads, as `SOURCES` numbers them.
-    fn sources(&self) -> [usize; 4] {
+    /// The values it reads.
+    fn sources(&self) -> [Source; 4] {
         [
             self.scale_period_by,
             self.scale_function_by,
@@ -236,8 +289,7 @@ impl CeFunction {
     }
 
     fn moves(&self) -> bool {
-        const STILL: [usize; 2] = [0, 1];
-        self.additive || !STILL.contains(&self.function) || self.wobble_magnitude != 0.0
+        self.additive || !self.function.is_constant() || self.wobble_magnitude != 0.0
     }
 }
 
@@ -261,8 +313,10 @@ impl CeObjectFunctions {
     /// a later one is read as it stood the tick before, which a still preview
     /// gets by working them out twice. A function the object lacks is off.
     pub(crate) fn outputs_active(&self, inputs: &[f32; 4], time: f32) -> ([f32; 4], [bool; 4]) {
-        let mut values = [0.0; 9];
-        values[1..5].copy_from_slice(inputs);
+        let mut values = SourceValues {
+            inputs: *inputs,
+            outputs: [0.0; 4],
+        };
         let mut active = [false; 4];
         for _ in 0..2 {
             for (index, function) in self.functions.iter().take(4).enumerate() {
@@ -272,11 +326,11 @@ impl CeObjectFunctions {
                 {
                     on = false;
                 }
-                values[5 + index] = value;
+                values.outputs[index] = value;
                 active[index] = on;
             }
         }
-        ([values[5], values[6], values[7], values[8]], active)
+        (values.outputs, active)
     }
 
     pub(crate) fn move_at_rest(&self) -> bool {
@@ -295,9 +349,9 @@ impl CeObjectFunctions {
                 }
                 for source in function.sources() {
                     match source {
-                        1..=4 => inputs[source - 1] = true,
-                        5..=8 => read[source - 5] = true,
-                        _ => {}
+                        Source::In(input) => inputs[input] = true,
+                        Source::Out(output) => read[output] = true,
+                        Source::None => {}
                     }
                 }
             }
@@ -540,24 +594,34 @@ mod tests {
         assert_ne!(rest(&monitor, 1.0)[2], rest(&monitor, 2.0)[2]);
     }
 
-    fn function(function: usize) -> CeFunction {
+    use PeriodicFunction::{One, Slide, Spark};
+
+    /// Values with the object's inputs at `inputs` and no outputs yet.
+    fn inputs(inputs: [f32; 4]) -> SourceValues {
+        SourceValues {
+            inputs,
+            outputs: [0.0; 4],
+        }
+    }
+
+    fn function(function: PeriodicFunction) -> CeFunction {
         CeFunction {
             invert: false,
             additive: false,
             rate: 1.0,
-            scale_period_by: 0,
+            scale_period_by: Source::None,
             function,
-            scale_function_by: 0,
-            wobble_function: 0,
+            scale_function_by: Source::None,
+            wobble_function: One,
             wobble_rate: 0.0,
             wobble_magnitude: 0.0,
             square_threshold: 0.0,
             steps: 0,
             sawtooth: 0,
-            add: 0,
-            scale_result_by: 0,
-            map_to: 0,
-            bounds_mode: 0,
+            add: Source::None,
+            scale_result_by: Source::None,
+            map_to: TransitionFunction::Linear,
+            bounds_mode: BoundsMode::Clip,
             bounds: [0.0, 1.0],
             scale_by: 0.0,
             usage: String::new(),
@@ -567,11 +631,20 @@ mod tests {
     }
 
     #[test]
+    fn a_source_option_names_an_input_or_an_output() {
+        assert_eq!(Source::of(SourceOption::None), Source::None);
+        assert_eq!(Source::of(SourceOption::AIn), Source::In(0));
+        assert_eq!(Source::of(SourceOption::DIn), Source::In(3));
+        assert_eq!(Source::of(SourceOption::AOut), Source::Out(0));
+        assert_eq!(Source::of(SourceOption::DOut), Source::Out(3));
+    }
+
+    #[test]
     fn a_shield_glow_rests_at_nothing_and_rises_with_its_input() {
         let glow = CeFunction {
-            scale_function_by: 1,
-            map_to: 2,
-            ..function(0)
+            scale_function_by: Source::In(0),
+            map_to: TransitionFunction::VeryEarly,
+            ..function(One)
         };
         let objects = CeObjectFunctions {
             functions: vec![glow],
@@ -588,8 +661,8 @@ mod tests {
     #[test]
     fn a_function_goes_off_at_its_lower_bound_or_with_the_one_it_names() {
         let input = CeFunction {
-            scale_function_by: 1,
-            ..function(0)
+            scale_function_by: Source::In(0),
+            ..function(One)
         };
         let lasting = CeFunction {
             always_active: true,
@@ -597,7 +670,7 @@ mod tests {
         };
         let follower = CeFunction {
             turn_off_with: Some(0),
-            ..function(0)
+            ..function(One)
         };
         let objects = CeObjectFunctions {
             functions: vec![input, lasting, follower],
@@ -611,10 +684,10 @@ mod tests {
 
     #[test]
     fn a_sawtooth_wraps_at_one_over_one_less_than_its_count() {
-        let values = [0.0, 0.7, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let values = inputs([0.7, 0.0, 0.0, 0.0]);
         let input = CeFunction {
-            scale_function_by: 1,
-            ..function(0)
+            scale_function_by: Source::In(0),
+            ..function(One)
         };
         let three = CeFunction {
             sawtooth: 3,
@@ -632,13 +705,13 @@ mod tests {
     #[test]
     fn a_later_function_can_read_an_earlier_output() {
         let first = CeFunction {
-            scale_function_by: 1,
-            ..function(0)
+            scale_function_by: Source::In(0),
+            ..function(One)
         };
         let second = CeFunction {
-            scale_function_by: 5,
+            scale_function_by: Source::Out(0),
             invert: true,
-            ..function(0)
+            ..function(One)
         };
         let objects = CeObjectFunctions {
             functions: vec![first, second],
@@ -649,10 +722,10 @@ mod tests {
 
     #[test]
     fn square_steps_and_normalized_bounds_shape_the_value() {
-        let values = [0.0, 0.7, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let values = inputs([0.7, 0.0, 0.0, 0.0]);
         let input = CeFunction {
-            scale_function_by: 1,
-            ..function(0)
+            scale_function_by: Source::In(0),
+            ..function(One)
         };
         let square = CeFunction {
             square_threshold: 0.5,
@@ -665,7 +738,7 @@ mod tests {
         };
         assert_eq!(steps.evaluate(&values, 0.0), 1.0);
         let normalized = CeFunction {
-            bounds_mode: 1,
+            bounds_mode: BoundsMode::ClipAndNormalize,
             bounds: [0.5, 1.0],
             ..input
         };
@@ -677,12 +750,12 @@ mod tests {
     #[test]
     fn a_blink_rests_shut_off_and_peaks_at_one() {
         let blink = CeFunction {
-            scale_function_by: 1,
-            bounds_mode: 1,
+            scale_function_by: Source::In(0),
+            bounds_mode: BoundsMode::ClipAndNormalize,
             bounds: [0.8, 1.0],
-            ..function(11)
+            ..function(Spark)
         };
-        let values = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let values = inputs([1.0, 0.0, 0.0, 0.0]);
         assert_eq!(blink.evaluate(&values, 0.0), 0.0);
         let top = (0..4000)
             .map(|step| blink.evaluate(&values, step as f32 * 0.01))
@@ -692,11 +765,11 @@ mod tests {
 
     #[test]
     fn an_additive_function_wraps_as_its_ticks_add_up() {
-        let values = [0.0, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let values = inputs([0.25, 0.0, 0.0, 0.0]);
         let adding = CeFunction {
             additive: true,
-            scale_function_by: 1,
-            ..function(0)
+            scale_function_by: Source::In(0),
+            ..function(One)
         };
         assert!((adding.output(&values, 1.0 / 30.0).0 - 0.25).abs() < 1e-4);
         assert!((adding.output(&values, 3.0 / 30.0).0 - 0.75).abs() < 1e-4);
@@ -704,7 +777,7 @@ mod tests {
         assert!(
             CeFunction {
                 additive: true,
-                ..function(0)
+                ..function(One)
             }
             .moves()
         );
@@ -725,16 +798,16 @@ mod tests {
     #[test]
     fn an_input_reaches_a_read_output_through_another_output() {
         let first = CeFunction {
-            scale_function_by: 2,
-            ..function(0)
+            scale_function_by: Source::In(1),
+            ..function(One)
         };
         let second = CeFunction {
-            add: 5,
-            ..function(0)
+            add: Source::Out(0),
+            ..function(One)
         };
         let third = CeFunction {
-            scale_result_by: 3,
-            ..function(0)
+            scale_result_by: Source::In(2),
+            ..function(One)
         };
         let objects = CeObjectFunctions {
             functions: vec![first, second, third],
@@ -754,12 +827,12 @@ mod tests {
     #[test]
     fn only_a_running_function_moves() {
         let objects = CeObjectFunctions {
-            functions: vec![function(0)],
+            functions: vec![function(One)],
             ..Default::default()
         };
         assert!(!objects.move_at_rest());
         let objects = CeObjectFunctions {
-            functions: vec![function(6)],
+            functions: vec![function(Slide)],
             ..Default::default()
         };
         assert!(objects.move_at_rest());
