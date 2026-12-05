@@ -209,6 +209,14 @@ impl FindHits {
         self.kit = kit;
     }
 
+    /// The matches, shared rather than copied: a snapshot that holds them
+    /// while they stay unchanged costs no copy, and a later write through
+    /// [`std::ops::DerefMut`] copies them once, for the writer, if this is
+    /// still held.
+    pub(in crate::app) fn shared(&self) -> std::sync::Arc<Vec<FindOccurrence>> {
+        self.list.clone()
+    }
+
     /// No matches; the old list is dropped, not copied to be emptied.
     pub(in crate::app) fn clear(&mut self) {
         self.set(None, Vec::new());

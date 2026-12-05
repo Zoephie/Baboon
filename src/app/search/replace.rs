@@ -6,13 +6,20 @@ use std::fmt::Write as _;
 /// What a locked-field confirmation agreed to. The documents are pinned by
 /// id and content stamp, which is what a real change moves; the kit's
 /// generation is not here, as an index refresh moves it without touching an
-/// open document and would refuse the confirmation for nothing.
+/// open document and would refuse the confirmation for nothing. The matches
+/// are pinned by their list's generation, which any write to the list moves,
+/// and the current match (a single Replace's), rather than by a copy of them.
 #[derive(PartialEq)]
 struct ReplaceApproval {
     kit: KitId,
     query: FindQuery,
     replacement: String,
-    hits: Vec<FindOccurrence>,
+    /// The generation of the Find results the replacement was worked out from.
+    results: u64,
+    /// The current match, which a single Replace replaces.
+    active: Option<usize>,
+    /// How many matches the replacement replaces.
+    hit_count: usize,
     documents: Vec<(String, u64, crate::core::document::ContentStamp)>,
     locked_fields: usize,
     all: bool,
@@ -29,7 +36,7 @@ impl Dialog for LockedReplaceConfirm {
             ui.set_width(420.0);
             ui.heading("Replace Normally Locked Fields?");
             ui.label(format!("This replacement includes {} normally locked field(s). Expert mode allows these fields to be edited. Replace {} matching occurrence(s)?",
-                self.approval.locked_fields, self.approval.hits.len()));
+                self.approval.locked_fields, self.approval.hit_count));
             ui.horizontal(|ui| {
                 confirm = ui.button(if self.approval.all { "Replace All" } else { "Replace" }).clicked();
                 cancel = ui.button("Cancel").clicked();
@@ -124,14 +131,16 @@ impl ReplaceDraft {
     }
 }
 
+/// The Find results on one side of a replacement, shared with the list they
+/// were taken from rather than copied.
 struct ReplaceMatches {
-    occurrences: Vec<FindOccurrence>,
+    occurrences: Arc<Vec<FindOccurrence>>,
     active: Option<usize>,
 }
 
 impl ReplaceMatches {
     fn capture(find: &FindDialogState) -> Arc<Self> {
-        Arc::new(Self { occurrences: find.occurrences.clone(), active: find.active })
+        Arc::new(Self { occurrences: find.occurrences.shared(), active: find.active })
     }
 }
 
@@ -175,10 +184,9 @@ impl Baboon {
             kit: kit.id,
             query: self.search.find.query(),
             replacement: "replacement".to_owned(),
-            hits: vec![FindOccurrence {
-                tag_key: "smoke".to_owned(), field_path: "locked".to_owned(),
-                kind: FindTargetKind::Value, text: "match".into(), range: 0..5,
-            }],
+            results: self.search.find.occurrences.generation(),
+            active: None,
+            hit_count: 1,
             documents: Vec::new(), locked_fields: 1, all,
         }});
     }
@@ -446,31 +454,51 @@ impl Baboon {
             ));
         }
         let total = hits.len();
-        let mut locked = std::collections::HashSet::new();
-        let mut checked = std::collections::HashSet::new();
-        let mut tags: Vec<&str> = Vec::new();
-        for hit in hits.iter().filter(|hit| hit.kind == FindTargetKind::Value) {
-            if !tags.contains(&hit.tag_key.as_str()) {
-                tags.push(&hit.tag_key);
+        // The hits in locked fields, by index, and how many fields those are:
+        // each field is asked once, keyed by the hit's own strings.
+        let mut locked_hits = std::collections::HashSet::new();
+        let mut locked_fields = 0;
+        {
+            let mut checked: HashMap<(&str, &str), bool> = HashMap::new();
+            let mut tags: Vec<&str> = Vec::new();
+            for hit in hits.iter().filter(|hit| hit.kind == FindTargetKind::Value) {
+                if !tags.contains(&hit.tag_key.as_str()) {
+                    tags.push(&hit.tag_key);
+                }
             }
-        }
-        for tag_key in tags {
-            let entry = self.model.entry_for_key(tag_key).cloned().ok_or("A matching tag is no longer open.")?;
-            let docs = self.def_docs_for_entry(index, &entry);
-            let doc = self.model.kits[index].parsed_tags.get(tag_key).ok_or("A matching tag is no longer open.")?;
-            let mut plans = FindPlans::new(docs.as_deref(), "", false, false);
-            for hit in hits.iter().filter(|hit| hit.kind == FindTargetKind::Value && hit.tag_key == tag_key) {
-                if !checked.insert((hit.tag_key.clone(), hit.field_path.clone())) { continue; }
-                if field_requires_expert(&doc.tag, &mut plans, &hit.field_path)? {
-                    locked.insert((hit.tag_key.clone(), hit.field_path.clone()));
+            for tag_key in tags {
+                let entry = self.model.entry_for_key(tag_key).cloned().ok_or("A matching tag is no longer open.")?;
+                let docs = self.def_docs_for_entry(index, &entry);
+                let doc = self.model.kits[index].parsed_tags.get(tag_key).ok_or("A matching tag is no longer open.")?;
+                let mut plans = FindPlans::new(docs.as_deref(), "", false, false);
+                for (hit_index, hit) in hits.iter().enumerate() {
+                    if hit.kind != FindTargetKind::Value || hit.tag_key != tag_key {
+                        continue;
+                    }
+                    let is_locked = match checked.entry((hit.tag_key.as_str(), hit.field_path.as_str())) {
+                        std::collections::hash_map::Entry::Occupied(known) => *known.get(),
+                        std::collections::hash_map::Entry::Vacant(slot) => {
+                            let is_locked = field_requires_expert(&doc.tag, &mut plans, &hit.field_path)?;
+                            locked_fields += usize::from(is_locked);
+                            *slot.insert(is_locked)
+                        }
+                    };
+                    if is_locked {
+                        locked_hits.insert(hit_index);
+                    }
                 }
             }
         }
         let skipped = if self.model.prefs.expert_mode { 0 } else {
-            hits.retain(|hit| !locked.contains(&(hit.tag_key.clone(), hit.field_path.clone())));
+            let mut hit_index = 0;
+            hits.retain(|_| {
+                let keep = !locked_hits.contains(&hit_index);
+                hit_index += 1;
+                keep
+            });
             total - hits.len()
         };
-        let notice = (skipped > 0).then(|| format!("{skipped} out of {total} matching occurrence(s) could not be replaced because Expert mode is off. These matches are in {} normally locked field(s). {} editable occurrence(s) replaced.", locked.len(), hits.len()));
+        let notice = (skipped > 0).then(|| format!("{skipped} out of {total} matching occurrence(s) could not be replaced because Expert mode is off. These matches are in {locked_fields} normally locked field(s). {} editable occurrence(s) replaced.", hits.len()));
         if hits.is_empty() {
             let message = notice.unwrap();
             self.search.find.replace_status = Some(message.clone());
@@ -486,15 +514,16 @@ impl Baboon {
             documents.push((hit.tag_key.clone(), doc.id, doc.content_stamp()));
         }
         let approval = ReplaceApproval { kit: self.model.active_kit_id(),
-            query: self.search.find.query(), replacement: self.search.find.replacement.clone(), hits: hits.clone(),
-            documents, locked_fields: locked.len(), all };
+            query: self.search.find.query(), replacement: self.search.find.replacement.clone(),
+            results: self.search.find.occurrences.generation(), active: if all { None } else { self.search.find.active },
+            hit_count: hits.len(), documents, locked_fields, all };
         if approved.is_some_and(|approved| approved != &approval) || (approved.is_some() && !self.model.prefs.expert_mode) {
             return Err("The search, replacement, or matching fields changed. Review the replacement again.".into());
         }
         let find = &self.search.find;
         let replacement = find.replacement.clone();
         let previous = find.active_occurrence().cloned();
-        let original_occurrences = find.occurrences.clone();
+        let original_occurrences = find.occurrences.shared();
         let next_order: Vec<_> = if all {
             Vec::new()
         } else {
@@ -661,7 +690,7 @@ impl Baboon {
             }
         }
         let kit = self.model.kits[index].id;
-        if self.model.prefs.expert_mode && !locked.is_empty() && approved.is_none() {
+        if self.model.prefs.expert_mode && locked_fields > 0 && approved.is_none() {
             self.dialogs.open(LockedReplaceConfirm { approval });
             return Ok(());
         }
@@ -713,6 +742,8 @@ impl Baboon {
         }
         // Preserve captured filter membership. Only retire processed matches
         // and shift the other original ranges; never run a new query here.
+        // The snapshots taken above share the list: it is copied here once.
+        let original_occurrences = Arc::unwrap_or_clone(original_occurrences);
         self.search.find.occurrences.set(self.search.find.occurrences.kit(), original_occurrences.into_iter().filter_map(|mut hit| {
             let identity = (hit.tag_key.clone(), hit.field_path.clone(), hit.kind);
             let Some(text) = updated_text.get(&identity) else { return Some(hit); };
@@ -864,7 +895,8 @@ impl Baboon {
         let expected_matches = if redo { &link.before } else { &link.after };
         let restore_matches = self.search.find.open && self.search.find.replace_mode
             && !self.search.find.replace_needs_refresh()
-            && *self.search.find.occurrences == expected_matches.occurrences
+            && (Arc::ptr_eq(&self.search.find.occurrences.shared(), &expected_matches.occurrences)
+                || *self.search.find.occurrences == *expected_matches.occurrences)
             && self.search.find.replace_run.as_ref().is_some_and(|run|
                 run.kit == kit.id && Arc::ptr_eq(&run.matching_cells, &link.capture)
                 && run.selected_tag.as_ref().is_none_or(|key| kit.selected_key.as_ref() == Some(key))
@@ -1285,7 +1317,7 @@ mod tests {
         app.replace_find_matches(true, &ctx);
         let confirm = app.dialogs.get::<LockedReplaceConfirm>().unwrap();
         assert_eq!(confirm.approval.locked_fields, 2);
-        assert_eq!(confirm.approval.hits.len(), 3);
+        assert_eq!(confirm.approval.hit_count, 3);
         assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
         assert!(!app.model.kits[0].parsed_tags[&key].journal.can_undo());
         app.confirm_locked_replace(&ctx);
@@ -1333,6 +1365,32 @@ mod tests {
         assert!(app.model.status.text().contains("changed"));
         assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
         assert!(!app.model.kits[0].parsed_tags[&key].journal.can_undo());
+    }
+
+    /// A single Replace's confirmation is for the match that was current:
+    /// once Find steps to another, even in another locked field and with the
+    /// same results, Confirm refuses rather than replace a match not shown.
+    #[test]
+    fn a_single_replace_confirmation_refuses_once_the_current_match_moves() {
+        let (mut app, _fixture, ctx, key) = locked_fields_fixture(true);
+        let before = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+        let locked: Vec<usize> = app
+            .search
+            .find
+            .occurrences
+            .iter()
+            .enumerate()
+            .filter(|(_, hit)| !hit.field_path.starts_with("don't draw over camera cosine angle"))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(locked.len(), 2, "two matches are in locked fields");
+        app.search.find.active = Some(locked[0]);
+        app.replace_find_matches(false, &ctx);
+        assert!(app.dialogs.get::<LockedReplaceConfirm>().is_some());
+        app.search.find.active = Some(locked[1]);
+        app.confirm_locked_replace(&ctx);
+        assert!(app.model.status.text().contains("changed"), "{}", app.model.status);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
     }
 
     #[test]
