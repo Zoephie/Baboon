@@ -10,6 +10,7 @@ use super::super::gen3::shaders::Gen3Value;
 use super::super::gl::buffer::slice_bytes;
 use super::instances::{INSTANCE_BYTES, InstanceLayout, PackedInstances, pack};
 use super::lod::{self, Block, LevelDraw};
+use super::super::common::lazy::Tried;
 use super::stipple::StippleWriter;
 use super::wind::WindClock;
 use super::{DecoratorSet, Placement};
@@ -167,9 +168,9 @@ pub(in crate::app::model_preview) struct DecoratorBuffers {
     /// The main program's `a_position`, `a_texcoord` and `a_normal`.
     locations: [Option<u32>; 3],
     /// What writes the stipple's pattern, made the first time a fade asks;
-    /// `Some(None)` once it has failed to link, so it is not tried again
-    /// every frame.
-    stipple: Option<Option<StippleWriter>>,
+    /// `Failed` once it has failed to link, so it is not tried again every
+    /// frame.
+    stipple: Tried<StippleWriter>,
     /// The wind, run on to the frame being drawn.
     wind: WindClock,
 }
@@ -229,10 +230,7 @@ impl DecoratorBuffers {
         if let (Some(detail), Some(stipple), true) =
             (&set.detail, &set.stipple, set.layout.fade && frame.camera.perspective > 0.0)
         {
-            if buffers.stipple.is_none() {
-                buffers.stipple = Some(unsafe { StippleWriter::new(gl) });
-            }
-            if let Some(Some(writer)) = &mut buffers.stipple {
+            if let Some(writer) = buffers.stipple.get_or_try(|| unsafe { StippleWriter::new(gl) }) {
                 let (test, _) = lod::stipple(detail.rule, 1.0, false);
                 unsafe { writer.write(gl, stipple, test.mask, frame.time) };
             }
@@ -250,7 +248,7 @@ impl DecoratorBuffers {
             gl.delete_vertex_array(self.vertex_array);
             gl.delete_buffer(self.vertex_buffer);
             gl.delete_buffer(self.instance_buffer);
-            if let Some(Some(stipple)) = self.stipple {
+            if let Some(stipple) = self.stipple.into_made() {
                 stipple.destroy(gl);
             }
         }
@@ -279,7 +277,7 @@ impl DecoratorBuffers {
                 blocks: Vec::new(),
                 layout: InstanceLayout::Halo3,
                 locations: [None; 3],
-                stipple: None,
+                stipple: Tried::Untried,
                 wind: WindClock::default(),
             })
         }
@@ -380,7 +378,7 @@ impl DecoratorBuffers {
         let detail = set.detail.as_ref().filter(|_| set.layout.fade).zip(eye);
         // A pattern only stands in the stencil when the writer linked; with
         // none, the levels draw whole rather than test a stencil never set.
-        let stippled = set.stipple.is_some() && matches!(self.stipple, Some(Some(_)));
+        let stippled = set.stipple.is_some() && self.stipple.is_made();
         let mut stenciled = false;
         unsafe {
             gl.bind_vertex_array(Some(self.vertex_array));

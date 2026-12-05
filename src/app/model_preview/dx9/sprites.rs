@@ -37,7 +37,7 @@ impl RenderCore {
             let Some(gen3) = self.sprite_state(gl, frame) else {
                 return;
             };
-            let Some(flares) = self.sprite_gl.as_ref().and_then(Option::as_ref) else {
+            let Some(flares) = self.sprite_gl.made() else {
                 return;
             };
             let uploaded = &mut self.slots[slot];
@@ -90,7 +90,7 @@ impl RenderCore {
         slot: usize,
     ) {
         unsafe {
-            let particle_gl = self.particle_gl.as_ref().and_then(Option::as_ref);
+            let particle_gl = self.particle_gl.made();
             let uploaded = &mut self.slots[slot];
             let view = camera_view_frame(&frame.camera);
             let bones = frame.bones.as_ref().map(|bones| bones.as_slice());

@@ -6,6 +6,7 @@
 use super::super::super::gen3::state::Gen3State;
 use super::super::render::H4Game;
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
+use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext};
 
 use super::super::super::gen3::shaders::Gen3Value;
@@ -93,11 +94,9 @@ impl H4Game {
             return;
         }
         unsafe {
-            let Some(flares) = core
-                .sprite_gl
-                .get_or_insert_with(|| link_sprite_gl(gl, core.program))
-                .take()
-            else {
+            let program = core.program;
+            core.sprite_gl.get_or_try(|| link_sprite_gl(gl, program));
+            let Some(flares) = core.sprite_gl.take_made() else {
                 return;
             };
             let camera = &frame.camera;
@@ -166,7 +165,7 @@ impl H4Game {
                     drawn.push((index, draws));
                 }
             }
-            core.sprite_gl = Some(Some(flares));
+            core.sprite_gl = Tried::Made(flares);
             gl.color_mask(true, true, true, false);
             gl.disable(glow::DEPTH_TEST);
             // Whether or not any flare draws, or its program links, the

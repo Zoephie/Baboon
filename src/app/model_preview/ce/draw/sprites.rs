@@ -9,6 +9,7 @@ use super::super::super::{
 };
 use super::effect_gl::{CE_EFFECT_FLOATS, CeEffectGl, ce_effect_gl};
 use crate::app::model_preview::ce;
+use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -505,7 +506,7 @@ pub(in crate::app::model_preview) fn ce_groups(
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app::model_preview) unsafe fn draw_ce_group(
     gl: &glow::Context,
-    effect_gl: &mut Option<Option<CeEffectGl>>,
+    effect_gl: &mut Tried<CeEffectGl>,
     main: glow::NativeProgram,
     flares: &SpriteGl,
     ce: &mut ce::slot::CeSlot,
@@ -523,10 +524,7 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_group(
         gl.active_texture(glow::TEXTURE0);
         match group.draw {
             CeGroupDraw::Sprites(sprites) => {
-                if let Some(effect_gl) = effect_gl
-                    .get_or_insert_with(|| ce_effect_gl(gl, main))
-                    .as_ref()
-                {
+                if let Some(effect_gl) = effect_gl.get_or_try(|| ce_effect_gl(gl, main)) {
                     draw_ce_sprites(gl, effect_gl, ce, camera, &sprites);
                 }
             }

@@ -14,6 +14,7 @@ pub(in crate::app::model_preview) mod fields;
 pub(in crate::app::model_preview) mod flares;
 pub(in crate::app::model_preview) mod geometry;
 pub(in crate::app::model_preview) mod image;
+pub(in crate::app::model_preview) mod lazy;
 pub(in crate::app::model_preview) mod marker;
 pub(in crate::app::model_preview) mod math;
 pub(in crate::app::model_preview) mod named_function;

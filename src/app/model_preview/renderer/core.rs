@@ -1,5 +1,6 @@
 //! The GPU core every game draws through: the slots, the main program and the shared frame steps.
 
+use super::super::common::lazy::Tried;
 use super::super::common::sprite_gl::SpriteGl;
 use super::super::dx9::draw::Dx9Gl;
 use super::super::gl::buffer::model_draw_range;
@@ -40,11 +41,11 @@ pub(in crate::app::model_preview) struct RenderCore {
     /// What a gen3 array sampler reads with nothing of its own.
     pub(in crate::app::model_preview) black_array: Option<glow::NativeTexture>,
     /// As `Dx9Gl::shadow_map`.
-    pub(in crate::app::model_preview) sprite_gl: Option<Option<SpriteGl>>,
+    pub(in crate::app::model_preview) sprite_gl: Tried<SpriteGl>,
     /// As `Dx9Gl::shadow_map`.
-    pub(in crate::app::model_preview) particle_gl: Option<Option<ParticleGl>>,
+    pub(in crate::app::model_preview) particle_gl: Tried<ParticleGl>,
     /// As `Dx9Gl::shadow_map`.
-    pub(in crate::app::model_preview) cheap_gl: Option<Option<CheapGl>>,
+    pub(in crate::app::model_preview) cheap_gl: Tried<CheapGl>,
     /// Particles step once a frame, however many calls draw them.
     pub(in crate::app::model_preview) sprites_advanced: bool,
     /// Halo 2's `target_particle_distortion`, copied from the frame.
@@ -201,15 +202,15 @@ impl RenderCore {
                 gen3_supported: !version.is_embedded && (version.major, version.minor) >= (4, 1),
                 black_flat,
                 black_array,
-                sprite_gl: None,
+                sprite_gl: Tried::Untried,
                 shaders_supported: pass_context_supported(
                     version.major,
                     version.minor,
                     version.is_embedded,
                 ),
                 black_cube: upload_black_cube(gl),
-                particle_gl: None,
-                cheap_gl: None,
+                particle_gl: Tried::Untried,
+                cheap_gl: Tried::Untried,
                 sprites_advanced: false,
                 distortion_copy: None,
                 black_volume: upload_solid_volume(gl, glow::TEXTURE_3D, [0, 0, 0, 255]),

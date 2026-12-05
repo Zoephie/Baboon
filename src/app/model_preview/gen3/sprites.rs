@@ -4,6 +4,7 @@
 //! particles and the lens flares.
 
 use super::state::Gen3State;
+use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
 
 use super::super::super::effects::EffectOnsets;
@@ -63,7 +64,7 @@ impl Gen3State {
             let Some(gen3) = core.begin_sprites(gl, frame, slot) else {
                 return;
             };
-            let Some(flares) = core.sprite_gl.as_ref().and_then(Option::as_ref) else {
+            let Some(flares) = core.sprite_gl.made() else {
                 return;
             };
             let uploaded = &mut core.slots[slot];
@@ -72,7 +73,7 @@ impl Gen3State {
                 gl,
                 frame,
                 flares,
-                particle_gl: core.particle_gl.as_ref().and_then(Option::as_ref),
+                particle_gl: core.particle_gl.made(),
                 no_map: core.black_flat,
                 // What Reach's area screen effects do to the sprites' exposure.
                 stops: self.stops,
@@ -516,7 +517,7 @@ impl SpritePass<'_> {
         &self,
         game: &dyn Gen3Game,
         uploaded: &mut ModelGpuSlot,
-        cheap_gl: &mut Option<Option<CheapGl>>,
+        cheap_gl: &mut Tried<CheapGl>,
         program: glow::NativeProgram,
     ) {
         let (gl, frame, camera) = (self.gl, self.frame, self.camera);
@@ -527,10 +528,7 @@ impl SpritePass<'_> {
             return;
         };
         unsafe {
-            let Some(cheap) = cheap_gl
-                .get_or_insert_with(|| link_cheap_gl(gl, program))
-                .as_mut()
-            else {
+            let Some(cheap) = cheap_gl.get_or_try(|| link_cheap_gl(gl, program)) else {
                 return;
             };
             let mut stream = std::mem::take(&mut cheap.stream);

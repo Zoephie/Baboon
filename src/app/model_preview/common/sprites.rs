@@ -32,12 +32,10 @@ impl RenderCore {
         slot: usize,
     ) -> Option<bool> {
         unsafe {
-            self.sprite_gl
-                .get_or_insert_with(|| link_sprite_gl(gl, self.program))
-                .as_ref()?;
+            let program = self.program;
+            self.sprite_gl.get_or_try(|| link_sprite_gl(gl, program))?;
             if frame.preview.any_feature(|list| list.draws_particles()) {
-                self.particle_gl
-                    .get_or_insert_with(|| gen3_particle_gl(gl, self.program));
+                self.particle_gl.get_or_try(|| gen3_particle_gl(gl, program));
             }
             self.slots[slot].sync_sprite_textures(gl, frame);
             self.sprite_state(gl, frame)
@@ -55,7 +53,7 @@ impl RenderCore {
     ) -> Option<bool> {
         unsafe {
             let gen3 = self.gen3_draws(frame);
-            let flares = self.sprite_gl.as_ref()?.as_ref()?;
+            let flares = self.sprite_gl.made()?;
             sprite_program_state(flares).apply(gl);
             gl.uniform_1_i32(flares.map.as_ref(), 0);
             sprite_blending_state(gen3).apply(gl);
