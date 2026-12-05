@@ -180,11 +180,22 @@ impl Baboon {
             // here would repeat O(all tags) work while blocking the UI.
         }
         if done.moved {
-            let moved_folders: Vec<_> = if done.moved_folders.is_empty() {done.moved_folder.iter().collect()}else{done.moved_folders.iter().collect()};
-            self.remap_favorites_for_folders(kit_index,&done.old_to_new_keys,&moved_folders.iter().map(|(from,to)|(from.as_path(),to.as_path())).collect::<Vec<_>>());
-            for (from,to) in &moved_folders {
-                let kit_id=self.model.kits[kit_index].id;
-                self.views[kit_id].browser.remap_folder_browser_paths(from,to);
+            let moved_folders: Vec<_> = if done.moved_folders.is_empty() {
+                done.moved_folder.iter().collect()
+            } else {
+                done.moved_folders.iter().collect()
+            };
+            self.remap_favorites_for_folders(
+                kit_index,
+                &done.old_to_new_keys,
+                &moved_folders
+                    .iter()
+                    .map(|(from, to)| (from.as_path(), to.as_path()))
+                    .collect::<Vec<_>>(),
+            );
+            let kit_id = self.model.kits[kit_index].id;
+            for (from, to) in &moved_folders {
+                self.views[kit_id].browser.remap_folder_browser_paths(from, to);
             }
             self.kit_and_view(kit_index).remap_tag_keys(&done.old_to_new_keys);
             // Keywords are filed by tag key: they move with the tags, and a
@@ -234,8 +245,19 @@ impl Baboon {
             pane.filter_cache = FilterCache::default();
             pane.date_cache = FolderDateCache::default();
         }
-        let open_tags: Vec<_> = kit.open_tabs.iter().filter(|key| kit.source.as_ref().is_some_and(|source| source.entry_for_key(key).is_some())).cloned().collect();
-        for key in open_tags { self.load_tag_in(kit_index, key, &ctx.clone(), true); }
+        let open_tags: Vec<_> = kit
+            .open_tabs
+            .iter()
+            .filter(|key| {
+                kit.source
+                    .as_ref()
+                    .is_some_and(|source| source.entry_for_key(key).is_some())
+            })
+            .cloned()
+            .collect();
+        for key in open_tags {
+            self.load_tag_in(kit_index, key, &ctx.clone(), true);
+        }
         self.kit_tools.terminal
             .lines
             .extend(done.lines.into_iter().map(TerminalLineEntry::new));
