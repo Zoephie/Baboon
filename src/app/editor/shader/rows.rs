@@ -231,7 +231,7 @@ pub(in crate::app) fn constant_function_hex(v: f32) -> String {
     blob[1] = FunctionFlags::GPU;
     blob[4..8].copy_from_slice(&v.to_le_bytes());
     blob[8..12].copy_from_slice(&v.to_le_bytes());
-    blob.iter().map(|b| format!("{b:02x}")).collect()
+    crate::core::document::value::encode_hex(&blob)
 }
 
 /// Halo 2 constant-scalar bytes for `value`. An existing scalar constant is
@@ -321,13 +321,13 @@ pub(in crate::app) fn constant_color_function_hex(r: f32, g: f32, b: f32, a: f32
     blob[0] = 1; // FunctionType::Constant
     blob[1] = FunctionFlags::GPU;
     blob[2] = 1; // ColorGraphType::OneColor
-    let a8 = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let r8 = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let g8 = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let b8 = (b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let a8 = crate::app::editor::material::float_channel_to_u8(a);
+    let r8 = crate::app::editor::material::float_channel_to_u8(r);
+    let g8 = crate::app::editor::material::float_channel_to_u8(g);
+    let b8 = crate::app::editor::material::float_channel_to_u8(b);
     let argb = ((a8 as u32) << 24) | ((r8 as u32) << 16) | ((g8 as u32) << 8) | (b8 as u32);
     blob[4..8].copy_from_slice(&argb.to_le_bytes());
-    blob.iter().map(|b| format!("{b:02x}")).collect()
+    crate::core::document::value::encode_hex(&blob)
 }
 
 /// The optional bitmap-transform output types, in Guerilla `sub_140651C30` order.

@@ -64,25 +64,15 @@ pub(in crate::app) fn cached_render_method_definition(
     reference: &str,
     cache: &mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
 ) -> Option<Arc<RenderMethodDefinition>> {
-    if reference.is_empty() {
-        return None;
-    }
-    let key = format!("rmdf:{reference}");
-    if let Some(cached) = cache.get(&key) {
-        return cached.clone();
-    }
-    let parsed =
-        load_referenced_tag_from_source(source, reference, "render_method_definition", *b"rmdf")
-            .ok()
-            // A definition that cannot be read degrades to `None`, which is the
-            // raw-field fallback. It no longer needs a panic to get there: an
-            // `rmop`/`rmdf` from a custom kit naming an option this build has no
-            // variant for used to be caught here, because blam-tags' enum resolver
-            // panicked on the name (engine E01c-02); the resolver returns `None`
-            // and the reader defaults now.
-            .and_then(|tag| RenderMethodDefinition::from_tag(&tag).ok().map(Arc::new));
-    cache.insert(key, parsed.clone());
-    parsed
+    // A definition that cannot be read degrades to `None`, which is the
+    // raw-field fallback. It no longer needs a panic to get there: an
+    // `rmop`/`rmdf` from a custom kit naming an option this build has no
+    // variant for used to be caught here, because blam-tags' enum resolver
+    // panicked on the name (engine E01c-02); the resolver returns `None`
+    // and the reader defaults now.
+    cached_render_method_tag(source, reference, "render_method_definition", *b"rmdf", cache, |tag| {
+        RenderMethodDefinition::from_tag(tag).ok()
+    })
 }
 
 pub(in crate::app) fn cached_render_method_option(
@@ -90,20 +80,35 @@ pub(in crate::app) fn cached_render_method_option(
     reference: &str,
     cache: &mut HashMap<String, Option<Arc<RenderMethodOption>>>,
 ) -> Option<Arc<RenderMethodOption>> {
+    // As for the definition above: an rmop naming an option this build has
+    // no variant for reads with that field defaulted, so "section omitted"
+    // comes from `ok()`, not from a caught panic.
+    cached_render_method_tag(source, reference, "render_method_option", *b"rmop", cache, |tag| {
+        RenderMethodOption::from_tag(tag).ok()
+    })
+}
+
+/// The tag `reference` names in `group`, parsed once by `parse` and cached
+/// under `"{fourcc}:{reference}"`; a tag that cannot be read or parsed is
+/// cached as `None`.
+fn cached_render_method_tag<T>(
+    source: &TagSource,
+    reference: &str,
+    group: &str,
+    fourcc: [u8; 4],
+    cache: &mut HashMap<String, Option<Arc<T>>>,
+    parse: impl FnOnce(&TagFile) -> Option<T>,
+) -> Option<Arc<T>> {
     if reference.is_empty() {
         return None;
     }
-    let key = format!("rmop:{reference}");
+    let key = format!("{}:{reference}", String::from_utf8_lossy(&fourcc));
     if let Some(cached) = cache.get(&key) {
         return cached.clone();
     }
-    let parsed =
-        load_referenced_tag_from_source(source, reference, "render_method_option", *b"rmop")
-            .ok()
-            // As for the definition above: an rmop naming an option this build has
-            // no variant for reads with that field defaulted, so "section omitted"
-            // comes from `ok()`, not from a caught panic.
-            .and_then(|tag| RenderMethodOption::from_tag(&tag).ok().map(Arc::new));
+    let parsed = load_referenced_tag_from_source(source, reference, group, fourcc)
+        .ok()
+        .and_then(|tag| parse(&tag).map(Arc::new));
     cache.insert(key, parsed.clone());
     parsed
 }
