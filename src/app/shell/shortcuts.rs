@@ -35,8 +35,41 @@ pub(in crate::app) struct ShortcutKit<'a> {
     pub key: &'a str,
 }
 
+/// The shortcuts every kit starts with, stored in the prefs under
+/// [`Builtin::key`]. A key no variant names is not a built-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Builtin {
+    /// Baboon's own Git Review window: always shown, never edited.
+    GitReview,
+    TagTest,
+    Sapien,
+}
+
+impl Builtin {
+    /// In the order a kit first lists them.
+    pub(in crate::app) const ALL: [Self; 3] = [Self::GitReview, Self::TagTest, Self::Sapien];
+
+    /// The key the prefs store this shortcut under.
+    pub(in crate::app) const fn key(self) -> &'static str {
+        match self {
+            Self::GitReview => "builtin:git_review",
+            Self::TagTest => "builtin:tag_test",
+            Self::Sapien => "builtin:sapien",
+        }
+    }
+
+    pub(in crate::app) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|builtin| builtin.key() == key)
+    }
+
+    /// Whether `key` is this built-in.
+    pub(in crate::app) fn is(self, key: &str) -> bool {
+        key == self.key()
+    }
+}
+
 fn editable_builtin(key: &str) -> bool {
-    matches!(key, "builtin:tag_test" | "builtin:sapien")
+    matches!(Builtin::from_key(key), Some(Builtin::TagTest | Builtin::Sapien))
 }
 
 fn builtin_override<'a>(prefs: &'a GuiPrefs, kit: &str, key: &str) -> Option<&'a AppShortcut> {
@@ -143,9 +176,9 @@ fn existing_shortcut_kits(prefs: &GuiPrefs, kit: &str, open_kits: &[String]) -> 
 }
 
 pub(in crate::app) fn shortcut_keys(prefs: &GuiPrefs, kit: &str) -> Vec<String> {
-    let available: Vec<String> = ["builtin:git_review", "builtin:tag_test", "builtin:sapien"]
+    let available: Vec<String> = Builtin::ALL
         .into_iter()
-        .map(str::to_owned)
+        .map(|builtin| builtin.key().to_owned())
         .chain(
             prefs
                 .app_shortcuts
@@ -164,7 +197,7 @@ pub(in crate::app) fn shortcut_keys(prefs: &GuiPrefs, kit: &str) -> Vec<String> 
     let mut keys = Vec::new();
     for key in order.iter().chain(available.iter()) {
         if available.contains(key)
-            && (key == "builtin:git_review" || !hidden.contains(key))
+            && (Builtin::GitReview.is(key) || !hidden.contains(key))
             && !keys.contains(key)
         {
             keys.push(key.clone());
@@ -199,7 +232,7 @@ fn reorder_shortcut(prefs: &mut GuiPrefs, kit: &str, source: &str, target: &str,
 }
 
 fn remove_shortcut(prefs: &mut GuiPrefs, kit: &str, key: &str) {
-    if key == "builtin:git_review" {
+    if Builtin::GitReview.is(key) {
         return;
     }
     if editable_builtin(key) {
@@ -232,10 +265,11 @@ pub(in crate::app) fn builtin_shortcut(
     root: Option<&Path>,
     tag_test: &str,
 ) -> AppShortcut {
-    let (name, exe) = match key {
-        "builtin:git_review" => ("Git Review", None),
-        "builtin:tag_test" => ("Tag Test", Some(tag_test)),
-        _ => ("Sapien", Some("sapien.exe")),
+    let (name, exe) = match Builtin::from_key(key) {
+        Some(Builtin::GitReview) => ("Git Review", None),
+        Some(Builtin::TagTest) => ("Tag Test", Some(tag_test)),
+        // A key that names no built-in is drawn as Sapien, as it always was.
+        Some(Builtin::Sapien) | None => ("Sapien", Some("sapien.exe")),
     };
     let path = root
         .zip(exe)
@@ -266,7 +300,7 @@ fn save_shortcut(
 ) {
     app.kit = (!global).then(|| kit.to_owned());
     if let Some(key) = editing {
-        if key == "builtin:git_review" {
+        if Builtin::GitReview.is(key) {
             return;
         }
         if editable_builtin(key) {
@@ -464,7 +498,7 @@ pub(in crate::app) fn shortcut_interactions(
             let kit = kit.to_owned();
             cx.edit_prefs(move |prefs| reorder_shortcut(prefs, &kit, &source, &target, after));
         }
-    if key == "builtin:git_review" {
+    if Builtin::GitReview.is(key) {
         return;
     }
     response.context_menu(|ui| {
@@ -683,7 +717,7 @@ impl AddShortcutDialog {
             return Err("Enter an app name.".to_owned());
         }
         let path = PathBuf::from(self.path.trim().trim_matches('"'));
-        let internal = self.editing.as_deref() == Some("builtin:git_review");
+        let internal = self.editing.as_deref().is_some_and(|key| Builtin::GitReview.is(key));
         if !internal {
             crate::core::app_shortcut::validate_app_path(&path)?;
         }
@@ -711,7 +745,7 @@ impl Dialog for AddShortcutDialog {
         let mut save = false;
         let mut remove = false;
         let editing = self.editing.is_some();
-        let internal = self.editing.as_deref() == Some("builtin:git_review");
+        let internal = self.editing.as_deref().is_some_and(|key| Builtin::GitReview.is(key));
         let title = if editing {
             "Edit Shortcut"
         } else {
@@ -2266,5 +2300,18 @@ mod tests {
         let icon = app_icon(&ctx, &executable).expect("Windows executable icon");
         assert_eq!(icon.id(), app_icon(&ctx, &executable).unwrap().id());
         assert!(icon.size()[0] > 0);
+    }
+
+    /// Every built-in round-trips through the key the prefs store, and a key
+    /// that only looks like one is not taken for any of them.
+    #[test]
+    fn a_builtin_is_found_by_its_own_key_and_no_other() {
+        for builtin in Builtin::ALL {
+            assert_eq!(Builtin::from_key(builtin.key()), Some(builtin));
+        }
+        assert_eq!(Builtin::from_key("builtin:abc"), None);
+        assert_eq!(Builtin::from_key("app:builtin:sapien"), None);
+        assert!(!editable_builtin("builtin:git_review"));
+        assert!(editable_builtin("builtin:tag_test") && editable_builtin("builtin:sapien"));
     }
 }

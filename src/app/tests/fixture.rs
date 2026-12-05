@@ -72,7 +72,7 @@ pub(in crate::app) fn install_kit_for_game(
         source: TagSource::SingleFile {
             path: PathBuf::from("perf-synthetic"),
         },
-        names: app.model.default_names.clone(),
+        names: TagNameIndex::clone(&app.model.default_names),
         game: GameId::from_id(game),
         tree: crate::core::source::build_tree(&entries),
         group_tree: crate::core::source::build_group_tree(&entries),

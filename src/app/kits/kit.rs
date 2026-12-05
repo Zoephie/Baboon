@@ -336,7 +336,7 @@ impl Baboon {
     /// path can miss the seeding and open in the wrong view.
     fn push_empty_kit(&mut self) -> KitId {
         let id = self.next_kit_id();
-        self.model.kits.push(Kit::empty(id, self.model.default_names.clone()));
+        self.model.kits.push(Kit::empty(id, TagNameIndex::clone(&self.model.default_names)));
         self.views.insert(
             id,
             KitView::new(
@@ -470,7 +470,7 @@ impl Baboon {
         // Something opened: what is open from now on is the session.
         self.shell.unrestored_session_kept = false;
         let mut names = source.names.clone();
-        names.merge_missing(self.model.default_names.clone());
+        names.merge_missing(TagNameIndex::clone(&self.model.default_names));
         let id = self.model.active_kit_id();
         let index = self.model.active;
         // The requested path outlives the load it started, so a later open of

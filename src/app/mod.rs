@@ -485,6 +485,8 @@ impl Baboon {
                 pending_chimp_remounts: Vec::new(),
                 last_mod_export_name: None,
                 in_place_saves_running: Vec::new(),
+                mod_export_in_flight: None,
+                next_mod_export_request: 0,
             },
             export: ExportFeature {
                 container_dump_job: None,
@@ -556,7 +558,7 @@ impl Baboon {
                 KitBrowser::new(prefs.browser_mode, prefs.browser_sort, prefs.browser_search_scope),
             )),
             model: Model {
-                default_names: names.clone(),
+                default_names: Arc::new(names.clone()),
                 kits: vec![Kit::empty(KitId(0), names)],
                 active: 0,
                 next_kit_id: 1,

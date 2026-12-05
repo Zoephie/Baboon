@@ -57,6 +57,13 @@ pub(in crate::app) struct ModsFeature {
     /// save. Such a save holds a clone of every archive its workspace mounts
     /// until it finishes, so an unmap refused meanwhile can name it.
     pub(in crate::app) in_place_saves_running: Vec<KitId>,
+    /// The Export Mod whose container a worker is building, if one is. One at
+    /// a time: its lease refuses a second export to the same files anyway,
+    /// and the review it was started from waits on it.
+    pub(in crate::app) mod_export_in_flight: Option<ModExportInFlight>,
+    /// The id the next Export Mod build is sent with, so a finished build is
+    /// matched to the export that started it.
+    pub(in crate::app) next_mod_export_request: u64,
 }
 
 /// What mods can be asked to do. Each names the workspace it was raised
@@ -140,10 +147,15 @@ impl Baboon {
                 // mod's files does not mean typing its name again.
                 self.mods.last_mod_export_name = Some(name);
                 // A kit that has gone closes the review as a finished write does.
-                if !self.focus_navigation_kit(kit)
-                    || self.write_reviewed_mod(&snapshot, &included, &output, ctx)
-                {
+                if !self.focus_navigation_kit(kit) {
                     self.dialogs.close::<ModExportDialog>();
+                } else if self.write_reviewed_mod(&snapshot, &included, &output, ctx) {
+                    // The container builds on a worker; the review waits for
+                    // it, and closes when the mod is on disk.
+                    if let Some(dialog) = self.dialogs.get_mut::<ModExportDialog>() {
+                        dialog.writing = true;
+                        dialog.export_error = None;
+                    }
                 } else if let Some(dialog) = self.dialogs.get_mut::<ModExportDialog>() {
                     // Every failure is said on the status line; the review
                     // keeps it too, beside the selection it was for.
@@ -214,6 +226,7 @@ mod tests {
             controls_height: 0.0,
             existing_cache: None,
             export_error: None,
+            writing: false,
         });
         app.commands.send(ModsCommand::WriteReviewedMod {
             kit,
@@ -239,5 +252,106 @@ mod tests {
         app.commands.send(ModsCommand::ExportInstead { kit: second });
         app.apply_commands(&egui::Context::default());
         assert_eq!(app.model.active_kit_id(), second);
+    }
+
+    fn empty_snapshot() -> CampaignProjectSnapshot {
+        CampaignProjectSnapshot {
+            game: "haloce_evolved".to_owned(),
+            source_path: PathBuf::new(),
+            selected_identity: None,
+            tabs: Vec::new(),
+            overlays: HashMap::new(),
+            history: Default::default(),
+            folders: Default::default(),
+        }
+    }
+
+    /// An export whose build is running, as `write_reviewed_mod` leaves it:
+    /// the lease on `output` parked, the review waiting.
+    fn export_in_flight(app: &mut Baboon, output: &Path, request: u64) -> ModExportInFlight {
+        let kit = app.model.kits[0].id;
+        let (lease, staging) = app.begin_replacing_container(output).expect("the lease is free");
+        let lease = app.park_container_write_lease(lease);
+        app.dialogs.open(ModExportDialog {
+            kit,
+            review_only: false,
+            snapshot: empty_snapshot(),
+            rows: Vec::new(),
+            name: "mymod".to_owned(),
+            folder: output.parent().unwrap().to_path_buf(),
+            overwrite_acknowledged: false,
+            expanded: HashSet::new(),
+            diffs: HashMap::new(),
+            diffing: HashSet::new(),
+            controls_height: 0.0,
+            existing_cache: None,
+            export_error: None,
+            writing: true,
+        });
+        ModExportInFlight {
+            request,
+            kit,
+            lease,
+            staging,
+            output: output.to_path_buf(),
+            snapshot: empty_snapshot(),
+            included: HashSet::new(),
+            count: 1,
+            skipped: 0,
+        }
+    }
+
+    /// One export at a time: a second Export while a build runs is refused,
+    /// and the one running is left alone.
+    #[test]
+    fn a_second_export_waits_for_the_one_being_written() {
+        let mut app = Baboon::for_test();
+        let folder = crate::core::test_kits::unique_temp_dir("export-in-flight");
+        let flight = export_in_flight(&mut app, &folder.join("first_P.utoc"), 7);
+        app.mods.mod_export_in_flight = Some(flight);
+        let included = HashSet::from(["anything".to_owned()]);
+        let started = app.write_reviewed_mod(
+            &empty_snapshot(),
+            &included,
+            &folder.join("second_P.utoc"),
+            &egui::Context::default(),
+        );
+        assert!(!started);
+        assert_eq!(app.model.status, "An Export Mod is already being written");
+        assert_eq!(app.mods.mod_export_in_flight.as_ref().map(|flight| flight.request), Some(7));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A build that failed replaces nothing, lets go of its lease and staging,
+    /// and leaves the review open with the reason, Export enabled again; an
+    /// answer for some other export is dropped and changes nothing.
+    #[test]
+    fn a_failed_build_keeps_the_review_open_and_an_unknown_answer_is_dropped() {
+        let mut app = Baboon::for_test();
+        let folder = crate::core::test_kits::unique_temp_dir("export-build-failed");
+        let output = folder.join("mymod_P.utoc");
+        let flight = export_in_flight(&mut app, &output, 3);
+        let kit = flight.kit;
+        let staging = flight.staging.clone();
+        std::fs::write(&staging, b"half a container").unwrap();
+        app.mods.mod_export_in_flight = Some(flight);
+        let ctx = egui::Context::default();
+
+        // Not this export's answer: dropped.
+        app.handle_mod_export_built(kit, 4, Err("someone else's".to_owned()), &ctx);
+        assert!(app.mods.mod_export_in_flight.is_some());
+        assert!(app.dialogs.get::<ModExportDialog>().is_some_and(|review| review.writing));
+        assert_eq!(app.mods.container_write_leases.len(), 1);
+
+        app.handle_mod_export_built(kit, 3, Err("the disk is full".to_owned()), &ctx);
+        assert!(app.mods.mod_export_in_flight.is_none());
+        assert!(app.mods.container_write_leases.is_empty(), "the lease is released");
+        assert!(!staging.exists(), "the staging files are removed");
+        assert!(!output.exists(), "nothing was written over the output");
+        let review = app.dialogs.get::<ModExportDialog>().expect("the review stays open");
+        assert!(!review.writing);
+        let error = review.export_error.as_deref().expect("the reason is in the review");
+        assert!(error.contains("the disk is full") && error.contains("Nothing was replaced"), "{error}");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

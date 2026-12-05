@@ -129,6 +129,9 @@ impl Baboon {
                     package,
                     scan,
                 } => self.handle_chimp_referrers_scanned(stamp, mount, &package, scan),
+                WorkerMessage::ModExportBuilt { kit, request, result } => {
+                    self.handle_mod_export_built(kit, request, result, ctx)
+                }
                 WorkerMessage::ChimpModBuilt {
                     kit,
                     output,

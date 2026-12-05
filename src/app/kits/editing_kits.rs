@@ -824,12 +824,18 @@ pub(in crate::app) fn is_windows_reserved_name(name: &str) -> bool {
     crate::core::tag_path::is_windows_device_name(name)
 }
 
+/// Whether Windows refuses `c` anywhere in a file name: the path separators,
+/// the drive colon and the wildcard and redirection characters. Control
+/// characters are refused too, and callers that care check them apart.
+pub(in crate::app) fn is_windows_invalid_file_char(c: char) -> bool {
+    matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+}
+
 pub(in crate::app) fn sanitise_project_name(name: &str) -> String {
     let mut output = String::new();
     let mut previous_separator = false;
     for ch in name.trim().chars() {
-        let invalid =
-            ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
+        let invalid = ch.is_control() || is_windows_invalid_file_char(ch);
         let mapped = if invalid || ch.is_whitespace() {
             '-'
         } else {
