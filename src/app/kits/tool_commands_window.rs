@@ -357,7 +357,6 @@ fn draw_selected_tool_command(
     ran
 }
 
-
 /// The combo entry that leaves an optional enum off the command.
 const NO_ENUM_VALUE: &str = "(none)";
 

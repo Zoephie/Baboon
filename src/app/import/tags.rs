@@ -141,7 +141,6 @@ pub(in crate::app) enum ConversionOutcome {
     Failed(String),
 }
 
-
 /// Convert a tag and say which of the three things happened.
 ///
 /// The default policy runs first, and it runs the whole route search — so a pair
@@ -980,7 +979,10 @@ fn detect_import_game(
     if let Some((_, engine)) = ClassicHeader::parse(&bytes) {
         let game = match engine {
             ClassicEngine::HaloCe => GameId::HaloCe,
-            _ => GameId::Halo2,
+            ClassicEngine::Halo2V1
+            | ClassicEngine::Halo2V2
+            | ClassicEngine::Halo2V3
+            | ClassicEngine::Halo2V4 => GameId::Halo2,
         }
         .as_str();
         return Some((

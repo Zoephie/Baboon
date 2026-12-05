@@ -110,8 +110,6 @@ impl Baboon {
         }
     }
 
-
-
     /// Apply the pending import: validate the schema gate, resolve the target
     /// path against existing tags, and either overwrite an existing tag's
     /// document (dirty, with a discard prompt if it has unsaved edits) or add a
@@ -287,7 +285,6 @@ impl Baboon {
         let label = self.model.tag_path_label(key);
         self.model.info(format!("Imported over {label} (unsaved)"));
     }
-
 
     /// Resolve the pending "discard unsaved edits?" import confirmation.
     pub(in crate::app) fn apply_import_discard(&mut self) {

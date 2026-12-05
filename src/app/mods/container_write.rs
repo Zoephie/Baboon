@@ -874,10 +874,6 @@ impl Baboon {
         }
     }
 
-
-
-
-
     /// Name what still holds a mounted container, and count what cannot be
     /// named.
     ///
@@ -953,7 +949,6 @@ impl Baboon {
         }
         (holders, remaining)
     }
-
 
 }
 

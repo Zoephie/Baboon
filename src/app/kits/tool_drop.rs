@@ -170,8 +170,6 @@ impl Baboon {
         Ok(KitToolDropPlan { file, palette })
     }
 
-
-
     /// The scenario palette table for `game`, once a worker has read it from
     /// the definitions. The first ask starts that read and answers `None`, as
     /// does a definition that could not be read: the UI thread does not wait

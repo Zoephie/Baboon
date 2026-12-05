@@ -266,9 +266,6 @@ fn inline_comment(line: &str) -> Option<&str> {
 
 impl Baboon {
 
-
-
-
     pub(in crate::app) fn launch_scenario_in_sapien(&mut self, key: &str) {
         let context = {
             let Some(source) = self.model.source() else {
@@ -323,8 +320,6 @@ impl Baboon {
             }
         }
     }
-
-
 
     pub(in crate::app) fn launch_scenario_in_tag_test(&mut self, key: &str) {
         let context = {
