@@ -7,6 +7,14 @@ pub(in crate::app) enum StringIdGroup {
     Prefix { prefix: String, indices: Vec<usize> },
 }
 
+/// An id's group prefix: its first underscore part, when that and the rest
+/// are both nonempty.
+pub(in crate::app) fn id_prefix(id: &str) -> Option<&str> {
+    id.split_once('_')
+        .filter(|(prefix, suffix)| !prefix.is_empty() && !suffix.is_empty())
+        .map(|(prefix, _)| prefix)
+}
+
 /// Repeated, nonempty first underscore parts form one level of groups.
 /// Singleton prefixes and IDs without a usable prefix/suffix remain entries.
 /// Indices always address the original input; labels and children sort by ID.
@@ -14,11 +22,7 @@ pub(in crate::app) fn group_string_ids<'a>(
     ids: impl IntoIterator<Item = &'a str>,
 ) -> Vec<StringIdGroup> {
     let ids: Vec<_> = ids.into_iter().collect();
-    let prefix = |id: &'a str| {
-        id.split_once('_')
-            .filter(|(prefix, suffix)| !prefix.is_empty() && !suffix.is_empty())
-            .map(|(prefix, _)| prefix)
-    };
+    let prefix = |id: &'a str| id_prefix(id);
     let mut members: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (index, id) in ids.iter().enumerate() {
         if let Some(prefix) = prefix(id) {

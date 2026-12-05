@@ -1,5 +1,4 @@
 //! Field-path traversal and search-filter preparation.
-//! It owns generic schema-driven field presentation; tag-specific panels and application workflow coordination belong elsewhere.
 
 use super::*;
 

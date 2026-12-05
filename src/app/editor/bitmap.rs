@@ -1198,9 +1198,17 @@ pub(in crate::app) fn extract_bitmap_level(
     // A cube map keeps each level's six faces together, level after level
     // (the engine's layout rule), so a level past the first is not where a
     // single chain would put it: take face 0 of that level from the engine.
-    if image.is_cube() {
+    // A volume keeps every slice of a level before the next level, so its
+    // levels past the first are not where a single chain would put them
+    // either: take slice 0 of that level from the engine.
+    if image.is_cube() || image.is_volume() {
         let level = mip as u32;
-        let bytes = image.cube_face_level_bytes(level, 0)?.to_vec();
+        let bytes = (if image.is_cube() {
+            image.cube_face_level_bytes(level, 0)?
+        } else {
+            image.volume_level_bytes(level, 0)?
+        })
+        .to_vec();
         return Ok(BitmapLevel {
             format,
             width: blam_tags::bitmap::format::mip_extent(base_width, level),
@@ -1606,7 +1614,6 @@ mod tests {
     }
 
     // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     #[test]
     fn bitmap_channel_filter_supports_rgb_and_alpha_views() {

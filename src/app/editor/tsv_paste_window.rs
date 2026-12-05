@@ -58,8 +58,7 @@ impl Dialog for TsvPasteState {
                             );
                         });
                     ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!paste.text.trim().is_empty(), egui::Button::new("Apply"))
+                        if icon_text_button(ui, ButtonIcon::Confirm, "Apply", !paste.text.trim().is_empty())
                             .clicked()
                         {
                             do_apply = true;

@@ -50,35 +50,12 @@ impl SourceIdentity {
         }
     }
 }
-/// Saved tags are reread when the popup opens.
-struct SavedTags<'a> {
-    source: &'a LoadedSourceData,
-}
-impl<'a> SavedTags<'a> {
-    fn new(source: &'a LoadedSourceData) -> Self {
-        Self { source }
-    }
-}
-impl blam_tags::string_editor::TagSource for SavedTags<'_> {
-    fn tag(&self, group: u32, path: &str) -> Option<Arc<blam_tags::TagFile>> {
-        let extension = self.source.names.name_for(group)?;
-        crate::app::export::load_referenced_tag_from_source(
-            &self.source.source,
-            path,
-            extension,
-            group.to_be_bytes(),
-        )
-        .ok()
-        .map(Arc::new)
-    }
-}
-
 pub(super) fn is_hud_message_list(edit: &FieldEditContext<'_>) -> bool {
     let Some(tag) = edit.string_editor_tag else { return false; };
     let Some(editors) = string_editors(edit.definitions_root, edit.game) else { return false; };
     let path = crate::app::browser::entry_rel_path(tag.entry);
     let context = EditorContext { tag: tag.tag, tag_path: &path, field_path: "" };
-    let Some(list) = editors.string_references("hud_message", &context, &SavedTags::new(tag.source)) else { return false; };
+    let Some(list) = editors.string_references("hud_message", &context, &super::KitTags::new(tag.source)) else { return false; };
     let normalize = |path: &str| path.trim_end_matches('\0').replace('/', "\\").to_ascii_lowercase();
     list.source.iter().chain(list.groups.iter().map(|group| &group.source))
         .any(|source| source.group_tag == tag.entry.group_tag && normalize(&source.path) == normalize(&path))
@@ -119,7 +96,7 @@ fn snapshot(
         tag_path: &tag_path,
         field_path: path,
     };
-    let saved = SavedTags::new(tag.source);
+    let saved = super::KitTags::new(tag.source);
     let mut list = editors
         .string_references(editor, &context, &saved)
         .unwrap_or_else(|| StringReferenceList::unavailable("No string-reference rule was found."));
@@ -1062,7 +1039,7 @@ mod tests {
                     tag_path: "",
                     field_path: FIELD,
                 },
-                &SavedTags::new(&source),
+                &super::super::KitTags::new(&source),
             )
             .unwrap();
         assert!(list.unavailable.is_none(), "{:?}", list.unavailable);

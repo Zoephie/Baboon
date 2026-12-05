@@ -1,5 +1,4 @@
 //! Shader editor models, engine-specific parameter mapping, and grid widgets.
-//! It owns shader-specific models, edits, and presentation helpers; generic field editing, and the commands that apply edits, belong elsewhere.
 
 use super::*;
 

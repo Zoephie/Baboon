@@ -1,5 +1,4 @@
 //! Tag-reference rows, validation, and path selection.
-//! It owns generic schema-driven field presentation; tag-specific panels and application workflow coordination belong elsewhere.
 
 use super::*;
 use crate::core::tag_path_completion::Wanted;
@@ -278,6 +277,14 @@ pub(super) fn bitmap_reference_hover_entry(
 
     let root = tags_root?;
     let path = blam_tags::paths::resolve_tag_path(root, &rel_path, "bitmap");
+    // Spelled as the folder scan spells the file, so a reference in another
+    // letter case finds the thumbnail cached under the scan's key rather than
+    // loading it again under a second one.
+    if let Some(names) = names
+        && let Ok(Some(entry)) = crate::core::source::loose_file_entry(root, &path, names)
+    {
+        return Some(entry);
+    }
     Some(TagEntry {
         key: file_entry_key(&path),
         display_path: format!("{rel_path}.bitmap"),
@@ -1678,7 +1685,6 @@ mod tests {
     }
 
     // Foundation unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// A read-only flags row leaves the cursor below its panel, so the next
     /// field starts under it. Its `read-only` hint was drawn in a scope at the
@@ -2041,6 +2047,22 @@ mod tests {
             resolved.location,
             TagEntryLocation::LooseFile(path) if path == root.join("ui").join("hud").join("scope.bitmap")
         ));
+    }
+
+    /// A reference in another letter case resolves to the key the folder
+    /// scan gives the file, so its thumbnail is cached once.
+    #[test]
+    fn bitmap_hover_takes_the_scans_key_for_a_reference_in_another_case() {
+        let kit = crate::app::loose_fixture::LooseKit::new("bitmap-hover-case", "halo3_mcc");
+        kit.write_mcc(r"ui\Hud\Scope", "bitmap", |_| {});
+        if !kit.root.join("ui").join("hud").join("scope.bitmap").exists() {
+            eprintln!("skip: this file system tells letter case apart, so the reference names no file");
+            return;
+        }
+        let names = kit.names();
+        let resolved = bitmap_reference_hover_entry(None, Some(&kit.root), Some(&names), r"ui\hud\scope.bitmap", None)
+            .unwrap();
+        assert_eq!(resolved.key, kit.key(r"ui\Hud\Scope.bitmap"));
     }
 
     #[test]

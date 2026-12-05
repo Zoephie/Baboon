@@ -88,6 +88,13 @@ fn link_is_live(link: &LinkedMove, model: &Model) -> bool {
 }
 
 impl Baboon {
+    /// Drop the linked moves that can never step again, as when one of their
+    /// tags has just closed: nothing else would remove them.
+    pub(in crate::app) fn forget_dead_string_row_links(&mut self) {
+        let model = &self.model;
+        self.editor.string_row_links.retain(|link| link_is_live(link, model));
+    }
+
     pub(in crate::app) fn apply_string_row_command(&mut self, command: RowCommand, ctx: &egui::Context) {
         if let Err(error) = self.try_string_row_command(command, ctx) { self.model.status = error; }
         ctx.request_repaint();
@@ -534,6 +541,16 @@ mod tests {
         assert!(link_is_live(&app.editor.string_row_links[0], &app.model));
         app.model.kits[0].parsed_tags.remove(&b);
         assert!(!link_is_live(&app.editor.string_row_links[0], &app.model), "a link to a closed tag can never step again");
+    }
+
+    #[test]
+    fn closing_a_tag_drops_the_linked_moves_it_was_part_of() {
+        let (mut app, _kit, ctx, a, b) = fixture();
+        copy(&mut app, &ctx, &a, &[0], true);
+        paste(&mut app, &ctx, &b, &[0], PasteMode::Above);
+        assert_eq!(app.editor.string_row_links.len(), 1);
+        app.close_tab_without_history(&b);
+        assert!(app.editor.string_row_links.is_empty(), "a closed tag's link stayed behind");
     }
 
     #[test]

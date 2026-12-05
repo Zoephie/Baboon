@@ -1219,7 +1219,7 @@ fn draw_function_slot(
             let Some(mut params) = editor.periodic_params(slot) else {
                 return false;
             };
-            ui.label(RichText::new("Exponent").color(text_dark()).strong());
+            ui.label(RichText::new("Function").color(text_dark()).strong());
             let mut slot_changed = periodic_function_combo(ui, slot, &mut params, names, editable);
             ui.columns(2, |columns| {
                 slot_changed |= stacked_function_drag(
@@ -1348,7 +1348,7 @@ fn draw_transition_slot(
     let Some(mut params) = editor.transition_params(slot) else {
         return false;
     };
-    ui.label(RichText::new("Exponent").color(text_dark()).strong());
+    ui.label(RichText::new("Function").color(text_dark()).strong());
     let mut slot_changed = transition_function_combo(ui, slot, &mut params, names, editable);
     slot_changed |= function_bounds_row(ui, &mut params.amplitude_min, &mut params.amplitude_max, editable);
     if slot_changed && editor.set_transition_params(slot, params).is_ok() {
@@ -2726,27 +2726,40 @@ mod tests {
         TagFunctionEditor::from_function(TagFunction::H2(H2Function::new(kind)))
     }
 
-    /// The points after one press in the graph's top margin whose pointer
-    /// ends at `to_y` before release.
-    fn press_in_the_top_margin(to_y: f32) -> Vec<(f32, f32)> {
+    /// The points after one Shift-press (which adds a point) on the curve
+    /// near the plot's top, whose pointer ends at `to_y` before release.
+    ///
+    /// Adding needs the press inside the plot and on the curve, and the plot
+    /// is inset further from the graph's edge than egui's default click
+    /// distance, so the click distance is widened: a press on the curve can
+    /// then slip off the widget and still be a click, which is the case the
+    /// graph has to tell apart from a drag.
+    fn shift_press_on_the_curve(to_y: f32) -> Vec<(f32, f32)> {
         let mut editor = constant_editor();
         editor.set_master_type(EngineMasterType::Curve).unwrap();
         let ctx = egui::Context::default();
+        ctx.options_mut(|options| options.input_options.max_click_dist = 40.0);
         let mut selected = (0, 0);
-        let (start, end) = (egui::pos2(230.0, 0.5), egui::pos2(230.0, to_y));
+        // The new curve rises from (0, 0) to (1, 1): near its top end, but
+        // clear of the end point, so the press adds a point below the top.
+        let x = 0.95;
+        let start = graph_screen((x, editor.function().evaluate_shape(x, 0.0)));
+        let end = egui::pos2(start.x, to_y);
+        let shift = egui::Modifiers::SHIFT;
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
-            modifiers: egui::Modifiers::NONE,
+            modifiers: shift,
         };
-        graph_frame(&ctx, &mut editor, &mut selected, vec![]);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![egui::Event::PointerMoved(start)]);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![button(start, true)]);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![egui::Event::PointerMoved(end)]);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![]);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![button(end, false)]);
-        graph_frame(&ctx, &mut editor, &mut selected, vec![]);
+        let mut frame = |events| graph_frame_with_modifiers(&ctx, &mut editor, &mut selected, events, shift);
+        frame(vec![]);
+        frame(vec![egui::Event::PointerMoved(start)]);
+        frame(vec![button(start, true)]);
+        frame(vec![egui::Event::PointerMoved(end)]);
+        frame(vec![]);
+        frame(vec![button(end, false)]);
+        frame(vec![]);
         let count = editor.curve_control_point_count(0).unwrap();
         (0..count).filter_map(|point| editor.curve_control_point(0, point)).collect()
     }
@@ -2757,8 +2770,13 @@ mod tests {
     /// point to the top edge.
     #[test]
     fn a_click_that_slips_off_the_graph_is_still_a_click() {
-        let steady = press_in_the_top_margin(3.0);
-        let slipped = press_in_the_top_margin(-5.2);
+        let steady = shift_press_on_the_curve(graph_screen((0.95, 0.95)).y + 1.0);
+        assert_eq!(steady.len(), 3, "the steady click added no point, so this compares nothing");
+        assert!(
+            steady.iter().any(|&(x, y)| (x - 0.95).abs() < 0.01 && (y - 0.95).abs() < 0.01),
+            "the click adds its point on the curve: {steady:?}"
+        );
+        let slipped = shift_press_on_the_curve(-5.2);
         assert_eq!(slipped, steady);
     }
 

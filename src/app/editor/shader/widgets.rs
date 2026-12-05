@@ -1,5 +1,4 @@
 //! Shader grid, category, cell, and thumbnail rendering.
-//! It owns shader-specific models, edits, and presentation helpers; generic field editing, and the commands that apply edits, belong elsewhere.
 
 use super::*;
 
@@ -724,8 +723,8 @@ pub(in crate::app) fn draw_shader_flags_row(
     shader_row_separator(ui, rect);
 }
 
-/// Accent painted on the left edge of a shader row whose value differs from the
-/// rmop/template default (Phase 4.1 "differs-from-default" indicator).
+/// One read-only shader grid cell (a default, or a value with no edit),
+/// painted at half opacity: its text, or its colour swatch.
 pub(in crate::app) fn draw_shader_grid_cell(
     ui: &mut Ui,
     rect: egui::Rect,

@@ -103,7 +103,10 @@ pub(in crate::app) fn draw_function_popup(
     let mut commit = false;
     let editable = popup.editable;
     let window_title = format!("Function Editor - {}", popup.title);
+    // Its own id: made from the title, which names the function, the window
+    // was a new one (forgetting its size and place) for every function.
     egui::Window::new(&window_title)
+        .id(egui::Id::unique("function_editor_window"))
         .constrain_to(window_work_area(ctx))
         .title_bar(false)
         .collapsible(false)

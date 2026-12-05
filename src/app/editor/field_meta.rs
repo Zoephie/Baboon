@@ -92,7 +92,6 @@ mod tests {
     }
 
     // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     #[test]
     fn field_meta_uses_foundation_marker_semantics() {

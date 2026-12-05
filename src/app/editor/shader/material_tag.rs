@@ -83,6 +83,15 @@ fn read_parameters(root: &TagStruct<'_>, parsed: Vec<blam_tags::material::Materi
         .collect()
 }
 
+/// Whether the override at `position` is one the grid's rows do not show:
+/// its name is not declared, or an earlier override already has it (the
+/// declared row reads the first).
+fn is_unused_override(declared: &[Parameter], overrides: &[Parameter], position: usize) -> bool {
+    let name = &overrides[position].parsed.name;
+    !declared.iter().any(|parameter| &parameter.parsed.name == name)
+        || overrides[..position].iter().any(|earlier| &earlier.parsed.name == name)
+}
+
 /// A material's grid, or `None` when `tag` isn't a material.
 pub(in crate::app) fn build_material_tag_editor_model(
     tag: &TagFile,
@@ -159,11 +168,15 @@ pub(in crate::app) fn build_material_tag_editor_model(
             .collect();
         sections.push(ShaderEditorSection { title: "SAVED PARAMETERS".to_owned(), option_name: String::new(), rows });
     }
+    // A second override of a declared name is never the one its row shows
+    // (the first is), so it is listed with the unused ones, where it can be
+    // seen and cleared.
     let unused_parameters = overrides
         .iter()
+        .enumerate()
         .filter(|_| shader_known)
-        .filter(|own| !declared.iter().any(|parameter| parameter.parsed.name == own.parsed.name))
-        .map(|own| {
+        .filter(|(position, _)| is_unused_override(&declared, &overrides, *position))
+        .map(|(_, own)| {
             let mut rows = vec![shader_plain_value_row(
                 own.parsed.name.clone(),
                 String::new(),
@@ -929,6 +942,22 @@ mod tests {
             .unwrap();
         assert!(model.unused_parameters.is_empty());
         assert!(model.sections.iter().any(|section| section.title == "SAVED PARAMETERS"));
+    }
+
+    /// Two overrides of one declared parameter: the grid's row shows the
+    /// first, and the second is listed as unused, with a Clear that deletes
+    /// it, rather than hidden from both lists.
+    #[test]
+    fn a_second_override_of_a_declared_parameter_is_listed_as_unused() {
+        let first = bitmap_parameter(0, 1.0, [1.0, 0.0, 0.0]);
+        let second = bitmap_parameter(1, 2.0, [1.0, 0.0, 0.0]);
+        let declared = [bitmap_parameter(0, 1.0, [1.0, 0.0, 0.0])];
+        let overrides = [first, second];
+        assert!(!is_unused_override(&declared, &overrides, 0));
+        assert!(is_unused_override(&declared, &overrides, 1));
+        let mut other = bitmap_parameter(2, 1.0, [1.0, 0.0, 0.0]);
+        other.parsed.name = "detail_map".to_owned();
+        assert!(is_unused_override(&declared, &[other], 0), "an undeclared name is unused");
     }
 
     /// A material flags row carries the stored mask, unnamed bits included,

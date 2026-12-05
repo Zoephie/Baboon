@@ -1,5 +1,4 @@
 //! Shared Foundation-styled controls, cells, and resource presentation.
-//! It owns generic schema-driven field presentation; tag-specific panels and application workflow coordination belong elsewhere.
 
 use super::*;
 
@@ -1353,6 +1352,11 @@ mod tests {
     /// The Sound Player's Speed draws a value cell and its stepper under one
     /// id. With the cell's tooltip up, egui names that tooltip `id.with(0)`,
     /// which the down arrow once shared, and the debug build stopped.
+    ///
+    /// The test fails only through that stop: egui checks a widget changing
+    /// layers only with debug assertions, and a release build lets the last
+    /// widget win. So it runs only where it can fail.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_value_cells_tooltip_does_not_clash_with_its_stepper() {
         let ctx = egui::Context::default();
@@ -1606,7 +1610,6 @@ mod tests {
     }
 
     // Foundation unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// Named components, and each one shown in degrees: euler angles are stored
     /// in radians, and the editor edits degrees like every other Halo tool.
@@ -1647,7 +1650,6 @@ mod tests {
     }
 
     // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// Angle-typed fields hold radians and are edited in degrees, as Guerilla
     /// presents them and as their own `:degrees` field names say.

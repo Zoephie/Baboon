@@ -1,5 +1,4 @@
 //! Shader grid row and cell model construction.
-//! It owns shader-specific models, edits, and presentation helpers; generic field editing, and the commands that apply edits, belong elsewhere.
 
 use super::*;
 
@@ -223,7 +222,8 @@ pub(in crate::app) const CONSTANT_FUNCTION_0_HEX: &str =
 
 /// Build a 32-byte `mapping_function` hex blob for `Constant(v)`.
 ///
-/// Layout: byte 0 = 1 (Constant), bytes 1-3 = 0, bytes 4-7 = v (f32 LE),
+/// Layout: byte 0 = 1 (Constant), byte 1 = the GPU flag, bytes 2-3 = 0,
+/// bytes 4-7 = v (f32 LE),
 /// bytes 8-11 = v (f32 LE, clamp_range_max mirrors min for unranged), rest 0.
 pub(in crate::app) fn constant_function_hex(v: f32) -> String {
     let mut blob = [0u8; 32];
@@ -1137,9 +1137,11 @@ pub(in crate::app) fn shader_color_row(
             }
 
             if let Some(mut rgba) = extract_constant_color(function) {
-                if !is_argb_parameter {
-                    rgba[3] = 1.0;
-                }
+                // A `Color` function writes only red, green and blue; alpha
+                // comes from the rmop default or an `Alpha` function, which
+                // has its own `_alpha` row. So the swatch is opaque, whatever
+                // the function's own alpha byte holds.
+                rgba[3] = 1.0;
                 // Constant 1-color: show as inline editable color swatch.
                 let data_path = view
                     .edit
@@ -1157,7 +1159,7 @@ pub(in crate::app) fn shader_color_row(
                     rgba[2],
                     rgba[3],
                 )
-                .with_alpha_available(is_argb_parameter);
+                .with_alpha_available(false);
                 let mut row = ShaderGridRow {
                     label: parameter.parameter_name.clone(),
                     default_cell: Some(ShaderGridCell {
@@ -1712,12 +1714,6 @@ pub(in crate::app) fn shader_function_grid_text(function: &TagFunction) -> Strin
         FunctionKind::LinearKey { compact, .. } => {
             format!("curve: {}", function_points_summary(&compact.graph_points))
         }
-        FunctionKind::MultiLinearKey { compact, .. } => {
-            format!(
-                "multi curve: {}",
-                function_points_summary(&compact.graph_points)
-            )
-        }
         FunctionKind::Spline { compact, .. } => format!(
             "spline: {}, {}, {}, {} ({})",
             format_shader_float(compact.i),
@@ -2016,8 +2012,6 @@ mod tests {
         );
     }
 
-    // Shader model, editing, and thumbnail unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// A shader bool or int parameter is stored in a field literally named
     /// `int/bool`, and the path grammar has no escapes: a segment is the field's

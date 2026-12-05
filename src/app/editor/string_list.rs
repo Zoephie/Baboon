@@ -1481,7 +1481,7 @@ fn draw_table_contents(
         painter.vline(x, top.y..=add_row_rect.map_or(ui.min_rect().bottom(), |rect| rect.top()), separator_stroke);
     }
     if let Some((index, modifiers)) = clicked {
-        select(view, visible, index, modifiers);
+        select(view, visible, &layout.display_order(), index, modifiers);
     }
     if let Some(StringDrop {indices:from,before,whole_group,copy,target_group}) = drop_move {
         if edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) {
@@ -1703,17 +1703,23 @@ fn text_row_selection_gesture(ui: &Ui, checkboxes: bool) -> bool {
     selecting
 }
 /// Change the selection for a click on string `index`'s number.
-fn select(view: &mut StringListView, visible: &[usize], index: usize, modifiers: egui::Modifiers) {
+/// A row click. A Shift range runs over the rows shown, or, when the anchor
+/// is in a closed group (a header click or Ctrl+A can put it there), over
+/// `order`, every entry in display order with closed groups' members at
+/// their headers: before, an anchor nothing showed made a Shift-click drop
+/// the whole selection.
+fn select(view: &mut StringListView, visible: &[usize], order: &[usize], index: usize, modifiers: egui::Modifiers) {
     if modifiers.shift
         && let Some(anchor) = view.anchor
-        && let (Some(from), Some(to)) =
-            (visible.iter().position(|&i| i == anchor), visible.iter().position(|&i| i == index))
+        && let Some((rows, from, to)) = [visible, order].into_iter().find_map(|rows| {
+            Some((rows, rows.iter().position(|&i| i == anchor)?, rows.iter().position(|&i| i == index)?))
+        })
     {
         let (from, to) = (from.min(to), from.max(to));
         if !modifiers.command && !modifiers.ctrl {
             view.selected.clear();
         }
-        view.selected.extend(&visible[from..=to]);
+        view.selected.extend(&rows[from..=to]);
         return;
     }
     if modifiers.command || modifiers.ctrl {
@@ -5694,11 +5700,25 @@ mod tests {
     fn shift_click_selects_a_run_of_what_is_shown() {
         let mut view = StringListView::default();
         let visible = [0, 2, 5, 7];
-        select(&mut view, &visible, 2, egui::Modifiers::NONE);
-        select(&mut view, &visible, 7, egui::Modifiers::SHIFT);
+        select(&mut view, &visible, &visible, 2, egui::Modifiers::NONE);
+        select(&mut view, &visible, &visible, 7, egui::Modifiers::SHIFT);
         assert_eq!(view.selected, BTreeSet::from([2, 5, 7]));
-        select(&mut view, &visible, 0, egui::Modifiers::COMMAND);
+        select(&mut view, &visible, &visible, 0, egui::Modifiers::COMMAND);
         assert_eq!(view.selected, BTreeSet::from([0, 2, 5, 7]));
+    }
+
+    /// An anchor in a closed group (left there by a header click) still
+    /// anchors a Shift range, which runs over display order with the closed
+    /// group's members at its header, rather than dropping the selection.
+    #[test]
+    fn shift_click_from_an_anchor_in_a_closed_group_extends_the_selection() {
+        let mut view = StringListView::default();
+        let visible = [0, 1];
+        let order = [0, 1, 2, 3];
+        view.selected = BTreeSet::from([2, 3]);
+        view.anchor = Some(2);
+        select(&mut view, &visible, &order, 1, egui::Modifiers::SHIFT);
+        assert_eq!(view.selected, BTreeSet::from([1, 2]));
     }
 
     #[test]

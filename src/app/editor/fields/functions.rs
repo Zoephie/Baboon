@@ -1,5 +1,4 @@
 //! Inline function rows and edit-path construction.
-//! It owns generic schema-driven field presentation; tag-specific panels and application workflow coordination belong elsewhere.
 
 use super::*;
 

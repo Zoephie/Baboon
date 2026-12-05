@@ -1041,33 +1041,48 @@ fn is_fmod_language_game(game: Option<GameId>) -> bool {
     )
 }
 
-fn sound_path_may_have_languages(path: &str) -> bool {
-    path.to_ascii_lowercase().contains(r"sound\dialog\")
-}
-
-/// True when every bank-backed permutation resolves from the shared
-/// `sfx.fsb` alone. Passing a deliberately absent language opens only that
-/// shared bank, avoiding path/class-name guesses about whether a tag is
-/// localized.
-fn rows_use_only_shared_fmod_bank(
-    rows: &[SoundPermRow],
-    sound_rel: Option<&str>,
-    banks: &blam_tags::audio::SoundBanks,
-) -> bool {
-    let multi_pr = rows_span_multiple_pitch_ranges(rows);
-    let mut found = false;
-    rows.iter()
-        .filter(|row| matches!(row.kind, RowKind::Bank))
-        .all(|row| {
-            found = true;
-            let id = row_bank_id(sound_rel, multi_pr, row);
-            crate::app::audio::resolve_bank(banks, id, &row.name).is_some_and(|(bank, _)| {
-                banks.bank_paths()[bank]
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("sfx.fsb"))
-            })
-        })
-        && found
+/// Whether an FMOD game's tool exports `sound` once per language. The tool
+/// decides by the sound's class, not its path: Halo 3's tool asserts
+/// `sound_class_default_get(sound->class_index)->is_multilingual()` (0x140f9c5b0)
+/// before its FMOD language export, and Ares `sound/sound_classes.inl:85-90`
+/// reads that from the class's `internal flags` (`multilingual`). The classes
+/// with the flag are those of each kit's shipped
+/// `sound\sound_classes.sound_classes`; they are matched by the sound's own
+/// `class` option name, which its game's definition resolves.
+fn sound_class_is_multilingual(sound: &TagFile, game: Option<GameId>) -> bool {
+    let classes: &[&str] = match game {
+        Some(GameId::Halo3) => &[
+            "unit_dialog",
+            "mission_unused0",
+            "cortana_mission",
+            "cortana_gravemind_channel",
+            "mission_dialog",
+            "cinematic_dialog",
+            "multilingual_test",
+        ],
+        // ODST's class 44 is `arg` where Halo 3's is `mission_unused0`; its
+        // kit flags it multilingual all the same.
+        Some(GameId::Halo3Odst) => &[
+            "unit_dialog",
+            "arg",
+            "cortana_mission",
+            "cortana_gravemind_channel",
+            "mission_dialog",
+            "cinematic_dialog",
+            "multilingual_test",
+        ],
+        Some(GameId::HaloReach) => &[
+            "unit_dialog",
+            "mission_dialog",
+            "cinematic_dialog",
+            "multiplayer_dialog",
+        ],
+        _ => return false,
+    };
+    sound
+        .root()
+        .read_enum_option("class")
+        .is_some_and(|class| classes.iter().any(|name| class.eq_ignore_ascii_case(name)))
 }
 
 /// What a row plays and extracts from: the Halo 2 language entries and the
@@ -1295,17 +1310,13 @@ pub(in crate::app) fn browser_sound_extract_items(
     game: Option<GameId>,
     selected_language: Option<&str>,
     all_languages: bool,
-    shared_fmod_banks: Option<&blam_tags::audio::SoundBanks>,
 ) -> Vec<ExtractItem> {
     let tags_root = layout.tags.as_path();
     let h2 = h2_sound_for_game(tag, game);
     let sound_rel = sound_tag_rel(abs_tag_path, tags_root);
     let events = h4_event_names(tag);
     let rows = sound_permutation_rows_for_game(tag, h2.as_ref(), game);
-    let shared_fmod_audio = is_fmod_language_game(game)
-        && shared_fmod_banks.is_some_and(|banks| {
-            rows_use_only_shared_fmod_bank(&rows, sound_rel.as_deref(), banks)
-        });
+    let shared_fmod_audio = sound_audio_is_shared(tag, game);
     let languages: Vec<Option<String>> = if all_languages {
         if shared_fmod_audio {
             vec![None]
@@ -1428,11 +1439,10 @@ fn extract_data_language(is_h2: bool, language: Option<&str>) -> Option<&str> {
 fn referenced_sound_languages<'a>(
     sound: &TagFile,
     game: Option<GameId>,
-    sound_rel: Option<&str>,
     language: Option<&'a str>,
 ) -> (Option<&'a str>, Option<&'a str>) {
     let h2 = h2_sound_for_game(sound, game);
-    let language = if sound_audio_is_shared(game, sound_rel) {
+    let language = if sound_audio_is_shared(sound, game) {
         None
     } else {
         language_for(h2.as_ref(), language)
@@ -1440,12 +1450,12 @@ fn referenced_sound_languages<'a>(
     (language, extract_data_language(h2.is_some(), language))
 }
 
-/// Whether every permutation of the sound at `sound_rel` comes from the game's
-/// shared, unlocalized FMOD bank (`sfx.fsb`): then no language applies to its
-/// streams or its files. The main player and the referenced-sound paths both
-/// ask this one question.
-fn sound_audio_is_shared(game: Option<GameId>, sound_rel: Option<&str>) -> bool {
-    is_fmod_language_game(game) && sound_rel.is_some_and(|path| !sound_path_may_have_languages(path))
+/// Whether an FMOD game's `sound` lives only in the shared, unlocalized bank
+/// (`sfx.fsb`): then no language applies to its streams or its files. The
+/// main player, the browser and the referenced-sound paths all ask this one
+/// question, so a tag extracts to the same place from each.
+fn sound_audio_is_shared(sound: &TagFile, game: Option<GameId>) -> bool {
+    is_fmod_language_game(game) && !sound_class_is_multilingual(sound, game)
 }
 
 /// Per-game one-line note on the format `tool.exe` requires when reimporting the
@@ -1516,6 +1526,7 @@ fn draw_wwise_event_player(
                     .save_file()
             {
                 *edit.sound_extract_request = Some(ExtractRequest {
+                    skipped: 0,
                     items: vec![ExtractItem {
                         out_path: path,
                         source: ExtractSource::Event {
@@ -1711,6 +1722,7 @@ fn draw_ce_wwise_player(
                     media.iter().map(|m| (*m).clone()),
                 );
                 *edit.sound_extract_request = Some(ExtractRequest {
+                    skipped: 0,
                     items,
                     tags_root: None,
                     label: base
@@ -1733,6 +1745,7 @@ fn draw_ce_wwise_player(
                     .save_file()
             {
                 *edit.sound_extract_request = Some(ExtractRequest {
+                    skipped: 0,
                     items: vec![ExtractItem {
                         out_path: path,
                         source: ExtractSource::CeMedia {
@@ -2036,7 +2049,7 @@ pub(in crate::app) fn draw_sound_player(
         .as_deref()
         .zip(edit.tags_root)
         .and_then(|(abs, root)| sound_tag_rel(abs, root));
-    let shared_fmod_audio = sound_audio_is_shared(edit.game, sound_rel.as_deref());
+    let shared_fmod_audio = sound_audio_is_shared(tag, edit.game);
     if shared_fmod_audio {
         language = None;
     }
@@ -2168,6 +2181,7 @@ pub(in crate::app) fn draw_sound_player(
                         && let Some(item_source) = row_extract_source(tag, row, source, raw_ce, false)
                     {
                         *edit.sound_extract_request = Some(ExtractRequest {
+                            skipped: 0,
                             items: vec![ExtractItem {
                                 out_path: path,
                                 source: item_source,
@@ -2226,6 +2240,7 @@ pub(in crate::app) fn draw_sound_player(
                                 ));
                             }
                             *edit.sound_extract_request = Some(ExtractRequest {
+                                skipped: 0,
                                 items,
                                 tags_root: edit.tags_root.map(std::path::Path::to_path_buf),
                                 label: "all languages".to_owned(),
@@ -2264,6 +2279,7 @@ pub(in crate::app) fn draw_sound_player(
                             .map(|name| name.to_string_lossy().into_owned())
                             .unwrap_or_else(|| "sound".to_owned());
                         *edit.sound_extract_request = Some(ExtractRequest {
+                            skipped: 0,
                             items,
                             tags_root: edit.tags_root.map(std::path::Path::to_path_buf),
                             label,
@@ -2486,6 +2502,7 @@ fn referenced_clip_play(
     let label = tag_path::name(path).to_owned();
     if container_source {
         return Some(ClipPlay::CeRef(CeSoundRefRequest {
+            start: None,
             group_tag: group,
             reference: path.to_owned(),
             label,
@@ -2629,6 +2646,7 @@ fn draw_referenced_sound_cell(
                 {
                     if container_source {
                         click.ce_ref = Some(CeSoundRefRequest {
+                            start: None,
                             group_tag: *group,
                             reference: path.clone(),
                             label,
@@ -2642,7 +2660,7 @@ fn draw_referenced_sound_cell(
                         match load_referenced_sound(game, tags_root, definitions_root, path, *group) {
                             Ok((sound, abs)) => {
                                 let (bank_language, folder) =
-                                    referenced_sound_languages(&sound, game, Some(path.as_str()), language);
+                                    referenced_sound_languages(&sound, game, language);
                                 match kit_layout.and_then(|layout| reimport_base_dir_lang(layout, &abs, folder)) {
                                     Some(base) => {
                                         let items = referenced_sound_extract_items(
@@ -2653,6 +2671,7 @@ fn draw_referenced_sound_cell(
                                             bank_language,
                                         );
                                         click.extract = Some(ExtractRequest {
+                                            skipped: 0,
                                             items,
                                             tags_root: tags_root.map(std::path::Path::to_path_buf),
                                             label,
@@ -3002,13 +3021,14 @@ pub(in crate::app) fn draw_sound_looping_player(
         )
     };
     let title = if languages.is_empty() { "Sound Looping Player" } else { "" };
-    // A referenced sound's files, extracted beside it in its data folder.
-    let extract_items = |group: u32, path: &str| -> Vec<ExtractItem> {
+    // A referenced sound's files, extracted beside it in its data folder;
+    // `None` when the sound would not read or has no data folder.
+    let extract_items = |group: u32, path: &str| -> Option<Vec<ExtractItem>> {
         load_referenced_sound(game, tags_root, defs, path, group)
             .ok()
             .and_then(|(sound, abs)| {
                 let (bank_language, folder) =
-                    referenced_sound_languages(&sound, game, Some(path), language);
+                    referenced_sound_languages(&sound, game, language);
                 kit_layout
                     .and_then(|layout| reimport_base_dir_lang(layout, &abs, folder))
                     .map(|base| {
@@ -3021,7 +3041,6 @@ pub(in crate::app) fn draw_sound_looping_player(
                         )
                     })
             })
-            .unwrap_or_default()
     };
     sound_card(ui, title, "", |ui, header| {
         let selected = draw_clip_player(ui, header, edit, "looping", &clips, &languages, &mut play);
@@ -3066,6 +3085,7 @@ pub(in crate::app) fn draw_sound_looping_player(
                 {
                     if container_source {
                         clicked.ce_ref = Some(CeSoundRefRequest {
+                            start: None,
                             group_tag: *group,
                             reference: path.clone(),
                             label: leaf.clone(),
@@ -3074,9 +3094,10 @@ pub(in crate::app) fn draw_sound_looping_player(
                             preview: false,
                         });
                     } else {
-                        let items = extract_items(*group, path);
+                        let items = extract_items(*group, path).unwrap_or_default();
                         if !items.is_empty() {
                             clicked.extract = Some(ExtractRequest {
+                                skipped: 0,
                                 items,
                                 tags_root: tags_root.map(std::path::Path::to_path_buf),
                                 label: leaf.clone(),
@@ -3091,12 +3112,23 @@ pub(in crate::app) fn draw_sound_looping_player(
                         .on_hover_text("Extract every sound this loop plays to its data\\ folder")
                         .clicked()
                 {
-                    let items: Vec<ExtractItem> = unique
-                        .iter()
-                        .flat_map(|component| extract_items(component.group, &component.path))
-                        .collect();
-                    if !items.is_empty() {
+                    // A sound that will not read is counted, so the status
+                    // line says how many were left out.
+                    let mut items: Vec<ExtractItem> = Vec::new();
+                    let mut skipped = 0;
+                    for component in &unique {
+                        match extract_items(component.group, &component.path) {
+                            Some(component_items) => items.extend(component_items),
+                            None => skipped += 1,
+                        }
+                    }
+                    if items.is_empty() {
+                        if skipped > 0 {
+                            clicked.status = Some(format!("No sound this loop plays could be read ({skipped} skipped)"));
+                        }
+                    } else {
                         clicked.extract = Some(ExtractRequest {
+                            skipped,
                             items,
                             tags_root: tags_root.map(std::path::Path::to_path_buf),
                             label: tag_key_name(edit.tag_key),
@@ -3383,7 +3415,6 @@ mod tests {
     use std::collections::VecDeque;
 
     // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// The extract-layout default-range detector matches the tool's `|default|`
     /// rule plus our synthesized placeholder for unnamed ranges.
@@ -3400,19 +3431,23 @@ mod tests {
 
     /// An FMOD game's default language extracts to `data\`, and a sound whose
     /// permutations live in the shared `sfx.fsb` has no language to extract for at
-    /// all (WP07c-01). Both rules already governed the main player and the browser;
-    /// the two referenced-sound paths were reading the picker's string directly.
+    /// all. Both rules already governed the main player and the browser; the two
+    /// referenced-sound paths were reading the picker's string directly.
     #[test]
     fn a_referenced_sound_extracts_where_its_own_language_rules_put_it() {
-        let halo3 = TagFile::new(
+        let mut halo3 = TagFile::new(
             crate::core::test_kits::definitions().join("halo3_mcc/sound.json"),
         )
         .unwrap();
+        let effect = TagFile::new(
+            crate::core::test_kits::definitions().join("halo3_mcc/sound.json"),
+        )
+        .unwrap();
+        set_field(&mut halo3, "class", "mission_dialog");
         let english = Some("english");
         let (bank, folder) = referenced_sound_languages(
             &halo3,
             Some(GameId::Halo3),
-            Some(r"sound\dialog\scn_ambush"),
             english,
         );
         assert_eq!(bank, english, "a dialogue sound is localized: read English's bank");
@@ -3442,19 +3477,18 @@ mod tests {
             referenced_sound_languages(
                 &halo3,
                 Some(GameId::Halo3),
-                Some(r"sound\dialog\scn_ambush"),
                 Some("japanese"),
             ),
             (Some("japanese"), Some("japanese")),
         );
 
-        // And a non-dialogue sound's permutations are all in `sfx.fsb`: no bank
-        // language to ask for, and so nothing to name a folder after either.
+        // And a sound of a class that is not multilingual (a new tag's first,
+        // `projectile_impact`) is all in `sfx.fsb`: no bank language to ask
+        // for, and so nothing to name a folder after either.
         assert_eq!(
             referenced_sound_languages(
-                &halo3,
+                &effect,
                 Some(GameId::Halo3),
-                Some(r"sound\weapons\assrifle_fire"),
                 Some("japanese"),
             ),
             (None, None),
@@ -3482,10 +3516,35 @@ mod tests {
         let h2 = h2_sound_for_game(&halo2, Some(GameId::Halo2)).expect("a Halo 2 sound reads as one");
         assert!(!h2.has_language("polish"), "the sound has Polish, so this tests nothing");
         assert_eq!(
-            referenced_sound_languages(&halo2, Some(GameId::Halo2), Some(rel), Some("polish")),
+            referenced_sound_languages(&halo2, Some(GameId::Halo2), Some("polish")),
             (None, None),
             "a Halo 2 sound without Polish is extracted into Polish's folder"
         );
+    }
+
+    /// Whether a sound has languages follows its class, as the tool's FMOD
+    /// language export does, never its folder: a dialogue class outside
+    /// `sound\dialog\` is localized, and a weapon class inside it is not.
+    /// The classes are matched by name, so ODST's `arg` (where Halo 3 has
+    /// `mission_unused0`) and Reach's `multiplayer_dialog` count in their own
+    /// games only.
+    #[test]
+    fn a_sounds_languages_follow_its_class_not_its_path() {
+        let sound_as = |game: &str, class: &str| {
+            let mut tag = new_tag_for(game, "sound");
+            set_field(&mut tag, "class", class);
+            tag
+        };
+        let h3 = Some(GameId::Halo3);
+        assert!(!sound_audio_is_shared(&sound_as("halo3_mcc", "unit_dialog"), h3));
+        assert!(!sound_audio_is_shared(&sound_as("halo3_mcc", "cinematic_dialog"), h3));
+        assert!(sound_audio_is_shared(&sound_as("halo3_mcc", "weapon_fire"), h3));
+        let odst = Some(GameId::Halo3Odst);
+        assert!(!sound_audio_is_shared(&sound_as("halo3odst_mcc", "arg"), odst));
+        assert!(sound_audio_is_shared(&sound_as("halo3odst_mcc", "ui"), odst));
+        let reach = Some(GameId::HaloReach);
+        assert!(!sound_audio_is_shared(&sound_as("haloreach_mcc", "multiplayer_dialog"), reach));
+        assert!(sound_audio_is_shared(&sound_as("haloreach_mcc", "equipment_effect"), reach));
     }
 
     #[test]
@@ -3625,6 +3684,7 @@ mod tests {
         let mut audio = AudioState::default();
         audio.run_extract(
             ExtractRequest {
+                skipped: 0,
                 items,
                 tags_root: None,
                 label: "ce extract test".to_owned(),
@@ -4003,6 +4063,7 @@ mod tests {
         let mut audio = super::audio::AudioState::default();
         audio.run_extract(
             ExtractRequest {
+                skipped: 0,
                 items,
                 tags_root: None,
                 label: "ce".to_owned(),
@@ -4022,6 +4083,7 @@ mod tests {
         let items = build_extract_items(&tag, &rows, RowSource { h2: None, language: None, sound_rel: None, multi_pr: false }, &ogg_dir, true);
         audio.run_extract(
             ExtractRequest {
+                skipped: 0,
                 items,
                 tags_root: None,
                 label: "ce".to_owned(),
@@ -4066,6 +4128,7 @@ mod tests {
         let mut audio = super::audio::AudioState::default();
         audio.run_extract(
             ExtractRequest {
+                skipped: 0,
                 items,
                 tags_root: Some(tags_root.to_path_buf()),
                 label: "bank".to_owned(),
@@ -4200,6 +4263,7 @@ mod tests {
         }
         let tag = TagFile::read(&path).expect("read H3 sound tag");
         let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::Halo3));
+        assert!(!rows.is_empty(), "the sound has no permutations, so this tests nothing");
         let sound_rel = sound_tag_rel(&path, &tags_root).unwrap();
         let out = std::env::temp_dir().join(format!(
             "baboon-h3-extract-{}",
@@ -4213,9 +4277,11 @@ mod tests {
             multi_pr: rows_span_multiple_pitch_ranges(&rows),
         };
         let items = build_extract_items(&tag, &rows, source, &out, false);
+        let total = items.len();
         let mut audio = super::audio::AudioState::default();
         audio.run_extract(
             ExtractRequest {
+                skipped: 0,
                 items,
                 tags_root: Some(tags_root),
                 label: "H3 non-silent regression".to_owned(),
@@ -4223,6 +4289,9 @@ mod tests {
             &egui::Context::default(),
         );
         audio.wait_for_audio_jobs();
+        // Every item written: an extraction that wrote nothing passed the
+        // loop below without looking at a sample.
+        assert_eq!(walkdir(&out).len(), total, "{:?}", audio.status);
         for wav in walkdir(&out) {
             let bytes = std::fs::read(&wav).unwrap();
             assert!(bytes.len() > 44, "empty WAV: {}", wav.display());
@@ -4248,11 +4317,6 @@ mod tests {
             return;
         }
         let tag = TagFile::read(&path).expect("read H3 sound tag");
-        let shared_banks = blam_tags::audio::SoundBanks::open_pc_language(
-            &tags_root,
-            Some("__baboon_shared_bank_only__"),
-        )
-        .expect("open shared H3 FMOD bank");
         let layout = KitLayout::from_tags_folder(&tags_root).expect("kit layout");
         let mut items = browser_sound_extract_items(
             &tag,
@@ -4261,7 +4325,6 @@ mod tests {
             Some(GameId::Halo3),
             None,
             true,
-            Some(&shared_banks),
         );
         assert!(items.iter().any(|item| matches!(
             &item.source,
@@ -4296,7 +4359,6 @@ mod tests {
             Some(GameId::Halo3),
             Some("french"),
             true,
-            Some(&shared_banks),
         );
         assert!(!sfx_items.is_empty());
         assert!(sfx_items.iter().all(|item| matches!(
@@ -4319,6 +4381,7 @@ mod tests {
         let mut audio = super::audio::AudioState::default();
         audio.run_extract(
             ExtractRequest {
+                skipped: 0,
                 items,
                 tags_root: Some(tags_root),
                 label: "H3 all-languages regression".to_owned(),
@@ -4703,7 +4766,6 @@ mod tests {
             Some(GameId::HaloCe),
             None,
             true,
-            None,
         );
         let paths: Vec<_> = items.iter().map(|item| item.out_path.clone()).collect();
         let expected: Vec<_> = rows
@@ -4732,7 +4794,6 @@ mod tests {
             Some(GameId::HaloCe),
             Some("german"),
             false,
-            None,
         );
         assert!(!items.is_empty());
         assert!(items.iter().all(|item| item.out_path.starts_with(root.join("data"))), "{:?}",

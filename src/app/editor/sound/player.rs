@@ -1003,9 +1003,12 @@ fn request_preview(
     let revision = edit.document_revision;
     // What had nothing to preview holds only for the document revision it
     // was found in: a reimport that adds samples, or an edit, asks again.
-    let known = ui
-        .data(|data| data.get_temp::<NothingToPreview>(nothing))
-        .is_some_and(|(seen, clips)| seen == revision && clips.contains(&id));
+    // Read in place: the set is asked every frame a clip waits for its
+    // preview, and copying it out each time was the cost.
+    let known = ui.data_mut(|data| {
+        let (seen, clips) = data.get_temp_mut_or_default::<NothingToPreview>(nothing);
+        *seen == revision && clips.contains(&id)
+    });
     if known {
         return;
     }
@@ -1252,10 +1255,24 @@ fn draw_timeline(
             .push_for_clip(SoundAction::SetRegion(region), clip_id.clone());
     };
 
+    // Whether a press scrubs or selects is decided once, as it goes down:
+    // the playhead moves with every seek, so asking again each frame turned
+    // a scrub of the head off a few points into the drag, and turned a
+    // region drag into a scrub once the head passed under its start.
+    let gesture_id = scrub_gesture_id(edit.tag_key);
+    if pressed
+        && response.is_pointer_button_down_on()
+        && let Some(origin) = origin
+    {
+        ui.data_mut(|data| data.insert_temp(gesture_id, in_ruler(origin)));
+    }
+    let gesture = ui.data(|data| data.get_temp::<bool>(gesture_id));
+    let scrub_gesture = |origin: egui::Pos2| gesture.unwrap_or_else(|| in_ruler(origin));
+
     // Scrubbing: seek when the button goes down on the ruler and whenever the
     // pointer moves while it is held — not again on release, which would pull
     // a playing sound back by the time the click took.
-    let scrubbing = origin.is_some_and(in_ruler);
+    let scrubbing = origin.is_some_and(scrub_gesture);
     if let Some(pointer) = response.interact_pointer_pos()
         && scrubbing
         && loaded.is_some()
@@ -1270,7 +1287,7 @@ fn draw_timeline(
     // or moves the edge it began on.
     let drag_id = drag_anchor_id(edit.tag_key);
     if response.drag_started()
-        && let Some(origin) = origin.filter(|origin| !in_ruler(*origin))
+        && let Some(origin) = origin.filter(|origin| !scrub_gesture(*origin))
         && duration > 0.0
     {
         let anchor = match region {
@@ -1280,35 +1297,60 @@ fn draw_timeline(
         };
         ui.data_mut(|data| data.insert_temp(drag_id, anchor));
     }
+    // A press egui calls a drag (held past the click time, or moved up or
+    // down) draws nothing until it has gone a few points across: one that
+    // never does is a click, which keeps the region it lands in and seeks,
+    // rather than a zero-width region that replaced it.
+    let widened_id = drag_widened_id(edit.tag_key);
+    let mut lanes_click = None;
     if let Some(anchor) = ui.data(|data| data.get_temp::<f64>(drag_id)) {
+        let mut widened = ui.data(|data| data.get_temp::<bool>(widened_id)).unwrap_or(false);
         if let Some(pointer) = response.interact_pointer_pos()
             && response.dragged()
         {
             let other = time_at(pointer.x);
+            if !widened && (x_of(other) - x_of(anchor)).abs() >= 3.0 {
+                widened = true;
+                ui.data_mut(|data| data.insert_temp(widened_id, true));
+            }
             let drawn = (anchor.min(other), anchor.max(other));
-            if region != Some(drawn) {
+            if widened && region != Some(drawn) {
                 region = Some(drawn);
                 set_region(edit, region);
             }
         }
         if response.drag_stopped() {
-            ui.data_mut(|data| data.remove::<f64>(drag_id));
-            // Too narrow to mean anything: a click, not a region.
-            if let Some((start, end)) = region
-                && x_of(end) - x_of(start) < 3.0
-            {
-                region = None;
-                set_region(edit, None);
+            ui.data_mut(|data| {
+                data.remove::<f64>(drag_id);
+                data.remove::<bool>(widened_id);
+            });
+            if widened {
+                // Drawn, then brought back to almost nothing: no region.
+                if let Some((start, end)) = region
+                    && x_of(end) - x_of(start) < 3.0
+                {
+                    region = None;
+                    set_region(edit, None);
+                }
+            } else if let Some(pointer) = response.interact_pointer_pos() {
+                lanes_click = Some(pointer);
             }
         }
     }
-
-    // A click on the lanes: off the region clears it; then seek there, or
-    // play from there.
     if response.clicked()
         && let Some(pointer) = response.interact_pointer_pos()
         && !in_ruler(pointer)
     {
+        lanes_click = Some(pointer);
+    }
+
+    if !response.is_pointer_button_down_on() && gesture.is_some() {
+        ui.data_mut(|data| data.remove::<bool>(gesture_id));
+    }
+
+    // A click on the lanes: off the region clears it; then seek there, or
+    // play from there.
+    if let Some(pointer) = lanes_click {
         let seconds = time_at(pointer.x);
         if region.is_some_and(|(start, end)| seconds < start || seconds > end) {
             region = None;
@@ -1320,9 +1362,14 @@ fn draw_timeline(
         } else {
             queue_play(edit, clips, selected, play);
             // A previewed clip plays at once, so it can start where clicked.
+            // A referenced sound's play is resolved after every pane has
+            // drawn, so it carries the start itself: a seek queued now
+            // would reach the audio before the play and be lost.
             if previewed.is_some() {
-                edit.sound_play_request
-                    .push_back(SoundAction::Seek(seconds));
+                match edit.ce_sound_ref_request.as_mut().filter(|request| !request.preview) {
+                    Some(request) => request.start = Some(seconds),
+                    None => edit.sound_play_request.push_back(SoundAction::Seek(seconds)),
+                }
             }
         }
     } else if response.clicked() && loaded.is_none() {
@@ -1447,6 +1494,17 @@ fn drag_anchor_id(tag_key: &str) -> egui::Id {
     egui::Id::unique(("clip_player_drag_anchor", tag_key))
 }
 
+/// Whether the lanes drag under way has gone far enough across to draw a
+/// region.
+fn drag_widened_id(tag_key: &str) -> egui::Id {
+    egui::Id::unique(("clip_player_drag_widened", tag_key))
+}
+
+/// Whether the press held on the timeline scrubs (`true`) or selects.
+fn scrub_gesture_id(tag_key: &str) -> egui::Id {
+    egui::Id::unique(("clip_player_scrub_gesture", tag_key))
+}
+
 /// Every player drawn, as (player, tab), so a closed tab's can be forgotten.
 fn players_id() -> egui::Id {
     egui::Id::unique("clip_players")
@@ -1454,8 +1512,10 @@ fn players_id() -> egui::Id {
 
 fn register_player(ctx: &egui::Context, id_salt: &str, tag_key: &str) {
     ctx.data_mut(|data| {
+        // Looked up by borrowed names: this runs for every player drawn,
+        // every frame, and is almost always already there.
         let players = data.get_temp_mut_or_default::<HashSet<(String, String)>>(players_id());
-        if !players.contains(&(id_salt.to_owned(), tag_key.to_owned())) {
+        if !players.iter().any(|(salt, key)| salt == id_salt && key == tag_key) {
             players.insert((id_salt.to_owned(), tag_key.to_owned()));
         }
     });
@@ -1465,11 +1525,14 @@ fn register_player(ctx: &egui::Context, id_salt: &str, tag_key: &str) {
 /// and the rest — once `is_open` says the tab is gone. Run every frame,
 /// like the audio state's own check, so every way a tab closes counts.
 pub(in crate::app) fn forget_closed_players(ctx: &egui::Context, is_open: impl Fn(&str) -> bool) {
-    let closed: Vec<(String, String)> = ctx.data(|data| {
-        data.get_temp::<HashSet<(String, String)>>(players_id())
-            .unwrap_or_default()
-            .into_iter()
+    // Only the closed ones are copied out, not the whole set every frame.
+    // `is_open` reads the app's kits, never the context, so it is safe to
+    // call while the context's data is locked.
+    let closed: Vec<(String, String)> = ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<HashSet<(String, String)>>(players_id())
+            .iter()
             .filter(|(_, tag_key)| !is_open(tag_key))
+            .cloned()
             .collect()
     });
     if closed.is_empty() {
@@ -1483,6 +1546,8 @@ pub(in crate::app) fn forget_closed_players(ctx: &egui::Context, is_open: impl F
             data.remove::<NothingToPreview>(nothing_to_preview_id(tag_key));
             data.remove::<bool>(was_playing_id(tag_key));
             data.remove::<f64>(drag_anchor_id(tag_key));
+            data.remove::<bool>(scrub_gesture_id(tag_key));
+            data.remove::<bool>(drag_widened_id(tag_key));
             data.remove::<std::sync::Arc<PlayerDeck>>(deck_id(tag_key));
         }
         let players = data.get_temp_mut_or_default::<HashSet<(String, String)>>(players_id());
@@ -1967,6 +2032,11 @@ mod tests {
         /// sound's permutations) or not (a dialogue's referenced sounds).
         lengths_known: bool,
         timeline: egui::Rect,
+        /// Plays resolve as a referenced sound on a Campaign Evolved mount
+        /// does: a reference request for after the frame.
+        reference_plays: bool,
+        /// The last reference request a frame left, if any.
+        reference: Option<CeSoundRefRequest>,
     }
 
     impl Harness {
@@ -1987,6 +2057,8 @@ mod tests {
                 speed: 1.0,
                 lengths_known: true,
                 timeline: egui::Rect::NOTHING,
+                reference_plays: false,
+                reference: None,
             }
         }
 
@@ -1999,6 +2071,8 @@ mod tests {
             let preview = self.preview.clone();
             let speed = self.speed;
             let focused = self.focused;
+            let reference_plays = self.reference_plays;
+            let mut reference = None;
             let queued = &mut self.queued;
             let timeline = &mut self.timeline;
             let output = crate::app::run_ui_test(
@@ -2022,17 +2096,32 @@ mod tests {
                         edit.sound_has_focus = focused;
                         let top = ui.cursor().top();
                         draw_clip_player(ui, None, &mut edit, "test", &clips, &[], &mut |index| {
+                            if reference_plays {
+                                return Some(ClipPlay::CeRef(CeSoundRefRequest {
+                                    group_tag: u32::from_be_bytes(*b"snd!"),
+                                    reference: clips[index].name.clone(),
+                                    label: clips[index].name.clone(),
+                                    extract: false,
+                                    clip: None,
+                                    preview: false,
+                                    start: None,
+                                }));
+                            }
                             Some(ClipPlay::Action(SoundAction::PlayEvent {
                                 event_name: clips[index].name.clone(),
                                 label: clips[index].name.clone(),
                                 tags_root: None,
                             }))
                         });
+                        reference = edit.ce_sound_ref_request.take();
                         // The timeline is the second row, under the clip row.
                         let _ = top;
                     });
                 },
             );
+            if reference.is_some() {
+                self.reference = reference;
+            }
             self.bars = output
                 .shapes
                 .iter()
@@ -2347,6 +2436,53 @@ mod tests {
         h.frame(vec![egui::Event::PointerMoved(to)]);
         let seeks: Vec<String> = h.take().into_iter().map(|(_, action)| action).collect();
         assert_eq!(seeks, ["seek 0.5", "seek 1.5"]);
+    }
+
+    /// A press that moves up or down but never across (or is held past the
+    /// click time) is a click: the region it lands in stays, and it seeks,
+    /// rather than a zero-width region replacing it.
+    #[test]
+    fn a_drag_that_never_goes_across_is_a_click_that_keeps_the_region() {
+        let mut h = Harness::new();
+        h.playback = Some(loaded("id-a", false));
+        h.frame(Vec::new());
+        h.frame(Vec::new());
+        h.drag(h.lanes_at(0.25), h.lanes_at(0.75));
+        h.take();
+        let at = h.lanes_at(0.5);
+        h.drag(at, at + egui::vec2(0.0, 12.0));
+        assert_eq!(h.take(), [(None, "seek 1.0".to_owned())]);
+    }
+
+    /// Grabbing the playhead in the lanes scrubs for the whole drag, though
+    /// each seek moves the head away from where the press began.
+    #[test]
+    fn grabbing_the_playhead_in_the_lanes_scrubs_for_the_whole_drag() {
+        let mut h = Harness::new();
+        h.playback = Some(PlaybackView {
+            position: 0.5,
+            ..loaded("id-a", true)
+        });
+        h.frame(Vec::new());
+        h.frame(Vec::new());
+        let from = h.lanes_at(0.25);
+        let press = egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.frame(vec![egui::Event::PointerMoved(from), press]);
+        for (fraction, position) in [(0.5, 1.0), (0.75, 1.5)] {
+            let to = h.lanes_at(fraction);
+            h.frame(vec![egui::Event::PointerMoved(to)]);
+            h.playback = Some(PlaybackView {
+                position,
+                ..loaded("id-a", true)
+            });
+        }
+        let actions: Vec<String> = h.take().into_iter().map(|(_, action)| action).collect();
+        assert_eq!(actions, ["seek 0.5", "seek 1.0", "seek 1.5"]);
     }
 
     /// A drag across the lanes selects a region of this clip, drawn and read
@@ -2704,6 +2840,28 @@ mod tests {
         });
         h.frame(Vec::new());
         assert!(h.texts.iter().any(|(text, _)| text == "no source loaded"));
+    }
+
+    /// On a Campaign Evolved mount a referenced sound's play is resolved
+    /// after the frame, so a click on its previewed timeline carries where to
+    /// start with the play, not as a seek that would reach the audio first.
+    #[test]
+    fn clicking_a_previewed_reference_carries_its_start_with_the_play() {
+        let mut h = Harness::new();
+        h.reference_plays = true;
+        h.preview = Some(ready_preview(sound(1, 2000, |_, _| 1000)));
+        h.frame(Vec::new());
+        h.frame(Vec::new());
+        h.take();
+        h.reference = None;
+        h.click(h.lanes_at(0.75));
+        let request = h.reference.take().expect("the click made no reference request");
+        assert!(!request.preview);
+        assert_eq!(request.start, Some(1.5));
+        assert!(
+            h.take().iter().all(|(_, action)| !action.starts_with("seek")),
+            "a seek was queued apart from the play"
+        );
     }
 
     /// A previewed clip plays from where its timeline is clicked.

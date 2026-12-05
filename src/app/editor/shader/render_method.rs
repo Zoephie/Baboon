@@ -1,5 +1,4 @@
 //! Render-method lookup, cache access, and edit-target construction.
-//! It owns shader-specific models, edits, and presentation helpers; generic field editing, and the commands that apply edits, belong elsewhere.
 
 use super::*;
 
@@ -335,8 +334,6 @@ pub(in crate::app) fn shader_context_action_ops(action: &ShaderContextAction) ->
 mod tests {
     use super::*;
 
-    // Shader model, editing, and thumbnail unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// Reach's flags row offers its shield bits, and toggling a bit keeps one
     /// no option names.

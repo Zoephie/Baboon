@@ -173,7 +173,7 @@ impl Baboon {
             self.audio.pending.push_back(crate::app::audio::SoundRequest {
                 owner: Some(crate::app::audio::SoundOwner {
                     kit: kit_id,
-                    key: tab_key,
+                    key: tab_key.clone(),
                 }),
                 clip: request.clip.clone(),
                 preview: request.preview,
@@ -183,6 +183,15 @@ impl Baboon {
                     media: Box::new(first),
                 },
             });
+            // After the play, so it seeks the voice the play starts.
+            if let Some(seconds) = request.start.filter(|_| !request.preview) {
+                self.audio.pending.push_back(crate::app::audio::SoundRequest {
+                    owner: Some(crate::app::audio::SoundOwner { kit: kit_id, key: tab_key }),
+                    clip: None,
+                    preview: false,
+                    action: crate::app::audio::SoundAction::Seek(seconds),
+                });
+            }
             return;
         }
         let Some(base) = rfd::FileDialog::new()
@@ -193,6 +202,7 @@ impl Baboon {
         };
         let items = crate::app::export::sound_extract::ce_media_extract_items(&base, &paks_root, media);
         self.export.pending_sound_extract = Some(crate::app::export::sound_extract::ExtractRequest {
+            skipped: 0,
             items,
             tags_root: None,
             label: request.label,
@@ -540,6 +550,7 @@ impl Dialog for BlockConfirm {
         let mut do_apply = false;
         let mut do_cancel = false;
         egui::Window::new("Confirm")
+            .id(egui::Id::unique("editor_confirm_window"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)

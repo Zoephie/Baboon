@@ -1,5 +1,5 @@
 //! Presentation rows and storage boundaries for grouped/sorted string lists.
-use super::string_groups::{StringIdGroup, group_string_ids};
+use super::string_groups::{StringIdGroup, group_string_ids, id_prefix};
 use blam_tags::string_list::StringList;
 use std::collections::BTreeSet;
 
@@ -216,6 +216,21 @@ impl Layout {
             .flat_map(|group|group.indices.iter().copied()).collect()
     }
 
+    /// Every listed entry in display order, a closed group's members at its
+    /// header row: what a Shift range runs over once its anchor sits in a
+    /// closed group, as a group header click or Ctrl+A can leave it.
+    pub fn display_order(&self) -> Vec<usize> {
+        let mut order = Vec::new();
+        for row in &self.rows {
+            match *row {
+                Row::Group(group) if !self.groups[group].open => order.extend(self.groups[group].members.iter().copied()),
+                Row::Entry { index, .. } => order.push(index),
+                _ => {}
+            }
+        }
+        order
+    }
+
     pub fn group_for(&self, index: usize) -> Option<usize> {
         self.groups.iter().position(|group| group.indices.contains(&index))
     }
@@ -319,23 +334,63 @@ pub(super) fn insertion_index(group: &Group, sort: Sort, descending: bool, count
     }
 }
 
+/// The group the entry at `index` is shown in: its id's prefix, when another
+/// entry shares it (as [`group_string_ids`] groups), without grouping the
+/// whole list to find one entry's.
 pub(super) fn prefix_for(list: &StringList, index: usize) -> Option<String> {
-    group_string_ids(
-        list.entries
-            .iter()
-            .map(|entry| entry.id.as_deref().unwrap_or_default()),
-    )
-    .into_iter()
-    .find_map(|group| match group {
-        StringIdGroup::Prefix { prefix, indices } if indices.contains(&index) => Some(prefix),
-        _ => None,
-    })
+    fn id_of(entry: &blam_tags::string_list::StringEntry) -> Option<&str> {
+        id_prefix(entry.id.as_deref().unwrap_or_default())
+    }
+    let prefix = id_of(list.entries.get(index)?)?;
+    let sharing = list.entries.iter().filter(|entry| id_of(entry) == Some(prefix)).take(2).count();
+    (sharing >= 2).then(|| prefix.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use blam_tags::string_list::{Storage, StringEntry};
+
+    /// One entry's group, found alone, is the one grouping the whole list
+    /// puts it in.
+    #[test]
+    fn prefix_for_agrees_with_the_full_grouping() {
+        let list = list(&["a_one", "b_two", "a_three", "lone", "_x", "c_", "b_four"]);
+        let grouped = group_string_ids(list.entries.iter().map(|entry| entry.id.as_deref().unwrap_or_default()));
+        for index in 0..list.entries.len() {
+            let expected = grouped.iter().find_map(|group| match group {
+                StringIdGroup::Prefix { prefix, indices } if indices.contains(&index) => Some(prefix.clone()),
+                _ => None,
+            });
+            assert_eq!(prefix_for(&list, index), expected, "entry {index}");
+        }
+    }
+
+    /// A closed group's members take its header's place in display order;
+    /// an open group's come from their own rows.
+    #[test]
+    fn display_order_puts_a_closed_groups_members_at_its_header() {
+        let group = |prefix: &str, members: Vec<usize>, open: bool| Group {
+            prefix: prefix.to_owned(),
+            indices: members.clone(),
+            members,
+            open,
+        };
+        let layout = Layout {
+            groups: vec![group("a", vec![0, 1], true), group("b", vec![3, 2], false)],
+            rows: vec![
+                Row::Group(0),
+                Row::Entry { index: 0, group: Some(0) },
+                Row::Entry { index: 1, group: Some(0) },
+                Row::Group(1),
+                Row::Entry { index: 4, group: None },
+                Row::Add,
+            ],
+            entries: vec![0, 1, 4],
+            section_starts: Vec::new(),
+        };
+        assert_eq!(layout.display_order(), [0, 1, 3, 2, 4]);
+    }
     fn list(ids: &[&str]) -> StringList {
         StringList {
             storage: Storage::Multilingual,

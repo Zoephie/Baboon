@@ -440,6 +440,10 @@ pub(in crate::app) struct CeSoundRefRequest {
     pub(in crate::app) clip: Option<String>,
     /// Decode it for the clip's waveform rather than play it.
     pub(in crate::app) preview: bool,
+    /// Where a play starts, in seconds: a click on a previewed timeline.
+    /// Carried with the play, as a separate seek would reach the audio queue
+    /// before the play this request becomes, and be lost.
+    pub(in crate::app) start: Option<f64>,
 }
 
 /// Read-only tag catalog exposed to reference pickers for sources whose tags do
@@ -1580,7 +1584,6 @@ mod tests {
     }
 
     // Foundation unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// Expand/collapse-all is a direct instruction about the whole tag, so it
     /// has to win over the rules that otherwise decide a container's open

@@ -593,7 +593,9 @@ pub(in crate::app) fn draw_tag_body(
         expand_all,
         nested_default: cx.model.prefs.nested_default,
         row_heights: Some(row_heights),
-        find_marks: (find.open && !find.query.is_empty() && !find.filter_results)
+        // Matches name tags by key alone: a pane of another kit showing the
+        // same key is not marked with this kit's matches.
+        find_marks: (find.open && !find.query.is_empty() && !find.filter_results && find.occurrences.are_for(kit_id))
             .then_some(FindScrollMarks {
                 occurrences: &find.occurrences,
                 generation: find.occurrences.generation(),
@@ -823,7 +825,7 @@ pub(in crate::app) fn draw_tag_body(
     // is stamped with this kit because resolving it needs that kit's
     // containers, not whichever one happens to be active by the drain.
     if let Some(request) = ce_sound_ref_request {
-        editor.pending_ce_sound_ref = Some((kit_id, key.clone(), request));
+        queue_ce_sound_ref(&mut editor.pending_ce_sound_ref, (kit_id, key.clone(), request));
     }
     // The reference picker and a block confirmation are opened from inside
     // the field renderers, which are shared by every pane and know no kit:
@@ -1259,9 +1261,49 @@ fn draw_tag_header_common_actions(cx: &Ctx, ui: &mut Ui, kit_index: usize, entry
     }
 }
 
+/// Put a pane's referenced-sound request in the one slot drained after every
+/// pane has drawn. Panes draw in turn, so a later pane's waveform preview
+/// must not replace an earlier pane's click (a play or an extract): a click
+/// is kept over a preview, and anything else is replaced by the newer one.
+fn queue_ce_sound_ref(
+    slot: &mut Option<(KitId, String, CeSoundRefRequest)>,
+    request: (KitId, String, CeSoundRefRequest),
+) {
+    let held_click = slot.as_ref().is_some_and(|(_, _, held)| !held.preview);
+    if held_click && request.2.preview {
+        return;
+    }
+    *slot = Some(request);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One pane's play and a later pane's preview in the same frame: the
+    /// play is the one processed, and a play replaces a preview.
+    #[test]
+    fn a_later_panes_preview_does_not_replace_an_earlier_panes_play() {
+        let request = |reference: &str, preview: bool| {
+            (KitId(1), "tab".to_owned(), CeSoundRefRequest {
+                start: None,
+                group_tag: u32::from_be_bytes(*b"snd!"),
+                reference: reference.to_owned(),
+                label: String::new(),
+                extract: false,
+                clip: None,
+                preview,
+            })
+        };
+        let mut slot = None;
+        queue_ce_sound_ref(&mut slot, request(r"sound\play", false));
+        queue_ce_sound_ref(&mut slot, request(r"sound\preview", true));
+        assert_eq!(slot.as_ref().map(|(_, _, held)| held.reference.as_str()), Some(r"sound\play"));
+        let mut slot = None;
+        queue_ce_sound_ref(&mut slot, request(r"sound\preview", true));
+        queue_ce_sound_ref(&mut slot, request(r"sound\play", false));
+        assert_eq!(slot.as_ref().map(|(_, _, held)| held.reference.as_str()), Some(r"sound\play"));
+    }
 
     /// Two panes drawing one tag each pass, one dragging (edits every pass)
     /// and one idle (an empty batch), in the order given. Returns how many

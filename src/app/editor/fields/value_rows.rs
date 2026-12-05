@@ -1,5 +1,4 @@
 //! Scalar, enum, bounds, color, and multi-component value rows.
-//! It owns generic schema-driven field presentation; tag-specific panels and application workflow coordination belong elsewhere.
 
 use super::*;
 
@@ -66,8 +65,14 @@ fn foundation_field_row_inner<R>(
 /// egui finds a press on the last frame's widgets: the press landed on one
 /// id and the release on another, so nothing in a nested row clicked (a
 /// block index's dropdown never opened).
+///
+/// Inside a struct's rows the id also names the row's field path
+/// ([`with_row_path`]): a row scrolled out of view is skipped without
+/// drawing, so it never counted, and the next row of its label took its
+/// place in the count, and its id, as it crossed the edge.
 fn foundation_controls_id(ui: &Ui, label: &str) -> egui::Id {
-    let base = ui.scope_id().with(("foundation_field_controls", label));
+    let row = ui.data(|data| data.get_temp::<egui::Id>(row_path_key()));
+    let base = ui.scope_id().with(("foundation_field_controls", label, row));
     // One past the pass, so the stored default matches no pass.
     let pass = ui.ctx().cumulative_pass_nr() + 1;
     let occurrence = ui.data_mut(|data| {
@@ -76,6 +81,27 @@ fn foundation_controls_id(ui: &Ui, label: &str) -> egui::Id {
         seen.1
     });
     base.with(occurrence)
+}
+
+fn row_path_key() -> egui::Id {
+    egui::Id::unique("foundation_row_path")
+}
+
+/// Draw a struct's row with its field path recorded, so the row's controls
+/// take an id from the path ([`foundation_controls_id`]). The path before is
+/// put back afterwards, as rows nest.
+pub(super) fn with_row_path<R>(ui: &mut Ui, path: &str, draw: impl FnOnce(&mut Ui) -> R) -> R {
+    let key = row_path_key();
+    let previous = ui.data(|data| data.get_temp::<egui::Id>(key));
+    ui.data_mut(|data| data.insert_temp(key, egui::Id::unique(path)));
+    let result = draw(ui);
+    ui.data_mut(|data| match previous {
+        Some(previous) => {
+            data.insert_temp(key, previous);
+        }
+        None => data.remove::<egui::Id>(key),
+    });
+    result
 }
 
 pub(super) fn foundation_caption_space(ui: &Ui, caption: &str) -> f32 {
@@ -886,8 +912,7 @@ fn draw_foundation_data_row(
         blam_tags::data_text::data_from_text(&text, definition)
     };
     let data_edit = |path: &str, bytes: Vec<u8>| {
-        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-        field_edit_ops(path, &hex)
+        field_edit_ops(path, &crate::core::document::value::encode_hex(&bytes))
     };
     // Encoded once a frame, again only if the box changes it: the result
     // colors the text, gates the commit and names the error below, and each
@@ -1269,6 +1294,31 @@ mod tests {
         ]);
     }
 
+    /// Two rows of one label in a struct: when the first is culled (skipped,
+    /// not drawn), the second keeps its own controls id rather than taking
+    /// the first's, so an open dropdown on it stays open while scrolling.
+    #[test]
+    fn a_rows_controls_keep_their_id_when_a_same_labelled_row_above_is_culled() {
+        let ctx = egui::Context::default();
+        let mut ids = Vec::new();
+        for draw_first in [true, false] {
+            crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                let meta = field_display_meta("error angle");
+                if draw_first {
+                    with_row_path(ui, "error angle", |ui| {
+                        foundation_field_row(ui, &meta, 0, |_| {});
+                    });
+                }
+                with_row_path(ui, "error angle#1", |ui| {
+                    foundation_field_row(ui, &meta, 0, |ui| {
+                        ids.push(ui.make_persistent_id("enum_dropdown"));
+                    });
+                });
+            });
+        }
+        assert_eq!(ids[0], ids[1]);
+    }
+
     #[test]
     fn field_control_identity_survives_a_breakpoint_change() {
         let ctx = egui::Context::default();
@@ -1609,7 +1659,6 @@ mod tests {
     }
 
     // Foundation unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// Both editable and read-only values must accept focus for selection/copy.
     /// Drive real pointer input through component rows, not just the cell helper.

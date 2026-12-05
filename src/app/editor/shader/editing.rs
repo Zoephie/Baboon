@@ -1,5 +1,4 @@
 //! Shader override, reset, range, and value-edit application helpers.
-//! It owns shader-specific models, edits, and presentation helpers; generic field editing, and the commands that apply edits, belong elsewhere.
 
 use super::*;
 use crate::core::tag_path_completion::Wanted;
@@ -1776,6 +1775,15 @@ struct ShaderRangeControl {
     function: TagFunction,
 }
 
+impl ShaderRangeControl {
+    /// Whether its range can be changed here. A row with no function yet
+    /// gains one by adding an element, which a structure-locked tag (Halo 5)
+    /// refuses, so there it stays read-only, as the grid's other creates do.
+    fn editable(&self, editable: bool, structure_locked: bool) -> bool {
+        editable && (!structure_locked || !matches!(self.owner, ShaderRangeOwner::Create(_)))
+    }
+}
+
 /// How a row with no function yet gains one, starting from its default
 /// value: the way its range checkbox creates one, or its "f()+" button.
 /// Paste Function creates it so, from the copied function instead. `None`
@@ -1920,8 +1928,9 @@ fn draw_shader_range_checkbox(
 ) {
     let mut editor = TagFunctionEditor::from_function(control.function.clone());
     let mut ranged = editor.is_ranged();
+    let enabled = control.editable(edit.editable, edit.structure_locked);
     let response = shader_cell_scope(ui, rect, |ui| {
-        ui.add_enabled(edit.editable, ThemedCheckbox::new(&mut ranged, "range:"))
+        ui.add_enabled(enabled, ThemedCheckbox::new(&mut ranged, "range:"))
     })
     .inner;
     if response.changed() && set_function_ranged(&mut editor, ranged) {
@@ -2007,6 +2016,7 @@ fn draw_shader_range_values(
         return;
     };
     let mut changed = false;
+    let enabled = control.editable(edit.editable, edit.structure_locked);
     let keys = [
         format!("{}|range:{}:0", edit.tag_key, row.label),
         format!("{}|range:{}:1", edit.tag_key, row.label),
@@ -2039,7 +2049,7 @@ fn draw_shader_range_values(
         shader_cell_scope(ui, input, |ui| {
             ui.visuals_mut().extreme_bg_color = foundation_input();
             let response = ui.add_enabled(
-                edit.editable,
+                enabled,
                 crate::app::ui_kit::singleline_text_edit(&mut draft.text)
                     .id(id)
                     .desired_width(input.width())
@@ -2708,9 +2718,14 @@ fn draw_shader_editable_value_with_color_preview(
                 .on_hover_text("Click to edit color")
                 .clicked()
             {
+                // A colour function's alpha is read by neither engine: a
+                // render method takes alpha from its rmop default or an
+                // `Alpha` function, a material from the parameter's `color`
+                // field. So the picker leaves alpha out.
                 *color_popup = Some(
                     MaterialColorPopup::new(label, r, g, b, a)
-                        .with_write(edit.tag_key, row_edit.path.clone()),
+                        .with_write(edit.tag_key, row_edit.path.clone())
+                        .with_alpha_available(false),
                 );
             }
         }
@@ -3750,7 +3765,9 @@ pub(in crate::app) fn shader_color_create_popup(
     target: &ShaderFunctionCreateTarget,
 ) -> MaterialColorPopup {
     let popup = MaterialColorPopup::new(label, r, g, b, a);
-    match target {
+    // The new colour function's alpha would be read by neither engine (see
+    // the `FunctionColor` swatch), so the picker offers none.
+    let popup = match target {
         ShaderFunctionCreateTarget::ExistingParameter {
             animated_block_path,
             output_type_index,
@@ -3781,7 +3798,8 @@ pub(in crate::app) fn shader_color_create_popup(
                 }],
             },
         ),
-    }
+    };
+    popup.with_alpha_available(false)
 }
 
 /// Convert an absolute `.bitmap` file path from the OS file-picker into the
@@ -3810,6 +3828,41 @@ mod tests {
     use super::*;
     use crate::app::browser::draw_entry;
     use crate::app::editor::fields::with_test_edit_context;
+
+    /// A colour function's alpha is read by neither engine, so the picker
+    /// that creates one offers no alpha and shows the colour opaque.
+    #[test]
+    fn a_new_colour_function_offers_no_alpha() {
+        let target = ShaderFunctionCreateTarget::ExistingParameter {
+            animated_block_path: "parameters[0]/animated parameters".to_owned(),
+            output_type_index: RenderMethodAnimatedParameterType::Color as i32,
+        };
+        let popup = shader_color_create_popup("tag", "tint", 1.0, 0.5, 0.25, 0.25, &target);
+        assert_eq!(popup.color32().a(), 255);
+    }
+
+    /// A row whose range would create its function adds an element, so a
+    /// structure-locked tag shows its Range box disabled; a function that
+    /// is already there stays editable in place.
+    #[test]
+    fn a_range_that_would_create_a_function_is_read_only_on_a_locked_tag() {
+        let function = TagFunction::parse(&decode_hex(&constant_function_hex(1.0)).unwrap()).unwrap();
+        let create = ShaderRangeControl {
+            owner: ShaderRangeOwner::Create(ShaderFunctionCreateTarget::ExistingParameter {
+                animated_block_path: "material parameters[0]/function parameters".to_owned(),
+                output_type_index: RenderMethodAnimatedParameterType::Value as i32,
+            }),
+            function: function.clone(),
+        };
+        let existing = ShaderRangeControl {
+            owner: ShaderRangeOwner::Field("material parameters[0]/function parameters[0]/function/data".to_owned()),
+            function,
+        };
+        assert!(!create.editable(true, true));
+        assert!(create.editable(true, false));
+        assert!(existing.editable(true, true));
+        assert!(!existing.editable(false, false));
+    }
 
     /// An override whose starting value doesn't read is refused with a word
     /// on the status line, not created as black.
@@ -5005,8 +5058,6 @@ mod tests {
         });
     }
 
-    // Shader model, editing, and thumbnail unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     fn cell(text: &str) -> ShaderGridCell {
         ShaderGridCell {

@@ -64,7 +64,7 @@ impl Baboon {
                     .get(&preview)
                     .and_then(|state| state.material_live.render_model.as_ref()?.key.clone().ok());
                 let keep: Vec<&str> = std::iter::once(key.as_str()).chain(render_model.as_deref()).collect();
-                self.kit_and_view(index).release_clean_documents_held_by(&preview, &keep);
+                self.release_documents_held_by_preview(index, kit, &preview, &keep);
                     self.model.kits[index].hold_document(key, &preview);
                     self.load_tag_in(index, key.clone(), &ctx.clone(), false);
                 }
@@ -173,7 +173,7 @@ impl Baboon {
             MaterialEditorCommand::Reset { kit, keys } => {
                 let Some(index) = self.model.kit_index(kit) else { return };
                 for key in &keys {
-                    self.discard_tag_changes(index, key, ctx);
+                    self.discard_tag_changes_keeping_selection(index, key, ctx);
                 }
                 if keys.len() > 1 {
                     self.model.status = format!("Discarded the unsaved changes to {} materials", keys.len());
@@ -183,30 +183,11 @@ impl Baboon {
                 let Some(index) = self.model.kit_index(kit) else {
                     return;
                 };
-                let held: Vec<String> = self.model.kits[index]
-                    .held_documents
-                    .iter()
-                    .filter(|(_, holders)| holders.contains(&preview))
-                    .map(|(key, _)| key.clone())
-                    .collect();
-                self.kit_and_view(index).release_clean_documents_held_by(&preview, &[]);
-                // What it let go of, the preview watches as files again.
-                let kit_state = &self.model.kits[index];
-                let released: Vec<PathBuf> = held
-                    .iter()
-                    .filter(|key| !kit_state.held_documents.get(*key).is_some_and(|holders| holders.contains(&preview)))
-                    .filter_map(|key| match &kit_state.entry_for_key(key)?.location {
-                        TagEntryLocation::LooseFile(path) => Some(path.clone()),
-                        _ => None,
-                    })
-                    .collect();
+                self.release_documents_held_by_preview(index, kit, &preview, &[]);
                 let render_model_held = |key: &str| {
                     self.model.kits[index].held_documents.get(key).is_some_and(|holders| holders.contains(&preview))
                 };
                 if let Some(state) = self.views[kit].caches.model_previews.get_mut(&preview) {
-                    for path in &released {
-                        state.reads.unmark_live(path);
-                    }
                     // A render model left with a switched shader stays held,
                     // and its changes still load the preview again.
                     if state.material_live.render_model.as_ref().is_some_and(|model| model.key.as_deref().is_ok_and(|key| !render_model_held(key))) {
@@ -251,6 +232,40 @@ impl Baboon {
             None if live.draft.as_ref().is_some_and(|draft| draft.draft_id != draft_id) => live.draft.take(),
             _ => None,
         };
+    }
+}
+
+impl Baboon {
+    /// Let go of the clean documents `preview` holds, other than `keep`, and
+    /// have the preview watch the files of those it let go of again: a
+    /// document it no longer holds is no longer kept up to date for it, so
+    /// its file being `Live` left a change on disk unseen. Picking another
+    /// material and closing the card both come here.
+    fn release_documents_held_by_preview(&mut self, index: usize, kit: KitId, preview: &str, keep: &[&str]) {
+        let held_by = |kit_state: &crate::app::kits::Kit, key: &str| {
+            kit_state.held_documents.get(key).is_some_and(|holders| holders.contains(preview))
+        };
+        let held: Vec<String> = self.model.kits[index]
+            .held_documents
+            .keys()
+            .filter(|key| held_by(&self.model.kits[index], key))
+            .cloned()
+            .collect();
+        self.kit_and_view(index).release_clean_documents_held_by(preview, keep);
+        let kit_state = &self.model.kits[index];
+        let released: Vec<PathBuf> = held
+            .iter()
+            .filter(|key| !held_by(kit_state, key))
+            .filter_map(|key| match &kit_state.entry_for_key(key)?.location {
+                TagEntryLocation::LooseFile(path) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        if let Some(state) = self.views[kit].caches.model_previews.get_mut(preview) {
+            for path in &released {
+                state.reads.unmark_live(path);
+            }
+        }
     }
 }
 
@@ -565,12 +580,22 @@ fn draw_material_body(
             return;
         }
         Some(Err(error)) => {
+            // A shader that was missing may be there once the kit's tags
+            // change: look again then, once.
+            if lookup_generation_moved(ui.ctx(), &model.key, &material.key, kit.generation) == Some(false) {
+                hold();
+            }
             ui.colored_label(crate::app::ui_kit::panel_error_text(), error);
             return;
         }
         Some(Ok(key)) => key.clone(),
     };
     let Some(entry) = cx.model.entry_for_key_in(kit_index, &key).cloned() else {
+        // The key it found has gone (deleted, or renamed): look the shader
+        // up again by its path, once per change of the kit's tags.
+        if lookup_generation_moved(ui.ctx(), &model.key, &material.key, kit.generation).is_some() {
+            hold();
+        }
         ui.colored_label(crate::app::ui_kit::panel_error_text(), "The shader is no longer in this kit.");
         return;
     };
@@ -587,6 +612,41 @@ fn draw_material_body(
     }
     disk_banner::draw_disk_banner(cx, ui, kit_index, &entry);
     draw_tag_body(cx, ui, kit_index, &entry, &editor_scope(scope), PaneInputs { field_nav: None, live_preview: Some(model.key.clone()), ..inputs }, view, editor);
+}
+
+/// Why the picked material's shader can't be switched from the card: it is
+/// named by a tag other than the model's render model, or the render model
+/// would not open, did not load (`loading` false: its load failed and left
+/// no document), or is still loading.
+fn unswitchable_reason(
+    named_elsewhere: bool,
+    render_model: Option<&Result<String, String>>,
+    loading: bool,
+) -> String {
+    match (named_elsewhere, render_model) {
+        (true, _) => "Named by an LOD model or a held object, not the opened model's own render model: switch it in that tag.".to_owned(),
+        (false, Some(Err(error))) => format!("Its render model can't be opened, so it can't be switched here: {error}"),
+        (false, Some(Ok(_))) if !loading => {
+            "Its render model did not load (see the status line), so it can't be switched here.".to_owned()
+        }
+        (false, _) => "The render model is opening.".to_owned(),
+    }
+}
+
+/// Whether the kit's tags have changed since a material's shader lookup last
+/// came back without a usable document: `None` when they have not,
+/// `Some(true)` the first time it is asked, `Some(false)` once the kit's
+/// generation has moved on since. The answer is remembered, so each
+/// generation asks once and a lookup that fails again is not repeated every
+/// frame.
+fn lookup_generation_moved(ctx: &egui::Context, preview: &str, material: &MaterialKey, generation: u64) -> Option<bool> {
+    let id = egui::Id::unique(("material_shader_lookup", preview, material));
+    let seen = ctx.data(|data| data.get_temp::<u64>(id));
+    if seen == Some(generation) {
+        return None;
+    }
+    ctx.data_mut(|data| data.insert_temp(id, generation));
+    Some(seen.is_none())
 }
 
 /// Once the preview has loaded again after a shader switch, show the
@@ -641,6 +701,21 @@ fn draw_shader_reference_row(
     let kit = &cx.model.kits[kit_index];
     if let Some((group, path)) = render_model_reference(render_model_path)
         && render_model.is_none_or(|held| held.path != path)
+    {
+        cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::HoldRenderModel {
+            kit: kit.id,
+            preview: model.key.clone(),
+            group,
+            path,
+        }));
+    }
+    // A render model whose load failed is neither open nor opening: ask for
+    // it again once each time the kit's tags change, not every frame.
+    if let Some(key) = render_model.and_then(|held| held.key.as_ref().ok())
+        && !kit.parsed_tags.contains_key(key)
+        && !kit.loading_tags.contains(key)
+        && let Some((group, path)) = render_model_reference(render_model_path)
+        && lookup_generation_moved(ui.ctx(), &model.key, &MaterialKey::new(group, &path), kit.generation) == Some(false)
     {
         cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::HoldRenderModel {
             kit: kit.id,
@@ -728,11 +803,9 @@ fn draw_shader_reference_row(
                 }
             }
             (_, slots) => {
-                let why = match (slots, render_model.map(|held| &held.key)) {
-                    (Some(_), _) => "Named by an LOD model or a held object, not the opened model's own render model: switch it in that tag.".to_owned(),
-                    (None, Some(Err(error))) => format!("Its render model can't be opened, so it can't be switched here: {error}"),
-                    (None, _) => "The render model is opening.".to_owned(),
-                };
+                let held = render_model.map(|held| &held.key);
+                let loading = held.and_then(|key| key.as_ref().ok()).is_some_and(|key| kit.loading_tags.contains(key));
+                let why = unswitchable_reason(slots.is_some(), held, loading);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if icon_text_button(ui, ButtonIcon::Open, "Open", true)
                         .on_hover_text("Open the shader in a tab of its own. Its edits go with it.")
@@ -902,6 +975,31 @@ fn material_save_status(saved: usize, total: usize, failure: Option<&str>) -> St
 mod tests {
     use crate::app::model_preview::material_editor::editor_materials;
     use super::*;
+
+    /// A render model whose load failed says so, rather than saying it is
+    /// still opening for as long as the preview lives.
+    #[test]
+    fn a_render_model_that_failed_to_load_is_not_called_opening() {
+        let key = Ok("file:model.render_model".to_owned());
+        assert_eq!(unswitchable_reason(false, Some(&key), true), "The render model is opening.");
+        assert!(unswitchable_reason(false, Some(&key), false).contains("did not load"));
+        assert_eq!(unswitchable_reason(false, None, false), "The render model is opening.");
+        assert!(unswitchable_reason(true, Some(&key), false).starts_with("Named by"));
+    }
+
+    /// A failed shader lookup is tried again once each time the kit's tags
+    /// change, never every frame: a shader created after the material was
+    /// picked is found.
+    #[test]
+    fn a_failed_shader_lookup_retries_once_per_kit_generation() {
+        let ctx = egui::Context::default();
+        let material = MaterialKey::new(u32::from_be_bytes(*b"rmsh"), r"shaders\missing");
+        assert_eq!(lookup_generation_moved(&ctx, "model", &material, 3), Some(true));
+        assert_eq!(lookup_generation_moved(&ctx, "model", &material, 3), None);
+        assert_eq!(lookup_generation_moved(&ctx, "model", &material, 4), Some(false));
+        assert_eq!(lookup_generation_moved(&ctx, "model", &material, 4), None);
+        assert_eq!(lookup_generation_moved(&ctx, "other model", &material, 4), Some(true));
+    }
 
     #[test]
     fn a_failed_material_save_says_what_was_saved_and_what_was_not_tried() {

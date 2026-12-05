@@ -408,7 +408,6 @@ mod tests {
     use super::*;
 
     // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// Read a Halo 2 kit sound, or `None` (with a skip message naming the
     /// variable) when `BLAM_TEST_H2EK` isn't set.
@@ -449,6 +448,7 @@ mod tests {
         let mut audio = super::audio::AudioState::default();
         audio.run_extract(
             ExtractRequest {
+                skipped: 0,
                 items,
                 tags_root: None,
                 label: "h2".to_owned(),

@@ -1,5 +1,4 @@
 //! Struct, block, array, inheritance, and container presentation.
-//! It owns generic schema-driven field presentation; tag-specific panels and application workflow coordination belong elsewhere.
 
 use super::*;
 
@@ -397,15 +396,17 @@ fn draw_planned_field(
         .index_targets
         .as_deref()
         .and_then(|targets| block_index_target_options(tag_struct, &field, root, path_prefix, targets));
-    draw_field(
-        ui,
-        field,
-        &field_path,
-        tag_struct.raw(),
-        scope,
-        edit,
-        RowHints { meta_override, block_index, reference_value_width },
-    );
+    with_row_path(ui, &field_path, |ui| {
+        draw_field(
+            ui,
+            field,
+            &field_path,
+            tag_struct.raw(),
+            scope,
+            edit,
+            RowHints { meta_override, block_index, reference_value_width },
+        );
+    });
     let height = ui.cursor().min.y - top;
     let trailing_gap = (ui.cursor().top() - ui.min_rect().bottom()).max(0.0);
     if let Some(heights) = edit.row_heights.as_deref_mut() {
@@ -5083,6 +5084,9 @@ mod tests {
                 eprintln!("skip {game}: could not read scenario");
                 continue;
             };
+            // The rules the app resolves with, not an empty table that
+            // leaves every annotated field to its declared fallback.
+            let targets = blam_tags::index_targets::IndexTargets::load(defs.join(game)).unwrap();
 
             // The dropdown a `vehicles` element's block-index field would show.
             let options = |tag: &blam_tags::TagFile| -> Option<Vec<String>> {
@@ -5098,7 +5102,7 @@ mod tests {
                                     &element,
                                     &sub,
                                     Some(root),
-                                    "vehicles[0]", &Default::default())
+                                    "vehicles[0]", &targets)
                                 && target.path.contains("palette")
                             {
                                 return Some(block_index_target_labels(
@@ -5232,6 +5236,8 @@ mod tests {
                 eprintln!("skip {game}: unreadable");
                 continue;
             };
+            // The rules the app resolves with (see the palette test).
+            let targets = blam_tags::index_targets::IndexTargets::load(defs.join(game)).unwrap();
             let mut struct_paths = Vec::new();
             collect_block_index_fields(&tag.root(), "", &mut struct_paths, 0);
             struct_paths.sort();
@@ -5258,7 +5264,7 @@ mod tests {
                     for field in st.fields_all() {
                         if field.definition().block_index_target().is_some()
                             && let Some(target) =
-                                block_index_target_options(&st, &field, Some(root), struct_path, &Default::default())
+                                block_index_target_options(&st, &field, Some(root), struct_path, &targets)
                         {
                             return Some((target.path, target.len));
                         }
@@ -5774,7 +5780,6 @@ mod tests {
     }
 
     // Foundation unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     #[test]
     fn parent_block_path_and_breadcrumb() {

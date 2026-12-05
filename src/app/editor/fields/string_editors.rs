@@ -174,12 +174,47 @@ struct MenuEntry {
     /// Whether the kit's reference index was there: a resource tag's
     /// scenario is found through it once the index is built.
     indexed: bool,
+    /// The other tags the menu read, with their modification times then: a
+    /// material added to the globals and saved changes the menu of a tag
+    /// that never changed itself.
+    reads: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+    /// When `reads` were last compared with the files.
+    checked: std::time::Instant,
     menu: Arc<Menu>,
+}
+
+/// How often a cached menu looks at the files it read: the row is drawn
+/// every frame, and a stat per read tag per frame is wasted work.
+const MENU_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
+impl MenuEntry {
+    /// Whether every tag the menu read is still as it was, looking at the
+    /// files no more than once per [`MENU_RECHECK`].
+    fn reads_current(&mut self, now: std::time::Instant) -> bool {
+        if now.duration_since(self.checked) < MENU_RECHECK {
+            return true;
+        }
+        self.checked = now;
+        self.reads.iter().all(|(file, modified)| file_modified(file) == *modified)
+    }
+}
+
+fn file_modified(file: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(file).and_then(|metadata| metadata.modified()).ok()
 }
 
 /// The kit's tags, opened read-only by path for the menus.
 struct KitTags<'a> {
     source: &'a LoadedSourceData,
+    /// Every file read through this, with its modification time, for the
+    /// menu built from them to recheck.
+    reads: RefCell<Vec<(PathBuf, Option<std::time::SystemTime>)>>,
+}
+
+impl<'a> KitTags<'a> {
+    fn new(source: &'a LoadedSourceData) -> Self {
+        Self { source, reads: RefCell::new(Vec::new()) }
+    }
 }
 
 impl KitTags<'_> {
@@ -191,7 +226,8 @@ impl KitTags<'_> {
 
     fn read(&self, file: &Path, group: u32) -> Option<Arc<blam_tags::TagFile>> {
         let crate::core::source::TagSource::LooseFolder { definitions_root, game, .. } = &self.source.source else { return None };
-        let modified = std::fs::metadata(file).and_then(|metadata| metadata.modified()).ok();
+        let modified = file_modified(file);
+        self.reads.borrow_mut().push((file.to_path_buf(), modified));
         TAGS.with(|tags| {
             let mut tags = tags.borrow_mut();
             if let Some((when, tag)) = tags.get_mut(file)
@@ -208,7 +244,21 @@ impl KitTags<'_> {
 }
 
 impl blam_tags::string_editor::TagSource for KitTags<'_> {
+    /// A loose kit's tag through the file cache above; any other source's
+    /// (a single file, a monolithic cache, Campaign Evolved's containers)
+    /// read from the source itself, so their menus are not empty.
     fn tag(&self, group: u32, path: &str) -> Option<Arc<blam_tags::TagFile>> {
+        if !matches!(self.source.source, crate::core::source::TagSource::LooseFolder { .. }) {
+            let extension = self.source.names.name_for(group)?;
+            return crate::app::export::load_referenced_tag_from_source(
+                &self.source.source,
+                path.trim_end_matches('\0'),
+                extension,
+                group.to_be_bytes(),
+            )
+            .ok()
+            .map(Arc::new);
+        }
         let file = self.file(group, path)?;
         self.read(&file, group)
     }
@@ -272,7 +322,12 @@ fn menu_for(edit: &FieldEditContext<'_>, editors: &StringEditors, editor: &str, 
     let indexed = tag.source.reverse_dependencies.is_some();
     if !refresh {
         let cached = MENUS.with(|menus| {
-            menus.borrow_mut().get_mut(&key).filter(|entry| entry.stamp == tag.stamp && entry.editor == editor && entry.indexed == indexed).map(|entry| entry.menu.clone())
+            let now = std::time::Instant::now();
+            menus
+                .borrow_mut()
+                .get_mut(&key)
+                .filter(|entry| entry.stamp == tag.stamp && entry.editor == editor && entry.indexed == indexed)
+                .and_then(|entry| entry.reads_current(now).then(|| entry.menu.clone()))
         });
         if let Some(menu) = cached {
             return menu;
@@ -280,10 +335,17 @@ fn menu_for(edit: &FieldEditContext<'_>, editors: &StringEditors, editor: &str, 
     }
     let tag_path = kit_relative_path(tag.source, tag.entry).unwrap_or_default();
     let ctx = EditorContext { tag: tag.tag, tag_path: &tag_path, field_path: path };
-    let menu = Arc::new(editors.menu(editor, &ctx, &KitTags { source: tag.source }));
-    MENUS.with(|menus| {
-        menus.borrow_mut().insert(key, MenuEntry { editor: editor.to_owned(), stamp: tag.stamp, indexed, menu: menu.clone() });
-    });
+    let tags = KitTags::new(tag.source);
+    let menu = Arc::new(editors.menu(editor, &ctx, &tags));
+    let entry = MenuEntry {
+        editor: editor.to_owned(),
+        stamp: tag.stamp,
+        indexed,
+        reads: tags.reads.into_inner(),
+        checked: std::time::Instant::now(),
+        menu: menu.clone(),
+    };
+    MENUS.with(|menus| menus.borrow_mut().insert(key, entry));
     menu
 }
 
@@ -392,7 +454,7 @@ pub(in crate::app) fn draw_string_editor_row(
 
 /// Reuse the string-menu tag cache for HUD usage classification.
 pub(in crate::app) fn hud_reference_tag(source: &LoadedSourceData, group: u32, path: &str) -> Option<Arc<blam_tags::TagFile>> {
-    blam_tags::string_editor::TagSource::tag(&KitTags { source }, group, path)
+    blam_tags::string_editor::TagSource::tag(&KitTags::new(source), group, path)
 }
 
 #[cfg(test)]
@@ -401,6 +463,32 @@ mod tests {
     use blam_tags::string_editor::MenuItem;
     use crate::app::loose_fixture::LooseKit;
     use blam_tags::{StringIdData, TagFile};
+
+    /// A cached menu is rebuilt once a tag it read changes on disk, though
+    /// the edited tag did not: the globals saved with a new material. The
+    /// files are looked at no more than once a second.
+    #[test]
+    fn a_cached_menu_goes_stale_when_a_tag_it_read_changes() {
+        let file = std::env::temp_dir().join(format!("baboon-menu-read-{}.globals", std::process::id()));
+        std::fs::write(&file, b"one").unwrap();
+        let then = file_modified(&file);
+        let start = std::time::Instant::now();
+        let mut entry = MenuEntry {
+            editor: "material".to_owned(),
+            stamp: (0, 0),
+            indexed: false,
+            reads: vec![(file.clone(), then)],
+            checked: start,
+            menu: Arc::new(Menu::default()),
+        };
+        let later = start + MENU_RECHECK;
+        assert!(entry.reads_current(later), "an unchanged file keeps the menu");
+        let earlier = then.map(|time| time - std::time::Duration::from_secs(60));
+        entry.reads = vec![(file.clone(), earlier)];
+        assert!(entry.reads_current(later), "within a second the files are not looked at");
+        assert!(!entry.reads_current(later + MENU_RECHECK), "a changed file makes the menu stale");
+        let _ = std::fs::remove_file(&file);
+    }
 
     /// A resource tag belongs to the scenario with the longest name that
     /// begins its own, whichever order the folder lists them in.

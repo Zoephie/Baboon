@@ -1,5 +1,4 @@
 //! Classic Halo 2 shader and template model construction.
-//! It owns shader-specific models, edits, and presentation helpers; generic field editing, and the commands that apply edits, belong elsewhere.
 
 use super::*;
 
@@ -193,7 +192,18 @@ fn h2_standard_parameter_rows(
     names: &TagNameIndex,
 ) -> Vec<ShaderGridRow> {
     let mut rows = Vec::new();
-    let baseline = TagFile::new(locate_definitions_root().join("halo2_mcc/shader.json")).ok();
+    // A fresh Halo 2 shader's values are the defaults the rows show. The
+    // definitions don't change while the app runs, so it is built once per
+    // thread, not on every rebuild of the grid.
+    thread_local! {
+        static BASELINE: std::cell::OnceCell<Option<std::rc::Rc<TagFile>>> = const { std::cell::OnceCell::new() };
+    }
+    let baseline = BASELINE.with(|cell| {
+        cell.get_or_init(|| {
+            TagFile::new(locate_definitions_root().join("halo2_mcc/shader.json")).ok().map(std::rc::Rc::new)
+        })
+        .clone()
+    });
     for field_name in [
         "material name",
         "flags",
@@ -253,17 +263,48 @@ fn h2_standard_parameter_rows(
         .field("runtime properties")
         .and_then(|field| field.as_block())
         && let Some(element) = runtime.element(0) {
+            // The tool fills these in (every field is `*` in the definition),
+            // so they show read-only, as the field panel shows them: a hand
+            // edit would be overwritten by the next tool pass. A tag's layout
+            // has lost the `*`, so it is read from the definition.
+            let docs = h2_shader_docs();
+            let read_only: std::collections::HashSet<&str> = docs
+                .entries_for_struct(&element)
+                .iter()
+                .filter_map(|entry| match entry {
+                    crate::app::help::DefEntry::Field { clean_name, read_only: true, .. } => Some(clean_name.as_str()),
+                    _ => None,
+                })
+                .collect();
             for field in element.fields() {
                 let path = format!(
                     "runtime properties[0]/{}",
                     escape_field_path_segment(field.name())
                 );
-                if let Some(row) = h2_shader_row_from_field(element, field, &path, "", names) {
+                if let Some(mut row) = h2_shader_row_from_field(element, field, &path, "", names) {
+                    if read_only.contains(field.name()) {
+                        row.edit = None;
+                    }
                     rows.push(row);
                 }
             }
         }
     rows
+}
+
+/// The Halo 2 shader definition's documentation, which keeps the field
+/// markup a tag's layout drops. The definitions don't change while the app
+/// runs, so it is built once per thread.
+fn h2_shader_docs() -> std::rc::Rc<crate::app::help::DefDocs> {
+    thread_local! {
+        static DOCS: std::cell::OnceCell<std::rc::Rc<crate::app::help::DefDocs>> = const { std::cell::OnceCell::new() };
+    }
+    DOCS.with(|cell| {
+        cell.get_or_init(|| {
+            std::rc::Rc::new(crate::app::help::build_def_docs(&locate_definitions_root(), GameId::Halo2, "shader"))
+        })
+        .clone()
+    })
 }
 
 fn h2_push_direct_field_row(
@@ -428,12 +469,15 @@ fn h2_unused_parameters(
     let Some(parameters) = root.field("parameters").and_then(|field| field.as_block()) else {
         return Vec::new();
     };
+    // The template's rows read the first parameter of each name; a later one
+    // of a name it uses is shown nowhere else, so it is listed here.
+    let mut seen = std::collections::HashSet::new();
     parameters
         .iter()
         .enumerate()
         .filter_map(|(index, parameter)| {
             let name = h2_parameter_name(parameter, index);
-            if active.contains(&name) {
+            if active.contains(&name) && seen.insert(name.clone()) {
                 return None;
             }
             let mut rows = Vec::new();
@@ -3013,6 +3057,47 @@ mod tests {
                 "row {index} shows the lightmap property's value"
             );
         }
+    }
+
+    /// A second parameter with the name of one the template uses is shown
+    /// by no row (they read the first), so it is listed as unused, with the
+    /// delete of its own element.
+    #[test]
+    fn a_second_h2_parameter_of_a_template_name_is_listed_as_unused() {
+        let mut shader = h2_classic_shader_tag();
+        let mut template =
+            TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
+        for index in 0..2 {
+            apply_one_block_op(&mut shader, &BlockOp { path: "parameters".to_owned(), kind: BlockOpKind::Add }).unwrap();
+            apply_field_edit(&mut shader, &format!("parameters[{index}]/name"), "keep_me").unwrap();
+        }
+        apply_one_block_op(&mut template, &BlockOp { path: "categories".to_owned(), kind: BlockOpKind::Add }).unwrap();
+        apply_one_block_op(&mut template, &BlockOp { path: "categories[0]/parameters".to_owned(), kind: BlockOpKind::Add }).unwrap();
+        apply_field_edit(&mut template, "categories[0]/parameters[0]/name", "keep_me").unwrap();
+        let unused = h2_unused_parameters(shader.root(), template.root(), &TagNameIndex::default());
+        assert_eq!(unused.len(), 1);
+        assert!(matches!(unused[0].delete.kind, BlockOpKind::Delete(1)));
+    }
+
+    /// `runtime properties` is filled in by the tool: its rows show the
+    /// values, with no edit that a later tool pass would overwrite.
+    #[test]
+    fn h2_runtime_property_rows_are_read_only() {
+        let mut shader = h2_classic_shader_tag();
+        apply_one_block_op(&mut shader, &BlockOp { path: "runtime properties".to_owned(), kind: BlockOpKind::Add }).unwrap();
+        let rows = h2_standard_parameter_rows(shader.root(), None, &TagNameIndex::default());
+        let runtime: Vec<&ShaderGridRow> = rows
+            .iter()
+            .filter(|row| row.label.contains("emissive") || row.label.contains("half life"))
+            .collect();
+        assert!(!runtime.is_empty(), "the runtime properties have rows");
+        let editable: Vec<&str> =
+            runtime.iter().filter(|row| row.edit.is_some()).map(|row| row.label.as_str()).collect();
+        assert!(editable.is_empty(), "runtime property rows are editable: {editable:?}");
+        assert!(
+            rows.iter().any(|row| row.label == "lightmap_type" && row.edit.is_some()),
+            "a field the author sets stays editable"
+        );
     }
 
     #[test]
