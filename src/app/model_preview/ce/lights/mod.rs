@@ -3,7 +3,7 @@
 
 use super::super::common::color::{rgb_colors_interpolate, rgb_interpolation_flags};
 use super::super::common::fields::{
-    elements, function_slot_of, has_flag, has_flag_in_any, object_block,
+    elements, function_slot_of, has_flag, has_flag_in_any,
 };
 use super::super::common::flares::{FlareSprite, OcclusionOffset};
 use super::super::common::image::Image;

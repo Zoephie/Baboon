@@ -39,6 +39,34 @@ pub(in crate::app::model_preview) struct ObjectAttachment {
     pub(in crate::app::model_preview) force_on: bool,
 }
 
+/// Each entry of `object`'s `attachments` block (found where its object
+/// definition holds it) that names a tag: the tag's group and path, and the
+/// entry, for what else a reader wants of it. An entry with no type or an
+/// empty path is skipped, as every reader skips it.
+pub(in crate::app::model_preview) fn attachment_refs(
+    object: &blam_tags::TagFile,
+) -> impl Iterator<Item = (u32, String, blam_tags::TagStruct<'_>)> {
+    use crate::app::model_preview::common::fields::{elements, object_block};
+    object_block(object, "attachments")
+        .map(|block| elements(block, "attachments"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|attachment| {
+            let (group, path) = attachment.read_tag_ref_with_group("type")?;
+            (!path.is_empty()).then_some((group, path, attachment))
+        })
+}
+
+/// [`attachment_refs`] of one `group`: each one's path and entry.
+pub(in crate::app::model_preview) fn attachments_of(
+    object: &blam_tags::TagFile,
+    group: u32,
+) -> impl Iterator<Item = (String, blam_tags::TagStruct<'_>)> {
+    attachment_refs(object)
+        .filter(move |(found, ..)| *found == group)
+        .map(|(_, path, attachment)| (path, attachment))
+}
+
 /// `object`'s attachments whose type is one of `groups`, with a path, as
 /// Reach and Halo 4 read them. Halo 3 and earlier read theirs differently
 /// (no root default, the change colour as stored) and keep their own scans.
@@ -46,18 +74,11 @@ pub(in crate::app::model_preview) fn object_attachments(
     object: &blam_tags::TagFile,
     groups: &[u32],
 ) -> Vec<ObjectAttachment> {
-    use crate::app::model_preview::common::fields::{
-        elements, function_slot_of, has_flag, object_block,
-    };
+    use crate::app::model_preview::common::fields::{function_slot_of, has_flag};
     use crate::app::model_preview::effects::marker_name;
-    let Some(block) = object_block(object, "attachments") else {
-        return Vec::new();
-    };
-    elements(block, "attachments")
-        .into_iter()
-        .filter_map(|attachment| {
-            let (group, path) = attachment.read_tag_ref_with_group("type")?;
-            if path.is_empty() || !groups.contains(&group) {
+    attachment_refs(object)
+        .filter_map(|(group, path, attachment)| {
+            if !groups.contains(&group) {
                 return None;
             }
             let marker = marker_name(attachment, "marker");
@@ -78,6 +99,38 @@ pub(in crate::app::model_preview) fn object_attachments(
                 change_color: function_slot_of(attachment, "change color"),
                 force_on: has_flag(attachment, "flags", "force always on"),
             })
+        })
+        .collect()
+}
+
+/// Where one attachment hangs: a marker's frame and node, and the region it
+/// shows only under.
+pub(in crate::app::model_preview) struct Placement {
+    pub(in crate::app::model_preview) place: crate::app::model_preview::common::marker::MarkerFrame,
+    pub(in crate::app::model_preview) node: usize,
+    pub(in crate::app::model_preview) only_under: Option<(String, String)>,
+}
+
+/// An attachment on `name`, placed at each of its markers as `part_markers`
+/// finds them (`root` the object's origin when it has no marker of the
+/// name), each framed by `frame`.
+pub(in crate::app::model_preview) fn placed_at_markers(
+    markers: &[crate::app::model_preview::RenderModelPreviewMarker],
+    name: &str,
+    frame: &impl Fn(&crate::app::model_preview::RenderModelPreviewMarker) -> (
+        crate::app::model_preview::common::marker::MarkerFrame,
+        usize,
+    ),
+) -> Vec<Placement> {
+    crate::app::model_preview::effects::part_markers(markers, name, false)
+        .into_iter()
+        .map(|marker| {
+            let (place, node) = frame(&marker);
+            Placement {
+                place,
+                node,
+                only_under: marker.only_under,
+            }
         })
         .collect()
 }

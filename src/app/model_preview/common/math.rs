@@ -205,6 +205,25 @@ pub(in crate::app::model_preview) fn rotate_about_scaled_last(
     })
 }
 
+/// `point` through the first three of `rows`, a node's skinning rows (each
+/// row an axis's x, y and z, then its offset), summed left to right.
+///
+/// # Panics
+///
+/// When `rows` holds fewer than three.
+pub(in crate::app::model_preview) fn transform_point(rows: &[[f32; 4]], point: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|axis| {
+        let row = rows[axis];
+        row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3]
+    })
+}
+
+/// `vector` in the basis `axes`: `axes[0]·x + axes[1]·y + axes[2]·z`, summed
+/// left to right.
+pub(in crate::app::model_preview) fn basis_apply(axes: &[[f32; 3]; 3], [x, y, z]: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|axis| axes[0][axis] * x + axes[1][axis] * y + axes[2][axis] * z)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

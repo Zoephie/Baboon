@@ -1,0 +1,77 @@
+//! What the gen3 games' attached-feature readers share: the skeleton every
+//! one opens with, and the effect reads Halo 3, ODST and Reach make alike.
+
+use super::super::cloth::ClothGame;
+use super::super::load::LoadCx;
+use super::super::{RenderModelPreview, RenderModelPreviewMarker};
+use crate::app::model_preview::common::attached::named;
+use crate::app::model_preview::common::marker::MarkerFrame;
+use std::sync::Arc;
+
+/// Without Game Shaders an object brings its cloth alone
+/// (`TagReader::game_shaders`): reads it, as `game` hangs it about `center`,
+/// and says so, for the reader to stop there.
+pub(in crate::app::model_preview) fn cloth_alone<
+    F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
+>(
+    cx: &LoadCx<'_, F>,
+    preview: &mut RenderModelPreview,
+    game: ClothGame,
+    center: [f32; 3],
+) -> bool {
+    if cx.reader.game_shaders() {
+        return false;
+    }
+    super::super::cloth::read_cloth(cx, preview, game, center);
+    true
+}
+
+/// An attached object's particle systems, renamed after it, then the strips
+/// they carry, then its own strips, as Halo 3, ODST and Reach add them.
+pub(in crate::app::model_preview) fn read_gen3_particles_and_strips<
+    F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
+>(
+    cx: &LoadCx<'_, F>,
+    preview: &mut RenderModelPreview,
+) {
+    let LoadCx {
+        reader,
+        object,
+        owner,
+        markers,
+        frame,
+        name,
+    } = *cx;
+    let particles = super::super::particles::read_particles(reader, object, owner, markers, frame);
+    let particles: Vec<_> = named(particles, name).map(Arc::new).collect();
+    let carried = super::super::particles::carried_strips(&particles);
+    preview.particles.extend(particles);
+    preview.gen3.strips.extend(carried);
+    let strips = super::effects::strips::read_h3_strips(reader, object, owner, markers, frame);
+    preview
+        .gen3
+        .strips
+        .extend(named(strips, name).map(Arc::new));
+}
+
+/// An attached object's screen effects, and the materials their shaders
+/// draw with.
+pub(in crate::app::model_preview) fn read_gen3_screen_effects<
+    F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
+>(
+    cx: &LoadCx<'_, F>,
+    preview: &mut RenderModelPreview,
+) {
+    let LoadCx {
+        reader,
+        object,
+        owner,
+        markers,
+        frame,
+        ..
+    } = *cx;
+    let screens =
+        super::effects::screen::read_h3_screen_effects(reader, object, owner, markers, frame);
+    preview.gen3.screen_effects.extend(screens);
+    super::effects::screen::add_screen_shader_materials(preview);
+}

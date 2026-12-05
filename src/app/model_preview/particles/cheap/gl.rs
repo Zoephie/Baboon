@@ -1,7 +1,7 @@
 //! The cheap particle program Reach and Halo 4 draw their cheap particles with.
 
 use super::super::super::gen3::shaders::Gen3Blend;
-use super::super::super::gl::buffer::{slice_bytes, stream_objects};
+use super::super::super::gl::buffer::{FloatStream, slice_bytes};
 use super::super::super::{gen3, link_pass_program};
 use crate::app::model_preview::particles;
 use eframe::glow::{self, HasContext as _};
@@ -80,23 +80,10 @@ pub(in crate::app::model_preview) unsafe fn link_cheap_gl(
         let program = link_pass_program(gl, main, CHEAP_PARTICLE_VERTEX, CHEAP_PARTICLE_FRAGMENT)
             .map_err(|error| eprintln!("model preview: {error}"))
             .ok()?;
-        let (vertex_array, buffer) = stream_objects(gl, program)?;
-        gl.bind_vertex_array(Some(vertex_array));
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-        let stride = (CHEAP_FLOATS * size_of::<f32>()) as i32;
-        let mut offset = 0;
-        for (attribute, size) in [4, 3, 4].into_iter().enumerate() {
-            gl.enable_vertex_attrib_array(attribute as u32);
-            gl.vertex_attrib_pointer_f32(
-                attribute as u32,
-                size,
-                glow::FLOAT,
-                false,
-                stride,
-                offset,
-            );
-            offset += size * size_of::<f32>() as i32;
-        }
+        let FloatStream {
+            vertex_array,
+            buffer,
+        } = FloatStream::new(gl, program, &[4, 3, 4])?;
         gl.use_program(Some(program));
         gl.uniform_1_i32(gl.get_uniform_location(program, "u_render").as_ref(), 0);
         Some(CheapGl {

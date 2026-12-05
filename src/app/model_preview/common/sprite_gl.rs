@@ -3,13 +3,13 @@
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::gl::buffer::slice_bytes;
+use super::super::gl::buffer::{FloatStream, slice_bytes, stream_objects};
 use super::super::gl::glsl::{VIEW_DEPTH, fill};
 use super::super::{ModelGpuCamera, clip_position, link_pass_program};
 use crate::app::model_preview::common;
 
 /// The vertex stream of Halo CE's lens flares: clip position, then texcoord.
-pub(in crate::app::model_preview) const SPRITE_STRIDE: i32 = 6 * 4;
+const SPRITE_ATTRIBUTES: [i32; 2] = [4, 2];
 
 pub(in crate::app::model_preview) const SPRITE_VERTEX: &str = include_str!("shaders/flare.vert");
 
@@ -164,15 +164,7 @@ pub(in crate::app::model_preview) unsafe fn link_sprite_gl(
             .ok()?;
         // Each step that fails deletes what the earlier ones made, so a
         // failed link leaves nothing behind.
-        let Ok(vertex_array) = gl.create_vertex_array() else {
-            gl.delete_program(program);
-            return None;
-        };
-        let Ok(buffer) = gl.create_buffer() else {
-            gl.delete_vertex_array(vertex_array);
-            gl.delete_program(program);
-            return None;
-        };
+        let (vertex_array, buffer) = stream_objects(gl, program)?;
         let queries = match (gl.create_query(), gl.create_query()) {
             (Ok(first), Ok(second)) => [first, second],
             (first, second) => {
@@ -185,12 +177,7 @@ pub(in crate::app::model_preview) unsafe fn link_sprite_gl(
                 return None;
             }
         };
-        gl.bind_vertex_array(Some(vertex_array));
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-        gl.enable_vertex_attrib_array(0);
-        gl.vertex_attrib_pointer_f32(0, 4, glow::FLOAT, false, SPRITE_STRIDE, 0);
-        gl.enable_vertex_attrib_array(1);
-        gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, SPRITE_STRIDE, 16);
+        FloatStream::lay_out(gl, vertex_array, buffer, &SPRITE_ATTRIBUTES);
         Some(SpriteGl {
             program,
             vertex_array,

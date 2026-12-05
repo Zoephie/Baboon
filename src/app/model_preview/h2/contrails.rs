@@ -2,11 +2,13 @@
 //! tag's `point states`, drawn as a ribbon. Unlike Halo 3's they keep coming
 //! from something standing still.
 
+use crate::app::model_preview::common::marker::markers_named;
+use crate::app::model_preview::common::attached::attachments_of;
 use std::sync::Arc;
 
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 
-use super::super::common::fields::{elements, has_flag, object_block};
+use super::super::common::fields::{elements, has_flag};
 use super::super::common::image::Image;
 use super::super::common::view::{ViewFrame, posed_on};
 use super::super::effects::marker_name;
@@ -192,16 +194,7 @@ pub(in crate::app::model_preview) fn read_h2_contrails(
 ) -> Vec<H2ContrailAt> {
     let group = u32::from_be_bytes(*b"cont");
     let mut found = Vec::new();
-    let Some(block) = object_block(object, "attachments") else {
-        return found;
-    };
-    for attachment in elements(block, "attachments") {
-        let Some((kind, path)) = attachment.read_tag_ref_with_group("type") else {
-            continue;
-        };
-        if kind != group || path.is_empty() {
-            continue;
-        }
+    for (path, attachment) in attachments_of(object, group) {
         let Ok(tag) = reader.load(&path, "contrail", *b"cont") else {
             continue;
         };
@@ -223,9 +216,7 @@ pub(in crate::app::model_preview) fn read_h2_contrails(
             .map(Arc::new);
         let states = Arc::new(states);
         let name = marker_name(attachment, "marker");
-        for marker in markers
-            .iter()
-            .filter(|marker| marker.name.eq_ignore_ascii_case(&name))
+        for marker in markers_named(markers, &name)
         {
             let (place, node) = frame(marker);
             found.push(H2ContrailAt {

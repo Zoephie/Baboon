@@ -96,14 +96,15 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
 
     follow_snapshot(ui.ctx(), state);
     let time = preview_clock(ui);
-    let frame = build_frame(
+    // Shared by this pass's paint and the snapshot source it leaves.
+    let frame = Arc::new(build_frame(
         data,
         state,
         rect,
         time,
         state.background.color(preview_background(ui.visuals())),
         &[],
-    );
+    ));
     // The overlays below draw over the same view and pose.
     let camera = PreviewCamera::new(data, state, rect);
     let bones = frame.bones.clone();
@@ -119,7 +120,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     // A snapshot asked for: the frame on screen, which the last pass drew,
     // drawn before this pass's frame so nothing has moved on.
     let snapshot = ask_snapshot(ui.ctx(), state, frame.geometry_id, frame.textures_id);
-    let shown = frame.clone();
+    let shown = Arc::clone(&frame);
     // Inspect mode: the face under the pointer, while nothing is held.
     let inspecting = !(state.pose.on && !data.preview.nodes.is_empty())
         && response.hovered()
@@ -718,7 +719,7 @@ fn pose_drag(
 fn keep_snapshot_source(
     ui: &Ui,
     state: &mut ModelPreviewState,
-    frame: super::frame::ModelGpuFrame,
+    frame: Arc<super::frame::ModelGpuFrame>,
     rect: egui::Rect,
     layer: egui::LayerId,
     helpers_from: usize,

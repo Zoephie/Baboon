@@ -5,7 +5,8 @@ use eframe::glow::{self, HasContext};
 
 use super::pass_state::PassState;
 use super::scope::PostScope;
-use super::target::ColorTarget;
+use super::screen::screen_program;
+use super::target::{ColorTarget, Made, Sampling, Texels};
 
 /// The program a chain draws every pass with, and what a pass that adds
 /// nothing leaves bound (the program samples `added` regardless).
@@ -20,7 +21,87 @@ pub(in crate::app::model_preview) struct ChainRun {
     input: glow::NativeTexture,
 }
 
+/// A bloom's surfaces, every one RGBA16F and filtered at its edge-clamped
+/// texels, made in the order of `sizes` and deleted in that order, and the
+/// frame they were sized for.
+pub(in crate::app::model_preview) struct SurfaceSet<const N: usize> {
+    pub(in crate::app::model_preview) targets: [ColorTarget; N],
+    pub(in crate::app::model_preview) frame: [i32; 2],
+}
+
+impl<const N: usize> SurfaceSet<N> {
+    /// The surfaces for `frame`, of `sizes`, or none (and nothing left made)
+    /// when one cannot be made.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn new(
+        gl: &glow::Context,
+        frame: [i32; 2],
+        sizes: [[i32; 2]; N],
+    ) -> Option<Self> {
+        let mut made = Made::new(gl);
+        let mut targets = Vec::with_capacity(N);
+        for size in sizes {
+            targets.push(unsafe { made.color(size, Texels::RGBA16F, Sampling::LINEAR_CLAMPED) }?);
+        }
+        let targets = targets.try_into().ok()?;
+        made.keep();
+        Some(Self { targets, frame })
+    }
+
+    /// Keeps surfaces for `frame` in `slot`: those held when they are that
+    /// size, otherwise the held ones deleted and new ones made of
+    /// `sizes(frame)` (none when they fail; a size that fails is asked for
+    /// again next time).
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn ensure(
+        slot: &mut Option<Self>,
+        gl: &glow::Context,
+        frame: [i32; 2],
+        sizes: impl FnOnce([i32; 2]) -> [[i32; 2]; N],
+    ) {
+        if slot.as_ref().is_none_or(|held| held.frame != frame) {
+            if let Some(old) = slot.take() {
+                unsafe { old.delete(gl) };
+            }
+            *slot = unsafe { Self::new(gl, frame, sizes(frame)) };
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
+        for target in &self.targets {
+            unsafe { target.delete(gl) };
+        }
+    }
+}
+
 impl ScreenChain {
+    /// A chain drawing every pass through the full-screen program of
+    /// `fragment`, `nothing` bound where a pass adds nothing; none when the
+    /// program does not build.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn with_fragment(
+        gl: &glow::Context,
+        fragment: &str,
+        nothing: Option<glow::NativeTexture>,
+    ) -> Option<Self> {
+        Some(Self {
+            program: unsafe { screen_program(gl, fragment) }?,
+            nothing,
+        })
+    }
+
     /// Begin a run reading `input`: the state found is kept, then no
     /// scissor, depth test or blend, every channel written, the program and
     /// `vertex_array` bound, `source` on unit 0 and `added` on unit 1, and
@@ -100,11 +181,12 @@ impl ScreenChain {
         &self,
         gl: &glow::Context,
         target: &ColorTarget,
-        pass: i32,
+        pass: impl Into<i32>,
         source: (glow::NativeTexture, [i32; 2]),
         added: Option<glow::NativeTexture>,
         scale: [f32; 4],
     ) {
+        let pass = pass.into();
         unsafe {
             self.pass(gl, target, source.0, added, |uniform| {
                 gl.uniform_1_i32(uniform("pass").as_ref(), pass);
@@ -131,7 +213,7 @@ impl ScreenChain {
         gl: &glow::Context,
         surface: &ColorTarget,
         scratch: &ColorTarget,
-        [horizontal, kernel]: [i32; 2],
+        [horizontal, kernel]: [impl Into<i32>; 2],
         scale: [f32; 4],
     ) {
         unsafe {

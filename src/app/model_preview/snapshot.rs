@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 /// and where its result goes. The viewport's next paint draws it before its
 /// own frame, so nothing has moved on.
 pub(in crate::app) struct SnapshotRequest {
-    pub(in crate::app::model_preview) frame: ModelGpuFrame,
+    pub(in crate::app::model_preview) frame: Arc<ModelGpuFrame>,
     /// In pixels.
     pub(in crate::app) size: [i32; 2],
     /// The helpers, tessellated at the snapshot's pixels per point, in
@@ -41,14 +41,14 @@ pub(in crate::app) struct SnapshotRequest {
 
 impl SnapshotRequest {
     pub(in crate::app::model_preview) fn new(
-        frame: ModelGpuFrame,
+        frame: impl Into<Arc<ModelGpuFrame>>,
         size: [i32; 2],
         helpers: Vec<egui::ClippedPrimitive>,
         points: [f32; 2],
         scale: f32,
     ) -> Arc<Self> {
         Arc::new(Self {
-            frame,
+            frame: frame.into(),
             size,
             helpers,
             points,
@@ -101,7 +101,8 @@ pub(in crate::app) struct SnapshotImage {
 /// egui helpers painted over it (in points from the viewport's corner).
 #[derive(Clone)]
 pub(in crate::app) struct SnapshotSource {
-    pub(in crate::app::model_preview) frame: ModelGpuFrame,
+    /// Shared with the paint that drew it.
+    pub(in crate::app::model_preview) frame: Arc<ModelGpuFrame>,
     /// The viewport's size in points.
     pub(in crate::app) points: egui::Vec2,
     pub(in crate::app) pixels_per_point: f32,
@@ -125,7 +126,7 @@ impl SnapshotSource {
     pub(in crate::app) fn request(&self, ctx: &egui::Context, scale: f32) -> Arc<SnapshotRequest> {
         let pixels_per_point = self.pixels_per_point * scale;
         let helpers = if self.helpers.is_empty() { Vec::new() } else { ctx.tessellate(self.helpers.clone(), pixels_per_point) };
-        SnapshotRequest::new(self.frame.clone(), self.size(scale), helpers, [self.points.x, self.points.y], scale)
+        SnapshotRequest::new(Arc::clone(&self.frame), self.size(scale), helpers, [self.points.x, self.points.y], scale)
     }
 }
 

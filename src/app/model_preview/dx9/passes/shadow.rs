@@ -18,7 +18,7 @@ pub(in crate::app::model_preview) fn shadow_pass(
     Dx9DrawPass {
         stage,
         vertex_source: None,
-        fragment,
+        fragment: fragment.into(),
         blend: None,
         depth_bias: 0.0,
         depth: Dx9Depth {

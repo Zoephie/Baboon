@@ -44,9 +44,17 @@ const HEADER_SHIMS: [(RenderMethodDialect, &str, &str); 1] = [(
     "#define k_decorator_alpha_test_threshold 0.5f\n",
 )];
 
-/// A pass's template, its options in both entry points, its entry point, and whether
-/// it is the shield's.
-type PassKey = (String, [Vec<Option<usize>>; 2], String, bool);
+/// What a pass is compiled from: its template, its options in both stages,
+/// its entry point, and whether it takes its own albedo.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PassKey {
+    /// The definition's whole path.
+    template: String,
+    /// The options the vertex stage, then the pixel stage, reads.
+    options: [Vec<Option<usize>>; 2],
+    entry: String,
+    own_albedo: bool,
+}
 
 /// A kit's sources, read once.
 pub(crate) struct Gen3Sources {
@@ -277,14 +285,14 @@ impl Gen3Sources {
         let options_of = |stage| definition.stage_options(options, entry, stage);
         // By the definition's whole path: two of one file name in different
         // folders compile different passes.
-        let key = (
-            definition.path.clone(),
-            [options_of(Stage::Vertex), options_of(Stage::Pixel)],
-            entry.to_owned(),
+        let key = PassKey {
+            template: definition.path.clone(),
+            options: [options_of(Stage::Vertex), options_of(Stage::Pixel)],
+            entry: entry.to_owned(),
             // Only Halo 3's compile reads it (`stage`), so Reach materials
             // that differ in it alone share their pass.
-            own_albedo && self.dialect == RenderMethodDialect::Halo3,
-        );
+            own_albedo: own_albedo && self.dialect == RenderMethodDialect::Halo3,
+        };
         if let Some(pass) = self.passes.get(&key) {
             return pass.clone().map_err(|error| error.to_string());
         }

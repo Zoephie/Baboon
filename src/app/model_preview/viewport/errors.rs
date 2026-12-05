@@ -296,12 +296,9 @@ fn animated_error_point(point: &ModelErrorPoint, skinning_rows: Option<&[[f32; 4
             continue;
         };
         applied += weight;
+        let placed = crate::app::model_preview::common::math::transform_point(matrix, point.position);
         for axis in 0..3 {
-            result[axis] += weight
-                * (matrix[axis][0] * point.position[0]
-                    + matrix[axis][1] * point.position[1]
-                    + matrix[axis][2] * point.position[2]
-                    + matrix[axis][3]);
+            result[axis] += weight * placed[axis];
         }
     }
     if applied <= f32::EPSILON {

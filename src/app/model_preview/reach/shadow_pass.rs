@@ -9,7 +9,7 @@ use super::super::gen3::render::Gen3Batch;
 use super::super::gen3::render::Gen3Cx;
 use super::super::gen3::shadow::shadow_casters;
 use super::super::gen3::state::Gen3State;
-use super::super::gl::target::{Made, Sampling, Texels};
+use super::super::gl::target::{Sampling, ShadowLayout, ShadowTargets, Texels};
 use super::super::renderer::RenderCore;
 use super::super::unrotate_view_vector;
 use super::render::ReachGame;
@@ -23,51 +23,15 @@ pub(in crate::app::model_preview) const APPLY_FRAGMENT: &str =
     include_str!("shaders/shadow_apply.frag");
 
 /// The map and the mask, kept between frames.
-pub(in crate::app::model_preview) struct ReachShadowTargets {
-    map: glow::NativeTexture,
-    map_framebuffer: glow::NativeFramebuffer,
-    map_size: i32,
-    mask: glow::NativeTexture,
-    mask_framebuffer: glow::NativeFramebuffer,
-    mask_size: [i32; 2],
-}
+pub(in crate::app::model_preview) type ReachShadowTargets = ShadowTargets<0>;
 
-impl ReachShadowTargets {
-    unsafe fn new(gl: &glow::Context, map_size: i32, mask_size: [i32; 2]) -> Option<Self> {
-        let mut made = Made::new(gl);
-        unsafe {
-            // `sub_140847650`: clamped, point.
-            let map = made.depth(
-                [map_size; 2],
-                Texels::DEPTH24,
-                Sampling::NEAREST_CLAMPED,
-                glow::DEPTH_ATTACHMENT,
-            )?;
-            let mask = made.color(mask_size, Texels::RGBA8, Sampling::NEAREST)?;
-            if !made.complete(&[map.framebuffer, mask.framebuffer]) {
-                return None;
-            }
-            made.keep();
-            Some(Self {
-                map: map.texture,
-                map_framebuffer: map.framebuffer,
-                map_size,
-                mask: mask.texture,
-                mask_framebuffer: mask.framebuffer,
-                mask_size,
-            })
-        }
-    }
-
-    unsafe fn delete(&self, gl: &glow::Context) {
-        unsafe {
-            gl.delete_framebuffer(self.map_framebuffer);
-            gl.delete_framebuffer(self.mask_framebuffer);
-            gl.delete_texture(self.map);
-            gl.delete_texture(self.mask);
-        }
-    }
-}
+/// `sub_140847650`: the map clamped and point sampled, and the mask point
+/// sampled.
+const LAYOUT: ShadowLayout = ShadowLayout {
+    map: Sampling::NEAREST_CLAMPED,
+    extra: (Texels::RGBA8, Sampling::NEAREST),
+    mask: Sampling::NEAREST,
+};
 
 impl ReachGame {
     /// The camera the object's shadow is drawn from this frame.
@@ -124,22 +88,14 @@ impl ReachGame {
         // passes below set them.
         let screen_to_world = Gen3State::shadow_screen_to_world(frame, size)?;
         unsafe {
-            let stale = self.pane.shadow.as_ref().is_some_and(|targets| {
-                targets.map_size != camera.pixels || targets.mask_size != size
-            });
-            if stale && let Some(old) = self.pane.shadow.take() {
-                old.delete(gl);
-            }
-            if self.pane.shadow.is_none() {
-                self.pane.shadow = ReachShadowTargets::new(gl, camera.pixels, size);
-            }
+            ReachShadowTargets::ensure(&mut self.pane.shadow, gl, camera.pixels, size, LAYOUT);
             let (map, map_framebuffer, mask, mask_framebuffer) =
                 self.pane.shadow.as_ref().map(|targets| {
                     (
-                        targets.map,
-                        targets.map_framebuffer,
-                        targets.mask,
-                        targets.mask_framebuffer,
+                        targets.map.texture,
+                        targets.map.framebuffer,
+                        targets.mask.texture,
+                        targets.mask.framebuffer,
                     )
                 })?;
             if self.shadow_program.is_none() {

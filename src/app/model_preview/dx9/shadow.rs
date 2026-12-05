@@ -1,6 +1,7 @@
 //! The DX9 self shadow: the shadow map, its light matrix and the shadow pass, which
 //! Halo 2 draws and Halo 3 and ODST borrow.
 
+use crate::app::model_preview::common::math::cross;
 use super::super::dx9::passes::{DEFAULT_LIGHTS, Dx9Layer, light_direction};
 use super::super::gl::pass_state::PassState;
 use super::super::gl::scope::PostScope;
@@ -102,13 +103,6 @@ pub(in crate::app::model_preview) fn shadow_matrix(
         .sqrt()
         .max(1e-4)
         * 0.55;
-    let cross = |a: [f32; 3], b: [f32; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
     let unit = |v: [f32; 3]| {
         let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
         [v[0] / length, v[1] / length, v[2] / length]

@@ -688,11 +688,7 @@ fn refine(
                     if norm(from) < 1e-6 || norm(to) < 1e-6 {
                         continue;
                     }
-                    let cross = [
-                        from[1] * to[2] - from[2] * to[1],
-                        from[2] * to[0] - from[0] * to[2],
-                        from[0] * to[1] - from[1] * to[0],
-                    ];
+                    let cross = super::common::math::cross(from, to);
                     let sine = cross.iter().zip(&axis).map(|(a, b)| a * b).sum::<f32>();
                     let cosine = from.iter().zip(&to).map(|(a, b)| a * b).sum::<f32>();
                     let axis = RealVector3d {

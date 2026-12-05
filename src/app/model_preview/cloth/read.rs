@@ -1,5 +1,6 @@
 //! Reading cloth tags and the cloth on an object.
 
+use crate::app::model_preview::common::marker::markers_named;
 use super::super::{
     ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMarker,
     RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex,
@@ -107,9 +108,8 @@ pub(super) fn read_cloth_tag(
     let attach_name = marker_name(root, "marker attachment name");
     // The game finds markers only on shown permutations, so a sheet hung on
     // one goes with it.
-    let under = markers
-        .iter()
-        .find(|marker| marker.name.eq_ignore_ascii_case(&attach_name))
+    let under = markers_named(markers, &attach_name)
+        .next()
         .and_then(|marker| marker.only_under.clone());
     // The preview's markers are every permutation's at once; the sheet takes
     // those of the one it hangs on, and those every permutation shares.

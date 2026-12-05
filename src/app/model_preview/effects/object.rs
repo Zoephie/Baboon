@@ -1,5 +1,7 @@
 //! The effects an object carries, with their markers and vectors.
 
+use crate::app::model_preview::common::marker::markers_named;
+use crate::app::model_preview::common::attached::attachments_of;
 use super::super::{RenderModelPreviewMarker, TagReader, object_reference};
 use super::events::{
     EventEffectRef, WORLD_AXES, WORLD_ORIENTATION, collect_event_effects, event_function_name,
@@ -8,7 +10,7 @@ use super::events::{
 use super::placement::marker_name;
 use super::times::{EffectTimes, MOST_MARKERS, REPLACE};
 use super::{
-    MarkerFrame, cross, dot, elements, function_slot_of, has_flag, object_block, perpendicular,
+    MarkerFrame, cross, dot, function_slot_of, has_flag, perpendicular,
     unit_by_reciprocal,
 };
 use blam_tags::{TagFile, TagStruct};
@@ -151,9 +153,7 @@ pub(in crate::app::model_preview) fn part_markers(
     name: &str,
     once: bool,
 ) -> Vec<RenderModelPreviewMarker> {
-    let named = markers
-        .iter()
-        .filter(|marker| marker.name.eq_ignore_ascii_case(name));
+    let named = markers_named(markers, name);
     let named: Vec<_> = named.take(MOST_MARKERS).cloned().collect();
     if !named.is_empty() {
         return named;
@@ -199,27 +199,20 @@ pub(in crate::app::model_preview) fn object_effects(
     let mut effects = Vec::new();
     let effect_group = u32::from_be_bytes(*b"effe");
     let vectors = reader.rules().effect_vectors;
-    if let Some(block) = object_block(object, "attachments") {
-        for attachment in elements(block, "attachments") {
-            let Some((group, path)) = attachment.read_tag_ref_with_group("type") else {
-                continue;
-            };
-            if group == effect_group && !path.is_empty() {
-                effects.push(ObjectEffect {
-                    path,
-                    marker: marker_name(attachment, "marker"),
-                    scale_by: attachment
-                        .read_string_id("primary scale")
-                        .unwrap_or_default(),
-                    secondary_by: attachment
-                        .read_string_id("secondary scale")
-                        .unwrap_or_default(),
-                    change_color: function_slot_of(attachment, "change color"),
-                    once: false,
-                    vectors,
-                });
-            }
-        }
+    for (path, attachment) in attachments_of(object, effect_group) {
+        effects.push(ObjectEffect {
+            path,
+            marker: marker_name(attachment, "marker"),
+            scale_by: attachment
+                .read_string_id("primary scale")
+                .unwrap_or_default(),
+            secondary_by: attachment
+                .read_string_id("secondary scale")
+                .unwrap_or_default(),
+            change_color: function_slot_of(attachment, "change color"),
+            once: false,
+            vectors,
+        });
     }
     let mut named = Vec::new();
     collect_event_effects(object.root(), &mut named);

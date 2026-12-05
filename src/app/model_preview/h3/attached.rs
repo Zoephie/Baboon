@@ -1,6 +1,9 @@
 //! What hangs on a Halo 3 or ODST object attached to another.
 
 use super::super::cloth::ClothGame;
+use super::super::gen3::attached::{
+    cloth_alone, read_gen3_particles_and_strips, read_gen3_screen_effects,
+};
 use super::super::load::LoadCx;
 use super::super::{RenderModelPreview, RenderModelPreviewMarker};
 use crate::app::model_preview::common::attached::named;
@@ -24,9 +27,7 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
         frame,
         name,
     } = *cx;
-    // Without Game Shaders, the cloth alone (`TagReader::game_shaders`).
-    if !reader.game_shaders() {
-        super::super::cloth::read_cloth(cx, preview, ClothGame::Halo3, [0.0; 3]);
+    if cloth_alone(cx, preview, ClothGame::Halo3, [0.0; 3]) {
         return;
     }
     let lights = super::super::h3::lights::read_h3_lights(reader, object, owner, markers, frame);
@@ -36,23 +37,9 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
         reader, object, owner, markers, frame,
     );
     preview.gen3.light_volumes.extend(named(volumes, name));
-    let particles = super::super::particles::read_particles(reader, object, owner, markers, frame);
-    let particles: Vec<_> = named(particles, name).map(Arc::new).collect();
-    let carried = super::super::particles::carried_strips(&particles);
-    preview.particles.extend(particles);
-    preview.gen3.strips.extend(carried);
-    let strips =
-        super::super::gen3::effects::strips::read_h3_strips(reader, object, owner, markers, frame);
-    preview
-        .gen3
-        .strips
-        .extend(named(strips, name).map(Arc::new));
+    read_gen3_particles_and_strips(cx, preview);
     super::super::cloth::read_cloth(cx, preview, ClothGame::Halo3, [0.0; 3]);
-    let screens = super::super::gen3::effects::screen::read_h3_screen_effects(
-        reader, object, owner, markers, frame,
-    );
-    preview.gen3.screen_effects.extend(screens);
-    super::super::gen3::effects::screen::add_screen_shader_materials(preview);
+    read_gen3_screen_effects(cx, preview);
     // The suck draws from every live screen effect's sum, an attachment's
     // too, with the globals' settings alone (`screen_effect_sample`, ODST
     // tag_test 0x14059A6D0).

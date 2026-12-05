@@ -482,9 +482,7 @@ fn append_instances_to_preview(
         };
         let scale = placement.scale;
         let axes = [placement.forward, placement.left, placement.up].map(vector3_to_array);
-        let turned = |[x, y, z]: [f32; 3]| -> [f32; 3] {
-            std::array::from_fn(|axis| axes[0][axis] * x + axes[1][axis] * y + axes[2][axis] * z)
-        };
+        let turned = |vector: [f32; 3]| crate::app::model_preview::common::math::basis_apply(&axes, vector);
         let direction = |vector: [f32; 3]| turned(vector).map(|value| value * scale.signum());
         let origin = point3_to_array(placement.position);
         // A triangle naming a vertex the mesh lacks is dropped whole, so the

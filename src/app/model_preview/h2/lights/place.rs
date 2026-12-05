@@ -1,11 +1,13 @@
 //! Placing Halo 2's flares and lights on an object's markers, and the function values that scale them.
 
+use crate::app::model_preview::common::marker::markers_named;
+use crate::app::model_preview::common::attached::attachment_refs;
 use super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::flares::{H2Flare, H2FlareAt, H2FlareEffect, read_h2_flare};
 use super::light::{H2GelLight, H2Light, H2PointLight, read_h2_light};
 use super::{
     FunctionValues, H2EffectLight, H2EffectPart, MarkerFrame, elements, for_each_attached_part,
-    function_slot_of, object_block, object_input, part_markers, tag_function_at,
+    function_slot_of, object_input, part_markers, tag_function_at,
 };
 use blam_tags::{TagFile, TagFunction, TagStruct};
 use std::sync::Arc;
@@ -150,23 +152,13 @@ pub(in crate::app::model_preview) fn read_h2_flares(
     let mut found = (Vec::new(), Vec::new(), Vec::new());
     let lens_group = u32::from_be_bytes(*b"lens");
     let light_group = u32::from_be_bytes(*b"ligh");
-    let attachments =
-        object_block(object, "attachments").map(|block| elements(block, "attachments"));
-    for attachment in attachments.unwrap_or_default() {
-        let Some((group, path)) = attachment.read_tag_ref_with_group("type") else {
-            continue;
-        };
-        if path.is_empty() {
-            continue;
-        }
+    for (group, path, attachment) in attachment_refs(object) {
         let name = attachment.read_string_id("marker").unwrap_or_default();
         let scale_by = attachment
             .read_string_id("primary scale")
             .unwrap_or_default();
         let change_color = function_slot_of(attachment, "change color");
-        let mut named = markers
-            .iter()
-            .filter(|marker| marker.name.eq_ignore_ascii_case(&name));
+        let mut named = markers_named(markers, &name);
         if group == light_group {
             let Some(marker) = named.next() else {
                 continue;

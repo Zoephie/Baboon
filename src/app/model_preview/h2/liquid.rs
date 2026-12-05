@@ -3,6 +3,8 @@
 //! reach, so of the tag's types only `standard` shows, and only when an effect
 //! attachment of the object is running it.
 
+use crate::app::model_preview::common::marker::markers_named;
+use crate::app::model_preview::common::attached::attachments_of;
 use std::sync::Arc;
 
 use blam_tags::{TagFile, TagFunction, TagStruct};
@@ -134,16 +136,10 @@ fn read_arc(
 /// The attachment whose effect has a part of this `liquid`, and so runs it:
 /// `standard` ones start at nothing until `liquid_set_scale`.
 fn driver_of(reader: &TagReader, object: &TagFile, liquid: &str) -> Option<String> {
-    let block = object_block(object, "attachments")?;
     let group = u32::from_be_bytes(*b"effe");
     let wanted = u32::from_be_bytes(*b"tdtl");
-    elements(block, "attachments")
-        .into_iter()
-        .find_map(|attachment| {
-            let (kind, path) = attachment.read_tag_ref_with_group("type")?;
-            if kind != group || path.is_empty() {
-                return None;
-            }
+    attachments_of(object, group)
+        .find_map(|(path, attachment)| {
             let effect = reader.load(&path, "effect", *b"effe").ok()?;
             let events = elements(effect.root(), "events");
             let found = events
@@ -199,9 +195,8 @@ pub(in crate::app::model_preview) fn read_h2_liquids(
         };
         let name = marker_name(root, "attachment marker name");
         // `object_get_markers_by_string_id` for one.
-        let Some(marker) = markers
-            .iter()
-            .find(|marker| marker.name.eq_ignore_ascii_case(&name))
+        let Some(marker) = markers_named(markers, &name)
+            .next()
         else {
             continue;
         };

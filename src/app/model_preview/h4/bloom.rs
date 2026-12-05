@@ -9,12 +9,9 @@
 //! (`floor(side / divisor + 0.5)`, no fixed sizes; O8) and the pixel size a
 //! pass steps by, the source's.
 
-use super::super::gl::chain::{ScreenChain, divided};
+use super::super::gl::chain::{ScreenChain, SurfaceSet, divided};
 use super::super::gl::pass_state::PassState;
-use super::super::gl::target::{ColorTarget, Made, Sampling, Texels};
 use eframe::glow::{self, HasContext};
-
-use crate::app::model_preview::gl::screen::screen_program;
 
 /// What a chain runs on: a camera fx's bloom fields.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -126,6 +123,15 @@ enum Pass {
     Add = 6,
 }
 
+impl From<Pass> for i32 {
+    fn from(pass: Pass) -> Self {
+        pass as i32
+    }
+}
+
+/// `gaussian_blur_fixed`'s two passes: across, then back down.
+const BLUR: [Pass; 2] = [Pass::BlurHorizontal, Pass::Kernel5];
+
 /// Every pass at once, picked by `pass`. `source_texel` is the game's
 /// `ps_pixel_size`; offsets in texture `v` turn over for GL's upward `t`.
 const FRAGMENT: &str = include_str!("shaders/bloom.frag");
@@ -149,46 +155,13 @@ fn scaled(color: [f32; 3], intensity: f32, frame: [i32; 2]) -> [f32; 4] {
 }
 
 /// `accum_LDR_temp` (/2), then `aux_small`, `aux_tiny`, `aux_mini` (/4, /16,
-/// /64) and their seconds.
-struct Surfaces {
-    temp: ColorTarget,
-    small: [ColorTarget; 2],
-    tiny: [ColorTarget; 2],
-    mini: [ColorTarget; 2],
-    frame: [i32; 2],
-}
+/// /64), each followed by its second. DXGI 10, RGBA16F, as the aux surfaces
+/// (MCC table 0x1424A6000).
+type Surfaces = SurfaceSet<7>;
 
-impl Surfaces {
-    unsafe fn new(gl: &glow::Context, frame: [i32; 2]) -> Option<Self> {
-        // DXGI 10, RGBA16F, as the aux surfaces (MCC table 0x1424A6000).
-        let mut made = Made::new(gl);
-        let mut surface = |divisor| unsafe {
-            made.color(
-                divided(frame, divisor),
-                Texels::RGBA16F,
-                Sampling::LINEAR_CLAMPED,
-            )
-        };
-        let surfaces = Self {
-            temp: surface(2.0)?,
-            small: [surface(4.0)?, surface(4.0)?],
-            tiny: [surface(16.0)?, surface(16.0)?],
-            mini: [surface(64.0)?, surface(64.0)?],
-            frame,
-        };
-        made.keep();
-        Some(surfaces)
-    }
-
-    unsafe fn delete(&self, gl: &glow::Context) {
-        let all = std::iter::once(&self.temp)
-            .chain(&self.small)
-            .chain(&self.tiny)
-            .chain(&self.mini);
-        for surface in all {
-            unsafe { surface.delete(gl) };
-        }
-    }
+/// The surfaces' sizes at `frame`, in the order they are made.
+fn surface_sizes(frame: [i32; 2]) -> [[i32; 2]; 7] {
+    [2.0, 4.0, 4.0, 16.0, 16.0, 64.0, 64.0].map(|divisor| divided(frame, divisor))
 }
 
 pub(in crate::app::model_preview) struct H4Bloom {
@@ -215,41 +188,11 @@ impl H4Bloom {
     ) -> Option<Self> {
         unsafe {
             Some(Self {
-                chain: ScreenChain {
-                    program: screen_program(gl, FRAGMENT)?,
-                    nothing,
-                },
+                chain: ScreenChain::with_fragment(gl, FRAGMENT, nothing)?,
                 surfaces: None,
                 no_volume,
             })
         }
-    }
-
-    unsafe fn step(
-        &self,
-        gl: &glow::Context,
-        target: &ColorTarget,
-        pass: Pass,
-        source: (glow::NativeTexture, [i32; 2]),
-        added: Option<glow::NativeTexture>,
-        scale: [f32; 4],
-    ) {
-        unsafe {
-            self.chain
-                .indexed_pass(gl, target, pass as i32, source, added, scale)
-        }
-    }
-
-    /// `gaussian_blur_fixed`: across into `scratch`, then back down scaled.
-    unsafe fn blur(
-        &self,
-        gl: &glow::Context,
-        surface: &ColorTarget,
-        scratch: &ColorTarget,
-        scale: [f32; 4],
-    ) {
-        let passes = [Pass::BlurHorizontal as i32, Pass::Kernel5 as i32];
-        unsafe { self.chain.blur(gl, surface, scratch, passes, scale) }
     }
 
     /// What the final composite adds: the bloom of `accumulation` by
@@ -268,16 +211,7 @@ impl H4Bloom {
     ) -> Option<glow::NativeTexture> {
         let grading = grading.filter(|_| !settings.hologram);
         unsafe {
-            if self
-                .surfaces
-                .as_ref()
-                .is_none_or(|surfaces| surfaces.frame != frame)
-            {
-                if let Some(old) = self.surfaces.take() {
-                    old.delete(gl);
-                }
-                self.surfaces = Surfaces::new(gl, frame);
-            }
+            Surfaces::ensure(&mut self.surfaces, gl, frame, surface_sizes);
             let surfaces = self.surfaces.as_ref()?;
             let run = self.chain.begin(gl, vertex_array, accumulation);
             let uniform = |name: &str| self.chain.uniform(gl, name);
@@ -300,26 +234,25 @@ impl H4Bloom {
             }
 
             let ones = [1.0; 4];
-            let [small, small2] = &surfaces.small;
-            let [tiny, tiny2] = &surfaces.tiny;
-            let [mini, mini2] = &surfaces.mini;
-            self.step(
+            let [temp, small, small2, tiny, tiny2, mini, mini2] = &surfaces.targets;
+            let chain = &self.chain;
+            chain.indexed_pass(
                 gl,
-                &surfaces.temp,
+                temp,
                 Pass::Downsample2x2,
                 (accumulation, frame),
                 None,
                 [1.0, 1.0, 0.0, 0.0],
             );
-            let temp = (surfaces.temp.texture, surfaces.temp.size);
+            let temp_source = (temp.texture, temp.size);
             let curve = [
                 settings.highlight,
                 settings.inherent,
                 settings.self_illum,
                 1.0,
             ];
-            self.step(gl, small, Pass::BloomCurve, temp, None, curve);
-            self.step(
+            chain.indexed_pass(gl, small, Pass::BloomCurve, temp_source, None, curve);
+            chain.indexed_pass(
                 gl,
                 tiny,
                 Pass::Gaussian4x4,
@@ -327,7 +260,7 @@ impl H4Bloom {
                 None,
                 ones,
             );
-            self.step(
+            chain.indexed_pass(
                 gl,
                 mini,
                 Pass::Gaussian4x4,
@@ -336,9 +269,9 @@ impl H4Bloom {
                 ones,
             );
             let intensity = settings.intensity;
-            self.blur(gl, mini, mini2, scaled(settings.large, intensity, frame));
+            chain.blur(gl, mini, mini2, BLUR, scaled(settings.large, intensity, frame));
             let medium = scaled(settings.medium, intensity, frame);
-            self.step(
+            chain.indexed_pass(
                 gl,
                 tiny2,
                 Pass::AddAlpha1,
@@ -346,9 +279,9 @@ impl H4Bloom {
                 Some(mini.texture),
                 medium,
             );
-            self.blur(gl, tiny2, tiny, ones);
+            chain.blur(gl, tiny2, tiny, BLUR, ones);
             let small_color = scaled(settings.small, intensity, frame);
-            self.step(
+            chain.indexed_pass(
                 gl,
                 small2,
                 Pass::Add,
@@ -356,12 +289,12 @@ impl H4Bloom {
                 Some(tiny2.texture),
                 small_color,
             );
-            self.blur(gl, small2, small, ones);
+            chain.blur(gl, small2, small, BLUR, ones);
 
             PassState::new()
                 .texture_on(glow::TEXTURE2, glow::TEXTURE_3D, None)
                 .apply(gl);
-            self.chain.end(gl, &run, scene);
+            chain.end(gl, &run, scene);
             // `small` holds `blur_11_horizontal` of the result.
             Some(if settings.hologram {
                 small.texture

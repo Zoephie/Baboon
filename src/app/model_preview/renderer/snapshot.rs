@@ -257,7 +257,7 @@ unsafe fn draw_tile(
         2.0 * (x + w) as f32 / width - 1.0,
         2.0 * (y + h) as f32 / height - 1.0,
     ];
-    let mut frame = request.frame.clone();
+    let mut frame = (*request.frame).clone();
     frame.camera = frame.camera.windowed(window);
     renderer.core.bloom_window = [x as f32 / width, y as f32 / height, w as f32 / width, h as f32 / height];
     unsafe {

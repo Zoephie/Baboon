@@ -27,8 +27,7 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         frame: &frame,
         name: None,
     };
-    if !reader.game_shaders() {
-        super::super::cloth::read_cloth(&cx, preview, ClothGame::Halo3, [0.0; 3]);
+    if super::super::gen3::attached::cloth_alone(&cx, preview, ClothGame::Halo3, [0.0; 3]) {
         return;
     }
     preview.h3.shield = model

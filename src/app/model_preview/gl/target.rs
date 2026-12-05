@@ -316,6 +316,107 @@ pub(in crate::app::model_preview) struct DepthTarget {
     pub(in crate::app::model_preview) texture: glow::NativeTexture,
 }
 
+/// How a self shadow's targets are made: the depth map's sampling, the
+/// format and sampling of the targets between the map and the mask, and the
+/// mask's sampling.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct ShadowLayout {
+    pub(in crate::app::model_preview) map: Sampling,
+    pub(in crate::app::model_preview) extra: (Texels, Sampling),
+    pub(in crate::app::model_preview) mask: Sampling,
+}
+
+/// A self shadow's targets, kept between frames: its square depth map, the
+/// `N` targets its passes draw between (a variance map's blurs), and the mask
+/// the lit pass reads.
+pub(in crate::app::model_preview) struct ShadowTargets<const N: usize> {
+    pub(in crate::app::model_preview) map: DepthTarget,
+    pub(in crate::app::model_preview) map_size: i32,
+    pub(in crate::app::model_preview) extra: [ColorTarget; N],
+    pub(in crate::app::model_preview) mask: ColorTarget,
+}
+
+impl<const N: usize> ShadowTargets<N> {
+    /// The targets, made in the order map, extra, mask, or none (and nothing
+    /// left made) when one cannot be made or drawn into.
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn new(
+        gl: &glow::Context,
+        map_size: i32,
+        mask_size: [i32; 2],
+        layout: ShadowLayout,
+    ) -> Option<Self> {
+        let mut made = Made::new(gl);
+        unsafe {
+            let square = [map_size; 2];
+            let map = made.depth(square, Texels::DEPTH24, layout.map, glow::DEPTH_ATTACHMENT)?;
+            let mut extra = Vec::with_capacity(N);
+            for _ in 0..N {
+                extra.push(made.color(square, layout.extra.0, layout.extra.1)?);
+            }
+            let mask = made.color(mask_size, Texels::RGBA8, layout.mask)?;
+            let framebuffers: Vec<_> = std::iter::once(map.framebuffer)
+                .chain(extra.iter().map(|target| target.framebuffer))
+                .chain([mask.framebuffer])
+                .collect();
+            if !made.complete(&framebuffers) {
+                return None;
+            }
+            let extra = extra.try_into().ok()?;
+            made.keep();
+            Some(Self {
+                map,
+                map_size,
+                extra,
+                mask,
+            })
+        }
+    }
+
+    /// Keeps targets for a map of `map_size` and a mask of `mask_size` in
+    /// `slot`: those held when they are those sizes, otherwise the held ones
+    /// deleted and new ones made (none when they fail; asked for again next
+    /// time).
+    ///
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn ensure(
+        slot: &mut Option<Self>,
+        gl: &glow::Context,
+        map_size: i32,
+        mask_size: [i32; 2],
+        layout: ShadowLayout,
+    ) {
+        let stale = slot
+            .as_ref()
+            .is_some_and(|targets| targets.map_size != map_size || targets.mask.size != mask_size);
+        if stale && let Some(old) = slot.take() {
+            unsafe { old.delete(gl) };
+        }
+        if slot.is_none() {
+            *slot = unsafe { Self::new(gl, map_size, mask_size, layout) };
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The context must be current on this thread.
+    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_framebuffer(self.map.framebuffer);
+            gl.delete_texture(self.map.texture);
+            for target in &self.extra {
+                target.delete(gl);
+            }
+            self.mask.delete(gl);
+        }
+    }
+}
+
 /// A color and depth target at a pane's size. One holds the whole scene while
 /// game shaders are on, because the environment layer blends by destination
 /// alpha, which the window's framebuffer need not keep. The other is texaccum,

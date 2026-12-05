@@ -1,5 +1,6 @@
 //! Physics models as preview geometry: each shape tessellated and placed by its parent bone.
 
+use crate::app::model_preview::common::math::{cross, length, minus};
 use super::super::super::{
     BatchOutline, MAX_PREVIEW_BONES, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
     RenderModelPreviewMaterial, RenderModelPreviewVertex, TagFile, physics_jms_for_game,
@@ -464,16 +465,9 @@ pub(super) fn push_convex(triples: &mut Vec<([f32; 3], [f32; 3])>, convex: &blam
             for k in (j + 1)..count {
                 let normal = {
                     let (a, b, c) = (points[i], points[j], points[k]);
-                    let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-                    let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-                    [
-                        e1[1] * e2[2] - e1[2] * e2[1],
-                        e1[2] * e2[0] - e1[0] * e2[2],
-                        e1[0] * e2[1] - e1[1] * e2[0],
-                    ]
+                    cross(minus(b, a), minus(c, a))
                 };
-                let length =
-                    (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+                let length = length(normal);
                 if length <= f32::EPSILON {
                     continue;
                 }

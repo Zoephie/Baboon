@@ -1,6 +1,7 @@
 //! Reach's antennas: a widget's line of sprites whose far end its spring
 //! moves, read as `antenna_new` and `widgets_new` read them.
 
+use crate::app::model_preview::common::marker::markers_named;
 use std::sync::Arc;
 
 use blam_tags::TagFile;
@@ -38,9 +39,8 @@ fn read_reach_antenna<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
     let name = root
         .read_string_id("attachment marker name")
         .or_else(|| root.read_string("attachment marker name"))?;
-    let marker = markers
-        .iter()
-        .find(|marker| marker.name.eq_ignore_ascii_case(&name))?;
+    let marker = markers_named(markers, &name)
+        .next()?;
     let listed = elements(root, "vertices");
     if listed.len() < 2 {
         return None;

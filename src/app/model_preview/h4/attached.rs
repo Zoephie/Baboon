@@ -1,6 +1,7 @@
 //! What hangs on a Halo 4 object attached to another.
 
 use super::super::cloth::ClothGame;
+use super::super::gen3::attached::cloth_alone;
 use super::super::load::LoadCx;
 use super::super::{RenderModelPreview, RenderModelPreviewMarker};
 use crate::app::model_preview::common::attached::named;
@@ -28,9 +29,7 @@ pub(in crate::app::model_preview) fn read_h4_attached_features<
         frame,
         name,
     } = *cx;
-    // Without Game Shaders, the cloth alone (`TagReader::game_shaders`).
-    if !reader.game_shaders() {
-        super::super::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
+    if cloth_alone(cx, preview, ClothGame::Reach, center) {
         return;
     }
     // A weapon opened on its own has no parent to hold it.

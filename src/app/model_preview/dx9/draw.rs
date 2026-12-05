@@ -30,15 +30,17 @@ use std::rc::Rc;
 /// core owns it, not a `Dx9Pipeline`, because Halo 3's shadow draws through it.
 pub(in crate::app::model_preview) struct Dx9Gl {
     /// Linked pass programs, by vertex stage and the source of a stage
-    /// translated from its tag, then by fragment source. An error records a
-    /// failure, so it is not retried every frame and the material keeps
-    /// drawing as it did, and the panel can say why. Keyed in two levels so a
-    /// lookup borrows the pass's fragment rather than copying several
-    /// kilobytes of GLSL into a key, as it runs per pass per batch per layer
+    /// translated from its tag, then by the fragment's key, each with the
+    /// source it was linked from to settle a collision (two sources of one
+    /// key are both kept). An error records a failure,
+    /// so it is not retried every frame and the material keeps drawing as it
+    /// did, and the panel can say why. Keyed in two levels, by the hash the
+    /// pass made of its fragment once, so a lookup neither copies nor hashes
+    /// several kilobytes of GLSL, as it runs per pass per batch per layer
     /// every frame. The vertex source is in the key because two decorator
     /// shaders can share a stage and a fragment but not their source.
     pub(in crate::app::model_preview) pass_programs:
-        HashMap<PassProgramKey, HashMap<String, Result<Rc<Linked>, String>>>,
+        HashMap<PassProgramKey, HashMap<u64, Vec<LinkedFragment>>>,
     pub(in crate::app::model_preview) normalization_cube: Option<glow::NativeTexture>,
     pub(in crate::app::model_preview) texaccum_target: Option<SceneTarget>,
     pub(in crate::app::model_preview) frame_copy: Option<SceneTarget>,
@@ -55,6 +57,11 @@ pub(in crate::app::model_preview) struct Dx9Gl {
     /// apply bind the light from.
     pub(in crate::app::model_preview) shadow: Option<ShadowStyle>,
 }
+
+/// A fragment's program as linking left it, and the source it was linked
+/// from.
+pub(in crate::app::model_preview) type LinkedFragment =
+    (std::sync::Arc<str>, Result<Rc<Linked>, String>);
 
 /// Where a pass target last failed to be made: its size and texels.
 #[derive(Debug, Default)]
@@ -291,7 +298,10 @@ impl Dx9Gl {
     ) -> Option<&Result<Rc<Linked>, String>> {
         self.pass_programs
             .get(&pass_program_key(pass))?
-            .get(pass.fragment.as_str())
+            .get(&pass.fragment.key())?
+            .iter()
+            .find(|(source, _)| pass.fragment.same_source(source))
+            .map(|(_, linked)| linked)
     }
 }
 
@@ -398,7 +408,9 @@ impl RenderCore {
                     .pass_programs
                     .entry(pass_program_key(pass))
                     .or_default()
-                    .insert(pass.fragment.clone(), program);
+                    .entry(pass.fragment.key())
+                    .or_default()
+                    .push((std::sync::Arc::clone(pass.fragment.glsl()), program));
             }
             if let Some(Err(error)) = self.dx9.pass_program(pass) {
                 let note = format!("a pass did not link: {error}");
@@ -916,10 +928,10 @@ mod tests {
         };
         let pass = Dx9DrawPass::new(Dx9VertexStage::CeMeter, "void main() {}".to_owned(), depth);
         assert!(dx9.pass_program(&pass).is_none(), "nothing is linked yet");
-        dx9.pass_programs
-            .entry(pass_program_key(&pass))
-            .or_default()
-            .insert(pass.fragment.clone(), Err("did not link".to_owned()));
+        dx9.pass_programs.entry(pass_program_key(&pass)).or_default().insert(
+            pass.fragment.key(),
+            vec![(std::sync::Arc::clone(pass.fragment.glsl()), Err("did not link".to_owned()))],
+        );
         assert!(matches!(dx9.pass_program(&pass), Some(Err(error)) if error == "did not link"));
         // A stage translated from another source is another program.
         let mut translated = pass.clone();

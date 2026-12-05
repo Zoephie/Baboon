@@ -1,11 +1,12 @@
 //! Reading a Halo CE particle system (`pctl`): its particle types, states and physics, and where it hangs.
 
+use crate::app::model_preview::common::attached::attachments_of;
 use super::super::super::TagReader;
 use super::super::markers::CeObjectMarkers;
 use super::sim::{CeParticleState, MOST_MARKERS, TypeState};
 use super::{
     CeSpriteSheet, FramebufferBlend, PointPhysics, elements, function_slot_of, has_flag,
-    has_flag_after, object_block, read_secondary_map, read_sprite_sheet,
+    has_flag_after, read_secondary_map, read_sprite_sheet,
 };
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 use std::sync::Arc;
@@ -289,18 +290,9 @@ pub(in crate::app::model_preview) fn read_ce_particle_systems(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Vec<CeParticleSystemAt> {
-    let Some(block) = object_block(object, "attachments") else {
-        return Vec::new();
-    };
     let group = u32::from_be_bytes(*b"pctl");
     let mut systems = Vec::new();
-    for attachment in elements(block, "attachments") {
-        let Some((kind, path)) = attachment.read_tag_ref_with_group("type") else {
-            continue;
-        };
-        if kind != group || path.is_empty() {
-            continue;
-        }
+    for (path, attachment) in attachments_of(object, group) {
         let Some(def) = read_pctl_def(reader, &path) else {
             continue;
         };

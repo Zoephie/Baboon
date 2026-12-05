@@ -2,12 +2,14 @@
 //! `c_lights_view::submit_visibility_and_render` draws it through each
 //! shader's `dynamic_light` entry.
 
+use crate::app::model_preview::common::marker::markers_named;
+use crate::app::model_preview::common::attached::attachments_of;
 use std::sync::Arc;
 
 use blam_tags::{TagFile, TagStruct};
 
 use super::super::common::fields::{
-    elements, function_slot_of, has_flag, has_flag_labelled, object_block,
+    function_slot_of, has_flag, has_flag_labelled,
 };
 use super::super::common::view::posed_on;
 use super::super::effects::{
@@ -382,9 +384,10 @@ pub(in crate::app::model_preview) fn read_h3_lights(
     frame: impl Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 ) -> Vec<H3Light> {
     let mut lights = Vec::new();
-    let Some(block) = object_block(object, "attachments") else {
+    // An object with no attachments block reads no attached effects either.
+    if crate::app::model_preview::common::fields::object_block(object, "attachments").is_none() {
         return lights;
-    };
+    }
     let light_group = u32::from_be_bytes(*b"ligh");
     let place_light = |tag: H3LightTag,
                        place: MarkerFrame,
@@ -420,20 +423,13 @@ pub(in crate::app::model_preview) fn read_h3_lights(
         gel: tag.gel,
         flare: tag.flare,
     };
-    for attachment in elements(block, "attachments") {
-        let Some((group, path)) = attachment.read_tag_ref_with_group("type") else {
-            continue;
-        };
-        if group != light_group || path.is_empty() {
-            continue;
-        }
+    for (path, attachment) in attachments_of(object, light_group) {
         let Some(tag) = read_h3_light(reader, &path) else {
             continue;
         };
         let name = marker_name(attachment, "marker");
-        let Some(marker) = markers
-            .iter()
-            .find(|marker| marker.name.eq_ignore_ascii_case(&name))
+        let Some(marker) = markers_named(markers, &name)
+            .next()
         else {
             continue;
         };

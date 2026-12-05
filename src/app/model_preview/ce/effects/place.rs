@@ -1,9 +1,10 @@
 //! Where Halo CE effects hang on an object: its attachments' effects and those its events name.
 
+use crate::app::model_preview::common::attached::attachments_of;
 use super::super::super::TagReader;
 use super::super::markers::CeObjectMarkers;
 use super::read::{CeEffectCache, CeEffectDef};
-use super::{elements, function_slot_of, object_block};
+use super::function_slot_of;
 use blam_tags::TagFile;
 use std::sync::Arc;
 
@@ -83,20 +84,11 @@ pub(in crate::app::model_preview) fn read_ce_effects(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Vec<CeEffectAt> {
-    let Some(block) = object_block(object, "attachments") else {
-        return Vec::new();
-    };
     let effect_group = u32::from_be_bytes(*b"effe");
     let mut effects = Vec::new();
     let mut cache = CeEffectCache::default();
     let cache = &mut cache;
-    for attachment in elements(block, "attachments") {
-        let Some((group, path)) = attachment.read_tag_ref_with_group("type") else {
-            continue;
-        };
-        if group != effect_group || path.is_empty() {
-            continue;
-        }
+    for (path, attachment) in attachments_of(object, effect_group) {
         let Some(def) = cache.effect(reader, &path) else {
             continue;
         };

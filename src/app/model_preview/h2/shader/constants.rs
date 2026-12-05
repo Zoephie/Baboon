@@ -128,7 +128,7 @@ pub(in crate::app) fn prepare_draw_pass(
     Ok(Dx9DrawPass {
         stage,
         vertex_source,
-        fragment: translated.glsl,
+        fragment: translated.glsl.into(),
         blend: pass.blend,
         depth: pass.depth,
         depth_bias: 0.0,
