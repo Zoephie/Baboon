@@ -19,8 +19,8 @@ use super::super::common::point_physics::PointPhysics;
 use super::super::common::view::{ViewFrame, posed_on};
 use super::lights::{CeEffectLightDef, CeLight, read_effect_light};
 use super::particle_systems::{
-    CePctlDef, CePctlQuad, CeRunningSystem, MOST_SYSTEM_PARTICLES, new_unattached, read_pctl_def,
-    unattached_quads, update_unattached,
+    CePctlDef, CePctlQuad, CeRunningSystem, MOST_SYSTEM_PARTICLES, UnattachedStart, new_unattached,
+    read_pctl_def, unattached_quads, update_unattached,
 };
 use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::ce::sprite_sheet::{

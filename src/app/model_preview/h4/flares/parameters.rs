@@ -24,6 +24,17 @@ struct H4FlareParameters {
     color: [f32; 3],
 }
 
+/// A flare as created and placed this frame: its `scale` and `tint`, its
+/// marker's `position` and `forward`, and its centre on screen (`center`).
+#[derive(Clone, Copy)]
+struct FlarePlaced {
+    scale: f32,
+    tint: [f32; 3],
+    position: [f32; 3],
+    forward: [f32; 3],
+    center: [f32; 2],
+}
+
 impl H4FlareAt {
     pub(crate) fn inputs(&self) -> impl Iterator<Item = &str> {
         let flare = &self.flare;
@@ -82,21 +93,23 @@ impl H4FlareAt {
     }
 
     /// `LensFlareEvaluateParameters` (X360 0x83AE9730) for `reflection`, at
-    /// visibility `opacity`, the flare's centre at `center` on screen.
-    #[allow(clippy::too_many_arguments)]
+    /// visibility `opacity`, the flare's centre at `placed.center` on screen.
     fn parameters(
         &self,
         reflection: &H4Reflection,
-        scale: f32,
-        tint: [f32; 3],
-        position: [f32; 3],
-        forward: [f32; 3],
-        center: [f32; 2],
+        placed: FlarePlaced,
         opacity: f32,
         values: Option<&FunctionValues>,
         view: &H4FlareView<'_>,
         time: f32,
     ) -> Option<H4FlareParameters> {
+        let FlarePlaced {
+            scale,
+            tint,
+            position,
+            forward,
+            center,
+        } = placed;
         let flare = &*self.flare;
         let to_flare: [f32; 3] = std::array::from_fn(|axis| position[axis] - view.eye[axis]);
         let depth = dot(view.forward, to_flare);
@@ -250,9 +263,14 @@ impl H4FlareAt {
             .occlusion_reflection
             .and_then(|at| flare.reflections.get(at))
             .or(flare.reflections.last())?;
-        let parameters = self.parameters(
-            reflection, scale, tint, position, forward, center, opacity, values, view, time,
-        )?;
+        let placed = FlarePlaced {
+            scale,
+            tint,
+            position,
+            forward,
+            center,
+        };
+        let parameters = self.parameters(reflection, placed, opacity, values, view, time)?;
         // `LensFlareProjectBillboard` at radius 1: the half size in pixels,
         // before the projection's own scale.
         let half = [
@@ -319,7 +337,6 @@ impl H4FlareAt {
 
     /// `lens_flare_render_internal`'s reflections at `visibility`, none below
     /// the least visible share.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draws(
         &self,
         values: Option<&FunctionValues>,
@@ -354,9 +371,15 @@ impl H4FlareAt {
             let Some((center, _)) = (view.project)(position) else {
                 continue;
             };
-            let Some(parameters) = self.parameters(
-                reflection, scale, tint, position, forward, center, opacity, values, view, time,
-            ) else {
+            let placed = FlarePlaced {
+                scale,
+                tint,
+                position,
+                forward,
+                center,
+            };
+            let Some(parameters) = self.parameters(reflection, placed, opacity, values, view, time)
+            else {
                 continue;
             };
             let Some((at, focal)) = (view.project)(parameters.position) else {

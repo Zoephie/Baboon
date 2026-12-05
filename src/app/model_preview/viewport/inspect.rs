@@ -70,8 +70,11 @@ fn face_under(
     cull_backs: bool,
     two_sided: &[usize],
 ) -> Option<InspectedFace> {
+    // Against the mesh placed once, with the same limits: alpha cut-outs and
+    // faces drawn as lines or points are picked whole.
     let placed = PlacedMesh::new(preview, batches, camera, rows);
-    face_under_placed(preview, &placed, batches, camera, rows, pointer, cull_backs, two_sided)
+    face_hit_under_placed(preview, &placed, batches, camera, pointer, cull_backs, two_sided)
+        .and_then(|(batch, face)| projected_face(preview, camera, rows, batch, face))
 }
 
 /// The mesh in view space for one view and pose: every vertex placed once, and
@@ -129,24 +132,6 @@ fn line_meets_box(origin: [f32; 3], direction: [f32; 3], near: f32, (low, high):
         }
     }
     true
-}
-
-/// [`face_under`] against a mesh already placed, with the same limits:
-/// alpha cut-outs and faces drawn as lines or points are picked whole.
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-fn face_under_placed(
-    preview: &RenderModelPreview,
-    placed: &PlacedMesh,
-    batches: &[usize],
-    camera: &PreviewCamera,
-    rows: Option<&[[f32; 4]]>,
-    pointer: Pos2,
-    cull_backs: bool,
-    two_sided: &[usize],
-) -> Option<InspectedFace> {
-    face_hit_under_placed(preview, placed, batches, camera, pointer, cull_backs, two_sided)
-        .and_then(|(batch, face)| projected_face(preview, camera, rows, batch, face))
 }
 
 /// The nearest face under the pointer, as its batch and vertex indices:
@@ -295,6 +280,20 @@ struct LastPick {
     at: f64,
 }
 
+/// What a face pick looks at: the mesh and the `batches` of it shown, the
+/// camera and the pose's skinning `rows`, the pointer, and whether faces seen
+/// from behind are passed over (`cull_backs`) but for those in `two_sided`.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct FacePick<'a> {
+    pub(in crate::app::model_preview) preview: &'a RenderModelPreview,
+    pub(in crate::app::model_preview) batches: &'a [usize],
+    pub(in crate::app::model_preview) camera: &'a PreviewCamera,
+    pub(in crate::app::model_preview) rows: Option<&'a [[f32; 4]]>,
+    pub(in crate::app::model_preview) pointer: Pos2,
+    pub(in crate::app::model_preview) cull_backs: bool,
+    pub(in crate::app::model_preview) two_sided: &'a [usize],
+}
+
 /// How often a moving pose is picked again while the pointer and view stay
 /// put: an animation repaints every frame, but its outline needs no more.
 const POSE_REPICK_SECONDS: f64 = 0.1;
@@ -302,19 +301,21 @@ const POSE_REPICK_SECONDS: f64 = 0.1;
 /// The face under the pointer ([`face_hit_under_placed`], projected), made again only when something it depends on changed:
 /// a still pointer over a still model costs nothing, and a playing
 /// animation repicks a few times a second rather than every frame.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app::model_preview) fn face_under_cached(
     ui: &Ui,
     id: egui::Id,
     mesh: u64,
-    preview: &RenderModelPreview,
-    batches: &[usize],
-    camera: &PreviewCamera,
-    rows: Option<&[[f32; 4]]>,
-    pointer: Pos2,
-    cull_backs: bool,
-    two_sided: &[usize],
+    pick: FacePick<'_>,
 ) -> Option<InspectedFace> {
+    let FacePick {
+        preview,
+        batches,
+        camera,
+        rows,
+        pointer,
+        cull_backs,
+        two_sided,
+    } = pick;
     use std::hash::{Hash, Hasher};
     let mut pose = std::collections::hash_map::DefaultHasher::new();
     for row in rows.unwrap_or_default() {
@@ -489,6 +490,16 @@ mod tests {
         RenderModelPreviewVertex { position, ..Default::default() }
     }
 
+    /// A pick of batches 0 and 1, both sides of every face.
+    fn test_pick<'a>(
+        preview: &'a RenderModelPreview,
+        camera: &'a PreviewCamera,
+        rows: Option<&'a [[f32; 4]]>,
+        pointer: Pos2,
+    ) -> FacePick<'a> {
+        FacePick { preview, batches: &[0, 1], camera, rows, pointer, cull_backs: false, two_sided: &[] }
+    }
+
     #[test]
     fn skinning_follows_the_shader() {
         // Node 1 moves everything one unit along x; node 0 stays put.
@@ -592,7 +603,7 @@ mod tests {
             let mut found = None;
             let input = egui::RawInput { time: Some(time), ..Default::default() };
             let mut output = context.run_ui(input, |ui| {
-                found = face_under_cached(ui, id, 1, preview, &[0, 1], &camera, Some(rows), pointer, false, &[]);
+                found = face_under_cached(ui, id, 1, test_pick(preview, &camera, Some(rows), pointer));
             });
             output.textures_delta.clear();
             found.map(|face| face.batch)
@@ -627,7 +638,7 @@ mod tests {
             let mut found = None;
             let input = egui::RawInput { time: Some(time), ..Default::default() };
             let mut output = context.run_ui(input, |ui| {
-                found = face_under_cached(ui, id, 1, preview, &[0, 1], &camera, None, pointer, false, &[]);
+                found = face_under_cached(ui, id, 1, test_pick(preview, &camera, None, pointer));
             });
             output.textures_delta.clear();
             found.map(|face| face.batch)

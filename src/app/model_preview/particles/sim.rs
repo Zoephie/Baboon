@@ -9,7 +9,7 @@ use super::rules::{
     MOST_PARTICLES, PRE_ROLL, ParticleController, ParticleUpdate, SEEDS, SYSTEM_SEEDS,
     comes_to_rest, particle_game_time, starting_rotation,
 };
-use super::shader::ParticleCorner;
+use super::shader::{ParticleCorner, ParticleDraw};
 use super::system::ParticleSystem;
 use super::{
     EffectOnsets, FunctionValues, Gen3StripAt, ViewFrame, clamped_unit, cross, dot, minus,
@@ -124,6 +124,20 @@ pub(super) type ParticleEnds = Vec<(u64, [f32; 3], [f32; 3])>;
 /// The ground a step collides with: its plane (normal and offset), whether a particle
 /// dies on it, and where the hits go.
 pub(super) type Ground<'a> = (([f32; 3], f32), bool, &'a mut ParticleEnds);
+
+/// Where a step's deaths go, and whether a particle that comes to rest dies
+/// (`dies at rest`) as well as one that outlives its lifespan.
+pub(super) struct ParticleDeaths<'a> {
+    pub(super) ended: &'a mut ParticleEnds,
+    pub(super) dies_at_rest: bool,
+}
+
+/// Where a pulse's births go, and the emitter's index among its system's,
+/// which every id it makes carries.
+pub(super) struct Births<'a> {
+    pub(super) started: &'a mut Vec<ParticleEvent>,
+    pub(super) at: usize,
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct Particle {
@@ -248,17 +262,23 @@ pub(super) fn axes_along(forward: [f32; 3]) -> [[f32; 3]; 3] {
 /// A particle's birth, death or hit: its id, place and velocity.
 type ParticleEvent = (u64, [f32; 3], [f32; 3]);
 
-/// One step of one location, `dt` long, returning what its particles started
-/// and ended.
-#[allow(clippy::too_many_arguments)]
+/// One step of a location: when it ends (`now`), how long it is (`dt`), and
+/// the height of the ground its particles land on.
+#[derive(Clone, Copy)]
+struct LocationStep {
+    now: f32,
+    dt: f32,
+    ground: f32,
+}
+
+/// One step of one location, `step.dt` long, returning what its particles
+/// started and ended.
 fn step_location(
     system: &ParticleSystem,
     emitters: &mut [RunningEmitter],
     state: Option<ParticleState>,
     (origin, axes): ([f32; 3], [[f32; 3]; 3]),
-    now: f32,
-    dt: f32,
-    ground: f32,
+    step: LocationStep,
     (births, deaths, hits): (
         &mut Vec<ParticleEvent>,
         &mut Vec<ParticleEvent>,
@@ -266,6 +286,7 @@ fn step_location(
     ),
     tracks: &mut Vec<ParticleTrack>,
 ) {
+    let LocationStep { now, dt, ground } = step;
     tracks.clear();
     for (at, (emitter, running)) in system.emitters.iter().zip(emitters).enumerate() {
         // What was made outlives its event, and goes on falling and landing.
@@ -298,14 +319,15 @@ fn step_location(
         };
         if let Some(state) = state {
             emitter.pulse(
-                &system.look,
+                system,
                 state,
                 running,
                 dt,
                 frame,
-                system.world,
-                births,
-                at,
+                Births {
+                    started: births,
+                    at,
+                },
             );
             let ground = Some((plane, system.look.dies_on_ground, &mut *hits));
             emitter.step(
@@ -313,9 +335,11 @@ fn step_location(
                 &mut running.particles,
                 dt,
                 home,
-                deaths,
+                ParticleDeaths {
+                    ended: deaths,
+                    dies_at_rest: system.look.dies_at_rest,
+                },
                 ground,
-                system.look.dies_at_rest,
             );
         } else {
             // The next run of its event is a new location's, with its burst.
@@ -327,9 +351,11 @@ fn step_location(
                 &mut running.particles,
                 dt,
                 home,
-                deaths,
+                ParticleDeaths {
+                    ended: deaths,
+                    dies_at_rest: system.look.dies_at_rest,
+                },
                 ground,
-                system.look.dies_at_rest,
             );
         }
         if !system.world {
@@ -456,15 +482,15 @@ impl Emitter {
     /// `c_particle_emitter::pulse` and `spawn_particle`.
     fn pulse(
         &self,
-        look: &ParticleLook,
+        system: &ParticleSystem,
         state: ParticleState,
         running: &mut RunningEmitter,
         dt: f32,
         frame: ([f32; 3], [[f32; 3]; 3]),
-        world: bool,
-        started: &mut Vec<(u64, [f32; 3], [f32; 3])>,
-        at: usize,
+        births: Births<'_>,
     ) {
+        let (look, world): (&ParticleLook, bool) = (&system.look, system.world);
+        let Births { started, at } = births;
         // `c_particle_emitter::pulse`: spread through the step, not bunched at its end.
         running.accumulator = running.accumulator.fract();
         if !running.started {
@@ -608,10 +634,13 @@ impl Emitter {
         particles: &mut Vec<Particle>,
         dt: f32,
         home: [f32; 3],
-        ended: &mut ParticleEnds,
+        deaths: ParticleDeaths<'_>,
         ground: Option<Ground<'_>>,
-        dies_at_rest: bool,
     ) {
+        let ParticleDeaths {
+            ended,
+            dies_at_rest,
+        } = deaths;
         if self.update == ParticleUpdate::Gpu {
             return self.step_on_card(state, particles, dt, ended);
         }
@@ -812,8 +841,18 @@ impl Particle {
     }
 }
 
+/// The frame a particle field advances to, or a Halo 4 tracer's trail is
+/// drawn at: its object's bones, the eye (which picks a system's level of
+/// detail) and the time.
+#[derive(Clone, Copy)]
+pub(crate) struct SimFrame<'a> {
+    pub(crate) bones: Option<&'a [[f32; 4]]>,
+    pub(crate) eye: [f32; 3],
+    pub(crate) time: f32,
+}
+
 impl ParticleField {
-    /// Run everything up to `time`, a frame at a time as `effects_frame_advance`
+    /// Run everything up to `to.time`, a frame at a time as `effects_frame_advance`
     /// runs the particle systems. A new field starts a pre-roll short, so a
     /// held pose has particles in flight from its first frame.
     pub(crate) fn advance<'v>(
@@ -821,11 +860,10 @@ impl ParticleField {
         systems: &[Arc<ParticleSystem>],
         values: impl Fn(u8) -> Option<&'v FunctionValues>,
         onsets: &mut EffectOnsets,
-        bones: Option<&[[f32; 4]]>,
-        eye: [f32; 3],
+        to: SimFrame<'_>,
         ground: f32,
-        time: f32,
     ) {
+        let SimFrame { bones, eye, time } = to;
         let same_systems = self.systems.len() == systems.len()
             && self
                 .systems
@@ -923,9 +961,7 @@ impl ParticleField {
                             &mut run.running,
                             state,
                             place,
-                            now,
-                            dt,
-                            ground,
+                            LocationStep { now, dt, ground },
                             events,
                             &mut no_tracks,
                         );
@@ -950,9 +986,7 @@ impl ParticleField {
                     running,
                     state,
                     (origin, axes),
-                    now,
-                    dt,
-                    ground,
+                    LocationStep { now, dt, ground },
                     events,
                     tracks,
                 );
@@ -1040,13 +1074,7 @@ impl ParticleField {
         &self,
         index: usize,
         system: &ParticleSystem,
-        values: Option<&FunctionValues>,
-        bones: Option<&[[f32; 4]]>,
-        view: &ViewFrame,
-        lighting: &[[f32; 4]; 10],
-        time: f32,
-        onset: f32,
-        stops: f32,
+        draw: ParticleDraw<'_>,
     ) -> Vec<ParticleCorner> {
         let mut vertices = Vec::new();
         if system.hidden {
@@ -1054,34 +1082,16 @@ impl ParticleField {
         }
         if system.child {
             for run in self.instances.get(index).into_iter().flatten() {
-                let at = (run.origin, run.axes, run.start);
-                system.vertices_at(
-                    &run.running,
-                    at,
-                    values,
-                    view,
-                    lighting,
-                    time,
-                    stops,
-                    &mut vertices,
-                );
+                let draw = ParticleDraw { onset: run.start, ..draw };
+                system.vertices_at(&run.running, (run.origin, run.axes), draw, &mut vertices);
             }
             return vertices;
         }
         let Some(running) = self.running.get(index) else {
             return vertices;
         };
-        let (origin, axes) = location(system, bones);
-        system.vertices_at(
-            running,
-            (origin, axes, onset),
-            values,
-            view,
-            lighting,
-            time,
-            stops,
-            &mut vertices,
-        );
+        let (origin, axes) = location(system, draw.bones);
+        system.vertices_at(running, (origin, axes), draw, &mut vertices);
         vertices
     }
 

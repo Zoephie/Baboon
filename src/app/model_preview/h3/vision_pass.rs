@@ -50,9 +50,7 @@ impl H3Game {
             copies.screen_copy(cx.gl, true);
             let window = cx.core.bloom_window;
             self.draw_suck(
-                cx.gl,
-                cx.state,
-                cx.frame,
+                cx,
                 &blur,
                 moved,
                 copies.behind,
@@ -96,26 +94,16 @@ impl H3Game {
                 return;
             };
             let constants = vision.constants(screen.vision(), on_for);
-            self.draw_vision(
-                cx.gl,
-                cx.state,
-                cx.frame,
-                &constants,
-                copies.depth_copy,
-                mask,
-                cx.core.bloom_window,
-            );
+            let window = cx.core.bloom_window;
+            self.draw_vision(cx, &constants, copies.depth_copy, mask, window);
         }
     }
 
     /// `c_view::distortion_apply`'s motion blur, for what moved the view and not
     /// for the preview's own camera.
-    #[allow(clippy::too_many_arguments)]
     unsafe fn draw_suck(
         &mut self,
-        gl: &glow::Context,
-        state: &mut Gen3State,
-        frame: &ModelGpuFrame,
+        cx: &mut Gen3Cx<'_>,
         blur: &H3MotionBlur,
         moved: [f32; 3],
         picture: glow::NativeTexture,
@@ -123,6 +111,8 @@ impl H3Game {
         // Where this draw sits in the whole picture (`RenderCore::bloom_window`).
         window: [f32; 4],
     ) {
+        let (gl, frame) = (cx.gl, cx.frame);
+        let state: &mut Gen3State = cx.state;
         let matrix = view_projection(&frame.camera);
         let Some(to_world) = inverted(&matrix) else {
             return;
@@ -156,12 +146,9 @@ impl H3Game {
     }
 
     /// `c_hud_camera_view`: over the frame as it will show, not over its light.
-    #[allow(clippy::too_many_arguments)]
     unsafe fn draw_vision(
         &mut self,
-        gl: &glow::Context,
-        state: &mut Gen3State,
-        frame: &ModelGpuFrame,
+        cx: &mut Gen3Cx<'_>,
         constants: &H3VisionConstants,
         depth: glow::NativeTexture,
         mask: glow::NativeTexture,
@@ -169,6 +156,8 @@ impl H3Game {
         // so a tiled snapshot lays the mask over the picture, not each tile.
         window: [f32; 4],
     ) {
+        let (gl, frame) = (cx.gl, cx.frame);
+        let state: &mut Gen3State = cx.state;
         let matrix = view_projection(&frame.camera);
         let Some(to_world) = inverted(&matrix) else {
             return;

@@ -67,9 +67,11 @@ pub(in crate::app::model_preview) fn advance_ce_effects(
         effects,
         &frame.ce.plays,
         inputs,
-        bones,
-        ground,
-        frame.time,
+        ce::effects::CeAdvanceTo {
+            bones,
+            ground,
+            time: frame.time,
+        },
         others,
     );
     let running = ce.simulations.particles.runs_played(effects.len());
@@ -503,7 +505,6 @@ pub(in crate::app::model_preview) fn ce_groups(
 
 /// `rasterizer_transparent_geometry_group_draw` for one of Halo CE's groups,
 /// tested against the model's depth and not written.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app::model_preview) unsafe fn draw_ce_group(
     gl: &glow::Context,
     effect_gl: &mut Tried<CeEffectGl>,

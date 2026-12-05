@@ -9,6 +9,7 @@
 //! (08b's control room: 0.3 and 0.2); a lone model takes what
 //! `rasterizer_postprocess_scene` uses with no override.
 
+use crate::app::model_preview::dx9::draw::Dx9Batches;
 use eframe::glow::{self, HasContext};
 
 use super::super::dx9::passes::{Dx9Layer, PASS_GLSL_VERSION};
@@ -104,13 +105,16 @@ impl H2Bloom {
     pub(in crate::app::model_preview) unsafe fn apply(
         &mut self,
         gl: &glow::Context,
-        scene_framebuffer: glow::NativeFramebuffer,
-        scene_color: glow::NativeTexture,
-        size: [i32; 2],
+        scene: BloomScene,
         show_backfaces: bool,
         held: bool,
         window: [f32; 4],
     ) {
+        let BloomScene {
+            framebuffer: scene_framebuffer,
+            color: scene_color,
+            size,
+        } = scene;
         let small = [(size[0] / DOWNSAMPLE).max(1), (size[1] / DOWNSAMPLE).max(1)];
         unsafe {
             // Held, it adds what the last draw built, at that draw's size.
@@ -173,6 +177,15 @@ impl H2Bloom {
     }
 }
 
+/// The scene target the glow is built from and added back to: its
+/// framebuffer, its color texture (alpha holds the mask) and its size.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct BloomScene {
+    pub(in crate::app::model_preview) framebuffer: glow::NativeFramebuffer,
+    pub(in crate::app::model_preview) color: glow::NativeTexture,
+    pub(in crate::app::model_preview) size: [i32; 2],
+}
+
 /// What the mask and blurs draw under: the bloom program and its triangle, no
 /// depth test, culling or blend, every channel written, unit 0 active.
 fn bloom_state(program: glow::NativeProgram, vertex_array: glow::NativeVertexArray) -> PassState {
@@ -222,11 +235,11 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_bloom(
     slot: usize,
     order: &[usize],
 ) {
-    let Some((framebuffer, color, size)) = core
-        .scene
-        .as_ref()
-        .map(|scene| (scene.framebuffer, scene.color, scene.size))
-    else {
+    let Some(scene) = core.scene.as_ref().map(|scene| BloomScene {
+        framebuffer: scene.framebuffer,
+        color: scene.color,
+        size: scene.size,
+    }) else {
         return;
     };
     unsafe {
@@ -236,7 +249,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_bloom(
         gl.clear_color(0.0, 0.0, 0.0, 0.0);
         gl.clear(glow::COLOR_BUFFER_BIT);
         PassState::new().color_mask([true; 4]).apply(gl);
-        core.draw_dx9_layer(gl, frame, slot, order, Dx9Layer::Bloom, None, &H2Binds);
+        core.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::Bloom, None, &H2Binds);
         // `sub_6C18F0`: the hologram shader draws while its control is up.
         let hologram = frame
             .preview
@@ -253,9 +266,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_bloom(
         if hologram {
             core.draw_dx9_layer(
                 gl,
-                frame,
-                slot,
-                order,
+                Dx9Batches { frame, slot, order },
                 Dx9Layer::HologramBloom,
                 None,
                 &H2Binds,
@@ -263,7 +274,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_bloom(
         }
         match made.get_or_insert_with(|| H2Bloom::new(gl, PASS_GLSL_VERSION)) {
             Ok(bloom) => {
-                bloom.apply(gl, framebuffer, color, size, frame.show_backfaces, core.held_bloom, core.bloom_window);
+                bloom.apply(gl, scene, frame.show_backfaces, core.held_bloom, core.bloom_window);
             }
             Err(error) => core.note(error.clone()),
         }

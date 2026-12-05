@@ -1,6 +1,7 @@
 //! The DX9 self shadow: the shadow map, its light matrix and the shadow pass, which
 //! Halo 2 draws and Halo 3 and ODST borrow.
 
+use crate::app::model_preview::dx9::draw::Dx9Batches;
 use crate::app::model_preview::common::math::cross;
 use super::super::dx9::passes::{DEFAULT_LIGHTS, Dx9Layer, light_direction};
 use super::super::gl::pass_state::PassState;
@@ -159,7 +160,7 @@ impl RenderCore {
                     .polygon_offset(slope, depth)
                     .apply(gl);
             }
-            self.draw_dx9_layer(gl, frame, slot, order, Dx9Layer::ShadowCaster, None, own);
+            self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::ShadowCaster, None, own);
             PassState::new()
                 .disable(glow::POLYGON_OFFSET_FILL)
                 .apply(gl);
@@ -172,7 +173,7 @@ impl RenderCore {
             gl.enable(glow::STENCIL_TEST);
             gl.stencil_func(glow::ALWAYS, 1, 0xFF);
             gl.stencil_op(glow::KEEP, glow::KEEP, glow::REPLACE);
-            self.draw_dx9_layer(gl, frame, slot, order, Dx9Layer::ShadowMask, None, own);
+            self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::ShadowMask, None, own);
             gl.disable(glow::STENCIL_TEST);
             true
         }

@@ -2,6 +2,7 @@
 
 use super::super::super::{SimClock, frame_steps, resume_point};
 use super::super::rules::PRE_ROLL;
+use super::super::sim::SimFrame;
 use crate::app::model_preview::common::random::Random;
 use super::emitter::{
     CheapEmitterAt, CheapParticle, CheapSubmission, illumination, packed_lighting, spawn_count,
@@ -57,7 +58,7 @@ impl CheapField {
         }
     }
 
-    /// Run to `time` a frame at a time, as `c_player_view::render` (the 360's
+    /// Run to `to.time` a frame at a time, as `c_player_view::render` (the 360's
     /// 0x82729774) does: the emitters alive submitted (`shown` leaves out
     /// those under hidden regions), then `s_cheap_particle_system::update`'s
     /// `update_particles` and `spawn_particles`. A new field starts a
@@ -68,10 +69,9 @@ impl CheapField {
         shown: &[bool],
         values: impl Fn(u8) -> Option<&'v FunctionValues>,
         onsets: &mut EffectOnsets,
-        bones: Option<&[[f32; 4]]>,
-        eye: [f32; 3],
-        time: f32,
+        to: SimFrame<'_>,
     ) {
+        let SimFrame { bones, eye, time } = to;
         if self.random.len() != emitters.len() || self.clock.needs_reset(time) {
             *self = Self::fresh(emitters.len());
             self.clock.start(time - PRE_ROLL);

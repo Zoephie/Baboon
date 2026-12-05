@@ -465,6 +465,18 @@ impl Gen3EffectScale {
     }
 }
 
+/// What a flare is drawn and tested from this frame: its light's `state`
+/// for a light's own flare, its object's function values and bones, the
+/// view, and the flare's event time.
+#[derive(Clone, Copy)]
+pub(crate) struct Gen3FlareFrame<'a> {
+    pub(crate) light: Option<([f32; 3], f32)>,
+    pub(crate) values: Option<&'a FunctionValues>,
+    pub(crate) bones: Option<&'a [[f32; 4]]>,
+    pub(crate) view: &'a ViewFrame,
+    pub(crate) time: f32,
+}
+
 impl Gen3FlareAt {
     /// Where it is and which way it faces, posed: a world-oriented flare
     /// keeps its forward as its light does.
@@ -651,13 +663,16 @@ impl Gen3FlareAt {
     /// how many pixels wide plus high a flare of a radius is at a point.
     pub(crate) fn occlusion_patch(
         &self,
-        light: Option<([f32; 3], f32)>,
-        values: Option<&FunctionValues>,
-        bones: Option<&[[f32; 4]]>,
-        view: &ViewFrame,
-        time: f32,
+        at: Gen3FlareFrame<'_>,
         pixels: &dyn Fn([f32; 3], [f32; 2]) -> f32,
     ) -> Option<FlareSprite> {
+        let Gen3FlareFrame {
+            light,
+            values,
+            bones,
+            view,
+            time,
+        } = at;
         let flare = &*self.flare;
         let (scale, _) = self.scale_and_tint(light, values, time);
         if !flare.tests_occlusion || scale <= 0.0 {
@@ -712,17 +727,19 @@ impl Gen3FlareAt {
     /// `lens_flare_evaluate_parameters` and the screen-facing half of
     /// `lens_flare_render_internal`. Only reflection 0 ever draws. `light` is
     /// its light's `state`, for a light's own flare.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn sprite(
         &self,
-        light: Option<([f32; 3], f32)>,
-        values: Option<&FunctionValues>,
-        bones: Option<&[[f32; 4]]>,
-        view: &ViewFrame,
-        time: f32,
+        at: Gen3FlareFrame<'_>,
         occlusion: f32,
         image: usize,
     ) -> Option<FlareSprite> {
+        let Gen3FlareFrame {
+            light,
+            values,
+            bones,
+            view,
+            time,
+        } = at;
         let flare = &*self.flare;
         let (scale, tint) = self.scale_and_tint(light, values, time);
         if scale <= 0.0 || occlusion <= 0.0 {
@@ -985,14 +1002,25 @@ mod tests {
         up: [0.0, 0.0, 1.0],
     };
 
+    /// No light, values or bones, seen from [`AHEAD`] at time 0.
+    fn ahead() -> Gen3FlareFrame<'static> {
+        Gen3FlareFrame {
+            light: None,
+            values: None,
+            bones: None,
+            view: &AHEAD,
+            time: 0.0,
+        }
+    }
+
     #[test]
     fn a_halo_3_occlusion_patch_is_as_wide_as_the_flare_it_gates() {
         let at = distant_flare([0.0, 0.0]);
         let patch = at
-            .occlusion_patch(None, None, None, &AHEAD, 0.0, &|_, _| 0.0)
+            .occlusion_patch(ahead(), &|_, _| 0.0)
             .expect("a patch");
         let drawn = at
-            .sprite(None, None, None, &AHEAD, 0.0, 1.0, 0)
+            .sprite(ahead(), 1.0, 0)
             .expect("a sprite");
         assert_eq!(patch.extent, [5.0, 5.0], "the radius times the distance");
         assert_eq!(patch.extent, drawn.extent);
@@ -1030,9 +1058,9 @@ mod tests {
     fn a_flare_faded_out_tests_no_patch() {
         // Past its far fade's end at 10 units: nothing drawn, nothing tested.
         let at = distant_flare([2.0, 5.0]);
-        assert!(at.sprite(None, None, None, &AHEAD, 0.0, 1.0, 0).is_none());
+        assert!(at.sprite(ahead(), 1.0, 0).is_none());
         assert!(
-            at.occlusion_patch(None, None, None, &AHEAD, 0.0, &|_, _| 0.0)
+            at.occlusion_patch(ahead(), &|_, _| 0.0)
                 .is_none()
         );
     }

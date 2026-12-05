@@ -3,19 +3,36 @@
 use super::read::{COLOR, CePctlDef, SCALE};
 use super::sim::{CeParticleState, CeRunningSystem};
 use super::{CeRandom, CeSecondaryDraw, FramebufferBlend, ViewFrame, dot, unit_or_unchanged};
+use crate::app::model_preview::ce::sprite_sheet::SpritePlaced;
+
+/// How a system's particles are seen this frame: the view, the world size
+/// of a pixel at a place (`pixel`), and the game's time.
+pub(super) struct SeenAt<'a, P: Fn([f32; 3]) -> f32> {
+    pub(super) view: &'a ViewFrame,
+    pub(super) pixel: &'a P,
+    pub(super) time: f32,
+}
+
+// By hand: a derive would ask `P` itself to be `Copy`, where only a
+// reference to it is held.
+impl<P: Fn([f32; 3]) -> f32> Clone for SeenAt<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P: Fn([f32; 3]) -> f32> Copy for SeenAt<'_, P> {}
 
 /// `particle_system_render` for one system.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn system_quads(
     def: &CePctlDef,
     running: &mut CeRunningSystem,
     index: usize,
-    view: &ViewFrame,
-    pixel: &impl Fn([f32; 3]) -> f32,
+    seen: SeenAt<'_, impl Fn([f32; 3]) -> f32>,
     random: &mut CeRandom,
-    time: f32,
     quads: &mut Vec<CePctlQuad>,
 ) {
+    let SeenAt { view, pixel, time } = seen;
     let lighting = running.lighting;
     for (kind, run) in def.types.iter().zip(&mut running.types) {
         if run.state.is_none() || kind.flags.disabled {
@@ -164,33 +181,39 @@ struct Shown<'a> {
     group: usize,
 }
 
+/// One sprite of a particle's sheet as `build_sprite` draws it: its
+/// sequence and sprite, turned by `rotation`, faded by `fade` and mirrored
+/// across or not.
+#[derive(Clone, Copy)]
+struct SpritePick {
+    sequence: i32,
+    sprite: usize,
+    rotation: f32,
+    fade: f32,
+    mirror: bool,
+}
+
 impl Shown<'_> {
     /// `build_sprite`'s color: the fade is the alpha unless the blend is alpha
     /// blend or the tint nonlinear.
-    #[allow(clippy::too_many_arguments)]
-    fn push(
-        &self,
-        sequence: i32,
-        sprite: usize,
-        rotation: f32,
-        fade: f32,
-        mirror: bool,
-        view: &ViewFrame,
-        system: usize,
-        quads: &mut Vec<CePctlQuad>,
-    ) {
+    fn push(&self, pick: SpritePick, view: &ViewFrame, system: usize, quads: &mut Vec<CePctlQuad>) {
+        let SpritePick {
+            sequence,
+            sprite,
+            rotation,
+            fade,
+            mirror,
+        } = pick;
         let Some((sheet, sheet_index)) = &self.state.sheet else {
             return;
         };
-        let Some((image, corners)) = sheet.corners(
-            sequence,
-            sprite,
-            self.center,
+        let placed = SpritePlaced {
+            center: self.center,
             rotation,
-            self.size,
+            scale: self.size,
             mirror,
-            view,
-        ) else {
+        };
+        let Some((image, corners)) = sheet.corners(sequence, sprite, placed, view) else {
             return;
         };
         let [alpha, red, green, blue] = self.color;
@@ -222,16 +245,14 @@ impl Shown<'_> {
     }
 
     fn simple(&self, sprite: usize, view: &ViewFrame, system: usize, quads: &mut Vec<CePctlQuad>) {
-        self.push(
-            self.state.sequence,
+        let pick = SpritePick {
+            sequence: self.state.sequence,
             sprite,
-            self.rotation,
-            self.fade,
-            false,
-            view,
-            system,
-            quads,
-        );
+            rotation: self.rotation,
+            fade: self.fade,
+            mirror: false,
+        };
+        self.push(pick, view, system, quads);
     }
 
     /// `build_sprite_rotational`: end on, the next sequence's sprite; side
@@ -275,16 +296,14 @@ impl Shown<'_> {
                 (sprite as i32, self.rotation, off < 0.0)
             };
             if let Ok(sprite) = usize::try_from(sprite) {
-                self.push(
-                    first + 1,
+                let pick = SpritePick {
+                    sequence: first + 1,
                     sprite,
                     rotation,
-                    end_on * self.fade,
+                    fade: end_on * self.fade,
                     mirror,
-                    view,
-                    system,
-                    quads,
-                );
+                };
+                self.push(pick, view, system, quads);
             }
         }
         if 1.0 - end_on > 0.05 {
@@ -293,16 +312,14 @@ impl Shown<'_> {
             let screen = [dot(axis, view.right), dot(axis, view.up)];
             let rotation = screen[1].atan2(screen[0]);
             if let Ok(at) = usize::try_from(at) {
-                self.push(
-                    first,
-                    at,
+                let pick = SpritePick {
+                    sequence: first,
+                    sprite: at,
                     rotation,
-                    (1.0 - end_on) * self.fade,
-                    false,
-                    view,
-                    system,
-                    quads,
-                );
+                    fade: (1.0 - end_on) * self.fade,
+                    mirror: false,
+                };
+                self.push(pick, view, system, quads);
             }
         }
     }
@@ -319,6 +336,11 @@ pub(crate) fn unattached_quads(
     time: f32,
 ) -> Vec<CePctlQuad> {
     let mut quads = Vec::new();
-    system_quads(def, running, index, view, &pixel, random, time, &mut quads);
+    let seen = SeenAt {
+        view,
+        pixel: &pixel,
+        time,
+    };
+    system_quads(def, running, index, seen, random, &mut quads);
     quads
 }

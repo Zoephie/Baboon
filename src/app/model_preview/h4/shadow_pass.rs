@@ -9,7 +9,7 @@ use eframe::glow::{self, HasContext};
 
 use super::super::gen3::render::Gen3Batch;
 use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::shadow::shadow_casters;
+use super::super::gen3::shadow::{ShadowDepthMap, shadow_casters};
 use super::super::gen3::state::Gen3State;
 use super::super::gl::target::{Sampling, ShadowLayout, ShadowTargets, Texels};
 use super::super::renderer::RenderCore;
@@ -115,10 +115,12 @@ impl H4Game {
                 frame,
                 slot,
                 &casters,
-                depth_framebuffer,
-                camera.pixels,
-                view_projection,
-                bias,
+                ShadowDepthMap {
+                    framebuffer: depth_framebuffer,
+                    pixels: camera.pixels,
+                    view_projection,
+                    bias,
+                },
             );
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);

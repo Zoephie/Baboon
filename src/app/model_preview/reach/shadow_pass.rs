@@ -7,7 +7,7 @@ use eframe::glow::{self, HasContext};
 use super::super::frame::ModelGpuFrame;
 use super::super::gen3::render::Gen3Batch;
 use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::shadow::shadow_casters;
+use super::super::gen3::shadow::{ShadowDepthMap, shadow_casters};
 use super::super::gen3::state::Gen3State;
 use super::super::gl::target::{Sampling, ShadowLayout, ShadowTargets, Texels};
 use super::super::renderer::RenderCore;
@@ -110,10 +110,12 @@ impl ReachGame {
                 frame,
                 slot,
                 &casters,
-                map_framebuffer,
-                camera.pixels,
-                view_projection,
-                bias,
+                ShadowDepthMap {
+                    framebuffer: map_framebuffer,
+                    pixels: camera.pixels,
+                    view_projection,
+                    bias,
+                },
             );
             Gen3State::copy_scene_depth(gl, size, albedo_framebuffer, depth_copy_framebuffer);
             let textures = [

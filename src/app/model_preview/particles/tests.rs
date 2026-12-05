@@ -537,13 +537,13 @@ fn a_particle_on_the_card_waits_a_frame_then_moves_before_it_accelerates() {
         lod: 1.0,
         ..Default::default()
     };
-    emitter.step(state, &mut particles, dt, [0.0; 3], &mut ended, None, false);
+    emitter.step(state, &mut particles, dt, [0.0; 3], ParticleDeaths { ended: &mut ended, dies_at_rest: false }, None);
     assert_eq!(
         (particles[0].position, particles[0].age),
         ([0.0; 3], 0.0),
         "the spawn frame"
     );
-    emitter.step(state, &mut particles, dt, [0.0; 3], &mut ended, None, false);
+    emitter.step(state, &mut particles, dt, [0.0; 3], ParticleDeaths { ended: &mut ended, dies_at_rest: false }, None);
     assert_eq!(
         particles[0].position[0], dt,
         "it moved by the velocity it had"
@@ -601,17 +601,17 @@ fn a_particle_at_rest_moves_to_the_card_and_drifts() {
         lod: 1.0,
         ..Default::default()
     };
-    emitter.step(state, &mut particles, dt, [0.0; 3], &mut ended, None, true);
+    emitter.step(state, &mut particles, dt, [0.0; 3], ParticleDeaths { ended: &mut ended, dies_at_rest: true }, None);
     let rested = particles[0].clone();
     assert!(rested.on_card && rested.rotation_rate == 0.0, "{rested:?}");
     assert!((dot(rested.velocity, rested.velocity).sqrt() - 0.001).abs() < 1e-6);
-    emitter.step(state, &mut particles, dt, [0.0; 3], &mut ended, None, true);
+    emitter.step(state, &mut particles, dt, [0.0; 3], ParticleDeaths { ended: &mut ended, dies_at_rest: true }, None);
     assert_eq!(particles.len(), 1, "on the card it no longer dies at rest");
     assert_eq!(
         particles[0].position, rested.position,
         "its first frame there"
     );
-    emitter.step(state, &mut particles, dt, [0.0; 3], &mut ended, None, true);
+    emitter.step(state, &mut particles, dt, [0.0; 3], ParticleDeaths { ended: &mut ended, dies_at_rest: true }, None);
     let moved: [f32; 3] =
         std::array::from_fn(|axis| rested.position[axis] + rested.velocity[axis] * dt);
     assert_eq!(particles[0].position, moved, "it drifts by what it kept");
@@ -958,10 +958,8 @@ fn a_system_step_reads_the_frames_values_once_per_system() {
             Some(&values)
         },
         &mut onsets,
-        None,
-        [0.0; 3],
+        SimFrame { bones: None, eye: [0.0; 3], time: 0.5 },
         -1.0,
-        0.5,
     );
     let steps = frame_steps(0.5 - PRE_ROLL, 0.5).count();
     assert!(
@@ -986,7 +984,7 @@ fn a_system_step_reads_the_frames_values_once_per_system() {
     assert!(made(&field, 0) > 0, "the scaled system made nothing");
     let mut blank = ParticleField::default();
     let mut onsets = EffectOnsets::default();
-    blank.advance(&systems, |_| None, &mut onsets, None, [0.0; 3], -1.0, 0.5);
+    blank.advance(&systems, |_| None, &mut onsets, SimFrame { bones: None, eye: [0.0; 3], time: 0.5 }, -1.0);
     assert_eq!(
         made(&blank, 0),
         0,
@@ -1004,10 +1002,8 @@ fn a_system_step_reads_the_frames_values_once_per_system() {
             Some(&values)
         },
         &mut onsets,
-        None,
-        [0.0; 3],
+        SimFrame { bones: None, eye: [0.0; 3], time: 0.5 + 1.0 / 60.0 },
         -1.0 + 1.0 / 60.0,
-        0.5 + 1.0 / 60.0,
     );
     assert_eq!(
         asks.get(),
@@ -1166,9 +1162,11 @@ fn a_turbulent_particle_on_the_card_is_pushed_after_it_moves() {
         &mut particles,
         dt,
         [0.0; 3],
-        &mut ended,
+        ParticleDeaths {
+            ended: &mut ended,
+            dies_at_rest: false,
+        },
         None,
-        false,
     );
     assert_eq!(particles[0].position, [0.0; 3], "the spawn frame");
     emitter.step(
@@ -1176,9 +1174,11 @@ fn a_turbulent_particle_on_the_card_is_pushed_after_it_moves() {
         &mut particles,
         dt,
         [0.0; 3],
-        &mut ended,
+        ParticleDeaths {
+            ended: &mut ended,
+            dies_at_rest: false,
+        },
         None,
-        false,
     );
     let [x, y, z] = particles[0].position;
     // Moved a half along x, then pushed by the left texel less a half,
@@ -1196,9 +1196,11 @@ fn a_turbulent_particle_on_the_card_is_pushed_after_it_moves() {
         &mut particles,
         dt,
         [0.0; 3],
-        &mut ended,
+        ParticleDeaths {
+            ended: &mut ended,
+            dies_at_rest: false,
+        },
         None,
-        false,
     );
     assert_eq!(
         particles[0].position,
@@ -1240,9 +1242,11 @@ fn reach_and_halo_4_lerp_opposite_accelerations_on_the_card() {
         &mut particles,
         1.0,
         [0.0; 3],
-        &mut ended,
+        ParticleDeaths {
+            ended: &mut ended,
+            dies_at_rest: false,
+        },
         None,
-        false,
     );
     let [x, y, z] = particles[0].velocity;
     let near = (x - 0.95).abs() < 1e-6 && (y - 0.05).abs() < 1e-6 && z == 0.0;
@@ -1452,9 +1456,11 @@ fn a_resting_particle_gathers_no_velocity_from_its_acceleration() {
             &mut particles,
             1.0 / 60.0,
             [0.0; 3],
-            &mut ended,
+            ParticleDeaths {
+                ended: &mut ended,
+                dies_at_rest: false,
+            },
             None,
-            false,
         );
     }
     assert_eq!(particles[0].velocity, [0.0, 0.0, 0.001]);
@@ -1494,9 +1500,11 @@ fn a_killed_particle_of_a_persistent_emitter_stays_dead() {
         &mut particles,
         1.0 / 60.0,
         [0.0; 3],
-        &mut ended,
+        ParticleDeaths {
+            ended: &mut ended,
+            dies_at_rest: false,
+        },
         None,
-        false,
     );
     assert_eq!(particles.len(), 1, "the killed one ends");
     assert_eq!(particles[0].id, 1);

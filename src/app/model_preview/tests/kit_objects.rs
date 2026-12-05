@@ -561,7 +561,7 @@ fn halo_ce_parts_sort_from_their_heaviest_node(ce: &std::path::Path) {
 /// and has one, lives to be drawn.
 #[test]
 fn a_played_firing_effect_runs_once_on_the_held_weapon() {
-    use super::super::ce::effects::{CeEventPlays, CeObjectInputs, CeParticleField};
+    use super::super::ce::effects::{CeAdvanceTo, CeEventPlays, CeObjectInputs, CeParticleField};
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
@@ -602,7 +602,7 @@ fn a_played_firing_effect_runs_once_on_the_held_weapon() {
     let mut time = 10.0;
     let step = |field: &mut CeParticleField, plays: &CeEventPlays, time: &mut f32| {
         *time += 1.0 / 60.0;
-        field.advance(effects, plays, inputs, None, 0.0, *time, 0);
+        field.advance(effects, plays, inputs, CeAdvanceTo { bones: None, ground: 0.0, time: *time }, 0);
     };
     step(&mut field, &plays, &mut time);
     for _ in 0..60 {
@@ -748,7 +748,7 @@ fn firing_the_held_rifle_lights_its_muzzle_flash() {
 /// so it runs through once and is let go.
 #[test]
 fn a_played_event_effect_does_not_loop() {
-    use super::super::ce::effects::{CeEventPlays, CeObjectInputs, CeParticleField};
+    use super::super::ce::effects::{CeAdvanceTo, CeEventPlays, CeObjectInputs, CeParticleField};
     let Some(root) = kit_root(GameId::HaloCe) else {
         return;
     };
@@ -786,7 +786,7 @@ fn a_played_event_effect_does_not_loop() {
         scales: [1.0, 0.0],
     };
     let mut field = CeParticleField::default();
-    field.advance(effects, &plays, inputs, None, 0.0, 10.0, 0);
+    field.advance(effects, &plays, inputs, CeAdvanceTo { bones: None, ground: 0.0, time: 10.0 }, 0);
     plays.counts[overheated] = 1;
     let mut ran = false;
     for frame in 1..=30 * 60 {
@@ -794,9 +794,11 @@ fn a_played_event_effect_does_not_loop() {
             effects,
             &plays,
             inputs,
-            None,
-            0.0,
-            10.0 + frame as f32 / 30.0,
+            CeAdvanceTo {
+                bones: None,
+                ground: 0.0,
+                time: 10.0 + frame as f32 / 30.0,
+            },
             0,
         );
         // Only the played copy counts: the object's own effects make particles of

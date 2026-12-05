@@ -8,6 +8,8 @@ use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
 
 use super::super::super::effects::EffectOnsets;
+use super::effects::flares::Gen3FlareFrame;
+use super::super::particles::{ParticleDraw, ParticleLight, ParticleMaps};
 use super::super::common::sprite_gl::{SpriteGl, draw_flare_sprites, sprite_occlusion};
 use super::super::common::sprites::{
     ParticleTargets, advance_sprite_simulations, begin_flares, draw_antennas, draw_particle_system,
@@ -87,14 +89,13 @@ impl Gen3State {
                 bones: frame.bones.as_ref().map(|bones| bones.as_slice()),
             };
             if matches!(stage, SpriteStage::Rest) {
-                let (gl, flares, bones, view) = (pass.gl, pass.flares, pass.bones, &pass.view);
+                let (gl, flares, view) = (pass.gl, pass.flares, &pass.view);
                 draw_antennas(
                     gl,
                     flares,
                     &mut uploaded.simulations.antennas,
                     &uploaded.antenna_textures,
                     frame,
-                    bones,
                     view,
                     gen3,
                 );
@@ -485,7 +486,17 @@ impl SpritePass<'_> {
         );
         let lighting = gen3_lighting_constants(frame);
         let drawn = uploaded.simulations.strips.vertices(
-            index, strip, values, self.bones, &self.view, &lighting, frame.time, onset, stops,
+            index,
+            strip,
+            ParticleDraw {
+                values,
+                bones: self.bones,
+                view: &self.view,
+                lighting: &lighting,
+                time: frame.time,
+                onset,
+                stops,
+            },
         );
         if drawn.is_empty() {
             return;
@@ -501,12 +512,16 @@ impl SpritePass<'_> {
                 self.gl,
                 strip.shader(),
                 &vertices,
-                textures,
-                self.no_map,
-                self.depth_copy,
+                ParticleMaps {
+                    stages: textures,
+                    no_map: self.no_map,
+                    depth: self.depth_copy,
+                },
                 camera,
-                &lighting,
-                stops,
+                ParticleLight {
+                    lighting: &lighting,
+                    stops,
+                },
             )
         };
     }
@@ -586,15 +601,22 @@ impl SpritePass<'_> {
                 Some(None) => continue,
                 state => state.flatten(),
             };
+            let flare_at = Gen3FlareFrame {
+                light,
+                values,
+                bones,
+                view,
+                time: event_time,
+            };
             let occlusion =
-                match at.occlusion_patch(light, values, bones, view, event_time, &pixels) {
+                match at.occlusion_patch(flare_at, &pixels) {
                     None => Some(1.0),
                     Some(patch) => unsafe { sprite_occlusion(gl, flares, camera, view, &patch) },
                 };
             let Some(occlusion) = occlusion else {
                 continue;
             };
-            if let Some(sprite) = at.sprite(light, values, bones, view, event_time, occlusion, 0)
+            if let Some(sprite) = at.sprite(flare_at, occlusion, 0)
                 && let Some(textures) = uploaded.flare_textures.get(index)
             {
                 unsafe { draw_flare_sprites(gl, flares, camera, view, &[sprite], textures) };

@@ -43,6 +43,11 @@ pub(in crate::app::model_preview) fn draw_model_errors(
         .then(|| ui.input(|input| input.pointer.hover_pos()))
         .flatten();
     let mut hover = ErrorHoverState::new(pointer);
+    let view = ErrorView {
+        painter,
+        camera,
+        skinning_rows,
+    };
 
     for error in errors {
         if !model_layer_visible(state, error.layer)
@@ -52,15 +57,7 @@ pub(in crate::app::model_preview) fn draw_model_errors(
         }
         let color = model_error_color(error);
         let label_color = Color32::from_rgb(error.color[0], error.color[1], error.color[2]);
-        draw_model_error_shape(
-            painter,
-            camera,
-            error,
-            color,
-            label_color,
-            skinning_rows,
-            &mut hover,
-        );
+        draw_model_error_shape(view, error, color, label_color, &mut hover);
     }
 
     if let Some(hovered) = hover.closest {
@@ -137,15 +134,27 @@ impl<'a> ErrorHoverState<'a> {
     }
 }
 
+/// What every error overlay of a frame is drawn through: the painter, the
+/// camera that projects it, and the skinning rows that pose its points.
+#[derive(Clone, Copy)]
+struct ErrorView<'v> {
+    painter: &'v egui::Painter,
+    camera: &'v PreviewCamera,
+    skinning_rows: Option<&'v [[f32; 4]]>,
+}
+
 fn draw_model_error_shape<'a>(
-    painter: &egui::Painter,
-    camera: &PreviewCamera,
+    view: ErrorView<'_>,
     error: &'a ModelErrorPrimitive,
     color: Color32,
     label_color: Color32,
-    skinning_rows: Option<&[[f32; 4]]>,
     hover: &mut ErrorHoverState<'a>,
 ) {
+    let ErrorView {
+        painter,
+        camera,
+        skinning_rows,
+    } = view;
     match &error.shape {
         ModelErrorShape::Point(point) => {
             let Some(position) = project_error_point(camera, point, skinning_rows) else {
@@ -180,30 +189,24 @@ fn draw_model_error_shape<'a>(
             }
         }
         ModelErrorShape::Face(points) => {
-            draw_model_error_face(
-                painter,
-                camera,
-                error,
-                points,
-                color,
-                label_color,
-                skinning_rows,
-                hover,
-            );
+            draw_model_error_face(view, error, points, color, label_color, hover);
         }
     }
 }
 
 fn draw_model_error_face<'a>(
-    painter: &egui::Painter,
-    camera: &PreviewCamera,
+    view: ErrorView<'_>,
     error: &'a ModelErrorPrimitive,
     points: &[ModelErrorPoint],
     color: Color32,
     label_color: Color32,
-    skinning_rows: Option<&[[f32; 4]]>,
     hover: &mut ErrorHoverState<'a>,
 ) {
+    let ErrorView {
+        painter,
+        camera,
+        skinning_rows,
+    } = view;
     let Some(projected) = project_error_points(camera, points, skinning_rows) else {
         return;
     };

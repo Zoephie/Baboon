@@ -36,12 +36,22 @@ pub(in crate::app::model_preview) fn shadow_casters(
         .collect()
 }
 
+/// The shadow map a light's casters are drawn into: its `framebuffer`, a
+/// square of `pixels`, seen through `view_projection`, with its `bias` (the
+/// slope's, then the depth's in depth units).
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct ShadowDepthMap {
+    pub(in crate::app::model_preview) framebuffer: glow::NativeFramebuffer,
+    pub(in crate::app::model_preview) pixels: i32,
+    pub(in crate::app::model_preview) view_projection: [f32; 16],
+    pub(in crate::app::model_preview) bias: [f32; 2],
+}
+
 impl Gen3State {
-    /// `render_shadow_generate`: `casters`' depth alone into `framebuffer`, a
-    /// square of `pixels`, seen through `view_projection`, biased by `slope`
-    /// and by `depth` in depth units, culled as ever. Leaves depth testing on
-    /// and every channel writable.
-    #[allow(clippy::too_many_arguments)]
+    /// `render_shadow_generate`: `casters`' depth alone into `map`'s
+    /// framebuffer, seen through its view projection, biased by its slope
+    /// and depth bias, culled as ever. Leaves depth testing on and every
+    /// channel writable.
     pub(in crate::app::model_preview) unsafe fn generate_shadow_depth(
         &mut self,
         core: &mut RenderCore,
@@ -49,11 +59,14 @@ impl Gen3State {
         frame: &ModelGpuFrame,
         slot: usize,
         casters: &[ShadowCaster<'_>],
-        framebuffer: glow::NativeFramebuffer,
-        pixels: i32,
-        view_projection: [f32; 16],
-        [slope, depth]: [f32; 2],
+        map: ShadowDepthMap,
     ) {
+        let ShadowDepthMap {
+            framebuffer,
+            pixels,
+            view_projection,
+            bias: [slope, depth],
+        } = map;
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             gl.viewport(0, 0, pixels, pixels);

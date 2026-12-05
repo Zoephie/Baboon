@@ -3,6 +3,7 @@
 //! pass; their object lights; VISR and the motion suck over the finished
 //! picture; their leaves; and their bloom and composite.
 
+use crate::app::model_preview::dx9::draw::Dx9Batches;
 use eframe::glow::{self, HasContext};
 
 use super::super::common::slots::{GameSlots, SlotSurfaces};
@@ -17,7 +18,7 @@ use super::super::gen3::pipeline::gen3_set_cull;
 use super::super::gen3::render::Gen3Cx;
 use super::super::gen3::render::{Gen3Batch, Gen3Game};
 use super::super::gen3::sprites::{Gen3Sprite, Gen3Sprites, OwnSortPlace};
-use super::super::particles::particle_floats;
+use super::super::particles::{ParticleLight, ParticleMaps, particle_floats};
 use super::bloom::H3Bloom;
 use super::light_pass::draw_dynamic_lights;
 use super::shadow::h3_shadow_style;
@@ -130,12 +131,16 @@ impl Gen3Game for H3Game {
                     cx.gl,
                     shader,
                     &vertices,
-                    textures,
-                    no_map,
-                    depth,
+                    ParticleMaps {
+                        stages: textures,
+                        no_map,
+                        depth,
+                    },
                     camera,
-                    &lighting,
-                    stops,
+                    ParticleLight {
+                        lighting: &lighting,
+                        stops,
+                    },
                 )
             };
         }
@@ -220,9 +225,7 @@ impl Gen3Game for H3Game {
         unsafe {
             cx.core.draw_dx9_layer(
                 gl,
-                frame,
-                slot,
-                order,
+                Dx9Batches { frame, slot, order },
                 Dx9Layer::ShadowApply,
                 None,
                 &NoOwnBinds,

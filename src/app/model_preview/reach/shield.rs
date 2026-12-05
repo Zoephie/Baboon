@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::super::frame::ModelGpuFrame;
 use super::super::gen3::pipeline::SHIELD_DAMAGE;
-use super::super::gen3::shield::shield_parts;
+use super::super::gen3::shield::{ShieldDraw, shield_parts};
 use super::super::gen3::state::Gen3State;
 use super::super::renderer::RenderCore;
 use eframe::glow;
@@ -137,5 +137,10 @@ pub(in crate::app::model_preview) unsafe fn draw_reach_shield(
         .settings
         .state(damage, frame.time, frame.function_values.as_ref());
     let values = shield.settings.values(&state, center);
-    unsafe { pipeline.draw_shield_parts(core, gl, frame, slot, &parts, shield.pass(), values) }
+    let draw = ShieldDraw {
+        parts: &parts,
+        pass: shield.pass(),
+        values,
+    };
+    unsafe { pipeline.draw_shield_parts(core, gl, frame, slot, draw) }
 }

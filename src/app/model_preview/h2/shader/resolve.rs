@@ -125,11 +125,14 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
         let has_texaccum = [Dx9Layer::Texaccum, Dx9Layer::LightAlbedo]
             .iter()
             .any(|layer| !textures.dx9_layers[*layer as usize].is_empty());
+        let source = H2ShaderSource {
+            shader,
+            parameters: &parameters,
+            template: template.as_deref(),
+        };
         let prepared = prepare_h2_passes(
             reader,
-            shader,
-            &parameters,
-            template.as_deref(),
+            source,
             caches,
             layer,
             has_texaccum,
@@ -228,11 +231,15 @@ fn prepare_h2_camo_passes(
         .read_tag_ref_path("template")
         .filter(|path| !path.is_empty())
         .and_then(|path| cached_h2_template(reader, &path, &mut caches.h2.templates));
+    let parameters = h2_shader_parameters(root);
+    let source = H2ShaderSource {
+        shader: &shader,
+        parameters: &parameters,
+        template: template.as_deref(),
+    };
     prepare_h2_passes(
         reader,
-        &shader,
-        &h2_shader_parameters(root),
-        template.as_deref(),
+        source,
         caches,
         Dx9Layer::ActiveCamo,
         false,
@@ -261,6 +268,15 @@ fn h2_bitmap_scale(
         .unwrap_or([inherited, inherited])
 }
 
+/// The shader a material's passes are prepared from: its tag, its
+/// `parameters` by name, and its template's defaults when it has one.
+#[derive(Clone, Copy)]
+struct H2ShaderSource<'a, 'tag> {
+    shader: &'a TagFile,
+    parameters: &'a HashMap<String, TagStruct<'tag>>,
+    template: Option<&'a H2TemplateDefaults>,
+}
+
 /// A shader's passes on `layer`, ready to draw. A pass that cannot be
 /// prepared drops them all, and the material keeps its slot drawing rather
 /// than losing a layer: the error says why, for the panel. None outside a
@@ -269,15 +285,18 @@ fn h2_bitmap_scale(
 /// does, not failures.
 fn prepare_h2_passes(
     reader: &TagReader,
-    shader: &TagFile,
-    parameters: &HashMap<String, TagStruct<'_>>,
-    template: Option<&H2TemplateDefaults>,
+    source: H2ShaderSource<'_, '_>,
     caches: &mut ResolveCaches,
     layer: Dx9Layer,
     has_texaccum: bool,
     camo_bump: Option<String>,
     decorator: Option<DecoratorSlot>,
 ) -> Result<Vec<Dx9DrawPass>, String> {
+    let H2ShaderSource {
+        shader,
+        parameters,
+        template,
+    } = source;
     let Some(root) = reader.source.loose_root() else {
         return Ok(Vec::new());
     };

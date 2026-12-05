@@ -333,8 +333,7 @@ pub(super) fn render(
     options: &ShotOptions,
 ) -> Rendered {
     let ShotFrame { data, mut state, mut frame, rect } = shot_frame(source, shot, options);
-    let (width, height) = (rect.width() as i32, rect.height() as i32);
-    paint_shot(gl, renderer, options, &data, &mut state, &mut frame, rect, width, height)
+    paint_shot(gl, renderer, options, &data, &mut state, &mut frame, rect)
 }
 
 /// `shot`'s model loaded, posed and set as `options` say, and its frame.
@@ -567,8 +566,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
 }
 
 /// [`render`]'s painting of a shot's frame, played or fired up to its time
-/// as `options` say, and read back.
-#[allow(clippy::too_many_arguments)]
+/// as `options` say, and read back, at `rect`'s size in pixels.
 fn paint_shot(
     gl: &Arc<glow::Context>,
     renderer: &mut ModelGlRenderer,
@@ -577,9 +575,8 @@ fn paint_shot(
     state: &mut ModelPreviewState,
     frame: &mut ModelGpuFrame,
     rect: egui::Rect,
-    width: i32,
-    height: i32,
 ) -> Rendered {
+    let (width, height) = (rect.width() as i32, rect.height() as i32);
     eprintln!("NOTE moves {}", frame.moves());
     unsafe {
         let target = shot_framebuffer(gl, width, height);

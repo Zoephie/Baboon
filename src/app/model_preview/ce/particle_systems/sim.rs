@@ -2,7 +2,7 @@
 
 use super::super::super::{SimClock, frame_steps, resume_point};
 use super::super::ticks::PRE_ROLL;
-use super::draw::{CePctlQuad, system_quads};
+use super::draw::{CePctlQuad, SeenAt, system_quads};
 use super::read::{
     ANIMATION, COLOR, CeParticleSystemAt, CePctlDef, CreationPhysics, MINIMUM, ParticleType,
     ParticleVariables, RADIUS, RATE, ROTATION, SCALE, TypeVariables,
@@ -200,7 +200,6 @@ impl CeParticleSystemField {
     /// Step every system to `time`, a frame at a time as `game_frame` runs
     /// `particle_systems_update`; `others` particles of the shared array are
     /// in effects' systems.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn advance(
         &mut self,
         systems: &[CeParticleSystemAt],
@@ -235,8 +234,7 @@ impl CeParticleSystemField {
                     running,
                     inputs,
                     bones,
-                    ground,
-                    dt,
+                    SystemStep { ground, dt },
                     &mut random,
                     &mut room,
                 );
@@ -262,16 +260,12 @@ impl CeParticleSystemField {
         let mut random = self.random.take().unwrap_or(CeRandom(1));
         let time = self.clock.last().unwrap_or(0.0);
         for (index, (system, running)) in systems.iter().zip(&mut self.systems).enumerate() {
-            system_quads(
-                &system.def,
-                running,
-                index,
+            let seen = SeenAt {
                 view,
-                &pixel,
-                &mut random,
+                pixel: &pixel,
                 time,
-                &mut quads,
-            );
+            };
+            system_quads(&system.def, running, index, seen, &mut random, &mut quads);
         }
         self.random = Some(random);
         quads
@@ -309,21 +303,33 @@ fn new_system(def: &CePctlDef, attached: bool, random: &mut CeRandom) -> CeRunni
     }
 }
 
+/// How an effect's part starts a system on no object: where, going how fast,
+/// tinted and scaled.
+#[derive(Clone, Copy)]
+pub(crate) struct UnattachedStart {
+    pub(crate) position: [f32; 3],
+    pub(crate) velocity: [f32; 3],
+    pub(crate) color: [f32; 4],
+    pub(crate) scale: f32,
+}
+
 /// `particle_system_new_unattached`, as an effect's part makes one: at a
 /// point, going, tinted and scaled as the effect says, lit by what
 /// `light_particle` finds below it, which in a preview is nothing: grey.
 /// `particle_system_initialize` steps it a thousandth of a second at once.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn new_unattached(
     def: &CePctlDef,
-    position: [f32; 3],
-    velocity: [f32; 3],
-    color: [f32; 4],
-    scale: f32,
+    start: UnattachedStart,
     ground: f32,
     random: &mut CeRandom,
     room: &mut usize,
 ) -> CeRunningSystem {
+    let UnattachedStart {
+        position,
+        velocity,
+        color,
+        scale,
+    } = start;
     let mut running = new_system(def, false, random);
     running.position = position;
     running.velocity = velocity;
@@ -366,17 +372,24 @@ pub(crate) fn update_unattached(
 /// and its change colors.
 type SystemInputs<'a> = (&'a [f32; 4], &'a [bool; 4], &'a [[f32; 3]; 4]);
 
-#[allow(clippy::too_many_arguments)]
+/// One step of a system: the height of the ground its particles land on,
+/// and how long the step is.
+#[derive(Clone, Copy)]
+struct SystemStep {
+    ground: f32,
+    dt: f32,
+}
+
 fn update_system(
     system: &CeParticleSystemAt,
     running: &mut CeRunningSystem,
     (outputs, active, change_colors): SystemInputs<'_>,
     bones: Option<&[[f32; 4]]>,
-    ground: f32,
-    dt: f32,
+    step: SystemStep,
     random: &mut CeRandom,
     room: &mut usize,
 ) {
+    let SystemStep { ground, dt } = step;
     // `object_get_function_value`: none is on at one.
     (running.scale, running.on) = match system.primary {
         Some(slot) => (outputs[slot], active[slot]),
@@ -486,17 +499,13 @@ fn step_types(
             }
         }
         if running.on {
-            new_particles(
-                kind,
-                run,
-                running.first,
+            let from = MakingSystem {
+                first: running.first,
                 scale,
                 markers,
                 velocity,
-                dt,
-                random,
-                room,
-            );
+            };
+            new_particles(kind, run, from, dt, random, room);
         }
         update_particles(kind, run, ground, dt, random);
         active = true;
@@ -504,21 +513,34 @@ fn step_types(
     active
 }
 
+/// The system a type makes particles for: whether this is its first step,
+/// its scale, the markers it makes them at, and its own velocity, which they
+/// start with.
+#[derive(Clone, Copy)]
+struct MakingSystem<'a> {
+    first: bool,
+    scale: f32,
+    markers: &'a [([f32; 3], [f32; 3])],
+    velocity: [f32; 3],
+}
+
 /// `particle_system_new_particles`: the type's initial count the first time,
 /// else what its creation rate makes of the time, at random among the
 /// attachment's markers.
-#[allow(clippy::too_many_arguments)]
 fn new_particles(
     kind: &ParticleType,
     run: &mut RunningType,
-    first: bool,
-    scale: f32,
-    markers: &[([f32; 3], [f32; 3])],
-    system_velocity: [f32; 3],
+    from: MakingSystem<'_>,
     dt: f32,
     random: &mut CeRandom,
     room: &mut usize,
 ) {
+    let MakingSystem {
+        first,
+        scale,
+        markers,
+        velocity: system_velocity,
+    } = from;
     let Some(state) = run.state else {
         return;
     };

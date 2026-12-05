@@ -17,6 +17,7 @@ use super::camo::H4CamoDraw;
 use super::effects::gl::H4EffectCx;
 use super::holograms::{HologramPicture, draws_as_hologram};
 use crate::app::model_preview::common::sprites::layered_distance;
+use crate::app::model_preview::particles::{LiveFrame, SimFrame};
 
 /// Halo 4's hooks, and what it carries through a frame: the holograms and
 /// their picture, the camo and what it draws over, and the shadow mask.
@@ -141,9 +142,7 @@ impl Gen3Game for H4Game {
         } else {
             let holograms = std::mem::take(&mut self.holograms);
             let picture = self.in_pane(cx.slot, |game| unsafe {
-                game.generate_holograms(
-                    cx.core, cx.state, cx.gl, cx.frame, cx.slot, &holograms, albedo, size,
-                )
+                game.generate_holograms(cx, &holograms, albedo, size)
             });
             self.holograms = holograms;
             picture
@@ -204,9 +203,7 @@ impl Gen3Game for H4Game {
             .take_if(|picture| layered_distance(2, picture.distance) > nearer_than)
         {
             self.in_pane(cx.slot, |game| unsafe {
-                game.composite_holograms(
-                    cx.core, cx.state, cx.gl, cx.frame, cx.slot, &picture, size,
-                )
+                game.composite_holograms(cx, &picture, size)
             })
         }
     }
@@ -240,15 +237,12 @@ impl Gen3Game for H4Game {
                 game.pane.bloom = super::bloom::H4Bloom::new(gl, core.black_flat, core.white_volume);
             }
             let settings = &super::bloom::VIEW_BLOOM;
-            game.pane.bloom.as_mut()?.build(
-                gl,
-                vertices,
-                framebuffer,
+            let picture = super::bloom::BloomPicture {
+                scene: framebuffer,
                 accumulation,
                 size,
-                grading.as_ref(),
-                settings,
-            )
+            };
+            game.pane.bloom.as_mut()?.build(gl, vertices, picture, grading.as_ref(), settings)
         })
     }
 
@@ -355,8 +349,12 @@ impl Gen3Game for H4Game {
                     let values = frame.function_values_of_object(at.object);
                     let onset = cx.onsets.of(at.object, at.scale_name(), values, frame.time);
                     let draw = if at.trails() {
-                        h4.trails
-                            .draw(index, at, values, bones, view.eye, frame.time, onset)
+                        let to = SimFrame {
+                            bones,
+                            eye: view.eye,
+                            time: frame.time,
+                        };
+                        h4.trails.draw(index, at, values, to, onset)
                     } else {
                         at.draw(values, bones, view.eye, frame.time, onset)
                     };
@@ -419,9 +417,16 @@ impl Gen3Game for H4Game {
                     let onset =
                         cx.onsets
                             .of(system.object, system.scale_name(), values, frame.time);
+                    let at = LiveFrame {
+                        values,
+                        bones,
+                        view,
+                        time: frame.time,
+                        onset,
+                    };
                     let draws: Vec<_> = cx
                         .particles
-                        .live_emitters(index, system, values, bones, view, frame.time, onset)
+                        .live_emitters(index, system, at)
                         .iter()
                         .map(super::effects::particle_pass::H4EmitterDraw::packed)
                         .collect();

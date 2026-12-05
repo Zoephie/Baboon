@@ -10,7 +10,7 @@
 
 use super::super::super::Baboon;
 use super::super::material_editor::{DrawnFrom, editor_materials};
-use super::super::materials::{MaterialTextures, resolve_caches, resolve_model_materials};
+use super::super::materials::{MaterialEdit, MaterialTextures, resolve_caches, resolve_model_materials};
 use super::super::{KitStamp, WorkerMessage, egui, spawn_worker};
 use std::sync::{Arc, Mutex};
 
@@ -140,9 +140,11 @@ impl Baboon {
                     &source,
                     kit_root,
                     &preview.materials,
-                    &textures,
-                    &indices,
-                    shader.as_ref(),
+                    MaterialEdit {
+                        previous: &textures,
+                        indices: &indices,
+                        shader: shader.as_ref(),
+                    },
                     game_shaders,
                     &mut caches,
                 );

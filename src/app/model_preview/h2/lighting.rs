@@ -1,6 +1,7 @@
 //! Halo 2's own lights over its passes: `render_lights`' sphere lights and
 //! its gel lights, each drawn over the layers it lights.
 
+use crate::app::model_preview::dx9::draw::Dx9Batches;
 use eframe::glow::{self, HasContext as _};
 
 use super::super::common::features::paths;
@@ -44,7 +45,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_point_lights(
                     (point.diffuse_layer(), &light),
                     (Dx9Layer::LightSpecular, &specular),
                 ] {
-                    core.draw_dx9_layer(gl, frame, slot, order, layer, Some(light), &H2Binds);
+                    core.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, layer, Some(light), &H2Binds);
                 }
             }
         }
@@ -80,9 +81,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_gel_lights(
             if specular {
                 core.draw_dx9_layer(
                     gl,
-                    frame,
-                    slot,
-                    order,
+                    Dx9Batches { frame, slot, order },
                     Dx9Layer::GelMask,
                     Some(&light),
                     &H2Binds,
@@ -95,7 +94,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_gel_lights(
                 Dx9Layer::LightGel
             };
             for _ in 0..draws {
-                core.draw_dx9_layer(gl, frame, slot, order, layer, Some(&light), &H2Binds);
+                core.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, layer, Some(&light), &H2Binds);
             }
             core.dx9.gel_now = None;
         }
