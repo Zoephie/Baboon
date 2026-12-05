@@ -320,15 +320,14 @@ fn clean_file_name(display_path: &str) -> String {
 /// definitions also changes every layout and schema the app would have to reload,
 /// which is a restart, and this is the same reasoning behind caching
 /// [`crate::core::bundled::locate_definitions_root`] -- indeed that call is what this
-/// one used to repeat per frame on its way to the disk.
-pub(in crate::app) fn available_definition_games() -> Vec<String> {
+/// one used to repeat per frame on its way to the disk. It is borrowed rather
+/// than cloned for the same reason: the window lists it every frame.
+pub(in crate::app) fn available_definition_games() -> &'static [String] {
     static GAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    GAMES
-        .get_or_init(|| {
-            note_definition_scan();
-            available_definition_games_uncached()
-        })
-        .clone()
+    GAMES.get_or_init(|| {
+        note_definition_scan();
+        available_definition_games_uncached()
+    })
 }
 
 /// How many times the games were really read off disk. `cfg(test)` only, like
