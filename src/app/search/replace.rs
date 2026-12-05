@@ -200,14 +200,12 @@ impl Baboon {
         let has_results = replace && self.search.find.open && !self.search.find.searching
             && !self.search.find.capped
             && self.search.find.within != FindWithin::AllTags && !self.search.find.query.is_empty()
-            && self.search.find.occurrences.iter().any(|hit| matches!(hit.kind,
-                FindTargetKind::Value | FindTargetKind::StringId(_) | FindTargetKind::StringText { .. }));
+            && self.search.find.occurrences.iter().any(|hit| hit.kind.is_replaceable());
         // Validate the existing Find results before capturing them. Opening
         // Replace on its own must still wait for an explicit Find.
         if has_results { self.refresh_find(ctx); }
         let carry_results = has_results && (!self.search.find.replace_mode || !self.search.find.replace_needs_refresh())
-            && self.search.find.occurrences.iter().any(|hit| matches!(hit.kind,
-                FindTargetKind::Value | FindTargetKind::StringId(_) | FindTargetKind::StringText { .. }))
+            && self.search.find.occurrences.iter().any(|hit| hit.kind.is_replaceable())
             && (!self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows)
                 || !self.search.find.selection_needs_refresh());
         let active = carry_results.then(|| self.search.find.active_occurrence().cloned()).flatten();
@@ -240,8 +238,7 @@ impl Baboon {
         find.all_closed_occurrences.clear();
         find.searching = false;
         if carry_results {
-            find.occurrences.retain(|hit| matches!(hit.kind,
-                FindTargetKind::Value | FindTargetKind::StringId(_) | FindTargetKind::StringText { .. }));
+            find.occurrences.retain(|hit| hit.kind.is_replaceable());
             if change_scope {
                 let selected = &find.string_context.as_ref().unwrap().selected;
                 find.occurrences.retain(|hit| hit.kind.string_row().is_some_and(|index| selected.contains(&index)));
@@ -511,12 +508,7 @@ impl Baboon {
         let mut groups: Vec<Vec<FindOccurrence>> = Vec::new();
         let mut group_indices = HashMap::new();
         for hit in &hits {
-            if !matches!(
-                hit.kind,
-                FindTargetKind::Value
-                    | FindTargetKind::StringId(_)
-                    | FindTargetKind::StringText { .. }
-            ) {
+            if !hit.kind.is_replaceable() {
                 return Err(
                     "Only field values, string text and string IDs can be replaced.".to_owned(),
                 );

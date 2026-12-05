@@ -91,6 +91,12 @@ impl FindTargetKind {
             _ => None,
         }
     }
+
+    /// Whether Replace can rewrite a match of this kind: field values,
+    /// string text and string IDs.
+    pub(in crate::app) fn is_replaceable(self) -> bool {
+        matches!(self, Self::Value | Self::StringId(_) | Self::StringText { .. })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -432,6 +438,17 @@ pub(in crate::app) struct FindQuery {
     pub(in crate::app) match_case: bool,
     pub(in crate::app) whole_word: bool,
     pub(in crate::app) strings: Option<StringFindOptions>,
+}
+
+impl FindQuery {
+    /// Whether this query runs only when asked (the Find button or Enter)
+    /// rather than as it is typed: in Replace, over all tags, or over the
+    /// selected string rows.
+    pub(in crate::app) fn is_explicit(&self, replace_mode: bool) -> bool {
+        replace_mode
+            || self.within == FindWithin::AllTags
+            || self.strings.as_ref().is_some_and(|options| options.selected_rows)
+    }
 }
 
 pub(in crate::app) struct StringSelectionRun {

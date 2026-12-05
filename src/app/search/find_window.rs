@@ -104,7 +104,7 @@ impl Dialog for FindWindow {
                             )
                         });
                         if in_query && enter && !find.busy() {
-                            if replace_mode || query.within == FindWithin::AllTags || query.strings.as_ref().is_some_and(|options| options.selected_rows) {
+                            if query.is_explicit(replace_mode) {
                                 run_selection = !query.text.is_empty() && (query.strings.as_ref().is_none_or(|options| !options.selected_rows)
                                     || find.string_context.as_ref().is_some_and(|context| !context.selected.is_empty()));
                             } else {
@@ -318,8 +318,7 @@ impl Dialog for FindWindow {
                     let fill = ui.painter().add(egui::Shape::Noop);
                     paint_frame_band(ui, fill, background, ui.visuals().window_corner_radius,
                         ui.visuals().window_stroke, foundation_block_bar(), false);
-                    let manual = replace_mode || query.within == FindWithin::AllTags
-                        || query.strings.as_ref().is_some_and(|options| options.selected_rows);
+                    let manual = query.is_explicit(replace_mode);
                     if manual {
                         let no_selection = query.strings.as_ref().is_some_and(|options| options.selected_rows)
                             && find.string_context.as_ref().is_none_or(|context| context.selected.is_empty());

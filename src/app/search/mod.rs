@@ -115,7 +115,7 @@ impl Baboon {
     pub(in crate::app) fn apply_search_command(&mut self, command: SearchCommand, ctx: &egui::Context) {
         match command {
             SearchCommand::FindChanged(query) => {
-                let manual = self.search.find.replace_mode || query.within == FindWithin::AllTags || query.strings.as_ref().is_some_and(|options| options.selected_rows);
+                let manual = query.is_explicit(self.search.find.replace_mode);
                 self.search.find.replace_run = None;
                 self.search.find.replace_pending = None;
                 self.search.find.selection_run = None;
