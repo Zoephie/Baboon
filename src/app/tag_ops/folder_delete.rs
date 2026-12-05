@@ -61,10 +61,12 @@ impl Dialog for DeleteFolderConfirm {
         // A modal blocks editing. Cache a completed preview instead of
         // repeatedly walking a large folder's references during every repaint.
         if self.outside_referrers.is_none() { self.outside_referrers = referrers(cx.model, self); }
-        // Scripts that name the folder's tags lose them too.
-        let deleted: Vec<String> = self.entries.iter().map(|entry| entry.display_path.clone()).collect();
+        // Scripts that name the folder's tags lose them too. The closure runs
+        // only when the check starts, so the paths are borrowed there rather
+        // than copied every frame.
+        let entries = &self.entries;
         let scripts = super::script_fixes::ScriptCheck::rows_for(&mut self.scripts, cx, self.kit, |_| {
-            crate::core::script_paths::ScriptChanges::deleting(deleted.iter().map(String::as_str))
+            crate::core::script_paths::ScriptChanges::deleting(entries.iter().map(|entry| entry.display_path.as_str()))
         });
         let outside = &self.outside_referrers;
         let unsaved = self.entries.iter().filter(|entry| cx.model.kits[index].parsed_tags.get(&entry.key)

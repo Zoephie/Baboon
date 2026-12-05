@@ -215,7 +215,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
         .map(|entry| entry.key.clone())
         .collect();
     let pane_favorite_folders =
-        std::sync::Arc::new(cx.model.kits[kit_index].active_favorite_folders.clone());
+        std::sync::Arc::clone(&cx.model.kits[kit_index].active_favorite_folders);
     let selected = current_browser_item(&cx.model.kits[kit_index], view);
     let modified_tags = std::sync::Arc::clone(&view.browser.modified_tags);
     let deletable_keys = std::sync::Arc::clone(&view.browser.deletable_keys);
@@ -384,7 +384,20 @@ pub(in crate::app) fn draw_folder_browser_pane(
                 );
             }
             if before_sort != (pane.sort, folders_before_tags) { invalidate_browser_navigation(ui.ctx()); }
-            if before_view != (pane.mode, pane.assets_view, pane.search_query(), pane.search_scope, pane.asset_bitmaps, pane.asset_models) { invalidate_browser_navigation(ui.ctx()); pane.selection.clear(); pane.selected_tag = None; set_browser_selected_tag(ui,None); }
+            let view_now = (
+                pane.mode,
+                pane.assets_view,
+                pane.search_query(),
+                pane.search_scope,
+                pane.asset_bitmaps,
+                pane.asset_models,
+            );
+            if before_view != view_now {
+                invalidate_browser_navigation(ui.ctx());
+                pane.selection.clear();
+                pane.selected_tag = None;
+                set_browser_selected_tag(ui, None);
+            }
             let body_height = (ui.available_height() - BUTTON_HEIGHT - 12.0 - ui.spacing().item_spacing.y).max(0.0);
             ui.allocate_ui_with_layout(Vec2::new(ui.available_width(),body_height), egui::Layout::top_down(egui::Align::Min), |ui| {
             egui::Frame::NONE.inner_margin(6).show(ui, |ui| {
@@ -455,7 +468,12 @@ pub(in crate::app) fn draw_folder_browser_pane(
                         &mut pane.table_layout,
                     );
                     if pane.mode == BrowserMode::Flat {
-                        flat::draw(ui, &mut pane, pane_key, kit_id, source, generation, folders_before_tags, double_click_to_open, &favorite_keys, &table_keywords, search_root, scanning, scan_failure, &mut need_scan, &mut action);
+                        flat::draw(
+                            ui, &mut pane, pane_key, kit_id, source, generation,
+                            folders_before_tags, double_click_to_open, &favorite_keys,
+                            &table_keywords, search_root, scanning, scan_failure,
+                            &mut need_scan, &mut action,
+                        );
                     } else { draw_folder_pane_tree(
                         ui,
                         &mut pane,
@@ -754,8 +772,14 @@ fn draw_folder_pane_tree(
         return;
     }
     let tree_generation = pane.cached_generation;
+    // A delete, rename or new tag moves the generation without going through
+    // the loading paths, and the pane's open folders show "Loading…" (or its
+    // search shows nothing) for a few frames: held as the sidebar is, the
+    // pane keeps its height and so its scroll position until they are back.
+    let scroll_hold =
+        NavigationScrollHold::begin_for(ui, ("folder_pane_scroll_hold", pane_key), reads.generation);
     if reads.is_loose && !groups_mode && filter.is_empty() {
-        ScrollArea::vertical()
+        let output = ScrollArea::vertical()
             .id_salt(("folder_pane", pane_key))
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -779,7 +803,9 @@ fn draw_folder_pane_tree(
                 if action.is_none() {
                     *action = tree_action;
                 }
+                scroll_hold.pad(ui);
             });
+        scroll_hold.end(ui, output.content_size.y, !load_requests.is_empty());
         return;
     }
     let entries = source.full_entry_set();
@@ -830,7 +856,7 @@ fn draw_folder_pane_tree(
             ui.label(RichText::new("Searching…").color(subtle_dark()));
         });
     }
-    ScrollArea::vertical()
+    let output = ScrollArea::vertical()
         .id_salt(("folder_pane", pane_key))
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -838,6 +864,7 @@ fn draw_folder_pane_tree(
                 if !searching {
                     ui.label(RichText::new("No matching results").color(subtle_dark()));
                 }
+                scroll_hold.pad(ui);
                 return;
             }
             // Already filtered by `filter_cache`: drawn with the search's own
@@ -863,7 +890,9 @@ fn draw_folder_pane_tree(
             if action.is_none() {
                 *action = tree_action;
             }
+            scroll_hold.pad(ui);
         });
+    scroll_hold.end(ui, output.content_size.y, searching || !load_requests.is_empty());
 }
 
 /// Draw the tag browser for `kit_index`.
@@ -957,9 +986,11 @@ fn draw_kit_browser_inner(
         }
     }
 
-    let active_favorite_entries = cx.model.kits[kit_index].active_favorite_entries.clone();
+    // Borrowed from the model, which this draw only reads: copying the list
+    // and the folders was a `Vec<TagEntry>` and a `Vec<PathBuf>` per frame.
+    let active_favorite_entries = &cx.model.kits[kit_index].active_favorite_entries;
     let active_favorite_folders =
-        std::sync::Arc::new(cx.model.kits[kit_index].active_favorite_folders.clone());
+        std::sync::Arc::clone(&cx.model.kits[kit_index].active_favorite_folders);
     let favorite_keys: HashSet<String> = active_favorite_entries
         .iter()
         .map(|entry| entry.key.clone())
@@ -1082,7 +1113,6 @@ fn draw_kit_browser_inner(
                 &mut folders_before_tags,
                 &mut view.browser.search_scope,
                 None,
-                true,
                 &mut view.browser.open_all,
             );
         }); });
@@ -1163,7 +1193,7 @@ fn draw_kit_browser_inner(
                 note_tree_generation(ui, kit.generation);
                 let (favorite_action, _) = draw_favorites(
                     ui,
-                    &active_favorite_entries,
+                    active_favorite_entries,
                     // Favorites follow the visible folder browser's lazy
                     // boundary; a saved/global index must not make an
                     // unopened favorite look materialized.
@@ -1196,7 +1226,13 @@ fn draw_kit_browser_inner(
                             ui.push_id(&key, |ui| {
                                 let response = match key.as_str() {
                                     "builtin:git_review" if git_review_enabled => {
-                                        let app = crate::app::shell::shortcuts::builtin_shortcut(&cx.model.prefs, &shortcut_kit, &key, tool_root.as_deref(), cx.model.tag_test_executable_for(kit_index));
+                                        let app = crate::app::shell::shortcuts::builtin_shortcut(
+                                            &cx.model.prefs,
+                                            &shortcut_kit,
+                                            &key,
+                                            tool_root.as_deref(),
+                                            cx.model.tag_test_executable_for(kit_index),
+                                        );
                                         let response = sidebar_kit_app_button(ui, &app.name, None,
                                             crate::app::compare::GIT_REVIEW_ICON_URI, crate::app::compare::GIT_REVIEW_ICON_BYTES, true);
                                         if browser_shortcut_open_requested(&response, double_click_to_open) { shortcut = Some(KitShortcut::GitReview); }
@@ -1212,7 +1248,13 @@ fn draw_kit_browser_inner(
                                              include_root_bytes!("assets/App Icons/Sapien.png").as_slice(), sapien_ready)
                                         };
                                         let default_path = tool_root.as_ref().map(|root| root.join(exe)).unwrap_or_default();
-                                        let app = crate::app::shell::shortcuts::builtin_shortcut(&cx.model.prefs, &shortcut_kit, &key, tool_root.as_deref(), cx.model.tag_test_executable_for(kit_index));
+                                        let app = crate::app::shell::shortcuts::builtin_shortcut(
+                                            &cx.model.prefs,
+                                            &shortcut_kit,
+                                            &key,
+                                            tool_root.as_deref(),
+                                            cx.model.tag_test_executable_for(kit_index),
+                                        );
                                         let overridden = app.path != default_path;
                                         let response = sidebar_kit_app_button(ui, &app.name, Some(&app.path), uri, bytes, true)
                                             .on_hover_text(app.path.display().to_string());
@@ -1533,7 +1575,6 @@ fn browser_toolbar_controls(
     folders_before_tags: &mut bool,
     search_scope: &mut BrowserSearchScope,
     table_layout: Option<&mut FolderTableLayout>,
-    show_modes: bool,
     open_all: &mut Option<bool>,
 ) -> bool {
     style_browser_toolbar(ui);
@@ -1541,30 +1582,45 @@ fn browser_toolbar_controls(
     let mut groups_clicked = false;
     let dedicated = table_layout.is_some();
     browser_sort_control(ui, sort, Some(folders_before_tags), table_layout);
-    if show_modes {
-        icon_text_dropdown_button(ui, ButtonIcon::View, "View", |ui| {
-            style_list_menu(ui);
-            if dedicated && selectable_icon_text_button(ui, ButtonIcon::FolderClosed, "Flat", *mode == BrowserMode::Flat).on_hover_text("This folder's items, with mixed multi-selection and bulk actions. A search lists matches from every folder beneath.").clicked() { *mode = BrowserMode::Flat; close_menu(ui); }
-            if selectable_icon_text_button(ui, ButtonIcon::FolderOpen, if dedicated { "Tree" } else { "Folders" }, *mode == BrowserMode::Folders).on_hover_text("Expandable folder tree. Single selection; use chevrons to expand.").clicked() {
-                *mode = BrowserMode::Folders;
-                close_menu(ui);
-            }
-            if selectable_icon_text_button(ui, ButtonIcon::Group, "Groups", *mode == BrowserMode::Groups).on_hover_text("Recursive grouping by tag type. Single selection.").clicked() {
-                *mode = BrowserMode::Groups;
-                groups_clicked = true;
-                close_menu(ui);
-            }
-            if *mode != BrowserMode::Flat {
-                ui.separator();
-                if icon_text_button(ui, ButtonIcon::Closed, "Collapse All", true).on_hover_text("Close every folder. Alt-click a folder's arrow to close everything inside it.").clicked() {
-                    *open_all = Some(false);
-                    close_menu(ui);
-                }
-            }
+    icon_text_dropdown_button(ui, ButtonIcon::View, "View", |ui| {
+        style_list_menu(ui);
+        if dedicated
+            && selectable_icon_text_button(ui, ButtonIcon::FolderClosed, "Flat", *mode == BrowserMode::Flat)
+                .on_hover_text(
+                    "This folder's items, with mixed multi-selection and bulk actions. \
+                     A search lists matches from every folder beneath.",
+                )
+                .clicked()
+        {
+            *mode = BrowserMode::Flat;
+            close_menu(ui);
+        }
+        let tree_label = if dedicated { "Tree" } else { "Folders" };
+        if selectable_icon_text_button(ui, ButtonIcon::FolderOpen, tree_label, *mode == BrowserMode::Folders)
+            .on_hover_text("Expandable folder tree. Single selection; use chevrons to expand.")
+            .clicked()
+        {
+            *mode = BrowserMode::Folders;
+            close_menu(ui);
+        }
+        if selectable_icon_text_button(ui, ButtonIcon::Group, "Groups", *mode == BrowserMode::Groups).on_hover_text("Recursive grouping by tag type. Single selection.").clicked() {
+            *mode = BrowserMode::Groups;
+            groups_clicked = true;
+            close_menu(ui);
+        }
+        if *mode != BrowserMode::Flat {
             ui.separator();
-            ui.baboon_checkbox(show_prefixes, "Show prefixes");
-        });
-    }
+            if icon_text_button(ui, ButtonIcon::Closed, "Collapse All", true)
+                .on_hover_text("Close every folder. Alt-click a folder's arrow to close everything inside it.")
+                .clicked()
+            {
+                *open_all = Some(false);
+                close_menu(ui);
+            }
+        }
+        ui.separator();
+        ui.baboon_checkbox(show_prefixes, "Show prefixes");
+    });
     browser_other_control(ui, search_scope);
     groups_clicked
 }
@@ -1622,7 +1678,6 @@ fn draw_folder_browser_controls(
         folders_before_tags,
         &mut pane.search_scope,
         Some(&mut pane.table_layout),
-        true,
         &mut pane.open_all,
     );
 }
@@ -1937,7 +1992,13 @@ struct NavigationScrollState {
 
 impl NavigationScrollHold {
     fn begin(ui: &Ui, generation: u64) -> Self {
-        let id = ui.make_persistent_id("browser_navigation_scroll_hold");
+        Self::begin_for(ui, "browser_navigation_scroll_hold", generation)
+    }
+
+    /// The hold for one scroll area of several: a folder pane keys its own by
+    /// the pane, so each pane keeps the height it had when the kit changed.
+    fn begin_for(ui: &Ui, salt: impl std::hash::Hash + std::fmt::Debug, generation: u64) -> Self {
+        let id = ui.make_persistent_id(salt);
         let state = ui.data(|data| data.get_temp::<NavigationScrollState>(id));
         let held = match state {
             Some(state) if state.generation != generation => Some(state.held.unwrap_or(state.height)),
@@ -1974,6 +2035,18 @@ mod navigation_scroll_hold_tests {
     /// One frame of a scroll area holding `rows` rows under the hold, as the
     /// navigation tree draws: `scroll_to` first scrolls it by hand.
     fn frame(ctx: &egui::Context, generation: u64, rows: usize, loading: bool, scroll_to: Option<f32>) -> f32 {
+        frame_for(ctx, None, generation, rows, loading, scroll_to)
+    }
+
+    /// [`frame`] for a folder pane's scroll area, held under its pane key.
+    fn frame_for(
+        ctx: &egui::Context,
+        pane: Option<&str>,
+        generation: u64,
+        rows: usize,
+        loading: bool,
+        scroll_to: Option<f32>,
+    ) -> f32 {
         let mut offset = 0.0;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 200.0))),
@@ -1983,8 +2056,11 @@ mod navigation_scroll_hold_tests {
             ..Default::default()
         };
         let _ = crate::app::run_ui_test(ctx, input, |ui| {
-            let hold = NavigationScrollHold::begin(ui, generation);
-            let mut scroll = ScrollArea::vertical().id_salt("navigation");
+            let hold = match pane {
+                Some(pane) => NavigationScrollHold::begin_for(ui, ("folder_pane_scroll_hold", pane), generation),
+                None => NavigationScrollHold::begin(ui, generation),
+            };
+            let mut scroll = ScrollArea::vertical().id_salt(("navigation", pane));
             if let Some(y) = scroll_to {
                 scroll = scroll.vertical_scroll_offset(y);
             }
@@ -2020,6 +2096,24 @@ mod navigation_scroll_hold_tests {
         // The hold has ended: scrolling is the user's again.
         frame(&ctx, 2, 300, false, Some(200.0));
         assert_eq!(frame(&ctx, 2, 300, false, None), 200.0);
+    }
+
+    /// A folder pane holds its own scroll position through a delete or rename
+    /// that reloads its folders, keyed by the pane: a second pane's list, short
+    /// and at the top, neither borrows nor disturbs the first's.
+    #[test]
+    fn each_folder_pane_keeps_its_scroll_position_while_its_tree_reloads() {
+        let ctx = egui::Context::default();
+        frame_for(&ctx, Some("a"), 1, 300, false, Some(1000.0));
+        frame_for(&ctx, Some("b"), 1, 20, false, None);
+        assert_eq!(frame_for(&ctx, Some("a"), 1, 300, false, None), 1000.0);
+        for _ in 0..10 {
+            assert_eq!(frame_for(&ctx, Some("a"), 2, 50, true, None), 1000.0);
+            assert_eq!(frame_for(&ctx, Some("b"), 2, 20, true, None), 0.0);
+        }
+        for _ in 0..30 {
+            assert_eq!(frame_for(&ctx, Some("a"), 2, 300, false, None), 1000.0);
+        }
     }
 }
 
@@ -2232,40 +2326,6 @@ mod tests {
         frame(true, Vec::new());
         frame(true, vec![egui::Event::PointerMoved(pos), pointer(true)]);
         assert!(frame(true, vec![pointer(false)]).clicked());
-    }
-
-    #[test]
-    fn asset_toolbar_hides_folder_and_group_modes() {
-        for show_modes in [false, true] {
-            let ctx = egui::Context::default();
-            let mut mode = BrowserMode::Folders;
-            let mut sort = BrowserSort::Natural;
-            let mut prefixes = false;
-            let mut folders_first = true;
-            let mut scope = BrowserSearchScope::default();
-            let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        browser_toolbar_controls(
-                            ui,
-                            &mut mode,
-                            &mut sort,
-                            &mut prefixes,
-                            &mut folders_first,
-                            &mut scope,
-                            None,
-                            show_modes,
-                            &mut None,
-                        );
-                    });
-                });
-            });
-            let visible = output.shapes.iter().any(|shape| matches!(&shape.shape,
-                egui::Shape::Text(text) if text.galley.job.text.trim() == "View"));
-            assert_eq!(visible, show_modes);
-            assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
-                egui::Shape::Text(text) if matches!(text.galley.job.text.as_str(), "Folders" | "Groups"))));
-        }
     }
 
     #[test]

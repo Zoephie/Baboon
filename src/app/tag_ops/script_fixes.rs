@@ -146,6 +146,9 @@ pub(in crate::app) struct ScriptCheck {
     kind: ChangeKind,
     pending: Option<Receiver<Result<ScriptReport, String>>>,
     report: Option<Result<ScriptReport, String>>,
+    /// The rows for `report`, worked out once it lands rather than each
+    /// frame the window draws (each row and tooltip is formatted text).
+    rows: Option<ScriptRows>,
     /// Set when the window lets go of the check, so a scan nobody will read
     /// stops instead of running on beside the next one.
     cancel: Arc<AtomicBool>,
@@ -181,6 +184,7 @@ impl ScriptCheck {
                     kind,
                     scripts: Vec::new(),
                 })),
+                rows: None,
                 cancel,
             };
         }
@@ -202,6 +206,7 @@ impl ScriptCheck {
             kind,
             pending: Some(receiver),
             report: None,
+            rows: None,
             cancel,
         }
     }
@@ -254,7 +259,11 @@ impl ScriptCheck {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        rows_from(self.game, self.kind, self.report.as_ref())
+        if self.report.is_none() {
+            return rows_from(self.game, self.kind, None);
+        }
+        let (game, kind, report) = (self.game, self.kind, self.report.as_ref());
+        self.rows.get_or_insert_with(|| rows_from(game, kind, report)).clone()
     }
 }
 

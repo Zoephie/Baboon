@@ -209,6 +209,43 @@ pub(in crate::app) struct FolderBrowserState {
 }
 
 impl FolderBrowserState {
+    /// A new folder tab on `rel_path`, in Flat mode, sorted and scoped as the
+    /// preferences say; its trees and caches fill on its first draw.
+    pub(in crate::app) fn new(
+        rel_path: PathBuf,
+        label: String,
+        sort: BrowserSort,
+        search_scope: BrowserSearchScope,
+    ) -> Self {
+        Self {
+            selection: BrowserSelection::default(),
+            selected_tag: None,
+            rel_path,
+            label,
+            filter: String::new(),
+            mode: BrowserMode::Flat,
+            sort,
+            // Never a real generation or length, so the first draw builds.
+            cached_generation: u64::MAX,
+            cached_source_len: usize::MAX,
+            tree: TagTree::default(),
+            group_tree: TagTree::default(),
+            group_tree_for: None,
+            filter_cache: FilterCache::default(),
+            date_cache: FolderDateCache::default(),
+            table_layout: FolderTableLayout::default(),
+            search_scope,
+            assets_view: false,
+            asset_bitmaps: true,
+            asset_models: true,
+            asset_cell_size: DEFAULT_CELL,
+            keyword_terms: Vec::new(),
+            search_folders: SearchFolders::default(),
+            open_all: None,
+            select_when_listed: None,
+        }
+    }
+
     /// What the search box asks for: its text and its keyword pills.
     pub(in crate::app) fn search_query(&self) -> String {
         keyword_query(&self.filter, &self.keyword_terms)
@@ -419,6 +456,19 @@ pub(in crate::app) struct DraggedTagRef {
 }
 
 impl DraggedTagRef {
+    /// What dragging `entry` from a browser row or a library cell carries,
+    /// from the kit `kit` when the browser knows it. One constructor, so the
+    /// row, the cell and the test of what a shader slot takes cannot drift.
+    pub(in crate::app) fn from_entry(entry: &TagEntry, kit: Option<KitId>) -> Self {
+        Self {
+            group_tag: entry.group_tag,
+            input: entry_reference_input(entry),
+            rel_path: entry_rel_path(entry),
+            file_path: entry_loose_file(entry),
+            kit,
+        }
+    }
+
     /// Whether this drag may set a reference in a tag of `kit`: its own kit,
     /// or either side unknown.
     pub(in crate::app) fn fits_kit(&self, kit: Option<KitId>) -> bool {
@@ -690,15 +740,7 @@ impl FilterCache {
             match receiver.try_recv() {
                 Ok(result) => {
                     if result.signature == signature {
-                        self.entries = result.entries;
-                        self.tree = result.tree;
-                        self.counts = Arc::new(result.counts);
-                        self.found_folders = Arc::new(result.found_folders);
-                        self.serial += 1;
-                        if let Some(folders) = result.folders {
-                            self.folder_paths = folders;
-                            self.folder_paths_for = root.map(|root| (generation, root.join(folder)));
-                        }
+                        self.publish(result, generation, folder, root);
                     }
                     self.receiver = None;
                     self.job_cancel = None;
@@ -810,6 +852,13 @@ impl FilterCache {
         )
         .unwrap();
         self.scoped_signature = Some(signature);
+        self.publish(result, generation, folder, root);
+    }
+
+    /// Put a finished search's results on screen, and keep the folder walk it
+    /// made for the next search of the same folder. The one way results are
+    /// published, so the synchronous test form shows what users see.
+    fn publish(&mut self, result: SearchResults, generation: u64, folder: &Path, root: Option<&Path>) {
         self.entries = result.entries;
         self.tree = result.tree;
         self.counts = Arc::new(result.counts);

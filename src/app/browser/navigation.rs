@@ -147,7 +147,13 @@ pub(super) fn browser_navigation_columns(ui: &Ui, columns: usize, row_height: f3
 fn move_selection(nav: &mut Navigation, key: egui::Key) -> Option<NavigationAction> {
     let index = match nav.rows.iter().position(|(_, id)| Some(*id) == nav.owner) {
         Some(index)=>index,
-        None=>{let row=nav.rows.get(if key==egui::Key::End{nav.rows.len().saturating_sub(1)}else{0})?.clone();nav.owner=Some(row.1);nav.target=Some(row.clone());return Some(NavigationAction::Select(row.0,row.1));}
+        None => {
+            let index = if key == egui::Key::End { nav.rows.len().saturating_sub(1) } else { 0 };
+            let row = nav.rows.get(index)?.clone();
+            nav.owner = Some(row.1);
+            nav.target = Some(row.clone());
+            return Some(NavigationAction::Select(row.0, row.1));
+        }
     };
     let (current_key, current_id) = nav.rows[index].clone();
     let folder = nav.folders.get(&current_id);

@@ -174,3 +174,28 @@ pub(in crate::app) fn scope_recovery_to(app: &mut Baboon, kit: usize, root: &Pat
     });
     root.join("deleted-tags")
 }
+
+/// A container source for a test: no containers mounted, `entries` listed
+/// with their trees built, and no full scan. The shape the duplicate, delete
+/// and save-as tests each spelled out field by field.
+#[cfg(test)]
+pub(in crate::app) fn container_test_source(root: &str, entries: Vec<TagEntry>) -> LoadedSourceData {
+    let tree = crate::core::source::build_tree(&entries);
+    let group_tree = crate::core::source::build_group_tree(&entries);
+    LoadedSourceData {
+        tree,
+        group_tree,
+        all_entries: Vec::new(),
+        complete_scan: false,
+        ..LoadedSourceData::for_test(
+            TagSource::IoStoreContainerSet {
+                root: PathBuf::from(root),
+                containers: Vec::new(),
+                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
+                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
+                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
+            },
+            entries,
+        )
+    }
+}

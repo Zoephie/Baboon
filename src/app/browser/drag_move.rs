@@ -173,31 +173,40 @@ pub(super) fn verdict(
     if !writable {
         return Err("This kit can't be changed".into());
     }
-    let lower = folder.to_ascii_lowercase();
+    // Compared in place, without case: this runs on every frame the pointer
+    // is over a target, for every dragged item.
     let inside = |item: &DraggedItem| {
-        let path = item.path.to_ascii_lowercase();
-        lower == path || lower.starts_with(&format!("{path}\\"))
+        if item.path.is_empty() {
+            folder.is_empty()
+        } else {
+            tag_path::strip_folder_ignore_case(folder, &item.path).is_some()
+        }
     };
     if drag.items.iter().any(|item| item.folder && inside(item)) {
         return Err("A folder can't go inside itself".into());
     }
-    let parent = |item: &DraggedItem| {
+    let in_folder = |item: &DraggedItem| {
         tag_path::parent(&item.path)
             .unwrap_or("")
-            .to_ascii_lowercase()
+            .eq_ignore_ascii_case(folder)
     };
-    if !copy && drag.items.iter().all(|item| parent(item) == lower) {
+    if !copy && drag.items.iter().all(in_folder) {
         return Err(ALREADY_HERE.into());
     }
-    let target = if folder.is_empty() {
-        "the tags folder".to_owned()
-    } else {
-        tag_path::name(folder).to_owned()
-    };
+    let target = target_label(folder);
     Ok(format!(
         "{} to {target}",
         if copy { "Copy" } else { "Move" }
     ))
+}
+
+/// How a drop label names `folder`: its own name, or the tags folder.
+fn target_label(folder: &str) -> &str {
+    if folder.is_empty() {
+        "the tags folder"
+    } else {
+        tag_path::name(folder)
+    }
 }
 
 /// What dropping a drag from another kit into each open kit would do, as
@@ -236,11 +245,7 @@ fn kit_verdict(
         .filter(|drops| drops.frame == frame)
         .and_then(|drops| drops.verdicts.get(&kit).cloned())
         .unwrap_or_else(|| Err("Baboon can't port these tags into that kit".into()))?;
-    let target = if folder.is_empty() {
-        "the tags folder".to_owned()
-    } else {
-        tag_path::name(folder).to_owned()
-    };
+    let target = target_label(folder);
     Ok((format!("Port to {target} in {name}"), source))
 }
 
@@ -873,6 +878,11 @@ mod tests {
         let here = r"objects\characters";
         assert_eq!(
             verdict(&some, here, true, false).unwrap_err(),
+            ALREADY_HERE
+        );
+        // The items' own folder, spelled in another case, is still theirs.
+        assert_eq!(
+            verdict(&some, r"Objects\Characters", true, false).unwrap_err(),
             ALREADY_HERE
         );
         assert_eq!(

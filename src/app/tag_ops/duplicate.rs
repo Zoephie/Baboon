@@ -66,18 +66,18 @@ struct DuplicateBackupManifest {
 ///
 /// The same helper is used by loose and Campaign Evolved duplicate dialogs so
 /// all writes share the same Windows-safe, case-insensitive naming contract.
-pub(in crate::app) fn validate_duplicate_leaf_name(
+pub(in crate::app) fn validate_duplicate_leaf_name<'a>(
     raw: &str,
     destination_display: &str,
-    existing_display_paths: &[String],
+    existing_display_paths: impl IntoIterator<Item = &'a str>,
 ) -> Result<String, String> {
     let name = validate_leaf_characters(raw, "Tag names", "Enter a new tag name")?;
     let name = name.as_str();
-    let destination_key = normalized_display_path(destination_display);
+    // Compared in place, without case: the source can list some 24,000 paths,
+    // and lowering a copy of each was an allocation apiece per duplicate.
     if existing_display_paths
-        .iter()
-        .map(|path| normalized_display_path(path))
-        .any(|path| path == destination_key)
+        .into_iter()
+        .any(|path| path.eq_ignore_ascii_case(destination_display))
     {
         return Err("A tag with that name already exists in this source".to_owned());
     }
@@ -129,10 +129,6 @@ pub(in crate::app) fn validate_leaf_characters(
     Ok(name.to_owned())
 }
 
-fn normalized_display_path(path: &str) -> String {
-    path.to_ascii_lowercase()
-}
-
 pub(in crate::app) fn duplicate_display_path(source_display: &str, leaf: &str) -> String {
     let (stem, extension) = tag_path::split_extension(source_display).unwrap_or((source_display, ""));
     let parent = tag_path::parent(stem).unwrap_or("");
@@ -178,13 +174,13 @@ pub(in crate::app) fn duplicate_dialog_parts(display: &str) -> DuplicateDialogPa
     }
 }
 
-fn source_entries_display_paths(source: &LoadedSourceData) -> Vec<String> {
+/// Every display path the source lists, borrowed: what a new name must not
+/// collide with.
+fn source_entries_display_paths(source: Option<&LoadedSourceData>) -> impl Iterator<Item = &str> {
     source
-        .entries
-        .iter()
-        .chain(source.all_entries.iter())
-        .map(|entry| entry.display_path.clone())
-        .collect()
+        .into_iter()
+        .flat_map(|source| source.entries.iter().chain(source.all_entries.iter()))
+        .map(|entry| entry.display_path.as_str())
 }
 
 fn exact_container_provider(entry: &TagEntry) -> Result<(usize, String), String> {
@@ -810,12 +806,12 @@ impl Baboon {
             return;
         };
         let destination_display = duplicate_display_path(&old_display, raw_name.trim());
-        let existing = self
-            .model.source()
-            .map(source_entries_display_paths)
-            .unwrap_or_default();
         let new_leaf =
-            match validate_duplicate_leaf_name(&raw_name, &destination_display, &existing) {
+            match validate_duplicate_leaf_name(
+                &raw_name,
+                &destination_display,
+                source_entries_display_paths(self.model.source()),
+            ) {
                 Ok(name) => name,
                 Err(error) => {
                     self.model.status = error;
@@ -851,41 +847,38 @@ impl Baboon {
             return Err("Only loose-file tags can use the loose duplicate path".to_owned());
         };
         let destination = loose_duplicate_destination(source_path, new_leaf)?;
-        let (source_kind, source_names) = {
+        // Read with the source borrowed, not copied: cloning the source kind
+        // and the name index to call functions that only read them was a copy
+        // of the whole index per duplicate. Nothing here changes the model.
+        let (parsed, duplicate_entry) = {
             let source = self.model.source().ok_or("No tag source is loaded")?;
-            (source.source.clone(), source.names.clone())
-        };
-        let is_dirty = self.model.kits[self.model.active]
-            .parsed_tags
-            .get(&entry.key)
-            .is_some_and(|document| document.dirty.is_set());
-        let stored_bytes = if is_dirty {
-            Vec::new()
-        } else {
-            fs::read(source_path)
-                .map_err(|error| format!("Could not read {}: {error}", source_path.display()))?
-        };
-        let bytes = select_duplicate_bytes(
-            &stored_bytes,
-            self.model.kits[self.model.active].parsed_tags.get(&entry.key),
-        )?;
-        write_create_new(&destination, &bytes)?;
-        let parsed = match parse_duplicate_body(&bytes, &source_kind, entry) {
-            Ok(tag) => tag,
-            Err(error) => {
-                reset_readonly_and_remove(&destination);
-                return Err(error);
-            }
-        };
-        let duplicate_entry =
-            match loose_duplicate_entry(&source_kind, entry, &source_names, &destination, new_leaf)
-            {
-                Ok(entry) => entry,
+            let document = self.model.kits[self.model.active].parsed_tags.get(&entry.key);
+            let is_dirty = document.is_some_and(|document| document.dirty.is_set());
+            let stored_bytes = if is_dirty {
+                Vec::new()
+            } else {
+                fs::read(source_path)
+                    .map_err(|error| format!("Could not read {}: {error}", source_path.display()))?
+            };
+            let bytes = select_duplicate_bytes(&stored_bytes, document)?;
+            write_create_new(&destination, &bytes)?;
+            let parsed = match parse_duplicate_body(&bytes, &source.source, entry) {
+                Ok(tag) => tag,
                 Err(error) => {
                     reset_readonly_and_remove(&destination);
                     return Err(error);
                 }
             };
+            let duplicate_entry =
+                match loose_duplicate_entry(&source.source, entry, &source.names, &destination, new_leaf) {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        reset_readonly_and_remove(&destination);
+                        return Err(error);
+                    }
+                };
+            (parsed, duplicate_entry)
+        };
         let duplicate_key = duplicate_entry.key.clone();
         self.register_created_tag(duplicate_entry, parsed);
         // Expand and scroll to the copy so it is visible beside the tag it came
@@ -937,13 +930,11 @@ impl Baboon {
                 return;
             }
         };
-        let existing = self
-            .model.source()
-            .map(source_entries_display_paths)
-            .unwrap_or_default();
-        if let Err(error) =
-            validate_duplicate_leaf_name(destination_leaf, &paths.display, &existing)
-        {
+        if let Err(error) = validate_duplicate_leaf_name(
+            destination_leaf,
+            &paths.display,
+            source_entries_display_paths(self.model.source()),
+        ) {
             self.model.status = error;
             return;
         }
@@ -1687,14 +1678,7 @@ mod tests {
     }
 
     fn temp_fixture(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "baboon-duplicate-{label}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
+        crate::core::test_kits::unique_temp_path(&format!("duplicate-{label}"))
     }
 
     fn test_tag() -> TagFile {
@@ -1718,59 +1702,37 @@ mod tests {
     }
 
     fn container_source(entries: Vec<TagEntry>) -> LoadedSourceData {
-        let tree = crate::core::source::build_tree(&entries);
-        let group_tree = crate::core::source::build_group_tree(&entries);
-        LoadedSourceData {
-            label: "duplicate test containers".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/duplicate-test/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
-                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: entries.into(),
-            tree,
-            group_tree,
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
-        }
+        crate::app::tag_ops::container_test_source("C:/duplicate-test/Paks", entries)
     }
 
     #[test]
     fn duplicate_name_validation_rejects_invalid_and_reserved_leaves() {
-        let existing = vec!["objects\\source.model".to_owned()];
+        let existing = ["objects\\source.model".to_owned()];
         for invalid in [
             "", " ", ".", "..", "foo.bar", r"foo\bar", "foo/bar", "foo<bar", "foo*bar", "foo ",
             "foo\t", "CON", "com1", "LPT9",
         ] {
             assert!(
-                validate_duplicate_leaf_name(invalid, "objects\\new.model", &existing).is_err(),
+                validate_duplicate_leaf_name(invalid, "objects\\new.model", existing.iter().map(String::as_str)).is_err(),
                 "{invalid:?} should be rejected"
             );
         }
         assert_eq!(
-            validate_duplicate_leaf_name(" new", "objects\\new.model", &existing).unwrap(),
+            validate_duplicate_leaf_name(" new", "objects\\new.model", existing.iter().map(String::as_str)).unwrap(),
             "new"
         );
     }
 
     #[test]
     fn duplicate_name_validation_is_case_insensitive_and_includes_source() {
-        let existing = vec![
+        let existing = [
             "Objects\\Source.model".to_owned(),
             "objects\\existing.model".to_owned(),
         ];
         assert!(
-            validate_duplicate_leaf_name("existing", "OBJECTS\\EXISTING.model", &existing).is_err()
+            validate_duplicate_leaf_name("existing", "OBJECTS\\EXISTING.model", existing.iter().map(String::as_str)).is_err()
         );
-        assert!(validate_duplicate_leaf_name("Source", "objects\\Source.model", &existing).is_err());
+        assert!(validate_duplicate_leaf_name("Source", "objects\\Source.model", existing.iter().map(String::as_str)).is_err());
     }
 
     #[test]
@@ -1968,50 +1930,37 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_completion_failure_and_closed_kit_paths_clear_guard_without_phantom_state() {
-        let group_tag = test_tag().header.group_tag;
-        let source_entry = test_entry("source", "objects\\source.model", group_tag);
-        let destination_entry = test_entry("destination", "objects\\new_copy.model", group_tag);
+    fn a_failed_duplicate_clears_its_guard_and_leaves_the_kit_as_it_was() {
+        let mut app = Baboon::for_test();
+        let utoc = PathBuf::from("/game/Paks/pakchunk0-WinGDK.utoc");
+        let lease = app
+            .acquire_container_write_lease(&utoc, crate::app::mods::container_write::ContainerWriteMode::AppendInPlace)
+            .expect("a free container leases");
+        let lease = app.park_container_write_lease(lease);
+        let stamp = app.model.kit_stamp();
+        app.tag_ops.container_duplicate_running.insert(stamp.kit);
+        let parsed_before = app.model.kits[0].parsed_tags.len();
+        let tabs_before = app.model.kits[0].open_tabs.clone();
 
-        for (succeeded, current) in [(false, true), (true, false)] {
-            let mut running = HashSet::from([KitId(41)]);
-            let mut source = container_source(vec![source_entry.clone()]);
-            let mut kit = Kit::empty(KitId(41), TagNameIndex::default());
-            let destination_tag = test_tag();
-            let outcome = classify_container_duplicate_completion(succeeded, current);
-            clear_container_duplicate_running(&mut running, KitId(41));
+        let changed = app.handle_container_duplicate_finished(
+            stamp,
+            lease,
+            Err(InPlaceWriteFailure::unwritten("disk full")),
+            &egui::Context::default(),
+        );
 
-            if outcome == ContainerDuplicateCompletion::Apply {
-                apply_container_duplicate_source_state(
-                    &mut source,
-                    0,
-                    group_tag,
-                    "/Game/Tags/Objects/new_copy-model",
-                    "Meteorite/Content/Tags/Objects/new_copy-model.uasset",
-                    "Meteorite/Content/Tags/Objects/new_copy-model.ubulk",
-                    false,
-                    &destination_entry,
-                    &[],
-                )
-                .unwrap();
-                let mut view = KitView::for_test(&kit);
-                register_clean_duplicate_document(
-                    KitMut::new(&mut kit, &mut view),
-                    destination_entry.clone(),
-                    destination_tag,
-                );
-            }
-
-            assert!(running.is_empty());
-            assert_eq!(source.entries.len(), 1);
-            assert_eq!(source.entries[0].key, source_entry.key);
-            let TagSource::IoStoreContainerSet { index, .. } = &source.source else {
-                panic!("test source must be a container source");
-            };
-            assert!(index.lookup(group_tag, "objects\\new_copy").is_none());
-            assert!(!kit.parsed_tags.contains_key(&destination_entry.key));
-            assert!(!kit.open_tabs.contains(&destination_entry.key));
-        }
+        assert!(!changed);
+        assert!(
+            !app.tag_ops.container_duplicate_running.contains(&stamp.kit),
+            "the duplicate guard was left set, so no other duplicate can start"
+        );
+        assert!(app.mods.container_write_leases.is_empty(), "the lease was given back");
+        assert_eq!(app.model.status, "disk full");
+        let notice = app.dialogs.get::<OperationNotice>().expect("a notice");
+        assert_eq!(notice.title, "Duplicate failed");
+        assert_eq!(notice.failure_note, Some(OperationNotice::CONTAINER_UNCHANGED));
+        assert_eq!(app.model.kits[0].parsed_tags.len(), parsed_before, "a phantom document");
+        assert_eq!(app.model.kits[0].open_tabs, tabs_before, "a phantom tab");
     }
 
     #[test]

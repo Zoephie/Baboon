@@ -652,8 +652,7 @@ mod tests {
 
     #[test]
     fn conflict_review_shows_both_reference_counts_and_sends_keep_both_choice() {
-        let root =
-            std::env::temp_dir().join(format!("baboon-merge-review-{}", uuid::Uuid::new_v4()));
+        let root = crate::core::test_kits::unique_temp_dir("merge-review");
         fs::create_dir_all(&root).unwrap();
         let incoming = root.join("incoming.weapon");
         let existing = root.join("existing.weapon");

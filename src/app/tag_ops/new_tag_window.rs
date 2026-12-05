@@ -9,11 +9,20 @@ use crate::app::editor::{
 };
 use crate::core::tag_path_completion::Wanted;
 
+/// Whether the group search `query` keeps `group`: its name, extension or
+/// four-CC, without case. Compared in place, since the picker asks for every
+/// group (about 140) on every frame it is open.
 fn group_matches(group: &NewTagGroup, query: &str) -> bool {
-    let query = query.trim().to_lowercase();
-    query.is_empty() || group.name.to_lowercase().contains(&query)
-        || group.extension.to_lowercase().contains(&query)
-        || format_group_tag(group.group_tag).to_lowercase().contains(&query)
+    use crate::app::browser::contains_ignore_ascii_case;
+    let query = query.trim();
+    query.is_empty()
+        || contains_ignore_ascii_case(&group.name, query)
+        || contains_ignore_ascii_case(&group.extension, query)
+        || group
+            .group_tag
+            .to_be_bytes()
+            .windows(query.len())
+            .any(|window| window.eq_ignore_ascii_case(query.as_bytes()))
 }
 
 /// The path box, with the kit's folders listed under it as a path is typed.
@@ -344,10 +353,12 @@ mod tests {
             extension: "biped_tag".to_owned(),
             schema_path: PathBuf::new(),
         };
-        for query in ["", " BIPED ", "BIPD", "_tag"] {
+        for query in ["", " BIPED ", "BIPD", "_tag", "ip"] {
             assert!(group_matches(&group, query), "{query}");
         }
         assert!(!group_matches(&group, "scenery"));
+        // Longer than a four-CC, matching none of the three.
+        assert!(!group_matches(&group, "bipdx"));
     }
 
     #[test]

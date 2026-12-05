@@ -511,8 +511,8 @@ mod tests {
 
     #[test]
     fn scoped_cache_tracks_keyword_edits_and_keeps_empty_folder_matches() {
-        let root =
-            std::env::temp_dir().join(format!("baboon-folder-search-{}", uuid::Uuid::new_v4()));
+        let guard = crate::core::test_kits::guarded_temp_dir("folder-search");
+        let root = guard.path().to_path_buf();
         std::fs::create_dir_all(root.join("empty_brute/nested")).unwrap();
         let mut cache = FilterCache::default();
         let e = entry("objects\\armor.bitmap", *b"bitm");
@@ -563,15 +563,14 @@ mod tests {
         );
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(cache.tree.entries, vec![0]);
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A folder carrying a keyword is found by a keyword search, though no
     /// tag in it carries the keyword and its name does not match.
     #[test]
     fn keyword_search_finds_folders_by_their_own_keywords() {
-        let root =
-            std::env::temp_dir().join(format!("baboon-folder-keywords-{}", uuid::Uuid::new_v4()));
+        let guard = crate::core::test_kits::guarded_temp_dir("folder-keywords");
+        let root = guard.path().to_path_buf();
         std::fs::create_dir_all(root.join("objects/jiralhanae")).unwrap();
         std::fs::create_dir_all(root.join("objects/elite")).unwrap();
         let mut keywords = std::collections::BTreeMap::new();
@@ -599,7 +598,6 @@ mod tests {
         assert_eq!(objects.label, "objects");
         let labels: Vec<_> = objects.children.iter().map(|node| node.label.as_str()).collect();
         assert_eq!(labels, ["jiralhanae"]);
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// In a folder tab, a Folders-scope term matches only the folders below
@@ -686,8 +684,8 @@ mod tests {
             assert!(!scoped_entry_matches(&old, &only_bars, scope, &old_keywords), "{bars:?}");
         }
 
-        let root =
-            std::env::temp_dir().join(format!("baboon-keyword-pills-{}", uuid::Uuid::new_v4()));
+        let guard = crate::core::test_kits::guarded_temp_dir("keyword-pills");
+        let root = guard.path().to_path_buf();
         std::fs::create_dir_all(root.join("objects/drafts")).unwrap();
         let mut keywords = std::collections::BTreeMap::new();
         keywords.insert(
@@ -711,7 +709,6 @@ mod tests {
         let objects = &cache.tree.children[0];
         let labels: Vec<_> = objects.children.iter().map(|node| node.label.as_str()).collect();
         assert_eq!(labels, ["drafts"]);
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

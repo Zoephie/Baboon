@@ -393,7 +393,7 @@ impl Baboon {
     pub(in crate::app) fn refresh_favorite_entries_for(&mut self, kit: usize) {
         self.refresh_recent_entries_for(kit);
         self.model.kits[kit].active_favorite_entries.clear();
-        self.model.kits[kit].active_favorite_folders.clear();
+        std::sync::Arc::make_mut(&mut self.model.kits[kit].active_favorite_folders).clear();
         let Some(root) = self.model.loaded_tags_root_for(kit) else {
             return;
         };
@@ -421,7 +421,8 @@ impl Baboon {
         let mut missing_folders = Vec::new();
         for relative_path in saved_folders {
             if root.join(&relative_path).is_dir() {
-                self.model.kits[kit].active_favorite_folders.push(relative_path);
+                std::sync::Arc::make_mut(&mut self.model.kits[kit].active_favorite_folders)
+                    .push(relative_path);
             } else {
                 missing_folders.push(relative_path);
             }
@@ -582,7 +583,7 @@ impl Baboon {
             .position(|current| same_recent_path(current, &relative_path))
         {
             favorites.folders.remove(position);
-            self.model.kits[self.model.active].active_favorite_folders
+            std::sync::Arc::make_mut(&mut self.model.kits[self.model.active].active_favorite_folders)
                 .retain(|current| !same_recent_path(current, &relative_path));
             if favorites.tags.is_empty() && favorites.folders.is_empty() {
                 self.model.prefs.editing_kit_favorites.remove(index);
@@ -591,7 +592,7 @@ impl Baboon {
                 format!("Removed {} from Favorites", tag_path::relative_tag_path(&relative_path));
         } else {
             favorites.folders.push(relative_path.clone());
-            self.model.kits[self.model.active].active_favorite_folders
+            std::sync::Arc::make_mut(&mut self.model.kits[self.model.active].active_favorite_folders)
                 .push(relative_path.clone());
             self.model.status =
                 format!("Added {} to Favorites", tag_path::relative_tag_path(&relative_path));
@@ -702,11 +703,14 @@ impl Baboon {
                 label,
                 open_in_new_tab,
             } => {
+                let kit = self.model.active_kit_id();
+                let browser_sort = self.model.prefs.browser_sort;
+                let search_scope = self.model.prefs.browser_search_scope;
                 let matching_key = if open_in_new_tab {
                     None
                 } else {
                     let base = folder_pane_key(&rel_path);
-                    let panes = &self.views[self.model.kits[self.model.active].id].browser.folder_browsers;
+                    let panes = &self.views[kit].browser.folder_browsers;
                     panes
                         .get(&base)
                         .filter(|pane| paths_match_case_insensitive(&pane.rel_path, &rel_path))
@@ -723,46 +727,20 @@ impl Baboon {
                 };
                 let key = matching_key.unwrap_or_else(|| {
                     let base = folder_pane_key(&rel_path);
-                    if !self.views[self.model.kits[self.model.active].id].browser.folder_browsers.contains_key(&base) {
+                    let panes = &self.views[kit].browser.folder_browsers;
+                    if !panes.contains_key(&base) {
                         return base;
                     }
                     (2..)
                         .map(|suffix| format!("{base}#{suffix}"))
-                        .find(|candidate| {
-                            !self.views[self.model.kits[self.model.active].id]
-                                .browser.folder_browsers
-                                .contains_key(candidate)
-                        })
+                        .find(|candidate| !panes.contains_key(candidate))
                         .expect("folder pane suffix space is unbounded")
                 });
-                self.views[self.model.kits[self.model.active].id]
+                self.views[kit]
                     .browser.folder_browsers
                     .entry(key.clone())
-                    .or_insert_with(|| FolderBrowserState {
-                        selection: BrowserSelection::default(),
-                        selected_tag: None,
-                        rel_path,
-                        label,
-                        filter: String::new(),
-                        mode: BrowserMode::Flat,
-                        sort: self.model.prefs.browser_sort,
-                        cached_generation: u64::MAX,
-                        cached_source_len: usize::MAX,
-                        tree: TagTree::default(),
-                        group_tree: TagTree::default(),
-                        group_tree_for: None,
-                        filter_cache: FilterCache::default(),
-                        date_cache: FolderDateCache::default(),
-                        table_layout: FolderTableLayout::default(),
-                        search_scope: self.model.prefs.browser_search_scope,
-                        assets_view: false,
-                        asset_bitmaps: true,
-                        asset_models: true,
-                        asset_cell_size: DEFAULT_CELL,
-                        keyword_terms: Vec::new(),
-                        search_folders: SearchFolders::default(),
-                        open_all: None,
-                        select_when_listed: None,
+                    .or_insert_with(|| {
+                        FolderBrowserState::new(rel_path, label, browser_sort, search_scope)
                     });
                 self.kit_and_view(self.model.active).open_tag_pane(&key);
             }
@@ -1018,10 +996,12 @@ impl Baboon {
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
             return;
         };
-        self.views[self.model.kits[self.model.active].id].navigation_hidden = false;
-        self.views[self.model.kits[self.model.active].id].browser.filter.clear();
-        self.views[self.model.kits[self.model.active].id].browser.keyword_terms.clear();
-        self.views[self.model.kits[self.model.active].id].browser.mode = BrowserMode::Folders;
+        let kit = self.model.active_kit_id();
+        self.views[kit].navigation_hidden = false;
+        let browser = &mut self.views[kit].browser;
+        browser.filter.clear();
+        browser.keyword_terms.clear();
+        browser.mode = BrowserMode::Folders;
         // An open tag comes to the front as well as being selected; one that is
         // not open is only revealed. Selecting a tag with no tab would leave
         // Save and Undo pointing at something the user cannot see.
@@ -1708,8 +1688,8 @@ mod tests {
     /// What one dispatch left behind beyond the app itself.
     struct Outcome {
         copied_text: String,
-        /// Whether a worker answered within a moment of the dispatch.
-        worker_answered: bool,
+        /// Whether the dispatch started a worker.
+        worker_started: bool,
     }
 
     type Setup = fn(&mut Baboon, &LooseKit);
@@ -1745,7 +1725,7 @@ mod tests {
     /// silently ahead of a native dialog.
     fn nothing_happened(app: &Baboon, _: &LooseKit, outcome: &Outcome) -> Result<(), String> {
         status_is(app, "Ready")?;
-        ensure(!outcome.worker_answered, "a worker was started")?;
+        ensure(!outcome.worker_started, "a worker was started")?;
         ensure(outcome.copied_text.is_empty(), "something was copied")?;
         ensure(
             app.dialogs.get::<RenameTagState>().is_none()
@@ -1802,7 +1782,7 @@ mod tests {
                     ensure(same_recent_path(&favorites[0].tags_root, &kit.root), "tags root")?;
                     ensure(favorites[0].folders == vec![tag_path::to_relative(FOLDER)], "folders")?;
                     ensure(
-                        app.model.kits[0].active_favorite_folders == vec![tag_path::to_relative(FOLDER)],
+                        *app.model.kits[0].active_favorite_folders == vec![tag_path::to_relative(FOLDER)],
                         "kit favorites",
                     )
                 },
@@ -1815,7 +1795,7 @@ mod tests {
                     let key = kit.key(MODEL);
                     ensure(app.model.kits[0].selected_key.as_deref() == Some(key.as_str()), "selected")?;
                     ensure(app.model.kits[0].open_tabs.contains(&key), "opened as a tab")?;
-                    ensure(outcome.worker_answered, "a load was started")?;
+                    ensure(outcome.worker_started, "a load was started")?;
                     status_is(app, &format!("Loading {MODEL}"))
                 },
             },
@@ -2030,7 +2010,7 @@ mod tests {
                 setup: |app, _| app.model.kits[0].source.as_mut().unwrap().entries.clear(),
                 check: |app, _, outcome| {
                     status_is(app, "Loaded the entire props folder for extraction")?;
-                    ensure(!outcome.worker_answered, "no scan was needed")?;
+                    ensure(!outcome.worker_started, "no scan was needed")?;
                     let entries = &app.model.kits[0].source.as_ref().unwrap().entries;
                     ensure(entries.len() == 3, format!("{} entries loaded", entries.len()))
                 },
@@ -2347,15 +2327,19 @@ mod tests {
         app.model.status = "Ready".to_owned();
         let mut action = Some((case.action)(kit));
         let ctx = egui::Context::default();
+        // Counted on this thread, which is the one the arm runs on: whether
+        // the arm started a worker, not whether one answered in time.
+        let spawned_before = crate::app::shell::worker::workers_spawned_on_this_thread();
         let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
             if let Some(action) = action.take() {
                 app.handle_browser_action(action, ui.ctx().clone())
             }
         });
-        let worker_answered = app.rx.recv_timeout(Duration::from_millis(150)).is_ok();
+        let worker_started =
+            crate::app::shell::worker::workers_spawned_on_this_thread() > spawned_before;
         let outcome = Outcome {
             copied_text: crate::app::copied_text(&output.platform_output),
-            worker_answered,
+            worker_started,
         };
         (case.check)(&app, kit, &outcome)
     }

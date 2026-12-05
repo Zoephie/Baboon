@@ -1070,8 +1070,13 @@ impl Dialog for ChimpSaveDialog {
                                 "Enter a file-safe mod name.",
                             );
                         }
-                        let existing =
-                            chimp_existing_triplet(&dialog.folder.join(format!("{stem}.utoc")));
+                        // Rechecked once a second, not stat'ed three times a frame.
+                        let utoc = dialog.folder.join(format!("{stem}.utoc"));
+                        let existing = crate::app::shell::frame::recheck_cached(
+                            ui.ctx(),
+                            ("chimp_existing_triplet", &utoc),
+                            || chimp_existing_triplet(&utoc),
+                        );
                         if !existing.is_empty() {
                             ui.colored_label(
                                 chimp_error_text(),

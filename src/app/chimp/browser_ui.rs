@@ -33,6 +33,34 @@ impl ChimpPackageActions {
     }
 }
 
+/// What a package's menu asked for, filled on the click.
+#[derive(Default)]
+struct ChimpPackageRequests {
+    texture: Option<String>,
+    mesh: Option<(String, ChimpMeshFormat)>,
+    level: Option<(String, ChimpLevelFormat)>,
+}
+
+/// The entries a package's context menu offers, as `actions` says. One body
+/// for every list that offers the menu, which opens it only when
+/// [`ChimpPackageActions::any`] says something here will be drawn.
+fn draw_chimp_package_menu(
+    ui: &mut Ui,
+    actions: ChimpPackageActions,
+    package: &str,
+    requests: &mut ChimpPackageRequests,
+) {
+    if actions.texture {
+        chimp_texture_export_menu(ui, package, &mut requests.texture);
+    }
+    if actions.mesh {
+        chimp_mesh_export_menu(ui, package, &mut requests.mesh);
+    }
+    if actions.level {
+        chimp_level_export_menu(ui, package, &mut requests.level);
+    }
+}
+
 /// Draw a kit's Chimp surface: its toolbar, the package browser, and the
 /// open packages or the mount's status.
 pub(in crate::app) fn draw_chimp_workspace(
@@ -44,9 +72,10 @@ pub(in crate::app) fn draw_chimp_workspace(
 ) {
     let kit = cx.model.kits[kit_index].id;
     chimp_workspace_toolbar(ui, |ui| {
-        let packages = cx.model.chimp_dirty_packages(kit_index);
+        // Asked per frame as a yes or no; the sorted list is built on the click.
+        let any_dirty = cx.model.kits[kit_index].chimp.documents.values().any(|document| document.dirty);
         let icon = button_icon_image(ui, ButtonIcon::Garbage, text_dark(), 16.0);
-        let response = ui.add_enabled(!packages.is_empty(), egui::Button::image(icon));
+        let response = ui.add_enabled(any_dirty, egui::Button::image(icon));
         if response
             .on_hover_text(
                 "Discard every modified Chimp package in this workspace and restore the original source data",
@@ -56,7 +85,7 @@ pub(in crate::app) fn draw_chimp_workspace(
         {
             cx.open_dialog(ChimpDiscardPrompt {
                 kit,
-                packages,
+                packages: cx.model.chimp_dirty_packages(kit_index),
                 pending_action: None,
                 error: None,
             });
@@ -273,13 +302,16 @@ fn draw_chimp_browser(ui: &mut Ui, cx: &Ctx, view: &mut ChimpView, kit_index: us
                 }
                 let response =
                     ui.selectable_label(selected.as_deref() == Some(&package.name), label);
+                // Formatted only while the tooltip shows, not per row per frame.
                 let response = if let Some(provider) = active {
-                    response.on_hover_text(format!(
-                        "{}\n{}\n{} provider(s)",
-                        package.name,
-                        world.containers()[provider.container].path.display(),
-                        package.providers.len()
-                    ))
+                    response.on_hover_ui(|ui| {
+                        ui.label(format!(
+                            "{}\n{}\n{} provider(s)",
+                            package.name,
+                            world.containers()[provider.container].path.display(),
+                            package.providers.len()
+                        ));
+                    })
                 } else {
                     response
                 };
@@ -291,15 +323,11 @@ fn draw_chimp_browser(ui: &mut Ui, cx: &Ctx, view: &mut ChimpView, kit_index: us
                 );
                 if actions.any() {
                     context_menu(&response, |ui| {
-                        if actions.texture {
-                            chimp_texture_export_menu(ui, &package.name, &mut extract_texture);
-                        }
-                        if actions.mesh {
-                            chimp_mesh_export_menu(ui, &package.name, &mut extract_mesh);
-                        }
-                        if actions.level {
-                            chimp_level_export_menu(ui, &package.name, &mut export_level);
-                        }
+                        let mut requests = ChimpPackageRequests::default();
+                        draw_chimp_package_menu(ui, actions, &package.name, &mut requests);
+                        extract_texture = requests.texture.or(extract_texture.take());
+                        extract_mesh = requests.mesh.or(extract_mesh.take());
+                        export_level = requests.level.or(export_level.take());
                     });
                 }
                 if response.clicked() {
@@ -361,27 +389,11 @@ fn draw_chimp_groups(ui: &mut Ui, cx: &Ctx, view: &ChimpView, world: &World, kit
                                 ChimpPackageActions::of(&package.name, Some(kind.as_str()));
                             if actions.any() {
                                 context_menu(&response, |ui| {
-                                    if actions.texture {
-                                        chimp_texture_export_menu(
-                                            ui,
-                                            &package.name,
-                                            &mut extract_texture,
-                                        );
-                                    }
-                                    if actions.mesh {
-                                        chimp_mesh_export_menu(
-                                            ui,
-                                            &package.name,
-                                            &mut extract_mesh,
-                                        );
-                                    }
-                                    if actions.level {
-                                        chimp_level_export_menu(
-                                            ui,
-                                            &package.name,
-                                            &mut export_level,
-                                        );
-                                    }
+                                    let mut requests = ChimpPackageRequests::default();
+                                    draw_chimp_package_menu(ui, actions, &package.name, &mut requests);
+                                    extract_texture = requests.texture.or(extract_texture.take());
+                                    extract_mesh = requests.mesh.or(extract_mesh.take());
+                                    export_level = requests.level.or(export_level.take());
                                 });
                             }
                             if response.clicked() {
@@ -580,12 +592,14 @@ fn draw_chimp_pak_files(ui: &mut Ui, view: &mut ChimpView, world: &World, kit: K
                 }
                 let response = ui.selectable_label(selected.as_deref() == Some(&file.path), label);
                 let response = if let Some(provider) = active {
-                    response.on_hover_text(format!(
-                        "{}\n{}\n{} provider(s)",
-                        file.path,
-                        world.pak_containers()[provider.container].path.display(),
-                        file.providers.len()
-                    ))
+                    response.on_hover_ui(|ui| {
+                        ui.label(format!(
+                            "{}\n{}\n{} provider(s)",
+                            file.path,
+                            world.pak_containers()[provider.container].path.display(),
+                            file.providers.len()
+                        ));
+                    })
                 } else {
                     response
                 };
@@ -758,26 +772,16 @@ fn draw_chimp_folder_node(
         let actions = ChimpPackageActions::of(&package.name, package_type);
         if actions.any() {
             context_menu(&response, |ui| {
-                if actions.texture {
-                    let mut request = None;
-                    chimp_texture_export_menu(ui, &package.name, &mut request);
-                    if let Some(name) = request {
-                        clicked = Some(ChimpTreeClick::ExtractTexture(name));
-                    }
+                let mut requests = ChimpPackageRequests::default();
+                draw_chimp_package_menu(ui, actions, &package.name, &mut requests);
+                if let Some(name) = requests.texture {
+                    clicked = Some(ChimpTreeClick::ExtractTexture(name));
                 }
-                if actions.mesh {
-                    let mut requested = None;
-                    chimp_mesh_export_menu(ui, &package.name, &mut requested);
-                    if let Some((package, format)) = requested {
-                        clicked = Some(ChimpTreeClick::ExtractMesh(package, format));
-                    }
+                if let Some((package, format)) = requests.mesh {
+                    clicked = Some(ChimpTreeClick::ExtractMesh(package, format));
                 }
-                if actions.level {
-                    let mut requested = None;
-                    chimp_level_export_menu(ui, &package.name, &mut requested);
-                    if let Some((package, format)) = requested {
-                        clicked = Some(ChimpTreeClick::ExportLevel(package, format));
-                    }
+                if let Some((package, format)) = requests.level {
+                    clicked = Some(ChimpTreeClick::ExportLevel(package, format));
                 }
             });
         }
@@ -948,7 +952,7 @@ mod tests {
     #[test]
     fn anything_the_menu_would_offer_opens_it() {
         // The invariant that keeps the guard and the contents from drifting:
-        // `any()` is true exactly when at least one entry would be drawn.
+        // `any()` is true exactly when the menu body draws an entry.
         for (package, kind) in [
             ("/Game/Levels/Halo1/Solo/C10/C10", Some("World")),
             ("/Game/Meshes/SM_Rock", Some("StaticMesh")),
@@ -962,10 +966,20 @@ mod tests {
             ("/Game/Misc/Thing", None),
         ] {
             let actions = ChimpPackageActions::of(package, kind);
+            let ctx = egui::Context::default();
+            let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    draw_chimp_package_menu(ui, actions, package, &mut ChimpPackageRequests::default());
+                });
+            });
+            let drew = output
+                .shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, egui::Shape::Text(_)));
             assert_eq!(
                 actions.any(),
-                actions.texture || actions.mesh || actions.level,
-                "{package} would draw entries into a menu that does not open"
+                drew,
+                "{package}: the menu opens exactly when its body has an entry to draw"
             );
         }
     }
@@ -1167,8 +1181,9 @@ mod tests {
     fn the_toolbar_discard_prompts_for_modified_packages() {
         let install = SyntheticInstall::new();
         let mut app = install.app_with_open(&[THING]);
-        // The toolbar is right-aligned on the first row.
-        let button = egui::pos2(VALUE_X - 4.0, 8.0 + 12.0);
+        // The toolbar is right-aligned on the first row, so its last button
+        // sits just inside the panel's right edge, whatever the screen width.
+        let button = egui::pos2(VALUE_X - 4.0, PANEL_MARGIN + 12.0);
         let mut frames = Frames::new();
         frames.frame(Vec::new(), &mut draw_workspace(&mut app));
         frames.click_at(button, &mut draw_workspace(&mut app));

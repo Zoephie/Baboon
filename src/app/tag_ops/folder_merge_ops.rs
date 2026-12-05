@@ -1538,7 +1538,7 @@ mod gone_subfolder_tests {
     /// whole, and not `a\part`, which stayed in part.
     #[test]
     fn a_partial_move_reports_the_folders_that_went_whole() {
-        let root = std::env::temp_dir().join(format!("baboon-gone-subfolders-{}", std::process::id()));
+        let root = crate::core::test_kits::unique_temp_path("gone-subfolders");
         let _ = std::fs::remove_dir_all(&root);
         let (source, target) = (root.join("a"), root.join("b").join("a"));
         for folder in [source.join("part"), target.join("part"), target.join("whole").join("deep")] {

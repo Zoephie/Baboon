@@ -718,13 +718,8 @@ mod tests {
             Some("bitmap"),
         );
 
-        let payload = DraggedTagRef {
-            group_tag: bitmap.group_tag,
-            input: entry_reference_input(&bitmap),
-            rel_path: entry_rel_path(&bitmap),
-            file_path: entry_loose_file(&bitmap),
-            kit: None,
-        };
+        // What the cell's drag carries: it builds its payload with this.
+        let payload = DraggedTagRef::from_entry(&bitmap, None);
 
         // `src/app/shader/editing/mod.rs` gates the drop on exactly this.
         assert_eq!(&payload.group_tag.to_be_bytes(), b"bitm");
@@ -859,15 +854,8 @@ mod tests {
     /// and unmodified. Everything used to be thrown away and decoded again.
     #[test]
     fn a_generation_bump_keeps_thumbnails_that_are_still_right() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-thumb-revalidate-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let guard = crate::core::test_kits::guarded_temp_dir("thumb-revalidate");
+        let root = guard.path().to_path_buf();
         let set_time = |path: &Path, seconds: u64| {
             std::fs::File::options()
                 .write(true)
@@ -900,7 +888,6 @@ mod tests {
         let listed = [key(&same), key(&changed), "ublock:0:pak.bitmap".to_owned()];
         cache.revalidate(|candidate| listed.iter().any(|key| key == candidate));
 
-        std::fs::remove_dir_all(&root).unwrap();
         assert!(cache.contains(&key(&same)), "unchanged: kept");
         assert!(
             !cache.contains(&key(&changed)),

@@ -3327,13 +3327,14 @@ mod tests {
     #[test]
     fn deleting_a_tag_moves_it_to_the_trash_and_forgets_it() {
         let kit = kit("refactor-delete");
-        // A leaf no other test deletes: the trash is shared by the test process
-        // and keyed by the second.
         let doomed = "objects\\props\\doomed_by_delete_test.model";
         kit.write_mcc("objects\\props\\doomed_by_delete_test", "model", |_| {});
         let bytes = fs::read(kit.path(doomed)).unwrap();
         let mut app = app();
         kit.install(&mut app);
+        // Recovered inside the fixture, which goes with it, rather than into
+        // the developer's own application-support folder.
+        let recovery = crate::app::tag_ops::scope_recovery_to(&mut app, 0, &kit.base);
         let key = kit.open(&mut app, doomed);
         let generation = app.model.kits[0].generation;
         app.toggle_favorite(&key);
@@ -3358,10 +3359,8 @@ mod tests {
         assert_eq!(fs::read(&destination).unwrap(), bytes, "moved, not destroyed");
         assert!(destination.ends_with(tag_path::to_relative(doomed)));
         assert!(
-            destination
-                .components()
-                .any(|part| part.as_os_str() == "halo3_mcc"),
-            "{}",
+            destination.starts_with(recovery.canonicalize().unwrap()),
+            "not in the kit's recovery folder: {}",
             destination.display()
         );
         assert!(app.model.entry_for_key(&key).is_none());
@@ -3370,16 +3369,5 @@ mod tests {
         assert_ne!(app.model.kits[0].generation, generation);
         assert!(app.dialogs.get::<DeleteConfirm>().is_none());
         assert!(!favourite(&app), "a deleted favourite is no longer listed");
-        // The whole batch, `<batch>/files/<relative>`, not only the file: it
-        // also holds a `recovery-info.json`, and lands in the shared trash.
-        let mut batch = destination.clone();
-        for _ in 0..tag_path::to_relative(doomed).components().count() + 1 {
-            batch.pop();
-        }
-        if batch.join("files").join(tag_path::to_relative(doomed)) == destination {
-            let _ = fs::remove_dir_all(&batch);
-        } else {
-            let _ = fs::remove_file(&destination);
-        }
     }
 }

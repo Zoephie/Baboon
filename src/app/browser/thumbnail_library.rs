@@ -676,11 +676,11 @@ pub(in crate::app) fn draw_folder_asset_grid(
                     for entry in visible.iter().skip(row * columns).take(columns) {
                         let cell_action = if Bitmaps::lists(entry) {
                             let wanted = &mut wanted_bitmaps;
-                            draw_thumbnail_entry(ui, bitmaps, entry, cell, wanted, Some(game))
+                            draw_thumbnail_entry(ui, bitmaps, entry, cell, wanted, CellKind::Mixed { game })
                                 .map(|action| (Bitmaps::LIBRARY, action))
                         } else {
                             let wanted = &mut wanted_models;
-                            draw_thumbnail_entry(ui, models, entry, cell, wanted, Some(game))
+                            draw_thumbnail_entry(ui, models, entry, cell, wanted, CellKind::Mixed { game })
                                 .map(|action| (Models::LIBRARY, action))
                         };
                         if cell_action.is_some() {
@@ -774,24 +774,37 @@ fn draw_thumbnail_cell<S: ThumbnailSource>(
     // Borrowed, not cloned: the cell only reads the library.
     let entry = library.entries.get(entry_index)?;
     let mut asked = Vec::new();
-    let action = draw_thumbnail_entry(ui, library, entry, cell, &mut asked, None);
+    let action = draw_thumbnail_entry(ui, library, entry, cell, &mut asked, CellKind::Library);
     if !asked.is_empty() {
         wanted.push(entry_index);
     }
     action
 }
 
-/// One cell for `entry`, from `library`'s caches. `type_badge` marks it with
-/// its group's icon in the kit's game, for a grid that mixes bitmaps and
-/// models.
+/// Which grid a cell is drawn in.
+#[derive(Clone, Copy)]
+enum CellKind {
+    /// A library tab's own grid: one group, no badge, no browser selection.
+    Library,
+    /// A folder tab's asset grid, which mixes bitmaps and models: each cell
+    /// is badged with its group's icon in the kit's game, and selects as a
+    /// browser row does.
+    Mixed { game: Option<GameId> },
+}
+
+/// One cell for `entry`, from `library`'s caches, in the grid `kind` names.
 fn draw_thumbnail_entry<S: ThumbnailSource>(
     ui: &mut Ui,
     library: &ThumbnailLibrary<S>,
     entry: &TagEntry,
     cell: f32,
     wanted: &mut Vec<String>,
-    type_badge: Option<Option<GameId>>,
+    kind: CellKind,
 ) -> Option<CellAction> {
+    let type_badge = match kind {
+        CellKind::Library => None,
+        CellKind::Mixed { game } => Some(game),
+    };
     // Borrowed: every visible cell runs this every frame.
     let (key, display_path) = (entry.key.as_str(), entry.display_path.as_str());
 
@@ -838,13 +851,10 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
     // Built when a drag starts, the only frame egui takes it: built every
     // frame, it was three paths for every visible cell.
     if response.drag_started() {
-        response.dnd_set_drag_payload(DraggedTagRef {
-            group_tag: entry.group_tag,
-            input: entry_reference_input(entry),
-            rel_path: entry_rel_path(entry),
-            file_path: entry_loose_file(entry),
-            kit: super::selection::drag_kit(ui),
-        });
+        response.dnd_set_drag_payload(DraggedTagRef::from_entry(
+            entry,
+            super::selection::drag_kit(ui),
+        ));
     }
     let (caption, hover_hint) = (S::caption(entry), S::hover_hint(entry));
     let preview_rect = egui::Rect::from_min_size(rect.min, Vec2::splat(cell));
@@ -1203,7 +1213,7 @@ mod tests {
                     ui.label("row");
                 }
                 let mut wanted = Vec::new();
-                let _ = draw_thumbnail_entry(ui, &library, &tag, MIN_CELL, &mut wanted, None);
+                let _ = draw_thumbnail_entry(ui, &library, &tag, MIN_CELL, &mut wanted, CellKind::Library);
                 expected = Some(ui.make_persistent_id((
                     <Bitmaps as ThumbnailSource>::ID_SALT,
                     &tag.key,
@@ -1340,22 +1350,7 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "mixed kit".to_owned(),
-            source: TagSource::LooseFolder {
-                root: PathBuf::from("<no kit root>"),
-                game: None,
-                definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: entries.clone().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: entries,
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: true,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::loose_for_test(PathBuf::from("<no kit root>"), entries)
         });
         app
     }
@@ -1421,7 +1416,7 @@ mod tests {
 
     /// Drawing a library queues thumbnail jobs for the cells it shows, bounded,
     /// and only for its own tags.
-    fn draws_and_queues_its_own<S: ThumbnailSource>(expected_suffix: &str) {
+    fn draws_and_queues_its_own<S: ThumbnailSource>(expected_suffixes: &[&str]) {
         let mut app = app_with_mixed_kit();
         let ctx = egui::Context::default();
         let input = egui::RawInput {
@@ -1447,19 +1442,22 @@ mod tests {
         assert!(!pending.is_empty(), "no thumbnail was asked for");
         assert!(pending.len() <= MAX_DECODES_IN_FLIGHT);
         assert!(
-            pending.iter().all(|key| key.ends_with(expected_suffix)),
+            pending
+                .iter()
+                .all(|key| expected_suffixes.iter().any(|suffix| key.ends_with(suffix))),
             "queued another library's tag: {pending:?}"
         );
     }
 
     #[test]
     fn the_bitmap_library_queues_bitmaps() {
-        draws_and_queues_its_own::<Bitmaps>(".bitmap");
+        draws_and_queues_its_own::<Bitmaps>(&[".bitmap"]);
     }
 
     #[test]
     fn the_model_library_queues_models() {
-        draws_and_queues_its_own::<Models>("model");
+        // Render geometry only: the `.model` wrapper also ends in "model".
+        draws_and_queues_its_own::<Models>(&[".render_model", ".gbxmodel"]);
     }
 
     /// How long egui may wait before the next frame, once the bitmap library has
@@ -1554,30 +1552,16 @@ mod tests {
 
     fn folder_pane() -> FolderBrowserState {
         FolderBrowserState {
-                        selection: BrowserSelection::default(),
-                        selected_tag: None,
-            rel_path: tag_path::to_relative(r"objects\brute"),
-            label: "brute".into(),
-            filter: String::new(),
             mode: BrowserMode::Folders,
-            sort: BrowserSort::Name,
             cached_generation: 0,
             cached_source_len: 0,
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            group_tree_for: None,
-            filter_cache: FilterCache::default(),
-            date_cache: FolderDateCache::default(),
-            table_layout: FolderTableLayout::default(),
-            search_scope: BrowserSearchScope::default(),
             assets_view: true,
-            asset_bitmaps: true,
-            asset_models: true,
-            asset_cell_size: DEFAULT_CELL,
-            keyword_terms: Vec::new(),
-            search_folders: SearchFolders::default(),
-            open_all: None,
-            select_when_listed: None,
+            ..FolderBrowserState::new(
+                tag_path::to_relative(r"objects\brute"),
+                "brute".into(),
+                BrowserSort::Name,
+                BrowserSearchScope::default(),
+            )
         }
     }
 
@@ -1671,22 +1655,7 @@ mod tests {
             let mut app = Baboon::for_test();
             app.install_loaded_source(LoadedSourceData {
                 label: "brute".to_owned(),
-                source: TagSource::LooseFolder {
-                    root: PathBuf::from("<no kit root>"),
-                    game: None,
-                    definitions_root: PathBuf::new(),
-                },
-                names: TagNameIndex::default(),
-                game: None,
-                entries: entries.clone().into(),
-                tree: TagTree::default(),
-                group_tree: TagTree::default(),
-                all_entries: entries.clone(),
-                reverse_dependencies: None,
-                initial_tag: None,
-                key_hints: Default::default(),
-                complete_scan: true,
-                chosen_kit_layout: None,
+                ..LoadedSourceData::loose_for_test(PathBuf::from("<no kit root>"), entries.clone())
             });
             let ctx = egui::Context::default();
             let mut pane = folder_pane();

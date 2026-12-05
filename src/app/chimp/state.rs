@@ -416,6 +416,20 @@ impl ChimpView {
         Arc::make_mut(&mut self.filtered_packages).clear();
         Arc::make_mut(&mut self.filtered_files).clear();
         self.filtered_groups.clear();
+        // Which containers' paths match, once per refresh: there are a few
+        // dozen containers and about a hundred thousand packages naming them.
+        let matching_containers: Vec<bool> = world
+            .containers()
+            .iter()
+            .map(|container| contains_ignore_ascii_case(&container.path.to_string_lossy(), &query))
+            .collect();
+        let matching_pak_containers: Vec<bool> = world
+            .pak_containers()
+            .iter()
+            .map(|container| contains_ignore_ascii_case(&container.path.to_string_lossy(), &query))
+            .collect();
+        let container_matches =
+            |matching: &[bool], container: usize| matching.get(container).copied().unwrap_or(false);
         Arc::make_mut(&mut self.filtered_packages).extend(
             world
                 .packages()
@@ -440,12 +454,7 @@ impl ChimpView {
                             || type_matches
                             || contains_ignore_ascii_case(&package.name, &query)
                             || package.providers.iter().any(|provider| {
-                                contains_ignore_ascii_case(
-                                    &world.containers()[provider.container]
-                                        .path
-                                        .to_string_lossy(),
-                                    &query,
-                                )
+                                container_matches(&matching_containers, provider.container)
                             }))
                 })
                 .map(|(index, _)| index),
@@ -468,12 +477,7 @@ impl ChimpView {
                         && (query.is_empty()
                             || contains_ignore_ascii_case(&file.path, &query)
                             || file.providers.iter().any(|provider| {
-                                contains_ignore_ascii_case(
-                                    &world.pak_containers()[provider.container]
-                                        .path
-                                        .to_string_lossy(),
-                                    &query,
-                                )
+                                container_matches(&matching_pak_containers, provider.container)
                             }))
                 })
                 .map(|(index, _)| index),
@@ -482,16 +486,19 @@ impl ChimpView {
         for &index in self.filtered_packages.iter() {
             self.content_tree
                 .insert_package(index, &world.packages()[index].name);
-            self.filtered_groups
-                .entry(
-                    self.package_types
-                        .get(index)
-                        .and_then(Option::as_deref)
-                        .unwrap_or("Unknown")
-                        .to_owned(),
-                )
-                .or_default()
-                .push(index);
+            let kind = self
+                .package_types
+                .get(index)
+                .and_then(Option::as_deref)
+                .unwrap_or("Unknown");
+            // Looked up before an owned key is made: a group exists after its
+            // first package, and the rest of a hundred thousand need no copy.
+            match self.filtered_groups.get_mut(kind) {
+                Some(group) => group.push(index),
+                None => {
+                    self.filtered_groups.insert(kind.to_owned(), vec![index]);
+                }
+            }
         }
         for &index in self.filtered_files.iter() {
             self.content_tree

@@ -66,10 +66,15 @@ impl Baboon {
                 "Build or discard modified Chimp packages before changing the USMAP.".to_owned();
             return;
         }
-        if let Err(error) = load_chimp_usmap(path.as_deref()) {
-            self.model.status = error;
-            return;
-        }
+        // Parsed here to keep the old path on a bad file; the parse is then
+        // handed to the first remount rather than thrown away and read again.
+        let mut parsed = match load_chimp_usmap(path.as_deref()) {
+            Ok(usmap) => Some(usmap),
+            Err(error) => {
+                self.model.status = error;
+                return;
+            }
+        };
 
         self.model.prefs.chimp_usmap_path = path;
         if let Some(settings) = self.dialogs.get_mut::<SettingsWindow>() {
@@ -95,7 +100,7 @@ impl Baboon {
             .collect();
         for &index in &remount {
             self.reset_chimp(index);
-            self.begin_chimp_mount(index, &ctx.clone());
+            self.begin_chimp_mount_with(index, &ctx.clone(), parsed.take());
         }
         self.model.status = match &self.model.prefs.chimp_usmap_path {
             Some(path) if remount.is_empty() => {
@@ -178,6 +183,12 @@ impl Baboon {
     }
 
     pub(in crate::app) fn begin_chimp_mount(&mut self, kit_index: usize, ctx: &egui::Context) {
+        self.begin_chimp_mount_with(kit_index, ctx, None);
+    }
+
+    /// [`Self::begin_chimp_mount`] with the mapping already parsed, when the
+    /// caller has it: a USMAP change parses it to check it before remounting.
+    fn begin_chimp_mount_with(&mut self, kit_index: usize, ctx: &egui::Context, parsed: Option<Usmap>) {
         if !self.model.prefs.enable_chimp {
             return;
         }
@@ -213,7 +224,10 @@ impl Baboon {
             ctx,
             move || {
                 let result = (|| {
-                    let usmap = load_chimp_usmap(usmap_path.as_deref())?;
+                    let usmap = match parsed {
+                        Some(usmap) => usmap,
+                        None => load_chimp_usmap(usmap_path.as_deref())?,
+                    };
                     // Keep startup to container discovery + the lightweight package
                     // index. Generated Blueprint schema recovery is intentionally
                     // lazy/future work; doing the whole corpus here would leave the

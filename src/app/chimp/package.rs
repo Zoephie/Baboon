@@ -1352,20 +1352,14 @@ mod tests {
     /// that swallowed unreadable packages would report the safe one.
     #[test]
     fn a_referrer_scan_keeps_what_it_could_not_rule_out_separate_from_what_it_cleared() {
-        let clean = ChimpReferrerScan {
-            referrers: Vec::new(),
-            scanned: 100,
-            unreadable: 0,
-        };
-        let partial = ChimpReferrerScan {
-            referrers: Vec::new(),
-            scanned: 100,
-            unreadable: 3,
-        };
-        // Both found nothing; only one of them looked everywhere.
-        assert!(clean.referrers.is_empty() && partial.referrers.is_empty());
-        assert_eq!(clean.unreadable, 0);
-        assert_ne!(partial.unreadable, 0);
+        let clean = scan_chimp_referrers(&SyntheticInstall::new().world, OTHER);
+        assert_eq!(clean.referrers, [THING]);
+        assert_eq!((clean.scanned, clean.unreadable), (1, 0));
+
+        let partial = scan_chimp_referrers(&SyntheticInstall::with_unreadable_package().world, OTHER);
+        assert_eq!(partial.referrers, [THING], "the readable referrer is still found");
+        assert_eq!(partial.scanned, 2);
+        assert_eq!(partial.unreadable, 1, "the junk package was cleared instead of reported");
     }
 
     #[test]

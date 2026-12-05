@@ -312,12 +312,13 @@ fn draw_chimp_header_sections(
                         pane.header_name_edit = Some(edit);
                     }
 
-                    let filter = pane.header_name_filter.trim().to_ascii_lowercase();
+                    // Matched without case already: no lowered copy needed.
+                    let filter = pane.header_name_filter.trim();
                     let rows: Vec<usize> = names
                         .iter()
                         .enumerate()
                         .filter(|(_, name)| {
-                            filter.is_empty() || contains_ignore_ascii_case(name, &filter)
+                            filter.is_empty() || contains_ignore_ascii_case(name, filter)
                         })
                         .map(|(index, _)| index)
                         .collect();
@@ -336,9 +337,11 @@ fn draw_chimp_header_sections(
                                 .num_columns(3)
                                 .spacing([14.0, 2.0])
                                 .show(ui, |ui| {
+                                    let unused = ChimpNameUsage::default();
                                     for &index in &rows[range] {
-                                        let usage =
-                                            usage.names.get(index).cloned().unwrap_or_default();
+                                        // Borrowed: a cloned usage carried its
+                                        // sites, per visible row per frame.
+                                        let usage = usage.names.get(index).unwrap_or(&unused);
                                         ui.label(
                                             RichText::new(format!("{index}"))
                                                 .color(subtle_dark())
@@ -354,14 +357,18 @@ fn draw_chimp_header_sections(
                                         // here — see `apply_chimp_name_rename`.
                                         // Shown as a plain label so there is no
                                         // affordance to reach for.
+                                        // The tooltip text is built only when
+                                        // it shows.
+                                        let tooltip = |ui: &mut Ui| {
+                                            ui.label(name_usage_tooltip(usage));
+                                        };
                                         if usage.is_package_identity {
-                                            ui.label(label)
-                                                .on_hover_text(name_usage_tooltip(&usage));
+                                            ui.label(label).on_hover_ui(tooltip);
                                         } else if ui
                                             .add(
                                                 egui::Label::new(label).sense(egui::Sense::click()),
                                             )
-                                            .on_hover_text(name_usage_tooltip(&usage))
+                                            .on_hover_ui(tooltip)
                                             .clicked()
                                         {
                                             *start = Some((index, names[index].clone()));

@@ -77,10 +77,10 @@ impl Baboon {
             dialog.error = Some("The workspace this tag was being created in is closed".to_owned());
             return false;
         }
-        // Campaign Evolved containers have no loose tags folder to write into —
         if self.refuse_read_only_edit(self.model.active) {
             return false;
         }
+        // Campaign Evolved containers have no loose tags folder to write into —
         // create the tag purely in memory and let Save / Export Mod write it.
         if self.model.current_source_is_container() {
             return self.create_new_container_tag(dialog);
@@ -1168,29 +1168,7 @@ mod tests {
     /// `open` open as a clean document.
     fn campaign_app(entries: Vec<TagEntry>, open: &TagEntry) -> Baboon {
         let mut app = Baboon::for_test();
-        let tree = crate::core::source::build_tree(&entries);
-        let group_tree = crate::core::source::build_group_tree(&entries);
-        app.install_loaded_source(LoadedSourceData {
-            label: "save as test containers".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/save-as-test/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
-                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: entries.into(),
-            tree,
-            group_tree,
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
-        });
+        app.install_loaded_source(crate::app::tag_ops::container_test_source("C:/save-as-test/Paks", entries));
         let group = open.group_name.clone().unwrap();
         app.model.kits[0]
             .parsed_tags
@@ -1511,17 +1489,13 @@ mod tests {
         );
     }
 
-    /// A mod without `_P` mounts at the same priority as the game's own
-    /// containers and loses, so it builds correctly and does nothing. Renaming
-    /// the default to something meaningful is exactly how it gets dropped --
-    /// which is how one was reported.
     /// A session written before the chosen folder was recorded holds the
     /// resolved `Paks` directory. Restoring from it put that directory back
     /// into the recents list on every launch, which is how "Paks" kept
     /// reappearing however often it was removed.
     #[test]
     fn a_paks_directory_walks_back_up_to_the_opened_folder() {
-        let root = std::env::temp_dir().join(format!("baboon-paks-{}", std::process::id()));
+        let root = crate::core::test_kits::unique_temp_path("paks");
         let paks = root.join("Meteorite").join("Content").join("Paks");
         std::fs::create_dir_all(&paks).unwrap();
         // `find_paks_dir` needs a container present to recognise the folder.
@@ -1568,9 +1542,7 @@ mod tests {
 
     /// A loose `game` editing kit in a fresh temporary folder, holding nothing.
     fn loose_kit(game: GameId) -> (Baboon, PathBuf) {
-        let root = std::env::temp_dir()
-            .join(format!("baboon-new-tag-{}", uuid::Uuid::new_v4()))
-            .join("tags");
+        let root = crate::core::test_kits::unique_temp_path("new-tag").join("tags");
         fs::create_dir_all(&root).unwrap();
         let mut app = Baboon::for_test();
         let source = crate::core::source::load_editing_kit_layout(
@@ -1643,7 +1615,9 @@ mod tests {
 
     #[test]
     fn typed_tag_paths_cannot_escape_the_tags_folder_or_name_a_folder() {
-        let root = std::env::temp_dir().join("baboon-new-tag-path-test").join("tags");
+        // Nothing is written here, but a path of its own keeps it apart from
+        // a parallel run all the same.
+        let root = crate::core::test_kits::unique_temp_path("new-tag-path").join("tags");
         for path in ["", "objects/", "objects/..", "../outside", "objects/../../outside",
             "C:/outside", "C:\\outside", "C:outside", "z:/outside", "/outside", "\\\\server\\share\\outside"] {
             assert!(new_tag_typed_output_path(&root, path, "scenery").is_err(), "{path}");

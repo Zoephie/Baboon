@@ -535,18 +535,23 @@ fn edit_chimp_fname(
     names: &mut blam_tags::iostore::package::name_map::FNameMap,
 ) -> bool {
     let draft_id = id.with("fname_draft");
-    let current = value.to_string();
-    let mut text = ui
-        .data(|data| data.get_temp::<String>(draft_id))
-        .unwrap_or_else(|| current.clone());
+    // One copy of the name per frame, for the box to edit; the draft, when
+    // there is one, already is that copy.
+    let draft = ui.data(|data| data.get_temp::<String>(draft_id));
+    let had_draft = draft.is_some();
+    let mut text = draft.unwrap_or_else(|| value.to_string());
     let response = ui.add(crate::app::ui_kit::singleline_text_edit(&mut text).id(id));
     if response.has_focus() {
         ui.data_mut(|data| data.insert_temp(draft_id, text));
         return false;
     }
-    ui.data_mut(|data| data.remove::<String>(draft_id));
+    if had_draft {
+        ui.data_mut(|data| data.remove::<String>(draft_id));
+    }
     let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
-    if !lost_focus_once(&response) || cancelled || text == current {
+    // Compared with the name only when the box has just been left, not on
+    // every frame it is drawn.
+    if !lost_focus_once(&response) || cancelled || text == value.to_string() {
         return false;
     }
     *value = blam_tags::iostore::object::edit::intern_name(names, &text);

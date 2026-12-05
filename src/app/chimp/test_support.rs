@@ -377,8 +377,22 @@ pub(super) struct SyntheticInstall {
     pub(super) world: Arc<World>,
 }
 
+/// The package [`SyntheticInstall::with_unreadable_package`] adds, whose bytes
+/// are not a package.
+pub(super) const BROKEN: &str = "/Game/Test/Broken";
+
 impl SyntheticInstall {
     pub(super) fn new() -> Self {
+        Self::build(false)
+    }
+
+    /// [`Self::new`] plus [`BROKEN`]: listed in the container like the others,
+    /// but its bytes are junk, so nothing can read its header.
+    pub(super) fn with_unreadable_package() -> Self {
+        Self::build(true)
+    }
+
+    fn build(with_broken: bool) -> Self {
         use blam_tags::iostore::container::writer::{
             CHUNK_TYPE_EXPORT_BUNDLE_DATA, OverrideContainerWriter, make_chunk_id,
         };
@@ -398,13 +412,23 @@ impl SyntheticInstall {
                 synthetic_thing_block(&usmap, FName::new(tag.index(), 0, "Rocket"))
             },
         );
-        let other = synthetic_package(&usmap, OTHER, "OtherThing", &[], |_| PropertyBlock {
+        let empty_block = |_: &mut FZenPackageHeader| PropertyBlock {
             entries: Vec::new(),
             layout: blam_tags::iostore::object::value::BlockLayout::Unversioned {
                 schema_len: SYNTHETIC_PROPERTIES.len() as u32,
                 leading_empty: 0,
             },
-        });
+        };
+        let other = synthetic_package(&usmap, OTHER, "OtherThing", &[], empty_block);
+        let mut packages = vec![(THING, thing), (OTHER, other)];
+        let mut files = vec!["Thing.uasset", "Other.uasset"];
+        if with_broken {
+            // A real store entry, so the container lists it, over bytes that
+            // are no package header.
+            let (_, store) = synthetic_package(&usmap, BROKEN, "BrokenThing", &[], empty_block);
+            packages.push((BROKEN, (vec![0xEE; 64], store)));
+            files.push("Broken.uasset");
+        }
 
         let root =
             std::env::temp_dir().join(format!("baboon-chimp-synthetic-{}", uuid::Uuid::new_v4()));
@@ -412,7 +436,7 @@ impl SyntheticInstall {
         fs::create_dir_all(&paks).expect("create the synthetic Paks folder");
         let utoc = paks.join("pakchunk0-Windows.utoc");
         let mut writer = OverrideContainerWriter::new("../../../");
-        for (name, (bytes, store)) in [(THING, thing), (OTHER, other)] {
+        for (name, (bytes, store)) in packages {
             let id = FPackageId::from_name(name);
             writer.add_package(
                 make_chunk_id(id.0, 0, CHUNK_TYPE_EXPORT_BUNDLE_DATA),
@@ -422,11 +446,7 @@ impl SyntheticInstall {
             );
         }
         writer.write(&utoc).expect("write the synthetic container");
-        add_synthetic_directory_index(
-            &utoc,
-            "../../../Meteorite/Content/Test/",
-            &["Thing.uasset", "Other.uasset"],
-        );
+        add_synthetic_directory_index(&utoc, "../../../Meteorite/Content/Test/", &files);
         let world = Arc::new(World::open(&root, usmap).expect("mount the synthetic install"));
         Self { root, world }
     }
@@ -573,9 +593,15 @@ pub(super) fn first_block(document: &ChimpDocument) -> &PropertyBlock {
         .expect("reflected")
 }
 
+/// The screen every [`Frames`] frame is drawn on.
+pub(super) const SCREEN: egui::Vec2 = egui::vec2(1600.0, 2400.0);
+
+/// The margin a default central panel keeps inside the screen.
+pub(super) const PANEL_MARGIN: f32 = 8.0;
+
 /// Just inside the right edge of a default central panel on a [`Frames`]
 /// screen: where a right-aligned value widget sits.
-pub(super) const VALUE_X: f32 = 1600.0 - 8.0 - 6.0;
+pub(super) const VALUE_X: f32 = SCREEN.x - PANEL_MARGIN - 6.0;
 
 /// Headless frames with a clock that advances and a pointer that moves the
 /// way a hand does: onto a target over several frames, so hover and hit
@@ -619,10 +645,7 @@ impl Frames {
         let output = crate::app::run_ui_test(
             &self.ctx,
             egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1600.0, 2400.0),
-                )),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
                 time: Some(self.time),
                 events,
                 ..Default::default()

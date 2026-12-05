@@ -1147,27 +1147,7 @@ mod tests {
             ..container_entry(0, "Meteorite/Content/Tags/objects/keep-biped.ubulk")
         };
         let entries = vec![entry, other.clone()];
-        kit.source = Some(LoadedSourceData {
-            label: "delete test".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/Game/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
-                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            tree: crate::core::source::build_tree(&entries),
-            group_tree: crate::core::source::build_group_tree(&entries),
-            entries: entries.into(),
-            all_entries: Vec::new(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
-        });
+        kit.source = Some(crate::app::tag_ops::container_test_source("C:/Game/Paks", entries));
         kit.selected_key = Some(key.clone());
         let generation_before = kit.generation;
 
@@ -1209,11 +1189,7 @@ mod tests {
 
     #[test]
     fn moving_a_deleted_tag_never_overwrites_what_is_already_there() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-delete-trash-{}-{}",
-            std::process::id(),
-            crate::core::recovery::now_secs()
-        ));
+        let root = crate::core::test_kits::unique_temp_dir("delete-trash");
         fs::create_dir_all(&root).unwrap();
         let source = root.join("tag.biped");
         let destination = root.join("moved.biped");
