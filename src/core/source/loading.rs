@@ -912,29 +912,9 @@ pub fn read_shipped_entry_bytes(source: &TagSource, entry: &TagEntry) -> Result<
 /// change about the game?" answer has to come from here, because [`read_entry`]
 /// deliberately reads what the *game* would load, mods included.
 pub fn read_shipped_entry(source: &TagSource, entry: &TagEntry) -> Result<Option<TagFile>> {
-    let (
-        TagEntryLocation::Container { rel_path, .. },
-        TagSource::IoStoreContainerSet {
-            containers,
-            shipped,
-            ..
-        },
-    ) = (&entry.location, source)
-    else {
+    let Some(bytes) = read_shipped_entry_bytes(source, entry)? else {
         return Ok(None);
     };
-    let Some(index) = shipped.container_for(rel_path) else {
-        return Ok(None);
-    };
-    let mounted = containers
-        .get(index)
-        .context("shipped container index out of range")?;
-    let bytes = mounted.archive.read(rel_path).map_err(|e| {
-        anyhow!(
-            "failed to read {rel_path} from {}: {e}",
-            mounted.chunk_label
-        )
-    })?;
     TagFile::read_from_bytes(&bytes)
         .map(Some)
         .map_err(|e| anyhow!("failed to parse {}: {e}", entry.display_path))
