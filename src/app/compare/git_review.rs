@@ -206,7 +206,9 @@ pub(in crate::app) struct GitReviewKit {
     definitions_root: PathBuf,
     game: Option<GameId>,
     /// The kit's tag types, which name references by their extension.
-    names: TagNameIndex,
+    /// Shared with the kit, so a job (a quiet refresh fires on every folder
+    /// watch or focus event) clones a refcount, not two maps of names.
+    names: std::sync::Arc<TagNameIndex>,
 }
 
 impl GitReviewKit {
@@ -869,7 +871,7 @@ mod tests {
             source_root: fixture.root.clone(),
             definitions_root: crate::core::bundled::locate_definitions_root(),
             game: Some(GameId::Halo3),
-            names: fixture.names(),
+            names: fixture.names().into(),
         }
     }
 
@@ -1444,7 +1446,7 @@ R100	tags/c.weapon	tags/d.weapon
             source_root,
             definitions_root: crate::core::bundled::locate_definitions_root(),
             game: GameId::from_id("halo3_mcc"),
-            names: TagNameIndex::default(),
+            names: Default::default(),
         }
     }
 

@@ -50,7 +50,7 @@ pub(in crate::app) struct Kit {
     /// This kit's tag-name index: the source's own names merged over the
     /// application defaults. Per-kit because group and field naming differs
     /// between games, and split view renders two kits in the same frame.
-    pub(in crate::app) names: TagNameIndex,
+    pub(in crate::app) names: Arc<TagNameIndex>,
 
     // --- Open documents ---
     /// Parsed documents keyed by the stable [`TagEntry::key`] identity.
@@ -146,7 +146,7 @@ impl Kit {
         Self {
             id,
             source: None,
-            names,
+            names: Arc::new(names),
             parsed_tags: HashMap::new(),
             loading_tags: HashSet::new(),
             disk: DiskWatch::default(),
@@ -493,7 +493,7 @@ impl Baboon {
             source: Some(source),
             generation,
             source_session,
-            names,
+            names: Arc::new(names),
             requested_path,
             profile,
             restore,
@@ -810,7 +810,7 @@ impl Model {
     /// that belongs to one kit and stays open while another is focused.
     /// `None` once the kit is closed.
     pub(in crate::app) fn names_of(&self, id: KitId) -> Option<&TagNameIndex> {
-        self.kit_index(id).map(|index| &self.kits[index].names)
+        self.kit_index(id).map(|index| &*self.kits[index].names)
     }
 
     /// Whether any kit holds unsaved edits.
