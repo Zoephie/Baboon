@@ -578,7 +578,7 @@ impl Dialog for ModExportDialog {
         static NO_NAMES: std::sync::LazyLock<TagNameIndex> =
             std::sync::LazyLock::new(TagNameIndex::default);
         let names: &TagNameIndex = kit_index
-            .map(|index| &cx.model.kits[index].names)
+            .map(|index| &*cx.model.kits[index].names)
             .unwrap_or(&*NO_NAMES);
         let game = kit_index
             .and_then(|index| cx.model.kits[index].source.as_ref())

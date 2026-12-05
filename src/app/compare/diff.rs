@@ -3,6 +3,7 @@
 //! Tag Compare, Mod Review and Git Review.
 
 use super::*;
+use blam_tags::TagFieldData;
 
 pub(in crate::app) fn diff_tags(
     a: &TagFile,
@@ -219,7 +220,6 @@ fn hash_struct(
             // These values are kept beside the struct, not in `raw()`: left
             // out, elements told apart only by a reference or a name hashed
             // alike and were paired with the wrong ones.
-            use blam_tags::TagFieldData;
             match field.value() {
                 Some(TagFieldData::TagReference(reference)) => match reference.group_tag_and_name {
                     Some((group, path)) => {
@@ -485,8 +485,8 @@ fn diff_structs(
         }
         let (side, other) = ("in this tag's layout", "not in the other tag's layout");
         out.push(TagFieldDiff {
-            path: append_field_path(path, field.name()),
-            base_path: in_base.then(|| append_field_path(base_path, field.name())),
+            path: append_field_path(path, &field.clean_name()),
+            base_path: in_base.then(|| append_field_path(base_path, &field.clean_name())),
             a: if in_base { side } else { other }.to_owned(),
             b: if in_base { other } else { side }.to_owned(),
         });
@@ -495,8 +495,8 @@ fn diff_structs(
         if out.len() > limit {
             return;
         }
-        let field_path = append_field_path(path, fa.name());
-        let base_field_path = append_field_path(base_path, fa.name());
+        let field_path = append_field_path(path, &fa.clean_name());
+        let base_field_path = append_field_path(base_path, &fa.clean_name());
         if let (Some(ba), Some(bb)) = (fa.as_block(), fb.as_block()) {
             let BlockPairs {
                 pairs,
@@ -644,9 +644,8 @@ fn diff_structs(
                 });
             }
         } else if let (Some(va), Some(vb)) = (fa.value(), fb.value()) {
-            let ta = crate::app::editor::fields::format_foundation_scalar_value(names, &va);
-            let tb = crate::app::editor::fields::format_foundation_scalar_value(names, &vb);
-            if ta != tb {
+            if stored_values_differ(&va, &vb) {
+                let (ta, tb) = changed_value_texts(names, &va, &vb);
                 out.push(TagFieldDiff {
                     path: field_path,
                     base_path: Some(base_field_path),
@@ -655,6 +654,49 @@ fn diff_structs(
                 });
             }
         }
+    }
+}
+
+/// Whether two decoded field values store different bits.
+///
+/// The display text can't decide this: an angle shows in degrees to six
+/// significant digits and a real folds `-0` into `0`, so a field can change
+/// in the tag and still read the same. `TagFieldData`'s `PartialEq` compares
+/// reals by value, which differs from the stored bits in exactly two places:
+/// `-0 == 0`, and a NaN is not equal to itself. Its `Debug` text prints every
+/// real so it reads back exactly, keeps the sign of zero and names a NaN, so
+/// comparing that settles both (NaN payloads aside, which no editor writes).
+pub(in crate::app) fn stored_values_differ(a: &TagFieldData, b: &TagFieldData) -> bool {
+    format!("{a:?}") != format!("{b:?}")
+}
+
+/// The two texts a changed value is shown with: as the field editor shows
+/// it, or, when that rounds both sides to the same text, the stored value
+/// read back exactly (an angle's radians), so a reported change never reads
+/// as no change.
+pub(in crate::app) fn changed_value_texts(
+    names: &TagNameIndex,
+    a: &TagFieldData,
+    b: &TagFieldData,
+) -> (String, String) {
+    let ta = crate::app::editor::fields::format_foundation_scalar_value(names, a);
+    let tb = crate::app::editor::fields::format_foundation_scalar_value(names, b);
+    if ta != tb {
+        return (ta, tb);
+    }
+    (exact_value_text(a), exact_value_text(b))
+}
+
+/// A value as stored, every digit kept: a real with Rust's round-trip
+/// formatting (an angle in radians, as the tag holds it), anything else as
+/// its decoded form.
+fn exact_value_text(value: &TagFieldData) -> String {
+    match value {
+        TagFieldData::Angle(radians) => format!("{radians:?} rad"),
+        TagFieldData::Real(real) | TagFieldData::RealSlider(real) | TagFieldData::RealFraction(real) => {
+            format!("{real:?}")
+        }
+        other => format!("{other:?}"),
     }
 }
 
@@ -694,8 +736,8 @@ fn dump_struct(
         if out.len() > limit {
             return;
         }
-        let field_path = append_field_path(path, field.name());
-        let base_field_path = base_path.map(|base| append_field_path(base, field.name()));
+        let field_path = append_field_path(path, &field.clean_name());
+        let base_field_path = base_path.map(|base| append_field_path(base, &field.clean_name()));
         if let Some(block) = field.as_block() {
             for i in 0..block.len() {
                 if let Some(element) = block.element(i) {
@@ -1388,5 +1430,66 @@ mod tests {
                 .all(|d| d.a.is_empty()),
             "an added element has no previous value: {diffs:?}"
         );
+    }
+
+    /// A change below what the editor's text shows is still a change: an
+    /// angle rounds to six significant digits in degrees, so two angles a
+    /// few hundred-millionths of a radian apart read the same, and a real
+    /// folds `-0` into `0`. The rows show the stored values instead.
+    #[test]
+    fn a_change_the_display_rounds_away_is_still_reported() {
+        let names = TagNameIndex::default();
+        let (a, b) = (TagFieldData::Angle(0.349_065_85), TagFieldData::Angle(0.349_065_88));
+        assert_eq!(
+            crate::app::editor::fields::format_foundation_scalar_value(&names, &a),
+            crate::app::editor::fields::format_foundation_scalar_value(&names, &b),
+            "the premise: both angles show the same text"
+        );
+        assert!(stored_values_differ(&a, &b));
+        let (ta, tb) = changed_value_texts(&names, &a, &b);
+        assert_ne!(ta, tb, "the texts must show the difference");
+        assert!(ta.ends_with(" rad"), "an angle's exact text is its stored radians: {ta}");
+
+        assert!(stored_values_differ(&TagFieldData::Real(0.0), &TagFieldData::Real(-0.0)));
+        let (ta, tb) = changed_value_texts(&names, &TagFieldData::Real(0.0), &TagFieldData::Real(-0.0));
+        assert_ne!(ta, tb);
+
+        // The same bits are no change, a NaN included, although a NaN is not
+        // equal to itself by value.
+        assert!(!stored_values_differ(&TagFieldData::Real(f32::NAN), &TagFieldData::Real(f32::NAN)));
+        assert!(!stored_values_differ(&TagFieldData::Angle(0.5), &TagFieldData::Angle(0.5)));
+        // A change the text shows keeps the editor's text.
+        let (ta, tb) = changed_value_texts(&names, &TagFieldData::ShortInteger(1), &TagFieldData::ShortInteger(2));
+        assert_eq!((ta.as_str(), tb.as_str()), ("1", "2"));
+    }
+
+    /// A diff row names a field the way the editor's tree does, by its clean
+    /// name. A layout name can keep markup (`scaled positioning&scaled
+    /// anchoring` holds an `&` display override), and Mod Review filters the
+    /// editor with the rows' paths: a raw name matched no editor path and the
+    /// changed field was hidden in its own section.
+    #[test]
+    fn a_diff_row_path_is_the_editors_path_for_a_field_with_markup() {
+        let names = TagNameIndex::default();
+        let definition = crate::core::test_kits::test_definition_path("halo3_mcc/gui_text_widget_definition.json");
+        let a = TagFile::new(&definition).unwrap();
+        let mut b = TagFile::new(&definition).unwrap();
+        b.root_mut()
+            .field_mut("scaled positioning")
+            .expect("the enum is in the layout")
+            .set(TagFieldData::ShortEnum { value: 1, name: None })
+            .unwrap();
+        let (rows, _) = diff_tags(&a, &b, &names, 5000);
+        let field = b.root().field("scaled positioning").unwrap();
+        assert!(field.name().contains('&'), "the premise: the layout name carries markup");
+        let editor_path = crate::app::editor::fields::strip_node_indices(
+            &crate::core::document::value::append_field_path_for("", &field),
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(),
+            vec![editor_path.as_str()],
+            "one row, at the editor's path"
+        );
+        assert_eq!(rows[0].base_path.as_deref(), Some(editor_path.as_str()));
     }
 }

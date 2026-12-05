@@ -406,7 +406,7 @@ impl Baboon {
             .source
             .as_ref()
             .map(|source| source.names.clone())
-            .unwrap_or_else(|| self.model.kits[kit].names.clone());
+            .unwrap_or_else(|| TagNameIndex::clone(&self.model.kits[kit].names));
         let saved_paths = self.model.prefs.editing_kit_favorites[index].tags.clone();
         let saved_folders = self.model.prefs.editing_kit_favorites[index].folders.clone();
         let mut missing = Vec::new();

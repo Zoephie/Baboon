@@ -535,6 +535,17 @@ impl<'n> Builder<'n> {
         }
     }
 
+    /// Two values that store different bits, as the diff shows them: a
+    /// reference by its path, anything else by [`changed_value_texts`], which
+    /// keeps every digit when the editor's rounding would show both the same.
+    fn changed_values(&self, before: TagFieldData, after: TagFieldData) -> (DiffValue, DiffValue) {
+        if matches!(before, TagFieldData::TagReference(_)) || matches!(after, TagFieldData::TagReference(_)) {
+            return (self.value_of(before), self.value_of(after));
+        }
+        let (before, after) = changed_value_texts(self.names, &before, &after);
+        (DiffValue::Text(before), DiffValue::Text(after))
+    }
+
     fn entry_side(&self, element: Option<TagStruct<'_>>, index: usize) -> EntrySide {
         EntrySide {
             index,
@@ -700,17 +711,18 @@ impl<'n> Builder<'n> {
                             flags,
                         }));
                     }
-                } else {
-                    let (va, vb) = (self.value_of(va), self.value_of(vb));
-                    if va != vb {
-                        self.change();
-                        out.push(DiffNode::Field(DiffField {
-                            label: label(),
-                            before: Some(va),
-                            after: Some(vb),
-                            flags: Vec::new(),
-                        }));
-                    }
+                } else if stored_values_differ(&va, &vb) {
+                    // Decided on the stored values, not the text: an angle
+                    // shows rounded to six digits, and a change below that
+                    // is still a change.
+                    self.change();
+                    let (before, after) = self.changed_values(va, vb);
+                    out.push(DiffNode::Field(DiffField {
+                        label: label(),
+                        before: Some(before),
+                        after: Some(after),
+                        flags: Vec::new(),
+                    }));
                 }
             }
         }

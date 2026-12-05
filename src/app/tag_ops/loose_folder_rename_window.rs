@@ -27,9 +27,12 @@ impl Dialog for LooseFolderRenameState {
                 Vec::new()
             }
         };
-        // Every tag in the folder gets a new path; scripts may name them.
-        let prefix = format!("{}{}", tag_path::relative_tag_path(&self.rel_path), tag_path::SEPARATOR).to_ascii_lowercase();
+        // Every tag in the folder gets a new path; scripts may name them. The
+        // closure runs only when the check starts, so the prefix is spelled
+        // there rather than every frame.
+        let rel_path = &self.rel_path;
         let scripts = super::script_fixes::ScriptCheck::rows_for(&mut self.scripts, cx, self.kit, |entries| {
+            let prefix = format!("{}{}", tag_path::relative_tag_path(rel_path), tag_path::SEPARATOR).to_ascii_lowercase();
             crate::core::script_paths::ScriptChanges::renaming(
                 entries
                     .iter()
@@ -37,7 +40,7 @@ impl Dialog for LooseFolderRenameState {
                     .map(|entry| (entry.display_path.as_str(), None)),
             )
         });
-        let state = &mut *self;
+        // Field by field, beside the rows that borrow the referrers.
         egui::Window::new("Rename Folder")
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("loose_folder_rename"))
@@ -47,25 +50,25 @@ impl Dialog for LooseFolderRenameState {
             .default_width(window_width(ctx, 480.0))
             .resizable(false)
             .show(ctx, |ui| {
-                let before = state.name_input.clone();
+                let before = self.name_input.clone();
                 response = draw_single_rename(cx, ui, &mut open, SingleRename {
-                    input: &mut state.name_input,
-                    focus: &mut state.focus_input,
+                    input: &mut self.name_input,
+                    focus: &mut self.focus_input,
                     field_id: egui::Id::unique("loose_folder_rename_name"),
-                    current: &state.old_name,
-                    location: tag_path::join(&state.parent_display, &state.old_name),
+                    current: &self.old_name,
+                    location: tag_path::join(&self.parent_display, &self.old_name).into(),
                     extension: None,
                     icon: RowIcon::Folder,
                     game,
                     noun: "Folder names",
-                    error: state.error.as_deref(),
+                    error: self.error.as_deref(),
                     notes: None,
                     references: Some((rows, notes)),
                     scripts,
                     apply_hover: "Rename the folder on disk and fix every reference",
                 });
-                if state.name_input != before {
-                    state.error = None;
+                if self.name_input != before {
+                    self.error = None;
                 }
             });
         // Left open for the apply, which closes it once it succeeds.
