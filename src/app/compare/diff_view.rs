@@ -321,7 +321,6 @@ fn paint_entry_label(
 
 /// Paint `text` in `rect`, cut to fit, and say whether it was cut. Paths keep
 /// their end, the file name; everything else keeps its start.
-#[allow(clippy::too_many_arguments)]
 fn paint_fitted(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -842,17 +841,23 @@ fn sides<'a>(swapped: bool, before: &'a str, after: &'a str) -> (&'a str, &'a st
 }
 
 /// Draw the comparison, filling the space below it (or up to `max_height`).
-#[allow(clippy::too_many_arguments)]
+/// What a diff calls its two sides, in its column headers.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct DiffLabels<'a> {
+    pub(in crate::app) before: &'a str,
+    pub(in crate::app) after: &'a str,
+}
+
 pub(in crate::app) fn draw_diff(
     ui: &mut Ui,
     results: &TagDiffResults,
     view: &mut DiffViewState,
-    before_label: &str,
-    after_label: &str,
+    labels: DiffLabels<'_>,
     game: Option<GameId>,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     max_height: Option<f32>,
 ) {
+    let DiffLabels { before: before_label, after: after_label } = labels;
     let tree = &*results.tree;
     let swapped = view.swapped;
     view.follow(tree);

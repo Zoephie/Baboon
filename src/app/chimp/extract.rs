@@ -1299,10 +1299,7 @@ fn write_chimp_texture_preview_files(
                     }
                     ChimpTextureFormat::Tiff | ChimpTextureFormat::Png => write_flat_block(
                         layer,
-                        blocks_x,
-                        blocks_y,
-                        block_x,
-                        block_y,
+                        TextureBlock { blocks_x, blocks_y, block_x, block_y },
                         format,
                         &mut decoded_levels,
                         &path,
@@ -1361,17 +1358,24 @@ fn block_base_level(
 }
 
 /// Write one UDIM block of one layer as a single flat RGBA8 image.
-#[allow(clippy::too_many_arguments)]
-fn write_flat_block(
-    layer: &blam_tags::iostore::asset::texture2d::TextureLayerSurfaces,
+/// One block of a texture split into a `blocks_x` by `blocks_y` grid
+/// (a virtual texture's UDIM tiles), at column `block_x`, row `block_y`.
+#[derive(Clone, Copy)]
+struct TextureBlock {
     blocks_x: u32,
     blocks_y: u32,
     block_x: u32,
     block_y: u32,
+}
+
+fn write_flat_block(
+    layer: &blam_tags::iostore::asset::texture2d::TextureLayerSurfaces,
+    block: TextureBlock,
     format: ChimpTextureFormat,
     decoded_levels: &mut HashMap<usize, Vec<u8>>,
     path: &Path,
 ) -> Result<(), String> {
+    let TextureBlock { blocks_x, blocks_y, block_x, block_y } = block;
     let level = block_base_level(layer, blocks_x, blocks_y, block_x, block_y)
         .ok_or_else(|| "no mip covers this block".to_owned())?;
     let surface = &layer.mips[level];

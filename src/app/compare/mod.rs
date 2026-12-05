@@ -19,7 +19,7 @@ pub(in crate::app) use diff::*;
 pub(in crate::app) mod structured;
 pub(in crate::app) use structured::*;
 pub(in crate::app) mod diff_view;
-pub(in crate::app) use diff_view::{diff_menu, diff_summary, draw_diff};
+pub(in crate::app) use diff_view::{diff_menu, diff_summary, draw_diff, DiffLabels};
 pub(in crate::app) mod state;
 pub(in crate::app) use state::*;
 
