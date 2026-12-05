@@ -442,6 +442,23 @@ mod tests {
         assert!(picks.contains(&15) && picks.contains(&0), "{picks:?}");
     }
 
+    /// Picked at random, a trigger past 16 effects still uses each of the
+    /// first 16 once before any again.
+    #[test]
+    fn random_picks_past_sixteen_effects_use_each_of_the_first_sixteen_in_turn() {
+        let effects = (0..17).map(|index| ([1, 1], Some(index))).collect();
+        let weapon = rifle(effects, true);
+        let mut shots = CeWeaponShots::default();
+        let picks: Vec<_> = (0..48)
+            .map(|shot| shots.fire(&weapon, 0, 1.0, shot as f32).unwrap())
+            .collect();
+        for round in picks.chunks(16) {
+            let mut sorted = round.to_vec();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..16).collect::<Vec<_>>(), "{picks:?}");
+        }
+    }
+
     /// Shot-count bounds further apart than an `i16` holds halfway still give
     /// a count inside them.
     #[test]
