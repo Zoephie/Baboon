@@ -372,7 +372,7 @@ impl Baboon {
             ctx.data_mut(|data| data.insert_temp(registered, true));
             ctx.on_begin_pass(
                 "window_header_moves",
-                std::sync::Arc::new(|ui: &mut egui::Ui| crate::app::search::find_window::keep_windows_to_header_drags(ui.ctx())),
+                std::sync::Arc::new(|ui: &mut egui::Ui| crate::app::ui_kit::window_header::keep_windows_to_header_drags(ui.ctx())),
             );
         }
         install_focus_outlines(ctx);
