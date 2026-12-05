@@ -3,10 +3,10 @@
 use super::*;
 
 fn foundation_function_row(
-    ui: &mut Ui, meta: &FieldDisplayMeta, depth: usize, contents: impl FnOnce(&mut Ui),
+    ui: &mut Ui, meta: &FieldDisplayMeta, contents: impl FnOnce(&mut Ui),
 ) {
     if stacked_field_row(ui) {
-        foundation_field_row(ui, meta, depth, contents);
+        foundation_field_row(ui, meta, contents);
     } else {
         ui.horizontal_top(|ui| {
             foundation_label_cell(ui, &meta.label, meta.help.as_deref());
@@ -49,7 +49,7 @@ pub(in crate::app) fn draw_foundation_function_row_for_field(
         let Ok(function) = blam_tags::TagFunction::parse(bytes) else {
             return false;
         };
-        draw_foundation_function_row_contents(ui, meta, &function, depth, path, edit);
+        draw_foundation_function_row_contents(ui, meta, &function, path, edit);
         true
     })
 }
@@ -97,7 +97,6 @@ fn draw_foundation_function_row_contents(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
     function: &TagFunction,
-    depth: usize,
     path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
@@ -107,7 +106,7 @@ fn draw_foundation_function_row_contents(
         draw_function_under_labels(ui, ("function", path), view, edit.can_edit(meta), edit);
         return;
     }
-    foundation_function_row(ui, meta, depth, |ui| {
+    foundation_function_row(ui, meta, |ui| {
         crate::app::ScrollArea::horizontal().id_salt(("function_surface", path))
             .auto_shrink([false, true]).show(ui, |ui| {
             Frame::NONE
@@ -268,7 +267,7 @@ fn draw_foundation_wrapped_function_row(
     );
     let id_source = ("wrapped_function_row", data_path_id(&view).to_owned());
     draw_function_row_unless_offscreen(ui, id_source, key, |ui| {
-        draw_foundation_wrapped_function_row_contents(ui, label, view, depth, edit);
+        draw_foundation_wrapped_function_row_contents(ui, label, view, edit);
         true
     });
 }
@@ -277,7 +276,6 @@ fn draw_foundation_wrapped_function_row_contents(
     ui: &mut Ui,
     label: &str,
     view: FunctionView,
-    depth: usize,
     edit: &mut FieldEditContext<'_>,
 ) {
     // A Halo 2 HUD effect's Scale, Theta or Offset sits under its section's heading.
@@ -287,7 +285,7 @@ fn draw_foundation_wrapped_function_row_contents(
         return;
     }
     let meta = field_display_meta(label);
-    foundation_function_row(ui, &meta, depth, |ui| {
+    foundation_function_row(ui, &meta, |ui| {
         crate::app::ScrollArea::horizontal().id_salt(("wrapped_function_surface", data_path_id(&view)))
             .auto_shrink([false, true]).show(ui, |ui| {
             Frame::NONE
@@ -856,7 +854,7 @@ mod tests {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1800.0, 1000.0))),
                 ..Default::default()
             }, |ui| with_test_edit_context(|edit| {
-                draw_foundation_wrapped_function_row_contents(ui, "default function", view.clone(), 0, edit);
+                draw_foundation_wrapped_function_row_contents(ui, "default function", view.clone(), edit);
             }));
             assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == summary)));
             let plot = output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -934,7 +932,7 @@ mod tests {
                     events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1100.0, 1000.0))), ..Default::default()
                 }, |ui| with_test_edit_context(|edit| {
                     edit.game = Some(game);
-                    draw_foundation_wrapped_function_row_contents(ui, "default function", view.clone(), 0, edit);
+                    draw_foundation_wrapped_function_row_contents(ui, "default function", view.clone(), edit);
                     assert!(edit.function_request.is_none());
                     assert!(edit.h2_shader_param_ops.is_empty());
                     pending.extend(edit.pending.iter().cloned());
@@ -1959,7 +1957,7 @@ mod tests {
                                         key,
                                         |ui| {
                                             draw_foundation_function_row_contents(
-                                                ui, &meta, function, 0, &path, edit,
+                                                ui, &meta, function, &path, edit,
                                             );
                                             true
                                         },

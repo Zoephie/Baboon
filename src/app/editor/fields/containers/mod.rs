@@ -717,7 +717,7 @@ pub(in crate::app) fn draw_field(
             edit,
         );
     } else {
-        draw_foundation_text_row(ui, field.name(), "unavailable", field.type_name(), depth);
+        draw_foundation_text_row(ui, field.name(), "unavailable", field.type_name());
     }
 }
 

@@ -307,7 +307,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     edit: &mut FieldEditContext<'_>,
     value_width: f32,
 ) {
-    let FieldRow { meta, depth, path } = row;
+    let FieldRow { meta, depth: _, path } = row;
     let suffix = "tag reference";
     let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("tag_ref", &buffer_key));
@@ -365,7 +365,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     // and the box takes what its buttons leave of the row.
     let bare = meta.label.is_empty();
     let stacked = bare || stacked_field_row(ui);
-    let row_response = foundation_field_row(ui, meta, depth, |ui| {
+    let row_response = foundation_field_row(ui, meta, |ui| {
             let value_width = if stacked {
                 let caption = if bare { 0.0 } else { foundation_caption_space(ui, suffix) };
                 (ui.available_size_before_wrap().x - 4.0 * (ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x)
