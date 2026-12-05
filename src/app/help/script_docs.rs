@@ -283,18 +283,87 @@ fn query_detail(
 ) -> Result<Option<ScriptDocDetail>, String> {
     match category {
         ScriptDocCategory::Functions => {
-            let mut statement = connection.prepare("SELECT return_type,signature,description,network_safe FROM functions WHERE game_id=?1 AND name=?2 ORDER BY source_order").map_err(|error| error.to_string())?;
-            let overloads = statement.query_map(params![game,key], |row| Ok(FunctionOverload { return_type: row.get(0)?, signature: row.get(1)?, description: row.get(2)?, network_safe: row.get(3)? })).map_err(|error| error.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|error| error.to_string())?;
-            if overloads.is_empty() { return Ok(None); }
-            let mut statement = connection.prepare("SELECT source_file,source_line,code FROM examples WHERE game_id=?1 AND function_name=?2 ORDER BY source_file,source_line LIMIT 3").map_err(|error| error.to_string())?;
-            let examples = statement.query_map(params![game,key], |row| Ok(ScriptExample { source_file: row.get(0)?, source_line: row.get(1)?, code: row.get(2)? })).map_err(|error| error.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|error| error.to_string())?;
+            let mut statement = connection
+                .prepare(
+                    "SELECT return_type,signature,description,network_safe FROM functions \
+                     WHERE game_id=?1 AND name=?2 ORDER BY source_order",
+                )
+                .map_err(|error| error.to_string())?;
+            let overloads = statement
+                .query_map(params![game, key], |row| {
+                    Ok(FunctionOverload {
+                        return_type: row.get(0)?,
+                        signature: row.get(1)?,
+                        description: row.get(2)?,
+                        network_safe: row.get(3)?,
+                    })
+                })
+                .map_err(|error| error.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?;
+            if overloads.is_empty() {
+                return Ok(None);
+            }
+            let mut statement = connection
+                .prepare(
+                    "SELECT source_file,source_line,code FROM examples \
+                     WHERE game_id=?1 AND function_name=?2 ORDER BY source_file,source_line LIMIT 3",
+                )
+                .map_err(|error| error.to_string())?;
+            let examples = statement
+                .query_map(params![game, key], |row| {
+                    Ok(ScriptExample {
+                        source_file: row.get(0)?,
+                        source_line: row.get(1)?,
+                        code: row.get(2)?,
+                    })
+                })
+                .map_err(|error| error.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?;
             Ok(Some(ScriptDocDetail::Function { name: key.to_owned(), overloads, examples }))
         }
-        ScriptDocCategory::Globals => connection.query_row("SELECT name,value_type,signature,description FROM globals WHERE game_id=?1 AND name=?2", params![game,key], |row| Ok(ScriptDocDetail::Global { name: row.get(0)?, value_type: row.get(1)?, signature: row.get(2)?, description: row.get(3)? })).optional().map_err(|error| error.to_string()),
+        ScriptDocCategory::Globals => connection
+            .query_row(
+                "SELECT name,value_type,signature,description FROM globals \
+                 WHERE game_id=?1 AND name=?2",
+                params![game, key],
+                |row| {
+                    Ok(ScriptDocDetail::Global {
+                        name: row.get(0)?,
+                        value_type: row.get(1)?,
+                        signature: row.get(2)?,
+                        description: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|error| error.to_string()),
         ScriptDocCategory::Types => {
-            let mut statement = connection.prepare("SELECT role,symbol_name,signature FROM type_usages WHERE game_id=?1 AND type_name=?2 ORDER BY role,symbol_name COLLATE NOCASE LIMIT ?3").map_err(|error| error.to_string())?;
-            let usages = statement.query_map(params![game,key,TYPE_USAGE_LIMIT], |row| Ok(TypeUsage { role: row.get(0)?, symbol_name: row.get(1)?, signature: row.get(2)? })).map_err(|error| error.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|error| error.to_string())?;
-            let total = connection.query_row("SELECT COUNT(*) FROM type_usages WHERE game_id=?1 AND type_name=?2", params![game,key], |row| row.get(0)).map_err(|error| error.to_string())?;
+            let mut statement = connection
+                .prepare(
+                    "SELECT role,symbol_name,signature FROM type_usages \
+                     WHERE game_id=?1 AND type_name=?2 ORDER BY role,symbol_name COLLATE NOCASE LIMIT ?3",
+                )
+                .map_err(|error| error.to_string())?;
+            let usages = statement
+                .query_map(params![game, key, TYPE_USAGE_LIMIT], |row| {
+                    Ok(TypeUsage {
+                        role: row.get(0)?,
+                        symbol_name: row.get(1)?,
+                        signature: row.get(2)?,
+                    })
+                })
+                .map_err(|error| error.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?;
+            let total = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM type_usages WHERE game_id=?1 AND type_name=?2",
+                    params![game, key],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
             Ok(Some(ScriptDocDetail::Type { name: key.to_owned(), usages, total }))
         }
     }

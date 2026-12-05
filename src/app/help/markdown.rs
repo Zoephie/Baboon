@@ -51,7 +51,10 @@ pub(super) fn draw(ui: &mut Ui, source: &str) {
                     Frame::NONE.fill(ui.visuals().code_bg_color).inner_margin(8).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let mut example = if strings {
-                            crate::app::editor::string_list::highlighted_example(text.trim_end_matches('\n'), &TextStyle::Monospace.resolve(ui.style()))
+                            crate::app::editor::string_list::highlighted_example(
+                                text.trim_end_matches('\n'),
+                                &TextStyle::Monospace.resolve(ui.style()),
+                            )
                         } else {
                             let mut example = egui::text::LayoutJob::default();
                             append(ui, &mut example, RichText::new(text.trim_end_matches('\n')).monospace().color(text_dark()));
@@ -72,7 +75,9 @@ pub(super) fn draw(ui: &mut Ui, source: &str) {
                 else { rich = rich.color(text_dark()); }
                 if emphasis > 0 { rich = rich.italics(); }
                 if strike > 0 { rich = rich.strikethrough(); }
-                if let Some(level) = heading { rich = rich.size((20.0 - f32::from(level) * 1.5).max(14.0)).color(foundation_blue()); }
+                if let Some(level) = heading {
+                    rich = rich.size((20.0 - f32::from(level) * 1.5).max(14.0)).color(foundation_blue());
+                }
                 append(ui, &mut job, rich);
             }
             Event::SoftBreak => append(ui, &mut job, RichText::new(" ")),
@@ -119,14 +124,21 @@ mod tests {
     #[test]
     fn markdown_renders_emphasis_lists_headings_and_literal_code() {
         for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
-            let jobs = rendered("## Heading\n\n**Bold** and *italic* with `&a_button`.\n\n- First\n- Second\n\n1. Start\n2. Finish", visuals, 520.0);
+            let jobs = rendered(
+                "## Heading\n\n**Bold** and *italic* with `&a_button`.\n\n- First\n- Second\n\n1. Start\n2. Finish",
+                visuals,
+                520.0,
+            );
             let text = jobs.iter().map(|job| job.text.as_str()).collect::<Vec<_>>().join("\n");
             assert!(text.contains("Heading") && !text.contains("##"));
             assert!(text.contains("Bold and italic with &a_button."));
             assert!(text.contains("• First") && text.contains("• Second"));
             assert!(text.contains("1. Start") && text.contains("2. Finish"));
             assert!(jobs.iter().flat_map(|job| &job.sections).any(|section| section.format.italics));
-            assert!(jobs.iter().flat_map(|job| &job.sections).any(|section| section.format.font_id.family == egui::FontFamily::Monospace));
+            assert!(jobs
+                .iter()
+                .flat_map(|job| &job.sections)
+                .any(|section| section.format.font_id.family == egui::FontFamily::Monospace));
             let plain = jobs.iter().find(|job| job.text.starts_with("Bold")).unwrap();
             assert_ne!(plain.sections[0].format.color, plain.sections[1].format.color, "strong text uses native egui emphasis");
         }
@@ -145,7 +157,12 @@ mod tests {
             let job = jobs.iter().find(|job| job.text.contains("&a_button")).unwrap();
             let colour = |token: &str| {
                 let start = job.text.find(token).unwrap();
-                job.sections.iter().find(|section| section.byte_range.start.0 <= start && start < section.byte_range.end.0).unwrap().format.color
+                job.sections
+                    .iter()
+                    .find(|section| section.byte_range.start.0 <= start && start < section.byte_range.end.0)
+                    .unwrap()
+                    .format
+                    .color
             };
             assert_eq!(colour("&a_button"), foundation_blue());
             assert_eq!(colour("&U+E453"), good_news());
@@ -164,7 +181,13 @@ mod tests {
             assert!(jobs.iter().all(|job| job.wrap.max_width.is_finite()));
         }
         let HelpDocsState::Loaded(docs) = HelpDocsState::load() else { panic!("packaged documentation must load"); };
-        let section = docs.tab("doc").unwrap().sections.iter().find(|section| section.title == STRING_EDITOR_HELP_SECTION).unwrap();
+        let section = docs
+            .tab("doc")
+            .unwrap()
+            .sections
+            .iter()
+            .find(|section| section.title == STRING_EDITOR_HELP_SECTION)
+            .unwrap();
         assert!(matches!(&section.blocks[0], HelpDocBlock::Markdown { text, .. } if text.contains("## Reading string text")));
     }
 }

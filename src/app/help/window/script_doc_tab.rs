@@ -193,7 +193,10 @@ pub(super) fn draw_script_doc_detail(ui: &mut Ui, detail: &ScriptDocDetail) {
             ui.label(RichText::new("Examples").color(foundation_blue()).strong());
             if examples.is_empty() {
                 ui.label(
-                    RichText::new("No matching usage was found in the supplied HSC examples. Use the documented signature above as syntax.")
+                    RichText::new(
+                        "No matching usage was found in the supplied HSC examples. Use the \
+                         documented signature above as syntax.",
+                    )
                         .color(subtle_dark()),
                 );
             } else {
