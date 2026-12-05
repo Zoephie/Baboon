@@ -42,22 +42,16 @@ pub(super) fn set_function_exclusion_bounds(
     if editor.function().as_blob().is_none() || !min.is_finite() || !max.is_finite() {
         return false;
     }
-    let mut bytes = editor.to_bytes();
     let min = min.clamp(0.0, 1.0);
     let max = max.clamp(min, 1.0);
-    bytes[20..24].copy_from_slice(&min.to_le_bytes());
-    bytes[24..28].copy_from_slice(&max.to_le_bytes());
-    let Ok(draft) = TagFunctionEditor::parse(&bytes) else {
-        return false;
-    };
-    let changed = bytes != editor.to_bytes();
-    *editor = draft;
-    changed
+    let before = editor.to_bytes();
+    editor.set_exclusion_bounds(min, max).is_ok() && editor.to_bytes() != before
 }
 
-/// Toggle the wrapper without rebuilding the authored primary graph. The
-/// engine supplies the default second graph; existing compact/editor bytes
-/// are retained verbatim, including variable-length multipart compacts.
+/// Toggle the wrapper without rebuilding the authored primary graph: the
+/// engine keeps graph 0 (and an optimized function stays optimized) and
+/// supplies the default second graph. A cyclic function's new second graph
+/// ends where it starts, which is the editor's own rule.
 pub(in crate::app) fn set_function_ranged(editor: &mut TagFunctionEditor, ranged: bool) -> bool {
     if editor.is_ranged() == ranged {
         return false;
@@ -66,105 +60,19 @@ pub(in crate::app) fn set_function_ranged(editor: &mut TagFunctionEditor, ranged
     if draft.set_ranged(ranged).is_err() {
         return false;
     }
-    if editor.function().as_h2().is_some()
-        || matches!(
-            editor.function_type(),
-            FunctionType::Constant | FunctionType::Identity
-        )
-    {
-        *editor = draft;
-        return true;
-    }
-    let source = editor.to_bytes();
-    let defaults = draft.to_bytes();
-    if source[0] != defaults[0] {
-        return false;
-    }
-    let total = i32::from_le_bytes(source[28..32].try_into().unwrap());
-    let Ok(total) = usize::try_from(total) else {
-        return false;
-    };
-    let first = if !editor.is_ranged() {
-        total
-    } else if editor.function_type() == FunctionType::MultiSpline {
-        let Some(count_bytes) = source.get(32..36) else {
-            return false;
-        };
-        let count = i32::from_le_bytes(count_bytes.try_into().unwrap());
-        if !(1..=4).contains(&count) {
-            return false;
-        }
-        let mut offset = 4;
-        for _ in 0..count {
-            offset += match source.get(32 + offset) {
-                Some(4) => 16,
-                Some(7) => 24,
-                Some(10) => 36,
-                _ => return false,
-            };
-        }
-        offset
-    } else {
-        total / 2
-    };
-    let Some(primary) = source.get(32..32 + first) else {
-        return false;
-    };
-    let Some(trailer) = source.get(32 + total..) else {
-        return false;
-    };
-    let primary_trailer = if editor.is_ranged() {
-        &trailer[..trailer.len() / 2]
-    } else {
-        trailer
-    };
-    let default_total = i32::from_le_bytes(defaults[28..32].try_into().unwrap());
-    let Ok(default_total) = usize::try_from(default_total) else {
-        return false;
-    };
-    let secondary_size = if ranged { default_total / 2 } else { 0 };
-    let Some(secondary) = defaults.get(32 + secondary_size..32 + secondary_size * 2) else {
-        return false;
-    };
-    let mut bytes = source[..32].to_vec();
-    if ranged {
-        bytes[1] |= FunctionFlags::RANGE;
-    } else {
-        bytes[1] &= !FunctionFlags::RANGE;
-    }
-    bytes[28..32].copy_from_slice(&((first + secondary.len()) as i32).to_le_bytes());
-    bytes.extend_from_slice(primary);
-    bytes.extend_from_slice(secondary);
-    if !primary_trailer.is_empty() {
-        bytes[1] &= !FunctionFlags::OPTIMIZED;
-        bytes.extend_from_slice(primary_trailer);
-        if ranged {
-            let Some(default_trailer) = defaults.get(32 + default_total..) else {
-                return false;
-            };
-            bytes.extend_from_slice(&default_trailer[default_trailer.len() / 2..]);
-        }
-    } else {
-        bytes[1] |= FunctionFlags::OPTIMIZED;
-    }
-    let Ok(mut rebuilt) = TagFunctionEditor::parse(&bytes) else {
-        return false;
-    };
     if ranged
-        && rebuilt.is_cyclic()
-        && let Some(count) = rebuilt.curve_control_point_count(1)
+        && draft.function().as_h2().is_none()
+        && draft.is_cyclic()
+        && let Some(count) = draft.curve_control_point_count(1)
         && count >= 2
     {
-        let (_, y) = rebuilt.curve_control_point(1, 0).unwrap();
-        let (x, _) = rebuilt.curve_control_point(1, count - 1).unwrap();
-        if rebuilt
-            .set_curve_control_point(1, count - 1, (x, y))
-            .is_err()
-        {
+        let (_, y) = draft.curve_control_point(1, 0).unwrap();
+        let (x, _) = draft.curve_control_point(1, count - 1).unwrap();
+        if draft.set_curve_control_point(1, count - 1, (x, y)).is_err() {
             return false;
         }
     }
-    *editor = rebuilt;
+    *editor = draft;
     true
 }
 
