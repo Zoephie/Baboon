@@ -803,11 +803,21 @@ pub(super) fn validate_chimp_property_block(
     usmap: &Usmap,
     resolver: Option<&dyn blam_tags::iostore::object::archive::PackageResolver>,
 ) -> Result<(), String> {
+    // Flattened once, when the first slotted entry needs it, rather than once
+    // per entry.
+    let mut schema = None;
     for entry in &block.entries {
         let Some(slot) = entry.slot else {
             continue;
         };
-        let ty = property_type_for_slot_with(class, slot, usmap, resolver)
+        let flat = match &mut schema {
+            Some(flat) => flat,
+            empty => empty.insert(
+                blam_tags::iostore::object::edit::schema_slots(class, usmap, resolver)
+                    .map_err(|error| error.to_string())?,
+            ),
+        };
+        let ty = blam_tags::iostore::object::edit::slot_type(class, flat, slot)
             .map_err(|error| error.to_string())?;
         validate_value_for_type(&ty, &entry.value)
             .map_err(|error| format!("{}: {error}", entry.name))?;
