@@ -176,7 +176,7 @@ pub(super) fn h2_apply_standard_field_widget(field: &TagField<'_>, row: &mut Sha
                 .and_then(|index| usize::try_from(index).ok())
                 .and_then(|index| options.get(index).cloned())
                 .unwrap_or_else(|| edit.current.clone());
-            edit.kind = ShaderRowEditKind::Enum(options);
+            edit.kind = ShaderRowEditKind::Enum(options.into());
         }
         Some(blam_tags::TagOptions::Flags(options)) => {
             edit.kind = ShaderRowEditKind::Flags(schema_flag_labels(&options));

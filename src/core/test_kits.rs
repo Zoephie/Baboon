@@ -40,6 +40,27 @@ pub(crate) fn kit_tags(game: GameId) -> PathBuf {
     }
 }
 
+/// A kit-gated test's skip when `path` is missing: panics when `var` is set,
+/// because a missing file under a kit (or install) that is there means the
+/// test's path resolution broke, and a skip would make the test vacuous.
+pub(crate) fn skip_missing(var: &str, path: &Path) {
+    assert!(
+        std::env::var_os(var).is_none(),
+        "{var} is set but {} is missing",
+        path.display()
+    );
+    eprintln!("skip: {} missing (set {var})", path.display());
+}
+
+/// [`skip_missing`] for a path under the editing kit of the game with id
+/// `game` (`halo3_mcc`).
+pub(crate) fn skip_missing_kit_file(game: &str, path: &Path) {
+    match GameId::from_id(game).and_then(kit_var) {
+        Some(var) => skip_missing(var, path),
+        None => eprintln!("skip {game}: {} missing (no editing kit)", path.display()),
+    }
+}
+
 /// A Halo: Combat Evolved (MCC) editing kit's `tags` folder.
 pub(crate) fn hceek_tags() -> PathBuf {
     kit_tags(GameId::HaloCe)
@@ -140,6 +161,20 @@ pub(crate) struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
     pub(crate) fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for TempDirGuard {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDirGuard {
+    fn as_ref(&self) -> &Path {
         &self.0
     }
 }

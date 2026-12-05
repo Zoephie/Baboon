@@ -387,12 +387,15 @@ const BITMAP_FLAG_SHARPEN: i16 = 0x20;
 const BITMAP_FLAG_COMPARISON: i16 = 0x20;
 
 /// The comparison functions by stored index, named as the engine names them.
-fn bitmap_comparison_option_labels() -> Vec<String> {
+fn bitmap_comparison_option_labels() -> Arc<[String]> {
     use blam_tags::render_method::BitmapComparisonFunction;
-    (0..)
-        .map_while(BitmapComparisonFunction::from_index)
-        .map(|function| <&'static str>::from(function).to_owned())
-        .collect()
+    static LABELS: std::sync::LazyLock<Arc<[String]>> = std::sync::LazyLock::new(|| {
+        (0..)
+            .map_while(BitmapComparisonFunction::from_index)
+            .map(|function| <&'static str>::from(function).to_owned())
+            .collect()
+    });
+    LABELS.clone()
 }
 
 /// Whether the shader's `parameters` elements have a field named `field`.
@@ -742,11 +745,11 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
     let name = &parameter.parameter_name;
     // The option's own game's names: the lists differ by game, and a Reach
     // shader's filter 9 is a texture-array mode, not Halo 3's comparison one.
-    let own_or = |names: &[String], fallback: fn() -> Vec<String>| {
+    let own_or = |names: &[String], fallback: fn() -> Arc<[String]>| -> Arc<[String]> {
         if names.is_empty() {
             fallback()
         } else {
-            names.to_vec()
+            names.into()
         }
     };
     let filter_opts = own_or(&option.filter_mode_names, bitmap_filter_option_labels);
@@ -1512,7 +1515,7 @@ pub(in crate::app) fn shader_enum_value_row(
     label: String,
     default: String,
     current: i64,
-    options: Vec<String>,
+    options: Arc<[String]>,
     path: String,
 ) -> ShaderGridRow {
     let shown = usize::try_from(current)
@@ -1532,7 +1535,10 @@ pub(in crate::app) fn shader_enum_value_row(
 }
 
 /// Sampler-state filter modes (Guerilla `off_14143B738` order).
-pub(in crate::app) fn bitmap_filter_option_labels() -> Vec<String> {
+///
+/// Built once and shared by every row that offers them.
+pub(in crate::app) fn bitmap_filter_option_labels() -> Arc<[String]> {
+    static LABELS: std::sync::LazyLock<Arc<[String]>> = std::sync::LazyLock::new(|| {
     [
         "trilinear",
         "point",
@@ -1548,14 +1554,16 @@ pub(in crate::app) fn bitmap_filter_option_labels() -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect()
+    });
+    LABELS.clone()
 }
 
 /// Sampler-state address/wrap modes (Guerilla `off_14143B858` order).
-pub(in crate::app) fn bitmap_address_option_labels() -> Vec<String> {
-    ["wrap", "clamp", "mirror", "black border"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
+pub(in crate::app) fn bitmap_address_option_labels() -> Arc<[String]> {
+    static LABELS: std::sync::LazyLock<Arc<[String]>> = std::sync::LazyLock::new(|| {
+        ["wrap", "clamp", "mirror", "black border"].iter().map(|s| s.to_string()).collect()
+    });
+    LABELS.clone()
 }
 
 /// [`RenderMethodBitmapExternMode`] as the grid spells it.
@@ -1585,14 +1593,17 @@ fn bitmap_extern_mode_label(mode: blam_tags::render_method::RenderMethodBitmapEx
 /// any name wrote a number with a different meaning (the audit's WP06b-01). The
 /// source-extern list itself is gone with this: nothing else ever read it, and if a
 /// row needs it, `RenderMethodExtern` carries a name for every variant.
-pub(in crate::app) fn bitmap_extern_mode_option_labels() -> Vec<String> {
-    std::iter::once("nothing".to_owned())
-        .chain(
-            (1..=i128::from(i16::MAX))
-                .filter_map(blam_tags::render_method::RenderMethodBitmapExternMode::from_index)
-                .map(|mode| bitmap_extern_mode_label(mode).to_owned()),
-        )
-        .collect()
+pub(in crate::app) fn bitmap_extern_mode_option_labels() -> Arc<[String]> {
+    static LABELS: std::sync::LazyLock<Arc<[String]>> = std::sync::LazyLock::new(|| {
+        std::iter::once("nothing".to_owned())
+            .chain(
+                (1..=i128::from(i16::MAX))
+                    .filter_map(blam_tags::render_method::RenderMethodBitmapExternMode::from_index)
+                    .map(|mode| bitmap_extern_mode_label(mode).to_owned()),
+            )
+            .collect()
+    });
+    LABELS.clone()
 }
 
 fn shader_sampler_raw_index(tag: &TagFile, edit_prefix: &str, param_index: Option<usize>, field: &str) -> Option<i16> {
@@ -1609,7 +1620,7 @@ pub(in crate::app) fn shader_sampler_enum_row(
     label: String,
     default_index: i16,
     current_index: i16,
-    options: Vec<String>,
+    options: Arc<[String]>,
     edit_prefix: &str,
     param_index: Option<usize>,
     field: &str,
@@ -1913,9 +1924,9 @@ mod tests {
     #[test]
     fn an_enum_value_naming_no_option_shows_as_its_number() {
         let options = vec!["first".to_owned(), "second".to_owned()];
-        let none = shader_enum_value_row("e".to_owned(), String::new(), -1, options.clone(), String::new());
+        let none = shader_enum_value_row("e".to_owned(), String::new(), -1, options.clone().into(), String::new());
         assert_eq!(none.value_cell.text, shader_option_value_row(String::new(), String::new(), "-1".to_owned()).value_cell.text);
-        let second = shader_enum_value_row("e".to_owned(), String::new(), 1, options, String::new());
+        let second = shader_enum_value_row("e".to_owned(), String::new(), 1, options.into(), String::new());
         assert_eq!(second.value_cell.text, shader_option_value_row(String::new(), String::new(), "second".to_owned()).value_cell.text);
     }
 
@@ -2193,7 +2204,7 @@ mod tests {
             _ => panic!("the extern mode row is an enum dropdown"),
         };
         assert_eq!(
-            options,
+            &options[..],
             &[
                 "nothing",
                 "texture camera",

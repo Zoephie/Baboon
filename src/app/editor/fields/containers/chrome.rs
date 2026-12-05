@@ -577,8 +577,8 @@ pub(in crate::app) fn draw_foundation_bar(
 ) {
     draw_foundation_collapsing_header(
             ui,
-            &title.clone(),
-            ("foundation_bar", title, depth),
+            &title,
+            ("foundation_bar", &title, depth),
             HeaderStyle {
                 default_open,
                 open_override: None,

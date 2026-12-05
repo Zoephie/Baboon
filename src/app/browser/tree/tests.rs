@@ -5,7 +5,6 @@ use crate::app::browser::BrowserSort;
 use crate::app::browser::{collect_bitmap_keys, tag_json_relative_path};
 use crate::core::source::{TagEntry, TagEntryLocation, TagTree};
 use eframe::egui;
-use std::time::Instant;
 
 /// Every piece of text a frame painted, in paint order.
 pub(super) fn painted_texts(output: &egui::FullOutput) -> Vec<String> {
@@ -937,7 +936,7 @@ fn nested_chevron_center_matches_parent_icon_guide() {
 /// over only when there is no full index; handed nothing, it is left alone.
 #[test]
 fn expanding_a_lazy_folder_leaves_a_full_index_group_tree_alone() {
-    let root = crate::core::test_kits::unique_temp_dir("baboon-lazy-groups");
+    let root = crate::core::test_kits::guarded_temp_dir("baboon-lazy-groups");
     std::fs::create_dir_all(root.join("empty_folder")).unwrap();
     let full_index = vec![TagEntry {
         key: "objects/characters/masterchief/masterchief.biped".to_owned(),
@@ -992,7 +991,6 @@ fn expanding_a_lazy_folder_leaves_a_full_index_group_tree_alone() {
         1,
         "not handed over, the full-index tree keeps its groups"
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// A folder tab draws the lazy tree too, so a subfolder's menu there offers
@@ -2450,14 +2448,7 @@ fn an_expanded_tree_lays_out_only_the_rows_it_shows() {
     let mut browser = Browser::new(true);
     for offset in OFFSETS {
         browser.scrolled(offset);
-        let start = Instant::now();
         let frame = browser.scrolled(offset);
-        let elapsed = start.elapsed();
-        eprintln!(
-            "offset {offset}: {} rows laid out, {} visible, in {elapsed:?}",
-            frame.laid_out,
-            frame.visible.len()
-        );
         assert!(
             frame.laid_out <= frame.visible.len() + 16,
             "offset {offset}: laid out {} rows to show {}",

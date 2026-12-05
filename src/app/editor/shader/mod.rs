@@ -152,7 +152,8 @@ pub(in crate::app) enum ShaderRowEditKind {
         create: Option<ShaderParamCreateTarget>,
     },
     /// Index-valued dropdown over the given option labels.
-    Enum(Vec<String>),
+    /// Shared, so the sampler rows of every bitmap hold one list.
+    Enum(Arc<[String]>),
     /// Bitmask rendered as labelled checkboxes.
     Flags(Vec<String>),
     /// Animated parameter that is currently a constant function: shows as an
@@ -299,6 +300,20 @@ pub(in crate::app) struct ShaderEditorModel {
     /// grid keeps a strip for the mark. Worked out once when the model is
     /// built (the model is remembered per revision), not every frame.
     has_template_marks: bool,
+    /// The fixed rows above and between the sections, built with the model.
+    header: ShaderHeaderRows,
+}
+
+/// [`ShaderEditorModel`]'s fixed rows (see `shader_header_rows`).
+#[derive(Default)]
+pub(in crate::app) struct ShaderHeaderRows {
+    materials: Vec<ShaderGridRow>,
+    /// The `definition` row, without (index 0) and with (1) its expert-mode edit.
+    definition: [Option<ShaderGridRow>; 2],
+    /// The `shader template` row, likewise.
+    template: [Option<ShaderGridRow>; 2],
+    /// Each section's "selected option" row, by section index.
+    option_rows: Vec<Option<ShaderGridRow>>,
 }
 
 /// The 7 shader types that carry a `global material type` row (the first 8
@@ -312,9 +327,11 @@ pub(in crate::app) fn shader_type_has_material_row(group_tag: u32) -> bool {
 }
 
 impl ShaderEditorModel {
-    /// The finished model with [`Self::has_template_marks`] filled in.
+    /// The finished model with [`Self::has_template_marks`] and its fixed
+    /// header rows filled in.
     fn with_template_marks(mut self) -> Self {
         self.has_template_marks = self.any_template_marks();
+        self.header = widgets::shader_header_rows(&self);
         self
     }
 
@@ -428,7 +445,7 @@ pub(in crate::app) fn build_shader_editor_model(
         TemplateLink::None
     };
     let template = link.template();
-    let template_method = template.map(|template| &template.method);
+    let template_method = template.map(|template| template.method());
     let authoring_locks = has_template_fields
         && render_method.is_template
         && tag.root().field_path(&append_field_path(&edit_prefix, "locked options")).is_some();
@@ -579,7 +596,7 @@ pub(in crate::app) fn build_shader_editor_model(
         "Sort layer".to_owned(),
         "normal".to_owned(),
         sort_layer_index as i64,
-        sort_layer_options,
+        sort_layer_options.into(),
         sort_layer_path,
     );
 
@@ -641,16 +658,34 @@ pub(in crate::app) fn build_shader_editor_model(
     let mode_names = rmop_cache.values().flatten()
         .find(|option| !option.filter_mode_names.is_empty() || !option.address_mode_names.is_empty())
         .cloned();
-    let mut unused_parameters = if options_loaded { unused_render_method_parameters(tag, &render_method, &edit_prefix, &active_names, mode_names.as_deref()) } else { Vec::new() };
+    let mut unused_parameters = if options_loaded {
+        unused_render_method_parameters(tag, &render_method, &edit_prefix, &active_names, mode_names.as_deref())
+    } else {
+        Vec::new()
+    };
     place_unused_parameters_in_categories(source, &definition, rmop_cache, &mut unused_parameters);
     for (index, category) in definition.categories.iter().enumerate() {
         let title = category.category_name.to_ascii_uppercase();
         if unused_parameters.iter().any(|parameter| parameter.category.as_ref() == Some(&title)) && !sections.iter().any(|section| section.title == title) {
             let selected = categories[index].selected_option();
-            sections.push(ShaderEditorSection { title, option_name: category.options.get(selected).map(|option| option.option_name.clone()).unwrap_or_default(), rows: Vec::new(), expert_only: Vec::new() });
+            let option_name = category
+                .options
+                .get(selected)
+                .map(|option| option.option_name.clone())
+                .unwrap_or_default();
+            sections.push(ShaderEditorSection { title, option_name, rows: Vec::new(), expert_only: Vec::new() });
         }
     }
-    sections.sort_by_key(|section| definition.categories.iter().position(|category| category.category_name.to_ascii_uppercase() == section.title).unwrap_or(usize::MAX));
+    // Sections follow the definition's category order; the titles are
+    // upper-cased once here, not inside the comparator.
+    let category_titles: Vec<String> = definition
+        .categories
+        .iter()
+        .map(|category| category.category_name.to_ascii_uppercase())
+        .collect();
+    sections.sort_by_key(|section| {
+        category_titles.iter().position(|title| *title == section.title).unwrap_or(usize::MAX)
+    });
     Some(ShaderEditorModel {
         has_material_row: shader_type_has_material_row(group_tag),
         materials,
@@ -672,6 +707,7 @@ pub(in crate::app) fn build_shader_editor_model(
         custom_fog_setting_index,
         sort_layer,
         has_template_marks: false,
+        header: ShaderHeaderRows::default(),
     }
     .with_template_marks())
 }

@@ -229,6 +229,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
         custom_fog_setting_index: empty_shader_grid_row(),
         sort_layer: empty_shader_grid_row(),
         has_template_marks: false,
+        header: ShaderHeaderRows::default(),
     }
     .with_template_marks())
 }
@@ -817,7 +818,7 @@ fn property_rows(root: &TagStruct<'_>, docs: Option<&crate::app::help::DefDocs>)
                 // A value that didn't read names no option; -1 shows that
                 // rather than option 0's name.
                 let current = current.unwrap_or(-1);
-                rows.push(without_default(shader_enum_value_row(clean_field_name(name), String::new(), current, options, path)));
+                rows.push(without_default(shader_enum_value_row(clean_field_name(name), String::new(), current, options.into(), path)));
             }
             Some(blam_tags::TagOptions::Flags(options)) => {
                 // The stored mask, unnamed bits included: a click writes

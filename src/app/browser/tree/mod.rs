@@ -1483,7 +1483,7 @@ pub(in crate::app) fn draw_entry_in(
             .then(|| bitmap_hover_texture(ui, entry))
             .flatten()
         {
-            Some(Some(texture)) => {
+            Some(CachedThumbnail::Ready(texture)) => {
                 paint_bitmap_hover_preview(ui, &response, &texture, hover_label)
             }
             // Keep the path tooltip while the preview is loading, and for

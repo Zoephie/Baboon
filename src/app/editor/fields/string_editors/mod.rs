@@ -285,11 +285,6 @@ pub(in crate::app) fn draw_string_editor_row(
     }
     let menu = menu_for(edit, editors, editor, path, false);
     let caption = string_picker::caption(editor, editors.caption(editor));
-    let search_hint = match editor {
-        "object_function" | "object_function_no_own" | "object_function_panel" => "Search Functions".to_owned(),
-        _ if caption == "Select String" => "Search Strings".to_owned(),
-        _ => format!("Search {caption}"),
-    };
     let enabled = edit.can_edit(meta);
     let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("text", &buffer_key));
@@ -330,6 +325,12 @@ pub(in crate::app) fn draw_string_editor_row(
                         std::borrow::Cow::Borrowed(menu.items.as_slice())
                     };
                     let width = string_picker::menu_popup_width(ui, &items, &filter);
+                    // Built only while the popup is open.
+                    let search_hint = match editor {
+                        "object_function" | "object_function_no_own" | "object_function_panel" => "Search Functions".to_owned(),
+                        _ if caption == "Select String" => "Search Strings".to_owned(),
+                        _ => format!("Search {caption}"),
+                    };
                     string_picker::search(ui, &mut filter, filter_id, just_opened, width, &search_hint);
                     if can_group && ui.baboon_checkbox(&mut grouped, "Group by Prefix").changed() {
                         items = if grouped {
@@ -358,8 +359,15 @@ pub(in crate::app) fn draw_string_editor_row(
         edit.pending.extend(field_edit_ops(path, &text).pending);
     }
     ui.data_mut(|data| {
-        data.insert_temp(filter_id, filter);
-        data.insert_temp(was_open_id, popup_drawn);
+        // Kept only while the popup is open: opening clears the filter, and
+        // a closed row's entries would stay in egui's never-evicted temp data.
+        if popup_drawn {
+            data.insert_temp(filter_id, filter);
+            data.insert_temp(was_open_id, true);
+        } else {
+            data.remove::<String>(filter_id);
+            data.remove::<bool>(was_open_id);
+        }
         if can_group { data.insert_temp(grouping_id, grouped); }
     });
     if opened {
@@ -880,7 +888,7 @@ mod tests {
             }
         }
         let root = PathBuf::from(crate::core::test_kits::tag_path("halo3_mcc", ""));
-        if !root.exists() { eprintln!("skip: H3 kit not available"); return; }
+        if !root.exists() { crate::core::test_kits::skip_missing_kit_file("halo3_mcc", &root); return; }
         let definitions = locate_definitions_root();
         let source = Source { root, names: serde_json::from_slice(&std::fs::read(definitions.join("halo3_mcc/_meta.json")).unwrap()).unwrap(), definitions: definitions.clone() };
         let editors = StringEditors::load(definitions.join("halo3_mcc")).unwrap();

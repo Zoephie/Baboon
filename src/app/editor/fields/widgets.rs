@@ -140,8 +140,20 @@ pub(super) fn findable_wrapped_galley(
 }
 
 /// Return whether the current Foundation cell has a rendered match of `kind`.
+///
+/// The same answer [`findable_highlight_data`] gives for an untruncated cell,
+/// without collecting the match ranges.
 pub(in crate::app) fn findable_text_has_match(ui: &Ui, text: &str, kind: FindTargetKind) -> bool {
-    findable_highlight_data(ui, text, text, kind).is_some()
+    let Some(snapshot) = ui.data(|data| {
+        data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id())
+    }) else {
+        return false;
+    };
+    let in_matching_cell = ui
+        .data(|data| data.get_temp::<FindRenderCell>(find_render_cell_id()))
+        .is_some_and(|cell| snapshot.matching_cells.contains(&cell.tag_key, &cell.field_path, kind));
+    in_matching_cell
+        && crate::app::search::find::find_text_has_match(text, &snapshot.query, snapshot.match_case, snapshot.whole_word)
 }
 
 /// Build highlighted widget text only when the current cell contains a Find match.
@@ -152,10 +164,10 @@ pub(in crate::app) fn highlighted_widget_text(
     color: Color32,
     kind: FindTargetKind,
 ) -> Option<egui::WidgetText> {
-    findable_text_has_match(ui, text, kind).then(|| {
-        let font_id = ui.style().text_styles[text_style].clone();
-        findable_layout_job(ui, text, font_id, color, kind).into()
-    })
+    // One look-up of the matches, used for the answer and the layout both.
+    let highlight = findable_highlight_data(ui, text, text, kind)?;
+    let font_id = ui.style().text_styles[text_style].clone();
+    Some(findable_layout_job_from(text, Some(highlight), font_id, color).into())
 }
 
 /// The ranges of `text` that match Find, and the one that is the current match.
@@ -334,14 +346,20 @@ fn foundation_label_cell_inner(ui: &mut Ui, text: &str, help: Option<&str>, stac
     );
     // Hovering the name (or the cue) shows the field documentation (prefixed with
     // the full name when the displayed label was truncated).
-    let tip = match (help, truncated) {
-        (Some(help), true) => Some(format!("{text}\n\n{help}")),
-        (Some(help), false) => Some(help.to_owned()),
-        (None, true) => Some(text.to_owned()),
-        (None, false) => None,
-    };
-    if let Some(tip) = tip {
-        response.on_hover_text(tip);
+    // Built only while the pointer is over the cell, not for every documented row.
+    if response.hovered() {
+        match (help, truncated) {
+            (Some(help), true) => {
+                response.on_hover_text(format!("{text}\n\n{help}"));
+            }
+            (Some(help), false) => {
+                response.on_hover_text(help);
+            }
+            (None, true) => {
+                response.on_hover_text(text);
+            }
+            (None, false) => {}
+        }
     }
 }
 
@@ -692,15 +710,16 @@ pub(in crate::app) fn foundation_value_width(ui: &Ui, value: &str, available: f3
     (text_width + 2.0 * VALUE_PADDING + 2.0).max(180.0).min(available.max(1.0))
 }
 
-pub(in crate::app) fn flag_value_parts(value: &TagFieldData) -> Option<(u64, Vec<(u32, String)>)> {
+/// A flags value's bits and its option names, borrowed from the value (block
+/// flags carry no names of their own).
+pub(in crate::app) fn flag_value_parts(value: &TagFieldData) -> Option<(u64, &[(u32, String)])> {
     match value {
-        TagFieldData::ByteFlags { value, names } => Some((*value as u64, names.clone())),
-
-        TagFieldData::WordFlags { value, names } => Some((*value as u64, names.clone())),
-        TagFieldData::LongFlags { value, names } => Some((*value as u32 as u64, names.clone())),
-        TagFieldData::ByteBlockFlags(value) => Some((*value as u64, Vec::new())),
-        TagFieldData::WordBlockFlags(value) => Some((*value as u64, Vec::new())),
-        TagFieldData::LongBlockFlags(value) => Some((*value as u32 as u64, Vec::new())),
+        TagFieldData::ByteFlags { value, names } => Some((*value as u64, names)),
+        TagFieldData::WordFlags { value, names } => Some((*value as u64, names)),
+        TagFieldData::LongFlags { value, names } => Some((*value as u32 as u64, names)),
+        TagFieldData::ByteBlockFlags(value) => Some((*value as u64, &[])),
+        TagFieldData::WordBlockFlags(value) => Some((*value as u64, &[])),
+        TagFieldData::LongBlockFlags(value) => Some((*value as u32 as u64, &[])),
         _ => None,
     }
 }
@@ -1298,18 +1317,20 @@ pub(in crate::app) fn picker_button(
         count_font,
         foreground.gamma_multiply(0.5),
     );
-    ui.interact(
+    let count_hover = ui.interact(
         egui::Rect::from_center_size(
             count_pos - egui::vec2(count_width * 0.5, 0.0),
             Vec2::new(count_width, response.rect.height()),
         ),
         popup_id.with("entry_count"),
         Sense::hover(),
-    )
-    .on_hover_text(count.map_or_else(
-        || "Not listed yet".to_owned(),
-        |count| format!("{count} entries"),
-    ));
+    );
+    if count_hover.hovered() {
+        count_hover.on_hover_text(count.map_or_else(
+            || "Not listed yet".to_owned(),
+            |count| format!("{count} entries"),
+        ));
+    }
     response
 }
 

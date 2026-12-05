@@ -16,10 +16,6 @@ mod ops;
 pub(in crate::app) use ops::*;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod test_support;
-#[cfg(test)]
-pub(super) use test_support::*;
 
 /// Queue a shader row's commit, or put why it was refused on the status line.
 /// A number box used to drop text that wasn't a number without a word.

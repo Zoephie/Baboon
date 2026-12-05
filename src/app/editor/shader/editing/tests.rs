@@ -1321,7 +1321,7 @@ fn resetting_a_sampler_field_writes_its_default_instead_of_deleting_the_paramete
     row.edit = Some(ShaderRowEdit {
         path: "parameters[2]/bitmap filter mode".to_owned(),
         current: "0".to_owned(),
-        kind: ShaderRowEditKind::Enum(vec!["trilinear".to_owned(), "point".to_owned(), "bilinear".to_owned()]),
+        kind: ShaderRowEditKind::Enum(vec!["trilinear".to_owned(), "point".to_owned(), "bilinear".to_owned()].into()),
     });
     assert!(reset_op_for_row(&row).is_none(), "no delete of parameters[2]");
     let Some(ShaderFunctionReset::Field(edit)) = shader_function_default_edit(&row) else {

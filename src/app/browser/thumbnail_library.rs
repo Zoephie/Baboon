@@ -88,13 +88,30 @@ fn loose_tag_modified(key: &str) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
+/// A cached thumbnail: made, or tried and failed (done, so not loading).
+#[derive(Clone)]
+pub(in crate::app) enum CachedThumbnail {
+    Ready(egui::TextureHandle),
+    Failed,
+}
+
+impl CachedThumbnail {
+    pub(in crate::app) fn texture(self) -> Option<egui::TextureHandle> {
+        match self {
+            Self::Ready(texture) => Some(texture),
+            Self::Failed => None,
+        }
+    }
+}
+
 impl ThumbnailCache {
-    pub(in crate::app) fn get(&mut self, key: &str) -> Option<Option<egui::TextureHandle>> {
+    /// The thumbnail cached for `key`; `None` when nothing is cached yet.
+    pub(in crate::app) fn get(&mut self, key: &str) -> Option<CachedThumbnail> {
         self.clock += 1;
         let clock = self.clock;
         let thumbnail = self.entries.get_mut(key)?;
         thumbnail.used = clock;
-        Some(thumbnail.texture.clone())
+        Some(thumbnail.texture.clone().map_or(CachedThumbnail::Failed, CachedThumbnail::Ready))
     }
 
     #[cfg(test)]
@@ -842,8 +859,8 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
     // Cached as `None` is a thumbnail that could not be made: it is done,
     // not loading, so it must not spin (and repaint) for as long as it is
     // on screen.
-    let failed = matches!(cached, Some(None));
-    let texture = cached.flatten();
+    let failed = matches!(cached, Some(CachedThumbnail::Failed));
+    let texture = cached.and_then(CachedThumbnail::texture);
 
     let size = Vec2::new(cell, cell + CELL_CAPTION);
     // `click_and_drag`, so a cell is both a target to open and a source to

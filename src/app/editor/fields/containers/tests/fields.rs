@@ -558,7 +558,7 @@ fn collect(st: blam_tags::TagStruct<'_>, prefix: &str, out: &mut Vec<String>, de
 #[test]
 fn every_ui_field_path_resolves_on_campaign_evolved_vehicles() {
     if !Path::new(*PAKS).exists() {
-        eprintln!("skipping: {} not present", *PAKS);
+        crate::core::test_kits::skip_missing("BLAM_TEST_CE", Path::new(*PAKS));
         return;
     }
     let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");

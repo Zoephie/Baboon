@@ -517,12 +517,9 @@ mod tests {
     use super::super::{install, installed};
     use super::*;
 
-    fn folder(name: &str) -> PathBuf {
-        let folder =
-            std::env::temp_dir().join(format!("baboon-theme-draft-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
+    /// An empty folder of its own, removed when the test ends, passed or not.
+    fn folder(name: &str) -> crate::core::test_kits::TempDirGuard {
+        crate::core::test_kits::guarded_temp_dir(&format!("theme-draft-{name}"))
     }
 
     const PARENT: &str = r##"{
@@ -583,7 +580,6 @@ mod tests {
             );
             std::fs::remove_file(&path).unwrap();
         }
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// Save As writes the changed tokens and no others: not the ones that
@@ -659,7 +655,6 @@ mod tests {
         assert!(text.contains("\"progress.bar\": \"#112233\""), "{text}");
         let resolved = ThemeLibrary::scan(&folder).resolve("parent").unwrap();
         assert_eq!(resolved.colors, *draft.colors());
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// A file changed on disk since the editor read it is not overwritten
@@ -691,7 +686,6 @@ mod tests {
         assert!(std::fs::read_to_string(&path).unwrap().contains("#555555"));
         draft.save(true).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("#DDDDDD"));
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// A file changed on disk after the library last scanned it opens as it
@@ -710,7 +704,6 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("#555555"), "the change on disk was reverted: {text}");
         assert!(!text.contains("#444444"), "{text}");
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// A built-in is kept only with Save As, under a fresh id.
@@ -745,7 +738,6 @@ mod tests {
             theme_id_for("My  Theme (v2)!"),
             Some("my-theme-v2".to_owned())
         );
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// A file laid out so its colours cannot be edited in place is written

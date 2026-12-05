@@ -89,100 +89,23 @@ pub(in crate::app) fn draw_shader_editor_model(
     }
     // MATERIAL section only for material-bearing shader types (Guerilla
     // vtable+0x70 gate). Effect-style shaders have no global material type.
-    if model.has_material_row && !model.materials.is_empty() {
+    // The header rows were built with the model (see `shader_header_rows`).
+    let header = &model.header;
+    if model.has_material_row && !header.materials.is_empty() {
         draw_shader_section(ui, "MATERIAL", "material", edit, |ui, edit| {
-            for material in &model.materials {
-                // Unset, the value is what builds: the template's material,
-                // or the placeholder the read gave. It used to show the
-                // placeholder even where the template's applies.
-                let value = if material.set {
-                    material.value.clone()
-                } else {
-                    material.inherited.clone().unwrap_or_else(|| material.value.clone())
-                };
-                let material_row = ShaderGridRow {
-                    label: material.label.clone(),
-                    default_cell: Some(ShaderGridCell {
-                        text: material.inherited.clone().unwrap_or_else(|| "default_material".to_owned()),
-                        color: None,
-                    }),
-                    value_cell: ShaderGridCell {
-                        text: value.clone(),
-                        color: None,
-                    },
-                    parameter_type: Some("string id".to_owned()),
-                    // Its own only when the shader names a material; unset,
-                    // it shows the default (or the template's) as inherited.
-                    is_overridden: material.set,
-                    function: None,
-                    edit: Some(ShaderRowEdit {
-                        path: material.edit_path.clone(),
-                        current: value,
-                        kind: ShaderRowEditKind::StringId,
-                    }),
-                    context_menu: None,
-                    create_anim_op: None,
-                    constant_function_view: None,
-                    // The green mark says the template's material applies,
-                    // which it does only while the shader names none.
-                    template: (material.inherited.is_some() && !material.set)
-                        .then(|| RowTemplate { supplies: true, ..RowTemplate::default() }),
-                };
-                draw_shader_grid_row(ui, &material_row, 0, color_popup, function_popup, edit);
+            for material_row in &header.materials {
+                draw_shader_grid_row(ui, material_row, 0, color_popup, function_popup, edit);
             }
         });
     }
 
-    if !model.definition_path.is_empty() {
-        let definition_row = ShaderGridRow {
-            label: "definition".to_owned(),
-            default_cell: None,
-            value_cell: ShaderGridCell {
-                text: format!("{}.render_method_definition", model.definition_path),
-                color: None,
-            },
-            parameter_type: Some("tag reference".to_owned()),
-            is_overridden: true,
-            function: None,
-            edit: structural_reference_edit(
-                expert_mode,
-                &model.definition_edit_path,
-                &model.definition_path,
-                *b"rmdf",
-                "render_method_definition",
-            ),
-            context_menu: None,
-            create_anim_op: None,
-            constant_function_view: None,
-            template: None,
-        };
-        draw_shader_grid_row(ui, &definition_row, 0, color_popup, function_popup, edit);
+    let expert = usize::from(expert_mode);
+    if let Some(definition_row) = &header.definition[expert] {
+        draw_shader_grid_row(ui, definition_row, 0, color_popup, function_popup, edit);
     }
 
-    if let Some(template_path) = model.shader_template_path.as_deref() {
-        let template_row = ShaderGridRow {
-            label: "shader template".to_owned(),
-            default_cell: None,
-            value_cell: ShaderGridCell {
-                text: format!("{template_path}.render_method_template"),
-                color: None,
-            },
-            parameter_type: Some("tag reference".to_owned()),
-            is_overridden: true,
-            function: None,
-            edit: structural_reference_edit(
-                expert_mode,
-                &model.shader_template_edit_path,
-                template_path,
-                *b"rmt2",
-                "render_method_template",
-            ),
-            context_menu: None,
-            create_anim_op: None,
-            constant_function_view: None,
-            template: None,
-        };
-        draw_shader_grid_row(ui, &template_row, 0, color_popup, function_popup, edit);
+    if let Some(template_row) = &header.template[expert] {
+        draw_shader_grid_row(ui, template_row, 0, color_popup, function_popup, edit);
     }
 
     if !model.template_rows.is_empty() {
@@ -213,7 +136,7 @@ pub(in crate::app) fn draw_shader_editor_model(
     // set of sections changes as options are picked and unused parameters
     // come and go, and a position would hand one section's collapse state
     // and widget ids to its neighbour.
-    for section in &model.sections {
+    for (section_index, section) in model.sections.iter().enumerate() {
         draw_shader_section(
             ui,
             &section.title,
@@ -227,24 +150,8 @@ pub(in crate::app) fn draw_shader_editor_model(
                 // their hover/drag state cross-wires (the debug build paints the
                 // "first use of widget ID" clash warning right on the grid).
                 ui.push_id(("shader_section", section.title.as_str()), |ui| {
-                    if !section.option_name.is_empty() {
-                        let option_row = ShaderGridRow {
-                            label: "selected option".to_owned(),
-                            default_cell: None,
-                            value_cell: ShaderGridCell {
-                                text: section.option_name.clone(),
-                                color: None,
-                            },
-                            parameter_type: Some("option".to_owned()),
-                            is_overridden: true,
-                            function: None,
-                            edit: None,
-                            context_menu: None,
-                            create_anim_op: None,
-                            constant_function_view: None,
-                            template: None,
-                        };
-                        draw_shader_grid_row(ui, &option_row, 0, color_popup, function_popup, edit);
+                    if let Some(Some(option_row)) = header.option_rows.get(section_index) {
+                        draw_shader_grid_row(ui, option_row, 0, color_popup, function_popup, edit);
                     }
                     for row in &section.rows {
                         if !expert_mode && section.expert_only.contains(&row.label) {
@@ -604,6 +511,121 @@ pub(in crate::app) fn collect_shader_template_references(
                 }
             }
     }
+}
+
+/// The grid's fixed rows, built once with the model (which is remembered per
+/// revision) rather than on every frame: the material names, the two
+/// structural references (both as plain text and as their expert-mode edit;
+/// the draw picks one) and each section's "selected option".
+pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows {
+    let materials = model
+        .materials
+        .iter()
+        .map(|material| {
+            // Unset, the value is what builds: the template's material,
+            // or the placeholder the read gave. It used to show the
+            // placeholder even where the template's applies.
+            let value = if material.set {
+                material.value.clone()
+            } else {
+                material.inherited.clone().unwrap_or_else(|| material.value.clone())
+            };
+            ShaderGridRow {
+                label: material.label.clone(),
+                default_cell: Some(ShaderGridCell {
+                    text: material.inherited.clone().unwrap_or_else(|| "default_material".to_owned()),
+                    color: None,
+                }),
+                value_cell: ShaderGridCell {
+                    text: value.clone(),
+                    color: None,
+                },
+                parameter_type: Some("string id".to_owned()),
+                // Its own only when the shader names a material; unset,
+                // it shows the default (or the template's) as inherited.
+                is_overridden: material.set,
+                function: None,
+                edit: Some(ShaderRowEdit {
+                    path: material.edit_path.clone(),
+                    current: value,
+                    kind: ShaderRowEditKind::StringId,
+                }),
+                context_menu: None,
+                create_anim_op: None,
+                constant_function_view: None,
+                // The green mark says the template's material applies,
+                // which it does only while the shader names none.
+                template: (material.inherited.is_some() && !material.set)
+                    .then(|| RowTemplate { supplies: true, ..RowTemplate::default() }),
+            }
+        })
+        .collect();
+    let reference_row = |label: &str, text: String, edit: Option<ShaderRowEdit>| ShaderGridRow {
+        label: label.to_owned(),
+        default_cell: None,
+        value_cell: ShaderGridCell { text, color: None },
+        parameter_type: Some("tag reference".to_owned()),
+        is_overridden: true,
+        function: None,
+        edit,
+        context_menu: None,
+        create_anim_op: None,
+        constant_function_view: None,
+        template: None,
+    };
+    let definition = [false, true].map(|expert_mode| {
+        (!model.definition_path.is_empty()).then(|| {
+            reference_row(
+                "definition",
+                format!("{}.render_method_definition", model.definition_path),
+                structural_reference_edit(
+                    expert_mode,
+                    &model.definition_edit_path,
+                    &model.definition_path,
+                    *b"rmdf",
+                    "render_method_definition",
+                ),
+            )
+        })
+    });
+    let template = [false, true].map(|expert_mode| {
+        model.shader_template_path.as_deref().map(|template_path| {
+            reference_row(
+                "shader template",
+                format!("{template_path}.render_method_template"),
+                structural_reference_edit(
+                    expert_mode,
+                    &model.shader_template_edit_path,
+                    template_path,
+                    *b"rmt2",
+                    "render_method_template",
+                ),
+            )
+        })
+    });
+    let option_rows = model
+        .sections
+        .iter()
+        .map(|section| {
+            (!section.option_name.is_empty()).then(|| ShaderGridRow {
+                label: "selected option".to_owned(),
+                default_cell: None,
+                value_cell: ShaderGridCell {
+                    text: section.option_name.clone(),
+                    color: None,
+                },
+                parameter_type: Some("option".to_owned()),
+                is_overridden: true,
+                function: None,
+                edit: None,
+                context_menu: None,
+                create_anim_op: None,
+                constant_function_view: None,
+                template: None,
+            })
+        })
+        .collect();
+    ShaderHeaderRows { materials, definition, template, option_rows }
 }
 
 /// The editor for a shader's `definition` / `shader template` reference, or

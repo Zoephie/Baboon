@@ -242,11 +242,12 @@ pub(in crate::app) fn draw_foundation_value_row(
         return;
     }
 
-    if let Some((raw, mut flag_names)) = flag_value_parts(value) {
-        if let Some(target) = block_index.filter(|_| is_block_flags(value)) {
-            flag_names = block_flags_names(edit, target, value);
-        }
-        draw_foundation_flags_row(ui, FieldRow { meta, depth, path }, raw, &flag_names, field, edit);
+    if let Some((raw, flag_names)) = flag_value_parts(value) {
+        let block_names = block_index
+            .filter(|_| is_block_flags(value))
+            .map(|target| block_flags_names(edit, target, value));
+        let flag_names = block_names.as_deref().unwrap_or(flag_names);
+        draw_foundation_flags_row(ui, FieldRow { meta, depth, path }, raw, flag_names, field, edit);
         return;
     }
 
@@ -2772,7 +2773,8 @@ mod tests {
             .find(|field| field.value().as_ref().and_then(flag_value_parts).is_some_and(|(_, names)| names.len() >= 2)
                 || matches!(field.options(), Some(blam_tags::TagOptions::Flags(options)) if options.len() >= 2))
             .expect("a flags field with several options");
-        let (raw, names) = field.value().as_ref().and_then(flag_value_parts).unwrap_or_default();
+        let value = field.value();
+        let (raw, names) = value.as_ref().and_then(flag_value_parts).unwrap_or_default();
         let mut meta = field_display_meta(field.name());
         meta.read_only = true;
         let ctx = egui::Context::default();

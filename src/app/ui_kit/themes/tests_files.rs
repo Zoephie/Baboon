@@ -335,8 +335,7 @@ fn renamed_ids_are_read_as_their_new_ones() {
 /// The folder's own problems: a built-in's id and a duplicate id are skipped.
 #[test]
 fn reserved_and_duplicate_ids_are_skipped() {
-    let folder = std::env::temp_dir().join(format!("baboon-themes-test-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = crate::core::test_kits::guarded_temp_dir("themes-test");
     std::fs::write(folder.join("baboon-dark.json"), r#"{ "name": "Mine" }"#).unwrap();
     std::fs::write(
         folder.join("Forerunner.json"),
@@ -361,7 +360,6 @@ fn reserved_and_duplicate_ids_are_skipped() {
         .unwrap_or(false);
     let library = ThemeLibrary::scan(&folder);
     let reports: Vec<String> = library.reports.iter().map(ToString::to_string).collect();
-    let _ = std::fs::remove_dir_all(&folder);
     assert!(
         reports
             .iter()

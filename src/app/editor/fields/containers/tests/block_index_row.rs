@@ -72,7 +72,7 @@ fn installed_models_resolve_material_and_target_damage_section_pickers() {
     ] {
         let targets = blam_tags::index_targets::IndexTargets::load(definitions.join(game)).unwrap();
         let path = std::path::PathBuf::from(crate::core::test_kits::tag_path(game, rel));
-        if !path.exists() { eprintln!("skip {game}: installed model not available"); continue; }
+        if !path.exists() { crate::core::test_kits::skip_missing_kit_file(game, &path); continue; }
         let tag = crate::core::source::read_tag_at_path(&path, GameId::from_id(game), Some(&definitions), u32::from_be_bytes(*b"hlmt")).unwrap();
         let root = tag.root();
         let modern = root.field_path("model materials").is_some();
@@ -151,7 +151,7 @@ fn installed_models_resolve_their_indirect_damage_section_picker() {
     ] {
         let targets = blam_tags::index_targets::IndexTargets::load(definitions.join(game)).unwrap();
         let path = std::path::PathBuf::from(crate::core::test_kits::tag_path(game, rel));
-        if !path.exists() { eprintln!("skip {game}: installed model not available"); continue; }
+        if !path.exists() { crate::core::test_kits::skip_missing_kit_file(game, &path); continue; }
         let tag = crate::core::source::read_tag_at_path(&path, GameId::from_id(game), Some(&definitions), u32::from_be_bytes(*b"hlmt")).unwrap();
         let root = tag.root();
         let holder = root.descend("new damage info[0]").unwrap();
@@ -216,7 +216,7 @@ fn palette_addition_reaches_the_block_index_dropdown() {
     for (game, rel) in cases {
         let tag_path = std::path::Path::new(crate::core::test_kits::tag_path(game, "")).join(rel);
         if !tag_path.exists() {
-            eprintln!("skip {game}: {} missing", tag_path.display());
+            crate::core::test_kits::skip_missing_kit_file(game, &tag_path);
             continue;
         }
         let Ok(mut tag) =
@@ -368,7 +368,7 @@ fn adding_to_a_targeted_block_reaches_its_dropdown_at_every_depth() {
     for (game, rel, group_bytes) in cases {
         let tag_path = std::path::Path::new(crate::core::test_kits::tag_path(game, "")).join(rel);
         if !tag_path.exists() {
-            eprintln!("skip {game}: {} missing", tag_path.display());
+            crate::core::test_kits::skip_missing_kit_file(game, &tag_path);
             continue;
         }
         let group = u32::from_be_bytes(group_bytes);

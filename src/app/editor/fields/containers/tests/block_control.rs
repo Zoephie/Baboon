@@ -355,7 +355,7 @@ fn adding_an_element_grows_the_blocks_own_length() {
     for (game, rel, group_bytes) in cases {
         let tag_path = std::path::Path::new(crate::core::test_kits::tag_path(game, "")).join(rel);
         if !tag_path.exists() {
-            eprintln!("skip {game}: missing");
+            crate::core::test_kits::skip_missing_kit_file(game, &tag_path);
             continue;
         }
         let group = u32::from_be_bytes(group_bytes);
