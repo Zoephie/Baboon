@@ -424,36 +424,15 @@ pub(in crate::app) fn draw_bitmap_preview_data(
                             preview.show_blue,
                             preview.show_alpha,
                         );
-                        let alpha_action = draw_bitmap_channel_toggle(
-                            ui,
-                            preview.show_alpha,
-                            ButtonIcon::ChannelAlpha,
-                            "Alpha channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
-                        );
-                        let blue_action = draw_bitmap_channel_toggle(
-                            ui,
-                            preview.show_blue,
-                            ButtonIcon::ChannelBlue,
-                            "Blue channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
-                        );
-                        let green_action = draw_bitmap_channel_toggle(
-                            ui,
-                            preview.show_green,
-                            ButtonIcon::ChannelGreen,
-                            "Green channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
-                        );
-                        let red_action = draw_bitmap_channel_toggle(
-                            ui,
-                            preview.show_red,
-                            ButtonIcon::ChannelRed,
-                            "Red channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
-                        );
+                        // Every toggle is drawn before any click is applied.
+                        let actions = BitmapChannel::TOOLBAR.map(|channel| {
+                            draw_bitmap_channel_toggle(ui, *channel.flag(preview), channel.icon(), channel.tooltip())
+                        });
                         ui.spacing_mut().item_spacing.x = previous_spacing;
 
-                        apply_bitmap_channel_action(preview, ButtonIcon::ChannelAlpha, alpha_action);
-                        apply_bitmap_channel_action(preview, ButtonIcon::ChannelBlue, blue_action);
-                        apply_bitmap_channel_action(preview, ButtonIcon::ChannelGreen, green_action);
-                        apply_bitmap_channel_action(preview, ButtonIcon::ChannelRed, red_action);
+                        for (channel, action) in BitmapChannel::TOOLBAR.into_iter().zip(actions) {
+                            apply_bitmap_channel_action(preview, channel, action);
+                        }
                         preview.texture_dirty |= before
                             != (
                                 preview.show_red,
@@ -767,7 +746,7 @@ fn draw_bitmap_channel_toggle(
     let response = ui
         .scope(|ui| {
             if enabled {
-                let (active_fill, active_border) = bitmap_channel_active_colors(icon);
+                let (active_fill, active_border) = bitmap_channel_colors(icon);
                 let widgets = &mut ui.visuals_mut().widgets;
                 widgets.inactive.weak_bg_fill = active_fill;
                 widgets.hovered.weak_bg_fill = active_fill;
@@ -803,7 +782,7 @@ enum BitmapChannelAction {
 
 fn apply_bitmap_channel_action(
     preview: &mut BitmapPreviewState,
-    icon: ButtonIcon,
+    channel: BitmapChannel,
     action: BitmapChannelAction,
 ) {
     if action == BitmapChannelAction::None {
@@ -824,13 +803,7 @@ fn apply_bitmap_channel_action(
         }
         BitmapChannelAction::None | BitmapChannelAction::Toggle => {}
     }
-    let channel = match icon {
-        ButtonIcon::ChannelRed => &mut preview.show_red,
-        ButtonIcon::ChannelGreen => &mut preview.show_green,
-        ButtonIcon::ChannelBlue => &mut preview.show_blue,
-        ButtonIcon::ChannelAlpha => &mut preview.show_alpha,
-        _ => return,
-    };
+    let channel = channel.flag(preview);
     *channel = match action {
         BitmapChannelAction::Solo => true,
         BitmapChannelAction::Exclude => false,
@@ -839,8 +812,46 @@ fn apply_bitmap_channel_action(
     };
 }
 
-fn bitmap_channel_active_colors(icon: ButtonIcon) -> (Color32, Color32) {
-    bitmap_channel_colors(icon)
+/// One colour channel the preview can show or hide.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BitmapChannel {
+    Red,
+    Green,
+    Blue,
+    Alpha,
+}
+
+impl BitmapChannel {
+    /// The toolbar's order, left to right.
+    const TOOLBAR: [Self; 4] = [Self::Alpha, Self::Blue, Self::Green, Self::Red];
+
+    fn icon(self) -> ButtonIcon {
+        match self {
+            Self::Red => ButtonIcon::ChannelRed,
+            Self::Green => ButtonIcon::ChannelGreen,
+            Self::Blue => ButtonIcon::ChannelBlue,
+            Self::Alpha => ButtonIcon::ChannelAlpha,
+        }
+    }
+
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Red => "Red channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
+            Self::Green => "Green channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
+            Self::Blue => "Blue channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
+            Self::Alpha => "Alpha channel\nAlt-click: show only this channel\nShift-click: hide only this channel",
+        }
+    }
+
+    /// Whether the preview shows this channel.
+    fn flag(self, preview: &mut BitmapPreviewState) -> &mut bool {
+        match self {
+            Self::Red => &mut preview.show_red,
+            Self::Green => &mut preview.show_green,
+            Self::Blue => &mut preview.show_blue,
+            Self::Alpha => &mut preview.show_alpha,
+        }
+    }
 }
 
 fn draw_bitmap_camera_menu(ui: &mut Ui, preview: &mut BitmapPreviewState, has_selection: bool) {
@@ -1476,7 +1487,7 @@ mod tests {
         let mut preview = BitmapPreviewState::default();
         apply_bitmap_channel_action(
             &mut preview,
-            ButtonIcon::ChannelBlue,
+            BitmapChannel::Blue,
             BitmapChannelAction::Solo,
         );
 
@@ -1497,7 +1508,7 @@ mod tests {
         };
         apply_bitmap_channel_action(
             &mut preview,
-            ButtonIcon::ChannelGreen,
+            BitmapChannel::Green,
             BitmapChannelAction::Exclude,
         );
 
@@ -1510,19 +1521,19 @@ mod tests {
     #[test]
     fn active_channel_fills_are_explicitly_forty_percent() {
         assert_eq!(
-            bitmap_channel_active_colors(ButtonIcon::ChannelRed)
+            bitmap_channel_colors(ButtonIcon::ChannelRed)
                 .0
                 .to_array(),
             [102, 0, 0, 102]
         );
         assert_eq!(
-            bitmap_channel_active_colors(ButtonIcon::ChannelGreen)
+            bitmap_channel_colors(ButtonIcon::ChannelGreen)
                 .0
                 .to_array(),
             [0, 102, 0, 102]
         );
         assert_eq!(
-            bitmap_channel_active_colors(ButtonIcon::ChannelBlue)
+            bitmap_channel_colors(ButtonIcon::ChannelBlue)
                 .0
                 .to_array(),
             [0, 0, 102, 102]
@@ -1674,7 +1685,7 @@ mod tests {
         assert!(preview.show_checkerboard);
         assert!(preview.show_border);
         assert_eq!(filtered_bitmap_rgba(&data, &preview), [10, 20, 30, 255]);
-        apply_bitmap_channel_action(&mut preview, ButtonIcon::ChannelAlpha, BitmapChannelAction::Toggle);
+        apply_bitmap_channel_action(&mut preview, BitmapChannel::Alpha, BitmapChannelAction::Toggle);
         assert_eq!(filtered_bitmap_rgba(&data, &preview), [10, 20, 30, 40]);
         preview.show_green = false;
         preview.show_alpha = false;
