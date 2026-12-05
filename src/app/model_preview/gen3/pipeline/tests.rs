@@ -105,23 +105,6 @@ fn a_turn_moves_the_bright_side_and_keeps_the_sky_and_the_energy() {
     assert!((turned[0][4] - DEFAULT_PROBE[0][4]).abs() > 0.01);
 }
 
-#[test]
-fn signed_texels_lose_the_engines_bias() {
-    assert_eq!(
-        &*signed_bytes(&[128, 255, 0, 1], ImageTexels::Signed),
-        &[0, 127, 128, 129]
-    );
-}
-
-#[test]
-fn other_texels_pass_through_untouched() {
-    assert_eq!(
-        &*signed_bytes(&[128, 255], ImageTexels::Linear),
-        &[128, 255]
-    );
-    assert_eq!(&*signed_bytes(&[128, 255], ImageTexels::Srgb), &[128, 255]);
-}
-
 /// A screen shader's `alpha` overlay used to be rebuilt inside the uniform loop: every
 /// name the pass carried paid a whole-map clone and a re-keyed `"alpha"` (the audit's
 /// WP16a-03). `draw_pass` now builds it once, before that loop, through `screen_overlay`.

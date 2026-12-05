@@ -18,8 +18,6 @@ use super::shaders::{
 
 use super::super::common::view::camera_view_frame;
 use super::super::gl::buffer::model_draw_range;
-#[cfg(test)]
-use super::super::gl::texture::signed_bytes;
 use super::super::gl::texture::upload_image_linear;
 use super::state::Gen3State;
 

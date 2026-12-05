@@ -136,3 +136,98 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod texel_tests {
+    use super::*;
+    use blam_tags::bitmap::{BitmapCurve, BitmapFormat};
+
+    #[test]
+    fn the_dxgi_tables_signed_formats_read_signed_whatever_the_curve() {
+        for format in [
+            BitmapFormat::DxnSnorm,
+            BitmapFormat::V8u8,
+            BitmapFormat::Q8w8v8u8,
+            BitmapFormat::V16u16,
+        ] {
+            assert_eq!(ImageTexels::of(format, false), ImageTexels::Signed);
+            assert_eq!(ImageTexels::of(format, true), ImageTexels::Signed);
+        }
+    }
+
+    #[test]
+    fn unsigned_formats_follow_the_curve() {
+        assert_eq!(
+            ImageTexels::of(BitmapFormat::A8r8g8b8, true),
+            ImageTexels::Srgb
+        );
+        assert_eq!(
+            ImageTexels::of(BitmapFormat::A8r8g8b8, false),
+            ImageTexels::Linear
+        );
+        assert_eq!(
+            ImageTexels::of(BitmapFormat::Dxn, false),
+            ImageTexels::Linear
+        );
+    }
+
+    #[test]
+    fn halo4_reads_srgb_only_through_formats_with_an_srgb_twin() {
+        assert_eq!(
+            ImageTexels::of_halo4(BitmapFormat::Dxt1, BitmapCurve::Srgb),
+            ImageTexels::Srgb
+        );
+        assert_eq!(
+            ImageTexels::of_halo4(BitmapFormat::A8r8g8b8, BitmapCurve::Unknown),
+            ImageTexels::Srgb,
+            "unknown curve, colour format"
+        );
+        // Halo 3's rule would read these sRGB; Halo 4 has no sRGB view for them.
+        assert_eq!(
+            ImageTexels::of_halo4(BitmapFormat::Dxt5a, BitmapCurve::Srgb),
+            ImageTexels::Linear
+        );
+        assert_eq!(
+            ImageTexels::of_halo4(BitmapFormat::A4r4g4b4, BitmapCurve::XrgbGamma2),
+            ImageTexels::Linear
+        );
+        assert_eq!(
+            ImageTexels::of_halo4(BitmapFormat::Dxt5, BitmapCurve::Gamma2),
+            ImageTexels::Linear,
+            "gamma 2.0 is never sRGB"
+        );
+        assert_eq!(
+            ImageTexels::of_halo4(BitmapFormat::Dxt5, BitmapCurve::Linear),
+            ImageTexels::Linear,
+            "nor linear"
+        );
+        assert_eq!(
+            ImageTexels::of_halo4(BitmapFormat::Dxn, BitmapCurve::Unknown),
+            ImageTexels::Signed,
+            "dxn is BC5_SNORM"
+        );
+        assert_eq!(
+            ImageTexels::of(BitmapFormat::Dxn, false),
+            ImageTexels::Linear,
+            "Halo 3 reads its `dxn` differently"
+        );
+    }
+
+    #[test]
+    fn an_unknown_curve_falls_back_on_the_format() {
+        assert!(BitmapFormat::Dxt1.is_default_srgb());
+        assert!(BitmapFormat::A8r8g8b8.is_default_srgb());
+        assert!(!BitmapFormat::DxnSnorm.is_default_srgb());
+        assert!(!BitmapFormat::Abgrfp16.is_default_srgb());
+    }
+
+    /// The half-float, 16-bit and normal-map formats are linear, as the
+    /// engine's list has them, and a signed 16-bit format reads signed.
+    #[test]
+    fn high_precision_and_normal_map_formats_are_not_srgb() {
+        for format in [BitmapFormat::F16Mono, BitmapFormat::F16Red, BitmapFormat::L16, BitmapFormat::R16g16, BitmapFormat::Dxt5nm] {
+            assert!(!format.is_default_srgb(), "{format:?}");
+        }
+        assert_eq!(ImageTexels::of(BitmapFormat::Signedr16g16b16a16, false), ImageTexels::Signed);
+    }
+}
