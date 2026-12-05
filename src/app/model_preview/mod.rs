@@ -12,7 +12,7 @@ use crate::app::editor::{
     is_object_family_group, is_previewable_geometry_group_for_game, object_default_variant,
     object_reference, picker_button, picker_popup_width, picker_results, picker_search_field,
 };
-use crate::app::ui_kit::wheel::{combo_scroll_next_index, dropdown_wheel_delta, viewport_wheel_zoom};
+use crate::app::ui_kit::wheel::{combo_scroll_next_index, viewport_wheel_zoom};
 use crate::app::export::{
     collision_jms_for_game, load_referenced_tag_from_source, model_skeleton, owning_model_skeleton,
     physics_jms_for_game, render_model_skeleton,
