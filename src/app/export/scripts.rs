@@ -192,15 +192,13 @@ fn source_text(body: &[u8]) -> &[u8] {
 /// File name for a source-file element. Falls back to the element index when the
 /// element has no name, so an unnamed file still round-trips instead of
 /// colliding on an empty name.
+///
+/// The name is made writable by the shared rule for one untrusted name
+/// ([`blam_tags::paths::safe_file_name`]): separators, characters Windows
+/// refuses and control characters become `_`, outer dots and spaces go, and a
+/// reserved device name gets a leading `_`.
 fn hsc_file_name(name: &str, index: usize) -> String {
-    let mut stem: String = name
-        .trim()
-        .chars()
-        .map(|c| if crate::core::tag_path::is_windows_invalid_file_char(c) { '_' } else { c })
-        .collect();
-    if stem.is_empty() {
-        stem = format!("source_{index}");
-    }
+    let stem = blam_tags::paths::safe_file_name(name, &format!("source_{index}"));
     format!("{stem}.{HSC_EXTENSION}")
 }
 
@@ -341,6 +339,11 @@ mod tests {
         assert_eq!(hsc_file_name("solo/a30", 3), "solo_a30.hsc");
         assert_eq!(hsc_file_name("   ", 7), "source_7.hsc");
         assert_eq!(hsc_file_name("", 2), "source_2.hsc");
+        // The shared rule's cases: names Windows can't write as given.
+        assert_eq!(hsc_file_name("con", 0), "_con.hsc", "a reserved device name");
+        assert_eq!(hsc_file_name("a30. ", 0), "a30.hsc", "a trailing dot and space Windows drops");
+        assert_eq!(hsc_file_name("a30:b\u{1}", 0), "a30_b_.hsc", "a colon and a control character");
+        assert_eq!(hsc_file_name("..", 4), "source_4.hsc", "dots alone are no name");
     }
 
     #[test]
