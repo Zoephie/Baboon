@@ -1502,8 +1502,7 @@ pub(in crate::app) fn draw_foundation_flags_row(
             let mut next_mask = raw;
             for (index, (bit, option, is_set)) in display_flags.iter().enumerate() {
                 let id = ui.make_persistent_id((edit.view_scope, edit.tag_key, path, "flag", *bit));
-                let response = draw_flag_option(ui, flags_rect, index, id,
-                    &option.label, option.help.as_deref(), *is_set, edit.can_edit(meta));
+                let response = draw_flag_option(ui, flags_rect, index, id, FlagOption { label: &option.label, help: option.help.as_deref(), checked: *is_set, enabled: edit.can_edit(meta) });
 
                 if response.clicked()
                     && let Some(bit_mask) = 1u64.checked_shl(*bit) {

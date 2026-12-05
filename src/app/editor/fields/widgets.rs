@@ -85,24 +85,31 @@ pub(in crate::app) fn paint_findable_text(
     color: Color32,
     kind: FindTargetKind,
 ) {
-    paint_findable_shown_text(ui, pos, anchor, text, text, font_id, color, kind);
+    paint_findable_shown_text(ui, pos, anchor, ShownText { full: text, shown: text }, font_id, color, kind);
+}
+
+/// A cell's text: all of it, which Find matches, and the part the cell has
+/// room to show.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct ShownText<'a> {
+    pub(in crate::app) full: &'a str,
+    pub(in crate::app) shown: &'a str,
 }
 
 /// [`paint_findable_text`] for a cell that shows `shown`, a cut-down
 /// [`truncate_for_cell`] of `full`. Find matched `full`, so its matches are
 /// found there and clipped to what is shown: a match in the cut-off tail
 /// paints nothing, and the current match still shows when it starts in view.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn paint_findable_shown_text(
     ui: &Ui,
     pos: egui::Pos2,
     anchor: Align2,
-    full: &str,
-    shown: &str,
+    text: ShownText<'_>,
     font_id: FontId,
     color: Color32,
     kind: FindTargetKind,
 ) {
+    let ShownText { full, shown } = text;
     let Some(highlight) = findable_highlight_data(ui, full, shown, kind) else {
         ui.painter().text(pos, anchor, shown, font_id, color);
         return;
@@ -320,8 +327,7 @@ fn foundation_label_cell_inner(ui: &mut Ui, text: &str, help: Option<&str>, stac
         ui,
         rect.left_center() + Vec2::new(gutter, 0.0),
         Align2::LEFT_CENTER,
-        text,
-        &shown,
+        ShownText { full: text, shown: &shown },
         FontId::proportional(12.5),
         field_label(),
         FindTargetKind::Label,
@@ -1484,11 +1490,20 @@ pub(in crate::app) fn paint_flag_panel(ui: &Ui, rect: egui::Rect) {
         Stroke::new(1.0, flag_panel_edge()), egui::StrokeKind::Inside);
 }
 
-#[allow(clippy::too_many_arguments)]
+/// One option in a flags panel: its label, the help its tooltip adds,
+/// whether its bit is set, and whether it can be toggled.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FlagOption<'a> {
+    pub(in crate::app) label: &'a str,
+    pub(in crate::app) help: Option<&'a str>,
+    pub(in crate::app) checked: bool,
+    pub(in crate::app) enabled: bool,
+}
+
 pub(in crate::app) fn draw_flag_option(
-    ui: &mut Ui, panel: egui::Rect, index: usize, id: egui::Id,
-    label: &str, help: Option<&str>, checked: bool, enabled: bool,
+    ui: &mut Ui, panel: egui::Rect, index: usize, id: egui::Id, option: FlagOption<'_>,
 ) -> egui::Response {
+    let FlagOption { label, help, checked, enabled } = option;
     let row = egui::Rect::from_min_size(
         panel.left_top() + Vec2::new(8.0, 6.0 + index as f32 * FLAG_OPTION_HEIGHT),
         Vec2::new((panel.width() - 16.0).max(0.0), FLAG_OPTION_HEIGHT),

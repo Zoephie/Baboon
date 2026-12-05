@@ -548,8 +548,7 @@ fn draw_shader_flags_value(
     for (bit, option) in options.iter().enumerate() {
         let bit_mask = 1u64.checked_shl(bit as u32).unwrap_or(0);
         let id = ui.make_persistent_id((edit.view_scope, edit.tag_key, &row_edit.path, "shader_flag", bit));
-        if draw_flag_option(ui, rect, bit, id, option, None,
-            current_mask & bit_mask != 0, edit.editable).clicked()
+        if draw_flag_option(ui, rect, bit, id, FlagOption { label: option, help: None, checked: current_mask & bit_mask != 0, enabled: edit.editable }).clicked()
         {
             next_mask ^= bit_mask;
             edit.pending.push(PendingFieldEdit { path: row_edit.path.clone(), input: next_mask.to_string() });
