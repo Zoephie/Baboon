@@ -247,28 +247,22 @@ impl GitReviewView {
             // Git for Windows prints the worktree root with `/` separators.
             // Keep Git's relative file paths untouched, but store the root in
             // native form for shell handoffs such as File Explorer.
-            let repo = PathBuf::from(native_git_display_path(&git_text(
-                source_root,
-                &["rev-parse", "--show-toplevel"],
-            )?));
+            let repo = Repo::discover(source_root)?;
             let tags_prefix = git_tags_prefix(source_root)?;
-            let branch = git_text(&repo, &["branch", "--show-current"])?;
+            let branch = repo.text(&["branch", "--show-current"])?;
             // A repository with no commits yet (just put under `git init`)
             // has no history to list, but its working copy still has local
             // changes; `log` itself refuses an unborn branch.
-            let log = if git_text(&repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
-                git_text(
-                    &repo,
-                    &["log", "-n", "100", "--format=%H%x09%h%x09%cs%x09%an%x09%s"],
-                )?
+            let commits = if repo.text(&["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
+                repo.log(&["-n", "100"])?
             } else {
-                String::new()
+                Vec::new()
             };
             let groups = kit.groups();
             let mut files = local_status(&repo, &groups)?;
             retain_source_tags(&mut files, &tags_prefix, &groups);
             sort_files_by_full_path(&mut files);
-            Ok::<_, String>((repo, tags_prefix, branch, parse_commits(&log), files))
+            Ok::<_, String>((repo.into_root(), tags_prefix, branch, commits, files))
         })();
 
         match result {
@@ -329,14 +323,13 @@ impl GitReviewView {
     }
 
     fn select_revision(&mut self, kit: &GitReviewKit, selection: GitReviewSelection) {
-        let Some(repo) = self.repo_root.clone() else {
+        let Some(repo) = self.repo_root.clone().map(Repo::at) else {
             return;
         };
         let groups = kit.groups();
         let mut files = match &selection {
             GitReviewSelection::Local => local_status(&repo, &groups),
-            GitReviewSelection::Commit(hash) => git_text(
-                &repo,
+            GitReviewSelection::Commit(hash) => repo.text(
                 // A merge lists nothing without `-m`; against its first
                 // parent, as the comparison of a selected file is.
                 &[
@@ -395,7 +388,8 @@ impl GitReviewView {
     fn comparison(&self, kit: &GitReviewKit, path: &str) -> Result<TagDiffResults, String> {
         let repo = self
             .repo_root
-            .as_ref()
+            .clone()
+            .map(Repo::at)
             .ok_or_else(|| "No Git repository is loaded.".to_owned())?;
         let file = self
             .files
@@ -412,12 +406,10 @@ impl GitReviewView {
             .as_deref()
             .and_then(|from| tag_group_for_path(from, &kit.groups()))
             .unwrap_or(file.group_tag);
-        let load_revision = |revision: &str, path: &str, group: u32| -> Result<Option<TagFile>, String> {
-            let object = format!("{revision}:{path}");
-            if !git_succeeds(repo, &["cat-file", "-e", &object])? {
+        let parse_revision = |bytes: Option<Vec<u8>>, revision: &str, path: &str, group: u32| -> Result<Option<TagFile>, String> {
+            let Some(bytes) = bytes else {
                 return Ok(None);
-            }
-            let bytes = git_output(repo, &["show", &object])?;
+            };
             crate::core::source::read_tag_from_bytes(&bytes, game, Some(definitions_root), group)
                 .map(Some)
                 .map_err(|error| format!("Could not parse {path} at {revision}: {error}"))
@@ -434,18 +426,25 @@ impl GitReviewView {
                 .map_err(|error| format!("Could not parse working tag {path}: {error}"))
         };
         let (before, after) = match &self.selection {
-            GitReviewSelection::Local => (load_revision("HEAD", before_path, before_group)?, load_working()?),
+            GitReviewSelection::Local => (
+                parse_revision(repo.blob("HEAD", before_path)?, "HEAD", before_path, before_group)?,
+                load_working()?,
+            ),
             GitReviewSelection::Commit(hash) => {
-                let parent = git_text(repo, &["rev-list", "--parents", "-n", "1", hash])?
-                    .split_whitespace()
-                    .nth(1)
-                    .map(str::to_owned);
-                let before = parent
-                    .as_deref()
-                    .map(|parent| load_revision(parent, before_path, before_group))
-                    .transpose()?
-                    .flatten();
-                (before, load_revision(hash, path, file.group_tag)?)
+                // Both sides in one read: the parent's copy at the old path,
+                // the commit's at the new.
+                let parent = repo.parent(hash)?;
+                let mut objects = vec![(hash.as_str(), path)];
+                if let Some(parent) = parent.as_deref() {
+                    objects.push((parent, before_path));
+                }
+                let mut blobs = repo.blobs(&objects)?.into_iter();
+                let after = blobs.next().flatten();
+                let before = match parent.as_deref() {
+                    Some(parent) => parse_revision(blobs.next().flatten(), parent, before_path, before_group)?,
+                    None => None,
+                };
+                (before, parse_revision(after, hash, path, file.group_tag)?)
             }
         };
         let mut tree = crate::app::compare::tag_compare::comparison_tree_with_missing(
@@ -1581,7 +1580,7 @@ R100	tags/c.weapon	tags/d.weapon
         };
         let files = [file("D", "vehicles/warthog.model"), file("?", "vehicles/hog.model")];
 
-        let moves = local_moves(&fixture.root, &files);
+        let moves = local_moves(&Repo::at(fixture.root.clone()), &files);
 
         assert_eq!(moves, [("vehicles/warthog.model".to_owned(), "vehicles/hog.model".to_owned())]);
         assert_eq!(shared_indexes(), shared_before, "no shared index written into the repository");
