@@ -3,21 +3,33 @@
 use super::*;
 use super::kit_tool_options::crt_quoted;
 
-#[derive(Clone, Debug)]
+/// One command of an embedded `tool_commands/*.json` catalog. A missing
+/// description, example or argument list reads as empty; a missing name or
+/// category refuses the catalog.
+#[derive(Clone, Debug, serde::Deserialize)]
 pub(in crate::app) struct ToolCommand {
     pub(in crate::app) name: String,
     pub(in crate::app) category: String,
+    #[serde(default)]
     pub(in crate::app) description: String,
+    #[serde(default)]
     pub(in crate::app) example: String,
+    #[serde(default)]
     pub(in crate::app) args: Vec<ToolCommandArg>,
 }
 
-#[derive(Clone, Debug)]
+/// An argument of a [`ToolCommand`]: required unless the catalog says not,
+/// positional unless it says `keyword`.
+#[derive(Clone, Debug, serde::Deserialize)]
 pub(in crate::app) struct ToolCommandArg {
     pub(in crate::app) name: String,
+    #[serde(rename = "type")]
     pub(in crate::app) kind: ToolCommandArgKind,
+    #[serde(default)]
     pub(in crate::app) description: String,
+    #[serde(default = "argument_required_by_default")]
     pub(in crate::app) required: bool,
+    #[serde(default)]
     pub(in crate::app) values: Vec<String>,
     /// The tool recognises the argument by its value wherever it stands
     /// (a platform name, `dedicated-server`, `-debug`), rather than by its
@@ -25,12 +37,19 @@ pub(in crate::app) struct ToolCommandArg {
     /// tool scans every argument for these by value (its dispatcher
     /// `sub_1400C3B10`; `shaders` takes `-debug` and `-pdb-path=` by prefix
     /// in `sub_14009DC40`), and each command parses the rest by position.
+    #[serde(default)]
     pub(in crate::app) keyword: bool,
     /// Written before the value on the command line (`-pdb-path=`).
+    #[serde(default)]
     pub(in crate::app) prefix: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+fn argument_required_by_default() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(in crate::app) enum ToolCommandArgKind {
     PathData,
     PathTag,
@@ -84,79 +103,13 @@ pub(in crate::app) fn load_tool_commands(game: GameId) -> Result<Vec<ToolCommand
 }
 
 fn parse_tool_commands_json(text: &str) -> Result<Vec<ToolCommand>, String> {
-    let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    let commands = value
-        .get("commands")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "missing commands array".to_owned())?;
-    let mut parsed = Vec::new();
-    for command in commands {
-        let name = json_string(command, "name")?;
-        let category = json_string(command, "category")?;
-        let description = json_string(command, "description").unwrap_or_default();
-        let example = json_string(command, "example").unwrap_or_default();
-        let args = command
-            .get("args")
-            .and_then(Value::as_array)
-            .map(|args| {
-                args.iter()
-                    .map(parse_tool_command_arg)
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?
-            .unwrap_or_default();
-        parsed.push(ToolCommand {
-            name,
-            category,
-            description,
-            example,
-            args,
-        });
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        commands: Vec<ToolCommand>,
     }
-    Ok(parsed)
-}
-
-fn parse_tool_command_arg(value: &Value) -> Result<ToolCommandArg, String> {
-    let kind = match json_string(value, "type")?.as_str() {
-        "path_data" => ToolCommandArgKind::PathData,
-        "path_tag" => ToolCommandArgKind::PathTag,
-        "path_file" => ToolCommandArgKind::PathFile,
-        "string" => ToolCommandArgKind::String,
-        "enum" => ToolCommandArgKind::Enum,
-        "optional_string" => ToolCommandArgKind::OptionalString,
-        other => return Err(format!("unknown argument type {other:?}")),
-    };
-    let values = value
-        .get("values")
-        .and_then(Value::as_array)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(ToolCommandArg {
-        name: json_string(value, "name")?,
-        kind,
-        description: json_string(value, "description").unwrap_or_default(),
-        required: value
-            .get("required")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        values,
-        keyword: value.get("keyword").and_then(Value::as_bool).unwrap_or(false),
-        prefix: json_string(value, "prefix").unwrap_or_default(),
-    })
-}
-
-fn json_string(value: &Value, key: &str) -> Result<String, String> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| format!("missing string field {key:?}"))
+    serde_json::from_str::<Catalog>(text)
+        .map(|catalog| catalog.commands)
+        .map_err(|error| error.to_string())
 }
 
 pub(in crate::app) fn tool_command_preview(
@@ -496,6 +449,35 @@ mod tests {
 
         assert_eq!(commands[0].name, "build-cache-file");
         assert_eq!(commands[0].args[0].kind, ToolCommandArgKind::Enum);
+    }
+
+    /// What the catalog leaves out reads as the hand parser read it:
+    /// required, positional, no prefix, no values, no description; an
+    /// unknown argument type or a command with no name refuses the catalog.
+    #[test]
+    fn a_catalog_entry_leaving_fields_out_takes_their_defaults() {
+        let commands = parse_tool_commands_json(
+            r#"{"commands":[{"name":"lightmaps","category":"Lighting","args":[{"name":"scenario","type":"path_tag"},{"name":"quality","type":"optional_string","extra":1}]}]}"#,
+        )
+        .unwrap();
+        let command = &commands[0];
+        assert!(command.description.is_empty() && command.example.is_empty());
+        let scenario = &command.args[0];
+        assert_eq!(scenario.kind, ToolCommandArgKind::PathTag);
+        assert!(scenario.required && !scenario.keyword);
+        assert!(scenario.prefix.is_empty() && scenario.values.is_empty() && scenario.description.is_empty());
+        assert_eq!(command.args[1].kind, ToolCommandArgKind::OptionalString);
+        assert!(parse_tool_commands_json(r#"{"commands":[{"name":"x","category":"y","args":[{"name":"a","type":"path"}]}]}"#).is_err());
+        assert!(parse_tool_commands_json(r#"{"commands":[{"category":"y"}]}"#).is_err());
+        assert!(parse_tool_commands_json(r#"{}"#).is_err());
+    }
+
+    /// Every embedded catalog parses.
+    #[test]
+    fn every_embedded_catalog_parses() {
+        for game in [GameId::HaloCe, GameId::Halo2, GameId::Halo3, GameId::Halo3Odst, GameId::HaloReach, GameId::Halo4] {
+            load_tool_commands(game).unwrap_or_else(|error| panic!("{game}: {error}"));
+        }
     }
 
     #[test]
