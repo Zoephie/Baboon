@@ -214,8 +214,7 @@ impl CustomEditingKitProfile {
     /// banner asks every frame; a default tags folder is taken to be `tags`.
     fn read_only_scope(&self) -> PathBuf {
         if kit_folders_are_choosable(&self.game) {
-            self.root
-                .join(self.tags_folder.as_deref().unwrap_or(Path::new("tags")))
+            crate::app::kits::editing_kits::profile_tags_folder_unchecked(self)
         } else {
             self.root.clone()
         }
