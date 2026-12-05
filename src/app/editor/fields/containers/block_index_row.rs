@@ -74,8 +74,7 @@ pub(in crate::app) fn draw_foundation_block_index_row(
     // rest used to be built here too, every frame, for every block-index field
     // on screen: one recursive walk per element of the target block.
     let root = edit.root;
-    let default_names = TagNameIndex::default();
-    let names = edit.names.unwrap_or(&default_names);
+    let names = edit.names();
     let labeler = BlockLabeler::new(edit, names);
     let target_label = |block: Option<TagBlock<'_>>, index: usize| match block {
         Some(block) => labeler.label(target_block_path, block, index),

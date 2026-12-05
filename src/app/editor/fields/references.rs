@@ -312,9 +312,9 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("tag_ref", &buffer_key));
     let droppable = edit.can_edit(meta);
+    let hierarchy = edit.group_hierarchy();
     let draft = edit.buffers.draft_mut(&buffer_key, value);
 
-    let hierarchy = group_hierarchy(edit.definitions_root, edit.game);
     let accepted = tag_reference_accepted_groups(meta, &hierarchy);
     let mut rejected = (draft.text.trim() != value.trim()).then(|| {
         tag_reference_input_ops(path, &draft.text, accepted.as_deref(), edit.names, edit.game).err().map(|reason| {

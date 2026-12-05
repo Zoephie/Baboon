@@ -1337,8 +1337,7 @@ pub(in crate::app) fn block_flags_names(
     else {
         return Vec::new();
     };
-    let default_names = TagNameIndex::default();
-    let names = edit.names.unwrap_or(&default_names);
+    let names = edit.names();
     let labeler = BlockLabeler::new(edit, names);
     (0..target.len.min(bits))
         .map(|index| (index as u32, labeler.bare_label(&target.path, block, index)))
