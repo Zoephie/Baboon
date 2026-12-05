@@ -903,15 +903,20 @@ pub fn read_shipped_entry_bytes(source: &TagSource, entry: &TagEntry) -> Result<
     let Some(index) = shipped.container_for(rel_path) else {
         return Ok(None);
     };
-    let mounted = containers
+    containers
         .get(index)
-        .context("shipped container index out of range")?;
-    mounted.archive.read(rel_path).map(Some).map_err(|e| {
-        anyhow!(
-            "failed to read {rel_path} from {}: {e}",
-            mounted.chunk_label
-        )
-    })
+        .context("shipped container index out of range")?
+        .read_bytes(rel_path)
+        .map(Some)
+}
+
+impl MountedContainer {
+    /// The payload at `rel_path` in this pack, its error naming the pack.
+    pub fn read_bytes(&self, rel_path: &str) -> Result<Vec<u8>> {
+        self.archive
+            .read(rel_path)
+            .map_err(|e| anyhow!("failed to read {rel_path} from {}: {e}", self.chunk_label))
+    }
 }
 
 /// Read a container tag as the **game's own packs** have it, ignoring any mod
@@ -1021,10 +1026,7 @@ pub fn read_entry(source: &TagSource, entry: &TagEntry) -> Result<TagFile> {
                 .context("container index out of range")?;
             // The `.ubulk` payload is a byte-complete self-describing Reach MCC
             // tag — no external layout needed.
-            let bytes = mounted
-                .archive
-                .read(rel_path)
-                .map_err(|e| anyhow!("failed to read {rel_path} from container: {e}"))?;
+            let bytes = mounted.read_bytes(rel_path)?;
             TagFile::read_from_bytes(&bytes)
                 .map_err(|e| anyhow!("failed to parse {}: {e}", entry.display_path))
         }
@@ -1084,14 +1086,28 @@ pub fn read_tag_from_bytes(
     definitions_root: Option<&Path>,
     group_tag: u32,
 ) -> Result<TagFile> {
+    read_tag_bytes(bytes, group_tag, || {
+        let game = game.context("classic tag requires a detected game profile")?;
+        let definitions_root =
+            definitions_root.context("classic tag requires a definitions root")?;
+        classic_layout_path(definitions_root, game, group_tag)
+    })
+}
+
+/// Read tag bytes in whichever form they are: Halo 5 against its bundled
+/// layout, classic (Halo CE / Halo 2) against the layout file
+/// `classic_layout` finds, which only a classic tag asks for, and otherwise
+/// as a self-describing tag.
+fn read_tag_bytes(
+    bytes: &[u8],
+    group_tag: u32,
+    classic_layout: impl FnOnce() -> Result<PathBuf>,
+) -> Result<TagFile> {
     if blam_tags::halo5::looks_like_halo5(bytes) {
         return read_halo5_with_layout(bytes, group_tag);
     }
     if ClassicHeader::parse(bytes).is_some() {
-        let game = game.context("classic tag requires a detected game profile")?;
-        let definitions_root =
-            definitions_root.context("classic tag requires a definitions root")?;
-        let def_path = classic_layout_path(definitions_root, game, group_tag)?;
+        let def_path = classic_layout()?;
         let layout = TagLayout::from_json(&def_path)
             .with_context(|| format!("failed to load classic layout {}", def_path.display()))?;
         return read_classic_tag_file(bytes, layout)
@@ -1119,10 +1135,7 @@ fn parse_loose_tag(
     game: Option<GameId>,
     definitions_root: &Path,
 ) -> Result<TagFile> {
-    if blam_tags::halo5::looks_like_halo5(bytes) {
-        return read_halo5_with_layout(bytes, entry.group_tag);
-    }
-    if ClassicHeader::parse(bytes).is_some() {
+    read_tag_bytes(bytes, entry.group_tag, || {
         let game = game.context(
             "classic Halo CE / Halo 2 tags require a detected game profile to locate definitions",
         )?;
@@ -1148,12 +1161,8 @@ fn parse_loose_tag(
                 def_path.display()
             );
         }
-        let layout = TagLayout::from_json(&def_path)
-            .with_context(|| format!("failed to load classic layout {}", def_path.display()))?;
-        return read_classic_tag_file(bytes, layout)
-            .map_err(|error| anyhow::anyhow!("failed to decode classic tag: {error}"));
-    }
-    TagFile::read_from_bytes(bytes).map_err(Into::into)
+        Ok(def_path)
+    })
 }
 
 /// Like classic tags, extracted Halo 5 tags use external JSON definitions. No
