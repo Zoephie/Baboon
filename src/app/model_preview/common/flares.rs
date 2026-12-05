@@ -138,6 +138,39 @@ pub(in crate::app::model_preview) fn bitmap_aspect(image: &Image) -> [f32; 2] {
     }
 }
 
+
+/// A lens flare's images, each distinct `bitmap index` of its reflections
+/// decoded once.
+#[derive(Default)]
+pub(in crate::app::model_preview) struct FlareImages {
+    pub(in crate::app::model_preview) images: Vec<std::sync::Arc<Image>>,
+    /// The bitmap index each of `images` was decoded from.
+    indices: Vec<usize>,
+}
+
+impl FlareImages {
+    /// The slot in `images` of `bitmap`'s image `index`, decoded on first
+    /// asking; none when it won't decode (asked again next time).
+    pub(in crate::app::model_preview) fn slot(
+        &mut self,
+        reader: &crate::app::model_preview::TagReader,
+        bitmap: &str,
+        index: usize,
+    ) -> Option<usize> {
+        self.indices.iter().position(|known| *known == index).or_else(|| {
+            let image = crate::app::model_preview::materials::decode_image(
+                reader,
+                bitmap,
+                crate::core::h2_pixel_shader::SamplerKind::Texture2D,
+                index,
+            )?;
+            self.images.push(std::sync::Arc::new(image));
+            self.indices.push(index);
+            Some(self.images.len() - 1)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

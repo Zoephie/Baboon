@@ -3,8 +3,7 @@
 use super::super::super::TagReader;
 use super::light::CeReflection;
 use super::{
-    Image, OcclusionOffset, SamplerKind, argb, decode_image, elements, has_flag, has_flag_in_any,
-    rgb_interpolation_flags,
+    Image, OcclusionOffset, argb, elements, has_flag, has_flag_in_any, rgb_interpolation_flags,
 };
 use std::sync::Arc;
 
@@ -40,23 +39,13 @@ pub(super) fn read_flare(reader: &TagReader, path: &str) -> Option<CeFlare> {
     let bitmap = root
         .read_tag_ref_path("bitmap")
         .filter(|bitmap| !bitmap.is_empty())?;
-    let mut images = Vec::new();
-    let mut indices = Vec::new();
+    let mut images = crate::app::model_preview::common::flares::FlareImages::default();
     let mut reflections = Vec::new();
     for reflection in elements(root, "reflections") {
         let index = reflection.read_int_any("bitmap index").unwrap_or(0).max(0) as usize;
         // A reflection whose image won't decode is left out, not the whole
         // flare with it: the others still draw.
-        let Some(image) = indices
-            .iter()
-            .position(|known| *known == index)
-            .or_else(|| {
-                let image = decode_image(reader, &bitmap, SamplerKind::Texture2D, index)?;
-                images.push(Arc::new(image));
-                indices.push(index);
-                Some(images.len() - 1)
-            })
-        else {
+        let Some(image) = images.slot(reader, &bitmap, index) else {
             continue;
         };
         let radius = reflection.read_real_bounds("radius");
@@ -126,7 +115,7 @@ pub(super) fn read_flare(reader: &TagReader, path: &str) -> Option<CeFlare> {
         occlusion_radius: root.read_real("occlusion radius").unwrap_or(0.0),
         occlusion_offset: OcclusionOffset::read(root, OcclusionOffset::None),
         reflections,
-        images,
+        images: images.images,
         no_occlusion_test: has_flag(root, "flags", "no occlusion test"),
         first_person_only: has_flag(root, "flags", "only render in first person"),
         scale_by_marker: has_flag(root, "flags", "scale by marker"),
