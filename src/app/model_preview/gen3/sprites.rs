@@ -89,14 +89,13 @@ impl Gen3State {
                 bones: frame.bones.as_ref().map(|bones| bones.as_slice()),
             };
             if matches!(stage, SpriteStage::Rest) {
-                let (gl, flares, bones, view) = (pass.gl, pass.flares, pass.bones, &pass.view);
+                let (gl, flares, view) = (pass.gl, pass.flares, &pass.view);
                 draw_antennas(
                     gl,
                     flares,
                     &mut uploaded.simulations.antennas,
                     &uploaded.antenna_textures,
                     frame,
-                    bones,
                     view,
                     gen3,
                 );

@@ -10,6 +10,7 @@ use super::{
     CeLight, CePctlQuad, CeRandom, CeRunningSystem, CeTicks, FramebufferBlend,
     MOST_SYSTEM_PARTICLES, PRE_ROLL, STEP, ViewFrame, cross, dot, new_unattached, perpendicular,
     posed_on, rgb_colors_interpolate, unattached_quads, unit_or_unchanged, update_unattached,
+    UnattachedStart,
 };
 use crate::app::model_preview::common::math::rotate_about_scaled_last;
 use blam_tags::TagStruct;
@@ -347,8 +348,9 @@ impl CeParticleField {
                 system_room: &mut system_room,
                 ground,
                 tick: self.tick,
+                bones,
             };
-            update_effect(index, running, effect, &state, made, random, bones, STEP);
+            update_effect(index, running, effect, &state, made, random, STEP);
         }
         // `lights_preprocess_scene` lets go of those past their duration.
         let tick = self.tick;
@@ -785,7 +787,8 @@ pub(crate) fn reachable_defs(effects: &[CeEffectAt]) -> Vec<Arc<CeEffectDef>> {
     found
 }
 
-/// What an effect's update makes: particles and lights, and the tick.
+/// What an effect's update makes: particles and lights, and the tick, the
+/// object's pose and the ground it makes them by.
 pub(super) struct Made<'a> {
     pub(super) particles: &'a mut Vec<CeParticle>,
     pub(super) lights: &'a mut Vec<CeRunningLight>,
@@ -795,6 +798,18 @@ pub(super) struct Made<'a> {
     pub(super) system_room: &'a mut usize,
     pub(super) ground: f32,
     pub(super) tick: u32,
+    pub(super) bones: Option<&'a [[f32; 4]]>,
+}
+
+/// Where an effect's event puts the particle systems it makes: the list, the
+/// shared random they start from and what is left of their shared
+/// particles, and the object's pose and the ground they are made by.
+pub(super) struct MadeSystems<'a> {
+    pub(super) systems: &'a mut Vec<(usize, usize, CeRunningSystem)>,
+    pub(super) system_random: &'a mut CeRandom,
+    pub(super) room: &'a mut usize,
+    pub(super) bones: Option<&'a [[f32; 4]]>,
+    pub(super) ground: f32,
 }
 
 /// Whether an event's particle or part is made for the preview's object:
@@ -865,18 +880,20 @@ fn effect_random_range(
 /// `particle_system_new_unattached` at every instance of the location,
 /// going by `effect_random_translational_velocity` along the location's
 /// forward (or straight down), tinted by the effect's color.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn generate_systems(
     index: usize,
     running: &RunningEffect,
     effect: &CeEffectAt,
-    systems: &mut Vec<(usize, usize, CeRunningSystem)>,
+    made: MadeSystems<'_>,
     random: &mut CeRandom,
-    system_random: &mut CeRandom,
-    room: &mut usize,
-    bones: Option<&[[f32; 4]]>,
-    ground: f32,
 ) {
+    let MadeSystems {
+        systems,
+        system_random,
+        room,
+        bones,
+        ground,
+    } = made;
     for part in &effect.def.events[running.event].systems {
         if !part.created {
             continue;
@@ -927,16 +944,13 @@ pub(super) fn generate_systems(
             let velocity: [f32; 3] =
                 std::array::from_fn(|axis| direction[axis] * speed + inherited[axis]);
             let [red, green, blue] = running.color;
-            let made = new_unattached(
-                def,
-                point,
+            let start = UnattachedStart {
+                position: point,
                 velocity,
-                [1.0, red, green, blue],
+                color: [1.0, red, green, blue],
                 scale,
-                ground,
-                system_random,
-                room,
-            );
+            };
+            let made = new_unattached(def, start, ground, system_random, room);
             systems.push((index, part.system, made));
         }
     }

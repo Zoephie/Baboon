@@ -259,17 +259,17 @@ pub(in crate::app::model_preview) fn advance_sprite_simulations(
 
 /// The frame's antennas: Halo 2's and Halo 3's, and Reach's and Halo 4's,
 /// each a strip of quads.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app::model_preview) unsafe fn draw_antennas(
     gl: &glow::Context,
     flares: &SpriteGl,
     springs: &mut antennas::spring::AntennaSprings,
     textures: &[Option<glow::NativeTexture>],
     frame: &ModelGpuFrame,
-    bones: Option<&[[f32; 4]]>,
     view: &ViewFrame,
     gen3: bool,
 ) {
+    // Posed by the frame's skinning rows.
+    let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
     unsafe {
         // Antennas are depth tested as well: `antenna_render_proper`
         // draws as a transparent group, tested and not written.

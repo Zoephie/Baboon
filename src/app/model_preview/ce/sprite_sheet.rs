@@ -165,6 +165,16 @@ pub(in crate::app::model_preview) fn read_sheet_layout(
     (sizes, sequences)
 }
 
+/// Where a sprite is set out: about `center`, `scale` world units to a
+/// pixel of its image, turned by `rotation` and mirrored across.
+#[derive(Clone, Copy)]
+pub(crate) struct SpritePlaced {
+    pub(crate) center: [f32; 3],
+    pub(crate) rotation: f32,
+    pub(crate) scale: f32,
+    pub(crate) mirror: bool,
+}
+
 impl CeSpriteSheet {
     /// How many sprites a sequence has; none past the end.
     pub(crate) fn count(&self, sequence: i32) -> usize {
@@ -175,19 +185,20 @@ impl CeSpriteSheet {
     }
 
     /// `build_sprite` for one sprite, facing the view as mode 0 does: the
-    /// corners (place, then u and v) about `center`, `scale` world units to
-    /// a pixel of its image, turned by `rotation` and mirrored across.
-    #[allow(clippy::too_many_arguments)]
+    /// corners (place, then u and v) as `placed` sets them out.
     pub(crate) fn corners(
         &self,
         sequence: i32,
         sprite: usize,
-        center: [f32; 3],
-        rotation: f32,
-        scale: f32,
-        mirror: bool,
+        placed: SpritePlaced,
         view: &ViewFrame,
     ) -> Option<(usize, [[f32; 5]; 4])> {
+        let SpritePlaced {
+            center,
+            rotation,
+            scale,
+            mirror,
+        } = placed;
         let frame = usize::try_from(sequence)
             .ok()
             .and_then(|at| self.sequences.get(at))

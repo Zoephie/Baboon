@@ -4,7 +4,7 @@ use super::CeRandom;
 use super::place::CeEffectAt;
 use super::read::CeEffectDef;
 use super::sim::{
-    CeObjectInputs, MOST_EVENTS_A_TICK, Made, RunningEffect, generate_particles, generate_parts,
+    CeObjectInputs, MOST_EVENTS_A_TICK, Made, MadeSystems, RunningEffect, generate_particles, generate_parts,
     generate_systems, scaled,
 };
 use blam_tags::TagStruct;
@@ -87,7 +87,6 @@ pub(super) fn set_event(
 }
 
 /// `effect_update` for an effect `effect_new_looping` made.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn update_effect(
     index: usize,
     running: &mut RunningEffect,
@@ -95,7 +94,6 @@ pub(super) fn update_effect(
     inputs: &CeObjectInputs,
     made: Made<'_>,
     random: &mut CeRandom,
-    bones: Option<&[[f32; 4]]>,
     dt: f32,
 ) {
     if let Some(spawn) = effect.spawn {
@@ -105,7 +103,7 @@ pub(super) fn update_effect(
     } else {
         attached_inputs(running, effect, inputs, random);
     }
-    run_events(index, running, effect, made, random, bones, dt);
+    run_events(index, running, effect, made, random, dt);
 }
 
 /// What an attached effect takes of its object each tick: on while its
@@ -172,7 +170,6 @@ fn run_events(
     effect: &CeEffectAt,
     made: Made<'_>,
     random: &mut CeRandom,
-    bones: Option<&[[f32; 4]]>,
     dt: f32,
 ) {
     let Made {
@@ -183,6 +180,7 @@ fn run_events(
         system_room,
         ground,
         tick,
+        bones,
     } = made;
     let def = &effect.def;
     let mut dt = dt;
@@ -243,17 +241,14 @@ fn run_events(
                 })
                 .collect();
             generate_parts(index, running, effect, lights, tick);
-            generate_systems(
-                index,
-                running,
-                effect,
-                systems,
-                random,
-                system_random,
-                system_room,
+            let made = MadeSystems {
+                systems: &mut *systems,
+                system_random: &mut *system_random,
+                room: &mut *system_room,
                 bones,
                 ground,
-            );
+            };
+            generate_systems(index, running, effect, made, random);
         }
     }
 }

@@ -68,7 +68,6 @@ impl RenderCore {
                 &mut uploaded.simulations.antennas,
                 &uploaded.antenna_textures,
                 frame,
-                bones,
                 &view,
                 gen3,
             );
