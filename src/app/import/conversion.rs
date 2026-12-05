@@ -388,7 +388,7 @@ fn scan_folder_conversion_source(
         FolderConversionScope::LooseSubtree {
             source_rel_path, ..
         } => {
-            let TagSource::LooseFolder { root, .. } = &job.source else {
+            let Some(root) = job.source.loose_root() else {
                 return Err("Folder conversion requires a loose-folder source".to_owned());
             };
             let source_folder = normalize_conversion_path(&root.join(source_rel_path));
@@ -499,7 +499,7 @@ pub(in crate::app) fn run_folder_conversion_job(
             destination_label,
             destination_parent,
         } => {
-            let TagSource::LooseFolder { root, .. } = &job.source else {
+            let Some(root) = job.source.loose_root() else {
                 return Err("Folder conversion requires a loose-folder source".to_owned());
             };
             (

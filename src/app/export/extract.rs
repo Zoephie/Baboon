@@ -117,7 +117,7 @@ impl Baboon {
         let Some(source_data) = self.model.source() else {
             return;
         };
-        if !matches!(source_data.source, TagSource::LooseFolder { .. }) {
+        if !source_data.source.is_loose_folder() {
             return;
         }
         let source = source_data.source.clone();

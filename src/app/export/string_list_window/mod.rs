@@ -144,9 +144,7 @@ impl Baboon {
         let list = strings::read_string_list(&document.tag).ok_or("The tag is not a supported string tag")?;
         let source = self.model.kits[index].source.as_ref();
         let game = source.and_then(|source| source.game);
-        let definitions = source.and_then(|source| match &source.source {
-            TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()), _ => None,
-        });
+        let definitions = source.and_then(|source| source.source.definitions_root());
         let syntax = list.storage.text_syntax(crate::app::editor::string_list::text_syntax(definitions, game));
         let stem = tag_file_stem(&entry);
         let relative = PathBuf::from(entry.display_path.replace('\\', "/")).with_extension("");

@@ -640,10 +640,7 @@ pub(in crate::app) fn known_tags_roots(model: &Model) -> Vec<PathBuf> {
             .map(crate::app::kits::profile_tags_folder_checked),
     );
     roots.extend(model.kits.iter().filter_map(|kit| {
-        match kit.source.as_ref().map(|source| &source.source) {
-            Some(TagSource::LooseFolder { root, .. }) => Some(root.clone()),
-            _ => None,
-        }
+        kit.source.as_ref()?.source.loose_root().map(Path::to_path_buf)
     }));
     roots
 }

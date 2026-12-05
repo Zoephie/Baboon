@@ -550,11 +550,8 @@ fn source_panel(
             }
         }
         let open_kit = cx.model.kits.iter().position(|open| {
-            open.source.as_ref().is_some_and(|source| match &source.source {
-                TagSource::LooseFolder { root, .. } => {
-                    path_identity(&root) == path_identity(&kit)
-                }
-                _ => false,
+            open.source.as_ref().and_then(|source| source.source.loose_root()).is_some_and(|root| {
+                path_identity(root) == path_identity(&kit)
             })
         });
         let completion = open_kit

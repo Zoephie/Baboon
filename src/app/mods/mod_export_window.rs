@@ -584,11 +584,11 @@ impl Dialog for ModExportDialog {
         // the ones its tags were read with.
         let definitions_root = kit_index
             .and_then(|index| cx.model.kits[index].source.as_ref())
-            .map(|source| match &source.source {
-                TagSource::LooseFolder {
-                    definitions_root, ..
-                } => definitions_root.clone(),
-                _ => crate::core::bundled::locate_definitions_root(),
+            .map(|source| {
+                source
+                    .source
+                    .definitions_root()
+                    .map_or_else(crate::core::bundled::locate_definitions_root, Path::to_path_buf)
             });
         let expert_mode = cx.model.prefs.expert_mode;
         // Mods installed under `Paks` are mounted like any other container, so

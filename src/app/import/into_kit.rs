@@ -46,10 +46,7 @@ pub(in crate::app) fn other_kits(model: &Model, from: usize) -> Vec<OtherKit> {
     let Some(game) = source.game else {
         return Vec::new();
     };
-    let own = match &source.source {
-        TagSource::LooseFolder { root, .. } => Some(root.clone()),
-        _ => None,
-    };
+    let own = source.source.loose_root().map(Path::to_path_buf);
     let games = std::iter::once(game).chain(
         CONVERSION_PROFILES
             .iter()
@@ -100,10 +97,8 @@ pub(in crate::app) fn kits_of_game(model: &Model, game: GameId) -> Vec<OtherKit>
         .enumerate()
         .filter_map(|(index, kit)| {
             let source = kit.source.as_ref()?;
-            let TagSource::LooseFolder { root, .. } = &source.source else {
-                return None;
-            };
-            (source.game == Some(game)).then(|| (index, root.clone()))
+            let root = source.source.loose_root()?;
+            (source.game == Some(game)).then(|| (index, root.to_path_buf()))
         })
         .collect();
     let mut kits = Vec::new();
@@ -208,12 +203,10 @@ fn drag_origin(
     let from = model
         .kit_index(drag.kit)
         .ok_or_else(|| "The kit these came from has closed".to_owned())?;
-    let Some(TagSource::LooseFolder { root, .. }) =
-        model.kits[from].source.as_ref().map(|source| &source.source)
-    else {
+    let Some(root) = model.kits[from].source.as_ref().and_then(|source| source.source.loose_root()) else {
         return Err("Only a loose kit's tags can be copied into another kit".into());
     };
-    Ok((from, root.clone()))
+    Ok((from, root.to_path_buf()))
 }
 
 /// Whether a browser drag can be copied into open kit `target`: that kit's

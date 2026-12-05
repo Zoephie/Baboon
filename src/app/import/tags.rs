@@ -778,7 +778,7 @@ impl Baboon {
         if !target
             .source
             .as_ref()
-            .is_some_and(|source| matches!(source.source, TagSource::LooseFolder { .. }))
+            .is_some_and(|source| source.source.is_loose_folder())
         {
             return;
         }
@@ -902,12 +902,8 @@ pub(in crate::app) fn detection_kit_roots(model: &Model) -> Vec<(String, PathBuf
             .map(|profile| (profile.game.clone(), profile.root.clone())),
     );
     roots.extend(model.kits.iter().filter_map(|kit| {
-        match kit.source.as_ref().map(|source| &source.source) {
-            Some(TagSource::LooseFolder { root, game: Some(game), .. }) => {
-                Some((game.as_str().to_owned(), root.clone()))
-            }
-            _ => None,
-        }
+        let source = &kit.source.as_ref()?.source;
+        Some((source.game()?.as_str().to_owned(), source.loose_root()?.to_path_buf()))
     }));
     roots
 }
@@ -1048,7 +1044,7 @@ impl Model {
             return false;
         }
         self.source().is_some_and(|source| {
-            matches!(source.source, TagSource::LooseFolder { .. }) && source.game.is_some()
+            source.source.is_loose_folder() && source.game.is_some()
         })
     }
 }

@@ -56,9 +56,7 @@ impl Dialog for StringTransferWindow {
         }
         let source = kit.source.as_ref();
         let game = source.and_then(|source| source.game);
-        let definitions = source.and_then(|source| match &source.source {
-            TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()), _ => None,
-        });
+        let definitions = source.and_then(|source| source.source.definitions_root());
         let syntax = self
             .syntax
             .get_or_insert_with(|| {

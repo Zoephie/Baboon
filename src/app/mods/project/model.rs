@@ -53,7 +53,7 @@ impl Model {
         self.kits[kit]
             .source
             .as_ref()
-            .is_some_and(|source| matches!(source.source, TagSource::IoStoreContainerSet { .. }))
+            .is_some_and(|source| source.source.is_container_set())
     }
 
     /// Whether this kit's project has bytes stashed for `key` — that is, whether
@@ -79,7 +79,7 @@ impl Model {
         );
         candidates.extend(self.kits.iter().filter_map(|kit| {
             let source = kit.source.as_ref()?;
-            matches!(source.source, TagSource::IoStoreContainerSet { .. })
+            source.source.is_container_set()
                 .then(|| source.source.root_path().to_path_buf())
         }));
         candidates.dedup();

@@ -24,7 +24,7 @@ pub(in crate::app) fn export_loose_folder_json(
     names: &TagNameIndex,
     output: &Path,
 ) -> anyhow::Result<String> {
-    let TagSource::LooseFolder { root, .. } = source else {
+    let Some(root) = source.loose_root() else {
         anyhow::bail!("Dump Folder JSON reads a loose folder of tags");
     };
     let entries = scan_folder_subtree_entries(root, rel_path, names)?;

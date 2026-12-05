@@ -900,7 +900,7 @@ impl NewTagDialog {
         model
             .kit_index(self.kit)
             .and_then(|index| model.kits[index].source.as_ref())
-            .is_some_and(|source| matches!(source.source, TagSource::IoStoreContainerSet { .. }))
+            .is_some_and(|source| source.source.is_container_set())
     }
 
     /// The loose tags folder of the kit the dialog was opened for.

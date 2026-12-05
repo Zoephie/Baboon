@@ -350,10 +350,7 @@ impl Baboon {
             self.model.status = "Bitmap tag is no longer in the source".to_owned();
             return;
         };
-        let Some(tags_root) = (match &source {
-            TagSource::LooseFolder { root, .. } => Some(root.as_path()),
-            _ => None,
-        }) else {
+        let Some(tags_root) = source.loose_root() else {
             self.model.status = "Bitmap reimport requires a loose tags folder".to_owned();
             return;
         };
