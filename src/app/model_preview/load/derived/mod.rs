@@ -5,6 +5,7 @@
 //! panel presentation belong elsewhere.
 
 use super::super::common::geometry::{Overflow, VertexBase};
+use super::super::common::math::{cross, length, minus};
 use super::super::{
     ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
     RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex, TagEntry,
@@ -50,14 +51,8 @@ fn rotate(q: &RealQuaternion, v: [f32; 3]) -> [f32; 3] {
 }
 
 fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
-    let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    let n = [
-        e1[1] * e2[2] - e1[2] * e2[1],
-        e1[2] * e2[0] - e1[0] * e2[2],
-        e1[0] * e2[1] - e1[1] * e2[0],
-    ];
-    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    let n = cross(minus(b, a), minus(c, a));
+    let length = length(n);
     if length <= f32::EPSILON {
         [0.0, 0.0, 1.0]
     } else {
