@@ -420,13 +420,10 @@ impl KeywordCatalog {
                 }
             },
         }
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let file = CatalogFile { keywords: self.entries.clone() };
         let result = serde_json::to_string_pretty(&file)
             .map_err(|error| error.to_string())
-            .and_then(|text| crate::core::keywords::write_atomic(&path, &text));
+            .and_then(|text| crate::core::fs_atomic::write_atomic(&path, text.as_bytes()).map_err(|error| error.to_string()));
         match result {
             Ok(()) => {
                 self.dirty = false;

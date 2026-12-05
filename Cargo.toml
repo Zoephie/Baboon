@@ -22,7 +22,6 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
-atomic-write-file = "0.3"
 blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "b4e48a98327a8cc42363a32cc1c968ef1de3028a", features = ["audio", "iostore", "halo5"] }
 directories = "6"
 display-info = "0.5"
@@ -53,7 +52,7 @@ xcb = "1.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSScreen", "NSWorkspace", "NSImage", "NSBitmapImageRep"] }
+objc2-app-kit = { version = "0.3", features = ["NSScreen", "NSWorkspace", "NSImage", "NSBitmapImageRep", "NSPasteboard"] }
 objc2-foundation = "0.3"
 
 [target.'cfg(windows)'.dependencies]
@@ -62,6 +61,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",

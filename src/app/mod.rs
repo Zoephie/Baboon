@@ -26,7 +26,7 @@ use blam_tags::render_method::{
 };
 use blam_tags::{
     AssFile, Bitmap, BlobFunction, ColorGraphType, CurvePointMode, CurveSegmentType, Endian,
-    FoundationMasterType as EngineMasterType, FunctionEncoding, FunctionFlags, FunctionKind,
+    FoundationMasterType as EngineMasterType, FunctionEncoding, FunctionCurve, FunctionFlags,
     FunctionType, H2Function, JmsFile, PeriodicParams, RenderModel, SchemaEnum, StringIdData,
     TagBlock, TagField, TagFieldData, TagFieldType, TagFile, TagFunction, TagFunctionEditor,
     TagReferenceData, TagResource, TagResourceKind, TagStruct, TransitionParams, format_group_tag,

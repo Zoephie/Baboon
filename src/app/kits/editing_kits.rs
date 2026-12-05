@@ -747,13 +747,8 @@ fn copy_custom_icon_at(
     fs::create_dir_all(parent)
         .map_err(|error| format!("Could not create editing kit icon folder: {error}"))?;
     if !destination.is_file() {
-        let temporary = parent.join(format!(".icon-{}.tmp", &hash[..12]));
-        fs::write(&temporary, &bytes)
+        crate::core::fs_atomic::write_atomic(&destination, &bytes)
             .map_err(|error| format!("Could not write editing kit icon: {error}"))?;
-        fs::rename(&temporary, &destination).map_err(|error| {
-            let _ = fs::remove_file(&temporary);
-            format!("Could not finish writing the custom icon: {error}")
-        })?;
     }
     Ok(relative)
 }

@@ -279,7 +279,7 @@ fn merge_structs_into(docs: &mut DefDocs, file: &GroupFile) {
                     std::sync::Arc::from(Vec::new())
                 };
                 entries.push(DefEntry::Field {
-                    clean_name: clean_for_match(name),
+                    clean_name: blam_tags::field_name::blay_field_name(name),
                     help: meta.help,
                     unit: meta.unit,
                     range: meta.range,
@@ -326,23 +326,6 @@ fn parse_tag_reference_allowed_groups(field: &FieldFile) -> Vec<u32> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// Reduce a schema field name to the engine's stripped form so it matches the
-/// tag's field names. MUST stay in sync with `blam-tags` `clean_blay_field_name`:
-/// cut at the first `:`/`#`, drop `{alias}` groups, strip trailing `*`, `!`,
-/// `^` and spaces.
-fn clean_for_match(name: &str) -> String {
-    let cut = name.find([':', '#']).unwrap_or(name.len());
-    let mut s = name[..cut].to_string();
-    while let (Some(open), Some(close)) = (s.find('{'), s.find('}')) {
-        if open < close {
-            s.replace_range(open..=close, "");
-        } else {
-            break;
-        }
-    }
-    s.trim_end_matches(['*', '!', '^', ' ']).trim().to_string()
 }
 
 fn parse_guid_hex(s: &str) -> Option<[u8; 16]> {

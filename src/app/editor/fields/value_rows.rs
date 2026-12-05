@@ -770,35 +770,27 @@ pub(in crate::app) fn draw_foundation_editable_text_row(
     });
 }
 
-/// The game's data definitions, read once per definitions folder and game.
+/// The game's data definitions, read once per definitions folder and game. A
+/// source that is not a loose folder (Campaign Evolved, a monolithic cache) has
+/// no definitions folder of its own; the bundled one has the game's data
+/// definitions too.
 fn data_definitions(
     definitions_root: Option<&std::path::Path>,
     game: Option<GameId>,
 ) -> Option<std::sync::Arc<blam_tags::data_text::DataDefinitions>> {
-    use std::sync::{Arc, Mutex, OnceLock};
-    type Definitions = Option<Arc<blam_tags::data_text::DataDefinitions>>;
-    static CACHE: OnceLock<Mutex<std::collections::HashMap<(std::path::PathBuf, GameId), Definitions>>> =
-        OnceLock::new();
-    // A source that is not a loose folder (Campaign Evolved, a monolithic
-    // cache) has no definitions folder of its own; the bundled one has the
-    // game's data definitions too. Located once: panes ask every frame.
-    static BUNDLED: OnceLock<std::path::PathBuf> = OnceLock::new();
+    use std::sync::Arc;
+    static CACHE: crate::core::game_cache::DefinitionsCache<Option<Arc<blam_tags::data_text::DataDefinitions>>> =
+        crate::core::game_cache::DefinitionsCache::new();
     let game = game?;
-    let root = definitions_root
-        .unwrap_or_else(|| BUNDLED.get_or_init(crate::core::bundled::locate_definitions_root).as_path());
-    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache
-        .entry((root.to_path_buf(), game))
-        .or_insert_with(|| match blam_tags::data_text::DataDefinitions::load(root.join(game.as_str())) {
-            Ok(definitions) => Some(Arc::new(definitions)),
-            // Cached as missing, so this is said once: text data fields then
-            // show only their size, and the log says why.
-            Err(error) => {
-                eprintln!("data definitions for {}: {error}", game.as_str());
-                None
-            }
-        })
-        .clone()
+    CACHE.get(definitions_root, game, |root| match blam_tags::data_text::DataDefinitions::load(root.join(game.as_str())) {
+        Ok(definitions) => Some(Arc::new(definitions)),
+        // Cached as missing, so this is said once: text data fields then
+        // show only their size, and the log says why.
+        Err(error) => {
+            eprintln!("data definitions for {}: {error}", game.as_str());
+            None
+        }
+    })
 }
 
 /// The tallest a text data field's box starts, as Foundation's grows to

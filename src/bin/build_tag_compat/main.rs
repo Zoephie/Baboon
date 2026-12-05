@@ -1,3 +1,8 @@
+#[path = "../../core/artifacts.rs"]
+#[allow(dead_code, reason = "each tool writes one artifact and uses only its constants")]
+mod artifacts;
+#[path = "../common/sqlite_artifact.rs"]
+mod sqlite_artifact;
 mod tag_compat_build;
 
 use std::path::PathBuf;

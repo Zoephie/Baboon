@@ -95,6 +95,15 @@ impl Baboon {
         self.editor.string_row_links.retain(|link| link_is_live(link, model));
     }
 
+    /// The string-row clipboard's once-a-frame check ([`refresh_cut`]), run by the
+    /// frame before any pane draws rather than by each pane: with split views it ran
+    /// once per tag pane on screen.
+    pub(in crate::app) fn refresh_string_row_cut(&mut self, ctx: &egui::Context) {
+        if refresh_cut(&self.model, ctx) {
+            self.model.status = String::from("Cut cancelled because the source changed. The clipboard can still be pasted as a copy.");
+        }
+    }
+
     pub(in crate::app) fn apply_string_row_command(&mut self, command: RowCommand, ctx: &egui::Context) {
         if let Err(error) = self.try_string_row_command(command, ctx) { self.model.status = error; }
         ctx.request_repaint();

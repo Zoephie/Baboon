@@ -1168,7 +1168,7 @@ pub(in crate::app) fn function_color_stops(function: &TagFunction) -> Vec<Color3
             let header = blob.header();
             color_graph_slots(header.color_graph_type)
                 .iter()
-                .map(|&i| color32_from_argb(header.colors[i]))
+                .map(|&i| color32_from_argb(header.colors()[i]))
                 .collect()
         }
         TagFunction::H2(f) => (0..function.color_count())

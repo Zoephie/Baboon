@@ -10,7 +10,6 @@
 //! deletable one.
 
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -234,11 +233,7 @@ impl CreatedTagLedger {
             tags,
         })
         .map_err(|error| format!("Could not encode the duplicate ledger: {error}"))?;
-        let mut file = atomic_write_file::AtomicWriteFile::open(path)
-            .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
-        file.write_all(&json)
-            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
-        file.commit()
+        crate::core::fs_atomic::write_atomic(path, &json)
             .map_err(|error| format!("Could not save {}: {error}", path.display()))
     }
 
@@ -532,11 +527,7 @@ pub(crate) fn record_renamed_shipped_tag(utoc: &Path, ubulk_path: &str) -> Resul
         ubulk_paths,
     })
     .map_err(|error| format!("Could not encode {}: {error}", path.display()))?;
-    let mut file = atomic_write_file::AtomicWriteFile::open(&path)
-        .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
-    file.write_all(&json)
-        .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
-    file.commit()
+    crate::core::fs_atomic::write_atomic(&path, &json)
         .map_err(|error| format!("Could not save {}: {error}", path.display()))
 }
 

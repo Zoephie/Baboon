@@ -2,13 +2,14 @@
 use super::*;
 use crate::app::editor::string_picker;
 use blam_tags::string_editor::{StringReferenceList, StringReferenceValidation};
+use crate::core::game_cache::RevisionCache;
 
 /// How many string-reference lists are kept: one per (tag, editor) drawn lately.
 const CACHED_REFERENCE_LISTS: usize = 64;
 
 thread_local! {
-    static REFERENCES: RefCell<super::LruCache<(String,String), ReferenceCache>> =
-        RefCell::new(super::LruCache::new(CACHED_REFERENCE_LISTS));
+    static REFERENCES: RefCell<RevisionCache<(String,String), ReferenceCache>> =
+        RefCell::new(RevisionCache::new(CACHED_REFERENCE_LISTS));
 }
 struct ReferenceCache {
     editor: String,
@@ -75,51 +76,39 @@ fn snapshot(
     };
     let key = (edit.tag_key.to_owned(), editor.to_owned());
     let source_identity = SourceIdentity::of(&tag.source.source);
-    let cached = REFERENCES.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let entry = cache.get_mut(&key)?;
-        if refresh
-            || entry.document != tag.stamp.0
-            || entry.editor != editor
-            || entry.source != source_identity
-        {
-            return None;
-        }
-        Some(entry.list.clone())
-    });
-    if let Some(list) = cached {
-        return list;
-    }
-    let tag_path = kit_relative_path(tag.source, tag.entry).unwrap_or_default();
-    let context = EditorContext {
-        tag: tag.tag,
-        tag_path: &tag_path,
-        field_path: path,
-    };
-    let saved = super::KitTags::new(tag.source);
-    let mut list = editors
-        .string_references(editor, &context, &saved)
-        .unwrap_or_else(|| StringReferenceList::unavailable("No string-reference rule was found."));
-    let syntax = crate::app::editor::string_list::text_syntax(edit.definitions_root, edit.game);
-    for entry in &mut list.entries {
-        entry.preview = entry
-            .preview
-            .as_deref()
-            .map(|text| blam_tags::string_list::format_shown(text, &syntax));
-    }
-    let list = Arc::new(list);
     REFERENCES.with(|cache| {
-        cache.borrow_mut().insert(
-            key,
-            ReferenceCache {
-                editor: editor.to_owned(),
-                document: tag.stamp.0,
-                source: source_identity,
-                list: list.clone(),
+        let mut cache = cache.borrow_mut();
+        let entry = cache.get_or_build(
+            &key,
+            |entry| !refresh && entry.document == tag.stamp.0 && entry.editor == editor && entry.source == source_identity,
+            || {
+                let tag_path = kit_relative_path(tag.source, tag.entry).unwrap_or_default();
+                let context = EditorContext {
+                    tag: tag.tag,
+                    tag_path: &tag_path,
+                    field_path: path,
+                };
+                let saved = super::KitTags::new(tag.source);
+                let mut list = editors
+                    .string_references(editor, &context, &saved)
+                    .unwrap_or_else(|| StringReferenceList::unavailable("No string-reference rule was found."));
+                let syntax = crate::app::editor::string_list::text_syntax(edit.definitions_root, edit.game);
+                for entry in &mut list.entries {
+                    entry.preview = entry
+                        .preview
+                        .as_deref()
+                        .map(|text| blam_tags::string_list::format_shown(text, &syntax));
+                }
+                ReferenceCache {
+                    editor: editor.to_owned(),
+                    document: tag.stamp.0,
+                    source: SourceIdentity::of(&tag.source.source),
+                    list: Arc::new(list),
+                }
             },
         );
-    });
-    list
+        entry.list.clone()
+    })
 }
 
 /// Whether an entry's id or preview text contains `query`, ignoring case.

@@ -20,12 +20,17 @@ use std::path::{Path, PathBuf};
 /// [`definitions_missing_message`] tells the user to fix the install -- which is a
 /// restart, not a repaint.
 pub(crate) fn locate_definitions_root() -> PathBuf {
+    definitions_root().to_path_buf()
+}
+
+/// [`locate_definitions_root`], borrowed: for a caller that hands out a `&Path` and
+/// would otherwise keep a `OnceLock` copy of its own to borrow from.
+pub(crate) fn definitions_root() -> &'static Path {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
         note_probe();
         locate_definitions_root_uncached()
     })
-    .clone()
 }
 
 #[cfg(test)]
@@ -61,12 +66,12 @@ fn locate_beside_exe(name: &str, dev: &[PathBuf]) -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent() {
             let beside_exe = exe_dir.join(name);
-            if beside_exe.is_dir() {
+            if super::fs_probe::is_dir(&beside_exe) {
                 return beside_exe;
             }
             expected = Some(beside_exe);
         }
-    if let Some(found) = dev.iter().find(|candidate| candidate.is_dir()) {
+    if let Some(found) = dev.iter().find(|candidate| super::fs_probe::is_dir(candidate)) {
         return found.clone();
     }
     expected
@@ -84,7 +89,7 @@ pub(crate) fn definitions_missing_message(path: &Path) -> String {
 /// The bundled script documentation, in the help docs root.
 pub(crate) const SCRIPT_DOCS_FILE: &str = "script_docs.sqlite3";
 /// The script documentation schema this build reads.
-pub(crate) const SCRIPT_DOCS_SCHEMA_VERSION: i64 = 1;
+use crate::core::artifacts::SCRIPT_DOCS_SCHEMA_VERSION;
 
 /// Open the script documentation read-only, refusing a schema this build
 /// doesn't read. The Script Docs window and the script path checks share it.

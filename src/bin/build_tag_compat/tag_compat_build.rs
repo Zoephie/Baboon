@@ -22,7 +22,9 @@
 //! separation is what lets a reviewed rename show up as [`CompatVerdict::RenamedProvable`] instead of a field
 //! dropped and an unrelated one gained.
 
-use rusqlite::{Connection, params};
+use crate::artifacts::csv_row;
+use crate::sqlite_artifact::write_sqlite_artifact;
+use rusqlite::{Connection, Transaction, params};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,7 +37,7 @@ use blam_tags::{
     TagFile,
 };
 
-pub const SCHEMA_VERSION: i64 = 1;
+use crate::artifacts::TAG_COMPAT_SCHEMA_VERSION as SCHEMA_VERSION;
 
 /// The pair this database exists for. Others can be requested on the command
 /// line; this is what a bare invocation produces.
@@ -505,7 +507,7 @@ fn rows_for(
 
             let detail = match &row.verdict {
                 FieldVerdict::Renamed { alias } => format!("was `{alias}`"),
-                FieldVerdict::TypeEquivalent { reason } => format!("{reason:?}"),
+                FieldVerdict::TypeEquivalent { reason } => reason.as_str().to_owned(),
                 FieldVerdict::Requantized {
                     source_width,
                     target_width,
@@ -949,20 +951,14 @@ pub fn build_database(
     output: &Path,
 ) -> Result<Vec<PairReportHandle>, String> {
     let reports = analyze(definitions, mappings, pairs)?;
+    write_sqlite_artifact(output, create_schema, |transaction| fill_database(definitions, &reports, transaction), "")?;
+    Ok(reports)
+}
 
-    let temp = output.with_extension("sqlite3.tmp");
-    if temp.exists() {
-        fs::remove_file(&temp).map_err(|e| e.to_string())?;
-    }
-    if let Some(parent) = output.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let mut connection = Connection::open(&temp).map_err(|e| e.to_string())?;
-    create_schema(&connection).map_err(|e| e.to_string())?;
-    let transaction = connection.transaction().map_err(|e| e.to_string())?;
+fn fill_database(definitions: &Path, reports: &[PairReportHandle], transaction: &Transaction) -> Result<(), String> {
     for (key, value) in [
         ("schema_version", SCHEMA_VERSION.to_string()),
-        ("content_digest", content_digest(&reports)),
+        ("content_digest", content_digest(reports)),
         ("definitions_commit", definitions_commit(definitions)),
     ] {
         transaction
@@ -1015,10 +1011,7 @@ pub fn build_database(
             }
         }
     }
-    transaction.commit().map_err(|e| e.to_string())?;
-    drop(connection);
-    fs::rename(&temp, output).map_err(|e| e.to_string())?;
-    Ok(reports)
+    Ok(())
 }
 
 /// Informational only — the digest is the real staleness check.
@@ -1092,21 +1085,6 @@ pub fn write_csv(reports: &[PairReportHandle], output: &Path) -> Result<(), Stri
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     fs::write(output, out).map_err(|e| e.to_string())
-}
-
-fn csv_row(cells: &[&str]) -> String {
-    cells
-        .iter()
-        .map(|cell| {
-            // RFC 4180 quotes a cell holding either line-break character.
-            if cell.contains([',', '"', '\n', '\r']) {
-                format!("\"{}\"", cell.replace('"', "\"\""))
-            } else {
-                (*cell).to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 /// Candidate `accepted_field_drops` entries for the reviewer.

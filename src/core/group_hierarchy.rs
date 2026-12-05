@@ -234,29 +234,16 @@ pub(crate) fn group_hierarchy(
     definitions_root: Option<&Path>,
     game: Option<GameId>,
 ) -> std::sync::Arc<GroupHierarchy> {
-    use std::sync::{Arc, Mutex, OnceLock};
-    // By game, then by folder: a hit compares the folder in place. A
-    // `(PathBuf, GameId)` key allocated a path on every call, and the editor
-    // asks for every tag-reference field it draws, every frame.
-    type Cache = Mutex<HashMap<GameId, Vec<(std::path::PathBuf, Arc<GroupHierarchy>)>>>;
-    static CACHE: OnceLock<Cache> = OnceLock::new();
+    use std::sync::Arc;
+    static CACHE: crate::core::game_cache::DefinitionsCache<Arc<GroupHierarchy>> =
+        crate::core::game_cache::DefinitionsCache::new();
     let Some(game) = game else {
         return Arc::default();
     };
     let Some(root) = definitions_root else {
         return bundled_group_hierarchy(Some(game));
     };
-    let cache = CACHE.get_or_init(Default::default);
-    let mut cache = cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let loaded = cache.entry(game).or_default();
-    if let Some((_, hierarchy)) = loaded.iter().find(|(loaded_root, _)| loaded_root == root) {
-        return hierarchy.clone();
-    }
-    let hierarchy = Arc::new(GroupHierarchy::load(root, game));
-    loaded.push((root.to_path_buf(), hierarchy.clone()));
-    hierarchy
+    CACHE.get(Some(root), game, |root| Arc::new(GroupHierarchy::load(root, game)))
 }
 
 /// The game's group hierarchy from the definitions Baboon ships with, for
@@ -269,7 +256,6 @@ pub(crate) fn bundled_group_hierarchy(
     game: Option<GameId>,
 ) -> std::sync::Arc<GroupHierarchy> {
     use std::sync::{Arc, OnceLock};
-    static ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
     static GAMES: [OnceLock<Arc<GroupHierarchy>>; GameId::ALL.len()] =
         [const { OnceLock::new() }; GameId::ALL.len()];
     let Some(game) = game else {
@@ -280,10 +266,7 @@ pub(crate) fn bundled_group_hierarchy(
     };
     GAMES[slot]
         .get_or_init(|| {
-            group_hierarchy(
-                Some(ROOT.get_or_init(crate::core::bundled::locate_definitions_root)),
-                Some(game),
-            )
+            group_hierarchy(Some(crate::core::game_cache::bundled_definitions_root()), Some(game))
         })
         .clone()
 }

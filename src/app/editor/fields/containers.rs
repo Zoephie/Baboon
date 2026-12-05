@@ -1803,58 +1803,22 @@ thread_local! {
 
 /// The game's block-element label rules, read once per definitions folder and
 /// game. `None` when the definitions can't be read, and the editor falls back
-/// to its own content label.
+/// to its own content label. A source with no definitions folder of its own (a
+/// Campaign Evolved mount, a monolithic cache) labels by the bundled
+/// definitions, as the group hierarchy does, rather than labelling nothing.
 pub(in crate::app) fn element_labels(
     definitions_root: Option<&std::path::Path>,
     game: Option<GameId>,
 ) -> Option<std::sync::Arc<blam_tags::element_label::ElementLabels>> {
-    use std::sync::{Arc, Mutex, OnceLock};
-    type Rules = Option<Arc<blam_tags::element_label::ElementLabels>>;
-    static CACHE: OnceLock<Mutex<std::collections::HashMap<(std::path::PathBuf, GameId), Rules>>> =
-        OnceLock::new();
+    use std::sync::Arc;
+    static CACHE: crate::core::game_cache::DefinitionsCache<Option<Arc<blam_tags::element_label::ElementLabels>>> =
+        crate::core::game_cache::DefinitionsCache::new();
     let game = game?;
-    // A source with no definitions folder of its own (a Campaign Evolved
-    // mount, a monolithic cache) labels by the bundled definitions, as the
-    // group hierarchy does, rather than labelling nothing.
-    let bundled;
-    let root = match definitions_root {
-        Some(root) => root,
-        None => {
-            bundled = crate::core::bundled::locate_definitions_root();
-            bundled.as_path()
-        }
-    };
-    thread_local! {
-        /// The last answer, so the block headers and index rows a frame draws,
-        /// which all ask for the same game, compare a path instead of copying
-        /// it and taking the lock every time.
-        static LAST: std::cell::RefCell<Option<(std::path::PathBuf, GameId, Rules)>> =
-            const { std::cell::RefCell::new(None) };
-    }
-    if let Some(rules) = LAST.with(|last| {
-        last.borrow()
-            .as_ref()
-            .filter(|(last_root, last_game, _)| *last_game == game && last_root.as_path() == root)
-            .map(|(_, _, rules)| rules.clone())
-    }) {
-        return rules;
-    }
-    let rules = {
-        let mut cache = CACHE
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache
-            .entry((root.to_path_buf(), game))
-            .or_insert_with(|| {
-                blam_tags::element_label::ElementLabels::load(root.join(game.as_str()))
-                    .map(Arc::new)
-                    .ok()
-            })
-            .clone()
-    };
-    LAST.with(|last| *last.borrow_mut() = Some((root.to_path_buf(), game, rules.clone())));
-    rules
+    CACHE.get(definitions_root, game, |root| {
+        blam_tags::element_label::ElementLabels::load(root.join(game.as_str()))
+            .map(Arc::new)
+            .ok()
+    })
 }
 
 /// Labels block elements as the game's own editor writes them (blam-tags

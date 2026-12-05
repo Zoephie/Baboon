@@ -107,25 +107,35 @@ fn emit_build_commit() {
     println!("cargo:rustc-env=BABOON_BUILD_COMMIT={commit}");
 
     // Watch what changes when HEAD moves. Only existing paths are listed:
-    // naming a missing one makes Cargo rebuild on every invocation. A
-    // worktree keeps its HEAD and index in its own git directory but its
-    // branches in the common one, and a branch that lives in `packed-refs`
-    // gets a file of its own under `refs/heads` at its next commit, so that
-    // whole folder is watched (Cargo scans a directory recursively).
+    // naming a missing one makes Cargo rebuild on every invocation. Git
+    // appends to the HEAD reflog (`logs/HEAD` in this worktree's own git
+    // directory) on every commit, checkout, reset or merge here and on
+    // nothing done in another worktree, so it is watched with HEAD itself.
+    // The branches folder and `packed-refs` live in the common directory
+    // every worktree shares: watching them reran this script (and relinked
+    // the crate) in every worktree whenever any branch moved. They are only
+    // the fallback where reflogs are off. A worktree keeps its HEAD and
+    // index in its own git directory but its branches in the common one,
+    // and a branch that lives in `packed-refs` gets a file of its own under
+    // `refs/heads` at its next commit, so that whole folder is watched then
+    // (Cargo scans a directory recursively).
     let Some(git_dir) = git_output(&manifest_dir, &["rev-parse", "--absolute-git-dir"]) else {
         return;
     };
     let git_dir = PathBuf::from(git_dir);
-    let common_dir = git_output(&manifest_dir, &["rev-parse", "--git-common-dir"])
-        .map(|common| manifest_dir.join(common))
-        .unwrap_or_else(|| git_dir.clone());
-    let mut watched = vec![
-        git_dir.join("HEAD"),
-        common_dir.join("packed-refs"),
-        common_dir.join("refs").join("heads"),
-    ];
-    if let Some(head_ref) = git_output(&manifest_dir, &["symbolic-ref", "--quiet", "HEAD"]) {
-        watched.push(common_dir.join(head_ref));
+    let head_log = git_dir.join("logs").join("HEAD");
+    let mut watched = vec![git_dir.join("HEAD")];
+    if head_log.exists() {
+        watched.push(head_log);
+    } else {
+        let common_dir = git_output(&manifest_dir, &["rev-parse", "--git-common-dir"])
+            .map(|common| manifest_dir.join(common))
+            .unwrap_or_else(|| git_dir.clone());
+        watched.push(common_dir.join("packed-refs"));
+        watched.push(common_dir.join("refs").join("heads"));
+        if let Some(head_ref) = git_output(&manifest_dir, &["symbolic-ref", "--quiet", "HEAD"]) {
+            watched.push(common_dir.join(head_ref));
+        }
     }
     for path in watched.iter().filter(|path| path.exists()) {
         println!("cargo:rerun-if-changed={}", path.display());
