@@ -135,65 +135,37 @@ fn h3_sweep() {
                         }
                     }
                     Ok(pass) => {
-                        let mut failed = false;
-                        let program = unsafe { gl.create_program().unwrap() };
-                        let mut shaders = Vec::new();
-                        for (kind, text) in [
-                            (glow::VERTEX_SHADER, &pass.vertex),
-                            (glow::FRAGMENT_SHADER, &pass.pixel),
-                        ] {
-                            unsafe {
-                                let shader = gl.create_shader(kind).unwrap();
-                                shaders.push(shader);
-                                super::super::gl::glsl::record_source(text);
-                                gl.shader_source(shader, text);
-                                gl.compile_shader(shader);
-                                if !gl.get_shader_compile_status(shader) {
-                                    failed = true;
-                                    let log = gl.get_shader_info_log(shader);
-                                    let first = log.lines().next().unwrap_or("").to_owned();
-                                    // Every error is keyed and printed, those
-                                    // naming no line (driver and resource
-                                    // limits) with no source beside them.
-                                    {
-                                        let bad = super::logged_source_line(&log, text).unwrap_or("");
-                                        let key: String = first
-                                            .chars()
-                                            .skip(8)
-                                            .filter(|c| !c.is_ascii_digit())
-                                            .take(70)
-                                            .collect();
-                                        if *seen
-                                            .entry(key)
-                                            .and_modify(|count| *count += 1)
-                                            .or_insert(1)
-                                            == 1
-                                        {
-                                            eprintln!(
-                                                "NOTE GL {template} {entry}: {first}\n    {}",
-                                                bad.chars().take(170).collect::<String>()
-                                            );
-                                        }
+                        let stages = [
+                            (glow::VERTEX_SHADER, pass.vertex.as_str()),
+                            (glow::FRAGMENT_SHADER, pass.pixel.as_str()),
+                        ];
+                        let built = unsafe { super::super::gl::link::link(&gl, &stages, &[]) };
+                        let failed = built.is_err();
+                        match built {
+                            Ok(program) => unsafe { gl.delete_program(program) },
+                            // Every error is keyed and printed, those naming no
+                            // line (driver and resource limits) with no source
+                            // beside them.
+                            Err(error) => match super::build_failure(&error, &pass.vertex, &pass.pixel) {
+                                super::BuildFailure::Compile { first, bad, .. } => {
+                                    let key: String = first
+                                        .chars()
+                                        .skip(8)
+                                        .filter(|c| !c.is_ascii_digit())
+                                        .take(70)
+                                        .collect();
+                                    if *seen.entry(key).and_modify(|count| *count += 1).or_insert(1) == 1 {
+                                        eprintln!(
+                                            "NOTE GL {template} {entry}: {first}\n    {}",
+                                            bad.chars().take(170).collect::<String>()
+                                        );
                                     }
                                 }
-                                gl.attach_shader(program, shader);
-                            }
-                        }
-                        // A stage built from other options than its partner can
-                        // disagree on what passes between them.
-                        unsafe {
-                            if !failed {
-                                gl.link_program(program);
-                                if !gl.get_program_link_status(program) {
-                                    failed = true;
-                                    let log = gl.get_program_info_log(program);
-                                    let key: String = log
-                                        .lines()
-                                        .next()
-                                        .unwrap_or("")
-                                        .chars()
-                                        .take(120)
-                                        .collect();
+                                // A stage built from other options than its
+                                // partner can disagree on what passes between them.
+                                super::BuildFailure::Link(log) => {
+                                    let key: String =
+                                        log.lines().next().unwrap_or("").chars().take(120).collect();
                                     if *seen
                                         .entry(format!("LINK {key}"))
                                         .and_modify(|count| *count += 1)
@@ -203,11 +175,7 @@ fn h3_sweep() {
                                         eprintln!("NOTE LINK {template} {entry}: {key}");
                                     }
                                 }
-                            }
-                            for shader in shaders {
-                                gl.delete_shader(shader);
-                            }
-                            gl.delete_program(program);
+                            },
                         }
                         if failed { compile += 1 } else { good += 1 }
                     }

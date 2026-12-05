@@ -14,6 +14,44 @@ pub(in crate::app) use gl::headless_gl;
 mod gl_state;
 pub(in crate::app::model_preview) mod kit;
 
+/// Why [`gl::link::link`](super::gl::link::link) refused a vertex and pixel
+/// pair, split for a sweep's report.
+#[cfg(any(target_os = "macos", windows))]
+pub(in crate::app::model_preview) enum BuildFailure<'a> {
+    /// A stage did not compile: `vs` or `ps`, its log's first line, and the
+    /// source line that names (empty where it names none).
+    Compile {
+        stage: &'static str,
+        first: String,
+        bad: &'a str,
+    },
+    /// The pair did not link, or the driver made nothing: its words.
+    Link(String),
+}
+
+/// What `link`'s `error` says, for the pair it built from `vertex` and `pixel`.
+#[cfg(any(target_os = "macos", windows))]
+pub(in crate::app::model_preview) fn build_failure<'a>(
+    error: &str,
+    vertex: &'a str,
+    pixel: &'a str,
+) -> BuildFailure<'a> {
+    let compiled = [
+        ("vertex shader failed to compile: ", "vs", vertex),
+        ("fragment shader failed to compile: ", "ps", pixel),
+    ];
+    for (said, stage, text) in compiled {
+        if let Some(log) = error.strip_prefix(said) {
+            return BuildFailure::Compile {
+                stage,
+                first: log.lines().next().unwrap_or("").to_owned(),
+                bad: logged_source_line(log, text).unwrap_or(""),
+            };
+        }
+    }
+    BuildFailure::Link(error.strip_prefix("failed to link: ").unwrap_or(error).to_owned())
+}
+
 /// The source line a driver's compile log names on its first line
 /// (`ERROR: 0:12: …`), or `None` when it names none, or line 0, which some
 /// drivers give for errors that belong to no line.

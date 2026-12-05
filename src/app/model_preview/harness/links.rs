@@ -229,46 +229,21 @@ fn h4_effect_passes_link() {
         {
             let vertex = translate_pass(&program, "_default", pass, Stage::Vertex).unwrap();
             let both = super::super::gen3::shaders::pass_of(vertex, pixel.clone());
-            unsafe {
-                let program = gl.create_program().unwrap();
-                let mut ok = true;
-                for (kind, text) in [
-                    (glow::VERTEX_SHADER, &both.vertex),
-                    (glow::FRAGMENT_SHADER, &both.pixel),
-                ] {
-                    let shader = gl.create_shader(kind).unwrap();
-                    super::super::gl::glsl::record_source(text);
-                    gl.shader_source(shader, text);
-                    gl.compile_shader(shader);
-                    if !gl.get_shader_compile_status(shader) {
-                        let log = gl.get_shader_info_log(shader);
-                        let line = log.lines().next().unwrap_or("").to_owned();
-                        let bad = super::logged_source_line(&log, text)
-                            .unwrap_or("")
-                            .to_owned();
-                        failures.push(format!(
-                            "{stem}/{pass} {}: {line}\n    {bad}",
-                            if kind == glow::VERTEX_SHADER {
-                                "vs"
-                            } else {
-                                "ps"
-                            }
-                        ));
-                        ok = false;
-                    }
-                    gl.attach_shader(program, shader);
+            let stages = [
+                (glow::VERTEX_SHADER, both.vertex.as_str()),
+                (glow::FRAGMENT_SHADER, both.pixel.as_str()),
+            ];
+            match unsafe { super::super::gl::link::link(&gl, &stages, &[]) } {
+                Ok(program) => {
+                    linked += 1;
+                    unsafe { gl.delete_program(program) };
                 }
-                if ok {
-                    gl.link_program(program);
-                    if gl.get_program_link_status(program) {
-                        linked += 1;
-                    } else {
-                        failures.push(format!(
-                            "{stem}/{pass} link: {}",
-                            gl.get_program_info_log(program)
-                        ));
+                Err(error) => failures.push(match super::build_failure(&error, &both.vertex, &both.pixel) {
+                    super::BuildFailure::Compile { stage, first, bad } => {
+                        format!("{stem}/{pass} {stage}: {first}\n    {bad}")
                     }
-                }
+                    super::BuildFailure::Link(log) => format!("{stem}/{pass} link: {log}"),
+                }),
             }
         }
     }
