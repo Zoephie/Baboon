@@ -591,3 +591,21 @@ fn a_chosen_data_folder_is_the_one_whose_scripts_are_fixed() {
         "the other layout's script is left alone"
     );
 }
+
+/// A scenario that mentions a moved path but can't be read is reported, not
+/// skipped in silence: its saved scripts were never checked.
+#[test]
+fn an_unreadable_scenario_is_reported_rather_than_skipped() {
+    let kit = Kit::new("script-paths-unreadable-scenario");
+    let scenario = kit.tags.join(tag_path::to_relative(SCENARIO));
+    fs::write(&scenario, b"not a tag: objects\\characters\\grunt\\grunt").unwrap();
+    let changes = moved(
+        &GRUNT,
+        "objects\\characters\\",
+        "objects\\characters\\covenant\\",
+    );
+    let report = kit.check(&changes);
+    assert_eq!(report.scripts.len(), 1, "the data file is still checked");
+    assert_eq!(report.unreadable.len(), 1, "{:?}", report.unreadable);
+    assert_eq!(report.unreadable[0].0, scenario);
+}

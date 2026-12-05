@@ -45,7 +45,7 @@ pub(in crate::app) fn check(
     let Some(game) = game else {
         return Ok(ScriptReport {
             kind: changes.kind(),
-            scripts: Vec::new(),
+            ..ScriptReport::default()
         });
     };
     let source = loose_source(root, Some(game));
@@ -86,7 +86,7 @@ fn rows_from(
         Some(Err(error)) => {
             let empty = ScriptReport {
                 kind,
-                scripts: Vec::new(),
+                ..ScriptReport::default()
             };
             let mut rows = ScriptRows::new(game, kind, Some(&empty));
             if !rows.notes.iter().any(|note| note == crate::core::script_paths::NOT_CHECKED_NOTE) {
@@ -182,7 +182,7 @@ impl ScriptCheck {
                 pending: None,
                 report: Some(Ok(ScriptReport {
                     kind,
-                    scripts: Vec::new(),
+                    ..ScriptReport::default()
                 })),
                 rows: None,
                 cancel,
