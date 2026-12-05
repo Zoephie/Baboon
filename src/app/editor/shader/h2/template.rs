@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// One element of the shader's `parameters`, by its name.
+pub(super) struct H2ParameterInstance<'a> {
+    pub(super) index: usize,
+    pub(super) name: String,
+    pub(super) element: TagStruct<'a>,
+}
+
 pub(super) fn h2_unused_parameters(
     root: TagStruct<'_>,
     template: TagStruct<'_>,
@@ -69,16 +76,18 @@ pub(super) fn h2_template_parameter_sections(
 ) -> Vec<ShaderEditorSection> {
     let mut sections = Vec::new();
     let instances = h2_shader_parameter_instances(shader_root);
-    let postprocess = H2PostprocessBindings::from_root(shader_root);
     let Some(categories) = template_root
         .field("categories")
         .and_then(|field| field.as_block())
     else {
         return sections;
     };
-    // Postprocess slots use the flattened template order, even though the UI
-    // now keeps each category separate. Never restart this index per section.
-    let mut template_index = 0usize;
+    // Rows read and write the shader's `parameters` only. Its `postprocess
+    // definition` is tool's output: Halo 2's shader postprocess
+    // (shader_postprocess.cpp, MCC 0x8FA580 / 0x8D8080; 2003's
+    // `shader_postprocess_build`) resizes it to 0 and rebuilds it, overlays
+    // included, from `parameters` and the template every time, so nothing
+    // shown or edited there would last.
     for category in categories.iter() {
         let Some(parameters) = category
             .field("parameters")
@@ -102,11 +111,8 @@ pub(super) fn h2_template_parameter_sections(
             rows.extend(h2_template_parameter_display_rows(
                 template_param,
                 instance,
-                &postprocess,
-                template_index,
                 names,
             ));
-            template_index += 1;
         }
         h2_push_section(&mut sections, &title, rows);
     }
@@ -131,8 +137,6 @@ pub(super) fn h2_shader_parameter_instances(root: TagStruct<'_>) -> Vec<H2Parame
 pub(super) fn h2_template_parameter_display_rows(
     template_param: TagStruct<'_>,
     instance: Option<&H2ParameterInstance<'_>>,
-    postprocess: &H2PostprocessBindings<'_>,
-    template_index: usize,
     names: &TagNameIndex,
 ) -> Vec<ShaderGridRow> {
     let mut rows = Vec::new();
@@ -141,12 +145,12 @@ pub(super) fn h2_template_parameter_display_rows(
     {
         // Scalar animation data is the effective parameter value. Keep that
         // row's backing and value, presented under the template parameter name.
-        let row = h2_template_value_animation_row(template_param, instance, postprocess, template_index);
+        let row = h2_template_value_animation_row(template_param, instance);
         // As for a colour below: with no function to show, an instance's own
         // `const value` is what the shader holds, so show and clear that,
         // offering the animation as the row's f()+.
         if row.function.is_none() && row.constant_function_view.is_none()
-            && let Some(mut base) = h2_template_base_parameter_row(template_param, instance, postprocess, template_index, names)
+            && let Some(mut base) = h2_template_base_parameter_row(template_param, instance, names)
             && base.edit.as_ref().is_some_and(|edit| !matches!(edit.kind, ShaderRowEditKind::H2CreateTemplateValue { .. }))
         {
             let value = base.edit.as_ref().and_then(|edit| edit.current.trim().parse::<f32>().ok())
@@ -168,9 +172,9 @@ pub(super) fn h2_template_parameter_display_rows(
     {
         // A color parameter's tint is its animated value, not an additional
         // parameter. Present one canonical row, keeping live function backing.
-        let mut row = h2_template_value_animation_row(template_param, instance, postprocess, template_index);
+        let mut row = h2_template_value_animation_row(template_param, instance);
         if row.function.is_none() && row.constant_function_view.is_none()
-            && let Some(mut base) = h2_template_base_parameter_row(template_param, instance, postprocess, template_index, names)
+            && let Some(mut base) = h2_template_base_parameter_row(template_param, instance, names)
                 && base.edit.as_ref().is_some_and(|edit| matches!(edit.kind, ShaderRowEditKind::ColorField { .. }))
             {
                 let rgba = base.edit.as_ref().and_then(|edit| parse_shader_rgba(&edit.current))
@@ -188,7 +192,7 @@ pub(super) fn h2_template_parameter_display_rows(
         return vec![row];
     }
     if let Some(row) =
-        h2_template_base_parameter_row(template_param, instance, postprocess, template_index, names)
+        h2_template_base_parameter_row(template_param, instance, names)
     {
         rows.push(row);
     }
@@ -196,15 +200,11 @@ pub(super) fn h2_template_parameter_display_rows(
         rows.extend(h2_template_bitmap_animation_rows(
             template_param,
             instance,
-            postprocess,
-            template_index,
         ));
     } else if h2_template_flags(template_param) & 1 != 0 {
         rows.push(h2_template_value_animation_row(
             template_param,
             instance,
-            postprocess,
-            template_index,
         ));
     }
     rows
@@ -213,8 +213,6 @@ pub(super) fn h2_template_parameter_display_rows(
 pub(super) fn h2_template_base_parameter_row(
     template_param: TagStruct<'_>,
     instance: Option<&H2ParameterInstance<'_>>,
-    postprocess: &H2PostprocessBindings<'_>,
-    template_index: usize,
     names: &TagNameIndex,
 ) -> Option<ShaderGridRow> {
     let label = h2_template_parameter_name(template_param);
@@ -252,21 +250,6 @@ pub(super) fn h2_template_base_parameter_row(
             row.parameter_type = Some(parameter_type_label.to_owned());
             return Some(row);
         }
-    let postprocess_value = match parameter_type {
-        1 | 3 => postprocess.value(template_index).and_then(|live| {
-            live.element
-                .field("value")
-                .and_then(|field| field.value())
-                .map(|value| (live.path("value"), value))
-        }),
-        2 => postprocess.color(template_index).and_then(|live| {
-            live.element
-                .field("color")
-                .and_then(|field| field.value())
-                .map(|value| (live.path("color"), value))
-        }),
-        _ => None,
-    };
     let parameter_value = instance.and_then(|instance| {
         instance
             .element
@@ -283,7 +266,9 @@ pub(super) fn h2_template_base_parameter_row(
                 )
             })
     });
-    let live_value = postprocess_value.or(parameter_value);
+    // The shader's own value, else the template's default: what tool builds
+    // the postprocess (and so the game) from.
+    let live_value = parameter_value;
     let (value_text, color, edit) = if let Some((path, value)) = live_value {
         let formatted = format_value(names, &value, false);
         let color = color_popup_for_value(&label, &value, &formatted);
@@ -371,11 +356,8 @@ pub(super) fn h2_template_base_parameter_row(
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
-        // The override this row stands for is the `parameters` element, even
-        // when the value it shows and edits is a postprocess slot. Clear must
-        // remove that element; deriving the delete from a postprocess path
-        // would remove a slot instead, and every later slot would then be read
-        // by its neighbour's parameter.
+        // The override this row stands for is the `parameters` element:
+        // Clear removes it.
         template: instance.map(|instance| RowTemplate {
             revert: Some(BlockOp {
                 path: "parameters".to_owned(),
@@ -390,8 +372,6 @@ pub(super) fn h2_template_base_parameter_row(
 pub(super) fn h2_template_bitmap_animation_rows(
     template_param: TagStruct<'_>,
     instance: Option<&H2ParameterInstance<'_>>,
-    postprocess: &H2PostprocessBindings<'_>,
-    template_index: usize,
 ) -> Vec<ShaderGridRow> {
     let flags = h2_template_bitmap_animation_flags(template_param);
     let is_3d = h2_template_bitmap_type_index(template_param) != 0;
@@ -400,8 +380,6 @@ pub(super) fn h2_template_bitmap_animation_rows(
         rows.push(h2_template_animation_row(
             template_param,
             instance,
-            postprocess,
-            template_index,
             Halo2ShaderAnimationType::BitmapScaleUniform,
             "scale",
         ));
@@ -410,16 +388,12 @@ pub(super) fn h2_template_bitmap_animation_rows(
         rows.push(h2_template_animation_row(
             template_param,
             instance,
-            postprocess,
-            template_index,
             Halo2ShaderAnimationType::BitmapScaleX,
             "scale_x",
         ));
         rows.push(h2_template_animation_row(
             template_param,
             instance,
-            postprocess,
-            template_index,
             Halo2ShaderAnimationType::BitmapScaleY,
             "scale_y",
         ));
@@ -427,8 +401,6 @@ pub(super) fn h2_template_bitmap_animation_rows(
             rows.push(h2_template_animation_row(
                 template_param,
                 instance,
-                postprocess,
-                template_index,
                 Halo2ShaderAnimationType::BitmapScaleZ,
                 "scale_z",
             ));
@@ -438,16 +410,12 @@ pub(super) fn h2_template_bitmap_animation_rows(
         rows.push(h2_template_animation_row(
             template_param,
             instance,
-            postprocess,
-            template_index,
             Halo2ShaderAnimationType::BitmapTranslationX,
             "translation_x",
         ));
         rows.push(h2_template_animation_row(
             template_param,
             instance,
-            postprocess,
-            template_index,
             Halo2ShaderAnimationType::BitmapTranslationY,
             "translation_y",
         ));
@@ -455,8 +423,6 @@ pub(super) fn h2_template_bitmap_animation_rows(
             rows.push(h2_template_animation_row(
                 template_param,
                 instance,
-                postprocess,
-                template_index,
                 Halo2ShaderAnimationType::BitmapTranslationZ,
                 "translation_z",
             ));
@@ -466,8 +432,6 @@ pub(super) fn h2_template_bitmap_animation_rows(
         rows.push(h2_template_animation_row(
             template_param,
             instance,
-            postprocess,
-            template_index,
             Halo2ShaderAnimationType::BitmapRotationAngle,
             "rotation",
         ));
@@ -476,8 +440,6 @@ pub(super) fn h2_template_bitmap_animation_rows(
         rows.push(h2_template_animation_row(
             template_param,
             instance,
-            postprocess,
-            template_index,
             Halo2ShaderAnimationType::BitmapIndex,
             "index",
         ));
@@ -488,15 +450,11 @@ pub(super) fn h2_template_bitmap_animation_rows(
 pub(super) fn h2_template_value_animation_row(
     template_param: TagStruct<'_>,
     instance: Option<&H2ParameterInstance<'_>>,
-    postprocess: &H2PostprocessBindings<'_>,
-    template_index: usize,
 ) -> ShaderGridRow {
     let is_color = h2_template_parameter_type_index(template_param) == 2;
     h2_template_animation_row(
         template_param,
         instance,
-        postprocess,
-        template_index,
         if is_color {
             Halo2ShaderAnimationType::Color
         } else {
@@ -509,8 +467,6 @@ pub(super) fn h2_template_value_animation_row(
 pub(super) fn h2_template_animation_row(
     template_param: TagStruct<'_>,
     instance: Option<&H2ParameterInstance<'_>>,
-    postprocess: &H2PostprocessBindings<'_>,
-    template_index: usize,
     animation_type: Halo2ShaderAnimationType,
     suffix: &str,
 ) -> ShaderGridRow {
@@ -518,33 +474,18 @@ pub(super) fn h2_template_animation_row(
     let animation_type_index = animation_type as i32;
     let base = h2_template_parameter_name(template_param);
     let label = if suffix.is_empty() { base.clone() } else { format!("{base}_{suffix}") };
-    let function = postprocess
-        .function(template_index, animation_type)
-        .or_else(|| {
-            instance.and_then(|instance| {
-                h2_find_animation_by_type(instance.element, animation_type).and_then(
-                    |(anim_index, anim)| {
-                        let path = format!(
-                            "parameters[{}]/animation properties[{anim_index}]",
-                            instance.index
-                        );
-                        let function_struct = anim.field("function")?.as_struct()?;
-                        let function_path = append_field_path(&path, "function");
-                        h2_function_view_from_animation_property(
-                            anim,
-                            function_struct,
-                            &function_path,
-                        )
-                    },
-                )
-            })
-        });
+    // The shader's own animation property, never a postprocess overlay
+    // (tool rebuilds those from it); a first edit creates the property.
+    let function = instance.and_then(|instance| {
+        h2_find_animation_by_type(instance.element, animation_type).and_then(|(anim_index, anim)| {
+            let path = format!("parameters[{}]/animation properties[{anim_index}]", instance.index);
+            let function_struct = anim.field("function")?.as_struct()?;
+            let function_path = append_field_path(&path, "function");
+            h2_function_view_from_animation_property(anim, function_struct, &function_path)
+        })
+    });
     let mut row = if let Some(function) = function {
         h2_function_template_row(label, function, template_param, animation_type_index)
-    } else if let Some(row) =
-        h2_postprocess_constant_animation_row(&label, postprocess, template_index, animation_type)
-    {
-        row
     } else {
         let initial_function_data =
             h2_template_initial_function_data(template_param, animation_type_index);
@@ -727,56 +668,6 @@ pub(super) fn h2_function_template_row(
         color: None,
     });
     row
-}
-
-pub(super) fn h2_postprocess_constant_animation_row(
-    label: &str,
-    postprocess: &H2PostprocessBindings<'_>,
-    template_index: usize,
-    animation_type: Halo2ShaderAnimationType,
-) -> Option<ShaderGridRow> {
-    let (live, field_name, parameter_type) = match animation_type {
-        Halo2ShaderAnimationType::Value => (postprocess.value(template_index)?, "value", "value"),
-        Halo2ShaderAnimationType::Color => (postprocess.color(template_index)?, "color", "color"),
-        _ => (
-            postprocess
-                .bitmap_transform(template_index, animation_type)
-                .or_else(|| {
-                    (animation_type == Halo2ShaderAnimationType::BitmapScaleUniform)
-                        .then(|| postprocess.value(template_index))
-                        .flatten()
-                })?,
-            "value",
-            "value",
-        ),
-    };
-    let field = live.element.field(field_name)?;
-    let value = field.value()?;
-    let formatted = format_value(&TagNameIndex::default(), &value, false);
-    let color = color_popup_for_value(label, &value, &formatted);
-    let path = live.path(field_name);
-    let edit = classic_shader_row_edit(&path, field_name, &value, &formatted);
-    Some(ShaderGridRow {
-        label: label.to_owned(),
-        default_cell: None,
-        value_cell: ShaderGridCell {
-            text: if color.is_some() {
-                "color: RGB".to_owned()
-            } else {
-                format!("value: {}", trim_formatted_value(&formatted))
-            },
-            color,
-        },
-        parameter_type: Some(parameter_type.to_owned()),
-        is_overridden: false,
-        function: None,
-        edit,
-        context_menu: None,
-        create_anim_op: None,
-        constant_function_view: None,
-        template: None,
-        inert: None,
-    })
 }
 
 pub(super) fn h2_missing_function_row(

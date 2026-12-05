@@ -310,71 +310,6 @@ pub(super) fn h2_nested_label(prefix: &str, name: &str) -> String {
     classic_nested_label(prefix, name)
 }
 
-pub(super) fn classic_halo2_function_view_from_struct(
-    parent: TagStruct<'_>,
-    tag_struct: TagStruct<'_>,
-    path: &str,
-    _field_name: &str,
-) -> Option<FunctionView> {
-    let (data_block_path, bytes) = if let Some(bytes) = halo2_function_bytes_from_struct(tag_struct)
-    {
-        (append_field_path(path, "data"), bytes)
-    } else {
-        let inner = h2_named_struct_field(tag_struct, "function")?;
-        (
-            append_field_path(path, "function/data"),
-            halo2_function_bytes_from_struct(inner)?,
-        )
-    };
-    let mut view = FunctionView::from_function(h2_tag_function(&bytes)?);
-    view.input_name = parent.read_string_id("input name").unwrap_or_default();
-    view.range_name = parent.read_string_id("range name").unwrap_or_default();
-    view.time_period_in_seconds = parent
-        .read_real("time period")
-        .or_else(|| parent.read_real("time period in seconds"))
-        .unwrap_or_default();
-
-    let parent_path = path.rsplit_once('/').map(|(base, _)| base).unwrap_or("");
-    let sibling_path = |name: &str| {
-        if parent_path.is_empty() {
-            escape_field_path_segment(name)
-        } else {
-            append_field_path(parent_path, &escape_field_path_segment(name))
-        }
-    };
-    let time_field = if parent.field("time period").is_some() {
-        "time period"
-    } else if parent.field("time period in seconds").is_some() {
-        "time period in seconds"
-    } else {
-        ""
-    };
-    let input_editable = parent
-        .field("input name")
-        .and_then(|field| field.value())
-        .is_some();
-    let range_editable = parent
-        .field("range name")
-        .and_then(|field| field.value())
-        .is_some();
-    let time_editable = !time_field.is_empty()
-        && parent
-            .field(time_field)
-            .and_then(|field| field.value())
-            .is_some();
-
-    Some(
-        view.with_edit(FunctionEditPaths {
-            data: FunctionDataStorage::Halo2ByteBlock(data_block_path),
-            input_name: if input_editable { sibling_path("input name") } else { Default::default() },
-            range_name: if range_editable { sibling_path("range name") } else { Default::default() },
-            time_period: if time_editable { sibling_path(time_field) } else { Default::default() },
-            block_path: String::new(),
-            block_index: 0,
-        }),
-    )
-}
-
 pub(in crate::app) fn halo2_function_bytes_from_struct(
     tag_struct: TagStruct<'_>,
 ) -> Option<Vec<u8>> {
@@ -386,3 +321,4 @@ pub(in crate::app) fn halo2_function_bytes_from_struct(
     }
     Some(bytes)
 }
+

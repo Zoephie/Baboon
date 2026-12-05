@@ -1692,36 +1692,8 @@ fn h2ek_shader_legacy_animation_bytes_initialize_template_rows() {
     assert_eq!(&color_edit[..8], &[1, 0x20, 0, 0, 0, 255, 0, 255]);
 }
 
-/// Halo 2 packs a block index as a 9-bit start and a 7-bit count; read as
-/// a plain index, any real reference (count of at least one) lands past 511.
 #[test]
-fn an_h2_packed_block_index_reads_as_a_nine_bit_start_and_seven_bit_count() {
-    assert_eq!(h2_tag_block_index_range(0), 0..0);
-    assert_eq!(h2_tag_block_index_range(512), 0..1);
-    assert_eq!(h2_tag_block_index_range((3 << 9) | 7), 7..10);
-    // A full start and the largest count, as the signed short stores it.
-    assert_eq!(h2_tag_block_index_range(i128::from(-1i16)), 511..638);
-}
-
-/// Tool tags each overlay reference with the transform it drives, from a
-/// table keyed by animation type; uniform scale shares transform 1 with
-/// scale x, and value/colour animations carry none.
-#[test]
-fn an_h2_animation_type_selects_the_overlay_transform_tool_writes() {
-    use Halo2ShaderAnimationType as T;
-    assert_eq!(h2_overlay_transform_index(T::BitmapScaleUniform), Some(1));
-    assert_eq!(h2_overlay_transform_index(T::BitmapScaleX), Some(1));
-    assert_eq!(h2_overlay_transform_index(T::BitmapTranslationX), Some(4));
-    assert_eq!(h2_overlay_transform_index(T::BitmapTranslationY), Some(5));
-    assert_eq!(h2_overlay_transform_index(T::BitmapRotationAxisX), Some(7));
-    assert_eq!(h2_overlay_transform_index(T::BitmapRotationAxisZ), Some(9));
-    assert_eq!(h2_overlay_transform_index(T::Value), None);
-    assert_eq!(h2_overlay_transform_index(T::Color), None);
-    assert_eq!(h2_overlay_transform_index(T::BitmapIndex), Some(0));
-}
-
-#[test]
-fn h2ek_shader_postprocess_color_overlay_initializes_tint_swatch() {
+fn h2ek_shader_postprocess_color_overlay_is_not_read_or_edited() {
     let mut shader = h2_classic_shader_tag();
     apply_one_block_op(
         &mut shader,
@@ -1822,39 +1794,27 @@ fn h2ek_shader_postprocess_color_overlay_initializes_tint_swatch() {
     apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "2").unwrap();
     apply_field_edit(&mut template, "categories[0]/parameters[0]/flags", "1").unwrap();
 
+    // The overlay is tool's output, rebuilt from `parameters` on every
+    // shader postprocess (MCC 0x8FA580 / 0x8D8080): the row neither shows
+    // its yellow nor edits it, and a first edit creates the colour
+    // animation under `parameters` instead.
     assert_eq!(
         h2_template_row_edit_kind_for_test(&shader, &template, "center_line"),
-        Some("h2_function_color")
+        Some("h2_create_function_color")
     );
-    assert_eq!(
+    assert_ne!(
         h2_template_row_value_color_for_test(&shader, &template, "center_line"),
         Some((255, 255, 0, 255))
     );
-
-    apply_one_h2_shader_param_op(
-        &mut shader,
-        &H2ShaderParamOp::EditFunctionData {
-            block_path: "postprocess definition[0]/overlays[0]/function/function/data"
-                .to_owned(),
-            data: h2_constant_color_function_data(0.0, 0.0, 0.0, 1.0, None),
-        },
-    Some(crate::core::game::GameId::Halo2))
-    .unwrap();
-    let overlay = shader
-        .root()
-        .descend("postprocess definition[0]/overlays[0]/function")
-        .unwrap();
-    let function_struct = overlay
-        .fields()
-        .find(|field| field.name() == "function" && field.field_type() == TagFieldType::Struct)
-        .and_then(|field| field.as_struct())
-        .unwrap();
-    let bytes = halo2_function_bytes_from_struct(function_struct).unwrap();
-    let function = h2_tag_function(&bytes).unwrap();
-    assert_eq!(
-        extract_constant_color(&function),
-        Some([0.0, 0.0, 0.0, 1.0])
-    );
+    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    let row = rows.iter().find(|row| row.label == "center_line").unwrap();
+    let Some(ShaderRowEditKind::H2CreateFunctionColor {
+        create_op: H2ShaderParamOp::EnsureAnimationProperty { parameters_block_path, parameter_name, .. },
+    }) = row.edit.as_ref().map(|edit| &edit.kind)
+    else {
+        panic!("the row creates the shader's own colour animation");
+    };
+    assert_eq!((parameters_block_path.as_str(), parameter_name.as_str()), ("parameters", "center_line"));
 }
 
 #[test]
