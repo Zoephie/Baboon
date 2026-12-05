@@ -519,12 +519,7 @@ impl Model {
     }
 
     pub(in crate::app) fn source_definitions_root(&self) -> Option<&std::path::Path> {
-        self.source().and_then(|source| match &source.source {
-            TagSource::LooseFolder {
-                definitions_root, ..
-            } => Some(definitions_root.as_path()),
-            _ => None,
-        })
+        self.source().and_then(|source| source.source.definitions_root())
     }
 }
 

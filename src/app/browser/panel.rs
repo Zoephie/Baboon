@@ -136,8 +136,8 @@ impl Baboon {
         let generation = kit.generation;
         if pane.cached_generation != generation || pane.cached_source_len != source_len {
             if let Some(source) = kit.source.as_mut() {
-                if let TagSource::LooseFolder { root, .. } = &source.source {
-                    let root = root.clone();
+                if let Some(root) = source.source.loose_root() {
+                    let root = root.to_path_buf();
                     // Disjoint fields: the names are borrowed, not cloned.
                     match crate::core::source::build_lazy_folder_tree_beneath(
                         &root,
@@ -205,11 +205,11 @@ pub(in crate::app) fn draw_folder_browser_pane(
     let is_loose = cx.model.kits[kit_index]
         .source
         .as_ref()
-        .is_some_and(|source| matches!(source.source, TagSource::LooseFolder { .. }));
+        .is_some_and(|source| source.source.is_loose_folder());
     let is_container = cx.model.kits[kit_index]
         .source
         .as_ref()
-        .is_some_and(|source| matches!(source.source, TagSource::IoStoreContainerSet { .. }));
+        .is_some_and(|source| source.source.is_container_set());
     let favorite_keys: HashSet<String> = cx.model.kits[kit_index].active_favorite_entries
         .iter()
         .map(|entry| entry.key.clone())
@@ -220,13 +220,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
     let modified_tags = std::sync::Arc::clone(&view.browser.modified_tags);
     let deletable_keys = std::sync::Arc::clone(&view.browser.deletable_keys);
     let game = cx.model.kits[kit_index].source.as_ref().and_then(|source| source.game);
-    let sound_tags_root = cx.model.kits[kit_index].source.as_ref().and_then(|source| {
-        if let TagSource::LooseFolder { root, .. } = &source.source {
-            Some(root.clone())
-        } else {
-            None
-        }
-    });
+    let sound_tags_root = cx.model.kits[kit_index].source.as_ref().and_then(|source| source.source.loose_root().map(Path::to_path_buf));
     let scenario_launch = cx.model.kits[kit_index]
         .source
         .as_ref()
@@ -402,10 +396,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
             ui.allocate_ui_with_layout(Vec2::new(ui.available_width(),body_height), egui::Layout::top_down(egui::Align::Min), |ui| {
             egui::Frame::NONE.inner_margin(6).show(ui, |ui| {
             ui.set_min_height((ui.available_height() - 12.0).max(0.0));
-            let search_root = match &source.source {
-                TagSource::LooseFolder { root, .. } => Some(root.as_path()),
-                _ => None,
-            };
+            let search_root = source.source.loose_root();
 
             if pane.assets_view {
                 if is_loose && !source.complete_scan {
@@ -1008,7 +999,7 @@ fn draw_kit_browser_inner(
         cx.model.kits[kit_index]
             .source
             .as_ref()
-            .is_some_and(|source| matches!(source.source, TagSource::LooseFolder { .. }))
+            .is_some_and(|source| source.source.is_loose_folder())
             .then_some(active_favorite_folders),
     );
     set_browser_game(
@@ -1027,13 +1018,7 @@ fn draw_kit_browser_inner(
         sound_language,
     );
     let browser_game = cx.model.kits[kit_index].source.as_ref().and_then(|source| source.game);
-    let browser_tags_root = cx.model.kits[kit_index].source.as_ref().and_then(|source| {
-        if let TagSource::LooseFolder { root, .. } = &source.source {
-            Some(root.as_path())
-        } else {
-            None
-        }
-    });
+    let browser_tags_root = cx.model.kits[kit_index].source.as_ref().and_then(|source| source.source.loose_root());
     set_browser_sound_language_source(ui, browser_game, browser_tags_root);
     set_browser_data_root(ui, cx.model.kit_layout_for(kit_index).map(|layout| layout.data));
     set_browser_entries_scanning(ui, cx.model.kits[kit_index].scanning_entries);
@@ -1042,7 +1027,7 @@ fn draw_kit_browser_inner(
         cx.model.kits[kit_index]
             .source
             .as_ref()
-            .is_some_and(|source| matches!(source.source, TagSource::LooseFolder { .. })),
+            .is_some_and(|source| source.source.is_loose_folder()),
     );
     // With the cached probe, as the folder pane does: this runs every frame.
     set_browser_scenario_launch(
@@ -1075,7 +1060,7 @@ fn draw_kit_browser_inner(
         set_operation_entries(
             ui, kit_id, kit.generation, source.full_entry_set(),
             cx.model.editing_kit_is_read_only(kit_index),
-            !matches!(source.source, TagSource::LooseFolder { .. }) || source.complete_scan,
+            !source.source.is_loose_folder() || source.complete_scan,
         );
         ui.add_space(8.0);
         let scanning = kit.scanning_entries;
@@ -1137,7 +1122,7 @@ fn draw_kit_browser_inner(
         // for whenever that holds, not only on the frame the search text or
         // the mode changed, so a search or mode restored with the session, or
         // a kit that got no scan at load, still gets one.
-        if matches!(source.source, TagSource::LooseFolder { .. })
+        if source.source.is_loose_folder()
             && (groups_mode || !filter.is_empty())
             && !source.complete_scan
             && !scanning
@@ -1149,9 +1134,9 @@ fn draw_kit_browser_inner(
         // search filter was typed. `draw_tree_node` gates on `!groups_mode`
         // itself, so this stays correct in Groups mode.
         let is_container_source =
-            matches!(source.source, TagSource::IoStoreContainerSet { .. });
+            source.source.is_container_set();
         let favorite_context =
-            matches!(source.source, TagSource::LooseFolder { .. }).then_some(&favorite_keys);
+            source.source.is_loose_folder().then_some(&favorite_keys);
         // One-shot "reveal in tree" request (force-open ancestors +
         // scroll). Borrowed into the Copy `Reveal` for the draw.
         //
@@ -1198,10 +1183,7 @@ fn draw_kit_browser_inner(
                     // boundary; a saved/global index must not make an
                     // unopened favorite look materialized.
                     &source.entries,
-                    match &source.source {
-                        TagSource::LooseFolder { root, .. } => Some(root.as_path()),
-                        _ => None,
-                    },
+                    source.source.loose_root(),
                     selected.as_deref(),
                     &filter,
                     show_prefixes,
@@ -1336,10 +1318,7 @@ fn draw_kit_browser_inner(
                             entries,
                             groups_mode,
                             Path::new(""),
-                            match &source.source {
-                                TagSource::LooseFolder { root, .. } => Some(root.as_path()),
-                                _ => None,
-                            },
+                            source.source.loose_root(),
                             view.browser.search_scope,
                             &search_keywords,
                             ui.ctx(),

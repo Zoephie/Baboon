@@ -680,7 +680,7 @@ impl Baboon {
     }
 
     pub(in crate::app) fn refresh_tag_browser(&mut self, ctx: &egui::Context) {
-        if !self.model.source().is_some_and(|source| matches!(source.source, TagSource::LooseFolder { .. })) {
+        if !self.model.source().is_some_and(|source| source.source.is_loose_folder()) {
             self.model.status = "No loose tag folder is loaded".to_owned();
             return;
         }

@@ -249,11 +249,11 @@ impl Baboon {
             self.model.status = "This editing kit is read-only".into();
             return;
         }
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        let Some(root) = source.source.loose_root() else {
             self.model.status = "This selection cannot be changed as loose files".into();
             return;
         };
-        let root = root.clone();
+        let root = root.to_path_buf();
         let (kept, covered) = without_covered(&request.keys, source.full_entry_set(), request.action);
         // The save prompt keeps the whole selection, so the items inside a
         // selected folder are found, and said, again when it comes back.

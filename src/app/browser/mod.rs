@@ -630,10 +630,10 @@ impl Baboon {
         let Some(source) = kit.source.as_mut() else {
             return;
         };
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        let Some(root) = source.source.loose_root() else {
             return;
         };
-        let root = root.clone();
+        let root = root.to_path_buf();
         // Borrowed beside the fields it is passed with, not cloned: two maps
         // of group names copied on every folder expand.
         let LoadedSourceData { tree: source_tree, entries, group_tree, names, all_entries, .. } = source;

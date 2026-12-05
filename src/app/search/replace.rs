@@ -380,12 +380,7 @@ impl Baboon {
     fn parse_replace_tag(&self, index: usize, key: &str, bytes: &[u8]) -> Result<TagFile, String> {
         let kit = &self.model.kits[index];
         let source = kit.source.as_ref();
-        let definitions = source.and_then(|source| match &source.source {
-            TagSource::LooseFolder {
-                definitions_root, ..
-            } => Some(definitions_root.as_path()),
-            _ => None,
-        });
+        let definitions = source.and_then(|source| source.source.definitions_root());
         crate::core::source::read_tag_from_bytes(
             bytes,
             source.and_then(|source| source.game),

@@ -677,7 +677,7 @@ impl Baboon {
         let mut key = file_entry_key(&absolute);
         if self.model.kits[kit].entry_for_key(&key).is_none() {
             let new_entry = self.model.kits[kit].source.as_ref().and_then(|source| {
-                let TagSource::LooseFolder { root, .. } = &source.source else {
+                let Some(root) = source.source.loose_root() else {
                     return None;
                 };
                 loose_file_entry(root, &absolute, &source.names)

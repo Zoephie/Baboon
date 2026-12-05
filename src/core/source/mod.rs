@@ -378,6 +378,34 @@ impl TagSource {
         }
     }
 
+    /// The definitions folder a loose folder reads its tags with; `None` for
+    /// every other source.
+    pub fn definitions_root(&self) -> Option<&Path> {
+        match self {
+            TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root),
+            _ => None,
+        }
+    }
+
+    /// A loose folder's tags folder; `None` for every other source.
+    pub fn loose_root(&self) -> Option<&Path> {
+        match self {
+            TagSource::LooseFolder { root, .. } => Some(root),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a loose tags folder, the one source whose files can
+    /// be changed in place.
+    pub fn is_loose_folder(&self) -> bool {
+        matches!(self, TagSource::LooseFolder { .. })
+    }
+
+    /// Whether this is a set of mounted Campaign Evolved containers.
+    pub fn is_container_set(&self) -> bool {
+        matches!(self, TagSource::IoStoreContainerSet { .. })
+    }
+
     pub fn origin_label(&self) -> String {
         match self {
             TagSource::SingleFile { path } => format!("File: {}", path.display()),
@@ -691,7 +719,7 @@ impl LoadedSourceData {
         if !placed {
             return;
         }
-        if matches!(self.source, TagSource::LooseFolder { .. }) {
+        if self.source.is_loose_folder() {
             self.group_tree = build_group_tree(if self.all_entries.is_empty() {
                 &self.entries
             } else {
@@ -707,7 +735,7 @@ impl LoadedSourceData {
     /// the folder tree).
     fn place_entry(&mut self, entry: TagEntry) {
         let key = entry.key.clone();
-        if let TagSource::LooseFolder { root, .. } = &self.source {
+        if let Some(root) = self.source.loose_root() {
             let index = match self.entries.iter().position(|existing| existing.key == key) {
                 Some(index) => {
                     self.entries[index] = entry.clone();
@@ -747,7 +775,7 @@ impl LoadedSourceData {
     /// entry index. Whether there was one.
     pub fn remove_entry(&mut self, key: &str, pending_folders: &[String]) -> bool {
         let before = self.entries.len() + self.all_entries.len();
-        let loose = matches!(self.source, TagSource::LooseFolder { .. });
+        let loose = self.source.is_loose_folder();
         if loose {
             tree::remove_loaded_folder_entry(&mut self.tree, &mut self.entries, key);
         } else {
@@ -779,7 +807,7 @@ impl LoadedSourceData {
     /// folder's tree is re-read from disk (it is lazy, and positions in the
     /// lazy list may have moved); other sources rebuild theirs from `entries`.
     fn rebuild_trees(&mut self, pending_folders: &[String]) {
-        if let TagSource::LooseFolder { root, .. } = &self.source {
+        if let Some(root) = self.source.loose_root() {
             if let Ok(tree) = build_folder_directory_tree(root) {
                 self.tree = tree;
             }

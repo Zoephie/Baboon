@@ -339,7 +339,7 @@ impl Baboon {
         let Some(source) = kit.source.as_ref() else {
             return Err("No tags are loaded".to_owned());
         };
-        if matches!(&source.source, TagSource::IoStoreContainerSet { .. }) {
+        if source.source.is_container_set() {
             return container_entry_for_reference(&source.entries, group_tag, rel_path, &kit.names)
                 .map(|entry| entry.key.clone())
                 .ok_or_else(|| {
@@ -349,10 +349,10 @@ impl Baboon {
                     )
                 });
         }
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        let Some(root) = source.source.loose_root() else {
             return Err("Open requires a loose-folder source".to_owned());
         };
-        let root = root.clone();
+        let root = root.to_path_buf();
         // Resolve the file extension from the definitions name index first
         // (covers every group, e.g. collision_model/physics_model), falling
         // back to the built-in table.

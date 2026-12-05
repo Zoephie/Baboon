@@ -75,7 +75,7 @@ pub(super) fn immediate_folders<'a>(
     pane: &'a FolderBrowserState,
     source: &'a LoadedSourceData,
 ) -> &'a [TagTreeNode] {
-    if matches!(source.source, TagSource::LooseFolder { .. }) {
+    if source.source.is_loose_folder() {
         &pane.tree.children
     } else if pane.rel_path.as_os_str().is_empty() {
         &source.tree.children
@@ -102,7 +102,7 @@ pub(super) fn draw(
     need_scan: &mut bool,
     action: &mut Option<BrowserAction>,
 ) {
-    if matches!(source.source, TagSource::LooseFolder { .. }) && !source.complete_scan {
+    if source.source.is_loose_folder() && !source.complete_scan {
         // Asked for once: while the scan runs, asking every frame (the
         // spinner repaints) is a command per frame for nothing.
         *need_scan = !scanning;
@@ -358,7 +358,7 @@ pub(super) fn draw(
     begin_multi(ui, pane_key, kit, &pane.selection, false);
     // Whether drops may change this kit's files.
     let writable =
-        matches!(source.source, TagSource::LooseFolder { .. }) && !operation_read_only(ui);
+        source.source.is_loose_folder() && !operation_read_only(ui);
     let row_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
     let mut scroll = ScrollArea::vertical()
         .id_salt(("flat_folder", pane_key))
@@ -505,7 +505,7 @@ pub(super) fn draw(
                                 &menu_node,
                                 entries,
                                 false,
-                                matches!(source.source, TagSource::IoStoreContainerSet { .. }),
+                                source.source.is_container_set(),
                                 browser_loose_source(ui).then_some(favorites),
                             ) {
                                 *action = Some(request);
@@ -704,10 +704,7 @@ mod tests {
                             true,
                             &HashSet::new(),
                             &self.keywords,
-                            match &self.source.source {
-                                TagSource::LooseFolder { root, .. } => Some(root.as_path()),
-                                _ => None,
-                            },
+                            self.source.source.loose_root(),
                             false,
                             None,
                             &mut false,
