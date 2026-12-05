@@ -175,4 +175,25 @@ tokens! {
         SearchMatchActiveBackground "search.match.active.background" ["#FFA826", "#FFA826", "#FFA826"] "Highlight behind the current search match.";
         SearchMatchText "search.match.text" ["#000000", "#000000", "#000000"] "Text of a highlighted search match.";
     }
+    group "Keywords" {
+        KeywordRed "keyword.red" ["#CC4848", "#EE7878", "#EE7878"] "A keyword pill in the red Manage Keywords colour: its dot, and the tint of its fill, border and text.";
+        KeywordOrange "keyword.orange" ["#CC8040", "#EEAA70", "#EEAA70"] "A keyword pill in the orange Manage Keywords colour: its dot, and the tint of its fill, border and text.";
+        KeywordYellow "keyword.yellow" ["#C0AA40", "#E6D068", "#E6D068"] "A keyword pill in the yellow Manage Keywords colour: its dot, and the tint of its fill, border and text.";
+        KeywordGreen "keyword.green" ["#48AC48", "#70D470", "#70D470"] "A keyword pill in the green Manage Keywords colour: its dot, and the tint of its fill, border and text.";
+        KeywordTeal "keyword.teal" ["#40AC8C", "#68D6BA", "#68D6BA"] "A keyword pill in the teal Manage Keywords colour: its dot, and the tint of its fill, border and text.";
+        KeywordBlue "keyword.blue" ["#4884CC", "#78AAEE", "#78AAEE"] "A keyword pill in the blue Manage Keywords colour: its dot, and the tint of its fill, border and text.";
+        KeywordPurple "keyword.purple" ["#8462CC", "#AA88EE", "#AA88EE"] "A keyword pill in the purple Manage Keywords colour: its dot, and the tint of its fill, border and text.";
+        KeywordPink "keyword.pink" ["#C0488E", "#EC80C8", "#EC80C8"] "A keyword pill in the pink Manage Keywords colour: its dot, and the tint of its fill, border and text.";
+        KeywordGrey "keyword.grey" ["#808080", "#ACACAC", "#ACACAC"] "A keyword pill with no colour, or the grey Manage Keywords colour: its dot, and the tint of its fill, border and text.";
+    }
+    group "Bitmap channels" {
+        BitmapChannelRedBackground "bitmap.channel.red.background" ["#FF000066", "#FF000066", "#FF000066"] "Fill of the bitmap viewer's Red channel button when it is on.";
+        BitmapChannelRedBorder "bitmap.channel.red.border" ["#FF0000", "#FF0000", "#FF0000"] "Outline of the bitmap viewer's Red channel button when it is on.";
+        BitmapChannelGreenBackground "bitmap.channel.green.background" ["#00FF0066", "#00FF0066", "#00FF0066"] "Fill of the bitmap viewer's Green channel button when it is on.";
+        BitmapChannelGreenBorder "bitmap.channel.green.border" ["#00FF00", "#00FF00", "#00FF00"] "Outline of the bitmap viewer's Green channel button when it is on.";
+        BitmapChannelBlueBackground "bitmap.channel.blue.background" ["#0000FF66", "#0000FF66", "#0000FF66"] "Fill of the bitmap viewer's Blue channel button when it is on.";
+        BitmapChannelBlueBorder "bitmap.channel.blue.border" ["#0000FF", "#0000FF", "#0000FF"] "Outline of the bitmap viewer's Blue channel button when it is on.";
+        BitmapChannelAlphaBackground "bitmap.channel.alpha.background" ["#FFFFFF66", "#00000066", "#00000066"] "Fill of the bitmap viewer's Alpha channel button when it is on.";
+        BitmapChannelAlphaBorder "bitmap.channel.alpha.border" ["#FFFFFF", "#000000", "#000000"] "Outline of the bitmap viewer's Alpha channel button when it is on.";
+    }
 }

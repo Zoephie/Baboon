@@ -67,13 +67,19 @@ impl Gen3State {
             return;
         }
         unsafe {
-            let Some(gen3) = core.begin_sprites(gl, frame, slot) else {
-                return;
-            };
-            let Some(flares) = core.sprite_gl.made() else {
-                return;
-            };
+            let gen3 = core.gen3_draws(frame);
             let uploaded = &mut core.slots[slot];
+            let Some(flares) = RenderCore::begin_sprites(
+                &mut core.sprite_gl,
+                &mut core.particle_gl,
+                uploaded,
+                core.program,
+                gen3,
+                gl,
+                frame,
+            ) else {
+                return;
+            };
             let camera = &frame.camera;
             let pass = SpritePass {
                 gl,

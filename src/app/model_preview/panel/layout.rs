@@ -178,6 +178,7 @@ pub(in crate::app) fn draw_model_preview_panel(
     // After a reload, the page before it stays beside the new viewport
     // until what follows the load has arrived.
     let now = ui.input(|input| input.time);
+    let was_settling = state.settling.is_some();
     let settling = state.settling.take().and_then(|mut settling| {
         settling.since.get_or_insert(now);
         (!state.page_settled(&settling, &data, now)).then_some(settling)
@@ -196,6 +197,10 @@ pub(in crate::app) fn draw_model_preview_panel(
         in_rect(ui, rects.animation, "model_preview_animation_card", |ui| {
             draw_animation_player(ui, &panel, state);
         });
+    }
+    // The old page settled: what was set for its geometry is read by nothing.
+    if was_settling && settling.is_none() {
+        state.forget_function_inputs_except(&[data.geometry_id]);
     }
     state.settling = settling;
     if requests.mutation {

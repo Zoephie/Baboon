@@ -305,8 +305,19 @@ impl Baboon {
                     if kit.loading_tags.contains(&key) {
                         continue;
                     }
-                    kit.disk.reloads.insert(key.clone(), DiskReload::Unedited);
-                    self.load_tag_in(index, key, &ctx.clone(), true);
+                    // Resolved before the Missing notice went: a file deleted,
+                    // forgotten by a refresh, then put back has no other entry
+                    // until the next refresh, and a reload that found none
+                    // left the tab stale and unsaveable.
+                    let Some(entry) = entry else {
+                        continue;
+                    };
+                    // Recorded only for a read that started; a reason left
+                    // behind lands on the next read of the key, whatever its
+                    // document holds by then.
+                    if self.load_entry_in(index, key.clone(), entry, &ctx.clone(), true) {
+                        self.model.kits[index].disk.reloads.insert(key, DiskReload::Unedited);
+                    }
                 }
                 // Unsaved edits are never replaced without asking. A banner
                 // already up takes the newer file, so Keep accepts that one.
@@ -363,9 +374,14 @@ impl Baboon {
                     doc.disk = Some(now);
                 }
             }
-            (DiskChoice::ReloadFromDisk, DiskNotice::Changed(_)) => {
-                kit.disk.reloads.insert(key.clone(), DiskReload::DiscardEdits);
-                self.load_tag_in(index, key, &ctx.clone(), true);
+            (DiskChoice::ReloadFromDisk, DiskNotice::Changed(now)) => {
+                if self.load_tag_in(index, key.clone(), &ctx.clone(), true) {
+                    self.model.kits[index].disk.reloads.insert(key, DiskReload::DiscardEdits);
+                } else {
+                    // Nothing to read it from: the banner stays, and the
+                    // edits with it.
+                    self.model.kits[index].disk.notices.insert(key, DiskNotice::Changed(now));
+                }
             }
             // Not offered for a missing file; it keeps its banner.
             (_, notice) => {
@@ -1091,11 +1107,34 @@ mod tests {
         let (fixture, mut app, key, _) = opened_then_deleted("disk-missing-back");
         let kit = app.model.kits[0].id;
 
-        fixture.write_mcc("vehicles\\warthog", "model", |tag| set_distance(tag, 4.0));
+        // Different bytes, so the reload is seen to land.
+        fixture.write_mcc("vehicles\\warthog", "model", |tag| set_distance(tag, 6.0));
         check_and_wait(&mut app, kit);
 
         assert!(app.model.kits[0].disk.notices.is_empty());
-        assert_eq!(real_of(&app.model.kits[0].parsed_tags[&key].tag, DISTANCE), Some(4.0));
+        assert_eq!(real_of(&app.model.kits[0].parsed_tags[&key].tag, DISTANCE), Some(6.0));
+    }
+
+    /// Put back after a refresh forgot it, the Missing notice held the tag's
+    /// only entry: the reload reads from that entry, lands, and leaves the
+    /// tab saveable, with no reload reason left behind.
+    #[test]
+    fn a_missing_file_put_back_after_a_refresh_reloads_its_new_bytes() {
+        let (fixture, mut app, key, _) = opened_then_deleted("disk-missing-back-refreshed");
+        let kit = app.model.kits[0].id;
+        refresh_index(&mut app);
+        assert!(
+            app.model.kits[0].source.as_ref().unwrap().entry_for_key(&key).is_none(),
+            "the refresh forgot the file"
+        );
+
+        fixture.write_mcc("vehicles\\warthog", "model", |tag| set_distance(tag, 6.0));
+        check_and_wait(&mut app, kit);
+
+        let kit = &app.model.kits[0];
+        assert!(kit.disk.notices.is_empty());
+        assert!(kit.disk.reloads.is_empty());
+        assert_eq!(real_of(&kit.parsed_tags[&key].tag, DISTANCE), Some(6.0));
     }
 
     #[test]

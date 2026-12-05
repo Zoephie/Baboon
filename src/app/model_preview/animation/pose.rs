@@ -102,8 +102,14 @@ pub(crate) struct PreviewAnimationPose {
 }
 
 impl PreviewAnimationPose {
-    pub fn new(animation_index: usize, frames: Vec<Vec<PreviewNodeTransform>>) -> Self {
-        let reach = pose_reach_bound(&frames);
+    /// `frames` in `nodes`' order, whose parents bound how far a frame
+    /// carries a node ([`pose_reach_bound`]).
+    pub fn new(
+        animation_index: usize,
+        frames: Vec<Vec<PreviewNodeTransform>>,
+        nodes: &[RenderModelPreviewNode],
+    ) -> Self {
+        let reach = pose_reach_bound(&frames, nodes);
         Self {
             animation_index,
             frames,
@@ -114,23 +120,35 @@ impl PreviewAnimationPose {
     }
 }
 
-/// How far a decoded pose can carry any node from the model origin, as the
-/// largest per-frame sum of local translation norms (rotations preserve
-/// norms, so a chain can never reach further than its links laid end to end),
-/// stretched by the frame's largest scale. Loose on purpose: it only sizes
-/// the depth window, where slack costs precision and a tight miss costs
-/// geometry.
-fn pose_reach_bound(frames: &[Vec<PreviewNodeTransform>]) -> f32 {
+/// How far a decoded pose can carry any node from the model origin: down
+/// each node's real parent chain, as the world pose compounds it
+/// (`world_pose`: a child's translation scaled by its parent's world scale,
+/// its scale times the parent's), each link's translation norm added to its
+/// parent's reach. Rotations preserve norms, so a node can never be further
+/// out than that; nested scales of 2 and 2 put a grandchild's link 4 times
+/// out, and the bound says so. It sizes the camera's depth window.
+fn pose_reach_bound(frames: &[Vec<PreviewNodeTransform>], nodes: &[RenderModelPreviewNode]) -> f32 {
     let mut reach = 0.0f32;
+    // Each node's reach and world scale this frame, parents first.
+    let mut chain: Vec<(f32, f32)> = Vec::with_capacity(nodes.len());
     for frame in frames {
-        let mut total = 0.0f32;
-        let mut max_scale = 1.0f32;
-        for transform in frame {
+        chain.clear();
+        for (index, transform) in frame.iter().enumerate() {
             let [x, y, z] = transform.translation;
-            total += (x * x + y * y + z * z).sqrt();
-            max_scale = max_scale.max(transform.scale.abs());
+            let link = (x * x + y * y + z * z).sqrt();
+            let parent = nodes
+                .get(index)
+                .and_then(|node| usize::try_from(node.parent).ok())
+                .and_then(|parent| chain.get(parent).copied());
+            let (out, scale) = match parent {
+                Some((parent_reach, parent_scale)) => {
+                    (parent_reach + parent_scale * link, parent_scale * transform.scale.abs())
+                }
+                None => (link, transform.scale.abs()),
+            };
+            reach = reach.max(out);
+            chain.push((out, scale));
         }
-        reach = reach.max(total * max_scale);
     }
     if reach.is_finite() { reach } else { 0.0 }
 }
@@ -186,7 +204,7 @@ pub(in crate::app::model_preview) fn pose_for_shot(
         .collect();
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose {
         solvers,
-        ..PreviewAnimationPose::new(index, vec![frame])
+        ..PreviewAnimationPose::new(index, vec![frame], &data.preview.nodes)
     }));
 }
 

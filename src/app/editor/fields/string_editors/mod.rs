@@ -385,6 +385,7 @@ pub(in crate::app) fn hud_reference_tag(source: &LoadedSourceData, group: u32, p
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::{click_events, text_rect};
     use blam_tags::string_editor::MenuItem;
     use crate::app::loose_fixture::LooseKit;
     use blam_tags::{StringIdData, TagFile};
@@ -606,9 +607,66 @@ mod tests {
         assert_eq!(menu.items, vec![MenuItem::submenu("metal", vec![MenuItem::item("metal"), MenuItem::item("metal_thin")])]);
     }
 
+    /// A string-editor picker row drawn alone, frame by frame: what the
+    /// shared-picker tests click through. `frame` returns what was painted and
+    /// the edits the frame queued; `filter_id` is the picker's search box once a
+    /// frame has drawn the row.
+    struct PickerHarness<'a> {
+        ctx: egui::Context,
+        sinks: EditSinks,
+        time: f64,
+        filter_id: Option<egui::Id>,
+        /// The view scope, the tag's key, the field's path, and its label.
+        row: (&'static str, &'a str, &'static str, &'static str),
+        tag: EditedTag<'a>,
+        definitions: &'a std::path::Path,
+    }
+
+    impl<'a> PickerHarness<'a> {
+        fn new(
+            row: (&'static str, &'a str, &'static str, &'static str),
+            tag: EditedTag<'a>,
+            definitions: &'a std::path::Path,
+        ) -> Self {
+            let ctx = egui::Context::default();
+            Baboon::configure_context(&ctx);
+            Self { ctx, sinks: EditSinks::default(), time: 0.0, filter_id: None, row, tag, definitions }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> (egui::FullOutput, Vec<PendingFieldEdit>) {
+            self.time += 0.2;
+            let (scope, key, path, label) = self.row;
+            let EditedTag { tag, source, .. } = self.tag;
+            let (sinks, definitions, edited) = (&mut self.sinks, self.definitions, self.tag);
+            let mut filter_id = None;
+            let mut pending = Vec::new();
+            let output = crate::app::run_ui_test(&self.ctx, crate::app::loose_fixture::screen(events, self.time), |ui| {
+                let mut edit = FieldEditContext::read_only(sinks, scope, key);
+                edit.root = Some(tag.root());
+                edit.game = Some(GameId::Halo3);
+                edit.definitions_root = Some(definitions);
+                edit.editable = true;
+                edit.string_editor_tag = Some(edited);
+                filter_id = Some(edit.widget_id(("string editor", format!("{key}|{path}"))).with("filter"));
+                let field = tag.root().field_path(path).unwrap();
+                draw_foundation_value_row(
+                    ui,
+                    FieldValue { field, type_name: "string id", value: &field.value().unwrap() },
+                    FieldRow { meta: &field_display_meta(label), depth: 0, path },
+                    &source.names,
+                    &mut edit,
+                    None,
+                    300.0,
+                );
+                pending = std::mem::take(edit.pending);
+            });
+            self.filter_id = filter_id;
+            (output, pending)
+        }
+    }
+
     #[test]
     fn string_picker_material_search_expands_hierarchy_and_selects_parent_values() {
-        use std::cell::Cell;
         let long_name = "metal_thin_reinforced";
         let (kit, model) = material_kit(long_name);
         kit.write_mcc("globals/globals", "globals", |tag| {
@@ -621,49 +679,22 @@ mod tests {
         let source = kit.source();
         let key = kit.key("objects/thing/thing.model");
         let entry = source.entry_for_key(&key).unwrap();
-        let ctx = egui::Context::default();
-        Baboon::configure_context(&ctx);
-        let mut sinks = EditSinks::default();
-        let mut time = 0.0;
-        let filter_id = Cell::new(None);
         let path = "materials[0]/global material name";
-        let mut frame = |events| {
-            time += 0.2;
-            let mut pending = Vec::new();
-            let output = crate::app::run_ui_test(&ctx, crate::app::loose_fixture::screen(events, time), |ui| {
-                let mut edit = FieldEditContext::read_only(&mut sinks, "material-search", &key);
-                edit.root = Some(tag.root());
-                edit.game = Some(GameId::Halo3);
-                edit.definitions_root = Some(&defs);
-                edit.editable = true;
-                edit.string_editor_tag = Some(EditedTag { tag: &tag, entry, stamp: (1, 0), source: &source });
-                filter_id.set(Some(edit.widget_id(("string editor", format!("{key}|{path}"))).with("filter")));
-                let field = tag.root().field_path(path).unwrap();
-                draw_foundation_value_row(ui, FieldValue { field, type_name: "string id", value: &field.value().unwrap() }, FieldRow { meta: &field_display_meta("global material name"), depth: 0, path }, &source.names, &mut edit, None, 300.0);
-                pending = std::mem::take(edit.pending);
-            });
-            (output, pending)
-        };
-        let rect = |output: &egui::FullOutput, text: &str| {
-            output.shapes.iter().rev().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(t) if t.galley.text() == text => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
-                _ => None,
-            })
-        };
-        let click = |pos| vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
-        ];
-        let (output, _) = frame(vec![]);
-        frame(click(rect(&output, "Materials").unwrap().center()));
-        frame(vec![]);
-        let (output, _) = frame(vec![]);
-        assert!(rect(&output, "Search Materials").is_some());
-        assert!(rect(&output, "Search String IDs or Text").is_none());
-        assert!(rect(&output, "metal (2)").is_some());
-        assert!(rect(&output, "metal").is_none(), "browse leaves stay inside their submenu");
-        let id = filter_id.get().unwrap();
+        let mut harness = PickerHarness::new(
+            ("material-search", &key, path, "global material name"),
+            EditedTag { tag: &tag, entry, stamp: (1, 0), source: &source },
+            &defs,
+        );
+        let ctx = harness.ctx.clone();
+        let (output, _) = harness.frame(vec![]);
+        harness.frame(click_events(text_rect(&output, "Materials").unwrap().center()));
+        harness.frame(vec![]);
+        let (output, _) = harness.frame(vec![]);
+        assert!(text_rect(&output, "Search Materials").is_some());
+        assert!(text_rect(&output, "Search String IDs or Text").is_none());
+        assert!(text_rect(&output, "metal (2)").is_some());
+        assert!(text_rect(&output, "metal").is_none(), "browse leaves stay inside their submenu");
+        let id = harness.filter_id.unwrap();
         let search = ctx.read_response(id).unwrap().rect;
         assert!((search.height() - BUTTON_HEIGHT).abs() < 1.0);
         assert!((search.width() - string_picker::POPUP_MIN_WIDTH).abs() < 1.0);
@@ -672,38 +703,38 @@ mod tests {
             .find_map(|layer| memory.area_rect(layer.id).map(|rect| rect.size())).unwrap());
         let original_size = popup_size();
         ctx.memory_mut(|memory| memory.request_focus(id));
-        frame(vec![egui::Event::Text("METAL_THIN".into())]);
-        let (output, _) = frame(vec![]);
+        harness.frame(vec![egui::Event::Text("METAL_THIN".into())]);
+        let (output, _) = harness.frame(vec![]);
         let narrow_size = popup_size();
         assert!((narrow_size.x - original_size.x).abs() < 2.0);
         assert!(narrow_size.y > original_size.y,
             "searching exposes the matching group and its entry inline");
-        assert!(rect(&output, "metal (1)").is_some());
-        assert!(rect(&output, long_name).is_some());
-        assert!(rect(&output, "metal").is_none());
+        assert!(text_rect(&output, "metal (1)").is_some());
+        assert!(text_rect(&output, long_name).is_some());
+        assert!(text_rect(&output, "metal").is_none());
         let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
         state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
             egui::text::CCursor::new(0), egui::text::CCursor::new(10),
         )));
         state.store(&ctx, id);
-        frame(vec![egui::Event::Text("metal".into())]);
-        let (output, _) = frame(vec![]);
+        harness.frame(vec![egui::Event::Text("metal".into())]);
+        let (output, _) = harness.frame(vec![]);
         assert!(popup_size().y > narrow_size.y,
             "broadening a search grows to fit the additional matching entry");
-        assert!(rect(&output, "metal (2)").is_some());
+        assert!(text_rect(&output, "metal (2)").is_some());
         let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
         state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
             egui::text::CCursor::new(0), egui::text::CCursor::new(5),
         )));
         state.store(&ctx, id);
-        frame(vec![egui::Event::Key { key: egui::Key::Backspace, physical_key: None,
+        harness.frame(vec![egui::Event::Key { key: egui::Key::Backspace, physical_key: None,
             pressed: true, repeat: false, modifiers: Default::default() }]);
-        let (output, _) = frame(vec![]);
+        let (output, _) = harness.frame(vec![]);
         assert!((popup_size() - original_size).length() < 2.0,
             "clearing search restores the original browsing size");
-        frame(click(rect(&output, "metal (2)").unwrap().center()));
-        frame(vec![]);
-        let (output, _) = frame(vec![]);
+        harness.frame(click_events(text_rect(&output, "metal (2)").unwrap().center()));
+        harness.frame(vec![]);
+        let (output, _) = harness.frame(vec![]);
         let widths = ctx.memory(|memory| memory.areas().visible_layer_ids().into_iter()
             .filter(|layer| layer.order == egui::Order::Foreground)
             .filter_map(|layer| memory.area_rect(layer.id).map(|rect| rect.width())).collect::<Vec<_>>());
@@ -719,8 +750,8 @@ mod tests {
                 "submenu must fit {label}: elided={}, text={text_rect:?}, clip={:?}, widths={widths:?}",
                 painted.0.galley.elided, painted.1);
         }
-        let parent_rect = rect(&output, "metal").unwrap();
-        let (_, pending) = frame(click(parent_rect.center()));
+        let parent_rect = text_rect(&output, "metal").unwrap();
+        let (_, pending) = harness.frame(click_events(parent_rect.center()));
         assert!(pending.iter().any(|edit| edit.path == path && edit.input == "metal"),
             "a hierarchical parent remains selectable as its own leaf");
     }
@@ -949,77 +980,50 @@ mod tests {
         let source = kit.source();
         let key = kit.key("objects/test/unit.biped");
         let entry = source.entry_for_key(&key).unwrap();
-        let ctx = egui::Context::default();
-        Baboon::configure_context(&ctx);
-        let mut sinks = EditSinks::default();
-        let mut time = 0.0;
-        let filter_id = std::cell::Cell::new(None);
         let path = "unit/object/default model variant";
-        let mut frame = |events| {
-            time += 0.2;
-            let mut pending = Vec::new();
-            let output = crate::app::run_ui_test(&ctx, crate::app::loose_fixture::screen(events, time), |ui| {
-                let mut edit = FieldEditContext::read_only(&mut sinks, "variant-search", &key);
-                edit.root = Some(tag.root());
-                edit.game = Some(GameId::Halo3);
-                edit.definitions_root = Some(&definitions);
-                edit.editable = true;
-                edit.string_editor_tag = Some(EditedTag { tag: &tag, entry, stamp: (1, 0), source: &source });
-                filter_id.set(Some(edit.widget_id(("string editor", format!("{key}|{path}"))).with("filter")));
-                let field = tag.root().field_path(path).unwrap();
-                draw_foundation_value_row(ui, FieldValue { field, type_name: "string id", value: &field.value().unwrap() }, FieldRow { meta: &field_display_meta("default model variant"), depth: 0, path }, &source.names, &mut edit, None, 300.0);
-                pending = std::mem::take(edit.pending);
-            });
-            (output, pending)
-        };
-        let rect = |output: &egui::FullOutput, text: &str| {
-            output.shapes.iter().rev().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(t) if t.galley.text() == text => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
-                _ => None,
-            })
-        };
-        let click = |pos| vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
-        ];
-        let (output, _) = frame(vec![]);
-        frame(click(rect(&output, "Model Variants").unwrap().center()));
-        frame(vec![]);
-        let (output, _) = frame(vec![]);
-        assert!(rect(&output, "Search Model Variants").is_some());
-        assert!(rect(&output, "default").is_some());
-        assert!(rect(&output, "armored").is_some());
-        assert!(rect(&output, "minor_scl").is_some(), "grouping starts off");
-        assert!(rect(&output, "minor (2)").is_none());
-        let (_, pending) = frame(click(rect(&output, "Group by Prefix").unwrap().center()));
+        let mut harness = PickerHarness::new(
+            ("variant-search", &key, path, "default model variant"),
+            EditedTag { tag: &tag, entry, stamp: (1, 0), source: &source },
+            &definitions,
+        );
+        let ctx = harness.ctx.clone();
+        let (output, _) = harness.frame(vec![]);
+        harness.frame(click_events(text_rect(&output, "Model Variants").unwrap().center()));
+        harness.frame(vec![]);
+        let (output, _) = harness.frame(vec![]);
+        assert!(text_rect(&output, "Search Model Variants").is_some());
+        assert!(text_rect(&output, "default").is_some());
+        assert!(text_rect(&output, "armored").is_some());
+        assert!(text_rect(&output, "minor_scl").is_some(), "grouping starts off");
+        assert!(text_rect(&output, "minor (2)").is_none());
+        let (_, pending) = harness.frame(click_events(text_rect(&output, "Group by Prefix").unwrap().center()));
         assert!(pending.is_empty(), "grouping must not edit the tag");
-        let (output, _) = frame(vec![]);
-        assert!(rect(&output, "minor (2)").is_some());
-        assert!(rect(&output, "major (2)").is_some());
-        assert!(rect(&output, "minor_scl").is_none(), "browse children stay in their submenu");
-        assert!(rect(&output, "armored").is_some(), "singletons remain selectable");
-        frame(click(rect(&output, "Group by Prefix").unwrap().center()));
-        let (output, _) = frame(vec![]);
-        assert!(rect(&output, "minor_scl").is_some(), "grouping can be disabled again");
-        assert!(rect(&output, "minor (2)").is_none());
-        frame(click(rect(&output, "Group by Prefix").unwrap().center()));
-        frame(vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None,
+        let (output, _) = harness.frame(vec![]);
+        assert!(text_rect(&output, "minor (2)").is_some());
+        assert!(text_rect(&output, "major (2)").is_some());
+        assert!(text_rect(&output, "minor_scl").is_none(), "browse children stay in their submenu");
+        assert!(text_rect(&output, "armored").is_some(), "singletons remain selectable");
+        harness.frame(click_events(text_rect(&output, "Group by Prefix").unwrap().center()));
+        let (output, _) = harness.frame(vec![]);
+        assert!(text_rect(&output, "minor_scl").is_some(), "grouping can be disabled again");
+        assert!(text_rect(&output, "minor (2)").is_none());
+        harness.frame(click_events(text_rect(&output, "Group by Prefix").unwrap().center()));
+        harness.frame(vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None,
             pressed: true, repeat: false, modifiers: Default::default() }]);
-        frame(vec![]);
-        let (output, _) = frame(vec![]);
-        frame(click(rect(&output, "Model Variants").unwrap().center()));
-        frame(vec![]);
-        let (output, _) = frame(vec![]);
-        assert!(rect(&output, "minor (2)").is_some(), "grouping survives closing and reopening");
-        ctx.memory_mut(|memory| memory.request_focus(filter_id.get().unwrap()));
-        frame(vec![egui::Event::Text("DOG".into())]);
-        let (output, _) = frame(vec![]);
-        assert!(rect(&output, "default").is_none());
-        assert!(rect(&output, "minor_scl").is_none());
-        assert!(rect(&output, "minor (1)").is_some(), "search retains matching group headings");
-        assert!(rect(&output, "major (1)").is_some());
-        let (_, pending) = frame(click(rect(&output, "minor_dog").unwrap().center()));
+        harness.frame(vec![]);
+        let (output, _) = harness.frame(vec![]);
+        harness.frame(click_events(text_rect(&output, "Model Variants").unwrap().center()));
+        harness.frame(vec![]);
+        let (output, _) = harness.frame(vec![]);
+        assert!(text_rect(&output, "minor (2)").is_some(), "grouping survives closing and reopening");
+        ctx.memory_mut(|memory| memory.request_focus(harness.filter_id.unwrap()));
+        harness.frame(vec![egui::Event::Text("DOG".into())]);
+        let (output, _) = harness.frame(vec![]);
+        assert!(text_rect(&output, "default").is_none());
+        assert!(text_rect(&output, "minor_scl").is_none());
+        assert!(text_rect(&output, "minor (1)").is_some(), "search retains matching group headings");
+        assert!(text_rect(&output, "major (1)").is_some());
+        let (_, pending) = harness.frame(click_events(text_rect(&output, "minor_dog").unwrap().center()));
         assert!(pending.iter().any(|edit| edit.path == path && edit.input == "minor_dog"),
             "grouped selection writes the complete variant ID");
     }

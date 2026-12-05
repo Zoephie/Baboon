@@ -166,6 +166,7 @@ fn a_bind_pose_animation_skins_every_node_to_identity() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
+        &data.preview.nodes,
     )));
 
     let rows = animation_skinning_rows(&data, &state).expect("skinning rows");
@@ -199,6 +200,7 @@ fn a_translated_root_moves_the_skin_by_the_delta() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
+        &data.preview.nodes,
     )));
 
     let rows = animation_skinning_rows(&data, &state).expect("skinning rows");
@@ -224,6 +226,7 @@ fn armature_positions_follow_the_current_animation_pose() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
+        &data.preview.nodes,
     )));
     let animated = armature_node_positions(&data, &state);
 
@@ -255,6 +258,7 @@ fn armature_holds_a_muted_node_where_the_skin_does() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
+        &data.preview.nodes,
     )));
     let unmuted = armature_node_positions(&data, &state);
     state.selected_variant = Some(0);
@@ -306,7 +310,7 @@ fn a_looping_clip_holds_its_last_frame_then_continues_from_the_loop_frame() {
     let mut state = ModelPreviewState::default();
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose {
         loop_frame: 1,
-        ..PreviewAnimationPose::new(0, frames)
+        ..PreviewAnimationPose::new(0, frames, &data.preview.nodes)
     }));
     let offset_at = |state: &mut ModelPreviewState, frames: f32| {
         state.animation.time = frames / TICKS_PER_SECOND;
@@ -328,7 +332,9 @@ fn a_looping_clip_holds_its_last_frame_then_continues_from_the_loop_frame() {
 
     let restarting = state.animation.pose.as_ref().unwrap().frames.clone();
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
-        0, restarting,
+        0,
+        restarting,
+        &data.preview.nodes,
     )));
     assert!(
         (offset_at(&mut state, 3.25) - 0.25).abs() < 1e-4,
@@ -351,6 +357,7 @@ fn without_interpolation_the_pose_holds_each_frame() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![first, second],
+        &data.preview.nodes,
     )));
     state.animation.looped = false;
     state.animation.time = 0.5 / TICKS_PER_SECOND;
@@ -392,6 +399,7 @@ fn stop_restores_bind_pose_without_unloading_the_animation() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         2,
         vec![frame],
+        &data.preview.nodes,
     )));
     state.animation.stopped = true;
 
@@ -412,6 +420,7 @@ fn a_node_missing_from_the_pose_stays_at_bind() {
     state.animation.pose = Some(std::sync::Arc::new(PreviewAnimationPose::new(
         0,
         vec![frame],
+        &data.preview.nodes,
     )));
 
     let rows = animation_skinning_rows(&data, &state).expect("skinning rows");
@@ -929,10 +938,11 @@ fn a_variant_shows_the_permutation_it_names() {
 }
 
 /// The depth window must cover an animation's travel: the reach bound is
-/// at least the largest per-frame chain length, and an empty pose adds
-/// nothing.
+/// at least the farthest node of any frame, down its parent chain, and an
+/// empty pose adds nothing.
 #[test]
 fn pose_reach_covers_the_travelling_frame() {
+    let nodes = test_nodes();
     let frame = |x: f32| {
         vec![
             PreviewNodeTransform {
@@ -947,15 +957,46 @@ fn pose_reach_covers_the_travelling_frame() {
             },
         ]
     };
-    let pose = PreviewAnimationPose::new(0, vec![frame(0.0), frame(3.0)]);
+    let pose = PreviewAnimationPose::new(0, vec![frame(0.0), frame(3.0)], &nodes);
     let reach = pose.reach;
     let travelled = (3.0f32 * 3.0 + 0.9 * 0.9).sqrt() + 0.25;
     assert!(
         reach >= travelled - 1e-4,
         "reach {reach} misses the travelled frame {travelled}"
     );
-    let empty = PreviewAnimationPose::new(0, Vec::new());
+    assert!((reach - travelled).abs() < 1e-4, "no looser than the chain: {reach}");
+    let empty = PreviewAnimationPose::new(0, Vec::new(), &nodes);
     assert_eq!(empty.reach, 0.0);
+}
+
+/// Scale compounds down the parent chain, as the world pose does: under
+/// nested scales of 2 and 2, a grandchild's link reaches 4 times out, which
+/// the largest scale alone (2) missed. Siblings add nothing to each other.
+#[test]
+fn pose_reach_compounds_scale_down_the_chain() {
+    let node = |name: &str, parent: i16| RenderModelPreviewNode {
+        name: name.into(),
+        parent,
+        bind_rotation: [0.0, 0.0, 0.0, 1.0],
+        bind_translation: [0.0; 3],
+        inverse_bind: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+    };
+    let nodes = [node("root", -1), node("child", 0), node("grandchild", 1), node("sibling", 0)];
+    let at = |translation: [f32; 3], scale: f32| PreviewNodeTransform {
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        translation,
+        scale,
+    };
+    let frame = vec![
+        at([0.0; 3], 2.0),
+        at([1.0, 0.0, 0.0], 2.0),
+        at([1.0, 0.0, 0.0], 1.0),
+        at([0.0, 2.0, 0.0], 1.0),
+    ];
+    let pose = PreviewAnimationPose::new(0, vec![frame], &nodes);
+    // The child 2 out (its link under the root's 2), the grandchild 4 more
+    // (its link under 2 × 2); the sibling only 4 out, on its own chain.
+    assert!((pose.reach - 6.0).abs() < 1e-5, "{}", pose.reach);
 }
 
 #[test]

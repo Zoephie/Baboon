@@ -225,6 +225,53 @@ pub(crate) struct LevelDraw {
     pub skippable: bool,
 }
 
+/// A block's draws, nearest first: none, its level, or its level and the
+/// next under it while it fades. Held in place, since `choose` runs per cull
+/// block per decorator type per frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LevelDraws {
+    draws: [LevelDraw; 2],
+    len: usize,
+}
+
+impl LevelDraws {
+    /// No draws: the block is culled.
+    const NONE: Self = Self {
+        draws: [LevelDraw {
+            slot: 0,
+            fade: 0.0,
+            inverse: false,
+            keep: [0.0; 2],
+            skippable: false,
+        }; 2],
+        len: 0,
+    };
+
+    /// Just `draw`.
+    fn one(draw: LevelDraw) -> Self {
+        Self {
+            draws: [draw; 2],
+            len: 1,
+        }
+    }
+
+    /// `draw`, and the next level under it.
+    fn two(draw: LevelDraw, under: LevelDraw) -> Self {
+        Self {
+            draws: [draw, under],
+            len: 2,
+        }
+    }
+}
+
+impl std::ops::Deref for LevelDraws {
+    type Target = [LevelDraw];
+
+    fn deref(&self) -> &[LevelDraw] {
+        &self.draws[..self.len]
+    }
+}
+
 /// `rasterizer_camera_get_fov_pixel_linear_scale` normalised: the game's
 /// distances are scaled by `1.7186729 · tan(fov / 2)`, 1 at a 60° view.
 const FOV_NORMAL: f32 = 1.718_672_9;
@@ -236,7 +283,7 @@ pub(crate) fn choose(
     block: &Block,
     eye: [f32; 3],
     fov: f32,
-) -> Vec<LevelDraw> {
+) -> LevelDraws {
     let distance = length(minus(eye, block.center));
     match levels.rule {
         LodRule::Reach => choose_reach(levels, block, distance, fov),
@@ -247,21 +294,21 @@ pub(crate) fn choose(
 /// Reach: the distance past the block's sphere, scaled by the view and the
 /// throttle; culled where the last level has faded; the first level not yet
 /// faded, and the next under it while it fades.
-fn choose_reach(levels: &DetailLevels, block: &Block, distance: f32, fov: f32) -> Vec<LevelDraw> {
+fn choose_reach(levels: &DetailLevels, block: &Block, distance: f32, fov: f32) -> LevelDraws {
     if levels.throttle == 0.0 {
-        return Vec::new();
+        return LevelDraws::NONE;
     }
     let distance = (distance - block.radius).max(0.0) * FOV_NORMAL * fov / levels.throttle;
     let along = |slot: &Slot| distance * slot.scale + slot.offset;
     if along(&levels.slots[levels.last]) <= 0.0 {
-        return Vec::new();
+        return LevelDraws::NONE;
     }
     let Some(slot) = (0..=levels.last).find(|&slot| along(&levels.slots[slot]) > 0.0) else {
-        return Vec::new();
+        return LevelDraws::NONE;
     };
     let fade = along(&levels.slots[slot]).min(1.0);
     let decimation = levels.decimation;
-    let mut draws = vec![if slot == 0 && decimation.on {
+    let nearest = if slot == 0 && decimation.on {
         let test = 1.0 / fov.sqrt();
         let kept = |distance: f32| {
             let x = (distance * decimation.scale + decimation.offset).max(0.0);
@@ -283,31 +330,34 @@ fn choose_reach(levels: &DetailLevels, block: &Block, distance: f32, fov: f32) -
             keep: [1.0; 2],
             skippable: true,
         }
-    }];
+    };
     if slot < levels.last && fade < 1.0 {
-        draws.push(LevelDraw {
-            slot: slot + 1,
-            fade,
-            inverse: true,
-            keep: [1.0; 2],
-            skippable: true,
-        });
+        return LevelDraws::two(
+            nearest,
+            LevelDraw {
+                slot: slot + 1,
+                fade,
+                inverse: true,
+                keep: [1.0; 2],
+                skippable: true,
+            },
+        );
     }
-    draws
+    LevelDraws::one(nearest)
 }
 
 /// Halo 4: the distance to the block's centre, scaled by the throttle over
 /// the view; culled past the last slot's end; the first slot the eye is
 /// short of the end of, and the next under it once the eye is past its
 /// start. Slot 0 with no end draws whole.
-fn choose_halo_4(levels: &DetailLevels, block: &Block, distance: f32, fov: f32) -> Vec<LevelDraw> {
+fn choose_halo_4(levels: &DetailLevels, block: &Block, distance: f32, fov: f32) -> LevelDraws {
     let scale = levels.throttle / (FOV_NORMAL * fov).max(0.785);
     let cull = match levels.slots[3].end * scale {
         0.0 => f32::MAX,
         cull => cull,
     };
     if distance > (block.radius + cull) * (1.0 - levels.early_cull) {
-        return Vec::new();
+        return LevelDraws::NONE;
     }
     let decimation = levels.decimation;
     let test = 1.0 / fov.sqrt();
@@ -327,14 +377,14 @@ fn choose_halo_4(levels: &DetailLevels, block: &Block, distance: f32, fov: f32) 
     for (slot, level) in levels.slots.iter().enumerate().take(4) {
         let end = level.end * scale;
         if end == 0.0 && slot == 0 {
-            return vec![whole(0)];
+            return LevelDraws::one(whole(0));
         }
         if end <= distance {
             continue;
         }
         let start = level.start * scale;
         let fade = 1.0 - ((distance - start) / (end - start)).clamp(0.0, 1.0);
-        let mut draws = vec![LevelDraw {
+        let nearest = LevelDraw {
             fade,
             keep: if slot == 0 && decimation.on {
                 keep
@@ -342,17 +392,20 @@ fn choose_halo_4(levels: &DetailLevels, block: &Block, distance: f32, fov: f32) 
                 [1.0; 2]
             },
             ..whole(slot)
-        }];
+        };
         if distance > start && slot < 3 {
-            draws.push(LevelDraw {
-                fade,
-                inverse: true,
-                ..whole(slot + 1)
-            });
+            return LevelDraws::two(
+                nearest,
+                LevelDraw {
+                    fade,
+                    inverse: true,
+                    ..whole(slot + 1)
+                },
+            );
         }
-        return draws;
+        return LevelDraws::one(nearest);
     }
-    Vec::new()
+    LevelDraws::NONE
 }
 
 /// A stencil test against the stipple pattern.
@@ -550,7 +603,7 @@ mod tests {
         };
         let draws = choose(&set, &block, [500.0, 0.0, 0.0], 1.0 / FOV_NORMAL);
         assert_eq!(
-            draws,
+            *draws,
             [LevelDraw {
                 slot: 0,
                 fade: 1.0,

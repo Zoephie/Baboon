@@ -405,6 +405,12 @@ pub(in crate::app) enum WorkerMessage {
         lease: ContainerLeaseId,
         result: ContainerRenameOutcome,
     },
+    /// Loose sound tags read on a worker for Extract Sounds: the request to
+    /// queue, or the status saying why there is nothing to extract.
+    SoundExtractBuilt {
+        stamp: KitStamp,
+        result: Result<crate::app::export::sound_extract::ExtractRequest, crate::app::Status>,
+    },
     /// A reviewed tag's field differences, computed on a worker.
     ModReviewDiffed {
         kit: KitId,
@@ -569,13 +575,6 @@ pub(in crate::app) enum WorkerMessage {
     /// Full recursive entry scan finished for a loose-folder source.
     AllEntriesScanned {
         stamp: KitStamp,
-        result: Result<Vec<TagEntry>, String>,
-    },
-    /// A user-requested recursive folder materialization for bulk extractors.
-    FolderExtractablesLoaded {
-        stamp: KitStamp,
-        rel_path: PathBuf,
-        label: String,
         result: Result<Vec<TagEntry>, String>,
     },
     /// Full recursive entry scan progress for a loose-folder source.

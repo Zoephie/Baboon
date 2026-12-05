@@ -151,6 +151,7 @@ struct Grid {
     rmop: RenderMethodOptionCache,
     templates: ShaderTemplateCache,
     h2_templates: H2TemplateCache,
+    shader_models: ShaderModelCache,
     buffers: EditDrafts,
     ops: DeferredOps,
     color_popup: Option<MaterialColorPopup>,
@@ -217,6 +218,7 @@ impl Grid {
             rmop,
             templates: ShaderTemplateCache::default(),
             h2_templates: H2TemplateCache::default(),
+            shader_models: ShaderModelCache::default(),
             buffers: EditDrafts::default(),
             ops: DeferredOps::default(),
             color_popup: None,
@@ -255,6 +257,7 @@ impl Grid {
             rmop,
             templates,
             h2_templates,
+            shader_models,
             buffers,
             ops,
             color_popup,
@@ -294,6 +297,7 @@ impl Grid {
                         source_game: None,
                     },
                     &mut ShaderPageState {
+                        shader_models,
                         rmdf_cache: rmdf,
                         rmop_cache: rmop,
                         shader_templates: templates,
@@ -826,13 +830,10 @@ fn a_color_is_overridden_and_repicked_through_the_color_picker() {
 
     // Type a hex colour into the picker and press OK.
     let mut color_popup = Some(popup);
-    let mut swatches = default_color_swatches();
-    let mut last_dir = None;
+    let swatches = default_color_swatches();
     let mut result = None;
     let mut draw = |ui: &mut egui::Ui| {
-        if let Some(done) =
-            draw_color_popup(ui.ctx(), &mut color_popup, &mut swatches, &mut last_dir)
-        {
+        if let (Some(done), _) = draw_color_popup(ui.ctx(), &mut color_popup, &swatches, &None) {
             result = Some(done);
         }
     };

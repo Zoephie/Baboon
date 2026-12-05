@@ -167,6 +167,19 @@ pub(in crate::app) struct FindFieldPlan {
     /// number's text has only a few characters, so a query with any other
     /// skips formatting it: most of a large tag's fields are numbers.
     pub(in crate::app) value_can_match: bool,
+    /// A flags field's options whose label holds the query, in bit order.
+    pub(in crate::app) flag_matches: Box<[FindFlagOption]>,
+    /// How many options a flags field declares, matching or not.
+    pub(in crate::app) flag_option_count: usize,
+}
+
+/// One option of a flags field that Find matches: its bit, whether it is a
+/// `!` option the panel lists only in expert mode, and the label the panel
+/// paints for it.
+pub(in crate::app) struct FindFlagOption {
+    pub(in crate::app) bit: u32,
+    pub(in crate::app) advanced: bool,
+    pub(in crate::app) label: Box<str>,
 }
 
 /// Every character a value of `field_type` can show as Find text (see
@@ -308,6 +321,29 @@ impl<'a> FindPlans<'a> {
                 }
                 let clean = field.clean_name().into_owned();
                 let is_block = field.as_block().is_some() || field.as_array().is_some();
+                // A flags field's options are labelled as the flags panel
+                // labels them, each its own match.
+                let flag_options = match field.field_type() {
+                    TagFieldType::ByteFlags | TagFieldType::WordFlags | TagFieldType::LongFlags => {
+                        match field.options() {
+                            Some(blam_tags::TagOptions::Flags(options)) => options,
+                            _ => Vec::new(),
+                        }
+                    }
+                    _ => Vec::new(),
+                };
+                let flag_option_count = flag_options.len();
+                let flag_matches = flag_options
+                    .iter()
+                    .filter_map(|option| {
+                        let meta = crate::app::editor::field_display_meta(option.name);
+                        self.matches(&meta.label).then(|| FindFlagOption {
+                            bit: option.bit,
+                            advanced: meta.advanced,
+                            label: Box::from(&*meta.label),
+                        })
+                    })
+                    .collect();
                 // What the editor shows, so a match is where it's painted.
                 let label = if is_block {
                     foundation_block_title(field.name())
@@ -328,6 +364,8 @@ impl<'a> FindPlans<'a> {
                     ),
                     label: label.into(),
                     clean: clean.into(),
+                    flag_matches,
+                    flag_option_count,
                 }
             })
             .collect();
@@ -550,8 +588,13 @@ impl FindWalk<'_> {
                 && field_plan.value_can_match
                 && let Some(value) = field.value()
             {
-                let text = format_foundation_scalar_value(self.names, &value);
-                self.append(FindTargetKind::Value, &text);
+                match crate::app::editor::flag_value_parts(&value) {
+                    Some((raw, _)) => self.flags(field_plan, &value, raw),
+                    None => {
+                        let text = format_foundation_scalar_value(self.names, &value);
+                        self.append(FindTargetKind::Value, &text);
+                    }
+                }
             }
             None
         };
@@ -610,6 +653,32 @@ impl FindWalk<'_> {
                 self.append(FindTargetKind::Documentation, body.trim_end());
             }
             self.path.truncate(len);
+        }
+    }
+
+    /// A flags field's matches, as the flags panel paints the field: one
+    /// target per option whose label matches (a `!` option only in expert
+    /// mode), and in expert mode the mask written under the options. A block
+    /// flags field's options are its target block's element labels, which
+    /// the walk does not build, so only its mask is searched.
+    fn flags(&mut self, field_plan: &FindFieldPlan, value: &TagFieldData, raw: u64) {
+        for option in field_plan.flag_matches.iter() {
+            if option.advanced && !self.expert_mode {
+                continue;
+            }
+            self.append(FindTargetKind::FlagOption(option.bit), &option.label);
+        }
+        if self.expert_mode {
+            let block_flags = matches!(
+                value,
+                TagFieldData::ByteBlockFlags(_) | TagFieldData::WordBlockFlags(_) | TagFieldData::LongBlockFlags(_)
+            );
+            let text = if field_plan.flag_option_count == 0 && !block_flags {
+                crate::app::editor::unnamed_flags_text(raw)
+            } else {
+                crate::app::editor::flags_mask_text(raw)
+            };
+            self.append(FindTargetKind::Value, &text);
         }
     }
 
@@ -1514,7 +1583,9 @@ impl Baboon {
         }
         self.search.pending_find_jump = None;
         self.navigate_to_field(ctx, &hit.tag_key, &hit.field_path);
-        if hit.kind != FindTargetKind::Value {
+        // A value or a flag option shows its own highlight; anything else
+        // marks the field it landed on.
+        if !matches!(hit.kind, FindTargetKind::Value | FindTargetKind::FlagOption(_)) {
             ctx.data_mut(|data| data.insert_temp(jump_target_id(&hit.tag_key), hit.field_path));
         }
     }
@@ -2212,6 +2283,111 @@ mod tests {
         assert!(!query_fits_alphabet("marine", b"-.0123456789infNa", false));
     }
 
+    /// A weapon's first root flags field with two options the panel lists
+    /// outside expert mode: its stored name, its path segment, and the bit
+    /// and label of those two options.
+    fn weapon_flags_field(tag: &TagFile) -> (String, String, (u32, String, String), (u32, String, String)) {
+        tag.root()
+            .fields()
+            .find_map(|field| {
+                if !matches!(
+                    field.field_type(),
+                    TagFieldType::ByteFlags | TagFieldType::WordFlags | TagFieldType::LongFlags
+                ) || crate::app::editor::field_display_meta(field.name()).advanced
+                {
+                    return None;
+                }
+                let Some(blam_tags::TagOptions::Flags(options)) = field.options() else { return None };
+                let shown: Vec<(u32, String, String)> = options
+                    .iter()
+                    .map(|option| (option.bit, option.name.to_owned(), crate::app::editor::field_display_meta(option.name)))
+                    .filter(|(_, _, meta)| !meta.advanced)
+                    .map(|(bit, name, meta)| (bit, name, meta.label.to_string()))
+                    .collect();
+                (shown.len() >= 2).then(|| {
+                    (
+                        field.name().to_owned(),
+                        format!("{}#{}", field.clean_name(), field.ordinal()),
+                        shown[0].clone(),
+                        shown[1].clone(),
+                    )
+                })
+            })
+            .expect("a weapon has a flags field with two options")
+    }
+
+    /// Each option of a flags field is a match of its own, set or not, and
+    /// says which option it is, as the panel paints every option: an unset
+    /// option was not found at all while Find matched only the value text,
+    /// which names set bits only. The mask is searched in expert mode only,
+    /// in the width the panel writes it.
+    #[test]
+    fn each_flag_option_is_a_match_of_its_own_set_or_not() {
+        let mut tag = TagFile::new(test_definition_path("halo3_mcc/weapon.json")).unwrap();
+        let (name, segment, (set_bit, set_name, set_label), (unset_bit, _, unset_label)) = weapon_flags_field(&tag);
+        assert_eq!(tag.root_mut().set_flags(&name, &[set_name.as_str()], true), 1);
+        let names = TagNameIndex::default();
+        let values_only = FindLookIn { field_names: false, field_values: true, blocks: false };
+        let find = |query: &str, expert_mode: bool| {
+            collect_find_occurrences(
+                FindSource { tag: &tag, tag_key: "k", names: &names, docs: None },
+                &FindSearch { query, look_in: values_only, match_case: true, whole_word: false, expert_mode, limit: None },
+            )
+        };
+        for (bit, label) in [(set_bit, &set_label), (unset_bit, &unset_label)] {
+            let found = find(label, false);
+            let here: Vec<&FindOccurrence> = found.iter().filter(|hit| hit.field_path == segment).collect();
+            assert!(
+                here.iter().any(|hit| hit.kind == FindTargetKind::FlagOption(bit) && *hit.text == **label),
+                "{label}: {here:?}"
+            );
+            assert!(
+                here.iter().all(|hit| matches!(hit.kind, FindTargetKind::FlagOption(_))),
+                "outside expert mode a flags field is only its options: {here:?}"
+            );
+        }
+        let mask = crate::app::editor::flags_mask_text(1u64 << set_bit);
+        let at_field = |expert_mode: bool| {
+            find(&mask, expert_mode).into_iter().filter(|hit| hit.field_path == segment && hit.kind == FindTargetKind::Value).count()
+        };
+        assert_eq!(at_field(true), 1, "the expert mask {mask}");
+        assert_eq!(at_field(false), 0, "no mask is painted outside expert mode");
+    }
+
+    /// The panel highlights exactly the option Find matched: a cell holding
+    /// one option's match does not light up another option with the same
+    /// text in it.
+    #[test]
+    fn a_flag_options_match_lights_only_that_option() {
+        let mut matching_cells = FindMatchingCells::default();
+        matching_cells.insert("k".to_owned(), "flags#0".to_owned(), FindTargetKind::FlagOption(3));
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                find_render_snapshot_id(),
+                std::sync::Arc::new(FindRenderSnapshot {
+                    query: "fire".to_owned(),
+                    match_case: false,
+                    whole_word: false,
+                    active: None,
+                    matching_cells: std::sync::Arc::new(matching_cells),
+                    string_context: None,
+                    filter_results: false,
+                }),
+            )
+        });
+        let mut lit = None;
+        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+            mark_find_render_cell(ui, "k", "flags#0");
+            lit = Some([
+                crate::app::editor::findable_text_has_match(ui, "fire on spawn", FindTargetKind::FlagOption(3)),
+                crate::app::editor::findable_text_has_match(ui, "fire twice", FindTargetKind::FlagOption(4)),
+                crate::app::editor::findable_text_has_match(ui, "fire on spawn", FindTargetKind::Value),
+            ]);
+        });
+        assert_eq!(lit, Some([true, false, false]));
+    }
+
     /// Searches that skip numbers they can't match find what formatting
     /// every value would: the scenario's many number fields included.
     #[test]
@@ -2233,6 +2409,29 @@ mod tests {
                 } else if let Some(child) = field.as_struct() {
                     every_value(child, names, query, count);
                 } else if let Some(value) = field.value() {
+                    // A flags field is searched as its panel paints it: each
+                    // option's label, then (in expert mode) the mask.
+                    if let Some((raw, _)) = crate::app::editor::flag_value_parts(&value) {
+                        let options = match field.options() {
+                            Some(blam_tags::TagOptions::Flags(options)) => options,
+                            _ => Vec::new(),
+                        };
+                        for option in &options {
+                            let label = crate::app::editor::field_display_meta(option.name).label;
+                            *count += find_text_ranges(&label, query, false, false).len();
+                        }
+                        let block_flags = matches!(
+                            value,
+                            TagFieldData::ByteBlockFlags(_) | TagFieldData::WordBlockFlags(_) | TagFieldData::LongBlockFlags(_)
+                        );
+                        let mask = if options.is_empty() && !block_flags {
+                            crate::app::editor::unnamed_flags_text(raw)
+                        } else {
+                            crate::app::editor::flags_mask_text(raw)
+                        };
+                        *count += find_text_ranges(&mask, query, false, false).len();
+                        continue;
+                    }
                     let text = format_foundation_scalar_value(names, &value);
                     *count += find_text_ranges(&text, query, false, false).len();
                 }

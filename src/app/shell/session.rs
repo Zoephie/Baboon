@@ -6,6 +6,7 @@ use crate::app::kits::loading::loose_entry_key_for_canonical_path;
 use crate::app::prefs::{
     browser_mode_from_str, browser_mode_str, browser_sort_from_str, browser_sort_str,
 };
+use super::session_layout::{SessionLayout, SessionPaneRef};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum LastSessionSourceKind {
@@ -84,6 +85,31 @@ pub(in crate::app) struct LastSessionKit {
     /// restore prompt lets the user do — cannot silently re-point it at
     /// whichever workspace slid into that slot.
     pub(in crate::app) was_active: bool,
+    /// How the panes above were laid out: their tab order, splits and the tab
+    /// in front of each group, leaves naming them by their index in `tags`
+    /// and `folders`. `None` when nothing was laid out; a pane the layout
+    /// leaves out is restored after the rest (see [`session_pane_refs`]).
+    pub(in crate::app) layout: Option<SessionLayout<SessionPaneRef>>,
+    /// The tab that was selected, if any.
+    pub(in crate::app) selected: Option<SessionPaneRef>,
+}
+
+/// Every pane a kit's saved lists hold, in the order sessions before format
+/// 7 restored them: the Bitmap Library, the Model Library, the folders, then
+/// the tags. Each opened in front of the one before, so the last was in front.
+pub(in crate::app) fn session_pane_refs(
+    tags: usize,
+    folders: usize,
+    bitmap_library: bool,
+    model_library: bool,
+) -> Vec<SessionPaneRef> {
+    bitmap_library
+        .then_some(SessionPaneRef::BitmapLibrary)
+        .into_iter()
+        .chain(model_library.then_some(SessionPaneRef::ModelLibrary))
+        .chain((0..folders).map(SessionPaneRef::Folder))
+        .chain((0..tags).map(SessionPaneRef::Tag))
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -123,6 +149,11 @@ pub(in crate::app) struct RestoreKit {
     pub(in crate::app) model_library_open: bool,
     /// Whether this kit was the focused one when the session was saved.
     pub(in crate::app) was_active: bool,
+    /// How the panes were laid out, leaves indexing `tags` and `folders`
+    /// here (only the checked ones), as [`LastSessionKit::layout`].
+    pub(in crate::app) layout: Option<SessionLayout<SessionPaneRef>>,
+    /// The tab that was selected, if it is being restored.
+    pub(in crate::app) selected: Option<SessionPaneRef>,
 }
 
 pub(in crate::app) struct LastOpenedWindowEntry {
@@ -178,6 +209,10 @@ pub(in crate::app) struct LastOpenedWindowsKit {
     pub(in crate::app) active_chimp_package: Option<String>,
     /// Whether this kit was the focused one when the session was saved.
     pub(in crate::app) was_active: bool,
+    /// The saved layout, leaves indexing `entries` and `folder_entries`.
+    pub(in crate::app) layout: Option<SessionLayout<SessionPaneRef>>,
+    /// The tab that was selected.
+    pub(in crate::app) selected: Option<SessionPaneRef>,
 }
 
 /// Launch-time restore prompt backed by `last_session.json`. Restore Selected
@@ -284,15 +319,9 @@ impl LastOpenedWindowsKit {
             bitmap_library_open: saved.bitmap_library_open && source_available,
             model_library_open: saved.model_library_open && source_available,
             was_active: saved.was_active,
+            layout: saved.layout,
+            selected: saved.selected,
         }
-    }
-
-    pub(in crate::app) fn checked_tags(&self) -> Vec<LastSessionTag> {
-        self.entries
-            .iter()
-            .filter(|entry| entry.available && entry.checked)
-            .map(|entry| entry.tag.clone())
-            .collect()
     }
 
     pub(in crate::app) fn checked_chimp_packages(&self) -> Vec<String> {
@@ -300,14 +329,6 @@ impl LastOpenedWindowsKit {
             .iter()
             .filter(|entry| entry.available && entry.checked)
             .map(|entry| entry.package.clone())
-            .collect()
-    }
-
-    pub(in crate::app) fn checked_folders(&self) -> Vec<LastSessionFolder> {
-        self.folder_entries
-            .iter()
-            .filter(|entry| entry.available && entry.checked)
-            .map(|entry| entry.folder.clone())
             .collect()
     }
 }
@@ -347,9 +368,41 @@ impl LastOpenedWindowsPrompt {
             .iter()
             .filter(|kit| kit.checked && kit.source_available)
             .map(|kit| {
-                let tags = kit.checked_tags();
+                // Only the checked panes go, so the layout's leaves are
+                // renumbered to index the lists that do.
+                let mut renumbered = HashMap::new();
+                let mut tags = Vec::new();
+                for (index, entry) in kit.entries.iter().enumerate() {
+                    if entry.available && entry.checked {
+                        renumbered.insert(SessionPaneRef::Tag(index), SessionPaneRef::Tag(tags.len()));
+                        tags.push(entry.tag.clone());
+                    }
+                }
+                let mut folders = Vec::new();
+                for (index, entry) in kit.folder_entries.iter().enumerate() {
+                    if entry.available && entry.checked {
+                        renumbered.insert(SessionPaneRef::Folder(index), SessionPaneRef::Folder(folders.len()));
+                        folders.push(entry.folder.clone());
+                    }
+                }
+                for (open, pane) in [
+                    (kit.bitmap_library_open, SessionPaneRef::BitmapLibrary),
+                    (kit.model_library_open, SessionPaneRef::ModelLibrary),
+                ] {
+                    if open {
+                        renumbered.insert(pane, pane);
+                    }
+                }
+                let every_pane = session_pane_refs(
+                    kit.entries.len(),
+                    kit.folder_entries.len(),
+                    kit.bitmap_library_open,
+                    kit.model_library_open,
+                );
+                let layout = SessionLayout::complete(kit.layout.as_ref(), &every_pane)
+                    .and_then(|layout| layout.filter_map(&mut |pane: &SessionPaneRef| renumbered.get(pane).copied()));
+                let selected = kit.selected.and_then(|pane| renumbered.get(&pane).copied());
                 let chimp_packages = kit.checked_chimp_packages();
-                let folders = kit.checked_folders();
                 let active_chimp_package = kit
                     .active_chimp_package
                     .clone()
@@ -368,6 +421,8 @@ impl LastOpenedWindowsPrompt {
                     bitmap_library_open: kit.bitmap_library_open,
                     model_library_open: kit.model_library_open,
                     was_active: kit.was_active,
+                    layout,
+                    selected,
                 }
             })
             .collect()
@@ -427,10 +482,43 @@ impl Baboon {
         if self.any_kit_still_loading() {
             return None;
         }
-        let kits = (0..self.model.kits.len())
+        let kits = self
+            .kits_in_tab_order()
+            .into_iter()
             .filter_map(|index| self.session_kit_state(index))
             .collect::<Vec<_>>();
         (!kits.is_empty()).then_some(LastSessionState { kits })
+    }
+
+    /// Every kit's index, in the order the workspace tabs show them: the
+    /// kit tree walked from its root, then any kit it does not hold, in
+    /// load order. A restore loads them in this order, and each load adds
+    /// its tab after the last.
+    fn kits_in_tab_order(&self) -> Vec<usize> {
+        let tiles = &self.kit_tree.tiles;
+        let mut order = Vec::new();
+        let mut stack: Vec<egui_tiles::TileId> = self.kit_tree.root().into_iter().collect();
+        while let Some(id) = stack.pop() {
+            match tiles.get(id) {
+                Some(egui_tiles::Tile::Pane(kit)) => {
+                    if let Some(index) = self.model.kit_index(*kit)
+                        && !order.contains(&index)
+                    {
+                        order.push(index);
+                    }
+                }
+                Some(egui_tiles::Tile::Container(container)) => {
+                    stack.extend(container.children_vec().into_iter().rev());
+                }
+                None => {}
+            }
+        }
+        for index in 0..self.model.kits.len() {
+            if !order.contains(&index) {
+                order.push(index);
+            }
+        }
+        order
     }
 
     pub(in crate::app) fn session_kit_state(&self, kit_index: usize) -> Option<LastSessionKit> {
@@ -459,39 +547,57 @@ impl Baboon {
         // "Paks" reappeared in the recents list after each restart however
         // often it was removed.
         let source_path = kit.requested_path.clone().unwrap_or(source_path);
+        // Every pane, in tab order, named by where it lands in the lists
+        // below. The libraries' pane keys resolve to no entry, so they are
+        // recognised by key first.
         let mut tags = Vec::new();
+        let mut folders = Vec::new();
+        let mut panes: HashMap<String, SessionPaneRef> = HashMap::new();
+        let mut in_tab_order = Vec::new();
         for key in ordered_unique_keys(kit.open_tabs.iter()) {
-            let Some(entry) = source.entry_for_key(&key) else {
+            let pane = if key == BITMAP_LIBRARY_KEY {
+                SessionPaneRef::BitmapLibrary
+            } else if key == MODEL_LIBRARY_KEY {
+                SessionPaneRef::ModelLibrary
+            } else if let Some(folder) = view.browser.folder_browsers.get(&key) {
+                folders.push(LastSessionFolder {
+                    mode: folder.mode,
+                    rel_path: folder.rel_path.clone(),
+                    label: folder.label.clone(),
+                });
+                SessionPaneRef::Folder(folders.len() - 1)
+            } else if let Some(entry) = source.entry_for_key(&key) {
+                let path = match &entry.location {
+                    TagEntryLocation::LooseFile(path) => {
+                        Some(fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+                    }
+                    TagEntryLocation::Monolithic { .. }
+                    | TagEntryLocation::Container { .. }
+                    | TagEntryLocation::NewContainer { .. } => None,
+                };
+                tags.push(LastSessionTag {
+                    key: entry.key.clone(),
+                    label: format!(
+                        "{} - {}",
+                        entry.display_path,
+                        group_label(&kit.names, entry.group_tag)
+                    ),
+                    group_tag: entry.group_tag,
+                    path,
+                });
+                SessionPaneRef::Tag(tags.len() - 1)
+            } else {
                 continue;
             };
-            let path = match &entry.location {
-                TagEntryLocation::LooseFile(path) => {
-                    Some(fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
-                }
-                TagEntryLocation::Monolithic { .. }
-                | TagEntryLocation::Container { .. }
-                | TagEntryLocation::NewContainer { .. } => None,
-            };
-            tags.push(LastSessionTag {
-                key: entry.key.clone(),
-                label: format!(
-                    "{} - {}",
-                    entry.display_path,
-                    group_label(&kit.names, entry.group_tag)
-                ),
-                group_tag: entry.group_tag,
-                path,
-            });
+            in_tab_order.push(pane);
+            panes.insert(key, pane);
         }
-        let folders = ordered_unique_keys(kit.open_tabs.iter())
-            .into_iter()
-            .filter_map(|key| view.browser.folder_browsers.get(&key))
-            .map(|folder| LastSessionFolder {
-                mode: folder.mode,
-                rel_path: folder.rel_path.clone(),
-                label: folder.label.clone(),
-            })
-            .collect();
+        // The tree's layout, its leaves renamed to those panes: the order,
+        // the splits and the tab in front of each group.
+        let layout = SessionLayout::from_tree(&view.tag_tree)
+            .and_then(|layout| layout.filter_map(&mut |key: &String| panes.get(key).copied()));
+        let layout = SessionLayout::complete(layout.as_ref(), &in_tab_order);
+        let selected = kit.current_pane.as_ref().and_then(|key| panes.get(key).copied());
         let chimp_packages = ordered_unique_keys(kit.chimp.open_packages.iter());
         let active_chimp_package = kit
             .chimp
@@ -525,11 +631,11 @@ impl Baboon {
             folders,
             chimp_packages,
             active_chimp_package,
-            // Read off the open tabs rather than the tag list: the libraries'
-            // pane keys resolve to no entry, so the loop above skipped them.
-            bitmap_library_open: kit.open_tabs.iter().any(|key| key == BITMAP_LIBRARY_KEY),
-            model_library_open: kit.open_tabs.iter().any(|key| key == MODEL_LIBRARY_KEY),
+            bitmap_library_open: in_tab_order.contains(&SessionPaneRef::BitmapLibrary),
+            model_library_open: in_tab_order.contains(&SessionPaneRef::ModelLibrary),
             was_active,
+            layout,
+            selected,
         })
     }
 
@@ -551,6 +657,8 @@ impl Baboon {
             bitmap_library_open,
             model_library_open,
             was_active,
+            layout,
+            selected,
         } in kits
         {
             match source_kind {
@@ -625,6 +733,8 @@ impl Baboon {
             self.model.kits[self.model.active].restore.pending_restore_bitmap_library = bitmap_library_open;
             self.model.kits[self.model.active].restore.pending_restore_model_library = model_library_open;
             self.model.kits[self.model.active].restore.pending_restore_active_chimp_package = active_chimp_package;
+            self.model.kits[self.model.active].restore.pending_restore_layout = layout;
+            self.model.kits[self.model.active].restore.pending_restore_selected = selected;
             // Its browser view is staged the same way: `install_loaded_source`
             // carries it across the load rather than resetting it, so each
             // workspace comes back in the view it was left in.
@@ -734,53 +844,93 @@ impl Baboon {
         }
     }
 
-    /// Reopen the panes staged for the kit that just finished loading.
+    /// Reopen the panes staged for the kit that just finished loading, in
+    /// the order they were laid out, then put back the splits and the tab
+    /// that was selected.
     pub(in crate::app) fn finish_pending_session_restore(&mut self, ctx: &egui::Context) {
-        // Ahead of the early return below: a workspace whose only open tab was
-        // the Bitmap Library has no tags staged, and would otherwise come back
-        // without it.
-        if std::mem::take(&mut self.model.kits[self.model.active].restore.pending_restore_bitmap_library) {
-            self.open_bitmap_library();
-        }
-        if std::mem::take(&mut self.model.kits[self.model.active].restore.pending_restore_model_library) {
-            self.open_model_library();
-        }
-        let restore_folders = std::mem::take(&mut self.model.kits[self.model.active].restore.pending_restore_folders);
+        let kit_index = self.model.active;
+        let kit_id = self.model.kits[kit_index].id;
+        let plan = &mut self.model.kits[kit_index].restore;
+        let bitmap_library = std::mem::take(&mut plan.pending_restore_bitmap_library);
+        let model_library = std::mem::take(&mut plan.pending_restore_model_library);
+        let restore_folders = std::mem::take(&mut plan.pending_restore_folders);
+        let restore_tags = std::mem::take(&mut plan.pending_restore_tags);
+        let saved_layout = plan.pending_restore_layout.take();
+        let saved_selected = plan.pending_restore_selected.take();
+        // A workspace whose only open tab was a library has no tags staged,
+        // and still comes back with it.
+        let every_pane = session_pane_refs(restore_tags.len(), restore_folders.len(), bitmap_library, model_library);
+        let Some(layout) = SessionLayout::complete(saved_layout.as_ref(), &every_pane) else {
+            return;
+        };
+        // Whether something already had a tab here (a tag named on the command
+        // line, say): its layout is then left as it is and the restored tabs
+        // only join it, in order.
+        let laid_out_before = !self.views[kit_id].tag_tree.is_empty();
         let tags_root = self.model.loaded_tags_root();
+        let mut opened_keys: HashMap<SessionPaneRef, String> = HashMap::new();
         let mut opened = 0usize;
         let mut missing = 0usize;
-        for folder in &restore_folders {
-            // A loose folder deleted or renamed since the session was saved
-            // would come back as an empty pane and be counted as restored. A
-            // container's folders are not on disk, so only loose ones are checked.
-            if tags_root.as_ref().is_some_and(|root| !root.join(&folder.rel_path).is_dir()) {
-                missing += 1;
-                continue;
+        for pane in layout.leaves().into_iter().copied() {
+            let key = match pane {
+                SessionPaneRef::BitmapLibrary => {
+                    self.open_bitmap_library();
+                    Some(BITMAP_LIBRARY_KEY.to_owned())
+                }
+                SessionPaneRef::ModelLibrary => {
+                    self.open_model_library();
+                    Some(MODEL_LIBRARY_KEY.to_owned())
+                }
+                SessionPaneRef::Folder(index) => {
+                    let Some(folder) = restore_folders.get(index) else { continue };
+                    // A loose folder deleted or renamed since the session was saved
+                    // would come back as an empty pane and be counted as restored. A
+                    // container's folders are not on disk, so only loose ones are checked.
+                    if tags_root.as_ref().is_some_and(|root| !root.join(&folder.rel_path).is_dir()) {
+                        missing += 1;
+                        continue;
+                    }
+                    opened += 1;
+                    self.handle_browser_action(
+                        BrowserAction::OpenFolderBrowser {
+                            rel_path: folder.rel_path.clone(),
+                            label: folder.label.clone(),
+                            open_in_new_tab: true,
+                        },
+                        ctx.clone(),
+                    );
+                    let key = self.model.kits[kit_index].current_pane.clone();
+                    if let Some(key) = key.as_ref()
+                        && let Some(pane) = self.views[kit_id].browser.folder_browsers.get_mut(key)
+                    {
+                        pane.mode = folder.mode;
+                    }
+                    key
+                }
+                SessionPaneRef::Tag(index) => {
+                    let Some(tag) = restore_tags.get(index) else { continue };
+                    match self.restored_tag_entry_key(tag) {
+                        Some(current_key) => {
+                            self.select_entry(current_key.clone(), ctx);
+                            opened += 1;
+                            Some(current_key)
+                        }
+                        None => {
+                            missing += 1;
+                            None
+                        }
+                    }
+                }
+            };
+            if let Some(key) = key {
+                opened_keys.insert(pane, key);
             }
-            opened += 1;
-            self.handle_browser_action(
-                BrowserAction::OpenFolderBrowser {
-                    rel_path: folder.rel_path.clone(),
-                    label: folder.label.clone(),
-                    open_in_new_tab: true,
-                },
-                ctx.clone(),
-            );
-            let kit = self.model.active_kit_id();
-            if let Some(key) = self.model.kits[self.model.active].current_pane.clone()
-                && let Some(pane) = self.views[kit].browser.folder_browsers.get_mut(&key) { pane.mode = folder.mode; }
         }
-        let restore = std::mem::take(&mut self.model.kits[self.model.active].restore.pending_restore_tags);
-        if restore.is_empty() && restore_folders.is_empty() {
+        if !laid_out_before {
+            self.lay_out_restored_panes(kit_index, &layout, &opened_keys, saved_selected);
+        }
+        if restore_tags.is_empty() && restore_folders.is_empty() {
             return;
-        }
-        for tag in restore {
-            if let Some(current_key) = self.restored_tag_entry_key(&tag) {
-                self.select_entry(current_key, &ctx.clone());
-                opened += 1;
-            } else {
-                missing += 1;
-            }
         }
         if opened > 0 {
             self.model.set_status(if missing > 0 {
@@ -790,6 +940,41 @@ impl Baboon {
             });
         } else if missing > 0 {
             self.model.warning("No saved windows could be restored");
+        }
+    }
+
+    /// Replace the kit's tab tree, which the restore just filled one tab
+    /// group with, by the saved `layout`, its panes renamed to the keys they
+    /// opened under, and bring the `selected` pane to the front. Panes that
+    /// did not open are left out; nothing changes unless the tree holds
+    /// exactly the panes the layout does.
+    fn lay_out_restored_panes(
+        &mut self,
+        kit_index: usize,
+        layout: &SessionLayout<SessionPaneRef>,
+        opened_keys: &HashMap<SessionPaneRef, String>,
+        selected: Option<SessionPaneRef>,
+    ) {
+        let kit_id = self.model.kits[kit_index].id;
+        let mut seen = HashSet::new();
+        let Some(layout) = layout.filter_map(&mut |pane: &SessionPaneRef| {
+            opened_keys.get(pane).filter(|key| seen.insert((*key).clone())).cloned()
+        }) else {
+            return;
+        };
+        let open: HashSet<String> = self.views[kit_id].tabs_from_tree().into_iter().collect();
+        let laid_out: HashSet<String> = layout.leaves().into_iter().cloned().collect();
+        if open != laid_out {
+            return;
+        }
+        self.views[kit_id].tag_tree = layout.to_tree(tag_tree_id(kit_id));
+        let mut both = self.kit_and_view(kit_index);
+        match selected.and_then(|pane| opened_keys.get(&pane)) {
+            // Focusing an open tab brings it to the front of its group.
+            Some(key) => both.open_tag_pane(key),
+            None => {
+                both.sync_open_tabs();
+            }
         }
     }
 
@@ -1168,12 +1353,15 @@ fn parse_last_session(value: &Value) -> Option<LastSessionState> {
         // kit. They are both accepted because they were both written: v1 by
         // released Baboon, v2 by the build that added `.baboon` projects.
         1 | 2 => vec![parse_session_kit(value)?],
-        // Versions 3 to 6 are that same per-kit object, once per open kit.
+        // Versions 3 to 7 are that same per-kit object, once per open kit.
         // Version 4 adds optional Chimp package tabs, version 5 the Bitmap
-        // Library flag, and version 6 folder panes. Each field is optional on
-        // the way in, so older files still load and only lack what they never
-        // recorded.
-        3..=6 => value
+        // Library flag, version 6 folder panes, and version 7 replaces the
+        // separate tag, folder and library fields with one ordered `panes`
+        // list, its `layout` and the `selected` pane. Each field is optional
+        // on the way in, so older files still load and only lack what they
+        // never recorded; a kit without a layout reads as one tab group in
+        // the order those files restored in.
+        3..=7 => value
             .get("kits")?
             .as_array()?
             .iter()
@@ -1194,7 +1382,8 @@ fn trimmed_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 
 /// Parse one kit's `{source, tags}` object: the whole document in versions 1
 /// and 2, and each entry of its `kits` array in versions 3 to 6, which keep
-/// this shape.
+/// this shape. A version-7 kit holds `panes` in place of `tags`, `folders`
+/// and the library flags (see [`parse_session_panes`]).
 fn parse_session_kit(value: &Value) -> Option<LastSessionKit> {
     let source = value.get("source")?;
     let source_kind = LastSessionSourceKind::from_str(source.get("kind")?.as_str()?.trim())?;
@@ -1226,51 +1415,11 @@ fn parse_session_kit(value: &Value) -> Option<LastSessionKit> {
     // in every version-1 and version-2 file. `None` means "use the default".
     let browser_mode = browser_mode_from_str(value.get("browser_mode").and_then(Value::as_str));
     let browser_sort = browser_sort_from_str(value.get("browser_sort").and_then(Value::as_str));
-    let mut tags = Vec::new();
-    for item in value
-        .get("tags")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(key) = trimmed_str(item, "key")
-        else {
-            continue;
-        };
-        let label = trimmed_str(item, "label")
-            .unwrap_or(key)
-            .to_owned();
-        // An out-of-range group reads as absent (0), as a missing one does,
-        // rather than truncated to some other group's tag.
-        let group_tag = item
-            .get("group_tag")
-            .and_then(Value::as_u64)
-            .and_then(|tag| u32::try_from(tag).ok())
-            .unwrap_or(0);
-        let path = trimmed_str(item, "path").map(PathBuf::from);
-        tags.push(LastSessionTag {
-            key: key.to_owned(),
-            label,
-            group_tag,
-            path,
-        });
-    }
-    let folders = value
-        .get("folders")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            let rel_path = trimmed_str(item, "path")?;
-            let label = trimmed_str(item, "label")
-                .or_else(|| Path::new(rel_path).file_name().and_then(|name| name.to_str()))?;
-            Some(LastSessionFolder {
-                mode: browser_mode_from_str(item.get("mode").and_then(Value::as_str)).unwrap_or(BrowserMode::Flat),
-                rel_path: PathBuf::from(rel_path),
-                label: label.to_owned(),
-            })
-        })
-        .collect::<Vec<_>>();
+    let panes = match value.get("panes").and_then(Value::as_array) {
+        Some(panes) => parse_session_panes(value, panes),
+        None => parse_legacy_session_panes(value),
+    };
+    let SessionPanes { tags, folders, bitmap_library_open, model_library_open, layout, selected } = panes;
     let chimp_packages = value
         .get("chimp_packages")
         .and_then(Value::as_array)
@@ -1287,16 +1436,6 @@ fn parse_session_kit(value: &Value) -> Option<LastSessionKit> {
         .map(str::trim)
         .filter(|package| chimp_packages.iter().any(|open| open == package))
         .map(str::to_owned);
-    // Absent in every session written before the Bitmap Library existed, which
-    // reads back as "it was not open" — the right answer for those files.
-    let bitmap_library_open = value
-        .get("bitmap_library")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let model_library_open = value
-        .get("model_library")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     // Keep source-only workspaces. The source path is meaningful session state
     // even when no tag window or project was open in that workspace.
     Some(LastSessionKit {
@@ -1316,7 +1455,125 @@ fn parse_session_kit(value: &Value) -> Option<LastSessionKit> {
         bitmap_library_open,
         model_library_open,
         was_active,
+        layout,
+        selected,
     })
+}
+
+/// A kit's panes as read from its session object.
+struct SessionPanes {
+    tags: Vec<LastSessionTag>,
+    folders: Vec<LastSessionFolder>,
+    bitmap_library_open: bool,
+    model_library_open: bool,
+    layout: Option<SessionLayout<SessionPaneRef>>,
+    selected: Option<SessionPaneRef>,
+}
+
+/// One saved tag pane, or `None` without a key.
+fn parse_session_tag(item: &Value) -> Option<LastSessionTag> {
+    let key = trimmed_str(item, "key")?;
+    let label = trimmed_str(item, "label").unwrap_or(key).to_owned();
+    // An out-of-range group reads as absent (0), as a missing one does,
+    // rather than truncated to some other group's tag.
+    let group_tag = item
+        .get("group_tag")
+        .and_then(Value::as_u64)
+        .and_then(|tag| u32::try_from(tag).ok())
+        .unwrap_or(0);
+    let path = trimmed_str(item, "path").map(PathBuf::from);
+    Some(LastSessionTag { key: key.to_owned(), label, group_tag, path })
+}
+
+/// One saved folder pane, or `None` without a path.
+fn parse_session_folder(item: &Value) -> Option<LastSessionFolder> {
+    let rel_path = trimmed_str(item, "path")?;
+    let label = trimmed_str(item, "label")
+        .or_else(|| Path::new(rel_path).file_name().and_then(|name| name.to_str()))?;
+    Some(LastSessionFolder {
+        mode: browser_mode_from_str(item.get("mode").and_then(Value::as_str)).unwrap_or(BrowserMode::Flat),
+        rel_path: PathBuf::from(rel_path),
+        label: label.to_owned(),
+    })
+}
+
+/// A version-7 kit's `panes`: each `{kind, ...}` in tab order, `layout`
+/// naming them by index, and the `selected` index. A pane that cannot be
+/// read drops out of the layout with it; a repeated library counts once.
+fn parse_session_panes(kit: &Value, panes: &[Value]) -> SessionPanes {
+    let mut tags = Vec::new();
+    let mut folders = Vec::new();
+    let mut bitmap_library_open = false;
+    let mut model_library_open = false;
+    let refs: Vec<Option<SessionPaneRef>> = panes
+        .iter()
+        .map(|item| match trimmed_str(item, "kind")? {
+            "tag" => {
+                tags.push(parse_session_tag(item)?);
+                Some(SessionPaneRef::Tag(tags.len() - 1))
+            }
+            "folder" => {
+                folders.push(parse_session_folder(item)?);
+                Some(SessionPaneRef::Folder(folders.len() - 1))
+            }
+            "bitmap_library" => {
+                bitmap_library_open = true;
+                Some(SessionPaneRef::BitmapLibrary)
+            }
+            "model_library" => {
+                model_library_open = true;
+                Some(SessionPaneRef::ModelLibrary)
+            }
+            _ => None,
+        })
+        .collect();
+    let pane_at = |index: usize| refs.get(index).copied().flatten();
+    let layout = kit
+        .get("layout")
+        .and_then(SessionLayout::<usize>::from_json)
+        .and_then(|layout| layout.filter_map(&mut |index: &usize| pane_at(*index)));
+    let in_order: Vec<SessionPaneRef> = refs.iter().copied().flatten().collect();
+    let layout = SessionLayout::complete(layout.as_ref(), &in_order);
+    let selected = kit
+        .get("selected")
+        .and_then(Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .and_then(pane_at);
+    SessionPanes { tags, folders, bitmap_library_open, model_library_open, layout, selected }
+}
+
+/// A kit's panes as versions 1 to 6 wrote them, migrated: separate `tags`,
+/// `folders` and library flags, laid out as one tab group in the order those
+/// versions restored them, with the last selected, as it was after a restore.
+fn parse_legacy_session_panes(value: &Value) -> SessionPanes {
+    let tags: Vec<LastSessionTag> = value
+        .get("tags")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(parse_session_tag)
+        .collect();
+    let folders: Vec<LastSessionFolder> = value
+        .get("folders")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(parse_session_folder)
+        .collect();
+    // Absent in every session written before the Bitmap Library existed, which
+    // reads back as "it was not open" — the right answer for those files.
+    let bitmap_library_open = value
+        .get("bitmap_library")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let model_library_open = value
+        .get("model_library")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let every_pane = session_pane_refs(tags.len(), folders.len(), bitmap_library_open, model_library_open);
+    let layout = SessionLayout::complete(None, &every_pane);
+    let selected = every_pane.last().copied();
+    SessionPanes { tags, folders, bitmap_library_open, model_library_open, layout, selected }
 }
 
 /// Persist every kit's source and open tag/folder panes for the launch-time restore
@@ -1350,29 +1607,51 @@ fn session_value(session: &LastSessionState) -> Value {
         .kits
         .iter()
         .map(|kit| {
-            let tags = kit
-                .tags
+            // Every pane once, in tab order, from the completed layout; the
+            // layout and the selection name them by their place in that list.
+            let every_pane = session_pane_refs(
+                kit.tags.len(),
+                kit.folders.len(),
+                kit.bitmap_library_open,
+                kit.model_library_open,
+            );
+            let layout = SessionLayout::complete(kit.layout.as_ref(), &every_pane);
+            let in_order: Vec<SessionPaneRef> = layout
+                .as_ref()
+                .map(|layout| layout.leaves().into_iter().copied().collect())
+                .unwrap_or_default();
+            let index_of: HashMap<SessionPaneRef, usize> =
+                in_order.iter().enumerate().map(|(index, pane)| (*pane, index)).collect();
+            let panes = in_order
                 .iter()
-                .map(|tag| {
-                    json!({
-                        "key": tag.key,
-                        "label": tag.label,
-                        "group_tag": tag.group_tag,
-                        "path": tag.path.as_ref().map(|path| path.display().to_string()),
-                    })
+                .map(|pane| match *pane {
+                    SessionPaneRef::Tag(index) => {
+                        let tag = &kit.tags[index];
+                        json!({
+                            "kind": "tag",
+                            "key": tag.key,
+                            "label": tag.label,
+                            "group_tag": tag.group_tag,
+                            "path": tag.path.as_ref().map(|path| path.display().to_string()),
+                        })
+                    }
+                    SessionPaneRef::Folder(index) => {
+                        let folder = &kit.folders[index];
+                        json!({
+                            "kind": "folder",
+                            "path": folder.rel_path.to_string_lossy().replace('\\', "/"),
+                            "label": folder.label,
+                            "mode": browser_mode_str(folder.mode),
+                        })
+                    }
+                    SessionPaneRef::BitmapLibrary => json!({ "kind": "bitmap_library" }),
+                    SessionPaneRef::ModelLibrary => json!({ "kind": "model_library" }),
                 })
                 .collect::<Vec<_>>();
-            let folders = kit
-                .folders
-                .iter()
-                .map(|folder| {
-                    json!({
-                        "path": folder.rel_path.to_string_lossy().replace('\\', "/"),
-                        "label": folder.label,
-                        "mode": browser_mode_str(folder.mode),
-                    })
-                })
-                .collect::<Vec<_>>();
+            let layout = layout
+                .and_then(|layout| layout.filter_map(&mut |pane: &SessionPaneRef| index_of.get(pane).copied()))
+                .map(|layout| layout.to_json());
+            let selected = kit.selected.and_then(|pane| index_of.get(&pane).copied());
             json!({
                 "source": {
                     "kind": kit.source_kind.as_str(),
@@ -1385,12 +1664,11 @@ fn session_value(session: &LastSessionState) -> Value {
                 },
                 "browser_mode": kit.browser_mode.map(browser_mode_str),
                 "browser_sort": kit.browser_sort.map(browser_sort_str),
-                "tags": tags,
-                "folders": folders,
+                "panes": panes,
+                "layout": layout,
+                "selected": selected,
                 "chimp_packages": kit.chimp_packages,
                 "active_chimp_package": kit.active_chimp_package,
-                "bitmap_library": kit.bitmap_library_open,
-                "model_library": kit.model_library_open,
                 // Which workspace the user was looking at. Written as a flag on
                 // the kit rather than an index beside the list: the restore
                 // prompt can drop kits, and an index would then point at
@@ -1402,7 +1680,7 @@ fn session_value(session: &LastSessionState) -> Value {
         })
         .collect::<Vec<_>>();
     json!({
-        "version": 6,
+        "version": 7,
         "kits": kits,
     })
 }
@@ -1421,6 +1699,11 @@ pub(in crate::app) struct RestorePlan {
     /// several kits can restore concurrently and finish in any order.
     pub(in crate::app) pending_restore_tags: Vec<LastSessionTag>,
     pub(in crate::app) pending_restore_folders: Vec<LastSessionFolder>,
+    /// How the staged panes were laid out, leaves indexing the two lists
+    /// above, and the one that was selected: the restore opens them in this
+    /// order, then puts back the splits and the front tabs.
+    pub(in crate::app) pending_restore_layout: Option<SessionLayout<SessionPaneRef>>,
+    pub(in crate::app) pending_restore_selected: Option<SessionPaneRef>,
     /// Undo/redo stacks a restored project brought back, by document key, held
     /// until the document they belong to exists. A restored tab is loaded
     /// asynchronously, so the history almost always arrives before the tag it
@@ -1532,6 +1815,8 @@ mod tests {
                 bitmap_library_open: false,
                 model_library_open: false,
                 was_active: true,
+                layout: None,
+                selected: None,
             }],
             &ctx(),
         );
@@ -1753,6 +2038,8 @@ mod tests {
                     bitmap_library_open: false,
                     model_library_open: false,
                     was_active: false,
+                    layout: None,
+                    selected: None,
                 }],
             },
             &[],
@@ -2029,6 +2316,8 @@ mod tests {
             bitmap_library_open: false,
             model_library_open: false,
             was_active: false,
+            layout: None,
+            selected: None,
         }
     }
 
@@ -2079,9 +2368,10 @@ mod tests {
         });
 
         let value = session_value(&LastSessionState { kits: vec![saved] });
-        assert_eq!(value["version"], 6);
+        assert_eq!(value["version"], 7);
+        assert_eq!(value["kits"][0]["panes"][0]["kind"], "folder");
         assert_eq!(
-            value["kits"][0]["folders"][0]["path"],
+            value["kits"][0]["panes"][0]["path"],
             "objects/characters/brute"
         );
 
@@ -2164,10 +2454,12 @@ mod tests {
                 bitmap_library_open: false,
                 model_library_open: false,
                 was_active: true,
+                layout: None,
+                selected: None,
             }],
         };
         let value = session_value(&session);
-        assert_eq!(value["version"], 6);
+        assert_eq!(value["version"], 7);
         let restored = parse_last_session(&value).expect("session parses");
         assert_eq!(restored.kits.len(), 1);
         assert_eq!(restored.kits[0].chimp_packages, ["/Game/Vehicles/Warthog"]);
@@ -2230,15 +2522,14 @@ mod tests {
     /// must read back as "it was not open" rather than failing to parse.
     #[test]
     fn a_session_without_the_bitmap_library_flag_still_loads() {
-        let mut value = session_value(&LastSessionState {
-            kits: vec![kit("C:/halo3", Some(BrowserMode::Folders))],
-        });
         // Exactly what a version-4 file looks like: the field never written.
-        value["version"] = serde_json::json!(4);
-        value["kits"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("bitmap_library");
+        let value = serde_json::json!({
+            "version": 4,
+            "kits": [{
+                "source": { "kind": "loose_folder", "path": "C:/halo3" },
+                "tags": [{ "key": "file:C:/halo3/a.weapon", "label": "a", "group_tag": 1 }],
+            }],
+        });
 
         let restored = parse_last_session(&value).expect("an older session still parses");
         assert!(!restored.kits[0].bitmap_library_open);
@@ -2524,7 +2815,7 @@ mod tests {
             .flat_map(|kit| kit.tags.iter().map(|tag| tag.key.clone()))
             .collect();
         assert_eq!(keys, keys_again);
-        assert_eq!(session_value(&again)["version"], 6);
+        assert_eq!(session_value(&again)["version"], 7);
 
         assert!(parse_last_session(&compat_json("last_session/v99_unknown_version.json")).is_none());
     }
@@ -2545,6 +2836,8 @@ mod tests {
             bitmap_library_open: false,
             model_library_open: false,
             was_active,
+            layout: None,
+            selected: None,
         }
     }
 
@@ -2755,6 +3048,197 @@ mod tests {
 
     /// A saved folder pane that no longer exists is skipped and reported, not
     /// reopened empty and counted as restored.
+    /// The layout a format-7 session restores: a split of a tab group, a tag
+    /// then a folder with the tag in front, beside a second tag.
+    fn split_layout() -> SessionLayout<SessionPaneRef> {
+        use crate::app::shell::session_layout::SessionSplit;
+        SessionLayout::Split {
+            dir: SessionSplit::Horizontal,
+            children: vec![
+                SessionLayout::Tabs {
+                    children: vec![
+                        SessionLayout::Pane(SessionPaneRef::Tag(0)),
+                        SessionLayout::Pane(SessionPaneRef::Folder(0)),
+                    ],
+                    active: Some(0),
+                },
+                SessionLayout::Pane(SessionPaneRef::Tag(1)),
+            ],
+            shares: vec![2.0, 1.0],
+        }
+    }
+
+    /// Tabs interleaved across tags and folders, a split and the selected
+    /// tab survive the session file, which writes them as one ordered list.
+    #[test]
+    fn interleaved_tabs_splits_and_the_selected_tab_round_trip() {
+        let mut saved = kit("C:/halo3", Some(BrowserMode::Folders));
+        saved.tags.push(LastSessionTag {
+            key: "file:C:/halo3/b.model".to_owned(),
+            label: "b".to_owned(),
+            group_tag: 2,
+            path: None,
+        });
+        saved.folders.push(LastSessionFolder {
+            mode: BrowserMode::Flat,
+            rel_path: PathBuf::from("objects"),
+            label: "objects".to_owned(),
+        });
+        saved.layout = Some(split_layout());
+        saved.selected = Some(SessionPaneRef::Tag(1));
+
+        let value = session_value(&LastSessionState { kits: vec![saved] });
+        assert_eq!(value["version"], 7);
+        let kinds: Vec<&str> = value["kits"][0]["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pane| pane["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["tag", "folder", "tag"], "in tab order, tags and folders mixed");
+        assert_eq!(value["kits"][0]["selected"], 2);
+
+        let restored = parse_last_session(&value).expect("session parses");
+        let kit = &restored.kits[0];
+        assert_eq!(kit.layout, Some(split_layout()));
+        assert_eq!(kit.selected, Some(SessionPaneRef::Tag(1)));
+        assert_eq!(kit.tags[1].key, "file:C:/halo3/b.model");
+        assert_eq!(kit.folders[0].label, "objects");
+    }
+
+    /// A version-6 kit reads as one tab group in the order it used to
+    /// restore in (libraries, folders, tags) with the last tab selected; the
+    /// same file written again is version 7 and keeps that.
+    #[test]
+    fn a_version_6_kit_migrates_to_one_tab_group_in_the_old_order() {
+        let value = serde_json::json!({
+            "version": 6,
+            "kits": [{
+                "source": { "kind": "loose_folder", "path": "C:/halo3" },
+                "tags": [{ "key": "a" }, { "key": "b" }],
+                "folders": [{ "path": "objects" }],
+                "bitmap_library": true,
+            }],
+        });
+        let restored = parse_last_session(&value).expect("session parses");
+        let order = [
+            SessionPaneRef::BitmapLibrary,
+            SessionPaneRef::Folder(0),
+            SessionPaneRef::Tag(0),
+            SessionPaneRef::Tag(1),
+        ];
+        assert_eq!(
+            restored.kits[0].layout,
+            Some(SessionLayout::Tabs {
+                children: order.map(SessionLayout::Pane).to_vec(),
+                active: Some(3),
+            })
+        );
+        assert_eq!(restored.kits[0].selected, Some(SessionPaneRef::Tag(1)));
+        let again = parse_last_session(&session_value(&restored)).expect("round trip");
+        assert_eq!(again.kits[0].layout, restored.kits[0].layout);
+        assert_eq!(again.kits[0].selected, restored.kits[0].selected);
+    }
+
+    /// Unchecking a pane in the prompt drops it from the layout, and the
+    /// layout's leaves are renumbered to the panes that are restored.
+    #[test]
+    fn an_unchecked_pane_leaves_the_restored_layout() {
+        let mut saved = kit("/tags", None);
+        saved.tags.push(LastSessionTag { key: "b".to_owned(), label: "b".to_owned(), group_tag: 0, path: None });
+        saved.folders.push(LastSessionFolder {
+            mode: BrowserMode::Flat,
+            rel_path: PathBuf::from("objects"),
+            label: "objects".to_owned(),
+        });
+        saved.layout = Some(split_layout());
+        saved.selected = Some(SessionPaneRef::Tag(1));
+        let mut prompt = LastOpenedWindowsPrompt::from_session(LastSessionState { kits: vec![saved] }, &[], &[])
+            .expect("a prompt");
+        prompt.kits[0].checked = true;
+        prompt.kits[0].source_available = true;
+        for entry in &mut prompt.kits[0].entries {
+            entry.available = true;
+            entry.checked = true;
+        }
+        for entry in &mut prompt.kits[0].folder_entries {
+            entry.available = true;
+            entry.checked = true;
+        }
+        prompt.kits[0].entries[0].checked = false;
+
+        let restore = prompt.checked_kits().remove(0);
+        assert_eq!(restore.tags.len(), 1);
+        assert_eq!(restore.tags[0].key, "b");
+        assert_eq!(
+            restore.layout,
+            Some(SessionLayout::Split {
+                dir: crate::app::shell::session_layout::SessionSplit::Horizontal,
+                children: vec![
+                    SessionLayout::Tabs { children: vec![SessionLayout::Pane(SessionPaneRef::Folder(0))], active: Some(0) },
+                    SessionLayout::Pane(SessionPaneRef::Tag(0)),
+                ],
+                shares: vec![2.0, 1.0],
+            })
+        );
+        assert_eq!(restore.selected, Some(SessionPaneRef::Tag(0)), "the selected tag, renumbered");
+    }
+
+    /// A restore opens the staged panes as they were laid out (the split,
+    /// each group's order and front tab) and selects the tab that was
+    /// selected; the next session save records the same layout.
+    #[test]
+    fn a_restore_puts_back_the_tab_order_splits_and_selected_tab() {
+        use crate::app::loose_fixture::*;
+        let fixture = LooseKit::new("restore-layout", "halo3_mcc");
+        let first = fixture.write_mcc("objects/first", "model", |_| {});
+        let second = fixture.write_mcc("objects/second", "model", |_| {});
+        let mut app = app();
+        fixture.install(&mut app);
+        let active = app.model.active;
+        let first_key = fixture.key("objects/first.model");
+        let second_key = fixture.key("objects/second.model");
+        let staged_tag = |key: &str, path: PathBuf| LastSessionTag {
+            key: key.to_owned(),
+            label: key.to_owned(),
+            group_tag: u32::from_be_bytes(*b"hlmt"),
+            path: Some(path),
+        };
+        let plan = &mut app.model.kits[active].restore;
+        plan.pending_restore_tags = vec![staged_tag(&first_key, first), staged_tag(&second_key, second)];
+        plan.pending_restore_folders = vec![LastSessionFolder {
+            mode: BrowserMode::Flat,
+            rel_path: PathBuf::from("objects"),
+            label: "objects".to_owned(),
+        }];
+        plan.pending_restore_layout = Some(split_layout());
+        plan.pending_restore_selected = Some(SessionPaneRef::Tag(1));
+
+        app.finish_pending_session_restore(&ctx());
+
+        let folder_key = crate::app::browser::folder_pane_key(Path::new("objects"));
+        let kit_id = app.model.kits[active].id;
+        assert_eq!(
+            SessionLayout::from_tree(&app.views[kit_id].tag_tree),
+            Some(SessionLayout::Split {
+                dir: crate::app::shell::session_layout::SessionSplit::Horizontal,
+                children: vec![
+                    SessionLayout::Tabs {
+                        children: vec![SessionLayout::Pane(first_key.clone()), SessionLayout::Pane(folder_key)],
+                        active: Some(0),
+                    },
+                    SessionLayout::Pane(second_key.clone()),
+                ],
+                shares: vec![2.0, 1.0],
+            })
+        );
+        assert_eq!(app.model.kits[active].selected_key.as_deref(), Some(second_key.as_str()));
+
+        let saved = app.session_kit_state(active).expect("the kit is recorded");
+        assert_eq!(saved.layout, Some(split_layout()));
+        assert_eq!(saved.selected, Some(SessionPaneRef::Tag(1)));
+    }
+
     #[test]
     fn a_restored_folder_that_was_deleted_is_counted_as_missing() {
         use crate::app::loose_fixture::*;

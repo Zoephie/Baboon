@@ -79,13 +79,11 @@ mod tests;
 pub(in crate::app) fn draw_struct_fields(
     ui: &mut Ui,
     tag_struct: TagStruct<'_>,
-    names: &TagNameIndex,
     depth: usize,
-    expert_mode: bool,
     path_prefix: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let scope = FieldScope { names, depth, expert_mode, path_prefix };
+    let scope = FieldScope { depth, path_prefix };
     let title = if depth == 0 {
         let cleaned = clean_field_name(tag_struct.name());
         if clean_field_key(&cleaned) == "model" {
@@ -124,13 +122,11 @@ pub(in crate::app) fn draw_struct_fields(
 pub(in crate::app) fn draw_inherited_object_fields(
     ui: &mut Ui,
     tag_struct: TagStruct<'_>,
-    names: &TagNameIndex,
-    expert_mode: bool,
     edit: &mut FieldEditContext<'_>,
 ) {
     let chain = inherited_struct_chain(tag_struct);
     if chain.len() <= 1 {
-        draw_struct_fields(ui, tag_struct, names, 0, expert_mode, "", edit);
+        draw_struct_fields(ui, tag_struct, 0, "", edit);
         return;
     }
 
@@ -150,7 +146,7 @@ pub(in crate::app) fn draw_inherited_object_fields(
                 draw_fields_with_docs(
                     ui,
                     struct_value,
-                    FieldScope { names, depth: 0, expert_mode, path_prefix },
+                    FieldScope { depth: 0, path_prefix },
                     edit,
                     parent_field,
                 );
@@ -521,13 +517,13 @@ fn field_meta_for_entry(name: &str, entry: &DefEntry) -> Option<FieldDisplayMeta
     Some(meta)
 }
 
-/// Where a struct's fields are drawn: the tag's names, the nesting depth, whether expert
-/// fields show, and the path the fields' own paths extend.
+/// Where a struct's fields are drawn: the nesting depth and the path the fields' own
+/// paths extend. The tag's names and whether expert fields show are the context's
+/// ([`FieldEditContext::names`], [`FieldEditContext::expert_mode`]), so a scope cannot
+/// disagree with the rows it draws.
 #[derive(Clone, Copy)]
 pub(in crate::app) struct FieldScope<'a> {
-    pub(in crate::app) names: &'a TagNameIndex,
     pub(in crate::app) depth: usize,
-    pub(in crate::app) expert_mode: bool,
     pub(in crate::app) path_prefix: &'a str,
 }
 
@@ -549,7 +545,9 @@ pub(in crate::app) fn draw_field(
     edit: &mut FieldEditContext<'_>,
     hints: RowHints,
 ) {
-    let FieldScope { names, depth, expert_mode, path_prefix } = scope;
+    let FieldScope { depth, path_prefix } = scope;
+    let names = edit.names();
+    let expert_mode = edit.expert_mode;
     let RowHints { meta_override, block_index, reference_value_width: tag_reference_value_width } = hints;
     if edit.editable && edit.structure_locked && is_structural_value(field.field_type()) {
         edit.editable = false;
@@ -585,25 +583,7 @@ pub(in crate::app) fn draw_field(
     // Field navigation is shared by reference jumps and Find. Consume the
     // one-shot target before dispatching by field type so functions, explanation
     // rows, and container headers scroll just as scalar value rows do.
-    let scroll_here = edit.field_nav.is_some()
-        && ui
-            .data(|d| d.get_temp::<String>(field_jump_target_id(edit.tag_key)))
-            .as_deref()
-            == Some(field_path);
-    if scroll_here {
-        let target = egui::Rect::from_min_size(
-            ui.cursor().min,
-            Vec2::new(ui.available_width().max(1.0), 24.0),
-        );
-        ui.scroll_to_rect(target, Some(egui::Align::Center));
-        ui.data_mut(|d| {
-            d.remove::<String>(field_jump_target_id(edit.tag_key));
-            if d.get_temp::<String>(jump_target_id(edit.tag_key)).as_deref() == Some(field_path) {
-                d.remove::<String>(jump_target_id(edit.tag_key));
-            }
-        });
-        ui.ctx().request_repaint();
-    }
+    let scroll_here = consume_field_jump(ui, edit, field_path, 24.0);
     match field.field_type() {
         TagFieldType::Terminator
         | TagFieldType::Pad
@@ -666,10 +646,10 @@ pub(in crate::app) fn draw_field(
                     tag_reference_value_width,
                 );
             });
+            // The target was consumed above; now that the row's real height is
+            // known, re-centre on the framed row itself.
             if scroll_here {
                 ui.scroll_to_rect(framed.response.rect, Some(egui::Align::Center));
-                ui.data_mut(|d| d.remove::<String>(field_jump_target_id(edit.tag_key)));
-                ui.ctx().request_repaint();
             }
         } else {
             draw_foundation_value_row(
@@ -692,6 +672,7 @@ pub(in crate::app) fn draw_field(
                 draw_foundation_inline_function_row(
                     ui,
                     &inline_function_label(field.name(), path_prefix),
+                    meta.read_only,
                     function_view,
                     depth,
                     &data_path,

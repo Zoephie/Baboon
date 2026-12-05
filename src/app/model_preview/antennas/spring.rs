@@ -113,9 +113,10 @@ impl AntennaSprings {
         antennas: &[Antenna],
         bones: Option<&[[f32; 4]]>,
         time: f32,
+        load: u64,
     ) -> Vec<Option<[f32; 3]>> {
         let marker_of = |antenna: &Antenna| antenna.marker(bones);
-        if self.running.len() != antennas.len() || self.clock.needs_reset(time) {
+        if self.clock.needs_reset(time, load) {
             self.running = antennas
                 .iter()
                 .map(|antenna| {
@@ -240,9 +241,9 @@ mod tests {
     fn an_antenna_steps_by_the_tick_whatever_the_frame_rate() {
         let ticks_over_a_second = |frames: usize| {
             let mut field = AntennaSprings::default();
-            field.advance(&[], None, 10.0);
+            field.advance(&[], None, 10.0, 0);
             (1..=frames).for_each(|frame| {
-                _ = field.advance(&[], None, 10.0 + frame as f32 / frames as f32)
+                _ = field.advance(&[], None, 10.0 + frame as f32 / frames as f32, 0)
             });
             field.ticks
         };

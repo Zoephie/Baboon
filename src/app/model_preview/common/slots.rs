@@ -44,7 +44,6 @@ impl<S: GameSlot> GameSlots<S> {
     }
 
     /// `slot`'s state, if it is for the slot's `uploads`th model.
-    #[cfg(test)]
     pub(in crate::app::model_preview) fn current(&self, slot: usize, uploads: u64) -> Option<&S> {
         let (upload, state) = self.slots.get(slot)?;
         (*upload == Some(uploads)).then_some(state)

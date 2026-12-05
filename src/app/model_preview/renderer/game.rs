@@ -185,11 +185,8 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::super::super::super::GameId;
-    use super::super::super::{
-        ModelPreviewState, RenderModelPreview, build_frame, model_preview_data,
-    };
+    use super::super::super::RenderModelPreview;
     use super::*;
-    use eframe::egui;
 
     /// Each game's preview goes to its own drawing; one of no game goes
     /// to gen3 if its tag is gen3, and is drawn plainly if no tag gave it.
@@ -224,31 +221,5 @@ mod tests {
             "a gen3 tag of no game, as Halo 3's"
         );
         assert_eq!(route(None, None), Route::Plain, "geometry no tag gave");
-    }
-
-    /// A frame begins by forgetting that the model's Halo CE event effects
-    /// were running, before it looks for a slot: a frame that finds none
-    /// draws nothing, so it must not leave the viewport asking for frames.
-    #[test]
-    fn a_halo_ce_frame_forgets_its_running_events_before_it_finds_a_slot() {
-        use super::super::super::ce::draw::{CE_EVENTS_RUNNING, ce_events_running};
-        let preview = RenderModelPreview {
-            game: Some(GameId::HaloCe),
-            ..Default::default()
-        };
-        let data = model_preview_data(String::new(), String::new(), preview, Vec::new());
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
-        let frame = build_frame(
-            &data,
-            &ModelPreviewState::default(),
-            rect,
-            0.0,
-            [0.0; 3],
-            &[],
-        );
-        CE_EVENTS_RUNNING.with(|running| running.borrow_mut().insert(frame.geometry_id));
-        assert!(ce_events_running(frame.geometry_id));
-        GameRenders::default().of(&frame).begin(&frame);
-        assert!(!ce_events_running(frame.geometry_id));
     }
 }

@@ -74,23 +74,50 @@ pub(in crate::app) struct Dx9Depth {
     pub(in crate::app) write: bool,
 }
 
-/// One texture unit of a pass. A `None` image draws the unit's placeholder.
+/// One texture unit of a pass: its slot, its shape, and what it is bound to.
 #[derive(Debug, Clone)]
 pub(crate) struct Dx9DrawTexture {
     pub(crate) slot: u32,
     pub(crate) kind: SamplerKind,
-    pub(crate) image: Option<std::sync::Arc<Image>>,
-    /// Bound to the generated normalization cube instead of an image.
-    pub(crate) normalization: bool,
-    /// Bound to the preview's texaccum target instead of an image.
-    pub(crate) texaccum: bool,
-    /// Bound to a copy of the frame so far instead of an image.
-    pub(crate) frame_copy: bool,
-    /// Bound to a white volume. A default light's radius puts a model at the
-    /// middle of its falloff, which reads 1.
-    pub(crate) falloff: bool,
-    /// Bound for each light from its own `gel map`.
-    pub(crate) gel: bool,
+    pub(crate) source: Dx9TextureSource,
+}
+
+/// What a pass's texture unit is bound to: one of the material's images, or
+/// one of the targets and generated maps the renderer keeps.
+#[derive(Debug, Clone)]
+pub(crate) enum Dx9TextureSource {
+    /// An image; `None` draws the unit's placeholder.
+    Image(Option<std::sync::Arc<Image>>),
+    /// The generated normalization cube.
+    Normalization,
+    /// The preview's texaccum target.
+    Texaccum,
+    /// A copy of the frame so far.
+    FrameCopy,
+    /// A white volume. A default light's radius puts a model at the middle
+    /// of its falloff, which reads 1.
+    Falloff,
+    /// Each light's own `gel map`.
+    Gel,
+}
+
+impl Dx9DrawTexture {
+    /// A unit bound to `image`, or to its placeholder for none.
+    pub(crate) fn image(slot: u32, kind: SamplerKind, image: Option<std::sync::Arc<Image>>) -> Self {
+        Self {
+            slot,
+            kind,
+            source: Dx9TextureSource::Image(image),
+        }
+    }
+
+    /// The image it is bound to, when it is bound to one.
+    pub(crate) fn bound_image(&self) -> Option<&std::sync::Arc<Image>> {
+        match &self.source {
+            Dx9TextureSource::Image(image) => image.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// A pass's fragment source, shared by the copies of its pass, and the key

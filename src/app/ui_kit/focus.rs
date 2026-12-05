@@ -155,10 +155,7 @@ mod tests {
             ] {
                 frame(&ctx, vec![egui::Event::PointerMoved(position)], false);
                 for pressed in [true, false] {
-                    frame(&ctx, vec![egui::Event::PointerButton {
-                        pos: position, button: egui::PointerButton::Primary, pressed,
-                        modifiers: Default::default(),
-                    }], false);
+                    frame(&ctx, vec![crate::app::loose_fixture::primary(position, pressed)], false);
                 }
                 assert_eq!(focused(&ctx), expected);
                 assert_eq!(workspace_has_focus(&ctx), expected.is_none());

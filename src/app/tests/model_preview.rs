@@ -328,23 +328,23 @@ fn dragging_the_model_setup_edge_sets_and_saves_its_width() {
     assert_eq!(h.app.model.prefs.model_setup_width, DEFAULT_MODEL_SETUP_WIDTH);
     // Inside the sidebar's header: nothing changes.
     let title = setup_title(&h);
-    drag(&mut h, title.center(), egui::vec2(-100.0, 0.0));
+    h.drag(title.center(), egui::vec2(-100.0, 0.0));
     assert_eq!(h.app.model.prefs.model_setup_width, DEFAULT_MODEL_SETUP_WIDTH);
     // The gap left of the card (the title sits past 8 points of header
     // padding and a 24-point toggle with its 8-point gap; then the
     // 8-point gap): wider by what it moved.
     let edge = egui::pos2(title.left() - 44.0, title.center().y + 100.0);
-    drag(&mut h, edge, egui::vec2(-100.0, 0.0));
+    h.drag(edge, egui::vec2(-100.0, 0.0));
     let widened = h.app.model.prefs.model_setup_width;
     assert!((widened - (DEFAULT_MODEL_SETUP_WIDTH + 100.0)).abs() < 1.0, "{widened}");
     assert!((setup_title(&h).left() - (title.left() - 100.0)).abs() < 1.0);
     // Far to the right: no narrower than its least.
     let edge = egui::pos2(setup_title(&h).left() - 44.0, edge.y);
-    drag(&mut h, edge, egui::vec2(2_000.0, 0.0));
+    h.drag(edge, egui::vec2(2_000.0, 0.0));
     assert_eq!(h.app.model.prefs.model_setup_width, MIN_MODEL_SETUP_WIDTH);
     // Far to the left: the viewport keeps its least width.
     let edge = egui::pos2(setup_title(&h).left() - 44.0, edge.y);
-    drag(&mut h, edge, egui::vec2(-3_000.0, 0.0));
+    h.drag(edge, egui::vec2(-3_000.0, 0.0));
     let widest = h.app.model.prefs.model_setup_width;
     assert!(widest > DEFAULT_MODEL_SETUP_WIDTH + 400.0, "{widest}");
     assert!(widest < SCREEN.x - 320.0, "{widest}");
@@ -492,14 +492,7 @@ fn refresh_bitmap_shows_the_bitmap_changed_on_disk() {
         return;
     };
     let kit = std::path::PathBuf::from(kit.replace('/', std::path::MAIN_SEPARATOR_STR));
-    let root = std::env::temp_dir().join(format!(
-        "baboon-refresh-bitmap-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = crate::core::test_kits::guarded_temp_dir("refresh-bitmap");
     let folder = root.join("ui").join("refresh");
     std::fs::create_dir_all(&folder).unwrap();
     let tag = folder.join("picture.bitmap");
@@ -567,7 +560,6 @@ fn refresh_bitmap_shows_the_bitmap_changed_on_disk() {
         Some(false),
         "greyed out with unsaved edits",
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Halo 2's brute biped, Game Shaders on and a clip playing, switched to

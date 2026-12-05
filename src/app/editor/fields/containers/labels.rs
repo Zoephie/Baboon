@@ -43,7 +43,7 @@ pub(in crate::app) struct BlockLabeler<'a> {
 
 impl<'a> BlockLabeler<'a> {
     pub(in crate::app) fn new(edit: &FieldEditContext<'a>, names: &'a TagNameIndex) -> Self {
-        Self::for_tag(edit.definitions_root, edit.game, edit.group_tag, edit.root, names)
+        BlockLabeler { rules: edit.element_labels(), group: edit.group_tag, root: edit.root, names }
     }
 
     /// The labeller for a tag of `group` in `game`, whose root is `root`.

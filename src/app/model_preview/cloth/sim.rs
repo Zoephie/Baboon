@@ -303,6 +303,7 @@ impl ClothField {
         cloths: &[ClothAt],
         bones: Option<&[[f32; 4]]>,
         time: f32,
+        load: u64,
     ) -> Vec<(usize, Vec<MovedClothVertex>)> {
         let pins_of = |cloth: &ClothAt| -> Vec<[f32; 3]> {
             let posed = |pin: &ClothPin| posed_on(pin.node, pin.position, [1.0, 0.0, 0.0], bones).0;
@@ -311,7 +312,7 @@ impl ClothField {
         let center_of =
             |cloth: &ClothAt| posed_on(cloth.center.0, cloth.center.1, [1.0, 0.0, 0.0], bones).0;
         self.frames += 1;
-        if self.running.len() != cloths.len() || self.clock.needs_reset(time) {
+        if self.clock.needs_reset(time, load) {
             // The whole field starts again, winds and tick count with the
             // sheets, so a replay after scrubbing back blows as the first
             // run did. This call is its first frame.
@@ -321,7 +322,7 @@ impl ClothField {
                     .map(|cloth| Self::created(cloth, &pins_of(cloth), center_of(cloth)))
                     .collect(),
                 // It settles before it is seen.
-                clock: SimClock::starting_at(time - SETTLE),
+                clock: SimClock::starting_at(time - SETTLE, load),
                 frames: 1,
                 ..Self::default()
             };

@@ -80,6 +80,44 @@ pub(super) fn block_jump_opens_path(target: &str, candidate: &str) -> bool {
             && target.as_bytes()[candidate.len()] == b'/')
 }
 
+/// Consume a pending field jump aimed at `path`: when Find or a reference jump
+/// targets this row, scroll a `row_height`-tall rect at the cursor to the
+/// centre, clear the one-shot field target (and the block target when it names
+/// the same path), and request a repaint so the scroll lands. Returns whether
+/// the jump was for this row. Every row kind that can be a jump target (field
+/// rows, injected explanations, HUD documentation) goes through here, so they
+/// cannot drift apart.
+pub(in crate::app::editor::fields) fn consume_field_jump(
+    ui: &mut Ui,
+    edit: &FieldEditContext<'_>,
+    path: &str,
+    row_height: f32,
+) -> bool {
+    if edit.field_nav.is_none() {
+        return false;
+    }
+    let targeted = ui
+        .data(|data| data.get_temp::<String>(field_jump_target_id(edit.tag_key)))
+        .as_deref()
+        == Some(path);
+    if !targeted {
+        return false;
+    }
+    let target = egui::Rect::from_min_size(
+        ui.cursor().min,
+        Vec2::new(ui.available_width().max(1.0), row_height),
+    );
+    ui.scroll_to_rect(target, Some(egui::Align::Center));
+    ui.data_mut(|data| {
+        data.remove::<String>(field_jump_target_id(edit.tag_key));
+        if data.get_temp::<String>(jump_target_id(edit.tag_key)).as_deref() == Some(path) {
+            data.remove::<String>(jump_target_id(edit.tag_key));
+        }
+    });
+    ui.ctx().request_repaint();
+    true
+}
+
 /// egui-memory key holding the exact (indexed) field path that a pending
 /// reference-jump should scroll into view and pulse on the next frame. Consumed
 /// by [`draw_field`] when it draws the matching leaf.

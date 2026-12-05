@@ -756,7 +756,8 @@ mod tests {
         let (bytes, offsets) = h2.samples(&tag, entry).unwrap();
         let (codec, channels, rate) = h2.decode_params(entry);
         let pcm = super::audio::decode_inline_chunked(codec.unwrap(), &bytes, &offsets, channels, rate)
-            .expect("portuguese decodes");
+            .expect("portuguese decodes")
+            .pcm;
         assert_eq!(pcm.sample_rate, 22_050);
         let seconds = pcm.frame_count() as f64 / 22_050.0;
         assert!((seconds - h2.duration_secs(entry).unwrap()).abs() < 1e-9);
@@ -852,7 +853,7 @@ mod tests {
                     let decoded = match codec.and_then(|codec| super::audio::decode_inline_chunked(
                         codec, &bytes, &offsets, channels, rate,
                     )) {
-                        Ok(pcm) => pcm.frame_count() as f64,
+                        Ok(decode) => decode.pcm.frame_count() as f64,
                         Err(error) => {
                             failures.push(format!("{rel} {} {}: {error}", row.name, entry.language));
                             continue;
@@ -897,7 +898,7 @@ mod tests {
         let (bytes, offsets) = h2.samples(&tag, entry).unwrap();
         assert!(offsets.len() > 1, "the entry is chunked");
         let (codec, channels, rate) = h2.decode_params(entry);
-        let pcm = super::audio::decode_inline_chunked(codec.unwrap(), &bytes, &offsets, channels, rate).unwrap();
+        let pcm = super::audio::decode_inline_chunked(codec.unwrap(), &bytes, &offsets, channels, rate).unwrap().pcm;
 
         let ch = usize::from(pcm.channels);
         let l = |i: usize| f64::from(pcm.samples[i * ch]);

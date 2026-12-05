@@ -53,9 +53,10 @@ impl ValueComboBox {
         self
     }
 
-    /// Muted text at the right, before the arrow.
-    pub(in crate::app) fn selected_note(mut self, note: &str) -> Self {
-        note.clone_into(&mut self.note);
+    /// Muted text at the right, before the arrow. An owned `String` is
+    /// moved in, not copied.
+    pub(in crate::app) fn selected_note(mut self, note: impl Into<String>) -> Self {
+        self.note = note.into();
         self
     }
 
@@ -551,12 +552,7 @@ mod tests {
         fn click(&mut self, at: egui::Pos2) {
             self.frame(vec![egui::Event::PointerMoved(at)]);
             for pressed in [true, false] {
-                self.frame(vec![egui::Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                }]);
+                self.frame(vec![crate::app::loose_fixture::primary(at, pressed)]);
             }
             self.settle();
         }
@@ -585,10 +581,10 @@ mod tests {
             demo.frame(vec![egui::Event::PointerMoved(at)]);
             demo.settle();
             assert_eq!((demo.trigger, demo.trigger_text_pos.unwrap()), idle, "hover must not shift text or bounds");
-            demo.frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
+            demo.frame(vec![crate::app::loose_fixture::primary(at, true)]);
             demo.frame(vec![]);
             assert_eq!((demo.trigger, demo.trigger_text_pos.unwrap()), idle, "press must not shift text or bounds");
-            demo.frame(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+            demo.frame(vec![crate::app::loose_fixture::primary(at, false)]);
             demo.settle();
             assert!(demo.open);
             assert_eq!((demo.trigger, demo.trigger_text_pos.unwrap()), idle, "opening must not shift text or bounds");
@@ -639,10 +635,10 @@ mod tests {
             let thumb = *demo.scroll_bars.last().expect("the popup paints a scrollbar");
             let start = thumb.center();
             demo.frame(vec![egui::Event::PointerMoved(start)]);
-            demo.frame(vec![egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
+            demo.frame(vec![crate::app::loose_fixture::primary(start, true)]);
             let end = start + egui::vec2(0.0, 100.0);
             demo.frame(vec![egui::Event::PointerMoved(end)]);
-            demo.frame(vec![egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+            demo.frame(vec![crate::app::loose_fixture::primary(end, false)]);
             demo.settle();
             assert!(demo.open, "dragging the scrollbar must keep the picker open");
             let distance = before - demo.rows[0].1.top();

@@ -808,7 +808,8 @@ pub(in crate::app::model_preview) unsafe fn paint_frame(
 /// The viewport's marker overlay (`viewport::markers`), which egui paints
 /// over the GL image in the app, drawn into `pixels` (RGBA, bottom row first)
 /// the same way: each marker the filter shows, where the pose puts it, its
-/// forward, left and up as red, green and blue strokes.
+/// forward, left and up as red, green and blue strokes, dimmed where the
+/// selection doesn't show its region and permutation.
 fn draw_markers(
     pixels: &mut [u8],
     data: &ModelPreviewData,
@@ -816,15 +817,19 @@ fn draw_markers(
     rect: egui::Rect,
     bones: Option<&Vec<[f32; 4]>>,
 ) {
-    use super::super::viewport::{animated_marker_transform, marker_axis_screen_deltas};
+    use super::super::viewport::{
+        DIMMED_MARKER_OPACITY, animated_marker_transform, marker_axis_screen_deltas, marker_shown,
+    };
     const COLORS: [[u8; 3]; 3] = [[220, 35, 28], [20, 180, 45], [40, 85, 235]];
     let (width, height) = (rect.width() as i32, rect.height() as i32);
     let camera = PreviewCamera::new(data, state, rect);
     let filter = state.marker_filter.trim().to_ascii_lowercase();
-    let mut plot = |x: i32, y: i32, color: [u8; 3]| {
+    let mut plot = |x: i32, y: i32, color: [u8; 3], opacity: f32| {
         if (0..width).contains(&x) && (0..height).contains(&y) {
             let at = (((height - 1 - y) * width + x) * 4) as usize;
-            pixels[at..at + 3].copy_from_slice(&color);
+            for (under, over) in pixels[at..at + 3].iter_mut().zip(color) {
+                *under = (f32::from(*under) + (f32::from(over) - f32::from(*under)) * opacity).round() as u8;
+            }
         }
     };
     for marker in &data.preview.markers {
@@ -836,6 +841,11 @@ fn draw_markers(
         if !projected.in_front {
             continue;
         }
+        let opacity = if marker_shown(marker, &state.region_selections) {
+            1.0
+        } else {
+            DIMMED_MARKER_OPACITY
+        };
         for (delta, color) in marker_axis_screen_deltas(&camera, axes)
             .into_iter()
             .zip(COLORS)
@@ -843,7 +853,7 @@ fn draw_markers(
             let steps = delta.length().ceil().max(1.0) as i32;
             for step in 0..=steps {
                 let at = projected.pos + delta * (step as f32 / steps as f32);
-                plot(at.x.round() as i32, at.y.round() as i32, color);
+                plot(at.x.round() as i32, at.y.round() as i32, color, opacity);
             }
         }
     }

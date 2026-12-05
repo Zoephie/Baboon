@@ -383,6 +383,7 @@ fn carry_tag_state(kit: &mut Kit, view: &mut KitView, old: &str, new: &str) -> O
     move_key(&mut kit.restore.pending_history_identity, old, new);
     move_key(&mut view.caches.bitmap_previews, old, new);
     move_key(&mut view.caches.model_previews, old, new);
+    move_key(&mut view.caches.shader_models, old, new);
     move_key(&mut view.caches.ce_sound_bindings, old, new);
     move_key(&mut view.pending_expand, old, new);
     move_key(&mut view.find_filter_applied, old, new);
@@ -1533,6 +1534,8 @@ mod tests {
             pending_restore_active_chimp_package: _,
             // Not addressed by a tag key at all; consumed once the source lands.
             pending_restore_folders: _,
+            pending_restore_layout: _,
+            pending_restore_selected: _,
             pending_restore_bitmap_library: _,
             pending_restore_model_library: _,
             pending_launch_tags: _,
@@ -1561,7 +1564,7 @@ mod tests {
             // Keywords, not tag keys.
             keyword_terms: _,
             search_folders: _,
-            open_all: _,
+            collapse_all: _,
             // A reveal waiting on the old key is dropped by the rename's
             // finish (`reveal_target` cleared when it names `old_key`).
             reveal_target: _,
@@ -1570,6 +1573,7 @@ mod tests {
             // Carried by `rekey_tag_in_kit`.
             bitmap_previews: _,
             model_previews: _,
+            shader_models: _,
             ce_sound_bindings: _,
             // Dropped or invalidated by it, deliberately.
             rmdf_cache: _,

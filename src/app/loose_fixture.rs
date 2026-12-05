@@ -7,7 +7,7 @@
 
 use crate::core::format::TagNameIndexExt as _;
 use super::*;
-use crate::app::references::build_reverse_dependency_index;
+use crate::app::references::build_reverse_dependency_index_parallel;
 use crate::core::document::apply::{DeferredOps, UndoStep};
 use blam_tags::fields::{TagFieldData, TagReferenceData};
 use std::sync::Mutex;
@@ -216,25 +216,19 @@ impl LooseKit {
 
     /// The source a completed folder load of this kit would hand over.
     pub(in crate::app) fn source(&self) -> LoadedSourceData {
-        let entries = self.entries();
         LoadedSourceData {
-            label: "fixture".to_owned(),
-            source: TagSource::LooseFolder {
-                root: self.root.clone(),
-                game: GameId::from_id(self.game),
-                definitions_root: locate_definitions_root(),
-            },
-            names: self.names(),
-            game: GameId::from_id(self.game),
-            entries: entries.clone().into(),
             tree: crate::core::source::build_folder_directory_tree(&self.root).unwrap(),
-            group_tree: crate::core::source::build_group_tree(&entries),
-            all_entries: entries.into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: true,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_entries(
+                "fixture",
+                TagSource::LooseFolder {
+                    root: self.root.clone(),
+                    game: GameId::from_id(self.game),
+                    definitions_root: locate_definitions_root(),
+                },
+                GameId::from_id(self.game),
+                self.names(),
+                self.entries(),
+            )
         }
     }
 
@@ -300,13 +294,12 @@ pub(in crate::app) fn app() -> Baboon {
 impl LooseKit {
     /// The reference index a full build over this kit makes.
     pub(in crate::app) fn index(&self) -> ReverseDependencyIndex {
-        let (tx, _rx) = std::sync::mpsc::channel();
         let source = TagSource::LooseFolder {
             root: self.root.clone(),
             game: GameId::from_id(self.game),
             definitions_root: locate_definitions_root(),
         };
-        build_reverse_dependency_index(&self.root, &source, &self.entries(), "Indexing", &tx)
+        build_reverse_dependency_index_parallel(&source, &self.entries(), |_| {}).0
     }
 
     /// [`Self::install`], with the reference index already built.
@@ -314,6 +307,89 @@ impl LooseKit {
         let mut source = self.source();
         source.reverse_dependencies = Some(self.index());
         app.install_loaded_source(source);
+    }
+}
+
+/// A press (`pressed`) or release of `button` at `pos`, with no modifiers:
+/// the event every pointer test builds.
+pub(in crate::app) fn pointer_button(
+    pos: egui::Pos2,
+    button: egui::PointerButton,
+    pressed: bool,
+) -> egui::Event {
+    egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE }
+}
+
+/// A primary-button press or release at `pos`.
+pub(in crate::app) fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    pointer_button(pos, egui::PointerButton::Primary, pressed)
+}
+
+/// The pointer sliding from `from` to `to` over `steps` frames, one move a
+/// frame and the last on `to`: egui only sees a widget hovered once the
+/// pointer has arrived over it on an earlier frame than the press.
+pub(in crate::app) fn slide(from: egui::Pos2, to: egui::Pos2, steps: usize) -> Vec<Vec<egui::Event>> {
+    (1..=steps)
+        .map(|step| vec![egui::Event::PointerMoved(from.lerp(to, step as f32 / steps as f32))])
+        .collect()
+}
+
+/// A toggle widget drawn alone, frame after frame, on a fresh context: what
+/// a parity test drives a themed widget and the native one it stands in
+/// for through, the same input to each, to compare what they did.
+pub(in crate::app) struct ToggleProbe<D> {
+    ctx: egui::Context,
+    draw: D,
+    /// The value the widget edits.
+    pub(in crate::app) value: bool,
+    time: f64,
+}
+
+impl<D: FnMut(&mut egui::Ui, &mut bool) -> egui::Response> ToggleProbe<D> {
+    /// A probe drawing with `draw`, the value false, on a context configured
+    /// as the app's is.
+    pub(in crate::app) fn new(draw: D) -> Self {
+        let ctx = egui::Context::default();
+        Baboon::configure_context(&ctx);
+        Self { ctx, draw, value: false, time: 0.0 }
+    }
+
+    /// One frame with `events`, a tenth of a second after the last: the
+    /// widget's response.
+    pub(in crate::app) fn frame(&mut self, events: Vec<egui::Event>) -> egui::Response {
+        let Self { ctx, draw, value, time } = self;
+        let mut response = None;
+        let _ = crate::app::run_ui_test(ctx, screen(events, *time), |ui| {
+            response = Some(draw(ui, value));
+        });
+        *time += 0.1;
+        response.expect("the widget was drawn")
+    }
+
+    /// Move to `at` and press there, then release next frame: the release
+    /// frame's response.
+    pub(in crate::app) fn click(&mut self, at: egui::Pos2) -> egui::Response {
+        self.frame(vec![egui::Event::PointerMoved(at), primary(at, true)]);
+        self.frame(vec![primary(at, false)])
+    }
+
+    /// Focus `id`, then press and release Space: whether either frame
+    /// changed the value.
+    pub(in crate::app) fn space(&mut self, id: egui::Id) -> bool {
+        self.ctx.memory_mut(|memory| memory.request_focus(id));
+        let mut changed = false;
+        for pressed in [true, false] {
+            changed |= self
+                .frame(vec![egui::Event::Key {
+                    key: egui::Key::Space,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }])
+                .changed();
+        }
+        changed
     }
 }
 
@@ -427,14 +503,8 @@ impl PromptDriver {
             let at = pos + egui::vec2(step, 0.0);
             pos = self.find(app, label, vec![egui::Event::PointerMoved(at)]);
         }
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        self.frame(app, vec![button(true)]);
-        self.frame(app, vec![button(false)]);
+        self.frame(app, vec![primary(pos, true)]);
+        self.frame(app, vec![primary(pos, false)]);
     }
 }
 

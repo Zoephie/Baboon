@@ -155,9 +155,7 @@ mod tests {
         };
         let panes = frame(Vec::new());
         let at = panes[1].0.center();
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
-        };
+        let button = |pressed| crate::app::loose_fixture::primary(at, pressed);
         frame(vec![egui::Event::PointerMoved(at), button(true)]);
         frame(vec![button(false)]);
         let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
@@ -210,9 +208,7 @@ mod tests {
             (field, inner_rect, inner_offset, outer_offset)
         };
         let (field, inner, _, _) = frame(Vec::new());
-        let click = |at, pressed| egui::Event::PointerButton {
-            pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
-        };
+        let click = |at, pressed| crate::app::loose_fixture::primary(at, pressed);
         frame(vec![egui::Event::PointerMoved(field.center()), click(field.center(), true)]);
         frame(vec![click(field.center(), false)]);
         frame(vec![egui::Event::Key { key: egui::Key::End, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);

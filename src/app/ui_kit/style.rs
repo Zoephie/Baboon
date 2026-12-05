@@ -121,29 +121,52 @@ pub(in crate::app) fn popup_footer<R>(
     footer
 }
 
-pub(in crate::app) fn paint_alpha_checkerboard(painter: &egui::Painter, rect: egui::Rect) {
-    let tile = ALPHA_CHECKER_TILE_SIZE as f32;
-    painter.rect_filled(rect, 0.0, editor_bg());
-    let clipped = painter.with_clip_rect(rect);
-    let columns = (rect.width() / tile).ceil() as usize;
-    let rows = (rect.height() / tile).ceil() as usize;
-    for row in 0..rows {
-        for column in 0..columns {
-            let rgba = if (column + row) % 2 == 0 {
-                ALPHA_CHECKER_LIGHT_RGBA
+/// The alpha checker's two-by-two tile texture, uploaded once per context
+/// and drawn repeating: one textured rect where a swatch used to paint one
+/// rect per 4-point tile.
+fn alpha_checker_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("alpha_checker_texture");
+    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return texture;
+    }
+    let size = ALPHA_CHECKER_TILE_SIZE * 2;
+    let mut rgba = Vec::with_capacity(size * size * 4);
+    for y in 0..size {
+        for x in 0..size {
+            let light = (x / ALPHA_CHECKER_TILE_SIZE + y / ALPHA_CHECKER_TILE_SIZE).is_multiple_of(2);
+            rgba.extend_from_slice(if light {
+                &ALPHA_CHECKER_LIGHT_RGBA
             } else {
-                ALPHA_CHECKER_DARK_RGBA
-            };
-            clipped.rect_filled(
-                egui::Rect::from_min_size(
-                    rect.min + Vec2::new(column as f32 * tile, row as f32 * tile),
-                    Vec2::splat(tile),
-                ),
-                0.0,
-                Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]),
-            );
+                &ALPHA_CHECKER_DARK_RGBA
+            });
         }
     }
+    let texture = ctx.load_texture(
+        "alpha_checker",
+        egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba),
+        egui::TextureOptions::NEAREST_REPEAT,
+    );
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    texture
+}
+
+/// The alpha checker over `rect`, its tiles counted from `anchor`: a swatch
+/// anchors them at its own corner, the bitmap canvas at the screen's origin
+/// so they never zoom or pan with the image.
+pub(in crate::app) fn paint_alpha_checker_tiles(painter: &egui::Painter, rect: egui::Rect, anchor: egui::Pos2) {
+    let period = (ALPHA_CHECKER_TILE_SIZE * 2) as f32;
+    let uv = egui::Rect::from_min_max(
+        ((rect.min - anchor) / period).to_pos2(),
+        ((rect.max - anchor) / period).to_pos2(),
+    );
+    painter.image(alpha_checker_texture(painter.ctx()).id(), rect, uv, Color32::WHITE);
+}
+
+/// A swatch's alpha checker: the editor background with the checker's tiles
+/// over it, counted from the swatch's corner.
+pub(in crate::app) fn paint_alpha_checkerboard(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_filled(rect, 0.0, editor_bg());
+    paint_alpha_checker_tiles(painter, rect, rect.min);
 }
 
 /// egui's visuals for the installed theme, built once per theme change.
@@ -1341,34 +1364,22 @@ pub(in crate::app) fn json_syntax_colors() -> JsonSyntaxColors {
 
 // Bitmap channel buttons.
 
-/// A bitmap channel toggle when on: its 40% fill and its icon colour. The
-/// premultiplied values are deliberate: `from_rgba_unmultiplied` converts
-/// saturated colours through linear space, which looks much brighter than a
-/// restrained UI fill.
+/// A bitmap channel toggle when on: its 40% fill and its outline, from the
+/// `bitmap.channel.*` tokens. The built-in fills are written premultiplied
+/// at 40% (`#FF000066` is `(102, 0, 0, 102)`): `from_rgba_unmultiplied`
+/// converts saturated colours through linear space, which looks much
+/// brighter than a restrained UI fill. Any icon but the four channels gets
+/// nothing.
 pub(in crate::app) fn bitmap_channel_colors(icon: ButtonIcon) -> (Color32, Color32) {
-    match icon {
-        ButtonIcon::ChannelRed => (
-            Color32::from_rgba_premultiplied(102, 0, 0, 102),
-            Color32::from_rgb(255, 0, 0),
-        ),
-        ButtonIcon::ChannelGreen => (
-            Color32::from_rgba_premultiplied(0, 102, 0, 102),
-            Color32::from_rgb(0, 255, 0),
-        ),
-        ButtonIcon::ChannelBlue => (
-            Color32::from_rgba_premultiplied(0, 0, 102, 102),
-            Color32::from_rgb(0, 0, 255),
-        ),
-        ButtonIcon::ChannelAlpha if is_dark_mode() => (
-            Color32::from_rgba_premultiplied(102, 102, 102, 102),
-            Color32::WHITE,
-        ),
-        ButtonIcon::ChannelAlpha => (
-            Color32::from_rgba_premultiplied(0, 0, 0, 102),
-            Color32::BLACK,
-        ),
-        _ => (Color32::TRANSPARENT, Color32::TRANSPARENT),
-    }
+    use themes::Token as T;
+    let (fill, border) = match icon {
+        ButtonIcon::ChannelRed => (T::BitmapChannelRedBackground, T::BitmapChannelRedBorder),
+        ButtonIcon::ChannelGreen => (T::BitmapChannelGreenBackground, T::BitmapChannelGreenBorder),
+        ButtonIcon::ChannelBlue => (T::BitmapChannelBlueBackground, T::BitmapChannelBlueBorder),
+        ButtonIcon::ChannelAlpha => (T::BitmapChannelAlphaBackground, T::BitmapChannelAlphaBorder),
+        _ => return (Color32::TRANSPARENT, Color32::TRANSPARENT),
+    };
+    (themes::color(fill), themes::color(border))
 }
 
 // Statuses. Every error, warning and success message shares one of three
@@ -1547,9 +1558,10 @@ pub(in crate::app) struct KeywordPillColours {
     pub(in crate::app) text: Color32,
 }
 
-/// A keyword pill's colours: its colour tints the fill and border and
-/// colours the dot, a darker version of each colour for dark mode. No colour
-/// is grey, so every pill has the same dot and border.
+/// A keyword pill's colours: its colour's `keyword.*` token tints the fill
+/// and border and colours the dot (the built-in dark theme's hues are darker
+/// than the light ones'). No colour is grey, so every pill has the same dot
+/// and border.
 pub(in crate::app) fn keyword_pill_colours(
     colour: Option<crate::core::keyword_catalog::KeywordColour>,
 ) -> KeywordPillColours {
@@ -1565,26 +1577,17 @@ pub(in crate::app) fn keyword_pill_colours(
     let background = editor_bg();
     let colour = colour.unwrap_or(K::Grey);
     let dark = is_dark_mode();
-    let hue = match (colour, dark) {
-        (K::Red, false) => Color32::from_rgb(238, 120, 120),
-        (K::Orange, false) => Color32::from_rgb(238, 170, 112),
-        (K::Yellow, false) => Color32::from_rgb(230, 208, 104),
-        (K::Green, false) => Color32::from_rgb(112, 212, 112),
-        (K::Teal, false) => Color32::from_rgb(104, 214, 186),
-        (K::Blue, false) => Color32::from_rgb(120, 170, 238),
-        (K::Purple, false) => Color32::from_rgb(170, 136, 238),
-        (K::Pink, false) => Color32::from_rgb(236, 128, 200),
-        (K::Grey, false) => Color32::from_rgb(172, 172, 172),
-        (K::Red, true) => Color32::from_rgb(204, 72, 72),
-        (K::Orange, true) => Color32::from_rgb(204, 128, 64),
-        (K::Yellow, true) => Color32::from_rgb(192, 170, 64),
-        (K::Green, true) => Color32::from_rgb(72, 172, 72),
-        (K::Teal, true) => Color32::from_rgb(64, 172, 140),
-        (K::Blue, true) => Color32::from_rgb(72, 132, 204),
-        (K::Purple, true) => Color32::from_rgb(132, 98, 204),
-        (K::Pink, true) => Color32::from_rgb(192, 72, 142),
-        (K::Grey, true) => Color32::from_rgb(128, 128, 128),
-    };
+    let hue = themes::color(match colour {
+        K::Red => themes::Token::KeywordRed,
+        K::Orange => themes::Token::KeywordOrange,
+        K::Yellow => themes::Token::KeywordYellow,
+        K::Green => themes::Token::KeywordGreen,
+        K::Teal => themes::Token::KeywordTeal,
+        K::Blue => themes::Token::KeywordBlue,
+        K::Purple => themes::Token::KeywordPurple,
+        K::Pink => themes::Token::KeywordPink,
+        K::Grey => themes::Token::KeywordGrey,
+    });
     if dark {
         KeywordPillColours {
             fill: mix(background, hue, 0.32),
@@ -1605,6 +1608,32 @@ pub(in crate::app) fn keyword_pill_colours(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A swatch's checker is the background and one repeating textured
+    /// rect, however large the swatch, with its tiles counted from the
+    /// swatch's corner; the texture is uploaded once.
+    #[test]
+    fn the_alpha_checker_is_one_textured_rect_over_the_background() {
+        let ctx = egui::Context::default();
+        let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(84.0, 268.0));
+            paint_alpha_checkerboard(ui.painter(), rect);
+            paint_alpha_checkerboard(ui.painter(), rect);
+        });
+        let meshes: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(meshes.len(), 2, "one textured rect per swatch");
+        assert_eq!(meshes[0].texture_id, meshes[1].texture_id, "one texture, uploaded once");
+        let uvs: Vec<_> = meshes[0].vertices.iter().map(|vertex| vertex.uv).collect();
+        assert!(uvs.contains(&egui::pos2(0.0, 0.0)), "tiles start at the swatch's corner: {uvs:?}");
+        assert!(uvs.contains(&egui::pos2(84.0 / 8.0, 268.0 / 8.0)), "{uvs:?}");
+    }
 
     /// Rename and Import pass a right-aligned row directly to the footer;
     /// its height must follow the buttons, even in a tall popup.

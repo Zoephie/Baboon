@@ -245,15 +245,21 @@ fn color_result_ops(result: ColorPopupResult) -> Option<(String, &'static str, D
 
 impl Dialog for ColorPopupWindow {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
-        let mut swatches = cx.model.prefs.custom_color_swatches.clone();
-        let mut palette_dir = cx.model.prefs.palette_last_dir.clone();
-        let result = draw_color_popup(cx.egui, &mut self.popup, &mut swatches, &mut palette_dir);
-        if swatches != cx.model.prefs.custom_color_swatches
-            || palette_dir != cx.model.prefs.palette_last_dir
-        {
+        // The palette is read in place; only a change is copied out.
+        let (result, palette) = draw_color_popup(
+            cx.egui,
+            &mut self.popup,
+            &cx.model.prefs.custom_color_swatches,
+            &cx.model.prefs.palette_last_dir,
+        );
+        if let Some(PaletteChange { swatches, last_dir }) = palette {
             cx.edit_prefs(move |prefs| {
-                prefs.custom_color_swatches = swatches;
-                prefs.palette_last_dir = palette_dir;
+                if let Some(swatches) = swatches {
+                    prefs.custom_color_swatches = swatches;
+                }
+                if let Some(last_dir) = last_dir {
+                    prefs.palette_last_dir = last_dir;
+                }
             });
         }
         if let Some(result) = result {
@@ -294,6 +300,14 @@ impl FunctionPopupWindow {
     fn send_draft(&self, cx: &Ctx) {
         let Some(live) = &self.live else { return };
         let id = egui::Id::unique(("live_function_draft", live.draft_id));
+        // The batch is rebuilt (the view cloned and its function encoded)
+        // only when the popup says it may have changed, or it closed.
+        let revision = self.popup.as_ref().map(FunctionPopup::revision);
+        let revision_id = id.with("revision");
+        if cx.egui.data(|data| data.get_temp::<Option<u64>>(revision_id)) == Some(revision) {
+            return;
+        }
+        cx.egui.data_mut(|data| data.insert_temp(revision_id, revision));
         let batch = self.popup.as_ref().and_then(|popup| popup.batch(true));
         // Hashed in place: no Debug text of the function bytes each frame.
         let now = batch.as_ref().map_or(SentDraft::Nothing, |batch| {

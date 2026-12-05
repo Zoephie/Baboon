@@ -840,6 +840,9 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// that changes with every edit to it, and the kit it came from (to open
     /// the other tags a menu reads). `None` outside a tag pane.
     pub(in crate::app) string_editor_tag: Option<super::fields::string_editors::EditedTag<'a>>,
+    /// The definitions lookups the rows share, resolved once per context
+    /// rather than once per row (see [`DefinitionLookups`]).
+    pub(in crate::app) lookups: DefinitionLookups<'a>,
 }
 
 /// What a tag pane's field rows measured when last drawn, so the rows outside
@@ -1316,7 +1319,67 @@ impl<'a> FieldEditContext<'a> {
             row_heights: None,
             find_marks: None,
             string_editor_tag: None,
+            lookups: DefinitionLookups::default(),
         }
+    }
+}
+
+/// The game's group hierarchy and block-element label rules, as a
+/// [`FieldEditContext`]'s rows ask for them: resolved on first use for the
+/// context's definitions folder and game, and reused by every later row while
+/// those stay the same. Each lookup behind them takes a global lock and hashes
+/// the folder's path; a tag page asked once per reference row and once per
+/// block header, every frame (the audit's WP05a-04).
+#[derive(Default)]
+pub(in crate::app) struct DefinitionLookups<'a> {
+    hierarchy: std::cell::RefCell<Option<(DefinitionsKey<'a>, std::sync::Arc<GroupHierarchy>)>>,
+    element_labels: std::cell::RefCell<
+        Option<(DefinitionsKey<'a>, Option<std::sync::Arc<blam_tags::element_label::ElementLabels>>)>,
+    >,
+}
+
+/// What a [`DefinitionLookups`] entry was resolved for.
+type DefinitionsKey<'a> = (Option<&'a Path>, Option<GameId>);
+
+impl<'a> FieldEditContext<'a> {
+    /// The game's group hierarchy (see [`crate::core::group_hierarchy::group_hierarchy`]),
+    /// resolved once for this context's definitions folder and game.
+    pub(in crate::app) fn group_hierarchy(&self) -> std::sync::Arc<GroupHierarchy> {
+        let key = (self.definitions_root, self.game);
+        let mut cached = self.lookups.hierarchy.borrow_mut();
+        match &*cached {
+            Some((at, hierarchy)) if *at == key => hierarchy.clone(),
+            _ => {
+                let hierarchy = crate::core::group_hierarchy::group_hierarchy(key.0, key.1);
+                *cached = Some((key, hierarchy.clone()));
+                hierarchy
+            }
+        }
+    }
+
+    /// The game's block-element label rules (see
+    /// [`super::fields::element_labels`]), resolved once for this context's
+    /// definitions folder and game.
+    pub(in crate::app) fn element_labels(
+        &self,
+    ) -> Option<std::sync::Arc<blam_tags::element_label::ElementLabels>> {
+        let key = (self.definitions_root, self.game);
+        let mut cached = self.lookups.element_labels.borrow_mut();
+        match &*cached {
+            Some((at, labels)) if *at == key => labels.clone(),
+            _ => {
+                let labels = super::fields::element_labels(key.0, key.1);
+                *cached = Some((key, labels.clone()));
+                labels
+            }
+        }
+    }
+
+    /// The kit's group names, or none (an empty index) for a context that was
+    /// given none: the one source every field row reads them from.
+    pub(in crate::app) fn names(&self) -> &'a TagNameIndex {
+        static NO_NAMES: std::sync::LazyLock<TagNameIndex> = std::sync::LazyLock::new(TagNameIndex::default);
+        self.names.unwrap_or(&NO_NAMES)
     }
 }
 
@@ -1509,7 +1572,9 @@ pub(in crate::app) struct FieldFilter {
     pub(in crate::app) visible_paths: std::collections::HashSet<String>,
 }
 
-#[derive(Clone)]
+/// `Default` is a bare row: no label, unit, range, help or allowed groups, editable,
+/// not advanced, no slider.
+#[derive(Clone, Default)]
 pub(in crate::app) struct FieldDisplayMeta {
     pub(in crate::app) label: std::sync::Arc<str>,
     /// Shared with the [`crate::app::help::DefEntry`] the row was filled from, not copied

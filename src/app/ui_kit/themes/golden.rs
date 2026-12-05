@@ -256,11 +256,30 @@ const GOLDEN: &[(&str, [u32; 3])] = &[
     (
         "MATERIAL_FUNCTION_ROW",
         [0xEFCD89FF, 0xEFCD89FF, 0xEFCD89FF],
-    ),
+    ),    // Added with their tokens (WP03-27), at the values they replaced.
+    ("keyword_pill_colours(Red).dot", [0xCC4848FF, 0xEE7878FF, 0xEE7878FF]),
+    ("keyword_pill_colours(Orange).dot", [0xCC8040FF, 0xEEAA70FF, 0xEEAA70FF]),
+    ("keyword_pill_colours(Yellow).dot", [0xC0AA40FF, 0xE6D068FF, 0xE6D068FF]),
+    ("keyword_pill_colours(Green).dot", [0x48AC48FF, 0x70D470FF, 0x70D470FF]),
+    ("keyword_pill_colours(Teal).dot", [0x40AC8CFF, 0x68D6BAFF, 0x68D6BAFF]),
+    ("keyword_pill_colours(Blue).dot", [0x4884CCFF, 0x78AAEEFF, 0x78AAEEFF]),
+    ("keyword_pill_colours(Purple).dot", [0x8462CCFF, 0xAA88EEFF, 0xAA88EEFF]),
+    ("keyword_pill_colours(Pink).dot", [0xC0488EFF, 0xEC80C8FF, 0xEC80C8FF]),
+    ("keyword_pill_colours(Grey).dot", [0x808080FF, 0xACACACFF, 0xACACACFF]),
+    ("bitmap_channel_colors(Red).fill", [0x66000066, 0x66000066, 0x66000066]),
+    ("bitmap_channel_colors(Red).border", [0xFF0000FF, 0xFF0000FF, 0xFF0000FF]),
+    ("bitmap_channel_colors(Green).fill", [0x00660066, 0x00660066, 0x00660066]),
+    ("bitmap_channel_colors(Green).border", [0x00FF00FF, 0x00FF00FF, 0x00FF00FF]),
+    ("bitmap_channel_colors(Blue).fill", [0x00006666, 0x00006666, 0x00006666]),
+    ("bitmap_channel_colors(Blue).border", [0x0000FFFF, 0x0000FFFF, 0x0000FFFF]),
+    ("bitmap_channel_colors(Alpha).fill", [0x66666666, 0x00000066, 0x00000066]),
+    ("bitmap_channel_colors(Alpha).border", [0xFFFFFFFF, 0x000000FF, 0x000000FF]),
 ];
 
 /// The source `name` now.
 fn current(name: &str) -> Color32 {
+    use crate::app::ui_kit::button_icons::ButtonIcon;
+    use crate::core::keyword_catalog::KeywordColour as K;
     match name {
         "menu_bar" => s::menu_bar(),
         "status_bar" => s::status_bar(),
@@ -415,6 +434,23 @@ fn current(name: &str) -> Color32 {
         "MATERIAL_TEXT" => s::material_editor_text(),
         "MATERIAL_MUTED_TEXT" => s::material_editor_muted_text(),
         "MATERIAL_FUNCTION_ROW" => s::material_editor_function_row(),
+        "keyword_pill_colours(Red).dot" => s::keyword_pill_colours(Some(K::Red)).dot,
+        "keyword_pill_colours(Orange).dot" => s::keyword_pill_colours(Some(K::Orange)).dot,
+        "keyword_pill_colours(Yellow).dot" => s::keyword_pill_colours(Some(K::Yellow)).dot,
+        "keyword_pill_colours(Green).dot" => s::keyword_pill_colours(Some(K::Green)).dot,
+        "keyword_pill_colours(Teal).dot" => s::keyword_pill_colours(Some(K::Teal)).dot,
+        "keyword_pill_colours(Blue).dot" => s::keyword_pill_colours(Some(K::Blue)).dot,
+        "keyword_pill_colours(Purple).dot" => s::keyword_pill_colours(Some(K::Purple)).dot,
+        "keyword_pill_colours(Pink).dot" => s::keyword_pill_colours(Some(K::Pink)).dot,
+        "keyword_pill_colours(Grey).dot" => s::keyword_pill_colours(Some(K::Grey)).dot,
+        "bitmap_channel_colors(Red).fill" => s::bitmap_channel_colors(ButtonIcon::ChannelRed).0,
+        "bitmap_channel_colors(Red).border" => s::bitmap_channel_colors(ButtonIcon::ChannelRed).1,
+        "bitmap_channel_colors(Green).fill" => s::bitmap_channel_colors(ButtonIcon::ChannelGreen).0,
+        "bitmap_channel_colors(Green).border" => s::bitmap_channel_colors(ButtonIcon::ChannelGreen).1,
+        "bitmap_channel_colors(Blue).fill" => s::bitmap_channel_colors(ButtonIcon::ChannelBlue).0,
+        "bitmap_channel_colors(Blue).border" => s::bitmap_channel_colors(ButtonIcon::ChannelBlue).1,
+        "bitmap_channel_colors(Alpha).fill" => s::bitmap_channel_colors(ButtonIcon::ChannelAlpha).0,
+        "bitmap_channel_colors(Alpha).border" => s::bitmap_channel_colors(ButtonIcon::ChannelAlpha).1,
         other => panic!("no colour source named {other}"),
     }
 }
