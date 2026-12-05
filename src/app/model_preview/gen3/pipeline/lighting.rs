@@ -206,7 +206,7 @@ impl Gen3State {
                 self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, None);
             }
             self.shadow_mask = None;
-            self.pass_values = None;
+            self.pass_values.clear();
             game.after_opaque(
                 &mut Gen3Cx {
                     gl,

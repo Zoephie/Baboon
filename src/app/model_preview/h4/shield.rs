@@ -7,7 +7,6 @@
 //! `docs/h4-preview-research/shadow-camo-shields.md` §3.
 
 use crate::app::model_preview::load::TagReader;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use blam_tags::TagFile;
@@ -15,7 +14,7 @@ use blam_tags::TagFile;
 use super::super::common::fields::elements;
 use super::super::functions::FunctionValues;
 use super::super::gen3::shaders::{Gen3Pass, Gen3Texture};
-use super::super::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, shield_impact_path};
+use super::super::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, ShieldValues, shield_impact_path};
 use crate::app::model_preview::h4::materials::shaders::rewire_depth_fade;
 use crate::core::hlsl::emit::Stage;
 
@@ -43,7 +42,7 @@ impl H4Shield {
         time: f32,
         values: Option<&FunctionValues>,
         center: [f32; 3],
-    ) -> HashMap<&'static str, [f32; 4]> {
+    ) -> ShieldValues {
         let state = self
             .settings
             .state(damage, time, values)
@@ -174,12 +173,13 @@ mod tests {
         );
         // `shield_vitality` reads full: the edge glow's intensity is on it.
         let values = shield.values(1.0, 0.5, None, [0.0; 3]);
+        let (_, edge_glow) = values
+            .iter()
+            .find(|(name, _)| *name == "edge_glow")
+            .expect("the edge glow");
         assert!(
-            values["edge_glow"][..3]
-                .iter()
-                .any(|channel| *channel > 0.0),
-            "{:?}",
-            values["edge_glow"]
+            edge_glow[..3].iter().any(|channel| *channel > 0.0),
+            "{edge_glow:?}"
         );
     }
 }

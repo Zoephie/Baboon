@@ -310,11 +310,7 @@ impl Gen3State {
                     if let Some(value) = value {
                         set_value(gl, location.as_ref(), ty, &value);
                     }
-                    if let Some(value) = state
-                        .pass_values
-                        .as_ref()
-                        .and_then(|values| values.get(name.as_str()))
-                    {
+                    if let Some(value) = state.pass_values.get(name.as_str()) {
                         set_value(gl, location.as_ref(), ty, &Gen3Value::Floats(*value));
                     }
                     if let Some(value) = shield.and_then(|(_, settings)| settings.values.get(name))
@@ -507,7 +503,7 @@ impl Gen3State {
             self.copy_scene_behind(&drawing);
             self.blended_transparents(core, game, &drawing, blended, sprites);
             let mut bloom = self.camo(core, game, &drawing);
-            self.pass_values = None;
+            self.pass_values.clear();
             self.shield_impact(core, &*game, &drawing);
             game.shield(&mut Gen3Cx {
                 gl,

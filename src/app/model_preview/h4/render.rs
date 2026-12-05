@@ -176,11 +176,9 @@ impl Gen3Game for H4Game {
         if let Some(mask) = self.mask.take() {
             state.shadow_mask = Some(mask);
             let floor = [0.0, super::shadow::DIRECT_FLOOR, 0.0, 0.0];
-            state.pass_values = Some(
-                [("ps_bsp_lightmap_scale_constants", floor)]
-                    .into_iter()
-                    .collect(),
-            );
+            state
+                .pass_values
+                .set([("ps_bsp_lightmap_scale_constants", floor)]);
         }
     }
 
