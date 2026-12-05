@@ -220,6 +220,7 @@ fn prefs_from_value(value: &Value) -> GuiPrefs {
         .unwrap_or_default();
     let browser_sort = browser_sort_from_str(value.get("browser_sort").and_then(Value::as_str))
         .unwrap_or_default();
+    let terminal_open_games = terminal_open_games_from_value(value);
     let mut prefs = GuiPrefs {
         browser_mode,
         browser_sort,
@@ -466,8 +467,9 @@ fn prefs_from_value(value: &Value) -> GuiPrefs {
             .and_then(Value::as_str)
             .filter(|path| !path.trim().is_empty())
             .map(PathBuf::from),
-        terminal_open_games: terminal_open_games_from_value(value),
+        terminal_open_games: terminal_open_games.known,
         unusable_kit_entries: UnusableKitEntries {
+            terminal_games: terminal_open_games.unknown,
             profiles: entries_for_unsupported_games(
                 value
                     .get("editing_kit_profiles")
@@ -1089,7 +1091,12 @@ fn prefs_to_value(prefs: &GuiPrefs, first_run_complete: bool) -> Value {
         }).collect::<Vec<_>>(),
         "palette_last_dir": prefs.palette_last_dir.as_ref().map(|path| path.display().to_string()),
         "first_run_complete": first_run_complete,
-        "terminal_open_games": prefs.terminal_open_games,
+        "terminal_open_games": prefs
+            .terminal_open_games
+            .iter()
+            .map(|game| game.as_str().to_owned())
+            .chain(prefs.unusable_kit_entries.terminal_games.iter().cloned())
+            .collect::<Vec<_>>(),
     });
     value["model_preview_background"] = json!(prefs.model_preview_background.as_str());
     value["model_preview_snapshot_scale"] = json!(prefs.model_preview_snapshot_scale);
@@ -1136,17 +1143,27 @@ fn prefs_to_value(prefs: &GuiPrefs, first_run_complete: bool) -> Value {
     value
 }
 
-/// The game identifiers for which the terminal should auto-open.
-fn terminal_open_games_from_value(value: &Value) -> std::collections::BTreeSet<String> {
-    value
-        .get("terminal_open_games")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+/// `terminal_open_games`, parsed: the games this build knows, and the ids it
+/// does not, kept to be written back.
+struct TerminalOpenGames {
+    known: std::collections::BTreeSet<GameId>,
+    unknown: Vec<String>,
+}
+
+/// The games for which the terminal should auto-open.
+fn terminal_open_games_from_value(value: &Value) -> TerminalOpenGames {
+    let mut games = TerminalOpenGames { known: Default::default(), unknown: Vec::new() };
+    let ids = value.get("terminal_open_games").and_then(Value::as_array).into_iter().flatten();
+    for id in ids.filter_map(Value::as_str) {
+        match GameId::from_id(id) {
+            Some(game) => {
+                games.known.insert(game);
+            }
+            None if !games.unknown.iter().any(|kept| kept == id) => games.unknown.push(id.to_owned()),
+            None => {}
+        }
+    }
+    games
 }
 
 /// The browser view enums travel as strings in both `prefs.json` and
@@ -1747,7 +1764,7 @@ mod tests {
         assert_eq!(prefs.ek_folder_aliases.len(), 2);
         assert_eq!(prefs.editing_kit_favorites.len(), 2);
 
-        let encoded = prefs_to_value(&GuiPrefs { terminal_open_games: ["halo3_mcc".to_owned()].into(), ..prefs.clone() }, true);
+        let encoded = prefs_to_value(&GuiPrefs { terminal_open_games: [GameId::Halo3].into(), ..prefs.clone() }, true);
         let decoded = prefs_from_value(&encoded);
         let ids = |prefs: &GuiPrefs| {
             prefs
@@ -1956,6 +1973,21 @@ mod tests {
         assert!(!app.saved_prefs.expert_mode, "nothing was written");
     }
 
+    /// The terminal games read as `GameId`s, every game included, and an id
+    /// this build does not know is kept and written back rather than dropped.
+    #[test]
+    fn terminal_games_read_as_game_ids_and_keep_unknown_ones() {
+        let every: Vec<GameId> = GameId::ALL.into_iter().chain([GameId::Halo5]).collect();
+        let ids: Vec<&str> = every.iter().map(|game| game.as_str()).chain(["halo7_infinite"]).collect();
+        let prefs = prefs_from_value(&json!({ "terminal_open_games": ids }));
+        assert_eq!(prefs.terminal_open_games, every.iter().copied().collect());
+        assert_eq!(prefs.unusable_kit_entries.terminal_games, ["halo7_infinite"]);
+        let written = prefs_to_value(&prefs, true);
+        let again = prefs_from_value(&written);
+        assert_eq!(again.terminal_open_games, prefs.terminal_open_games);
+        assert_eq!(again.unusable_kit_entries.terminal_games, ["halo7_infinite"]);
+    }
+
     /// One read yields the preferences, the terminal games and the setup
     /// state, which startup used to read and parse three times over.
     #[test]
@@ -1965,7 +1997,7 @@ mod tests {
             r#"{"expert_mode": true, "terminal_open_games": ["halo3_mcc"], "first_run_complete": false, "editing_kit_profiles": []}"#.to_owned(),
         ))));
         assert!(stored.prefs.expert_mode);
-        assert_eq!(stored.prefs.terminal_open_games, ["halo3_mcc".to_owned()].into());
+        assert_eq!(stored.prefs.terminal_open_games, [GameId::Halo3].into());
         assert!(!stored.first_run_complete);
         assert!(!stored.writes_blocked && stored.notice.is_none());
         let none = stored_prefs_from_text(Ok(None));

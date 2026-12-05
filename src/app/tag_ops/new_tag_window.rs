@@ -70,7 +70,7 @@ fn path_name_field(
 fn group_picker(ui: &mut Ui, dialog: &mut NewTagDialog, width: f32) {
     let popup_id = ui.make_persistent_id("new_tag_group");
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    let game = GameId::from_id(&dialog.game);
+    let game = Some(dialog.game);
     let button = if let Some(group) = dialog.groups.get(dialog.selected_group) {
         egui::Button::image_and_text(
             tag_icon_image(ui.ctx(), tag_icon(Some(group.group_tag), game), 16.0)
@@ -180,16 +180,16 @@ impl Dialog for NewTagDialog {
                         ui.add_sized(Vec2::new(ui.available_width(), BUTTON_HEIGHT),
                             egui::Label::new("Halo: Campaign Evolved"));
                     } else {
-                        let before = self.game.clone();
+                        let before = self.game;
                         let games = crate::app::documents::saving::available_definition_games();
                         let (_, wheel_delta) = combo_box_with_scroll(
                             ui,
                             crate::app::ui_kit::ValueComboBox::from_id_salt("new_tag_game")
-                                .selected_text(&self.game)
+                                .selected_text(self.game.as_str())
                                 .width(ui.available_width()),
                             |ui| {
-                                for game in games {
-                                    ui.selectable_value(&mut self.game, game.clone(), game);
+                                for &game in games {
+                                    ui.selectable_value(&mut self.game, game, game.as_str());
                                 }
                             },
                         );
@@ -200,7 +200,7 @@ impl Dialog for NewTagDialog {
                                 .unwrap_or(0);
                             if let Some(next) = combo_scroll_next_index(current, games.len(), delta)
                             {
-                                self.game.clone_from(&games[next]);
+                                self.game = games[next];
                             }
                         }
                         if self.game != before {

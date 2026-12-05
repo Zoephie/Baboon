@@ -9,18 +9,20 @@ use std::{
 
 /// Loose kits pass their definitions root; other sources use bundled schemas.
 /// A failed load is retained as an error, never replaced by an empty rule table.
+/// `halo5` says the tag is a Halo 5 one, which reads [`GameId::Halo5`]'s
+/// folder when the source names no game.
 pub(crate) fn load(
     root: Option<&Path>,
     game: Option<GameId>,
     halo5: bool,
 ) -> Result<Arc<IndexTargets>, String> {
     let root = root.unwrap_or_else(|| crate::core::game_cache::bundled_definitions_root());
+    let game = game.or(halo5.then_some(GameId::Halo5));
     let path = match game {
         Some(game) => root.join(game.as_str()),
-        None if halo5 => root.join(crate::core::format::HALO5_DEFINITIONS),
         None => root.to_path_buf(),
     };
-    load_directory(&path, game.is_none() && !halo5)
+    load_directory(&path, game.is_none())
 }
 
 /// A loaded table, or a failed load and when the definitions it read last

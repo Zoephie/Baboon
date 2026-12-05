@@ -2,7 +2,8 @@
 
 use crate::core::game::{GameFacts, GameId};
 
-/// The banner for a game, or Halo CE's for a game id this build does not know.
+/// The banner for a game, or Halo CE's for a game id this build does not know
+/// or a game without banner artwork (Halo 5).
 pub(in crate::app) fn get_game_banner_bytes(game: Option<GameId>) -> &'static [u8] {
     let Some(game) = game else {
         return include_root_bytes!("assets/Game Icons/ce.png");
@@ -18,11 +19,13 @@ pub(in crate::app) fn get_game_banner_bytes(game: Option<GameId>) -> &'static [u
         GameId::CampaignEvolved => {
             include_root_bytes!("assets/Game Icons/campaignevolved.png")
         }
+        GameId::Halo5 => include_root_bytes!("assets/Game Icons/ce.png"),
     }
 }
 
 /// Compact engine emblems used by editing-kit links on the welcome screen.
 /// These intentionally remain separate from the larger game banner artwork.
+/// Halo 5 has no editing kit to link, and no emblem: it takes Halo CE's.
 pub(in crate::app) fn get_game_emblem_bytes(game: GameId) -> &'static [u8] {
     match game {
         GameId::HaloCe => include_root_bytes!("assets/Game Icons/emblems/h1.png"),
@@ -33,13 +36,14 @@ pub(in crate::app) fn get_game_emblem_bytes(game: GameId) -> &'static [u8] {
         GameId::HaloReach => include_root_bytes!("assets/Game Icons/emblems/hreach.png"),
         GameId::Halo4 => include_root_bytes!("assets/Game Icons/emblems/h4.png"),
         GameId::CampaignEvolved => include_root_bytes!("assets/Game Icons/emblems/campaignevolved.png"),
+        GameId::Halo5 => include_root_bytes!("assets/Game Icons/emblems/h1.png"),
     }
 }
 
 /// A game's tiny engine icon, drawn `size` points wide in the theme's text
 /// colour on its own disc: dark in dark themes, white in light ones. Halo 3:
 /// ODST keeps its green disc and white eyes; only its ring follows the
-/// theme. `None` for a game without one yet (Campaign Evolved).
+/// theme. `None` for a game without one yet (Campaign Evolved, Halo 5).
 pub(in crate::app) fn tiny_game_icon(
     ctx: &egui::Context,
     game: GameId,
@@ -53,7 +57,7 @@ pub(in crate::app) fn tiny_game_icon(
         GameId::Halo3Odst => ("odst", include_root_str!("assets/Game Icons/tiny/ODST.svg")),
         GameId::HaloReach => ("reach", include_root_str!("assets/Game Icons/tiny/Reach.svg")),
         GameId::Halo4 => ("h4", include_root_str!("assets/Game Icons/tiny/Halo 4.svg")),
-        GameId::CampaignEvolved => return None,
+        GameId::CampaignEvolved | GameId::Halo5 => return None,
     };
     // fixed: light themes draw a white disc, a different picture chosen by appearance
     let dark = super::style::is_dark_mode();

@@ -216,18 +216,15 @@ mod tests {
     #[test]
     fn copied_definitions_include_all_known_games() {
         let root = locate_definitions_root();
-        for game in [
-            "haloce_mcc",
-            "halo2_mcc",
-            "halo2amp_mcc",
-            "halo3_mcc",
-            "halo3odst_mcc",
-            "haloreach_mcc",
-            "halo4_mcc",
-            "halo5_guardians",
-        ] {
+        // Every game but Campaign Evolved (whose definitions the install's
+        // containers carry), and Halo 5, which is outside `GameId::ALL`.
+        for game in GameId::ALL
+            .into_iter()
+            .filter(|game| !game.is_campaign_evolved())
+            .chain([GameId::Halo5])
+        {
             assert!(
-                root.join(game).join("_meta.json").is_file(),
+                root.join(game.as_str()).join("_meta.json").is_file(),
                 "missing copied definitions for {game}"
             );
         }

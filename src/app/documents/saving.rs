@@ -317,8 +317,8 @@ fn clean_file_name(display_path: &str) -> String {
 /// [`crate::core::bundled::locate_definitions_root`] -- indeed that call is what this
 /// one used to repeat per frame on its way to the disk. It is borrowed rather
 /// than cloned for the same reason: the window lists it every frame.
-pub(in crate::app) fn available_definition_games() -> &'static [String] {
-    static GAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+pub(in crate::app) fn available_definition_games() -> &'static [GameId] {
+    static GAMES: std::sync::OnceLock<Vec<GameId>> = std::sync::OnceLock::new();
     GAMES.get_or_init(|| {
         note_definition_scan();
         available_definition_games_uncached()
@@ -342,24 +342,23 @@ fn note_definition_scan() {
     DEFINITION_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn available_definition_games_uncached() -> Vec<String> {
+/// The games whose definitions folder (one with a `_meta.json`) is on disk,
+/// by id, Halo 5's `halo5_guardians` included. A folder named for no game
+/// this build knows is left out: nothing could build a tag from it by id.
+fn available_definition_games_uncached() -> Vec<GameId> {
     let root = locate_definitions_root();
     let mut games = fs::read_dir(root)
         .ok()
         .into_iter()
         .flat_map(|entries| entries.flatten())
-        .filter_map(|entry| {
-            let path = entry.path();
-            path.join("_meta.json")
-                .is_file()
-                .then(|| entry.file_name().to_string_lossy().trim().to_owned())
-        })
-        .filter(|name| !name.is_empty())
+        .filter(|entry| entry.path().join("_meta.json").is_file())
+        .filter_map(|entry| GameId::from_id(entry.file_name().to_string_lossy().trim()))
         .collect::<Vec<_>>();
-    games.sort();
+    // By id, as the folders were listed.
+    games.sort_by_key(|game| game.as_str());
     games.dedup();
     if games.is_empty() {
-        games.push(GameId::Halo3.as_str().to_owned());
+        games.push(GameId::Halo3);
     }
     games
 }
@@ -1344,6 +1343,16 @@ mod tests {
                 .iter()
                 .any(|&index| source.all_entries[index].display_path == r"saved\cyborg.gbxmodel")
         }));
+    }
+
+    /// New Tag offers every game whose definitions are bundled, as a game:
+    /// Halo 5's folder is `GameId::Halo5`, not a string beside the others.
+    #[test]
+    fn new_tag_offers_each_bundled_definitions_folder_as_a_game() {
+        let games = available_definition_games_uncached();
+        assert!(games.contains(&GameId::Halo5), "{games:?}");
+        assert!(games.contains(&GameId::Halo3), "{games:?}");
+        assert!(games.windows(2).all(|pair| pair[0].as_str() < pair[1].as_str()), "sorted by id: {games:?}");
     }
 
     /// A new tag's extension is its game's name for the group. The cross-game

@@ -392,8 +392,9 @@ pub(in crate::app) struct GuiPrefs {
     pub(in crate::app) custom_color_swatches: Vec<Option<ColorPaletteSwatch>>,
     pub(in crate::app) palette_last_dir: Option<PathBuf>,
     /// The games whose kits open with the terminal showing. Ordered, so it
-    /// is written in the same order every time.
-    pub(in crate::app) terminal_open_games: std::collections::BTreeSet<String>,
+    /// is written in the same order every time. Ids this build does not know
+    /// are kept in [`UnusableKitEntries::terminal_games`].
+    pub(in crate::app) terminal_open_games: std::collections::BTreeSet<GameId>,
     /// Editing-kit profiles and folder aliases naming a game this build does
     /// not support (a newer Baboon's, or none at all), kept as they were read
     /// so saving preferences writes them back. They are never offered as kits.
@@ -494,6 +495,9 @@ impl Clone for GuiPrefs {
 pub(in crate::app) struct UnusableKitEntries {
     pub(in crate::app) profiles: Vec<serde_json::Value>,
     pub(in crate::app) aliases: Vec<serde_json::Value>,
+    /// `terminal_open_games` ids this build does not know, as read, written
+    /// back after the known ones.
+    pub(in crate::app) terminal_games: Vec<String>,
 }
 
 /// See [`GuiPrefs::unknown`].

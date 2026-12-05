@@ -207,7 +207,7 @@ impl Baboon {
     /// this game, and which keyword sidecar it uses. `kit_index` is the kit
     /// the source was installed in, not necessarily the focused one.
     fn apply_loaded_source_identity(&mut self, kit_index: usize, game: Option<GameId>) {
-        let terminal_open = game.is_some_and(|game| self.model.prefs.terminal_open_games.contains(game.as_str()));
+        let terminal_open = game.is_some_and(|game| self.model.prefs.terminal_open_games.contains(&game));
         let kit = &mut self.model.kits[kit_index];
         let view = &mut self.views[kit.id];
         view.terminal.work_dir = kit

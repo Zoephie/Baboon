@@ -17,7 +17,7 @@ fn root(var: &str) -> PathBuf {
 
 /// The environment variable naming `game`'s editing-kit `tags` folder, or
 /// `None` for a game without a standalone editing kit (Campaign Evolved's
-/// tags come from its install, [`ce_install`]).
+/// tags come from its install, [`ce_install`]; Halo 5 has none).
 pub(crate) fn kit_var(game: GameId) -> Option<&'static str> {
     match game {
         GameId::HaloCe => Some("BLAM_TEST_HCEEK"),
@@ -27,7 +27,7 @@ pub(crate) fn kit_var(game: GameId) -> Option<&'static str> {
         GameId::Halo3Odst => Some("BLAM_TEST_ODSTEK"),
         GameId::HaloReach => Some("BLAM_TEST_HREK"),
         GameId::Halo4 => Some("BLAM_TEST_H4EK"),
-        GameId::CampaignEvolved => None,
+        GameId::CampaignEvolved | GameId::Halo5 => None,
     }
 }
 

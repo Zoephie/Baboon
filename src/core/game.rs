@@ -13,7 +13,7 @@ pub(crate) trait GameFacts: Copy {
     /// The game's name as the UI shows it.
     fn display_name(self) -> &'static str;
     /// The editing kit's short name (`H3EK`), or `None` for a game without a
-    /// standalone editing kit (Campaign Evolved).
+    /// standalone editing kit (Campaign Evolved, Halo 5).
     fn kit_name(self) -> Option<&'static str>;
     /// The program an editing kit runs a scenario in, or `None` for a game
     /// without one.
@@ -48,6 +48,7 @@ impl GameFacts for GameId {
             GameId::HaloReach => "Halo: Reach",
             GameId::Halo4 => "Halo 4",
             GameId::CampaignEvolved => "Halo: Campaign Evolved",
+            GameId::Halo5 => "Halo 5: Guardians",
         }
     }
 
@@ -60,7 +61,7 @@ impl GameFacts for GameId {
             GameId::Halo3Odst => "H3ODSTEK",
             GameId::HaloReach => "HREK",
             GameId::Halo4 => "H4EK",
-            GameId::CampaignEvolved => return None,
+            GameId::CampaignEvolved | GameId::Halo5 => return None,
         })
     }
 
@@ -73,7 +74,7 @@ impl GameFacts for GameId {
             GameId::Halo3Odst => "atlas_tag_test.exe",
             GameId::HaloReach => "reach_tag_test.exe",
             GameId::Halo4 => "halo4_tag_test.exe",
-            GameId::CampaignEvolved => return None,
+            GameId::CampaignEvolved | GameId::Halo5 => return None,
         })
     }
 
@@ -115,12 +116,12 @@ impl GameFacts for GameId {
                 "monitor-strings",
             ],
             GameId::Halo4 => &["monitor-bitmaps", "monitor-strings"],
-            GameId::HaloCe | GameId::Halo2Amp | GameId::CampaignEvolved => &[],
+            GameId::HaloCe | GameId::Halo2Amp | GameId::CampaignEvolved | GameId::Halo5 => &[],
         }
     }
 
     fn has_script_docs(self) -> bool {
-        !self.is_campaign_evolved()
+        !matches!(self, GameId::CampaignEvolved | GameId::Halo5)
     }
 
     fn tools_take_folder_arguments(self) -> bool {

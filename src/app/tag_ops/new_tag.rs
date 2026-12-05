@@ -18,9 +18,7 @@ impl Baboon {
         let default_game = self
             .model.source()
             .and_then(|source| source.game)
-            .unwrap_or(GameId::Halo3)
-            .as_str()
-            .to_owned();
+            .unwrap_or(GameId::Halo3);
         let mut dialog = NewTagDialog {
             kit: self.model.active_kit_id(),
             game: default_game,
@@ -122,11 +120,7 @@ impl Baboon {
         // A Halo CE or Halo 2 kit takes the classic file, with the 64-byte
         // header its tool writes; `TagFile::new` makes the MCC container, which
         // that kit's Guerilla cannot load.
-        let classic = match dialog.game.as_str() {
-            "haloce_mcc" => Some(blam_tags::classic::ClassicEngine::HaloCe),
-            "halo2_mcc" => Some(blam_tags::classic::ClassicEngine::Halo2V4),
-            _ => None,
-        };
+        let classic = dialog.game.classic_engine();
         let created = match classic {
             Some(engine) => {
                 TagFile::new_classic(&group.schema_path, engine).map_err(|e| e.to_string())
@@ -136,7 +130,7 @@ impl Baboon {
         let tag = match created {
             Ok(mut tag) => {
                 if CONVERSION_PROFILES.contains(&dialog.game.as_str())
-                    && let Err(error) = apply_editing_kit_mcc_header(&mut tag, &dialog.game)
+                    && let Err(error) = apply_editing_kit_mcc_header(&mut tag, dialog.game.as_str())
                 {
                     dialog.error = Some(error);
                     return false;
@@ -870,7 +864,7 @@ impl NewTagDialog {
     /// Load the groups the selected game's schemas define, keeping the
     /// selection in range and clearing what depended on the old list.
     fn load_groups(&mut self) {
-        match load_new_tag_groups(&self.game) {
+        match load_new_tag_groups(self.game.as_str()) {
             Ok(groups) if groups.is_empty() => {
                 self.groups = groups;
                 self.selected_group = 0;
@@ -906,7 +900,7 @@ impl NewTagDialog {
         self.authorability = None;
         // Only Campaign Evolved has native classes standing behind its groups.
         // Everywhere else a new tag is a file, and there is nothing to refuse.
-        if self.game != GameId::CampaignEvolved.as_str() {
+        if self.game != GameId::CampaignEvolved {
             return;
         }
         let Some(group) = self
@@ -1557,7 +1551,7 @@ mod tests {
             let output = root.join(format!("objects/new/new.{group}"));
             {
                 let dialog = app.dialogs.get_mut::<NewTagDialog>().expect("open");
-                assert_eq!(dialog.game, game.as_str());
+                assert_eq!(dialog.game, game);
                 dialog.selected_group = dialog
                     .groups
                     .iter()

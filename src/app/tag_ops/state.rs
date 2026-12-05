@@ -53,7 +53,9 @@ pub(in crate::app) struct NewTagGroup {
 pub(in crate::app) struct NewTagDialog {
     /// Workspace the dialog was opened for.
     pub(in crate::app) kit: KitId,
-    pub(in crate::app) game: String,
+    /// The game whose definitions the new tag is built from: one of
+    /// [`available_definition_games`](crate::app::documents::saving::available_definition_games).
+    pub(in crate::app) game: GameId,
     pub(in crate::app) rel_path: String,
     pub(in crate::app) output_path: Option<PathBuf>,
     pub(in crate::app) groups: Vec<NewTagGroup>,
