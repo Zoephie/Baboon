@@ -2,7 +2,7 @@
 
 use super::super::super::dx9::passes::{
     DEFAULT_AMBIENT, DEFAULT_DIRECT_COLOR, DEFAULT_DIRECT_VECTOR, DEFAULT_INDIRECT_COLOR,
-    DEFAULT_INDIRECT_VECTOR, Dx9AnimatedRow, Dx9Animation, Dx9Cull, Dx9DrawPass, Dx9DrawTexture,
+    DEFAULT_INDIRECT_VECTOR, Dx9AnimatedRow, Dx9Animation, Dx9Cull, Dx9DrawPass, Dx9DrawTexture, Dx9TextureSource,
     Dx9RowForm, PASS_GLSL_VERSION, fill_components, identity_rows,
 };
 use super::passes::{
@@ -299,31 +299,27 @@ fn draw_textures(
                 }
                 _ => None,
             };
-            let normalization = matches!(
-                value,
-                Some(Dx9ParameterValue::Extern(name)) if name == VECTOR_NORMALIZATION
-            );
-            let texaccum = matches!(
-                value,
-                Some(Dx9ParameterValue::Extern(name)) if name == TEXACCUM_TARGET
-            );
-            let falloff = matches!(
-                value,
-                Some(Dx9ParameterValue::Extern(name)) if name == LIGHT_FALLOFF
-            );
-            let gel = matches!(value, Some(Dx9ParameterValue::Extern(name)) if name == LIGHT_GEL);
+            // The externs the renderer binds, each by its own name.
+            let source = match value {
+                Some(Dx9ParameterValue::Extern(name)) if name == VECTOR_NORMALIZATION => {
+                    Dx9TextureSource::Normalization
+                }
+                Some(Dx9ParameterValue::Extern(name)) if name == TEXACCUM_TARGET => {
+                    Dx9TextureSource::Texaccum
+                }
+                Some(Dx9ParameterValue::Extern(name)) if name == LIGHT_FALLOFF => {
+                    Dx9TextureSource::Falloff
+                }
+                Some(Dx9ParameterValue::Extern(name)) if name == LIGHT_GEL => Dx9TextureSource::Gel,
+                Some(Dx9ParameterValue::Extern(name)) if reads_frame_copy(name) => {
+                    Dx9TextureSource::FrameCopy
+                }
+                _ => Dx9TextureSource::Image(image),
+            };
             Dx9DrawTexture {
                 slot: sampler.slot,
                 kind: sampler.kind,
-                image,
-                normalization,
-                texaccum,
-                gel,
-                frame_copy: matches!(
-                    value,
-                    Some(Dx9ParameterValue::Extern(name)) if reads_frame_copy(name)
-                ),
-                falloff,
+                source,
             }
         })
         .collect()

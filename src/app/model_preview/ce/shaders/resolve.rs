@@ -3,7 +3,7 @@
 use super::{
     CeNumeric, ce_camo_pass, ce_model_passes, ce_transparent_passes, read_ce_camo_settings,
 };
-use super::super::super::dx9::passes::{Dx9DrawPass, Dx9Layer};
+use super::super::super::dx9::passes::{Dx9DrawPass, Dx9Layer, Dx9TextureSource};
 use super::super::super::materials::{
     DetailComposition, DetailFunction, MaterialTextures, ResolveCaches, SlotBitmap, TextureSlot,
     cached_bitmap, decode_image,
@@ -229,7 +229,7 @@ fn expand_ce_digits(
             );
             let mut pass = pass.clone();
             if let Some(first) = pass.textures.first_mut() {
-                first.image = image;
+                first.source = Dx9TextureSource::Image(image);
             }
             pass.numeric = Some(Arc::new(CeNumeric {
                 count,

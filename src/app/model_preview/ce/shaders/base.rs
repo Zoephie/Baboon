@@ -2,7 +2,7 @@
 
 use super::{
     DX9_TEXTURE_ROWS, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9Depth,
-    Dx9DrawPass, Dx9DrawTexture, Dx9VertexStage, Image, PASS_GLSL_VERSION, SamplerKind,
+    Dx9DrawPass, Dx9DrawTexture, Dx9TextureSource, Dx9VertexStage, Image, PASS_GLSL_VERSION, SamplerKind,
     TagReader, TranslatedFxShader, has_flag_in_any, translate_fx,
 };
 use blam_tags::TagStruct;
@@ -66,16 +66,7 @@ pub(super) const WHITE: u8 = 255;
 pub(super) const GREY: u8 = 128;
 
 pub(super) fn texture(slot: u32, kind: SamplerKind, image: Option<Arc<Image>>) -> Dx9DrawTexture {
-    Dx9DrawTexture {
-        slot,
-        kind,
-        image,
-        normalization: false,
-        texaccum: false,
-        frame_copy: false,
-        falloff: false,
-        gel: false,
-    }
+    Dx9DrawTexture::image(slot, kind, image)
 }
 
 pub(super) fn read_shader_source(
@@ -208,9 +199,11 @@ pub(super) fn plain_blend(source: Dx9BlendFactor, destination: Dx9BlendFactor) -
 }
 
 pub(super) fn normalization(slot: u32) -> Dx9DrawTexture {
-    let mut cube = texture(slot, SamplerKind::Cube, None);
-    cube.normalization = true;
-    cube
+    Dx9DrawTexture {
+        slot,
+        kind: SamplerKind::Cube,
+        source: Dx9TextureSource::Normalization,
+    }
 }
 
 /// A flat normal, as the default vector bitmap has it.

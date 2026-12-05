@@ -13,7 +13,7 @@ use super::super::common::image::Image;
 use super::super::dx9::passes::PassAnimation;
 use super::super::dx9::passes::{
     Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass,
-    Dx9DrawTexture, PASS_GLSL_VERSION,
+    Dx9DrawTexture, Dx9TextureSource, PASS_GLSL_VERSION,
 };
 use super::super::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
 use crate::app::model_preview::ce::blend::FramebufferBlend;
