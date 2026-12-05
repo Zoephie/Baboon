@@ -910,10 +910,9 @@ fn pane_has_focus(ui: &Ui) -> bool {
 /// The definitions a kit's tags are compared with: a loose kit's own, else
 /// the bundled ones.
 fn layout_definitions_root(kit: &Kit) -> Option<&Path> {
-    static BUNDLED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     Some(match &kit.source.as_ref()?.source {
         TagSource::LooseFolder { definitions_root, .. } => definitions_root.as_path(),
-        _ => BUNDLED.get_or_init(crate::core::bundled::locate_definitions_root).as_path(),
+        _ => crate::core::bundled::definitions_root(),
     })
 }
 

@@ -20,12 +20,17 @@ use std::path::{Path, PathBuf};
 /// [`definitions_missing_message`] tells the user to fix the install -- which is a
 /// restart, not a repaint.
 pub(crate) fn locate_definitions_root() -> PathBuf {
+    definitions_root().to_path_buf()
+}
+
+/// [`locate_definitions_root`], borrowed: for a caller that hands out a `&Path` and
+/// would otherwise keep a `OnceLock` copy of its own to borrow from.
+pub(crate) fn definitions_root() -> &'static Path {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
         note_probe();
         locate_definitions_root_uncached()
     })
-    .clone()
 }
 
 #[cfg(test)]
