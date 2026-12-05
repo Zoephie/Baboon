@@ -144,7 +144,7 @@ impl RenderCore {
             // The passes bind the light from it, here and in a later apply.
             self.dx9.shadow = Some(style);
             let size = style.map_size;
-            let state = PostScope::capture(gl);
+            let state = PostScope::capture(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             PassState::new()
                 .disable(glow::SCISSOR_TEST)
@@ -163,7 +163,7 @@ impl RenderCore {
             PassState::new()
                 .disable(glow::POLYGON_OFFSET_FILL)
                 .apply(gl);
-            state.restore(gl);
+            state.restore(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
             if !style.stencil_mask {
                 return true;
             }

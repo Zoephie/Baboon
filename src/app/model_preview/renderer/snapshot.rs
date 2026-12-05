@@ -64,6 +64,9 @@ pub(in crate::app::model_preview) fn paint_snapshot(
         return;
     }
     let gl = painter.gl();
+    // SAFETY: egui runs paint callbacks with its context current on this
+    // thread for the whole callback: the `gl` module's `# Safety` contract.
+    let current = unsafe { crate::app::model_preview::gl::current::CurrentGl::assume_current(gl) };
     let result = MODEL_GL_RENDERER.with(|cell| {
         let mut cached = cell.borrow_mut();
         cached_renderer(&mut cached, gl);
@@ -75,8 +78,7 @@ pub(in crate::app::model_preview) fn paint_snapshot(
         if let Some(panic) = failed.get(&request.frame.geometry_id) {
             return Err(format!("this model crashed while drawing, so it has no snapshot: {panic}"));
         }
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        let scope = unsafe { PostScope::capture(gl) };
+        let scope = PostScope::capture(current);
         let texture_of = |id| painter.texture(id);
         // The viewport's notes are kept aside, so what the snapshot's draws
         // note is the snapshot's own and goes back with its image.
@@ -94,7 +96,7 @@ pub(in crate::app::model_preview) fn paint_snapshot(
             // drawn as that tile.
             reset_tiling(&mut renderer.core);
             renderer.core.tile_view_scale = 1.0;
-            scope.restore(gl);
+            scope.restore(current);
             gl.use_program(None);
             gl.bind_vertex_array(None);
         }

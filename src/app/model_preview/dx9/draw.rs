@@ -485,7 +485,7 @@ impl RenderCore {
             return;
         }
         unsafe {
-            let state = PostScope::capture(gl);
+            let state = PostScope::capture(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
             let size = state.size();
             let wanted = (size, self.frame_texels);
             if self
@@ -530,7 +530,7 @@ impl RenderCore {
                 self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::Texaccum, None, own);
                 self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::LightAlbedo, None, own);
             }
-            state.restore(gl);
+            state.restore(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
         }
     }
 

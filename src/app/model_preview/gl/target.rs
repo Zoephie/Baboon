@@ -3,6 +3,8 @@
 
 use eframe::glow::{self, HasContext};
 
+use super::current::CurrentGl;
+
 /// How a target texture stores its texels: the internal format, and the
 /// format and type `tex_image_2d` is handed with no data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,14 +81,27 @@ enum Object {
 }
 
 /// Everything a constructor has made so far, deleted when it is dropped
-/// unless [`Made::keep`] says the whole set was built.
+/// unless [`Made::keep`] says the whole set was built. It holds the context
+/// as [`CurrentGl`], which its calls and its `Drop` go through.
 pub(in crate::app::model_preview) struct Made<'a> {
-    gl: &'a glow::Context,
+    gl: CurrentGl<'a>,
     objects: Vec<Object>,
 }
 
 impl<'a> Made<'a> {
+    /// A set for constructors in GL code whose own contract has `gl`'s
+    /// context current (each is an `unsafe fn` saying so), as every caller
+    /// is. Prefer [`Self::current`] where a [`CurrentGl`] is at hand.
     pub(in crate::app::model_preview) fn new(gl: &'a glow::Context) -> Self {
+        // SAFETY: a `Made` is only made inside GL code whose contract has the
+        // context current while it lives (the `gl` module's `# Safety`
+        // contract), and every method that draws on it is `unsafe` with that
+        // contract; its `Drop` relied on the same before it held this.
+        Self::current(unsafe { CurrentGl::assume_current(gl) })
+    }
+
+    /// A set on a context known current.
+    pub(in crate::app::model_preview) fn current(gl: CurrentGl<'a>) -> Self {
         Self {
             gl,
             objects: Vec::new(),
@@ -106,34 +121,20 @@ impl<'a> Made<'a> {
         sampling: Sampling,
     ) -> Option<glow::NativeTexture> {
         let gl = self.gl;
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe {
-            let texture = gl.create_texture().ok()?;
-            self.objects.push(Object::Texture(texture));
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            let empty = glow::PixelUnpackData::Slice(None);
-            gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                texels.internal as i32,
-                size[0],
-                size[1],
-                0,
-                texels.format,
-                texels.kind,
-                empty,
-            );
-            for name in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, name, sampling.filter as i32);
-            }
-            if sampling.clamp {
-                for name in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
-                    gl.tex_parameter_i32(glow::TEXTURE_2D, name, glow::CLAMP_TO_EDGE as i32);
-                }
-            }
-            gl.bind_texture(glow::TEXTURE_2D, None);
-            Some(texture)
+        let texture = gl.create_texture()?;
+        self.objects.push(Object::Texture(texture));
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.tex_image_2d_empty(glow::TEXTURE_2D, texels.internal, size, texels.format, texels.kind);
+        for name in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, name, sampling.filter as i32);
         }
+        if sampling.clamp {
+            for name in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, name, glow::CLAMP_TO_EDGE as i32);
+            }
+        }
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        Some(texture)
     }
 
     /// A renderbuffer of `size` stored as `format`. Leaves none bound.
@@ -147,15 +148,12 @@ impl<'a> Made<'a> {
         format: u32,
     ) -> Option<glow::NativeRenderbuffer> {
         let gl = self.gl;
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe {
-            let renderbuffer = gl.create_renderbuffer().ok()?;
-            self.objects.push(Object::Renderbuffer(renderbuffer));
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(renderbuffer));
-            gl.renderbuffer_storage(glow::RENDERBUFFER, format, size[0], size[1]);
-            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-            Some(renderbuffer)
-        }
+        let renderbuffer = gl.create_renderbuffer()?;
+        self.objects.push(Object::Renderbuffer(renderbuffer));
+        gl.bind_renderbuffer(Some(renderbuffer));
+        gl.renderbuffer_storage(format, size);
+        gl.bind_renderbuffer(None);
+        Some(renderbuffer)
     }
 
     /// A framebuffer with each of `textures` at its attachment, left bound.
@@ -168,22 +166,13 @@ impl<'a> Made<'a> {
         textures: &[(u32, glow::NativeTexture)],
     ) -> Option<glow::NativeFramebuffer> {
         let gl = self.gl;
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        unsafe {
-            let framebuffer = gl.create_framebuffer().ok()?;
-            self.objects.push(Object::Framebuffer(framebuffer));
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            for (attachment, texture) in textures {
-                gl.framebuffer_texture_2d(
-                    glow::FRAMEBUFFER,
-                    *attachment,
-                    glow::TEXTURE_2D,
-                    Some(*texture),
-                    0,
-                );
-            }
-            Some(framebuffer)
+        let framebuffer = gl.create_framebuffer()?;
+        self.objects.push(Object::Framebuffer(framebuffer));
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+        for (attachment, texture) in textures {
+            gl.attach_texture_2d(*attachment, *texture);
         }
+        Some(framebuffer)
     }
 
     /// A [`ColorTarget`] of `size`.
@@ -250,11 +239,9 @@ impl<'a> Made<'a> {
         &self,
         framebuffers: &[glow::NativeFramebuffer],
     ) -> bool {
-        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-        framebuffers.iter().all(|framebuffer| unsafe {
-            self.gl
-                .bind_framebuffer(glow::FRAMEBUFFER, Some(*framebuffer));
-            self.gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE
+        framebuffers.iter().all(|framebuffer| {
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(*framebuffer));
+            self.gl.framebuffer_complete()
         })
     }
 
@@ -266,14 +253,12 @@ impl<'a> Made<'a> {
 
 impl Drop for Made<'_> {
     fn drop(&mut self) {
+        // The context is current: `self.gl` carries it, unwinding included.
         for object in self.objects.drain(..).rev() {
-            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
-            unsafe {
-                match object {
-                    Object::Texture(texture) => self.gl.delete_texture(texture),
-                    Object::Framebuffer(framebuffer) => self.gl.delete_framebuffer(framebuffer),
-                    Object::Renderbuffer(renderbuffer) => self.gl.delete_renderbuffer(renderbuffer),
-                }
+            match object {
+                Object::Texture(texture) => self.gl.delete_texture(texture),
+                Object::Framebuffer(framebuffer) => self.gl.delete_framebuffer(framebuffer),
+                Object::Renderbuffer(renderbuffer) => self.gl.delete_renderbuffer(renderbuffer),
             }
         }
     }

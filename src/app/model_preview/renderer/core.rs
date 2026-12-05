@@ -761,7 +761,7 @@ impl RenderCore {
         }
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let state = PostScope::capture(gl);
+            let state = PostScope::capture(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
             let size = state.size();
             let texels = self.frame_texels;
             let fits = |scene: &SceneTarget| scene.size == size && scene.texels == texels;
@@ -780,7 +780,7 @@ impl RenderCore {
                 }
             }
             let Some(scene) = &self.scene else {
-                state.restore(gl);
+                state.restore(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
                 return None;
             };
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(scene.framebuffer));
@@ -848,7 +848,7 @@ impl RenderCore {
                 glow::COLOR_BUFFER_BIT,
                 glow::NEAREST,
             );
-            state.restore(gl);
+            state.restore(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl));
         }
     }
 
