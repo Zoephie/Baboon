@@ -3,6 +3,7 @@
 //! build, and applying the result to the status line and status bar.
 
 use super::*;
+use std::process::Command;
 
 impl Baboon {
     /// Applies `WorkerMessage::UpdateCheckFinished` to the application status.

@@ -3,6 +3,7 @@
 //! a tag, and refreshing the tree.
 
 use super::*;
+use std::process::Command;
 use crate::app::export::ExtractKind;
 
 /// The title of a folder pane showing `rel`: its folder name, or "tags" for
