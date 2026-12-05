@@ -221,10 +221,15 @@ pub(in crate::app::model_preview) fn dx9_passes_done_state(
         .active_texture(TextureUnit(0))
 }
 
-/// Where a batch sorts from. The game keys a part by the depth of its rigid
-/// node, and a skinned part by node 0, so skinned parts keep their order among
-/// themselves: they all share one point here, and the sort is stable.
-pub(in crate::app::model_preview) fn sort_points(preview: &RenderModelPreview) -> Vec<[f32; 3]> {
+/// Where a batch sorts from, in the rest pose, and the node that carries it:
+/// a rigid part (every vertex on one node, unblended) from its vertices'
+/// centre, carried by that node as the model animates; a skinned part from
+/// the whole model's centre, carried by none, so skinned parts all share one
+/// point and keep their order among themselves (the sort is stable).
+/// [`draw_order`] poses each by the frame's bones.
+pub(in crate::app::model_preview) fn sort_points(
+    preview: &RenderModelPreview,
+) -> Vec<([f32; 3], Option<usize>)> {
     let center = preview.vertices.iter().fold([0.0f32; 3], |sum, vertex| {
         std::array::from_fn(|axis| sum[axis] + vertex.position[axis])
     });
@@ -245,7 +250,7 @@ pub(in crate::app::model_preview) fn sort_points(preview: &RenderModelPreview) -
                 })
             });
             if !rigid || indices.is_empty() {
-                return center;
+                return (center, None);
             }
             let sum = indices
                 .iter()
@@ -253,19 +258,39 @@ pub(in crate::app::model_preview) fn sort_points(preview: &RenderModelPreview) -
                 .fold([0.0f32; 3], |sum, vertex| {
                     std::array::from_fn(|axis| sum[axis] + vertex.position[axis])
                 });
-            sum.map(|sum| sum / indices.len() as f32)
+            let node = indices
+                .first()
+                .and_then(vertex)
+                .map(|first| first.node_indices[0].max(0.0) as usize);
+            (sum.map(|sum| sum / indices.len() as f32), node)
         })
         .collect()
+}
+
+/// A [`sort_points`] point where `bones` pose it: a rigid part's moved with
+/// its node, as the CE sort poses its own (`ce::draw::transparents`); a
+/// skinned part's, or any without bones, as it rests.
+pub(in crate::app::model_preview) fn posed_sort_point(
+    (point, node): ([f32; 3], Option<usize>),
+    bones: Option<&[[f32; 4]]>,
+) -> [f32; 3] {
+    match node {
+        Some(node) => crate::app::model_preview::common::view::posed_on(node, point, [0.0; 3], bones).0,
+        None => point,
+    }
 }
 
 /// Visible batches farthest first; the eye looks along +Y in view space.
 pub(in crate::app::model_preview) fn draw_order(
     frame: &ModelGpuFrame,
-    points: &[[f32; 3]],
+    points: &[([f32; 3], Option<usize>)],
 ) -> Vec<usize> {
     let camera = &frame.camera;
+    let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
     let depth = |index: usize| {
-        let point = points.get(index).copied().unwrap_or(camera.center);
+        let point = points
+            .get(index)
+            .map_or(camera.center, |&point| posed_sort_point(point, bones));
         let offset = std::array::from_fn(|axis| point[axis] - camera.center[axis]);
         rotate_view_vector(camera.yaw, camera.pitch, offset)[1]
     };

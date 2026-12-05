@@ -198,7 +198,7 @@ pub(in crate::app::model_preview) struct ModelGpuSlot {
     /// the slot follows.
     pub(in crate::app::model_preview) uploads: u64,
     /// Per batch, where its transparent passes sort from.
-    pub(in crate::app::model_preview) sort_points: Vec<[f32; 3]>,
+    pub(in crate::app::model_preview) sort_points: Vec<([f32; 3], Option<usize>)>,
     /// The vertices [`Self::rewrite_vertices`] sends, kept so a moving
     /// sheet does not allocate them every frame.
     cloth_vertices: Vec<RenderModelPreviewVertex>,
