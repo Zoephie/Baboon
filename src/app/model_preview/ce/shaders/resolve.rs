@@ -8,6 +8,7 @@ use super::super::super::materials::{
     DetailComposition, DetailFunction, MaterialTextures, ResolveCaches, SlotBitmap, TextureSlot,
     cached_bitmap, decode_image,
 };
+use super::super::super::common::image::Image;
 use super::super::super::{TagFile, TagReader};
 use crate::core::shader_translate::SamplerKind;
 use crate::app::model_preview::common::fields::scale_or_one;
@@ -126,13 +127,7 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
     let mut common = caches.ce.model_common.take();
     let mut bitmap = |path: &str, kind: SamplerKind| {
         let image = ce_image_index(reader, path, permutation, &mut caches.ce.image_counts);
-        let key = (path.to_owned(), kind, image);
-        if let Some(cached) = caches.dx9_images.get(&key) {
-            return cached.clone();
-        }
-        let decoded = decode_image(reader, path, kind, image).map(Arc::new);
-        caches.dx9_images.insert(key, decoded.clone());
-        decoded
+        cached_dx9_image(reader, &mut caches.dx9_images, path, kind, image)
     };
     // Without the kit's shader source the material draws as with Game
     // Shaders off: no texture animation, nothing reading its functions. Said
@@ -213,32 +208,16 @@ fn expand_ce_digits(
             expanded.push(pass);
             continue;
         };
-        // `ce_image_index` wraps at the count, so this is the count itself.
-        let count = caches
-            .ce
-            .image_counts
-            .get(&numeric.map)
-            .copied()
-            .unwrap_or_else(|| {
-                reader
-                    .load(&numeric.map, "bitmap", *b"bitm")
-                    .ok()
-                    .and_then(|tag| {
-                        blam_tags::bitmap::Bitmap::new(&tag)
-                            .ok()
-                            .map(|bitmap| bitmap.len())
-                    })
-                    .unwrap_or(1)
-            });
+        // A bitmap with no images makes no digit passes.
+        let count = ce_bitmap_count(reader, &numeric.map, &mut caches.ce.image_counts);
         for digit in 0..count {
-            let key = (numeric.map.clone(), SamplerKind::Texture2D, digit);
-            let image = caches
-                .dx9_images
-                .entry(key)
-                .or_insert_with(|| {
-                    decode_image(reader, &numeric.map, SamplerKind::Texture2D, digit).map(Arc::new)
-                })
-                .clone();
+            let image = cached_dx9_image(
+                reader,
+                &mut caches.dx9_images,
+                &numeric.map,
+                SamplerKind::Texture2D,
+                digit,
+            );
             let mut pass = pass.clone();
             if let Some(first) = pass.textures.first_mut() {
                 first.image = image;
@@ -266,7 +245,13 @@ fn ce_image_index(
     if permutation == 0 {
         return 0;
     }
-    let count = *counts.entry(path.to_owned()).or_insert_with(|| {
+    permutation % ce_bitmap_count(reader, path, counts).max(1)
+}
+
+/// How many images the bitmap at `path` holds, read once into `counts`; 1
+/// for one that won't load.
+fn ce_bitmap_count(reader: &TagReader, path: &str, counts: &mut HashMap<String, usize>) -> usize {
+    *counts.entry(path.to_owned()).or_insert_with(|| {
         reader
             .load(path, "bitmap", *b"bitm")
             .ok()
@@ -276,8 +261,22 @@ fn ce_image_index(
                     .map(|bitmap| bitmap.len())
             })
             .unwrap_or(1)
-    });
-    permutation % count.max(1)
+    })
+}
+
+/// Image `index` of the bitmap at `path`, decoded in `kind`'s shape once into
+/// `images`.
+fn cached_dx9_image(
+    reader: &TagReader,
+    images: &mut HashMap<(String, SamplerKind, usize), Option<Arc<Image>>>,
+    path: &str,
+    kind: SamplerKind,
+    index: usize,
+) -> Option<Arc<Image>> {
+    images
+        .entry((path.to_owned(), kind, index))
+        .or_insert_with(|| decode_image(reader, path, kind, index).map(Arc::new))
+        .clone()
 }
 
 /// A `shader_model`'s map scales, each 0 read as 1 ([`scale_or_one`]):
@@ -298,5 +297,53 @@ impl SosoScales {
             detail: scale_or_one(root.read_real("detail map scale")),
             detail_v: scale_or_one(root.read_real("detail map v-scale")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::super::dx9::passes::{Dx9Compare, Dx9Depth};
+    use super::super::super::super::dx9::stage::Dx9VertexStage;
+    use super::*;
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::core::game::GameId;
+
+    /// With `BLAM_TEST_HCEEK`: a numeric pass splits into a pass per image
+    /// of its bitmap, and keeps the bitmap's count, so the next resolve of
+    /// a numeric shader reads no tag for it. It used to load the bitmap
+    /// again on every resolve.
+    #[test]
+    fn a_numeric_pass_keeps_its_bitmaps_count() {
+        let Some(source) = kit_source(GameId::HaloCe) else {
+            return;
+        };
+        let reader = TagReader::new(&source);
+        let map = "weapons\\assault rifle\\fp\\bitmaps\\numbers_plate".to_owned();
+        let mut pass = Dx9DrawPass::new(
+            Dx9VertexStage::CeTransparent,
+            String::new(),
+            Dx9Depth {
+                compare: Some(Dx9Compare::LessOrEqual),
+                write: false,
+            },
+        );
+        pass.numeric = Some(Arc::new(CeNumeric {
+            map: map.clone(),
+            count: 0,
+            limit: 0,
+            digit: 0,
+            place: 0,
+            timer: false,
+        }));
+        let mut caches = ResolveCaches::default();
+        let expanded = expand_ce_digits(&reader, vec![pass], 0, &mut caches);
+        let count = caches.ce.image_counts.get(&map).copied();
+        assert!(count.is_some_and(|count| count > 1), "{count:?}");
+        assert_eq!(Some(expanded.len()), count, "a pass per digit");
+        assert!(
+            (0..expanded.len())
+                .all(|digit| caches.dx9_images.contains_key(&(map.clone(), SamplerKind::Texture2D, digit))),
+            "each digit's image is kept"
+        );
     }
 }
