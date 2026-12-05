@@ -13,18 +13,6 @@ pub(in crate::app) const COMMON_FUNCTION_INPUTS: [&str; 7] = [
     "distance to camera",
 ];
 
-pub(in crate::app) const OUTPUT_TYPE_OPTIONS: [(i32, &str); 9] = [
-    (0, "value"),
-    (1, "color"),
-    (2, "scale uniform"),
-    (3, "scale x"),
-    (4, "scale y"),
-    (5, "translation x"),
-    (6, "translation y"),
-    (7, "frame index"),
-    (8, "alpha"),
-];
-
 pub(in crate::app) const COLOR_GRAPH_OPTIONS: [(ColorGraphType, &str); 5] = [
     (ColorGraphType::Scalar, "scalar"),
     (ColorGraphType::OneColor, "1-color"),

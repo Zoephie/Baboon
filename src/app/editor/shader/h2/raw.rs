@@ -238,9 +238,7 @@ pub(super) fn h2_function_view_from_animation_property(
     view.range_name = animation_property
         .read_string_id("range name")
         .unwrap_or_default();
-    view.output_index = animation_property
-        .read_int_any("type")
-        .and_then(|value| i32::try_from(value).ok());
+    view.output = animation_type.map(FunctionOutput::Halo2);
     view.time_period_in_seconds = animation_property
         .read_real("time period")
         .or_else(|| animation_property.read_real("time period in seconds"))

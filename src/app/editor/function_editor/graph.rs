@@ -1264,6 +1264,17 @@ pub(in crate::app) struct FunctionEditPaths {
     pub(in crate::app) block_index: usize,
 }
 
+/// What a function drives, named by the enum of the block it came from: a
+/// render method's animated parameter, a material's function parameter, or
+/// a Halo 2 shader's animation property. Their indices mean different
+/// things, so they are never compared across sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum FunctionOutput {
+    RenderMethod(blam_tags::render_method::RenderMethodAnimatedParameterType),
+    Material(blam_tags::material::MaterialFunctionType),
+    Halo2(blam_tags::render_method::Halo2ShaderAnimationType),
+}
+
 #[derive(Clone)]
 /// Decoded function plus optional exact write-back information.
 /// A missing `edit` target is intentionally read-only; callers must not guess a
@@ -1275,10 +1286,9 @@ pub(in crate::app) struct FunctionView {
     pub(in crate::app) function_inputs: Option<std::sync::Arc<blam_tags::string_editor::Menu>>,
     pub(in crate::app) input_name: String,
     pub(in crate::app) range_name: String,
-    /// Output enum index (`RenderMethodAnimatedParameterType`), when the
-    /// view came from an animated parameter. Preserves the shader row's
-    /// output assignment when writing the function back.
-    pub(in crate::app) output_index: Option<i32>,
+    /// What the function drives, when the view came from an animated
+    /// parameter, in its own block's enum. Nothing edits it yet.
+    pub(in crate::app) output: Option<FunctionOutput>,
     pub(in crate::app) time_period_in_seconds: f32,
     /// Tag write targets. `None` when the function has no resolvable
     /// path (material parameter blocks, template summaries) → the editor

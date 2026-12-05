@@ -202,7 +202,7 @@ fn h2_shader_template_reference_for_test(tag: &TagFile) -> Option<String> {
 
 struct H2FunctionEditSummary {
     bytes: Vec<u8>,
-    output_index: Option<i32>,
+    output: Option<FunctionOutput>,
     input_name: String,
     range_name: String,
     time_period: f32,
@@ -232,7 +232,7 @@ fn first_h2_function_edit_summary(
         };
         return Some(H2FunctionEditSummary {
             bytes: view.function.to_bytes(),
-            output_index: view.output_index,
+            output: view.output,
             input_name: view.input_name.clone(),
             range_name: view.range_name.clone(),
             time_period: view.time_period_in_seconds,
@@ -2087,7 +2087,10 @@ fn h2ek_shader_function_row_exposes_byte_block_and_wrapper_paths() {
     let summary = first_h2_function_edit_summary(&model).expect("function row");
 
     assert_eq!(summary.bytes, bytes);
-    assert_eq!(summary.output_index, Some(8));
+    assert_eq!(
+        summary.output,
+        Some(FunctionOutput::Halo2(Halo2ShaderAnimationType::BitmapRotationAxisX))
+    );
     assert_eq!(summary.input_name, "time");
     assert_eq!(summary.range_name, "random");
     assert_eq!(summary.time_period, 2.5);
