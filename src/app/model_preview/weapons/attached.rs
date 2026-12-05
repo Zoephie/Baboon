@@ -4,7 +4,9 @@
 use super::super::common::fields::{elements, has_flag};
 use super::super::functions::{change_colors_for, read_change_colors};
 use super::super::load::LoadCx;
-use super::super::load::{merge_attached, read_attached_features, read_extension_weapon_features};
+use super::super::load::{
+    AttachedVariant, merge_attached, read_attached_features, read_extension_weapon_features,
+};
 use super::super::{RenderModelPreview, RenderModelPreviewMarker, TagReader};
 use crate::app::model_preview::animation::ik::weapon::attached_marker_frame;
 use crate::app::model_preview::common::marker::MarkerFrame;
@@ -54,7 +56,9 @@ pub(in crate::app::model_preview) fn fold_attached(
         name: Some(name),
     };
     read_attached_features(&cx, &attached, preview);
-    merge_attached(preview, attached, parent, child, owner, name);
+    let takes_all = reader.rules().none_instance_takes_all;
+    let chosen = AttachedVariant::read(model, variant, &attached.instances.names, takes_all);
+    merge_attached(preview, attached, parent, child, owner, name, Some(&chosen));
     // Its functions and change colors are Game Shaders' alone
     // (`TagReader::game_shaders`): without, it has none, as the opened
     // object has none.
