@@ -110,8 +110,10 @@ pub(in crate::app::model_preview) type TextureOf<'a> = dyn Fn(egui::TextureId) -
 
 /// The snapshot: its bloom built once from the whole picture at the
 /// viewport's size, then each tile (one, unless the image is larger than the
-/// GPU draws at once) drawn on black and white, its helpers over it, matted,
-/// and put in its place.
+/// GPU draws at once) drawn on black and white, matted, and put in its
+/// place. One tile has its helpers over it; tiles draw theirs in a pass of
+/// their own, left with the zoom for the clipboard's worker
+/// ([`SnapshotImage::finished`]).
 ///
 /// # Safety
 ///
@@ -164,6 +166,7 @@ pub(in crate::app::model_preview) unsafe fn draw_snapshot_in_tiles(
                 target: &target,
                 background: 0.0,
                 window: WHOLE_PICTURE,
+                layers: TileLayers::Model,
             };
             draw_on(gl, texture_of, renderer, request, &request.frame, onto);
             target.delete(gl);
@@ -176,25 +179,88 @@ pub(in crate::app::model_preview) unsafe fn draw_snapshot_in_tiles(
             return Err(format!("there is not the memory for a {width} × {height} snapshot"));
         }
         rgba.resize(bytes, 0u8);
-        for tile in &tiles {
-            let drawn = draw_tile(gl, texture_of, renderer, request, tile);
-            let tile_image = match drawn {
-                Ok(image) => image,
-                Err(error) => {
+        // One tile draws everything, its composite zooming the model under
+        // the helpers as the viewport does. Tiles leave the zoom for the
+        // whole image, so they draw the model alone and the helpers on their
+        // own, which go over it once it is zoomed (`TiledFinish`).
+        let tiled = tiles.len() > 1;
+        let model = if tiled { TileLayers::Model } else { TileLayers::Both };
+        if let Err(error) = draw_tiles(gl, texture_of, renderer, request, &tiles, model, &mut rgba) {
+            reset_tiling(&mut renderer.core);
+            return Err(error);
+        }
+        let view_scale = renderer.core.tile_view_scale;
+        let mut finish = None;
+        if tiled {
+            let helpers = if has_meshes(&request.helpers) {
+                let mut helpers = Vec::new();
+                if helpers.try_reserve_exact(bytes).is_err() {
+                    reset_tiling(&mut renderer.core);
+                    return Err(format!("there is not the memory for a {width} × {height} snapshot's helpers"));
+                }
+                helpers.resize(bytes, 0u8);
+                let drawn = draw_tiles(gl, texture_of, renderer, request, &tiles, TileLayers::Helpers, &mut helpers);
+                if let Err(error) = drawn {
                     reset_tiling(&mut renderer.core);
                     return Err(error);
                 }
+                Some(helpers)
+            } else {
+                None
             };
-            place_tile(&mut rgba, request.size, tile, &tile_image);
+            finish = Some(crate::app::model_preview::snapshot::TiledFinish { view_scale, helpers });
         }
-        let view_scale = renderer.core.tile_view_scale;
         reset_tiling(&mut renderer.core);
-        let mut image = SnapshotImage { width: width as usize, height: height as usize, rgba };
-        if tiles.len() > 1 && (view_scale - 1.0).abs() > 1e-4 {
-            image = crate::app::model_preview::snapshot::zoom_about_centre(&image, view_scale);
-        }
-        Ok(image)
+        Ok(SnapshotImage { width: width as usize, height: height as usize, rgba, finish })
     }
+}
+
+/// What a tile draws: the frame, the helpers over it, or both.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TileLayers {
+    Both,
+    Model,
+    Helpers,
+}
+
+impl TileLayers {
+    fn model(self) -> bool {
+        self != Self::Helpers
+    }
+
+    fn helpers(self) -> bool {
+        self != Self::Model
+    }
+}
+
+/// Whether `helpers` has anything to draw.
+fn has_meshes(helpers: &[egui::ClippedPrimitive]) -> bool {
+    helpers.iter().any(|primitive| match &primitive.primitive {
+        egui::epaint::Primitive::Mesh(mesh) => !mesh.indices.is_empty(),
+        _ => false,
+    })
+}
+
+/// `layers` of every tile, each matted and put in its place in `rgba`.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+unsafe fn draw_tiles(
+    gl: &glow::Context,
+    texture_of: &TextureOf<'_>,
+    renderer: &mut ModelGlRenderer,
+    request: &SnapshotRequest,
+    tiles: &[SnapshotTile],
+    layers: TileLayers,
+    rgba: &mut [u8],
+) -> Result<(), String> {
+    for tile in tiles {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        let tile_image = unsafe { draw_tile(gl, texture_of, renderer, request, tile, layers) }?;
+        place_tile(rgba, request.size, tile, &tile_image);
+    }
+    Ok(())
 }
 
 /// What tiling changed, back as a plain draw leaves it.
@@ -271,6 +337,7 @@ unsafe fn draw_tile(
     renderer: &mut ModelGlRenderer,
     request: &SnapshotRequest,
     tile: &SnapshotTile,
+    layers: TileLayers,
 ) -> Result<SnapshotImage, String> {
     let [width, height] = request.size.map(|side| side as f32);
     let [x, y, w, h] = tile.drawn;
@@ -298,6 +365,7 @@ unsafe fn draw_tile(
                 target,
                 background,
                 window,
+                layers,
             };
             draw_on(gl, texture_of, renderer, request, &frame, onto);
         }
@@ -333,11 +401,12 @@ struct SnapshotTarget<'a> {
     target: &'a SceneTarget,
     background: f32,
     window: [f32; 4],
+    layers: TileLayers,
 }
 
 /// `frame` on `onto.background` into `onto.target`, without the grid or the
 /// Material Editor's hover, then the helpers over it, seen through
-/// `onto.window` of the picture.
+/// `onto.window` of the picture; of the two, what `onto.layers` names.
 ///
 /// # Safety
 ///
@@ -354,6 +423,7 @@ unsafe fn draw_on(
         target,
         background,
         window,
+        layers,
     } = onto;
     let [width, height] = target.size;
     let mut frame = frame.clone();
@@ -374,13 +444,17 @@ unsafe fn draw_on(
         gl.clear_depth_f32(1.0);
         gl.clear_stencil(0);
         gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
-        renderer.core.frame_texels = Texels::RGBA16F;
-        renderer.paint(gl, &frame);
-        renderer.core.frame_texels = Texels::RGBA8;
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
-        gl.viewport(0, 0, width, height);
-        gl.disable(glow::SCISSOR_TEST);
-        draw_helpers(gl, texture_of, &request.helpers, request.points, window);
+        if layers.model() {
+            renderer.core.frame_texels = Texels::RGBA16F;
+            renderer.paint(gl, &frame);
+            renderer.core.frame_texels = Texels::RGBA8;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
+            gl.viewport(0, 0, width, height);
+            gl.disable(glow::SCISSOR_TEST);
+        }
+        if layers.helpers() {
+            draw_helpers(gl, texture_of, &request.helpers, request.points, window);
+        }
     }
 }
 
@@ -543,7 +617,7 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
             glow::PixelPackData::Slice(Some(&mut rgba)),
         );
         release(target);
-        Ok(SnapshotImage { width: width as usize, height: height as usize, rgba })
+        Ok(SnapshotImage { width: width as usize, height: height as usize, rgba, finish: None })
     }
 }
 
@@ -572,6 +646,7 @@ pub(in crate::app::model_preview) unsafe fn draw_floats(
             target: &target,
             background,
             window: WHOLE_PICTURE,
+            layers: TileLayers::Both,
         };
         draw_on(gl, &|_| None, renderer, &request, frame, onto);
         renderer.core.held_bloom = false;
