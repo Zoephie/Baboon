@@ -83,10 +83,11 @@ struct ContainerRenameWorkerInput {
     minimum_appended_index: u32,
     target_label: String,
     is_mod: bool,
-    /// Rebuilt bytes when the document has unsaved edits, so the rename carries
-    /// them rather than forcing a save first. One transaction, one backup.
-    tag_bytes: Option<Vec<u8>>,
-    /// The document's content stamp when `tag_bytes` was serialized.
+    /// The document's tag when it has unsaved edits, shared and serialized on
+    /// the worker, so the rename carries them rather than forcing a save
+    /// first. One transaction, one backup.
+    edited: Option<std::sync::Arc<TagFile>>,
+    /// The document's content stamp when `edited` was taken.
     carried_stamp: Option<crate::core::document::ContentStamp>,
 }
 
@@ -145,6 +146,12 @@ fn run_container_rename(input: ContainerRenameWorkerInput) -> ContainerRenameOut
         .containers
         .get(input.target_container)
         .ok_or_else(|| ContainerRenameFailure::unwritten("Container provenance is stale"))?;
+    let tag_bytes = input
+        .edited
+        .as_ref()
+        .map(|tag| tag.write_to_bytes())
+        .transpose()
+        .map_err(|error| ContainerRenameFailure::unwritten(format!("Could not serialize unsaved edits: {error}")))?;
     let backup =
         create_duplicate_backup(&target.utoc_path).map_err(ContainerRenameFailure::unwritten)?;
     let archive = target.archive.clone();
@@ -152,7 +159,7 @@ fn run_container_rename(input: ContainerRenameWorkerInput) -> ContainerRenameOut
     let request = blam_tags::iostore::writer::InPlaceTagRename {
         old_package_path: &input.old_package,
         new_package_path: &input.new_package,
-        tag_bytes: input.tag_bytes.as_deref(),
+        tag_bytes: tag_bytes.as_deref(),
         minimum_appended_index: Some(input.minimum_appended_index),
         // Deliberately none. A container redirect does not forward references —
         // measured in the game, with a tag every level scenario imports, moved
@@ -725,22 +732,19 @@ impl Baboon {
                 return;
             }
         };
-        // Serialized here rather than refused: Chimp aside, the only other way
-        // to keep an edit is to save first, which for a container tag is a
-        // second in-place write with its own backup. One transaction is both
-        // simpler and safer.
-        let (tag_bytes, carried_stamp) = match self.model.kits[self.model.active]
+        // Carried rather than refused: Chimp aside, the only other way to keep
+        // an edit is to save first, which for a container tag is a second
+        // in-place write with its own backup. One transaction is both simpler
+        // and safer. Shared here, serialized on the worker.
+        let (edited, carried_stamp) = match self.model.kits[self.model.active]
             .parsed_tags
             .get(key)
             .filter(|document| document.dirty.is_set())
         {
-            Some(document) => match document.tag().write_to_bytes() {
-                Ok(bytes) => (Some(bytes), Some(document.content_stamp())),
-                Err(error) => {
-                    self.model.error(format!("Could not serialize unsaved edits: {error}"));
-                    return;
-                }
-            },
+            Some(document) => {
+                let (tag, stamp) = document.share();
+                (Some(tag), Some(stamp))
+            }
             None => (None, None),
         };
 
@@ -778,7 +782,7 @@ impl Baboon {
             minimum_appended_index: grounds.minimum_appended_index,
             target_label,
             is_mod,
-            tag_bytes,
+            edited,
             carried_stamp,
         };
         // Every refusal above has passed: the dialog that asked for this can

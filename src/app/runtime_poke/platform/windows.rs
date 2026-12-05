@@ -814,13 +814,11 @@ pub(super) fn prepare(
     source: &TagSource,
     entries: &[TagEntry],
     entry: &TagEntry,
-    edited_bytes: &[u8],
+    edited: &TagFile,
     prior: Option<&LastPoke>,
 ) -> Result<PokePlan, String> {
     let baseline = read_entry(source, entry)
         .map_err(|error| format!("could not read shipped tag: {error:#}"))?;
-    let edited = TagFile::read_from_bytes(edited_bytes)
-        .map_err(|error| format!("could not snapshot edited tag: {error}"))?;
     if baseline.header.group_tag != edited.header.group_tag
         || edited.header.group_tag != entry.group_tag
     {
@@ -837,7 +835,7 @@ pub(super) fn prepare(
             &string_ids,
             PokeEdit {
                 baseline: &baseline,
-                edited: &edited,
+                edited,
                 tag_path: &entry.display_path,
                 group_tag: entry.group_tag,
             },
@@ -868,7 +866,7 @@ pub(super) fn prepare(
         &string_ids,
         PokeEdit {
             baseline: &baseline,
-            edited: &edited,
+            edited,
             tag_path: &entry.display_path,
             group_tag: entry.group_tag,
         },

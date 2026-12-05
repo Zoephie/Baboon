@@ -36,10 +36,8 @@ impl Baboon {
             .parsed_tags
             .get(&key)
             .ok_or_else(|| "Load the selected tag before poking".to_owned())?;
-        let edited_bytes = document
-            .tag()
-            .write_to_bytes()
-            .map_err(|error| format!("Could not snapshot edited tag: {error}"))?;
+        // Shared, not serialized here to be parsed again on the worker.
+        let (edited, _) = document.share();
         Ok(PokeRequest {
             kit: self.model.active_kit_id(),
             key,
@@ -47,7 +45,7 @@ impl Baboon {
             entries: source_data.shared_full_entry_set(),
             prior: self.poke.record_for(&entry.display_path, entry.group_tag).cloned(),
             entry,
-            edited_bytes,
+            edited,
         })
     }
 
@@ -82,7 +80,7 @@ impl Baboon {
             source,
             entries,
             entry,
-            edited_bytes,
+            edited,
             prior,
         } = request;
         let tx = self.tx.clone();
@@ -105,7 +103,7 @@ impl Baboon {
                 kit,
                 key,
                 preflight,
-                result: platform::prepare(&source, &entries, &entry, &edited_bytes, prior.as_ref()),
+                result: platform::prepare(&source, &entries, &entry, &edited, prior.as_ref()),
             },
             move |error| WorkerMessage::PokePreflightFinished {
                 kit,
@@ -137,7 +135,7 @@ impl Baboon {
             source,
             entries,
             entry,
-            edited_bytes,
+            edited,
             prior,
         } = request;
         self.poke.poke_direct_running = true;
@@ -147,7 +145,7 @@ impl Baboon {
             &self.tx,
             ctx,
             move || {
-                let result = platform::prepare(&source, &entries, &entry, &edited_bytes, prior.as_ref())
+                let result = platform::prepare(&source, &entries, &entry, &edited, prior.as_ref())
                     .and_then(|plan| {
                         if plan.patches.is_empty() {
                             Ok(None)

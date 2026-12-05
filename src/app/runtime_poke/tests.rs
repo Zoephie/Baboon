@@ -1037,8 +1037,7 @@ fn manual_cu2_pokes_and_undoes_assault_rifle_projectile_reference() {
         "objects/weapons/support_high/rocket_launcher/projectiles/rocket_launcher_rocket.projectile",
     )
     .expect("edit projectile reference");
-    let edited_bytes = edited.write_to_bytes().expect("snapshot edited tag");
-    let first_plan = platform::prepare(&loaded.source, &loaded.entries, &entry, &edited_bytes, None)
+    let first_plan = platform::prepare(&loaded.source, &loaded.entries, &entry, &edited, None)
     .expect("build live poke plan");
     assert_eq!(
         first_plan.patches.len(),

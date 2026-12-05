@@ -33,7 +33,9 @@ struct ContainerDuplicateWorkerInput {
     diagnostics: DuplicateDiagnostics,
     group_tag: u32,
     group_name: String,
-    body_bytes: Vec<u8>,
+    /// The tag body to write: the stored bytes, or the open document's tag
+    /// with its unsaved edits, serialized on the worker.
+    body: DuplicateBody,
     paths: ContainerDuplicatePaths,
     target_label: String,
     is_mod: bool,
@@ -396,17 +398,34 @@ pub(in crate::app) fn container_duplicate_index_key(group_tag: u32, rel_path: &s
         .map(|logical| crate::core::source::container_ref_key(group_tag, &logical))
 }
 
-fn select_duplicate_bytes(
-    stored_bytes: &[u8],
-    document: Option<&TagDocument>,
-) -> Result<Vec<u8>, String> {
-    if let Some(document) = document.filter(|document| document.dirty.is_set()) {
-        document
-            .tag()
-            .write_to_bytes()
-            .map_err(|error| format!("Could not serialize current edits: {error}"))
-    } else {
-        Ok(stored_bytes.to_vec())
+/// What a duplicate writes as the tag body.
+#[derive(Clone)]
+enum DuplicateBody {
+    /// The tag as stored, byte for byte.
+    Stored(Vec<u8>),
+    /// The open document's tag with its unsaved edits, shared rather than
+    /// serialized on the UI thread.
+    Edited(std::sync::Arc<TagFile>),
+}
+
+impl DuplicateBody {
+    /// The bytes to write.
+    fn into_bytes(self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Stored(bytes) => Ok(bytes),
+            Self::Edited(tag) => tag
+                .write_to_bytes()
+                .map_err(|error| format!("Could not serialize current edits: {error}")),
+        }
+    }
+}
+
+/// The body a duplicate writes: `document`'s tag when it has unsaved edits,
+/// else `stored_bytes`. Reads the document, never changes it.
+fn select_duplicate_body(stored_bytes: Vec<u8>, document: Option<&TagDocument>) -> DuplicateBody {
+    match document.filter(|document| document.dirty.is_set()) {
+        Some(document) => DuplicateBody::Edited(document.share().0),
+        None => DuplicateBody::Stored(stored_bytes),
     }
 }
 
@@ -689,7 +708,7 @@ impl Baboon {
                 fs::read(source_path)
                     .map_err(|error| format!("Could not read {}: {error}", source_path.display()))?
             };
-            let bytes = select_duplicate_bytes(&stored_bytes, document)?;
+            let bytes = select_duplicate_body(stored_bytes, document).into_bytes()?;
             write_create_new(&destination, &bytes)?;
             let parsed = match parse_duplicate_body(&bytes, &source.source, entry) {
                 Ok(tag) => tag,
@@ -777,7 +796,7 @@ impl Baboon {
             target_label,
             is_mod,
             entry_count_before,
-            body_bytes,
+            body,
             wrapper_bytes,
             diagnostics,
         ) = {
@@ -836,16 +855,10 @@ impl Baboon {
                     }
                 }
             };
-            let body = match select_duplicate_bytes(
-                &stored_bytes,
+            let body = select_duplicate_body(
+                stored_bytes,
                 self.model.kits[self.model.active].parsed_tags.get(key),
-            ) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    self.model.error(error);
-                    return;
-                }
-            };
+            );
             let diagnostics = DuplicateDiagnostics {
                 display_path: entry.display_path.clone(),
                 source_container: target_container,
@@ -915,7 +928,7 @@ impl Baboon {
                 .group_name
                 .clone()
                 .unwrap_or_else(|| format_group_tag(entry.group_tag)),
-            body_bytes,
+            body,
             paths,
             target_label,
             is_mod,
@@ -1138,10 +1151,13 @@ impl Baboon {
 }
 
 fn run_container_duplicate(
-    input: ContainerDuplicateWorkerInput,
+    mut input: ContainerDuplicateWorkerInput,
 ) -> Result<ContainerDuplicateResult, InPlaceWriteFailure> {
     let wrapper = &input.wrapper_bytes;
-    TagFile::read_from_bytes(&input.body_bytes).map_err(|error| {
+    let body_bytes = std::mem::replace(&mut input.body, DuplicateBody::Stored(Vec::new()))
+        .into_bytes()
+        .map_err(InPlaceWriteFailure::unwritten)?;
+    TagFile::read_from_bytes(&body_bytes).map_err(|error| {
         InPlaceWriteFailure::unwritten(format!("Could not parse duplicate body before mutation: {error}"))
     })?;
     let target = input
@@ -1152,7 +1168,7 @@ fn run_container_duplicate(
     let archive = target.archive.clone();
     let request = blam_tags::iostore::writer::InPlaceTagDuplicate {
         source_uasset: wrapper,
-        tag_bytes: &input.body_bytes,
+        tag_bytes: &body_bytes,
         destination_package_path: &input.paths.package,
         destination_uasset_path: &input.paths.uasset,
         destination_ubulk_path: &input.paths.ubulk,
@@ -1579,12 +1595,12 @@ mod tests {
     #[test]
     fn duplicate_bytes_keep_stored_bytes_and_do_not_mutate_document_state() {
         let stored = b"stored bytes with original layout";
-        assert_eq!(select_duplicate_bytes(stored, None).unwrap(), stored);
+        assert_eq!(select_duplicate_body(stored.to_vec(), None).into_bytes().unwrap(), stored);
 
         let clean_tag = test_tag();
         let clean_document = TagDocument::clean(clean_tag);
         assert_eq!(
-            select_duplicate_bytes(stored, Some(&clean_document)).unwrap(),
+            select_duplicate_body(stored.to_vec(), Some(&clean_document)).into_bytes().unwrap(),
             stored
         );
 
@@ -1592,7 +1608,9 @@ mod tests {
         let dirty_document = TagDocument::modified(dirty_tag);
         let before = dirty_document.tag().write_to_bytes().unwrap();
         let revision = dirty_document.dirty.revision();
-        let copied = select_duplicate_bytes(&[], Some(&dirty_document)).unwrap();
+        let body = select_duplicate_body(Vec::new(), Some(&dirty_document));
+        assert!(matches!(&body, DuplicateBody::Edited(tag) if std::ptr::eq(&**tag, dirty_document.tag())), "the document's tag, shared");
+        let copied = body.into_bytes().unwrap();
         assert_eq!(copied, before);
         assert!(dirty_document.dirty.is_set());
         assert_eq!(dirty_document.dirty.revision(), revision);
