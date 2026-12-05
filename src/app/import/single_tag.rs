@@ -89,10 +89,10 @@ impl Baboon {
             dialog.error = Some("No tag to convert".to_owned());
             return;
         };
-        let source_game = source_game.clone();
+        let source_game = *source_game;
         match analyze_tag_conversion(
             source,
-            &source_game,
+            source_game.as_str(),
             GameId::CampaignEvolved.as_str(),
             &locate_definitions_root(),
             None,
@@ -304,7 +304,7 @@ pub(in crate::app) const NO_NATIVE_SCHEMA: &str =
 /// A fresh tag of `group_tag` built from `game`'s shipped JSON definition.
 /// `None` if that profile ships no schema for the group, or the schema cannot
 /// be built.
-fn profile_schema_tag(game: &str, group_tag: u32) -> Option<TagFile> {
+fn profile_schema_tag(game: GameId, group_tag: u32) -> Option<TagFile> {
     let group = load_new_tag_groups(game)
         .ok()?
         .into_iter()
@@ -316,7 +316,7 @@ fn profile_schema_tag(game: &str, group_tag: u32) -> Option<TagFile> {
 /// definition for its group. `None` if that profile ships no schema for the
 /// group, or the schema cannot be built.
 pub(in crate::app) fn compare_import_against_profile(
-    game: &str,
+    game: GameId,
     group_tag: u32,
     imported: &TagFile,
 ) -> Option<blam_tags::LayoutComparison> {
@@ -330,7 +330,7 @@ pub(in crate::app) fn compare_import_against_profile(
 /// root is exactly where the interesting cases agree: a Halo Reach
 /// `model_animation_graph` and a Campaign Evolved one declare identical root
 /// structs and diverge four structs down.
-pub(in crate::app) fn profile_fit(game: &str, group_tag: u32, imported: &TagFile) -> Option<ProfileFit> {
+pub(in crate::app) fn profile_fit(game: GameId, group_tag: u32, imported: &TagFile) -> Option<ProfileFit> {
     let expected = profile_schema_tag(game, group_tag)?;
     if expected.header.group_tag != imported.header.group_tag {
         return Some(ProfileFit::WrongGroup);
@@ -366,17 +366,15 @@ pub(in crate::app) fn profile_fit(game: &str, group_tag: u32, imported: &TagFile
 /// The returned verdict list is evidence, not a decision. It seeds the mode and
 /// stays on the dialog so the user can see why, and correct an unusual file.
 pub(in crate::app) fn classify_import_source_for(
-    target_game: &str,
+    target_game: GameId,
     group_tag: u32,
     imported: &TagFile,
-) -> (Vec<(String, ProfileFit)>, ImportMode) {
-    let mut verdicts = CONVERSION_PROFILES
-        .iter()
-        .filter_map(|profile| {
-            profile_fit(profile, group_tag, imported).map(|fit| ((*profile).to_owned(), fit))
-        })
+) -> (Vec<(GameId, ProfileFit)>, ImportMode) {
+    let mut verdicts = crate::app::import::tags::conversion_profiles()
+        .filter_map(|profile| profile_fit(profile, group_tag, imported).map(|fit| (profile, fit)))
         .collect::<Vec<_>>();
-    verdicts.sort_by(|a, b| a.0.cmp(&b.0));
+    // In id order, as when the games were id strings.
+    verdicts.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
 
     let native = || ImportMode::Native {
         comparison: compare_import_against_profile(target_game, group_tag, imported),
@@ -387,7 +385,7 @@ pub(in crate::app) fn classify_import_source_for(
     // shape, and no other profile's opinion can change that.
     if verdicts
         .iter()
-        .any(|(game, fit)| game == target_game && fit.is_identical())
+        .any(|(game, fit)| *game == target_game && fit.is_identical())
     {
         return (verdicts, native());
     }
@@ -402,11 +400,11 @@ pub(in crate::app) fn classify_import_source_for(
         .iter()
         .filter(|(game, fit)| {
             fit.is_identical()
-                && game != target_game
-                && blam_tags::convert::conversion_pair_supported(game, target_game)
+                && *game != target_game
+                && blam_tags::convert::conversion_pair_supported(game.as_str(), target_game.as_str())
         })
-        .map(|(game, _)| game.clone())
-        .min_by_key(|game| (game != GameId::HaloReach.as_str(), game.clone()));
+        .map(|(game, _)| *game)
+        .min_by_key(|game| (*game != GameId::HaloReach, game.as_str()));
 
     match foreign {
         Some(source_game) => (
@@ -425,7 +423,7 @@ pub(in crate::app) fn classify_import_source_for(
             let mut mode = native();
             let diverges_below = verdicts
                 .iter()
-                .any(|(game, fit)| game == target_game && matches!(fit, ProfileFit::Diverges(_)));
+                .any(|(game, fit)| *game == target_game && matches!(fit, ProfileFit::Diverges(_)));
             if diverges_below
                 && let ImportMode::Native { comparison: Some(comparison), .. } = &mut mode
                 && comparison.severity == blam_tags::LayoutSeverity::Match
@@ -481,12 +479,12 @@ impl Model {
         &self,
         group_tag: u32,
         imported: &TagFile,
-    ) -> (Vec<(String, ProfileFit)>, ImportMode) {
+    ) -> (Vec<(GameId, ProfileFit)>, ImportMode) {
         let target_game = self
             .source()
             .and_then(|s| s.game)
             .unwrap_or(GameId::CampaignEvolved);
-        classify_import_source_for(target_game.as_str(), group_tag, imported)
+        classify_import_source_for(target_game, group_tag, imported)
     }
 }
 
@@ -729,11 +727,11 @@ mod tests {
     fn a_reach_animation_graph_is_classified_as_needing_conversion() {
         let reach = tag_from("haloreach_mcc", "model_animation_graph");
         let group_tag = group_tag_of("haloce_evolved", "model_animation_graph");
-        let (verdicts, mode) = classify_import_source_for(GameId::CampaignEvolved.as_str(), group_tag, &reach);
+        let (verdicts, mode) = classify_import_source_for(GameId::CampaignEvolved, group_tag, &reach);
 
         match mode {
             ImportMode::Convert { source_game, draft } => {
-                assert_eq!(source_game, "haloreach_mcc");
+                assert_eq!(source_game, GameId::HaloReach);
                 assert!(draft.is_none(), "nothing has been converted yet");
             }
             ImportMode::Native { .. } => panic!("a Reach jmad must not import as native bytes"),
@@ -741,18 +739,18 @@ mod tests {
 
         // The classification rests on two facts, so assert both rather than just
         // the conclusion: Reach claims the tag, and Campaign Evolved does not.
-        let fit = |game: &str| {
+        let fit = |game: GameId| {
             verdicts
                 .iter()
-                .find(|(candidate, _)| candidate == game)
+                .find(|(candidate, _)| *candidate == game)
                 .map(|(_, fit)| fit)
                 .unwrap_or_else(|| panic!("{game} defines model_animation_graph"))
         };
         assert!(
-            fit("haloreach_mcc").is_identical(),
+            fit(GameId::HaloReach).is_identical(),
             "Reach claims it outright"
         );
-        match fit(GameId::CampaignEvolved.as_str()) {
+        match fit(GameId::CampaignEvolved) {
             // The walk reports the *first* divergence in declaration order, which is
             // `animation_graph_node_block` under `definitions/skeleton nodes` --
             // Reach carries two extra flag bytes there. It is one of the four
@@ -773,7 +771,7 @@ mod tests {
     fn a_campaign_evolved_tag_still_imports_natively() {
         let evolved = tag_from("haloce_evolved", "model_animation_graph");
         let group_tag = group_tag_of("haloce_evolved", "model_animation_graph");
-        let (_, mode) = classify_import_source_for(GameId::CampaignEvolved.as_str(), group_tag, &evolved);
+        let (_, mode) = classify_import_source_for(GameId::CampaignEvolved, group_tag, &evolved);
 
         match mode {
             ImportMode::Native {
@@ -802,7 +800,7 @@ mod tests {
     fn a_group_both_games_agree_on_imports_natively() {
         let reach = tag_from("haloreach_mcc", "sound_looping");
         let group_tag = group_tag_of("haloce_evolved", "sound_looping");
-        let (verdicts, mode) = classify_import_source_for(GameId::CampaignEvolved.as_str(), group_tag, &reach);
+        let (verdicts, mode) = classify_import_source_for(GameId::CampaignEvolved, group_tag, &reach);
 
         assert!(
             matches!(mode, ImportMode::Native { .. }),
@@ -832,16 +830,16 @@ mod tests {
 
         // 1. The gate recognizes it as another game's tag rather than waving it
         //    through on a root-struct match.
-        let (verdicts, mode) = classify_import_source_for(GameId::CampaignEvolved.as_str(), group_tag, &imported);
+        let (verdicts, mode) = classify_import_source_for(GameId::CampaignEvolved, group_tag, &imported);
         let ImportMode::Convert { source_game, .. } = mode else {
             panic!("a real Reach animation graph must not import as native bytes: {verdicts:?}");
         };
-        assert_eq!(source_game, "haloreach_mcc");
+        assert_eq!(source_game, GameId::HaloReach);
 
         // 2. It converts, and the converted tag is a Campaign Evolved one.
         let draft = analyze_tag_conversion(
             &imported,
-            &source_game,
+            source_game.as_str(),
             GameId::CampaignEvolved.as_str(),
             &locate_definitions_root(),
             None,
@@ -869,7 +867,7 @@ mod tests {
     fn a_campaign_evolved_only_group_is_claimed_by_nothing_else() {
         let evolved = tag_from("haloce_evolved", "skull_globals");
         let group_tag = group_tag_of("haloce_evolved", "skull_globals");
-        let (verdicts, _) = classify_import_source_for(GameId::CampaignEvolved.as_str(), group_tag, &evolved);
+        let (verdicts, _) = classify_import_source_for(GameId::CampaignEvolved, group_tag, &evolved);
 
         assert_eq!(
             verdicts
@@ -1037,7 +1035,7 @@ mod tests {
             return;
         }
         let definitions = locate_definitions_root();
-        let ce_groups: std::collections::HashSet<String> = load_new_tag_groups(GameId::CampaignEvolved.as_str())
+        let ce_groups: std::collections::HashSet<String> = load_new_tag_groups(GameId::CampaignEvolved)
             .expect("Campaign Evolved definitions")
             .into_iter()
             .map(|group| group.name)

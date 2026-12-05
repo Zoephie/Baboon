@@ -627,10 +627,10 @@ impl Baboon {
 }
 
 /// One box per built-in kit, holding the kit Baboon has configured for it.
-fn editing_kit_path_inputs(prefs: &GuiPrefs) -> HashMap<String, String> {
-    let mut inputs: HashMap<String, String> = EDITING_KIT_SHORTCUTS
+fn editing_kit_path_inputs(prefs: &GuiPrefs) -> HashMap<GameId, String> {
+    let mut inputs: HashMap<GameId, String> = EDITING_KIT_SHORTCUTS
         .into_iter()
-        .map(|shortcut| (shortcut.game.as_str().to_owned(), String::new()))
+        .map(|shortcut| (shortcut.game, String::new()))
         .collect();
     crate::app::kits::detect::fill_blank_editing_kit_inputs(&mut inputs, prefs);
     inputs

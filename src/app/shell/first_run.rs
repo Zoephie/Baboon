@@ -329,7 +329,7 @@ fn draw_first_run_editing_kits(ui: &mut Ui, s: &mut FirstRunDraw) {
                     .app
                     .kit_tools
                     .editing_kit_path_inputs
-                    .get(shortcut.game.as_str())
+                    .get(&shortcut.game)
                     .cloned()
                     .unwrap_or_default();
                 ui.horizontal(|ui| {

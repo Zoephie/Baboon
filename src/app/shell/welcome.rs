@@ -268,7 +268,7 @@ pub(in crate::app) fn draw_welcome_screen(
                                                             let path = cx
                                                                 .model.prefs
                                                                 .editing_kit_paths
-                                                                .get(shortcut.game.as_str())
+                                                                .get(&shortcut.game)
                                                                 .cloned();
                                                             let image = texture.map_or_else(
                                                                 || {

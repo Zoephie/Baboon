@@ -1217,16 +1217,16 @@ impl Baboon {
             self.model
                 .prefs
                 .editing_kit_paths
-                .remove(shortcut.game.as_str());
+                .remove(&shortcut.game);
         } else {
             self.model
                 .prefs
                 .editing_kit_paths
-                .insert(shortcut.game.as_str().to_owned(), PathBuf::from(&trimmed));
+                .insert(shortcut.game, PathBuf::from(&trimmed));
         }
         self.kit_tools
             .editing_kit_path_inputs
-            .insert(shortcut.game.as_str().to_owned(), input);
+            .insert(shortcut.game, input);
         self.refresh_builtin_editing_kit_validation(shortcut);
     }
 

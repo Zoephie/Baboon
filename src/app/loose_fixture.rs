@@ -193,6 +193,11 @@ impl LooseKit {
         Self { base, root, game, names }
     }
 
+    /// The kit's game.
+    pub(in crate::app) fn game_id(&self) -> GameId {
+        GameId::from_id(self.game).expect("a fixture kit's game is known")
+    }
+
     /// The file a tag path names in this kit: `objects\props\crate.model`.
     pub(in crate::app) fn path(&self, tag_path: &str) -> PathBuf {
         self.root.join(tag_path::to_relative(tag_path))

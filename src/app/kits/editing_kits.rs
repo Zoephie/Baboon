@@ -23,7 +23,7 @@ pub(in crate::app) enum EditingKitPathStatus {
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::app) struct EditingKitValidationCache {
-    built_ins: HashMap<String, EditingKitPathStatus>,
+    built_ins: HashMap<GameId, EditingKitPathStatus>,
     custom_layouts: HashMap<String, Result<EditingKitLayout, String>>,
     custom_icon_errors: HashMap<String, Option<String>>,
     /// Moves on every refresh, so what a draw derives from the cache (Tag
@@ -37,7 +37,7 @@ impl EditingKitValidationCache {
     }
 
     pub(in crate::app) fn new(
-        paths: &HashMap<String, PathBuf>,
+        paths: &HashMap<GameId, PathBuf>,
         profiles: &[CustomEditingKitProfile],
     ) -> Self {
         let mut cache = Self::default();
@@ -47,17 +47,17 @@ impl EditingKitValidationCache {
 
     pub(in crate::app) fn refresh(
         &mut self,
-        paths: &HashMap<String, PathBuf>,
+        paths: &HashMap<GameId, PathBuf>,
         profiles: &[CustomEditingKitProfile],
     ) {
         self.built_ins = EDITING_KIT_SHORTCUTS
             .into_iter()
             .map(|shortcut| {
                 (
-                    shortcut.game.as_str().to_owned(),
+                    shortcut.game,
                     validate_builtin_editing_kit(
                         shortcut,
-                        paths.get(shortcut.game.as_str()).map(PathBuf::as_path),
+                        paths.get(&shortcut.game).map(PathBuf::as_path),
                     ),
                 )
             })
@@ -85,7 +85,7 @@ impl EditingKitValidationCache {
     ) -> EditingKitPathStatus {
         let status = validate_builtin_editing_kit(shortcut, configured);
         self.built_ins
-            .insert(shortcut.game.as_str().to_owned(), status.clone());
+            .insert(shortcut.game, status.clone());
         self.generation = self.generation.wrapping_add(1);
         status
     }
@@ -105,7 +105,7 @@ impl EditingKitValidationCache {
 
     pub(in crate::app) fn builtin(&self, shortcut: EditingKitShortcut) -> EditingKitPathStatus {
         self.built_ins
-            .get(shortcut.game.as_str())
+            .get(&shortcut.game)
             .cloned()
             .unwrap_or(EditingKitPathStatus::Unconfigured)
     }
@@ -162,7 +162,7 @@ impl Baboon {
             shortcut,
             self.model.prefs
                 .editing_kit_paths
-                .get(shortcut.game.as_str())
+                .get(&shortcut.game)
                 .map(PathBuf::as_path),
         )
     }
@@ -442,19 +442,20 @@ pub(in crate::app) fn validate_kit_layout(
 /// are migrated into profiles on load. Read on its own, as import did, it
 /// meant no kit was configured at all once Baboon had been restarted.
 /// Sorted by game, so a caller that takes the first is stable.
-pub(in crate::app) fn configured_kit_roots(prefs: &GuiPrefs) -> Vec<(String, PathBuf)> {
-    let mut roots: Vec<(String, PathBuf)> = prefs
+pub(in crate::app) fn configured_kit_roots(prefs: &GuiPrefs) -> Vec<(GameId, PathBuf)> {
+    let mut roots: Vec<(GameId, PathBuf)> = prefs
         .editing_kit_paths
         .iter()
         .filter(|(_, root)| !root.as_os_str().is_empty())
-        .map(|(game, root)| (game.clone(), root.clone()))
+        .map(|(game, root)| (*game, root.clone()))
         .collect();
     for profile in &prefs.custom_editing_kit_profiles {
-        if !roots.iter().any(|(game, _)| *game == profile.game.as_str()) {
-            roots.push((profile.game.as_str().to_owned(), profile.root.clone()));
+        if !roots.iter().any(|(game, _)| *game == profile.game) {
+            roots.push((profile.game, profile.root.clone()));
         }
     }
-    roots.sort();
+    // In id order, as when the games were id strings.
+    roots.sort_by(|(a, a_root), (b, b_root)| (a.as_str(), a_root).cmp(&(b.as_str(), b_root)));
     roots
 }
 
@@ -830,12 +831,12 @@ mod tests {
         assert_eq!(
             configured_kit_roots(&prefs),
             [
-                ("halo3_mcc".to_owned(), PathBuf::from("K/H3EK")),
-                ("haloreach_mcc".to_owned(), PathBuf::from("K/HREK")),
+                (GameId::Halo3, PathBuf::from("K/H3EK")),
+                (GameId::HaloReach, PathBuf::from("K/HREK")),
             ]
         );
         // A path set this session wins over the profile for its game.
-        prefs.editing_kit_paths.insert("halo3_mcc".to_owned(), PathBuf::from("K/Typed"));
+        prefs.editing_kit_paths.insert(GameId::Halo3, PathBuf::from("K/Typed"));
         assert_eq!(configured_kit_roots(&prefs)[0].1, PathBuf::from("K/Typed"));
     }
 
@@ -931,7 +932,7 @@ mod tests {
             .into_iter()
             .find(|shortcut| shortcut.game == GameId::Halo3)
             .unwrap();
-        let paths = HashMap::from([(shortcut.game.as_str().to_owned(), root.clone())]);
+        let paths = HashMap::from([(shortcut.game, root.clone())]);
         let mut cache = EditingKitValidationCache::new(&paths, &[]);
         assert!(cache.builtin(shortcut).layout().is_some());
 
@@ -1255,7 +1256,7 @@ mod tests {
         app.model
             .prefs
             .editing_kit_paths
-            .insert("haloce_mcc".to_owned(), root);
+            .insert(GameId::HaloCe, root);
         app.begin_command_line_launch(launch(), ctx.clone());
         assert!(built_in_listed(&app));
         app.menu_state(&ctx);

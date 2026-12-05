@@ -132,7 +132,7 @@ impl Baboon {
         shortcut: EditingKitShortcut,
         ctx: egui::Context,
     ) -> bool {
-        let Some(path) = self.model.prefs.editing_kit_paths.get(shortcut.game.as_str()).cloned() else {
+        let Some(path) = self.model.prefs.editing_kit_paths.get(&shortcut.game).cloned() else {
             if let Some(profile) = self
                 .model.prefs
                 .custom_editing_kit_profiles
@@ -218,7 +218,7 @@ impl Baboon {
         let from_profile = profile.is_some();
         let Some(path) = profile
             .map(|profile| profile.root)
-            .or_else(|| self.model.prefs.editing_kit_paths.get(shortcut.game.as_str()).cloned())
+            .or_else(|| self.model.prefs.editing_kit_paths.get(&shortcut.game).cloned())
         else {
             self.model.warning(format!(
                 "Command line: set the {} path in Settings before launching tags",
@@ -437,7 +437,7 @@ impl Baboon {
             format!("Select {} Editing Kit Folder", shortcut.label())
         };
         let mut dialog = rfd::FileDialog::new().set_title(title);
-        if let Some(path) = self.model.prefs.editing_kit_paths.get(shortcut.game.as_str()) {
+        if let Some(path) = self.model.prefs.editing_kit_paths.get(&shortcut.game) {
             if path.is_dir() {
                 dialog = dialog.set_directory(path);
             } else if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
@@ -447,9 +447,9 @@ impl Baboon {
         if let Some(path) = dialog.pick_folder() {
             self.model.prefs
                 .editing_kit_paths
-                .insert(shortcut.game.as_str().to_owned(), path.clone());
+                .insert(shortcut.game, path.clone());
             self.kit_tools.editing_kit_path_inputs
-                .insert(shortcut.game.as_str().to_owned(), path.display().to_string());
+                .insert(shortcut.game, path.display().to_string());
             self.model.info(format!("{} path set to {}", shortcut.label(), path.display()));
             self.refresh_builtin_editing_kit_validation(shortcut);
         }
@@ -485,7 +485,7 @@ impl Baboon {
     pub(in crate::app) fn prompt_for_editing_kit_path(&mut self, shortcut: EditingKitShortcut, status: String) {
         self.open_settings(Some(SettingsTab::EditingKits));
         self.kit_tools.editing_kit_path_inputs
-            .entry(shortcut.game.as_str().to_owned())
+            .entry(shortcut.game)
             .or_default();
         self.model.info(status);
     }

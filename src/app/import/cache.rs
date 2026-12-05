@@ -494,9 +494,9 @@ impl Baboon {
                     .collect(),
             ),
         };
-        let (target_game, target_tags_root) = (target.game.as_str().to_owned(), target.tags_root.clone());
+        let (target_game, target_tags_root) = (target.game, target.tags_root.clone());
         // `import_blocker` has refused a run with no game chosen.
-        let Some(source_game) = dialog.source_game.map(|game| game.as_str().to_owned()) else {
+        let Some(source_game) = dialog.source_game else {
             return;
         };
         let cancel = dialog.cancel.clone();
@@ -546,7 +546,7 @@ impl Baboon {
                 .model.prefs
                 .editing_kit_paths
                 .iter()
-                .map(|(game, root)| (game.clone(), import_tags_root(root)))
+                .map(|(game, root)| (game.as_str().to_owned(), import_tags_root(root)))
                 .collect(),
             accept_loss: false,
             replace,

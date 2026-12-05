@@ -202,8 +202,8 @@ mod tests {
         assert!(!app.dialogs.get::<HelpWindow>().unwrap().above_dialogs);
         app.apply_help_command(HelpCommand::ShowDocSection(STRING_EDITOR_HELP_SECTION));
         app.apply_help_command(HelpCommand::ShowTagCompat {
-            source_game: "haloreach_mcc".to_owned(),
-            target_game: "haloce_evolved".to_owned(),
+            source_game: GameId::HaloReach,
+            target_game: GameId::CampaignEvolved,
             group: "sound_looping".to_owned(),
         });
         assert!(!app.dialogs.get::<HelpWindow>().unwrap().above_dialogs);
