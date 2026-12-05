@@ -466,7 +466,7 @@ fn target_index(semantic: &str) -> Option<usize> {
     if digits.is_empty() { Some(0) } else { digits.parse().ok() }
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     fn resolved(&mut self, variable: &Variable) -> Result<Type, String> {
         let mut ty = variable.ty.clone();
         for dimension in variable.dimensions.iter().rev() {
@@ -583,7 +583,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn struct_fields(&self, name: &str) -> Result<&[Variable], String> {
+    fn struct_fields(&self, name: &str) -> Result<&'a [Variable], String> {
         let found = self.program.structs.iter().find(|(known, _)| &**known == name);
         found.map(|(_, fields)| fields.as_slice()).ok_or_else(|| format!("no struct {name}"))
     }
@@ -871,9 +871,9 @@ impl Emitter<'_> {
             }
             Type::Named(name) => {
                 self.use_struct(name)?;
-                let fields = self.struct_fields(name)?.to_vec();
+                let fields = self.struct_fields(name)?;
                 let mut parts = Vec::with_capacity(fields.len());
-                for field in &fields {
+                for field in fields {
                     let field_type = self.resolved(field)?;
                     parts.push(self.init_from_scalars(&field_type, scalars)?);
                 }
@@ -917,9 +917,9 @@ impl Emitter<'_> {
                 let parts = vec![single.text; rows * columns];
                 done(format!("{}({})", glsl_base(to), parts.join(", ")))
             }
-            (Type::Vector(..), Type::Scalar(scalar)) => {
+            (Type::Vector(from, _), Type::Scalar(scalar)) => {
                 let first = format!("{}.x", value.text);
-                self.convert(Code::new(first, with_scalar(&Type::Scalar(scalar_of(&value.ty).unwrap()), scalar_of(&value.ty).unwrap())), &Type::Scalar(*scalar))
+                self.convert(Code::new(first, Type::Scalar(*from)), &Type::Scalar(*scalar))
             }
             (Type::Vector(from, size), Type::Vector(scalar, wanted)) => {
                 let shape = if wanted < size {
@@ -1148,7 +1148,7 @@ impl Emitter<'_> {
                     self.flushed(&format!("{};\n", value.text), text);
                 }
             }
-            Statement::Block(statements) => self.scoped_statement(&Statement::Block(statements.clone()), text)?,
+            Statement::Block(_) => self.scoped_statement(statement, text)?,
             Statement::If(condition, then, otherwise) => {
                 let condition = self.truth(condition)?;
                 let condition = self.settled(condition, text);
@@ -1576,9 +1576,8 @@ impl Emitter<'_> {
                 .struct_fields(&structure)?
                 .iter()
                 .find(|field| &*field.name == name)
-                .cloned()
                 .ok_or_else(|| format!("{structure} has no {name}"))?;
-            let ty = self.resolved(&field)?;
+            let ty = self.resolved(field)?;
             return Ok(Code::new(format!("{}.{}", object.text, field_name(name)), ty));
         }
         if let Type::Matrix(scalar, ..) = object.ty
@@ -2046,8 +2045,8 @@ impl Emitter<'_> {
         let fetch = |at: usize| format!("texelFetch({buffer}, w + {at}).r");
         match ty {
             Type::Named(name) => {
-                for field in self.struct_fields(name)?.to_vec() {
-                    let field_ty = self.resolved(&field)?;
+                for field in self.struct_fields(name)? {
+                    let field_ty = self.resolved(field)?;
                     let place = format!("{place}.{}", field_name(&field.name));
                     self.load_fields(buffer, &field_ty, &place, word, body)?;
                 }
@@ -2332,11 +2331,11 @@ impl Emitter<'_> {
         attributes: &mut Vec<Interface>,
     ) -> Result<(), String> {
         if let Type::Named(name) = ty {
-            let fields = self.struct_fields(name)?.to_vec();
+            let fields = self.struct_fields(name)?;
             for field in fields {
-                let ty = self.resolved(&field)?;
+                let ty = self.resolved(field)?;
                 let place = format!("{target}.{}", field_name(&field.name));
-                self.wire_input(&ty, Slot::of(&field), &place, header, body, attributes)?;
+                self.wire_input(&ty, Slot::of(field), &place, header, body, attributes)?;
             }
             return Ok(());
         }
@@ -2402,11 +2401,11 @@ impl Emitter<'_> {
         after: &mut String,
     ) -> Result<(), String> {
         if let Type::Named(name) = ty {
-            let fields = self.struct_fields(name)?.to_vec();
+            let fields = self.struct_fields(name)?;
             for field in fields {
-                let ty = self.resolved(&field)?;
+                let ty = self.resolved(field)?;
                 let place = format!("{source}.{}", field_name(&field.name));
-                self.wire_output(&ty, Slot::of(&field), &place, header, after)?;
+                self.wire_output(&ty, Slot::of(field), &place, header, after)?;
             }
             return Ok(());
         }
