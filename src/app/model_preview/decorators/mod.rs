@@ -77,11 +77,12 @@ pub(crate) struct DecoratorSet {
     /// The wind it sways in: the globals' default.
     pub wind: Option<std::sync::Arc<WindDefinition>>,
     pub types: Vec<DecoratorType>,
-    /// Each type's mesh, by type: the nearest level's.
-    pub meshes: Vec<DecoratorMesh>,
+    /// Each type's mesh, by type: the nearest level's. Shared, so a change
+    /// of layout copies the placements and not the geometry.
+    pub meshes: std::sync::Arc<[DecoratorMesh]>,
     /// Reach's and Halo 4's further levels' meshes, by type, in the order
     /// their slots name them: model `n` is `levels[n − 1]`.
-    pub levels: Vec<Vec<DecoratorMesh>>,
+    pub levels: std::sync::Arc<[Vec<DecoratorMesh>]>,
     /// Reach's and Halo 4's levels and how the game picks between them.
     pub detail: Option<lod::DetailLevels>,
     /// The pattern the game stipples its levels' cross-fade through.

@@ -238,7 +238,7 @@ mod tests {
                 scale: [1.0, 1.0],
                 ..Default::default()
             }],
-            meshes: vec![Default::default()],
+            meshes: vec![Default::default()].into(),
             placements: vec![Placement {
                 type_index: 0,
                 position: [0.0; 3],
