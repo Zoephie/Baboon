@@ -50,24 +50,7 @@ pub(super) fn block_jump_scroll_rect(header: egui::Rect) -> egui::Rect {
 /// while a few older callers still provide readable paths without them.
 /// Preserve concrete element indices while accepting either spelling.
 pub(super) fn block_paths_match(left: &str, right: &str) -> bool {
-    strip_field_ordinals(left) == strip_field_ordinals(right)
-}
-
-pub(super) fn strip_field_ordinals(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    let mut ordinal = false;
-    for ch in path.chars() {
-        match ch {
-            '#' => ordinal = true,
-            '/' | '[' if ordinal => {
-                ordinal = false;
-                out.push(ch);
-            }
-            _ if ordinal => {}
-            _ => out.push(ch),
-        }
-    }
-    out
+    blam_tags::field_path::strip_ordinals_eq(left, right)
 }
 
 pub(super) fn block_jump_opens_path(target: &str, candidate: &str) -> bool {
@@ -76,7 +59,7 @@ pub(super) fn block_jump_opens_path(target: &str, candidate: &str) -> bool {
     candidate.is_empty()
         || target == candidate
         || (target.len() > candidate.len()
-            && target.starts_with(&candidate)
+            && target.starts_with(&*candidate)
             && target.as_bytes()[candidate.len()] == b'/')
 }
 

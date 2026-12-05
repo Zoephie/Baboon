@@ -106,7 +106,7 @@ pub(in crate::app) fn draw_foundation_block_control(
         "foundation_block_control",
         view_scope,
         tag_key,
-        canonical_path.as_str(),
+        &canonical_path,
         depth,
         name,
     ));

@@ -10,11 +10,12 @@ use super::rows::{CardRows, name_cell, name_column_width};
 use super::super::{
     BlockConfirm, FieldEditContext, ModelPreviewData, ModelPreviewState, ModelRegionSelection,
     ActiveVariant, ModelVariantPreview, combo_scroll_next_index, default_permutation, detect_active_variant,
-    dropdown_wheel_delta, is_model_physics_overlay_region, normalized_new_variant_name,
+    is_model_physics_overlay_region, normalized_new_variant_name,
     picker_button, picker_popup_width, picker_results, picker_search_field,
     reset_model_preview_selection, selected_variant_regions,
 };
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
+use crate::app::ui_kit::wheel::dropdown_wheel_step;
 use eframe::egui;
 use eframe::egui::{RichText, Ui};
 
@@ -110,7 +111,7 @@ pub(in crate::app::model_preview) fn draw_region_rows(
             let arrow = ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x;
             let width = (ui.available_width() - arrow).max(40.0);
             let salt = (data.source_key.as_str(), region.name.as_str());
-            let (choice, wheel_delta) = draw_permutation_picker(
+            let (choice, wheeled) = draw_permutation_picker(
                 ui,
                 salt,
                 &selection.permutation,
@@ -128,8 +129,6 @@ pub(in crate::app::model_preview) fn draw_region_rows(
             {
                 stepped = Some(current.map_or(0, |at| at + 1));
             }
-            let wheeled = wheel_delta
-                .and_then(|delta| combo_scroll_next_index(current.unwrap_or(0), count, delta));
             let stepped = stepped.or(wheeled).map(|next| region.permutations[next].clone());
             if let Some(permutation) = choice.or(stepped) {
                 selection.permutation = permutation;
@@ -140,14 +139,16 @@ pub(in crate::app::model_preview) fn draw_region_rows(
 }
 
 /// A region's permutations as the app's searchable dropdown: the chosen
-/// permutation, if one was picked, and a wheel turn over the closed button.
+/// permutation, if one was picked, and the index a wheel turn over the closed
+/// button steps to (none at the end of the list, which leaves the wheel to
+/// the panel).
 pub(in crate::app::model_preview) fn draw_permutation_picker(
     ui: &mut Ui,
     salt: impl std::hash::Hash + std::fmt::Debug,
     selected: &str,
     permutations: &[String],
     width: f32,
-) -> (Option<String>, Option<i32>) {
+) -> (Option<String>, Option<usize>) {
     let popup_id = ui.make_persistent_id(("model_preview_permutation", salt));
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let response = picker_button(
@@ -201,7 +202,11 @@ pub(in crate::app::model_preview) fn draw_permutation_picker(
                 }
             });
         });
-    (choice, dropdown_wheel_delta(ui, &response, popup_open))
+    let current = permutations.iter().position(|permutation| permutation == selected).unwrap_or(0);
+    let wheeled = dropdown_wheel_step(ui, &response, popup_open, |delta| {
+        combo_scroll_next_index(current, permutations.len(), delta)
+    });
+    (choice, wheeled)
 }
 
 /// Search variants without losing the `<None>` reset or wheel navigation.
@@ -212,7 +217,7 @@ fn draw_variant_picker(
     variants: &[ModelVariantPreview],
     selected: Option<usize>,
     width: f32,
-) -> (Option<Option<usize>>, Option<i32>) {
+) -> (Option<Option<usize>>, Option<Option<usize>>) {
     let popup_id = ui.make_persistent_id(("model_preview_variant", source_key));
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let response = picker_button(
@@ -275,7 +280,12 @@ fn draw_variant_picker(
                 }
             });
         });
-    (choice, dropdown_wheel_delta(ui, &response, popup_open))
+    // Entry 0 is "no variant", so variant i sits at i + 1.
+    let current = selected.map_or(0, |index| index + 1);
+    let wheeled = dropdown_wheel_step(ui, &response, popup_open, |delta| {
+        combo_scroll_next_index(current, variants.len() + 1, delta).map(|next| next.checked_sub(1))
+    });
+    (choice, wheeled)
 }
 
 /// The Permutations card's first row: the variant between arrows that step
@@ -341,7 +351,7 @@ fn draw_variant_stepper(
         };
         let arrow = ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x;
         let width = (ui.available_width() - arrow).max(100.0);
-        let (choice, wheel_delta) = draw_variant_picker(
+        let (choice, wheeled) = draw_variant_picker(
             ui,
             &data.source_key,
             &selected,
@@ -349,18 +359,8 @@ fn draw_variant_stepper(
             state.selected_variant,
             width,
         );
-        if let Some(choice) = choice {
+        if let Some(choice) = choice.or(wheeled) {
             reset_model_preview_selection(state, data, choice);
-        }
-        if let Some(delta) = wheel_delta {
-            // Entry 0 is "no variant", so variant i sits at i + 1.
-            let current = state.selected_variant.map_or(0, |index| index + 1);
-            if let Some(next) =
-                combo_scroll_next_index(current, data.variants.len() + 1, delta)
-            {
-                let selected_variant = if next == 0 { None } else { Some(next - 1) };
-                reset_model_preview_selection(state, data, selected_variant);
-            }
         }
         let next = match state.selected_variant {
             Some(index) if index + 1 < data.variants.len() => Some(index + 1),

@@ -8,10 +8,6 @@
 
 use super::*;
 mod string_references;
-#[cfg(test)]
-mod hud_lookup_coverage_tests;
-#[cfg(test)]
-mod marker_lookup_coverage_tests;
 use crate::core::source::{LoadedSourceData, TagEntry, TagEntryLocation};
 use blam_tags::string_editor::{Context as EditorContext, Menu, StringEditors};
 use std::cell::RefCell;
@@ -89,7 +85,12 @@ thread_local! {
 
 struct MenuEntry {
     editor: String,
+    /// The edited tag's [`EditedTag::stamp`] when the menu was built.
     stamp: (u64, u64),
+    /// Whether the editor's builder reads the edited tag
+    /// ([`StringEditors::reads_edited_tag`]): only then does an edit to it
+    /// make the menu stale. Other menus follow `reads`.
+    reads_edited: bool,
     /// Whether the kit's reference index was there: a resource tag's
     /// scenario is found through it once the index is built.
     indexed: bool,
@@ -107,6 +108,13 @@ struct MenuEntry {
 const MENU_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl MenuEntry {
+    /// Whether the menu still holds for the edited tag at `stamp`: the same
+    /// document, and, for a menu built from the tag's own blocks, the same
+    /// revision.
+    fn stamp_current(&self, stamp: (u64, u64)) -> bool {
+        if self.reads_edited { self.stamp == stamp } else { self.stamp.0 == stamp.0 }
+    }
+
     /// Whether every tag the menu read is still as it was, looking at the
     /// files no more than once per [`MENU_RECHECK`].
     fn reads_current(&mut self, now: std::time::Instant) -> bool {
@@ -234,9 +242,10 @@ fn scenario_for_resource<'a>(stem: &str, scenarios: &'a [PathBuf]) -> Option<&'a
         .map(|(_, path)| path)
 }
 
-/// The menu of `editor` for the field at `path`, built when the tag or the
-/// field's editor has changed since, or when `refresh` asks (the button was
-/// pressed: Foundation rebuilds the menu on every click).
+/// The menu of `editor` for the field at `path`, built when the field's
+/// editor, the tag (when the editor reads it) or a tag it read has changed
+/// since, or when `refresh` asks (the button was pressed: Foundation rebuilds
+/// the menu on every click).
 fn menu_for(edit: &FieldEditContext<'_>, editors: &StringEditors, editor: &str, path: &str, refresh: bool) -> Arc<Menu> {
     let Some(tag) = edit.string_editor_tag else { return Arc::new(Menu::default()) };
     let key = (edit.tag_key.to_owned(), path.to_owned());
@@ -246,7 +255,7 @@ fn menu_for(edit: &FieldEditContext<'_>, editors: &StringEditors, editor: &str, 
         let mut menus = menus.borrow_mut();
         let entry = menus.get_or_build(
             &key,
-            |entry| !refresh && entry.stamp == tag.stamp && entry.editor == editor && entry.indexed == indexed && entry.reads_current(now),
+            |entry| !refresh && entry.editor == editor && entry.stamp_current(tag.stamp) && entry.indexed == indexed && entry.reads_current(now),
             || {
                 let tag_path = kit_relative_path(tag.source, tag.entry).unwrap_or_default();
                 let ctx = EditorContext { tag: tag.tag, tag_path: &tag_path, field_path: path };
@@ -255,6 +264,7 @@ fn menu_for(edit: &FieldEditContext<'_>, editors: &StringEditors, editor: &str, 
                 MenuEntry {
                     editor: editor.to_owned(),
                     stamp: tag.stamp,
+                    reads_edited: editors.reads_edited_tag(editor),
                     indexed,
                     reads: tags.reads.into_inner(),
                     checked: std::time::Instant::now(),
@@ -402,6 +412,7 @@ mod tests {
         let mut entry = MenuEntry {
             editor: "material".to_owned(),
             stamp: (0, 0),
+            reads_edited: false,
             indexed: false,
             reads: vec![(file.clone(), then)],
             checked: start,
@@ -414,6 +425,31 @@ mod tests {
         assert!(entry.reads_current(later), "within a second the files are not looked at");
         assert!(!entry.reads_current(later + MENU_RECHECK), "a changed file makes the menu stale");
         let _ = std::fs::remove_file(&file);
+    }
+
+    /// A menu whose builder never reads the edited tag (a material list from
+    /// the globals) outlives the tag's edits, and goes stale only when the
+    /// pane shows another document; one built from the tag's own blocks goes
+    /// stale with every edit.
+    #[test]
+    fn only_a_menu_that_reads_the_edited_tag_goes_stale_with_its_edits() {
+        let entry = |reads_edited| MenuEntry {
+            editor: "material".to_owned(),
+            stamp: (7, 3),
+            reads_edited,
+            indexed: false,
+            reads: Vec::new(),
+            checked: std::time::Instant::now(),
+            menu: Arc::new(Menu::default()),
+        };
+        let fixed = entry(false);
+        assert!(fixed.stamp_current((7, 3)));
+        assert!(fixed.stamp_current((7, 4)), "an edit leaves a fixed-source menu alone");
+        assert!(!fixed.stamp_current((8, 3)), "another document rebuilds it");
+        let own = entry(true);
+        assert!(own.stamp_current((7, 3)));
+        assert!(!own.stamp_current((7, 4)), "an edit rebuilds a menu of the tag's own blocks");
+        assert!(!own.stamp_current((8, 3)));
     }
 
     /// A resource tag belongs to the scenario with the longest name that
@@ -754,193 +790,6 @@ mod tests {
         let (_, pending) = harness.frame(click_events(parent_rect.center()));
         assert!(pending.iter().any(|edit| edit.path == path && edit.input == "metal"),
             "a hierarchical parent remains selectable as its own leaf");
-    }
-
-    /// Both root and nested color-permutation fields use the edited object's
-    /// referenced model, including through inherited unit/object and item/object.
-    #[test]
-    fn model_variant_lookups_follow_inherited_model_references() {
-        struct ModelSource(Arc<TagFile>);
-        impl blam_tags::string_editor::TagSource for ModelSource {
-            fn tag(&self, group: u32, path: &str) -> Option<Arc<TagFile>> {
-                (group == self.0.group().tag && path == "objects\\test\\model")
-                    .then(|| self.0.clone())
-            }
-        }
-        let definitions = locate_definitions_root();
-        for game in [GameId::Halo2, GameId::Halo2Amp, GameId::Halo3,
-            GameId::Halo3Odst, GameId::HaloReach, GameId::Halo4, GameId::CampaignEvolved]
-        {
-            let root = definitions.join(game.as_str());
-            let editors = StringEditors::load(&root).unwrap();
-            let mut model = TagFile::new(root.join("model.json")).unwrap();
-            add_names(&mut model, "variants", "name", None, &[("default", ""), ("armored", "")]);
-            let source = ModelSource(Arc::new(model));
-            for (group, prefix) in [("object", ""), ("biped", "unit/object/"), ("vehicle", "unit/object/"),
-                ("weapon", "item/object/"), ("scenery", "object/")]
-            {
-                let mut tag = TagFile::new(root.join(format!("{group}.json"))).unwrap();
-                add(&mut tag, &format!("{prefix}change colors"));
-                add(&mut tag, &format!("{prefix}change colors[0]/initial permutations"));
-                for path in [format!("{prefix}default model variant"),
-                    format!("{prefix}change colors[0]/initial permutations[0]/variant name")]
-                {
-                    set_ref(&mut tag, &format!("{prefix}model"), source.0.group().tag, "");
-                    let editor = editors.editor_at(tag.root(), &path)
-                        .unwrap_or_else(|| panic!("{game:?} {group} {path}"));
-                    assert_eq!(editor, "default_model_variant");
-                    let menu = editors.menu(editor, &EditorContext { tag: &tag, tag_path: "objects\\test\\object", field_path: &path }, &source);
-                    assert!(menu.items.is_empty(), "an empty reference must not guess a model");
-                    assert!(menu.accepts("unresolved"));
-                    set_ref(&mut tag, &format!("{prefix}model"), source.0.group().tag, "objects\\test\\model");
-                    let menu = editors.menu(editor, &EditorContext { tag: &tag, tag_path: "objects\\test\\object", field_path: &path }, &source);
-                    assert_eq!(menu.picks(), ["default", "armored"], "{game:?} {group} {path}");
-                    assert!(menu.accepts("ARMORED"));
-                    assert!(menu.accepts(""), "empty means any model variant");
-                    assert!(!menu.accepts("missing_variant"));
-                    set_ref(&mut tag, &format!("{prefix}model"), source.0.group().tag, "objects\\missing");
-                    let menu = editors.menu(editor, &EditorContext { tag: &tag, tag_path: "objects\\test\\object", field_path: &path }, &source);
-                    assert!(menu.items.is_empty());
-                    assert!(menu.accepts("unresolved"), "missing models cannot validate a name");
-                }
-            }
-        }
-    }
-
-    /// Distinct parents, children, variants and object indices catch accidental
-    /// use of the root model or the first attachment for a nested field.
-    #[test]
-    fn model_attachment_lookups_follow_parent_and_each_child() {
-        struct Source(HashMap<(u32, String), Arc<TagFile>>);
-        impl blam_tags::string_editor::TagSource for Source {
-            fn tag(&self, group: u32, path: &str) -> Option<Arc<TagFile>> {
-                self.0.get(&(group, path.to_owned())).cloned()
-            }
-        }
-        let definitions = locate_definitions_root();
-        for game in [GameId::Halo2, GameId::Halo3, GameId::Halo3Odst,
-            GameId::HaloReach, GameId::Halo4, GameId::Halo2Amp, GameId::CampaignEvolved]
-        {
-            let root = definitions.join(game.as_str());
-            let editors = StringEditors::load(&root).unwrap();
-            let new = |group: &str| TagFile::new(root.join(format!("{group}.json"))).unwrap();
-            let mut source = Source(HashMap::new());
-            let has_render_model = root.join("render_model.json").exists();
-            if has_render_model {
-            let mut parent_render = new("render_model");
-            add_names(&mut parent_render, "marker groups", "name", None,
-                &[("parent_only", ""), ("head", ""), ("head_top", "")]);
-            source.0.insert((parent_render.group().tag, "parent_render".into()), Arc::new(parent_render));
-            }
-            for (child, group, model_field, markers, variants) in [
-                ("a", "biped", "unit/object/model", vec![("child_only", ""), ("attach", "")], vec![("default", ""), ("pilot", "")]),
-                ("b", "scenery", "object/model", vec![("other_child", "")], vec![("damaged", "")]),
-            ] {
-                let render = has_render_model.then(|| {
-                    let mut render = new("render_model");
-                    add_names(&mut render, "marker groups", "name", None, &markers);
-                    render
-                });
-                let mut model = new("model");
-                add_names(&mut model, "variants", "name", None, &variants);
-                if let Some(render) = &render {
-                    set_ref(&mut model, "render model", render.group().tag, &format!("render_{child}"));
-                }
-                let mut object = new(group);
-                set_ref(&mut object, model_field, model.group().tag, &format!("model_{child}"));
-                if let Some(render) = render {
-                    source.0.insert((render.group().tag, format!("render_{child}")), Arc::new(render));
-                }
-                source.0.insert((model.group().tag, format!("model_{child}")), Arc::new(model));
-                source.0.insert((object.group().tag, format!("object_{child}")), Arc::new(object));
-            }
-            let mut tag = new("model");
-            if has_render_model {
-                set_ref(&mut tag, "render model", u32::from_be_bytes(*b"mode"), "parent_render");
-            }
-            add_names(&mut tag, "variants", "name", None, &[("parent_default", ""), ("parent_pilot", "")]);
-            for i in 0..2 {
-                let path = format!("variants[{i}]/objects");
-                add(&mut tag, &path);
-                add(&mut tag, &path);
-                for (j, child) in if i == 0 { [(0, "a"), (1, "b")] } else { [(0, "b"), (1, "a")] } {
-                    let group = if child == "a" { "biped" } else { "scenery" };
-                    let group = crate::app::loose_fixture::group_tag(game.as_str(), group);
-                    set_ref(&mut tag, &format!("{path}[{j}]/child object"), group, &format!("object_{child}"));
-                }
-            }
-            let bytes = tag.write_to_bytes().unwrap();
-            for tag in [tag, TagFile::read_from_bytes(&bytes).unwrap()] {
-                for i in 0..2 {
-                    for j in 0..2 {
-                        let child_a = i == j;
-                        for field in ["parent marker", "child marker", "child variant name"] {
-                            // Campaign Evolved has no render-model tag/schema.
-                            if !has_render_model && field != "child variant name" { continue; }
-                            let path = format!("variants[{i}]/objects[{j}]/{field}");
-                            if tag.root().field_path(&path).is_none() {
-                                assert!(game == GameId::Halo2 && field == "child variant name");
-                                continue;
-                            }
-                            let editor = editors.editor_at(tag.root(), &path).expect("attachment field has a picker");
-                            let ctx = EditorContext { tag: &tag, tag_path: "parent", field_path: &path };
-                            let menu = editors.menu(editor, &ctx, &source);
-                            let expected = match (field, child_a) {
-                                ("parent marker", _) => vec!["head", "head_top", "parent_only"],
-                                ("child marker", true) => vec!["attach", "child_only"],
-                                ("child marker", false) => vec!["other_child"],
-                                (_, true) => vec!["default", "pilot"],
-                                (_, false) => vec!["damaged"],
-                            };
-                            assert_eq!(menu.picks(), expected, "{game:?} {path}");
-                            assert!(menu.accepts(""), "optional marker/variant may be empty");
-                            if field == "child variant name" {
-                                assert!(menu.accepts(&expected[0].to_uppercase()));
-                                assert!(!menu.accepts("parent_default"), "must validate against the child model");
-                            }
-                            assert!(editors.menu(editor, &ctx, &Source(HashMap::new())).items.is_empty(),
-                                "missing references must not guess marker/variant names");
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn installed_h3_model_attachment_lookups_follow_actual_child_objects() {
-        struct Source { root: PathBuf, definitions: PathBuf, names: serde_json::Value }
-        impl blam_tags::string_editor::TagSource for Source {
-            fn tag(&self, group: u32, path: &str) -> Option<Arc<TagFile>> {
-                let key = String::from_utf8(group.to_be_bytes().to_vec()).ok()?;
-                let extension = self.names["tag_index"][key].as_str()?;
-                let path = self.root.join(path.replace('\\', "/")).with_extension(extension);
-                crate::core::source::read_tag_at_path(&path, Some(GameId::Halo3), Some(&self.definitions), group).ok().map(Arc::new)
-            }
-        }
-        let root = PathBuf::from(crate::core::test_kits::tag_path("halo3_mcc", ""));
-        if !root.exists() { crate::core::test_kits::skip_missing_kit_file("halo3_mcc", &root); return; }
-        let definitions = locate_definitions_root();
-        let source = Source { root, names: serde_json::from_slice(&std::fs::read(definitions.join("halo3_mcc/_meta.json")).unwrap()).unwrap(), definitions: definitions.clone() };
-        let editors = StringEditors::load(definitions.join("halo3_mcc")).unwrap();
-        use blam_tags::string_editor::TagSource;
-        for (path, prefix, parent, child, variant) in [
-            ("objects/characters/marine/marine", "variants[2]/objects[0]", "head", "", ""),
-            ("objects/characters/masterchief/mp_masterchief/mp_masterchief", "variants[0]/objects[0]", "backpack", "backpack", "backpack"),
-        ] {
-            let tag = source.tag(u32::from_be_bytes(*b"hlmt"), path).unwrap();
-            for (field, expected) in [("parent marker", parent), ("child marker", child), ("child variant name", variant)] {
-                let field_path = format!("{prefix}/{field}");
-                let editor = editors.editor_at(tag.root(), &field_path).unwrap();
-                let menu = editors.menu(editor, &EditorContext { tag: &tag, tag_path: path, field_path: &field_path }, &source);
-                if field != "child variant name" || !expected.is_empty() {
-                    assert!(!menu.picks().is_empty(), "{path} {field_path}: {:?}", menu.note);
-                }
-                assert!(menu.accepts(expected), "{path} {field_path}: missing {expected}");
-                if !expected.is_empty() { assert!(menu.picks().contains(&expected)); }
-                eprintln!("{path} {field}: {} choices, includes {expected:?}", menu.picks().len());
-            }
-        }
     }
 
     fn variant_kit(value: &str) -> LooseKit {

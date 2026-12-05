@@ -1484,7 +1484,8 @@ mod tests {
         assert!(field.name().contains('&'), "the premise: the layout name carries markup");
         let editor_path = crate::app::editor::fields::strip_node_indices(
             &crate::core::document::value::append_field_path_for("", &field),
-        );
+        )
+        .into_owned();
         assert_eq!(
             rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(),
             vec![editor_path.as_str()],

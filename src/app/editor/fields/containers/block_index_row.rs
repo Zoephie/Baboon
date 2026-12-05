@@ -167,7 +167,7 @@ pub(in crate::app) fn draw_foundation_block_index_row(
         };
         #[cfg(test)]
         ui.data_mut(|data| data.insert_temp(egui::Id::unique((
-            "block_index_jump_test", edit.tag_key, strip_field_ordinals(path),
+            "block_index_jump_test", edit.tag_key, blam_tags::field_path::strip_ordinals(path),
         )), go_to.rect));
         if go_to.clicked() {
             // The pane treats its scoped navigation request as a reason to

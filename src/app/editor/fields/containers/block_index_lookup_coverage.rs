@@ -84,7 +84,7 @@ fn seed(
 
 fn value(tag: &TagFile, path: &str) -> i16 {
     match tag.root().field_path(path).unwrap().value().unwrap() {
-        TagFieldData::CustomShortBlockIndex(index) => index,
+        TagFieldData::CustomShortBlockIndex(index) | TagFieldData::ShortBlockIndex(index) => index,
         other => panic!("unexpected {other:?}"),
     }
 }
@@ -169,6 +169,52 @@ fn verify(
         assert_eq!(value(&tag, &path), 0, "{game} {path}");
         op(&mut tag, target_path, BlockOpKind::Delete(0), &targets);
         assert_eq!(value(&tag, &path), -1, "{game} {path}");
+    }
+}
+
+/// A model material's and target's `damage section` picks from the model's
+/// named damage sections, and follows their inserts, reorders and deletes.
+#[test]
+fn model_material_and_target_damage_sections_use_named_sections() {
+    for game in GAMES {
+        let model = TagFile::new(crate::app::test_definition_path(&format!("{game}/model.json"))).unwrap();
+        let (holders, sections) = if model.root().field_path("model materials").is_some() {
+            (["model materials[0]", "model targets[0]"], "damage info/damage sections")
+        } else {
+            (["materials[0]", "targets[0]"], "new damage info[0]/damage sections")
+        };
+        for holder in holders {
+            verify(game, "model", holder, "damage section", None, sections, None);
+        }
+    }
+}
+
+/// The classic damage info's `indirect damage section` picks from its own
+/// damage sections, and keeps its custom index type through a save.
+#[test]
+fn indirect_damage_section_uses_named_sections() {
+    for game in ["halo2_mcc", "halo3_mcc", "halo3odst_mcc"] {
+        verify(
+            game,
+            "model",
+            "new damage info[0]",
+            "indirect damage section",
+            None,
+            "new damage info[0]/damage sections",
+            None,
+        );
+        let targets = blam_tags::index_targets::IndexTargets::load(
+            crate::core::bundled::locate_definitions_root().join(game),
+        )
+        .unwrap();
+        let mut tag = TagFile::new(crate::app::test_definition_path(&format!("{game}/model.json"))).unwrap();
+        op(&mut tag, "new damage info", BlockOpKind::Add, &targets);
+        let tag = TagFile::read_from_bytes(&tag.write_to_bytes().unwrap()).unwrap();
+        assert_eq!(
+            tag.root().field_path("new damage info[0]/indirect damage section").unwrap().field_type(),
+            blam_tags::TagFieldType::CustomShortBlockIndex,
+            "{game}: a saved layout keeps the custom index type"
+        );
     }
 }
 
