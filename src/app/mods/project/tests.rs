@@ -268,6 +268,7 @@ fn the_byte_budget_is_shared_across_every_open_tag() {
 #[test]
 fn a_save_writes_only_new_history_steps() {
     let path = temp_project("history-skip");
+    let _path_cleanup = crate::core::test_kits::TempDirGuard::adopt(path.clone());
     let step = |id: u64, label: &str| HistoryStep {
         id,
         label: label.to_owned(),
@@ -342,7 +343,6 @@ fn a_save_writes_only_new_history_steps() {
     assert_eq!(ids(&loaded.history["a"].undo), [5, 7]);
     assert_eq!(ids(&loaded.history["a"].redo), [8]);
 
-    let _ = fs::remove_file(&path);
 }
 
 /// A recovery file from before steps had ids keeps its history in the old
@@ -351,6 +351,7 @@ fn a_save_writes_only_new_history_steps() {
 #[test]
 fn history_in_the_old_table_is_read_and_moved_across() {
     let path = temp_project("history-legacy");
+    let _path_cleanup = crate::core::test_kits::TempDirGuard::adopt(path.clone());
     let snapshot = snapshot_of(vec![overlay("a", b"one")]);
     save_campaign_project(&path, &snapshot, None, ProjectScope::Session).unwrap();
     let connection = Connection::open(&path).unwrap();
@@ -384,7 +385,6 @@ fn history_in_the_old_table_is_read_and_moved_across() {
         reloaded.history["a"].undo[0].label, "Old edit",
         "and nothing lost"
     );
-    let _ = fs::remove_file(&path);
 }
 
 #[test]
@@ -415,6 +415,7 @@ fn snapshot_of(overlays: Vec<CampaignProjectOverlay>) -> CampaignProjectSnapshot
 #[test]
 fn a_save_rewrites_only_the_overlays_whose_bytes_changed() {
     let path = crate::core::test_kits::unique_temp_path("project-diff").with_extension("baboon");
+    let _path_cleanup = crate::core::test_kits::TempDirGuard::adopt(path.clone());
     let first = snapshot_of(vec![overlay("a", b"one"), overlay("b", b"two")]);
     save_campaign_project(&path, &first, None, ProjectScope::Session).unwrap();
 
@@ -442,7 +443,6 @@ fn a_save_rewrites_only_the_overlays_whose_bytes_changed() {
         "a's row was left alone"
     );
     assert_eq!(loaded.overlays["c"].bytes.as_slice(), b"three");
-    let _ = std::fs::remove_file(&path);
 }
 
 /// The fingerprint is what autosave compares to decide whether to write, so
@@ -478,7 +478,9 @@ fn identities_in(path: &Path) -> Vec<String> {
 #[test]
 fn an_opened_project_is_never_the_autosave_target() {
     let recovery = temp_project("recovery");
+    let _recovery_cleanup = crate::core::test_kits::TempDirGuard::adopt(recovery.clone());
     let opened = temp_project("opened");
+    let _opened_cleanup = crate::core::test_kits::TempDirGuard::adopt(opened.clone());
     let snapshot = snapshot_of(vec![overlay("a", b"one")]);
     let project =
         ActiveCampaignProject::imported(recovery.clone(), opened.clone(), &snapshot, 0.0);
@@ -498,6 +500,7 @@ fn an_opened_project_is_never_the_autosave_target() {
 #[test]
 fn an_imported_project_replaces_a_stale_recovery_file() {
     let recovery = temp_project("stale-recovery");
+    let _recovery_cleanup = crate::core::test_kits::TempDirGuard::adopt(recovery.clone());
     // What an earlier session of this workspace left behind.
     save_campaign_project(
         &recovery,
@@ -536,7 +539,6 @@ fn an_imported_project_replaces_a_stale_recovery_file() {
         vec!["new"],
         "the stale row was replaced, not merged into"
     );
-    let _ = fs::remove_file(&recovery);
 }
 
 fn autosave_of(project: &ActiveCampaignProject, revision: u64) -> CampaignProjectWrite {
@@ -558,6 +560,7 @@ fn autosave_of(project: &ActiveCampaignProject, revision: u64) -> CampaignProjec
 fn an_autosave_that_panics_is_no_longer_in_flight() {
     let mut app = Baboon::for_test();
     let recovery = temp_project("panicking-autosave");
+    let _recovery_cleanup = crate::core::test_kits::TempDirGuard::adopt(recovery.clone());
     let mut project = ActiveCampaignProject::adopted(recovery.clone(), &snapshot_of(Vec::new()), 0.0);
     project.save_in_flight = Some(3);
     project.latest_write_revision.store(3, Ordering::SeqCst);
@@ -575,7 +578,6 @@ fn an_autosave_that_panics_is_no_longer_in_flight() {
     let project = app.model.kits[0].project.active.as_ref().unwrap();
     assert_eq!(project.save_in_flight, None);
     assert!(app.model.status.text().contains("crashed"), "{}", app.model.status);
-    let _ = fs::remove_file(&recovery);
 }
 
 /// The writer lock guards only the order of writes. A writer that panicked
@@ -583,6 +585,7 @@ fn an_autosave_that_panics_is_no_longer_in_flight() {
 #[test]
 fn a_poisoned_writer_lock_does_not_stop_later_saves() {
     let recovery = temp_project("poisoned-lock");
+    let _recovery_cleanup = crate::core::test_kits::TempDirGuard::adopt(recovery.clone());
     let project = ActiveCampaignProject::adopted(recovery.clone(), &snapshot_of(Vec::new()), 0.0);
     project.latest_write_revision.store(1, Ordering::SeqCst);
     let lock = project.write_lock.clone();
@@ -601,7 +604,6 @@ fn a_poisoned_writer_lock_does_not_stop_later_saves() {
         panic!("the autosave did not answer");
     };
     let identities = load_campaign_project(&recovery).map(|loaded| loaded.overlays.len());
-    let _ = fs::remove_file(&recovery);
     assert_eq!(result, Ok(()));
     assert_eq!(identities.ok(), Some(1), "the write reached the file");
 }
@@ -611,6 +613,7 @@ fn a_poisoned_writer_lock_does_not_stop_later_saves() {
 #[test]
 fn an_adopted_recovery_file_is_believed() {
     let recovery = temp_project("adopted");
+    let _recovery_cleanup = crate::core::test_kits::TempDirGuard::adopt(recovery.clone());
     let snapshot = snapshot_of(vec![overlay("a", b"one")]);
     let project = ActiveCampaignProject::adopted(recovery, &snapshot, 0.0);
     assert_eq!(project.saved_digests, Some(snapshot.digests()));
@@ -672,6 +675,7 @@ fn the_autosave_fingerprint_notices_a_folder_only_change() {
 #[test]
 fn a_project_written_before_the_folders_table_still_opens() {
     let path = crate::core::test_kits::unique_temp_path("project-v1").with_extension("baboon");
+    let _path_cleanup = crate::core::test_kits::TempDirGuard::adopt(path.clone());
     // The v1 schema, written literally — no `folders` table.
     let connection = Connection::open(&path).unwrap();
     connection
@@ -724,12 +728,12 @@ fn a_project_written_before_the_folders_table_still_opens() {
     save_campaign_project(&path, &forward, None, ProjectScope::Session).unwrap();
     let reloaded = load_campaign_project(&path).unwrap();
     assert_eq!(reloaded.folders, forward.folders);
-    let _ = fs::remove_file(path);
 }
 
 #[test]
 fn campaign_project_round_trips_binary_overlays_and_tab_order() {
     let path = crate::core::test_kits::unique_temp_path("project").with_extension("baboon");
+    let _path_cleanup = crate::core::test_kits::TempDirGuard::adopt(path.clone());
     let overlay = CampaignProjectOverlay {
         identity: "12345678:objects/test".to_owned(),
         group_tag: 0x1234_5678,
@@ -829,7 +833,6 @@ fn campaign_project_round_trips_binary_overlays_and_tab_order() {
             .unwrap_err()
             .contains("Unsupported Baboon project version")
     );
-    let _ = fs::remove_file(path);
 }
 
 /// Export resolves each stashed overlay back to a tag by identity string,
@@ -973,6 +976,7 @@ fn compat_projects() {
     );
 
     let scratch = unique_temp_dir("project");
+    let _scratch_cleanup = crate::core::test_kits::TempDirGuard::adopt(scratch.clone());
     // An adopted version 1 recovery file is saved over itself, with nothing
     // taken as already on disk: every row comes back in the new spelling,
     // none in the old.
@@ -997,7 +1001,6 @@ fn compat_projects() {
         |snap: &CampaignProjectSnapshot| snap.tabs.iter().map(|tab| tab.identity.clone()).collect::<Vec<_>>();
     assert_eq!(identities(&back), identities(&snap));
     assert_eq!(back.folders, snap.folders);
-    let _ = std::fs::remove_dir_all(&scratch);
 
     let legacy = load_campaign_project(&project.join("user_project.history_table_only.baboon"))
         .expect("history table only");

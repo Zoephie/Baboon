@@ -155,12 +155,13 @@ pub(crate) fn unique_temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// A temporary directory removed when the guard drops, so a test that fails
-/// an assertion part-way does not leave it behind.
+/// A temporary directory (or file) removed when the guard drops, so a test
+/// that fails an assertion part-way does not leave it behind.
 pub(crate) struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
-    /// Guard `path`, made or not yet: it is removed, if there, on drop.
+    /// Guard `path`, a directory or a file, made or not yet: it is removed,
+    /// if there, on drop.
     pub(crate) fn adopt(path: PathBuf) -> Self {
         Self(path)
     }
@@ -186,7 +187,11 @@ impl AsRef<Path> for TempDirGuard {
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if std::fs::symlink_metadata(&self.0).is_ok_and(|meta| meta.is_dir()) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        } else {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 }
 
