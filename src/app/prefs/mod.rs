@@ -1226,6 +1226,7 @@ impl Baboon {
     }
 
     pub(in crate::app) fn persist_prefs_if_changed(&mut self) {
+        // A failed write is already on the status line.
         let _ = self.try_persist_prefs();
     }
 
@@ -1239,30 +1240,32 @@ impl Baboon {
         Ok(())
     }
 
-    /// Write prefs if they changed; whether a write failed.
-    pub(in crate::app) fn try_persist_prefs(&mut self) -> bool {
+    /// Write prefs if they changed. `Ok` when they were written or nothing
+    /// needed writing; `Err` carries a failed write, already reported on the
+    /// status line.
+    pub(in crate::app) fn try_persist_prefs(&mut self) -> Result<(), String> {
         if self.shell.prefs_writes_blocked {
-            return false;
+            return Ok(());
         }
         let Some(first_run_complete) = automatic_prefs_write(
             self.shell.first_run_pending,
             crate::core::storage::active_mode(),
         ) else {
-            return false;
+            return Ok(());
         };
         let prefs = self.current_prefs();
         if prefs == self.saved_prefs && self.kit_tools.terminal_open_games == self.kit_tools.saved_terminal_open_games {
-            return false;
+            return Ok(());
         }
         match save_gui_prefs(&prefs, &self.kit_tools.terminal_open_games, first_run_complete) {
             Ok(()) => {
                 self.saved_prefs = prefs;
                 self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
-                false
+                Ok(())
             }
             Err(error) => {
-                self.model.error(error);
-                true
+                self.model.error(error.clone());
+                Err(error)
             }
         }
     }
@@ -1281,12 +1284,10 @@ impl Baboon {
         if now < self.shell.prefs_next_check_at {
             return;
         }
-        let failed = self.try_persist_prefs();
         self.shell.prefs_next_check_at = now
-            + if failed {
-                RETRY_AFTER_FAILURE
-            } else {
-                CHECK_INTERVAL
+            + match self.try_persist_prefs() {
+                Ok(()) => CHECK_INTERVAL,
+                Err(_) => RETRY_AFTER_FAILURE,
             };
     }
 }
@@ -1965,7 +1966,7 @@ mod tests {
         app.saved_prefs = app.current_prefs();
         app.shell.prefs_writes_blocked = true;
         app.model.prefs.expert_mode = true;
-        assert!(!app.try_persist_prefs(), "nothing was attempted, so nothing failed");
+        assert_eq!(app.try_persist_prefs(), Ok(()), "nothing was attempted, so nothing failed");
         assert!(!app.saved_prefs.expert_mode, "nothing was written");
     }
 
