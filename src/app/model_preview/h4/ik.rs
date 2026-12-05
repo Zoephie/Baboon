@@ -291,9 +291,7 @@ mod tests {
                 marker.bind.m[1][3],
                 marker.bind.m[2][3],
             ];
-            std::array::from_fn::<f32, 3, _>(|row| {
-                skin[row][0] * at[0] + skin[row][1] * at[1] + skin[row][2] * at[2] + skin[row][3]
-            })
+            crate::app::model_preview::common::math::transform_point(skin, at)
         };
         let markers = &data.preview.gen3.ik_markers;
         let find = |holder, name: &str| {
@@ -344,9 +342,7 @@ mod tests {
                 marker.bind.m[1][3],
                 marker.bind.m[2][3],
             ];
-            std::array::from_fn::<f32, 3, _>(|row| {
-                skin[row][0] * at[0] + skin[row][1] * at[1] + skin[row][2] * at[2] + skin[row][3]
-            })
+            crate::app::model_preview::common::math::transform_point(skin, at)
         };
         let point = &points[0];
         let (from, to) = (

@@ -25,13 +25,6 @@ pub(in crate::app::model_preview) fn animated_marker_transform(
     let Some(matrix) = rows.get(start..start + 3) else {
         return (marker.position, marker.axes);
     };
-    // Three rows, as the slice above took: arrays, not a Vec per point.
-    let transform_point = |point: [f32; 3]| -> [f32; 3] {
-        std::array::from_fn(|axis| {
-            let row = matrix[axis];
-            row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3]
-        })
-    };
     let transform_axis = |axis: [f32; 3]| {
         let transformed: [f32; 3] = std::array::from_fn(|index| {
             let row = matrix[index];
@@ -45,7 +38,7 @@ pub(in crate::app::model_preview) fn animated_marker_transform(
         }
     };
     (
-        transform_point(marker.position),
+        crate::app::model_preview::common::math::transform_point(matrix, marker.position),
         marker.axes.map(transform_axis),
     )
 }

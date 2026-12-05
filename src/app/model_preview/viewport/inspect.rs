@@ -41,12 +41,9 @@ fn skinned_position(position: [f32; 3], indices: [f32; 4], weights: [f32; 4], ro
         let Some(matrix) = rows.get(start..start + 3) else {
             continue;
         };
+        let placed = crate::app::model_preview::common::math::transform_point(matrix, position);
         for axis in 0..3 {
-            result[axis] += weight
-                * (matrix[axis][0] * position[0]
-                    + matrix[axis][1] * position[1]
-                    + matrix[axis][2] * position[2]
-                    + matrix[axis][3]);
+            result[axis] += weight * placed[axis];
         }
     }
     result.map(|axis| axis / total)
@@ -230,11 +227,7 @@ fn projected_face(
 /// the triangle faces the eye as the picture's front faces do: counter-clockwise
 /// on screen with y up, which is a positive determinant here.
 fn ray_hit(origin: [f32; 3], direction: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Option<(f32, bool)> {
-    let sub = |p: [f32; 3], q: [f32; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
-    let dot = |p: [f32; 3], q: [f32; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
-    let cross = |p: [f32; 3], q: [f32; 3]| {
-        [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]]
-    };
+    use crate::app::model_preview::common::math::{cross, dot, minus as sub};
     let (e1, e2) = (sub(b, a), sub(c, a));
     let p = cross(direction, e2);
     let determinant = dot(e1, p);

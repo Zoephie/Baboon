@@ -12,6 +12,7 @@
 //! `rotate x axis down`, which turns the model's x down the ground's slope.
 //! Reach's and Halo 4's `align random` turns up to a random direction.
 
+use crate::app::model_preview::common::math::cross;
 use super::super::common::random::Random;
 use super::{DecoratorSet, Placement};
 
@@ -224,13 +225,6 @@ fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 pub(super) fn rotate(rotation: [f32; 4], vector: [f32; 3]) -> [f32; 3] {
     let [x, y, z, w] = rotation;
     let q = [x, y, z];
-    let cross = |a: [f32; 3], b: [f32; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
     let t = cross(q, vector).map(|value| value * 2.0);
     let u = cross(q, t);
     std::array::from_fn(|axis| vector[axis] + w * t[axis] + u[axis])

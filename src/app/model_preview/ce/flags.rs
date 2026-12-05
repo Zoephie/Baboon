@@ -5,6 +5,7 @@
 //! `flag_set_trailing_shape`, `flag_tesselate_region`, `flag_update_attachment`,
 //! `flag_update`, `flags_update`, `flag_render` and `flag_render_proper`.
 
+use crate::app::model_preview::common::math::{cross, length};
 use blam_tags::{TagFile, TagStruct};
 
 use super::super::common::fields::{elements, object_block};
@@ -484,13 +485,8 @@ fn mesh(flag: &CeFlagAt, running: &RunningFlag) -> Vec<([f32; 3], [f32; 3])> {
             let down: [f32; 3] = std::array::from_fn(|axis| place(cx, cy + 1)[axis] - origin[axis]);
             let across: [f32; 3] =
                 std::array::from_fn(|axis| place(cx + 1, cy)[axis] - origin[axis]);
-            let mut normal = [
-                across[1] * down[2] - across[2] * down[1],
-                across[2] * down[0] - across[0] * down[2],
-                across[0] * down[1] - across[1] * down[0],
-            ];
-            let length =
-                (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+            let mut normal = cross(across, down);
+            let length = length(normal);
             if length.abs() >= 0.0001 {
                 normal = normal.map(|axis| axis / length);
             }

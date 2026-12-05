@@ -9,7 +9,7 @@ use super::super::TagReader;
 use super::super::antennas::{ANTENNA_TRIM, AntennaSprite, antenna_sprite};
 use super::super::common::fields::{elements, object_block};
 use super::super::common::image::Image;
-use super::super::common::math::dot;
+use super::super::common::math::{cross, dot};
 use super::super::common::sprites::AntennaQuad;
 use super::super::common::view::{ViewFrame, posed_on};
 use super::super::materials::decode_image;
@@ -74,11 +74,7 @@ impl CeAntenna {
         let mut quads = Vec::with_capacity(self.segments.len());
         for segment in &self.segments {
             let to_eye: [f32; 3] = std::array::from_fn(|axis| view.eye[axis] - origin[axis]);
-            let across = [
-                forward[1] * to_eye[2] - forward[2] * to_eye[1],
-                forward[2] * to_eye[0] - forward[0] * to_eye[2],
-                forward[0] * to_eye[1] - forward[1] * to_eye[0],
-            ];
+            let across = cross(forward, to_eye);
             let width = dot(across, across).sqrt().max(0.0001);
             let across = across.map(|axis| axis / width);
             let [left, right, top, bottom] = segment.rect;
