@@ -471,7 +471,7 @@ impl H4Game {
                         .find(|(known, _)| known == name)
                         .map(|(_, texture)| *texture)
                         .unwrap_or_else(|| uploaded.and_then(|map| map.get(name).copied()));
-                    bind_sampler(gl, kind, texture, fallbacks);
+                    bind_sampler(gl, *kind, texture, fallbacks);
                     gl.uniform_1_i32(program.location(gl, name).as_ref(), unit as i32);
                 }
                 gl.active_texture(glow::TEXTURE0);

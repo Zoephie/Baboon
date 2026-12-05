@@ -100,7 +100,7 @@ fn screen_material(
             continue;
         }
         let Some((image, texels, mips)) =
-            read_gen3_bitmap(reader, &texture.bitmap, 0, sampler_kind(kind))
+            read_gen3_bitmap(reader, &texture.bitmap, 0, sampler_kind(*kind))
         else {
             continue;
         };
@@ -200,7 +200,7 @@ pub(super) fn texture_uniform<'a>(
 
 /// The shape a sampler of `kind` reads its bitmap in: a cube or volume as
 /// one, everything else as a 2D image.
-pub(super) fn sampler_kind(kind: &TextureKind) -> SamplerKind {
+pub(super) fn sampler_kind(kind: TextureKind) -> SamplerKind {
     match kind {
         TextureKind::Cube => SamplerKind::Cube,
         TextureKind::Volume => SamplerKind::Volume,
@@ -403,7 +403,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                     continue;
                 }
                 let Some((image, texels, mips)) =
-                    read_gen3_bitmap(reader, &texture.bitmap, 0, sampler_kind(kind))
+                    read_gen3_bitmap(reader, &texture.bitmap, 0, sampler_kind(*kind))
                 else {
                     continue;
                 };
@@ -417,7 +417,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                         if count > 1 {
                             submit_frames.push((uniform.clone(), function, count));
                         }
-                        bitmap_frames(reader, &texture.bitmap, count, sampler_kind(kind), &image)
+                        bitmap_frames(reader, &texture.bitmap, count, sampler_kind(*kind), &image)
                     }
                     None => Vec::new(),
                 };

@@ -282,7 +282,7 @@ impl H4EffectGl {
                     }
                     _ => {
                         let texture = self.texture(gl, material, name, kind);
-                        bind_sampler(gl, kind, texture, fallbacks);
+                        bind_sampler(gl, *kind, texture, fallbacks);
                     }
                 }
                 let location = self.location(gl, pass, name);

@@ -89,7 +89,7 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
             continue;
         }
         let Some((image, texels, mips)) =
-            read_gen3_bitmap(reader, &texture.bitmap, 0, sampler_kind(kind))
+            read_gen3_bitmap(reader, &texture.bitmap, 0, sampler_kind(*kind))
         else {
             continue;
         };

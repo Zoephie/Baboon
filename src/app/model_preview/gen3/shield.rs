@@ -47,6 +47,7 @@ pub(crate) const WORLD_SCALE: &str = "reach_shield_world_scale";
 
 /// A translated depth fade's decode of the game's reversed depth, as each
 /// game's translator spells it.
+#[derive(Clone, Copy)]
 pub(crate) struct DepthDecode<'a> {
     /// The decode's line, replaced whole.
     pub(crate) line: &'a str,

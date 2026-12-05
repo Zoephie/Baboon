@@ -209,7 +209,7 @@ pub(in crate::app::model_preview) struct SamplerFallbacks {
 /// target a sampler of `kind` reads. A line or byte sampler has no fallback.
 pub(in crate::app::model_preview) unsafe fn bind_sampler(
     gl: &glow::Context,
-    kind: &crate::core::hlsl::parse::TextureKind,
+    kind: crate::core::hlsl::parse::TextureKind,
     texture: Option<glow::NativeTexture>,
     fallbacks: SamplerFallbacks,
 ) {

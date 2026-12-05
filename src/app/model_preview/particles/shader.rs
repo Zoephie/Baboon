@@ -197,8 +197,8 @@ pub(in crate::app::model_preview) fn read_sprite_shader(
     let resolved = resolve_embedded_method(reader, shader);
     let resolved_real =
         |name: &str, default: f32| inline_real(resolved.as_ref(), name).unwrap_or(default);
-    let add = Some(shader)
-        .filter(|_| chosen("self_illumination") == "constant_color")
+    let add = (chosen("self_illumination") == "constant_color")
+        .then_some(shader)
         .and_then(|shader| color_at_rest(shader, "self_illum_color"))
         .unwrap_or([0.0; 3]);
     let ([base_map, alpha_map, palette_map, second_map], samplers) =
