@@ -558,7 +558,7 @@ impl Baboon {
                 KitBrowser::new(prefs.browser_mode, prefs.browser_sort, prefs.browser_search_scope),
             )),
             model: Model {
-                default_names: names.clone(),
+                default_names: Arc::new(names.clone()),
                 kits: vec![Kit::empty(KitId(0), names)],
                 active: 0,
                 next_kit_id: 1,

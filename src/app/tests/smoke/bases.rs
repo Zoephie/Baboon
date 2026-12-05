@@ -331,7 +331,7 @@ pub(in crate::app::tests) fn container_kit(h: &mut Harness) {
             packages: Default::default(),
             shipped: Default::default(),
         },
-        names: h.app.model.default_names.clone(),
+        names: TagNameIndex::clone(&h.app.model.default_names),
         game: Some(GameId::CampaignEvolved),
         tree: crate::core::source::build_tree(&entries),
         group_tree: crate::core::source::build_group_tree(&entries),

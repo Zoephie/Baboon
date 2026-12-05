@@ -11,7 +11,9 @@ use crate::app::kits::Kit;
 /// The application model: open kits and the active one, the live preferences,
 /// the default tag names and the status line.
 pub(in crate::app) struct Model {
-    pub(in crate::app) default_names: TagNameIndex,
+    /// Shared, not copied: every source load hands it to its worker, and a
+    /// kit's own names are seeded from it.
+    pub(in crate::app) default_names: Arc<TagNameIndex>,
     /// Every open kit: the content store of the multi-kit model, each owning
     /// its source and all state scoped to it. **Never empty** — an unloaded
     /// Baboon holds one empty workspace kit, so readers of per-kit state need
