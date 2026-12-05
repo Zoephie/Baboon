@@ -2,7 +2,7 @@
 //! variant, and drawing it in a depth-tested viewport. Tag mutation and
 //! general editor presentation belong elsewhere.
 
-use super::{
+use crate::app::{
     GameId, TagEntry, TagEntryLocation, TagNameIndex, TagSource, file_entry_key, read_entry,
     tag_path,
 };

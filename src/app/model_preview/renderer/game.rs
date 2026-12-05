@@ -1,6 +1,6 @@
 //! The game table: what each game's renderer is handed per frame, the trait it implements, and the route from a preview to its game.
 
-use super::super::super::GameId;
+use crate::app::GameId;
 use super::super::dx9::render::Dx9Pipeline;
 use super::super::gen3::render::Gen3Pipeline;
 use super::super::{

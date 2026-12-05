@@ -1,11 +1,11 @@
 //! The panel's variant controls: the picker, the selector and the header
 //! actions that write a new variant to the tag.
 
-use super::super::super::super::core::document::ops::{BlockOpKind, ModelVariantOp};
-use super::super::super::ui_kit::button_icons::{
+use crate::core::document::ops::{BlockOpKind, ModelVariantOp};
+use crate::app::ui_kit::button_icons::{
     ButtonIcon, close_menu, icon_button, icon_text_button, icon_text_dropdown_button,
 };
-use super::super::super::ui_kit::style::{ICON_BUTTON_SIZE, subtle_dark, text_dark};
+use crate::app::ui_kit::style::{ICON_BUTTON_SIZE, subtle_dark, text_dark};
 use super::rows::{CardRows, name_cell, name_column_width};
 use super::super::{
     BlockConfirm, FieldEditContext, ModelPreviewData, ModelPreviewState, ModelRegionSelection,

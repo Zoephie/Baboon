@@ -2,7 +2,7 @@
 //! overlays drawn on top (error reports, markers, the armature, the
 //! bounding sphere).
 
-use super::super::ui_kit::style::foundation_input_edge;
+use crate::app::ui_kit::style::foundation_input_edge;
 use super::{
     MAX_PREVIEW_SCALE, ModelPreviewData, ModelPreviewState, PreviewCamera, armature_node_matrices,
     armature_node_positions, pose_beneath,

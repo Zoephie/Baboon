@@ -2,7 +2,7 @@
 //! collapsible with a Reset in its header, and each shown only when the
 //! object has something for it.
 
-use super::super::super::editor::fields::{BoxPart, draw_resettable_box};
+use crate::app::editor::fields::{BoxPart, draw_resettable_box};
 use super::super::{
     ModelPreviewData, ModelPreviewState, ModelRegionSelection, compute_variant_selection,
     default_permutation, frame, is_model_physics_overlay_region, reset_model_preview_selection,

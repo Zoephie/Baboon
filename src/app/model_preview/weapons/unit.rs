@@ -1,6 +1,6 @@
 //! A unit's weapons, as the panel offers them.
 
-use super::super::super::tag_path;
+use crate::app::tag_path;
 use super::super::TagReader;
 use super::graph::{
     AIM_OVERLAY, ANY, ARM_OFFSETS, Arm, CAN_BE_DUAL, DUAL, Equippable, GRIP, GraphEntry, GraphIk,

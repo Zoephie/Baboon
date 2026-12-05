@@ -2,8 +2,8 @@
 //! screen to the clipboard without its background, and its scale menu
 //! (`model_preview::snapshot`).
 
-use super::super::super::ui_kit::button_icons::{ButtonIcon, split_icon_dropdown_button};
-use super::super::super::ui_kit::style::{subtle_dark, text_dark};
+use crate::app::ui_kit::button_icons::{ButtonIcon, split_icon_dropdown_button};
+use crate::app::ui_kit::style::{subtle_dark, text_dark};
 use super::super::snapshot::{LARGE_SNAPSHOT_BYTES, SnapshotPhase, snapshot_bytes, snapshot_refusal, snapshot_size};
 use super::super::ModelPreviewState;
 use eframe::egui::{self, RichText, Ui};

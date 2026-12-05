@@ -1,10 +1,10 @@
-use super::super::super::ui_kit::button_icons::{
+use crate::app::ui_kit::button_icons::{
     ButtonIcon, icon_button, icon_text_button, icon_text_dropdown_button, selectable_icon_text_button,
 };
-use super::super::super::ui_kit::style::{
+use crate::app::ui_kit::style::{
     BUTTON_HEIGHT, ICON_BUTTON_SIZE, foundation_fonts, foundation_style,
 };
-use super::super::super::{Baboon, TagSource};
+use crate::app::{Baboon, TagSource};
 use super::super::{
     TICKS_PER_SECOND, MIN_MODEL_SETUP_WIDTH, ModelPreviewData, ModelPreviewLayer,
     ModelPreviewState, ModelRegionSelection, ModelShading, PHYSICS_REGION,

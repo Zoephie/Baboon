@@ -4,7 +4,7 @@
 //! put it — any drift there deforms the model just by pressing play.
 
 use crate::core::format::TagNameIndexExt as _;
-use super::super::super::{TagEntry, TagNameIndex, TagSource};
+use crate::app::{TagEntry, TagNameIndex, TagSource};
 use super::super::ce::animation::{
     ce_idle_beneath, ce_inverted_clip, ce_jma_kind, ce_rest_pose, load_object_animations,
 };

@@ -1,6 +1,6 @@
 //! A model's meshes: skeletal and static meshes, their regions, materials and parts.
 
-use super::super::super::{TagEntry, TagEntryLocation};
+use crate::app::{TagEntry, TagEntryLocation};
 use super::super::{ModelVariantPreview, TagReader, read_model_variants};
 use super::MountedContainer;
 use super::index::{

@@ -3,12 +3,12 @@
 //! height; above it the viewport takes every point the Model Setup sidebar
 //! leaves, and the sidebar is as wide as its edge was last dragged.
 
-use super::super::super::ui_kit::button_icons::{ButtonIcon, icon_button, icon_text_button};
-use super::super::super::ui_kit::dock::{
+use crate::app::ui_kit::button_icons::{ButtonIcon, icon_button, icon_text_button};
+use crate::app::ui_kit::dock::{
     SidebarLimits, SidebarSplit, draw_sidebar_resize_handle, split_sidebar,
 };
-use super::super::super::ui_kit::style::{foundation_group_edge, subtle_dark, text_dark};
-use super::super::super::{GameId, TagEntry, TagNameIndex};
+use crate::app::ui_kit::style::{foundation_group_edge, subtle_dark, text_dark};
+use crate::app::{GameId, TagEntry, TagNameIndex};
 use super::super::{
     FieldEditContext, MAX_MODEL_SETUP_WIDTH, MIN_MODEL_SETUP_WIDTH, ModelPreviewData,
     ModelPreviewState, PreviewAnimationPlayback, is_previewable_geometry_group_for_game,

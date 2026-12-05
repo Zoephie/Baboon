@@ -1,6 +1,6 @@
 //! The caches a resolve shares across a model's materials.
 
-use super::super::super::TagNameIndex;
+use crate::app::TagNameIndex;
 use super::super::TextureImage;
 use super::{Gen3Shield, Gen3Sources, Image, SamplerKind};
 use blam_tags::render_method::{RenderMethod, RenderMethodDefinition, RenderMethodOption};

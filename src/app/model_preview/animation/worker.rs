@@ -1,6 +1,6 @@
 //! The background animation worker that decodes a preview's animations.
 
-use super::super::super::Baboon;
+use crate::app::Baboon;
 use super::super::{
     KitStamp, MAX_PREVIEW_BONES, ModelPreviewState, WorkerMessage, is_object_family_group,
     spawn_worker,

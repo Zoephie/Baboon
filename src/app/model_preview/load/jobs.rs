@@ -1,6 +1,6 @@
 //! The preview and overlay workers: the requests the UI starts and the handlers for what they send back.
 
-use super::super::super::Baboon;
+use crate::app::Baboon;
 use super::super::{
     KitStamp, ModelPreviewData, ModelPreviewState, ModelTagPanelTab, NEXT_MODEL_GEOMETRY_ID,
     PreviewAnimationPlayback, RenderModelPreview, TagEntry, TagFile, TagSource, WorkerMessage,

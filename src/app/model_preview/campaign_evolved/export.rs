@@ -1,6 +1,6 @@
 //! A Campaign Evolved preview built from the game's exported meshes, with the tool's JMS conventions.
 
-use super::super::super::{TagEntry, TagSource};
+use crate::app::{TagEntry, TagSource};
 use super::super::{ModelPreviewData, TagReader, model_preview_data, render_model_to_preview};
 use super::meshes::{CevModelMeshes, cev_mesh_parts, resolve_ce_model_meshes};
 use super::packages::CevMount;

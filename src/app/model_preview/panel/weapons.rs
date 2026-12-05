@@ -1,6 +1,6 @@
 //! The weapon pickers: what a unit holds, in either hand.
 
-use super::super::super::ui_kit::style::{subtle_dark, text_dark};
+use crate::app::ui_kit::style::{subtle_dark, text_dark};
 use super::rows::{CardRows, name_cell, name_column_width};
 use super::variants::{draw_region_rows, weapon_region};
 use super::super::{

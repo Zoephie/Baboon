@@ -1,6 +1,6 @@
 //! The section chrome the panel cards share with the bitmap editor: headers, sizing and the loading shells.
 
-use super::super::super::ui_kit::style::{
+use crate::app::ui_kit::style::{
     bold_font, foundation_block_text, foundation_group_bg, foundation_group_edge,
     foundation_section_bar,
 };

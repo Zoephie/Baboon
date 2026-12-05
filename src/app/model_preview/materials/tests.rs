@@ -7,7 +7,7 @@
 //! thing being tested *is* whether shipped tags match the assumptions. So these
 //! run against installed kits and self-skip without them.
 
-use super::super::super::TagSource;
+use crate::app::TagSource;
 use super::super::{
     RenderModelPreviewMaterial, load_referenced_tag_from_source, texture_resolve_note,
 };

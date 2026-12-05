@@ -8,7 +8,7 @@
 //! not edited are the same ones), so the renderer uploads only what the edit
 //! changed (`TexturePool`).
 
-use super::super::super::Baboon;
+use crate::app::Baboon;
 use super::super::material_editor::{DrawnFrom, DrawnStamp, editor_materials};
 use super::super::materials::{MaterialEdit, MaterialTextures, resolve_caches, resolve_model_materials};
 use super::super::{KitStamp, WorkerMessage, egui, spawn_worker};
