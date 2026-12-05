@@ -681,20 +681,19 @@ fn favorited_folders_paint_their_icons() {
                                 PathBuf::from("objects/floodcombat_brute"),
                             ])),
                         );
-                        draw_favorites(
-                            ui,
-                            &[],
-                            &[],
-                            None,
-                            None,
-                            "",
-                            false,
-                            true,
-                            &HashSet::new(),
-                            BrowserSearchScope::default(),
-                            &std::collections::BTreeMap::new(),
-                            Some(GameId::Halo3),
-                        );
+                        draw_favorites(ui, Favorites {
+                            entries: &[],
+                            folder_entries: &[],
+                            tags_root: None,
+                            selected: None,
+                            filter: "",
+                            show_prefixes: false,
+                            double_click_to_open: true,
+                            favorite_keys: &HashSet::new(),
+                            search_scope: BrowserSearchScope::default(),
+                            keywords: &std::collections::BTreeMap::new(),
+                            game: Some(GameId::Halo3),
+                        });
                     });
                 },
             );

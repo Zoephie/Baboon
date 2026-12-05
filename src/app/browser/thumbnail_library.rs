@@ -1715,12 +1715,14 @@ mod tests {
         };
         pane.filter_cache.refresh_scoped(
             1,
-            "wip",
             &entries,
-            false,
-            &pane.rel_path,
-            None,
-            pane.search_scope,
+            ScopedSearch {
+                query: "wip",
+                groups: false,
+                folder: &pane.rel_path,
+                root: None,
+                scope: pane.search_scope,
+            },
             &keywords,
         );
         assert_eq!(pane.filter_cache.entries.len(), 1);

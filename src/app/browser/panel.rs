@@ -406,12 +406,14 @@ pub(in crate::app) fn draw_folder_browser_pane(
                 }
                 pane.filter_cache.refresh_scoped_async(
                     generation,
-                    &pane.search_query(),
                     source.full_entry_set(),
-                    false,
-                    &pane.rel_path,
-                    None,
-                    pane.search_scope,
+                    ScopedSearch {
+                        query: &pane.search_query(),
+                        groups: false,
+                        folder: &pane.rel_path,
+                        root: None,
+                        scope: pane.search_scope,
+                    },
                     &table_keywords,
                     ui.ctx(),
                 );
@@ -814,12 +816,14 @@ fn draw_folder_pane_tree(
     } else {
         pane.filter_cache.refresh_scoped_async(
             pane.cached_generation,
-            &filter,
             entries,
-            groups_mode,
-            &pane.rel_path,
-            reads.search_root,
-            pane.search_scope,
+            ScopedSearch {
+                query: &filter,
+                groups: groups_mode,
+                folder: &pane.rel_path,
+                root: reads.search_root,
+                scope: pane.search_scope,
+            },
             reads.keywords,
             ui.ctx(),
         );
@@ -1080,16 +1084,15 @@ fn draw_kit_browser_inner(
         ScrollArea::horizontal().id_salt("browser_toolbar_scroll")
             .auto_shrink([false, true]).show(ui, |ui| { ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            browser_toolbar_controls(
-                ui,
-                &mut view.browser.mode,
-                &mut view.browser.sort,
-                &mut show_prefixes,
-                &mut folders_before_tags,
-                &mut view.browser.search_scope,
-                None,
-                &mut view.browser.open_all,
-            );
+            browser_toolbar_controls(ui, BrowserToolbar {
+                mode: &mut view.browser.mode,
+                sort: &mut view.browser.sort,
+                show_prefixes: &mut show_prefixes,
+                folders_before_tags: &mut folders_before_tags,
+                search_scope: &mut view.browser.search_scope,
+                table_layout: None,
+                open_all: &mut view.browser.open_all,
+            });
         }); });
         if view.browser.search_scope != previous_search_scope {
             // The last choice seeds new browsers, in this session and the next.
@@ -1166,23 +1169,22 @@ fn draw_kit_browser_inner(
                 // this, so a folder added in place (New Folder) is measured
                 // again rather than reserved at its old height.
                 note_tree_generation(ui, kit.generation);
-                let (favorite_action, _) = draw_favorites(
-                    ui,
-                    active_favorite_entries,
+                let (favorite_action, _) = draw_favorites(ui, Favorites {
+                    entries: active_favorite_entries,
                     // Favorites follow the visible folder browser's lazy
                     // boundary; a saved/global index must not make an
                     // unopened favorite look materialized.
-                    &source.entries,
-                    source.source.loose_root(),
-                    selected.as_deref(),
-                    &filter,
+                    folder_entries: &source.entries,
+                    tags_root: source.source.loose_root(),
+                    selected: selected.as_deref(),
+                    filter: &filter,
                     show_prefixes,
                     double_click_to_open,
-                    &favorite_keys,
-                    view.browser.search_scope,
-                    &search_keywords,
+                    favorite_keys: &favorite_keys,
+                    search_scope: view.browser.search_scope,
+                    keywords: &search_keywords,
                     game,
-                );
+                });
                 let (_, add_shortcut) = show_browser_navigation_section_with_add(
                     ui,
                     "browser_shortcuts",
@@ -1314,12 +1316,14 @@ fn draw_kit_browser_inner(
                     } else {
                         view.browser.filter_cache.refresh_scoped_async(
                             kit.generation,
-                            &filter,
                             entries,
-                            groups_mode,
-                            Path::new(""),
-                            source.source.loose_root(),
-                            view.browser.search_scope,
+                            ScopedSearch {
+                                query: &filter,
+                                groups: groups_mode,
+                                folder: Path::new(""),
+                                root: source.source.loose_root(),
+                                scope: view.browser.search_scope,
+                            },
                             &search_keywords,
                             ui.ctx(),
                         );
@@ -1533,16 +1537,29 @@ fn browser_other_control(ui: &mut Ui, search_scope: &mut BrowserSearchScope) {
     });
 }
 
-fn browser_toolbar_controls(
-    ui: &mut Ui,
-    mode: &mut BrowserMode,
-    sort: &mut BrowserSort,
-    show_prefixes: &mut bool,
-    folders_before_tags: &mut bool,
-    search_scope: &mut BrowserSearchScope,
-    table_layout: Option<&mut FolderTableLayout>,
-    open_all: &mut Option<bool>,
-) -> bool {
+/// The settings the browser toolbar edits in place.
+struct BrowserToolbar<'a> {
+    mode: &'a mut BrowserMode,
+    sort: &'a mut BrowserSort,
+    show_prefixes: &'a mut bool,
+    folders_before_tags: &'a mut bool,
+    search_scope: &'a mut BrowserSearchScope,
+    /// The folder table's columns: `Some` only on a dedicated folder page,
+    /// which also offers the Flat view.
+    table_layout: Option<&'a mut FolderTableLayout>,
+    open_all: &'a mut Option<bool>,
+}
+
+fn browser_toolbar_controls(ui: &mut Ui, toolbar: BrowserToolbar<'_>) -> bool {
+    let BrowserToolbar {
+        mode,
+        sort,
+        show_prefixes,
+        folders_before_tags,
+        search_scope,
+        table_layout,
+        open_all,
+    } = toolbar;
     style_browser_toolbar(ui);
 
     let mut groups_clicked = false;
@@ -1636,16 +1653,15 @@ fn draw_folder_browser_controls(
         browser_other_control(ui, &mut pane.search_scope);
         return;
     }
-    browser_toolbar_controls(
-        ui,
-        &mut pane.mode,
-        &mut pane.sort,
+    browser_toolbar_controls(ui, BrowserToolbar {
+        mode: &mut pane.mode,
+        sort: &mut pane.sort,
         show_prefixes,
         folders_before_tags,
-        &mut pane.search_scope,
-        Some(&mut pane.table_layout),
-        &mut pane.open_all,
-    );
+        search_scope: &mut pane.search_scope,
+        table_layout: Some(&mut pane.table_layout),
+        open_all: &mut pane.open_all,
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2124,9 +2140,19 @@ mod tests {
                                 if favorite_folder {
                                     set_browser_favorite_folders(ui,
                                         Some(Arc::new(vec![PathBuf::from("favorite")])));
-                                    opened = draw_favorites(ui, &[], &[], None, None, "", false,
-                                        double_click, &HashSet::new(), BrowserSearchScope::default(),
-                                        &std::collections::BTreeMap::new(), None).0.is_some();
+                                    opened = draw_favorites(ui, Favorites {
+                                        entries: &[],
+                                        folder_entries: &[],
+                                        tags_root: None,
+                                        selected: None,
+                                        filter: "",
+                                        show_prefixes: false,
+                                        double_click_to_open: double_click,
+                                        favorite_keys: &HashSet::new(),
+                                        search_scope: BrowserSearchScope::default(),
+                                        keywords: &std::collections::BTreeMap::new(),
+                                        game: None,
+                                    }).0.is_some();
                                 } else {
                                     // The shortcut rows' own predicate, which is what
                                     // production calls for them.

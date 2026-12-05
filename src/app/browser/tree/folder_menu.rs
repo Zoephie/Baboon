@@ -424,12 +424,12 @@ impl ExtractCounts {
 
 /// The five key lists, for the paths that collect them up front.
 #[derive(Clone, Default)]
-pub(super) struct ExtractableKeys {
-    pub(super) container: Vec<String>,
-    pub(super) bitmap: Vec<String>,
-    pub(super) sound: Vec<String>,
-    pub(super) material_shader: Vec<String>,
-    pub(super) hlsl_include: Vec<String>,
+pub(in crate::app::browser) struct ExtractableKeys {
+    pub(in crate::app::browser) container: Vec<String>,
+    pub(in crate::app::browser) bitmap: Vec<String>,
+    pub(in crate::app::browser) sound: Vec<String>,
+    pub(in crate::app::browser) material_shader: Vec<String>,
+    pub(in crate::app::browser) hlsl_include: Vec<String>,
 }
 
 impl ExtractableKeys {
@@ -615,21 +615,10 @@ pub(in crate::app::browser) fn folder_extract_menu_from_keys(
     ui: &mut Ui,
     entries: &[TagEntry],
     label: &str,
-    container_keys: Vec<String>,
-    bitmap_keys: Vec<String>,
-    sound_keys: Vec<String>,
-    material_shader_keys: Vec<String>,
-    hlsl_include_keys: Vec<String>,
+    keys: ExtractableKeys,
     include_container_tags: bool,
     open_left: bool,
 ) -> Option<BrowserAction> {
-    let keys = ExtractableKeys {
-        container: container_keys,
-        bitmap: bitmap_keys,
-        sound: sound_keys,
-        material_shader: material_shader_keys,
-        hlsl_include: hlsl_include_keys,
-    };
     folder_extract_menu(ui, label, include_container_tags, open_left, move || {
         Extractables::Collected { entries, keys }
     })

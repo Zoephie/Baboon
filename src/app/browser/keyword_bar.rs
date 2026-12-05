@@ -138,9 +138,11 @@ pub(in crate::app) fn draw_keyword_bar(cx: &Ctx, ui: &mut Ui, kit_index: usize, 
             draft_id,
             &resp,
             keyword_field.response.rect,
-            &cx.model.kits[kit_index].keywords,
-            &cx.model.keyword_catalog,
-            existing,
+            KnownKeywords {
+                keywords: &cx.model.kits[kit_index].keywords,
+                catalog: &cx.model.keyword_catalog,
+                existing,
+            },
             &mut draft,
         );
         if let KeywordPick::Completed(_) = &picked {
@@ -272,6 +274,16 @@ pub(in crate::app) enum KeywordPick {
     Completed(String),
 }
 
+/// Where [`draw_keyword_suggestions`] finds its keywords: the kit's store
+/// (what is in use, and how often), the catalogue (how each is shown), and
+/// those the item already has, which are not suggested again.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct KnownKeywords<'a> {
+    pub(in crate::app) keywords: &'a crate::core::keywords::KeywordStore,
+    pub(in crate::app) catalog: &'a crate::core::keyword_catalog::KeywordCatalog,
+    pub(in crate::app) existing: &'a [String],
+}
+
 /// Keywords already in use that match what is being typed, listed under the
 /// keyword field while it has the keyboard, so a tag gets "brute" rather
 /// than a new "brutes". Up and Down highlight one, Tab fills it in, and a
@@ -281,11 +293,10 @@ pub(in crate::app) fn draw_keyword_suggestions(
     draft_id: egui::Id,
     field: &egui::Response,
     field_rect: egui::Rect,
-    keywords: &crate::core::keywords::KeywordStore,
-    catalog: &crate::core::keyword_catalog::KeywordCatalog,
-    existing: &[String],
+    known: KnownKeywords<'_>,
     draft: &mut String,
 ) -> KeywordPick {
+    let KnownKeywords { keywords, catalog, existing } = known;
     let highlight_id = draft_id.with("suggestion_highlight");
     let list_id = draft_id.with("suggestions");
     let frame = KeywordSuggestionFrame::read(ui, draft_id, field);

@@ -123,12 +123,14 @@ pub(super) fn draw(
     if searching {
         pane.filter_cache.refresh_scoped_async(
             generation,
-            &query,
             entries,
-            false,
-            &pane.rel_path,
-            search_root,
-            pane.search_scope,
+            ScopedSearch {
+                query: &query,
+                groups: false,
+                folder: &pane.rel_path,
+                root: search_root,
+                scope: pane.search_scope,
+            },
             keywords,
             ui.ctx(),
         );

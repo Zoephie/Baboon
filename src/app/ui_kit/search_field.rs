@@ -230,9 +230,7 @@ pub(in crate::app) fn browser_search_field_with_keywords(
                 suggestions_id,
                 &edit_response,
                 rect,
-                store,
-                catalog,
-                pills,
+                crate::app::browser::keyword_bar::KnownKeywords { keywords: store, catalog, existing: pills },
                 &mut word,
             );
             let entered = edit_response.lost_focus()

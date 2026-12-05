@@ -2,20 +2,42 @@
 
 use super::*;
 
+/// What the Favorites section draws and how: [`draw_favorites`]' inputs.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct Favorites<'a> {
+    /// The favourite tags.
+    pub(in crate::app) entries: &'a [TagEntry],
+    /// The folder browser's entries, which a favourite folder's Extract
+    /// menu walks.
+    pub(in crate::app) folder_entries: &'a [TagEntry],
+    pub(in crate::app) tags_root: Option<&'a Path>,
+    pub(in crate::app) selected: Option<&'a str>,
+    pub(in crate::app) filter: &'a str,
+    pub(in crate::app) show_prefixes: bool,
+    pub(in crate::app) double_click_to_open: bool,
+    pub(in crate::app) favorite_keys: &'a HashSet<String>,
+    pub(in crate::app) search_scope: BrowserSearchScope,
+    pub(in crate::app) keywords: &'a std::collections::BTreeMap<String, Vec<String>>,
+    pub(in crate::app) game: Option<GameId>,
+}
+
 pub(in crate::app) fn draw_favorites(
     ui: &mut Ui,
-    entries: &[TagEntry],
-    folder_entries: &[TagEntry],
-    tags_root: Option<&Path>,
-    selected: Option<&str>,
-    filter: &str,
-    show_prefixes: bool,
-    double_click_to_open: bool,
-    favorite_keys: &HashSet<String>,
-    search_scope: BrowserSearchScope,
-    keywords: &std::collections::BTreeMap<String, Vec<String>>,
-    game: Option<GameId>,
+    favorites: Favorites<'_>,
 ) -> (Option<BrowserAction>, bool) {
+    let Favorites {
+        entries,
+        folder_entries,
+        tags_root,
+        selected,
+        filter,
+        show_prefixes,
+        double_click_to_open,
+        favorite_keys,
+        search_scope,
+        keywords,
+        game,
+    } = favorites;
     let favorite_folders = browser_favorite_folders(ui).unwrap_or_default();
     let folder_matches = |path: &Path| {
         filter.is_empty()

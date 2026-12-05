@@ -399,11 +399,13 @@ pub(super) fn draw_multi_menu(ui: &mut Ui) -> Option<BrowserAction> {
         ui,
         &snapshot,
         "Selected Items",
-        export_keys(BulkAction::Raw, &entries),
-        export_keys(BulkAction::Bitmaps, &entries),
-        export_keys(BulkAction::Sounds, &entries),
-        export_keys(BulkAction::Shaders, &entries),
-        export_keys(BulkAction::Includes, &entries),
+        ExtractableKeys {
+            container: export_keys(BulkAction::Raw, &entries),
+            bitmap: export_keys(BulkAction::Bitmaps, &entries),
+            sound: export_keys(BulkAction::Sounds, &entries),
+            material_shader: export_keys(BulkAction::Shaders, &entries),
+            hlsl_include: export_keys(BulkAction::Includes, &entries),
+        },
         !browser_loose_source(ui),
         false,
     ) {

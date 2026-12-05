@@ -377,6 +377,19 @@ pub(in crate::app) fn browser_filter_warning(filter: &str) -> Option<String> {
     None
 }
 
+/// What one browser search looks for and where: the query, whether the
+/// tree groups by tag group, the folder searched (relative to the source),
+/// the loose root folders are walked under (`None` = no folder walk), and
+/// which kinds of match the scope pills allow.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct ScopedSearch<'a> {
+    pub(in crate::app) query: &'a str,
+    pub(in crate::app) groups: bool,
+    pub(in crate::app) folder: &'a Path,
+    pub(in crate::app) root: Option<&'a Path>,
+    pub(in crate::app) scope: BrowserSearchScope,
+}
+
 #[derive(Default)]
 pub(in crate::app) struct FilterCache {
     scoped_signature: Option<u64>,
@@ -451,15 +464,12 @@ impl FilterCache {
     pub(in crate::app) fn refresh_scoped_async(
         &mut self,
         generation: u64,
-        query: &str,
         entries: &[TagEntry],
-        groups: bool,
-        folder: &Path,
-        root: Option<&Path>,
-        scope: BrowserSearchScope,
+        search: ScopedSearch<'_>,
         keywords: &Arc<std::collections::BTreeMap<String, Vec<String>>>,
         ctx: &egui::Context,
     ) {
+        let ScopedSearch { query, groups, folder, root, scope } = search;
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let snapshot_for = (generation, entries.len(), entries.as_ptr() as usize);
@@ -566,14 +576,11 @@ impl FilterCache {
     pub(in crate::app) fn refresh_scoped(
         &mut self,
         generation: u64,
-        query: &str,
         entries: &[TagEntry],
-        groups: bool,
-        folder: &Path,
-        root: Option<&Path>,
-        scope: BrowserSearchScope,
+        search: ScopedSearch<'_>,
         keywords: &std::collections::BTreeMap<String, Vec<String>>,
     ) {
+        let ScopedSearch { query, groups, folder, root, scope } = search;
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (
@@ -904,15 +911,17 @@ mod tests {
         let mut keywords = std::collections::BTreeMap::new();
         cache.refresh_scoped(
             1,
-            "brute",
             std::slice::from_ref(&e),
-            false,
-            Path::new(""),
-            Some(&root),
-            BrowserSearchScope {
+            ScopedSearch {
+                query: "brute",
+                groups: false,
+                folder: Path::new(""),
+                root: Some(&root),
+                scope: BrowserSearchScope {
                 tags: false,
                 folders: true,
                 keywords: false,
+            },
             },
             &keywords,
         );
@@ -926,24 +935,28 @@ mod tests {
         };
         cache.refresh_scoped(
             1,
-            "wip",
             std::slice::from_ref(&e),
-            false,
-            Path::new("objects"),
-            None,
-            keyword_scope,
+            ScopedSearch {
+                query: "wip",
+                groups: false,
+                folder: Path::new("objects"),
+                root: None,
+                scope: keyword_scope,
+            },
             &keywords,
         );
         assert!(cache.entries.is_empty());
         keywords.insert(e.key.clone(), vec!["wip".into()]);
         cache.refresh_scoped(
             1,
-            "wip",
             std::slice::from_ref(&e),
-            false,
-            Path::new("objects"),
-            None,
-            keyword_scope,
+            ScopedSearch {
+                query: "wip",
+                groups: false,
+                folder: Path::new("objects"),
+                root: None,
+                scope: keyword_scope,
+            },
             &keywords,
         );
         assert_eq!(cache.entries.len(), 1);
@@ -966,15 +979,17 @@ mod tests {
         let mut cache = FilterCache::default();
         cache.refresh_scoped(
             1,
-            "brute",
             &[entry("objects\\armor.bitmap", *b"bitm")],
-            false,
-            Path::new(""),
-            Some(&root),
-            BrowserSearchScope {
+            ScopedSearch {
+                query: "brute",
+                groups: false,
+                folder: Path::new(""),
+                root: Some(&root),
+                scope: BrowserSearchScope {
                 tags: false,
                 folders: false,
                 keywords: true,
+            },
             },
             &keywords,
         );
@@ -1081,12 +1096,14 @@ mod tests {
         let mut cache = FilterCache::default();
         cache.refresh_scoped(
             1,
-            &pill,
             &[wip.clone(), old],
-            false,
-            Path::new(""),
-            Some(&root),
-            BrowserSearchScope { tags: true, folders: false, keywords: true },
+            ScopedSearch {
+                query: &pill,
+                groups: false,
+                folder: Path::new(""),
+                root: Some(&root),
+                scope: BrowserSearchScope { tags: true, folders: false, keywords: true },
+            },
             &keywords,
         );
         assert_eq!(cache.entries.len(), 1);
@@ -1321,14 +1338,14 @@ mod tests {
         let ctx = egui::Context::default();
         let keywords = Arc::new(std::collections::BTreeMap::new());
         let mut cache = FilterCache::default();
-        cache.refresh_scoped_async(1, "tag", &entries, false, Path::new(""), None, BrowserSearchScope::default(), &keywords, &ctx);
+        cache.refresh_scoped_async(1, &entries, ScopedSearch { query: "tag", groups: false, folder: Path::new(""), root: None, scope: BrowserSearchScope::default() }, &keywords, &ctx);
         cache.entries = entries.clone();
         cache.tree = crate::core::source::build_tree(&cache.entries);
-        cache.refresh_scoped_async(2, "tag", &entries, false, Path::new(""), None, BrowserSearchScope::default(), &keywords, &ctx);
+        cache.refresh_scoped_async(2, &entries, ScopedSearch { query: "tag", groups: false, folder: Path::new(""), root: None, scope: BrowserSearchScope::default() }, &keywords, &ctx);
         assert!(cache.is_searching());
         assert!(!cache.waiting_for_results());
         assert_eq!(cache.entries.len(), 1);
-        cache.refresh_scoped_async(2, "different", &entries, false, Path::new(""), None, BrowserSearchScope::default(), &keywords, &ctx);
+        cache.refresh_scoped_async(2, &entries, ScopedSearch { query: "different", groups: false, folder: Path::new(""), root: None, scope: BrowserSearchScope::default() }, &keywords, &ctx);
         assert!(cache.waiting_for_results());
         assert!(cache.entries.is_empty());
     }
@@ -1350,12 +1367,14 @@ mod tests {
         for query in ["t", "ta", "tag"] {
             cache.refresh_scoped_async(
                 1,
-                query,
                 &entries,
-                false,
-                Path::new(""),
-                None,
-                BrowserSearchScope::default(),
+                ScopedSearch {
+                    query: query,
+                    groups: false,
+                    folder: Path::new(""),
+                    root: None,
+                    scope: BrowserSearchScope::default(),
+                },
                 &keywords,
                 &ctx,
             );
@@ -1369,24 +1388,28 @@ mod tests {
             Some(std::time::Instant::now() - std::time::Duration::from_millis(200));
         cache.refresh_scoped_async(
             1,
-            "tag",
             &entries,
-            false,
-            Path::new(""),
-            None,
-            BrowserSearchScope::default(),
+            ScopedSearch {
+                query: "tag",
+                groups: false,
+                folder: Path::new(""),
+                root: None,
+                scope: BrowserSearchScope::default(),
+            },
             &keywords,
             &ctx,
         );
         let snapshot = Arc::clone(&cache.snapshot);
         cache.refresh_scoped_async(
             1,
-            "^tag9999.bitmap$",
             &entries,
-            false,
-            Path::new(""),
-            None,
-            BrowserSearchScope::default(),
+            ScopedSearch {
+                query: "^tag9999.bitmap$",
+                groups: false,
+                folder: Path::new(""),
+                root: None,
+                scope: BrowserSearchScope::default(),
+            },
             &keywords,
             &ctx,
         );
@@ -1400,12 +1423,14 @@ mod tests {
         loop {
             cache.refresh_scoped_async(
                 1,
-                "^tag9999.bitmap$",
                 &entries,
-                false,
-                Path::new(""),
-                None,
-                BrowserSearchScope::default(),
+                ScopedSearch {
+                    query: "^tag9999.bitmap$",
+                    groups: false,
+                    folder: Path::new(""),
+                    root: None,
+                    scope: BrowserSearchScope::default(),
+                },
                 &keywords,
                 &ctx,
             );
@@ -1428,12 +1453,14 @@ mod tests {
         for _ in 0..100 {
             cache.refresh_scoped_async(
                 1,
-                "^tag9999.bitmap$",
                 &entries,
-                false,
-                Path::new(""),
-                None,
-                BrowserSearchScope::default(),
+                ScopedSearch {
+                    query: "^tag9999.bitmap$",
+                    groups: false,
+                    folder: Path::new(""),
+                    root: None,
+                    scope: BrowserSearchScope::default(),
+                },
                 &keywords,
                 &ctx,
             );
