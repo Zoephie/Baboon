@@ -28,6 +28,8 @@ pub(in crate::app::model_preview) struct CeResolveCaches {
     /// once. `None` until asked for.
     pub(in crate::app::model_preview) model_common:
         Option<Result<super::CeModelCommon, String>>,
+    /// The kit's pass shaders, each file and defines translated once.
+    pub(in crate::app::model_preview) translated: super::CeTranslated,
 }
 use std::sync::Arc;
 
@@ -140,7 +142,14 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
                 Vec::new()
             });
     let mut layer_errors = Vec::new();
-    let transparent = ce_transparent_passes(reader, root, group, &mut bitmap, &mut layer_errors)
+    let transparent = ce_transparent_passes(
+        reader,
+        root,
+        group,
+        &mut bitmap,
+        &mut caches.ce.translated,
+        &mut layer_errors,
+    )
         .unwrap_or_else(|error| {
             source_error.get_or_insert(error);
             Vec::new()

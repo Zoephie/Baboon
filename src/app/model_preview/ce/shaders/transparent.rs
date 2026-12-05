@@ -6,8 +6,8 @@ use super::animation::{
     identity_map_rows, nonzero, read_map_animation,
 };
 use super::base::{
-    ALPHA_REFERENCE, CHICAGO_FILE, GENERIC_FILE, ShaderFlags, flat, read_shader_source,
-    shader_directory, source_error, texture,
+    ALPHA_REFERENCE, CHICAGO_FILE, CeShaderSource, CeTranslated, GENERIC_FILE, ShaderFlags,
+    flat, shader_directory, source_error, texture,
 };
 use super::options::{ChicagoFunction, FirstMapType};
 use crate::app::model_preview::ce::options::{CeOption, FadeMode, PeriodicFunction};
@@ -16,8 +16,7 @@ use super::model::layer_extension;
 use super::special::{meter_pass, plasma_pass, water_passes};
 use super::{
     CeNumeric, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass, Dx9DrawTexture, Dx9VertexStage,
-    FramebufferBlend, Image, PASS_GLSL_VERSION, SamplerKind, TagReader, argb, has_flag,
-    translate_fx,
+    FramebufferBlend, Image, SamplerKind, TagReader, argb, has_flag,
 };
 use crate::app::model_preview::common::fields;
 use blam_tags::{TagBlock, TagFieldData, TagStruct};
@@ -335,7 +334,7 @@ impl PassError {
 }
 
 fn generic_pass(
-    directory: &std::path::Path,
+    source: &mut CeShaderSource<'_>,
     root: TagStruct<'_>,
     flags: &ShaderFlags<'_>,
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
@@ -413,8 +412,7 @@ fn generic_pass(
     if first_map.is_cube() {
         defines.push(("FIRST_MAP_IS_CUBE", "1"));
     }
-    let read = |name: &str| read_shader_source(directory, name);
-    let shader = translate_fx(GENERIC_FILE, PASS_GLSL_VERSION, &defines, read)?;
+    let shader = source.translate(GENERIC_FILE, &defines)?;
     let reference = flags.has("alpha-tested").then_some(ALPHA_REFERENCE);
     let fragment = shader.entry_tested("pixel_main(i)", reference);
     let animation = CeModelAnimation {
@@ -428,7 +426,7 @@ fn generic_pass(
 }
 
 fn chicago_pass(
-    directory: &std::path::Path,
+    source: &mut CeShaderSource<'_>,
     root: TagStruct<'_>,
     flags: &ShaderFlags<'_>,
     field: &str,
@@ -503,8 +501,7 @@ fn chicago_pass(
     ));
 
     let cube = if first_map.is_cube() { "1" } else { "0" };
-    let read = |name: &str| read_shader_source(directory, name);
-    let shader = translate_fx(CHICAGO_FILE, PASS_GLSL_VERSION, &[("USE_CUBE", cube)], read)?;
+    let shader = source.translate(CHICAGO_FILE, &[("USE_CUBE", cube)])?;
     let reference = flags.has("alpha-tested").then_some(ALPHA_REFERENCE);
     let fragment = shader.entry_tested("pixel_main(i)", reference);
     let animation = CeModelAnimation {
@@ -525,10 +522,18 @@ pub(in crate::app::model_preview) fn ce_transparent_passes(
     root: TagStruct<'_>,
     group: [u8; 4],
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
+    translated: &mut CeTranslated,
     layer_errors: &mut Vec<String>,
 ) -> Result<Vec<Dx9DrawPass>, String> {
+    let Some(directory) = shader_directory(reader) else {
+        return Ok(Vec::new());
+    };
+    let mut source = CeShaderSource {
+        directory: &directory,
+        translated,
+    };
     let mut walk = LayerWalk::default();
-    let passes = ce_transparent_passes_walking(reader, root, group, bitmap, &mut walk);
+    let passes = ce_transparent_passes_walking(reader, root, group, bitmap, &mut source, &mut walk);
     layer_errors.append(&mut walk.errors);
     passes
 }
@@ -580,14 +585,13 @@ fn ce_transparent_passes_walking(
     root: TagStruct<'_>,
     group: [u8; 4],
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
+    source: &mut CeShaderSource<'_>,
     walk: &mut LayerWalk,
 ) -> Result<Vec<Dx9DrawPass>, String> {
-    let Some(directory) = shader_directory(reader) else {
-        return Ok(Vec::new());
-    };
+    let directory = source.directory;
     let single = match &group {
         b"sgla" => Some(glass_passes(
-            &directory,
+            source,
             root,
             &ShaderFlags::of(root),
             bitmap,
@@ -595,23 +599,23 @@ fn ce_transparent_passes_walking(
         b"smet" => {
             let flags = ShaderFlags::of(root);
             Some(
-                meter_pass(&directory, root, &flags, bitmap).map(|mut pass| {
+                meter_pass(source, root, &flags, bitmap).map(|mut pass| {
                     pass.depth_bias = decal_bias(flags.has("decal"));
                     vec![pass]
                 }),
             )
         }
         b"swat" => Some(water_passes(
-            &directory,
+            source,
             root,
             &ShaderFlags::of(root),
             bitmap,
         )),
-        b"spla" => Some(plasma_pass(&directory, root, bitmap).map(|pass| vec![pass])),
+        b"spla" => Some(plasma_pass(source, root, bitmap).map(|pass| vec![pass])),
         _ => None,
     };
     if let Some(passes) = single {
-        return passes.map_err(|error| source_error(&directory, &error));
+        return passes.map_err(|error| source_error(directory, &error));
     }
     if !matches!(&group, b"sotr" | b"schi" | b"scex") {
         return Ok(Vec::new());
@@ -650,7 +654,7 @@ fn ce_transparent_passes_walking(
         }
         match reader.load(&path, extension, layer_group) {
             Ok(tag) => {
-                match ce_transparent_passes_walking(reader, tag.root(), layer_group, bitmap, walk) {
+                match ce_transparent_passes_walking(reader, tag.root(), layer_group, bitmap, source, walk) {
                     Ok(layer) => passes.extend(layer),
                     Err(error) => walk.errors.push(format!("{path}: {error}")),
                 }
@@ -661,12 +665,12 @@ fn ce_transparent_passes_walking(
     }
     let flags = ShaderFlags::of(root);
     let pass = match &group {
-        b"sotr" => generic_pass(&directory, root, &flags, bitmap),
-        b"schi" => chicago_pass(&directory, root, &flags, "maps", bitmap).map_err(PassError::Source),
-        _ => chicago_pass(&directory, root, &flags, "4 stage maps", bitmap)
+        b"sotr" => generic_pass(source, root, &flags, bitmap),
+        b"schi" => chicago_pass(source, root, &flags, "maps", bitmap).map_err(PassError::Source),
+        _ => chicago_pass(source, root, &flags, "4 stage maps", bitmap)
             .map_err(PassError::Source),
     };
-    passes.push(pass.map_err(|error| error.message(&directory))?);
+    passes.push(pass.map_err(|error| error.message(directory))?);
     Ok(passes)
 }
 

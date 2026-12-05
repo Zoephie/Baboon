@@ -2,8 +2,8 @@
 
 use super::{
     DX9_TEXTURE_ROWS, Dx9Blend, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9Depth,
-    Dx9DrawPass, Dx9DrawTexture, Dx9VertexStage, Image, SamplerKind, TagReader,
-    has_flag_in_any,
+    Dx9DrawPass, Dx9DrawTexture, Dx9VertexStage, Image, PASS_GLSL_VERSION, SamplerKind,
+    TagReader, TranslatedFxShader, has_flag_in_any, translate_fx,
 };
 use blam_tags::TagStruct;
 use std::sync::Arc;
@@ -98,6 +98,44 @@ pub(super) fn source_error(directory: &std::path::Path, error: &str) -> String {
              editing kit's root folder",
             directory.display()
         )
+    }
+}
+
+/// The kit's pass shaders translated so far, by file and defines: many
+/// materials and extra layers translate the same few (chicago's two
+/// variants, glass, meter, water and plasma take no defines at all).
+pub(in crate::app::model_preview) type CeTranslated =
+    std::collections::HashMap<(&'static str, Vec<(String, String)>), Result<Arc<TranslatedFxShader>, String>>;
+
+/// The kit's shader source in `directory`, each file and defines translated
+/// once into `translated` for the whole resolve.
+pub(super) struct CeShaderSource<'a> {
+    pub(super) directory: &'a std::path::Path,
+    pub(super) translated: &'a mut CeTranslated,
+}
+
+impl CeShaderSource<'_> {
+    /// `file` with `defines`, as a pass shader: translated on first ask.
+    pub(super) fn translate(
+        &mut self,
+        file: &'static str,
+        defines: &[(&str, &str)],
+    ) -> Result<Arc<TranslatedFxShader>, String> {
+        let key = (
+            file,
+            defines
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+        );
+        let directory = self.directory;
+        self.translated
+            .entry(key)
+            .or_insert_with(|| {
+                let read = |name: &str| read_shader_source(directory, name);
+                translate_fx(file, PASS_GLSL_VERSION, defines, read).map(Arc::new)
+            })
+            .clone()
     }
 }
 

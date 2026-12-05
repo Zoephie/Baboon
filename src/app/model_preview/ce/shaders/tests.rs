@@ -87,6 +87,8 @@ fn every_transparent_shader_links_with_its_stage() {
     let mut folders = vec![tags.clone()];
     let mut drawn = std::collections::HashSet::new();
     let mut shaders = 0;
+    // One translation of each file and defines, as a resolve keeps them.
+    let mut translated = CeTranslated::default();
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(folder).unwrap().flatten() {
             let path = entry.path();
@@ -122,6 +124,7 @@ fn every_transparent_shader_links_with_its_stage() {
                     SamplerKind::Volume => None,
                     SamplerKind::Texture2D => Some(flat(WHITE)),
                 },
+                &mut translated,
                 &mut Vec::new(),
             )
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
@@ -403,4 +406,25 @@ fn the_fade_stage_follows_the_blend_function() {
         "{}",
         blend(FramebufferBlend::DoubleMultiply)
     );
+}
+
+/// A resolve translates each pass shader file once per set of defines: the
+/// same file and defines again is the one kept, error and all, and other
+/// defines are another translation.
+#[test]
+fn a_pass_shader_is_translated_once_per_file_and_defines() {
+    let directory = std::path::Path::new("no such kit/shaders/fx");
+    let mut translated = CeTranslated::default();
+    let mut source = CeShaderSource {
+        directory,
+        translated: &mut translated,
+    };
+    let first = source.translate(CHICAGO_FILE, &[("USE_CUBE", "0")]);
+    assert!(first.is_err(), "no source to read");
+    let again = source.translate(CHICAGO_FILE, &[("USE_CUBE", "0")]);
+    assert_eq!(first, again);
+    assert_eq!(source.translated.len(), 1, "the same file and defines are kept once");
+    let _ = source.translate(CHICAGO_FILE, &[("USE_CUBE", "1")]);
+    let _ = source.translate(METER_FILE, &[]);
+    assert_eq!(source.translated.len(), 3);
 }
