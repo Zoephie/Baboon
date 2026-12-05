@@ -17,6 +17,18 @@ pub(in crate::app::model_preview) fn elements<'a>(
         .collect()
 }
 
+/// Every element of the block at field path `path` below `holder`, none
+/// where it has no such block.
+pub(in crate::app::model_preview) fn elements_at<'a>(
+    holder: TagStruct<'a>,
+    path: &str,
+) -> Vec<TagStruct<'a>> {
+    let block = holder.field_path(path).and_then(|field| field.as_block());
+    (0..block.as_ref().map_or(0, |block| block.len()))
+        .filter_map(|index| block.as_ref()?.element(index))
+        .collect()
+}
+
 /// Under test, a record of every option the preview read by name from a
 /// field that exists, and whether the name was in the field's list. A
 /// misspelt or stale name reads unset forever without any error, so a test

@@ -291,7 +291,7 @@ pub(super) fn cev_mesh_materials(hdr: &FZenPackageHeader, overrides: &[(String, 
 /// imported by a `BlamMeshSynchronizationDataAsset` (identified by class), which
 /// is imported by the actor Blueprint whose `BlamMeshSynchronizationComponent`
 /// (also by class) bakes the `RuntimeRegions` map. Actors and their bindings are
-/// resolved once into a cached [`CevMeshSyncIndex`]; this just decodes the few
+/// resolved once into a cached [`CevMeshSyncIndex`](super::index::CevMeshSyncIndex); this just decodes the few
 /// relevant actors' world regions and merges them.
 /// An actor that would not read or decode goes into `skipped` with why.
 /// Why a first-person model has no world preview.
