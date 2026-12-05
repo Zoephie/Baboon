@@ -12,7 +12,7 @@ use super::super::gen3::pipeline::{HALF_LENS, SHIELD_DAMAGE};
 use super::super::renderer::RenderCore;
 use super::render::H4Game;
 use crate::app::model_preview::common::image::{ImageTexels, Sampler};
-use crate::app::model_preview::gl::pass_state::PassState;
+use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
 use crate::app::model_preview::gl::screen::{premultiplied_over, screen_program};
 use crate::app::model_preview::gl::texture::upload_image_linear;
 use eframe::glow::{self, HasContext};
@@ -131,11 +131,11 @@ impl H4Game {
                 .or(core.white_volume);
             PassState::new()
                 .use_program(program)
-                .sampler(0, glow::TEXTURE_2D, Some(accumulation), at("accumulation"))
-                .sampler(1, glow::TEXTURE_2D, bloom.or(core.black_flat), at("bloom"))
-                .sampler(2, glow::TEXTURE_2D, depth, at("scene_depth"))
-                .sampler(3, glow::TEXTURE_3D, grading_texture, at("grading"))
-                .active_texture(glow::TEXTURE0)
+                .sampler(TextureUnit(0), glow::TEXTURE_2D, Some(accumulation), at("accumulation"))
+                .sampler(TextureUnit(1), glow::TEXTURE_2D, bloom.or(core.black_flat), at("bloom"))
+                .sampler(TextureUnit(2), glow::TEXTURE_2D, depth, at("scene_depth"))
+                .sampler(TextureUnit(3), glow::TEXTURE_3D, grading_texture, at("grading"))
+                .active_texture(TextureUnit(0))
                 .apply(gl);
             let (scale, offset) = grading.as_ref().map_or(([1.0; 3], [0.0; 3]), |grading| {
                 (grading.scale, grading.offset)

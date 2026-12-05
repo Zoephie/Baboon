@@ -3,7 +3,7 @@
 
 use eframe::glow::{self, HasContext};
 
-use super::pass_state::PassState;
+use super::pass_state::{PassState, TextureUnit};
 use super::scope::PostScope;
 use super::screen::screen_program;
 use super::target::{ColorTarget, Made, Sampling, Texels};
@@ -161,7 +161,7 @@ impl ScreenChain {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
             gl.viewport(0, 0, target.size[0], target.size[1]);
             PassState::new()
-                .texture_on(glow::TEXTURE1, glow::TEXTURE_2D, added.or(self.nothing))
+                .texture_on(TextureUnit(1), glow::TEXTURE_2D, added.or(self.nothing))
                 .bind_texture(glow::TEXTURE_2D, Some(source))
                 .apply(gl);
             uniforms(&|name| self.uniform(gl, name));
@@ -251,7 +251,7 @@ impl ScreenChain {
     ) {
         unsafe {
             PassState::new()
-                .texture_on(glow::TEXTURE1, glow::TEXTURE_2D, None)
+                .texture_on(TextureUnit(1), glow::TEXTURE_2D, None)
                 .bind_texture(glow::TEXTURE_2D, Some(run.input))
                 .apply(gl);
             for name in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {

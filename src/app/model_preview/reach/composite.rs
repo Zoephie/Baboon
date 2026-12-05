@@ -10,7 +10,7 @@ use super::super::gen3::render::Gen3Cx;
 use super::render::ReachGame;
 use crate::app::model_preview::common::fields::elements;
 use crate::app::model_preview::common::image::Sampler;
-use crate::app::model_preview::gl::pass_state::PassState;
+use crate::app::model_preview::gl::pass_state::{PassState, TextureUnit};
 use crate::app::model_preview::gl::screen::{premultiplied_over, screen_program};
 use crate::app::model_preview::gl::texture::upload_image_linear;
 use crate::app::model_preview::load::TagReader;
@@ -57,16 +57,16 @@ impl ReachGame {
             let at = |name: &str| linked.location(gl, name);
             PassState::new()
                 .use_program(program)
-                .sampler(0, glow::TEXTURE_2D, Some(accumulation), at("accumulation"))
-                .sampler(1, glow::TEXTURE_2D, bloom.or(core.black_flat), at("bloom"))
-                .sampler(2, glow::TEXTURE_2D, depth, at("scene_depth"))
+                .sampler(TextureUnit(0), glow::TEXTURE_2D, Some(accumulation), at("accumulation"))
+                .sampler(TextureUnit(1), glow::TEXTURE_2D, bloom.or(core.black_flat), at("bloom"))
+                .sampler(TextureUnit(2), glow::TEXTURE_2D, depth, at("scene_depth"))
                 .sampler(
-                    3,
+                    TextureUnit(3),
                     glow::TEXTURE_2D,
                     noise_texture.or(core.black_flat),
                     at("noise"),
                 )
-                .active_texture(glow::TEXTURE0)
+                .active_texture(TextureUnit(0))
                 .apply(gl);
             let matrix = screen.color_matrix();
             let columns: [f32; 16] = std::array::from_fn(|at| matrix[at % 4][at / 4]);

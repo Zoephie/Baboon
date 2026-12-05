@@ -14,7 +14,7 @@ use eframe::glow::{self, HasContext};
 
 use super::super::dx9::passes::{Dx9Layer, PASS_GLSL_VERSION};
 use super::super::frame::ModelGpuFrame;
-use super::super::gl::pass_state::PassState;
+use super::super::gl::pass_state::{PassState, TextureUnit};
 use super::super::gl::target::{ColorTarget, Made, Sampling, Texels};
 use super::super::renderer::RenderCore;
 use super::prt::H2Binds;
@@ -205,7 +205,7 @@ fn bloom_state(program: glow::NativeProgram, vertex_array: glow::NativeVertexArr
         .disable(glow::BLEND)
         .depth_mask(false)
         .color_mask([true, true, true, true])
-        .active_texture(glow::TEXTURE0)
+        .active_texture(TextureUnit(0))
 }
 
 /// How the blurred mask goes onto the scene: `sub_9206D0(19, 10)`,

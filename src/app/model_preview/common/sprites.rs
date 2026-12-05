@@ -15,7 +15,7 @@ use super::super::gl::target::copy_frame;
 
 use super::super::common::sprite_gl::{SpriteGl, link_sprite_gl};
 
-use super::super::gl::pass_state::PassState;
+use super::super::gl::pass_state::{PassState, TextureUnit};
 use super::super::{
     ModelGpuCamera, ModelGpuFrame, ModelGpuSlot, RenderCore, antennas, clip_position, gen3, gl,
     particles,
@@ -92,7 +92,7 @@ fn sprite_program_state(flares: &SpriteGl) -> PassState {
         .use_program(flares.program)
         .bind_vertex_array(flares.vertex_array)
         .bind_buffer(glow::ARRAY_BUFFER, flares.buffer)
-        .active_texture(glow::TEXTURE0)
+        .active_texture(TextureUnit(0))
 }
 
 /// How sprites blend over the model: tested against its depth, not
@@ -153,7 +153,7 @@ fn flares_state(flares: &SpriteGl, placeholder: Option<glow::NativeTexture>) -> 
         .use_program(flares.program)
         .bind_vertex_array(flares.vertex_array)
         .bind_buffer(glow::ARRAY_BUFFER, flares.buffer)
-        .active_texture(glow::TEXTURE0)
+        .active_texture(TextureUnit(0))
         // The occlusion tests draw with this program too, before any sprite
         // binds a map; an unbound sampler makes drivers complain.
         .bind_texture(glow::TEXTURE_2D, placeholder)
