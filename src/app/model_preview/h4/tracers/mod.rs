@@ -9,7 +9,7 @@
 
 use super::super::common::fields::{elements, has_flag};
 use super::super::common::named_function::tag_function_at;
-use super::super::common::view::posed_on;
+use super::super::common::view::{posed_on, posed_part};
 use super::super::effects::{
     EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
 };

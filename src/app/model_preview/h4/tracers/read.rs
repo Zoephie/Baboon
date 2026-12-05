@@ -24,6 +24,9 @@ pub(crate) struct H4TracerAt {
     pub(super) event: usize,
     pub(super) lod: TracerLod,
     pub(crate) definition: Arc<H4TracerDefinition>,
+    /// `use parent position but world orientation`: a trailing tracer's
+    /// forward does not turn with its node.
+    pub(super) world_oriented: bool,
 }
 
 /// The tracers of an object's attached effects, one for each location (and,
@@ -114,6 +117,7 @@ pub(in crate::app::model_preview) fn read_h4_tracers(
                     event: part.event,
                     lod,
                     definition: Arc::clone(definition),
+                    world_oriented: part.world_oriented,
                 });
             }
         }

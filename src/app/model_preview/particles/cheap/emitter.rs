@@ -3,12 +3,13 @@
 use super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::super::rules::particle_game_time;
 use crate::app::model_preview::common::random::Random;
+use crate::app::model_preview::common::view::posed_part;
 use super::library::{CheapLibrary, CheapTexels};
 use super::{
     ALPHA, CHEAP_PARTICLE_EMITTER, CORRELATE, DEFAULT_POSITION, DEFAULT_VELOCITY, EffectTimes,
     FunctionValues, MarkerFrame, NORMALIZE, PHYSICS, POSITION_LOCAL, ROTATE_UP, VELOCITY_LOCAL,
     attached, clamped_unit, cross, dot, for_each_attached_part, frac, has_flag, object_value,
-    part_frame, posed_on, read_part_placement, tag_function_at,
+    part_frame, read_part_placement, tag_function_at,
 };
 use blam_tags::{TagFile, TagFunction, TagStruct};
 use std::collections::HashMap;
@@ -484,6 +485,9 @@ pub(crate) struct CheapEmitterAt {
     pub(super) times: Arc<EffectTimes>,
     pub(super) event: usize,
     pub(super) definition: Arc<CheapEmitterDefinition>,
+    /// `use parent position but world orientation`: its forward and up do
+    /// not turn with the node, as the particle systems' do not.
+    pub(super) world_oriented: bool,
 }
 
 /// The cheap particle emitters an object's attached effects run, one at each
@@ -531,6 +535,7 @@ pub(in crate::app::model_preview) fn read_reach_cheap_emitters(
                 times: Arc::clone(&part.times),
                 event: part.event,
                 definition: Arc::clone(&definition),
+                world_oriented: part.world_oriented,
             });
         }
     });
@@ -582,8 +587,11 @@ impl CheapEmitterAt {
         let effect_b = object_value(values, &self.secondary_by);
         let scale = (if self.scaled { effect_a } else { 1.0 })
             * (if self.b_scaled { effect_b } else { 1.0 });
-        let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
-        let (_, up) = posed_on(self.node, self.position, self.up, bones);
+        let posed = |direction| {
+            posed_part(self.node, self.position, direction, bones, self.world_oriented)
+        };
+        let (position, forward) = posed(self.forward);
+        let (_, up) = posed(self.up);
         let scale = scale * lod_scale(self.definition.lod, manhattan(position, eye));
         (scale > 0.0).then_some(CheapSubmission {
             position,

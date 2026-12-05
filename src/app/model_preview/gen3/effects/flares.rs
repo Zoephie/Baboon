@@ -9,7 +9,7 @@ use std::sync::Arc;
 use blam_tags::{TagFile, TagFunction, TagStruct};
 
 use super::super::super::common::fields::{elements, has_flag};
-use super::super::super::common::view::{ViewFrame, posed_on};
+use super::super::super::common::view::{ViewFrame, posed_part};
 use super::super::super::effects::{
     EffectTimes, for_each_attached_part, part_frame, part_markers,
     read_part_placement,
@@ -466,8 +466,7 @@ impl Gen3FlareAt {
     /// Where it is and which way it faces, posed: a world-oriented flare
     /// keeps its forward as its light does.
     fn posed(&self, bones: Option<&[[f32; 4]]>) -> ([f32; 3], [f32; 3]) {
-        let (position, turned) = posed_on(self.node, self.position, self.forward, bones);
-        (position, if self.world_oriented { self.forward } else { turned })
+        posed_part(self.node, self.position, self.forward, bones, self.world_oriented)
     }
 
     /// Whether it hangs on its object as an attachment of its own

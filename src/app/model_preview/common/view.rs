@@ -33,6 +33,21 @@ pub(in crate::app::model_preview) fn posed_on(
     )
 }
 
+/// [`posed_on`] for an effect part: its place follows the node's pose, and
+/// so does its direction unless the effect is `use parent position but world
+/// orientation`, whose `effect_get_node_matrix` (Reach 0x82eb7100, Ares
+/// `effects.cpp` 6588-6612) takes the node's origin alone, never its turn.
+pub(in crate::app::model_preview) fn posed_part(
+    node: usize,
+    position: [f32; 3],
+    direction: [f32; 3],
+    bones: Option<&[[f32; 4]]>,
+    world_oriented: bool,
+) -> ([f32; 3], [f32; 3]) {
+    let (position, turned) = posed_on(node, position, direction, bones);
+    (position, if world_oriented { direction } else { turned })
+}
+
 pub(in crate::app::model_preview) fn camera_view_frame(camera: &ModelGpuCamera) -> ViewFrame {
     let along = |vector| unrotate_view_vector(camera.yaw, camera.pitch, vector);
     ViewFrame {
