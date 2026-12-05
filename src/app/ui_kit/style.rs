@@ -616,136 +616,316 @@ pub(in crate::app) fn icon_backdrops() -> [Color32; 5] {
     ]
 }
 
-pub(in crate::app) fn menu_bar() -> Color32 {
-    themes::color(themes::Token::MenuBarBackground)
+/// Writes each one-token colour accessor and [`COLOR_ACCESSORS`], the table
+/// of their names and tokens the Theme Editor searches, from one list, so a
+/// new or renamed accessor is one line.
+macro_rules! color_accessors {
+    ($($(#[$attr:meta])* $name:ident => $token:ident,)*) => {
+        $(
+            $(#[$attr])*
+            pub(in crate::app) fn $name() -> Color32 {
+                themes::color(themes::Token::$token)
+            }
+        )*
+
+        /// Each colour accessor's name and the token it returns, by name:
+        /// what the Theme Editor lists under a token as "Used as".
+        pub(in crate::app) const COLOR_ACCESSORS: &[(&str, themes::Token)] =
+            &[$((stringify!($name), themes::Token::$token),)*];
+    };
 }
 
-pub(in crate::app) fn status_bar() -> Color32 {
-    themes::color(themes::Token::StatusBarBackground)
-}
-
-pub(in crate::app) fn status_bar_text() -> Color32 {
-    themes::color(themes::Token::StatusBarText)
-}
-
-/// A caution on the status line.
-pub(in crate::app) fn status_bar_warning_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// A failure on the status line.
-pub(in crate::app) fn status_bar_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-pub(in crate::app) fn tag_tab_active() -> Color32 {
-    themes::color(themes::Token::TagTabActiveBackground)
-}
-
-pub(in crate::app) fn kit_tab_active() -> Color32 {
-    themes::color(themes::Token::KitTabActiveBackground)
-}
-
-pub(in crate::app) fn active_tab_text() -> Color32 {
-    themes::color(themes::Token::TabActiveText)
-}
-
-/// The lines between the window's frame and the workspace: under the menu
-/// bar and over the status bar. Light mode draws them in the focused
-/// tab's border colour; dark mode keeps its divider.
-pub(in crate::app) fn chrome_edge() -> Color32 {
-    themes::color(themes::Token::ChromeBorder)
-}
-
-/// The window's frame: the menu bar and the workspace tab bar. Light mode
-/// shares the status bar's peach, so the top and bottom read as one frame
-/// around the warmer workspace.
-pub(in crate::app) fn chrome_bar() -> Color32 {
-    themes::color(themes::Token::ChromeBackground)
-}
-
-pub(in crate::app) fn active_tab() -> Color32 {
-    themes::color(themes::Token::TabActiveBackground)
-}
-
-pub(in crate::app) fn foundation_blue() -> Color32 {
-    themes::color(themes::Token::AccentText)
-}
-
-pub(in crate::app) fn left_panel() -> Color32 {
-    themes::color(themes::Token::PanelBackground)
-}
-
-pub(in crate::app) fn editor_bg() -> Color32 {
-    themes::color(themes::Token::Background)
-}
-
-pub(in crate::app) fn row_type() -> Color32 {
-    themes::color(themes::Token::RowBackground)
-}
-
-pub(in crate::app) fn grid_line() -> Color32 {
-    themes::color(themes::Token::Border)
-}
-
-/// Neutral emphasis for the tab owning the currently focused pane.
-pub(in crate::app) fn focused_tab_border() -> Color32 {
-    themes::color(themes::Token::FocusBorder)
-}
-
-pub(in crate::app) fn foundation_group_bg() -> Color32 {
-    themes::color(themes::Token::GroupBackground)
-}
-
-pub(in crate::app) fn foundation_documentation_bg() -> Color32 {
-    themes::color(themes::Token::CardBackground)
-}
-
-pub(in crate::app) fn foundation_group_edge() -> Color32 {
-    themes::color(themes::Token::GroupBorder)
-}
-
-pub(in crate::app) fn foundation_section_bar() -> Color32 {
-    themes::color(themes::Token::SectionHeaderBackground)
-}
-
-pub(in crate::app) fn foundation_section_bar_green() -> Color32 {
-    themes::color(themes::Token::SectionHeaderGreen)
-}
-
-pub(in crate::app) fn foundation_section_bar_blue() -> Color32 {
-    themes::color(themes::Token::SectionHeaderBlue)
-}
-
-pub(in crate::app) fn foundation_block_bar() -> Color32 {
-    themes::color(themes::Token::BlockHeaderBackground)
-}
-
-pub(in crate::app) fn foundation_block_text() -> Color32 {
-    themes::color(themes::Token::BlockHeaderText)
-}
-
-/// A sound player's playhead: the theme's highlight, blue in dark mode and
-/// Baboon Orange in light, as the waveform's played part is.
-pub(in crate::app) fn playhead() -> Color32 {
-    themes::color(themes::Token::AccentText)
-}
-
-/// High-visibility navigation accent used by the filtered block jump. Block
-/// headers are mid-gray in both themes, so one bright cyan works cleanly on
-/// each without colliding with the green structural-edit controls.
-pub(in crate::app) fn foundation_jump_cyan() -> Color32 {
-    themes::color(themes::Token::BlockJumpIcon)
-}
-
-
-pub(in crate::app) fn foundation_input() -> Color32 {
-    themes::color(themes::Token::InputBackground)
-}
-
-/// Read-only inputs share the palette and fade as a whole in read_only_input_scope.
-pub(in crate::app) fn foundation_input_read_only() -> Color32 {
-    themes::color(themes::Token::InputBackground)
+// The accessors named for where a token's colour is used
+// (`save_error_text` is `status.error`), by name.
+color_accessors! {
+    /// A drop target that will take what is dragged over it, and a search's
+    /// result count.
+    accept_text => StatusSuccess,
+    active_tab => TabActiveBackground,
+    active_tab_text => TabActiveText,
+    /// The Add icon on a shortcut row.
+    add_icon => StatusSuccess,
+    /// Colour for a tag that this workspace created, with no counterpart in the
+    /// game. Paired with a `+` marker wherever it is used, so the meaning does not
+    /// rest on colour alone.
+    added_text => DiffAdded,
+    added_wash => DiffAddedBackground,
+    /// A bitmap that could not be shown.
+    bitmap_error_text => StatusError,
+    browser_search_bg => BrowserSearchBackground,
+    browser_toolbar_active => BrowserToolbarActiveBackground,
+    browser_toolbar_bg => BrowserToolbarBackground,
+    /// A destructive button's accent: the red of the Garbage and Close Tab icons.
+    button_destructive_accent => ButtonDestructive,
+    chimp_archive_text => ChimpArchiveText,
+    /// Errors and archive names in Chimp's browser.
+    chimp_browser_error_text => StatusError,
+    /// Errors in Chimp's property editor and save dialog.
+    chimp_error_text => StatusError,
+    /// Untyped bytes Chimp keeps read-only.
+    chimp_raw_value_text => StatusWarning,
+    /// The window's frame: the menu bar and the workspace tab bar. Light mode
+    /// shares the status bar's peach, so the top and bottom read as one frame
+    /// around the warmer workspace.
+    chrome_bar => ChromeBackground,
+    /// The lines between the window's frame and the workspace: under the menu
+    /// bar and over the status bar. Light mode draws them in the focused
+    /// tab's border colour; dark mode keeps its divider.
+    chrome_edge => ChromeBorder,
+    clipboard_copy_mark => ClipboardCopyBorder,
+    /// Marks string rows waiting to be pasted: cut rows, then copied rows.
+    clipboard_cut_mark => ClipboardCutBorder,
+    context_menu_hover => MenuHover,
+    /// The well inside a checked checkbox or radio button.
+    control_well => ControlWell,
+    /// Icons for actions that remove something: Clear, Delete, Remove.
+    destructive_icon => ActionDestructive,
+    /// The goldenrod a Chimp document tab is tinted toward while it has unsaved
+    /// edits.
+    dirty_tab_tint => TabModifiedTint,
+    disclosure_triangle_blue => TreeFolderClosedIcon,
+    disclosure_triangle_green => TreeFolderOpenIcon,
+    /// The changed-on-disk banner's border.
+    disk_banner_edge => BannerWarningBorder,
+    /// The banner across a tag whose file changed on disk while it had unsaved
+    /// edits: an amber wash behind the pane's own text colour.
+    disk_banner_fill => BannerWarningBackground,
+    /// The changed-on-disk banner's warning icon.
+    disk_banner_icon => BannerWarningIcon,
+    /// The deleted-file banner's border.
+    disk_missing_edge => BannerErrorBorder,
+    /// The banner across a tag whose file was deleted: a red wash behind the
+    /// pane's own text colour.
+    disk_missing_fill => BannerErrorBackground,
+    /// The deleted-file banner's warning icon, and the dot on its tag's tab.
+    disk_missing_icon => BannerErrorIcon,
+    editor_bg => Background,
+    /// An error message in a window.
+    error_text => StatusError,
+    /// Expert mode's note in the reference picker.
+    expert_mode_text => StatusWarning,
+    /// A favourite's filled star.
+    favourite_star => FavouriteIcon,
+    field_label => FieldLabelText,
+    /// A browser filter that cannot match as typed.
+    filter_warning_text => StatusWarning,
+    /// Errors in the first-run window.
+    first_run_error_text => StatusError,
+    flag_panel => FlagsBackground,
+    flag_panel_edge => FlagsBorder,
+    flag_text => FlagsText,
+    /// Neutral emphasis for the tab owning the currently focused pane.
+    focused_tab_border => FocusBorder,
+    foundation_block_bar => BlockHeaderBackground,
+    foundation_block_edge => BlockBorder,
+    foundation_block_text => BlockHeaderText,
+    foundation_blue => AccentText,
+    foundation_documentation_bg => CardBackground,
+    foundation_flag_hover => FlagsHover,
+    foundation_group_bg => GroupBackground,
+    foundation_group_edge => GroupBorder,
+    foundation_input => InputBackground,
+    foundation_input_edge => InputBorder,
+    /// Read-only inputs share the palette and fade as a whole in read_only_input_scope.
+    foundation_input_read_only => InputBackground,
+    /// High-visibility navigation accent used by the filtered block jump. Block
+    /// headers are mid-gray in both themes, so one bright cyan works cleanly on
+    /// each without colliding with the green structural-edit controls.
+    foundation_jump_cyan => BlockJumpIcon,
+    foundation_section_bar => SectionHeaderBackground,
+    foundation_section_bar_blue => SectionHeaderBlue,
+    foundation_section_bar_green => SectionHeaderGreen,
+    function_grid_line => GraphGrid,
+    function_plot_bg => GraphBackground,
+    /// A game's placeholder badge in Port Tags, until each game has its own
+    /// engine icon.
+    game_badge_fill => BadgeGameBackground,
+    /// Green for good news worth noticing in passing — an available update sitting
+    /// in the status bar. Darkened for the light theme so it stays legible against
+    /// a pale background.
+    good_news => StatusSuccess,
+    graph_band_edge => GraphBandBorder,
+    /// The band a function's exclusion range covers, and its edges.
+    graph_band_fill => GraphBandBackground,
+    /// The box a function graph sits in.
+    graph_container_fill => GraphContainerBackground,
+    /// A property's Output panel, a neutral partner to the curve fills its
+    /// Input and Range panels use.
+    graph_output_fill => GraphOutputFill,
+    grid_line => Border,
+    group_badge_edge => BadgeBorder,
+    /// The four-character group badge beside a tag in the tree.
+    group_badge_fill => BadgeBackground,
+    group_badge_text => BadgeText,
+    /// Read-only and missing notes in Chimp's headers and the New Tag window.
+    header_notice_text => StatusWarning,
+    /// Behind a block of script in the help window.
+    help_code_bg => CodeBackground,
+    /// The blue "?" beside a field name with documentation.
+    help_cue => FieldHelpText,
+    /// The filled Import button on the Blam! surface: dark green with white text
+    /// in both themes.
+    import_button_fill => ButtonPrimaryBackground,
+    /// Warnings in the import, compatibility and cache windows.
+    import_warning_text => StatusWarning,
+    /// Saving over the installed game's containers.
+    installed_overwrite_text => StatusError,
+    /// Shared error fill for inputs: a subtle red tint in either theme.
+    invalid_value_fill => StatusErrorBackground,
+    /// Text marking the part of a value that is wrong, legible on
+    /// [`invalid_value_fill`] and on an ordinary value box.
+    invalid_value_text => StatusError,
+    /// The glow behind a block a reference jump landed on.
+    jump_glow => BlockJumpHighlight,
+    kit_tab_active => KitTabActiveBackground,
+    left_panel => PanelBackground,
+    /// The loading animation's faint lines.
+    loading_lines => LoadingLines,
+    /// The loading animation's brightest strokes.
+    loading_primary => LoadingPrimary,
+    /// The loading animation's middle strokes.
+    loading_secondary => LoadingSecondary,
+    /// Formatting tags in string list text: `<color …>`, `<br/>`.
+    markup_tag_text => SyntaxMarkupTag,
+    /// The underline under markup the game won't read the way it looks.
+    markup_warning_text => SyntaxMarkupWarning,
+    /// A tick for two things that match: an identical tag, a finished step.
+    match_tick => StatusSuccess,
+    #[cfg(test)]
+    material_data_row => ShaderRowDataBackground,
+    /// A value box at its default in the material editor.
+    #[cfg(test)]
+    material_editor_box => MaterialBoxBackground,
+    /// A data row in the material editor, which is light in every theme, as Guerilla's is.
+    #[cfg(test)]
+    material_editor_data_row => MaterialRowDataBackground,
+    /// A function row in the material editor.
+    #[cfg(test)]
+    material_editor_function_row => MaterialRowFunctionBackground,
+    /// The material editor's grid lines.
+    #[cfg(test)]
+    material_editor_grid => MaterialGrid,
+    /// Outline of an input in the material editor and colour picker.
+    material_editor_input_edge => MaterialInputBorder,
+    /// Secondary text in the material editor.
+    #[cfg(test)]
+    material_editor_muted_text => MaterialTextMuted,
+    /// Text in the material editor.
+    #[cfg(test)]
+    material_editor_text => MaterialText,
+    material_function_row => ShaderRowFunctionBackground,
+    material_grid_light => ShaderGrid,
+    material_input_edge => ShaderInputBorder,
+    material_muted_text => ShaderTextMuted,
+    #[cfg(test)]
+    material_numeric_row => ShaderRowNumericBackground,
+    /// The material/shader pane's backing fill. A near-white one bled through
+    /// every 1-2px gap between the dark grid's rows and cells in dark mode,
+    /// outlining the whole editor; dark mode gets a soft grey in the same family
+    /// as the grid lines instead.
+    material_panel => ShaderPanelBackground,
+    material_panel_edge => ShaderPanelBorder,
+    material_ref_row => ShaderRowReferenceBackground,
+    material_text => ShaderText,
+    menu_bar => MenuBarBackground,
+    /// Hover wash behind a row of a custom menu.
+    menu_row_hover => MenuBarItemHover,
+    /// Dims the window behind a modal panel.
+    modal_scrim => ModalBackdrop,
+    /// Colour for a tag or folder holding edits that are not written into the game.
+    /// The same goldenrod the workspace tab is tinted with.
+    modified_text => DiffModified,
+    /// An open folder's icon in the tag tree.
+    open_folder_icon => TreeFolderOpenIcon,
+    /// Errors in Chimp's document view and the Model Preview's panels.
+    panel_error_text => StatusError,
+    /// A sound player's playhead: the theme's highlight, blue in dark mode and
+    /// Baboon Orange in light, as the waveform's played part is.
+    playhead => AccentText,
+    /// The good-news banner's border.
+    port_good_edge => BannerSuccessBorder,
+    /// Port Tags' good-news banner ("Tag Compatibility"): a green wash behind
+    /// the window's own text colour.
+    port_good_fill => BannerSuccessBackground,
+    progress_fill => ProgressBar,
+    /// A progress bar's track and its fill.
+    progress_track => ProgressBackground,
+    /// A tag saved with a different layout than its definitions (the triangle,
+    /// and the "!" painted on it), and the header note on a tag whose edits have
+    /// nowhere to be written. Warning-coloured rather than error-coloured: nothing
+    /// is wrong, and the tag is fully editable.
+    read_only_badge => BadgeReadOnlyBackground,
+    read_only_badge_mark => BadgeReadOnlyIcon,
+    /// A reference to a tag that is not in the kit.
+    reference_missing_text => StatusError,
+    /// Colour for a value or element that is going away. Paired with a `-` marker,
+    /// so red and green never carry the meaning by themselves.
+    removed_text => DiffRemoved,
+    /// Background wash behind the shipped side of a diff, and behind the edited
+    /// side. Kept dark: the editor draws its own widgets on top, and a strong fill
+    /// would fight them rather than frame them.
+    removed_wash => DiffRemovedBackground,
+    /// Notes that an action will replace or lose something: mods, Chimp,
+    /// closing documents, container dumps.
+    replace_warning_text => StatusError,
+    /// Errors in the git review window.
+    review_error_text => StatusError,
+    row_type => RowBackground,
+    /// A save or close that failed, and a missing source folder.
+    save_error_text => StatusError,
+    search_active_match_bg => SearchMatchActiveBackground,
+    /// Background behind text matching a find, and behind the match the find
+    /// is on. Text over either is [`search_match_text`].
+    search_match_bg => SearchMatchBackground,
+    search_match_text => SearchMatchText,
+    /// A settings card, and one holding a setting that does not work.
+    settings_card_fill => SettingsCardBackground,
+    settings_card_invalid_fill => SettingsCardErrorBackground,
+    /// Settings that need attention.
+    settings_warning_text => StatusWarning,
+    /// Accent on a shader parameter edited away from its template's value.
+    shader_modified_accent => ShaderRowModifiedMarker,
+    /// The "T" and padlock of a shader row its template locks.
+    shader_template_locked => ActionDestructive,
+    /// The "T" beside a shader row its template supplies.
+    shader_template_supplied => StatusSuccess,
+    /// The outline of a slider's rail; none in dark themes.
+    slider_rail_edge => SliderRailBorder,
+    /// A dark-mode slider's rail: a see-through shade, so it sinks into
+    /// whatever it is drawn on, a card's header bar or its body.
+    slider_rail_fill => SliderRailBackground,
+    status_bar => StatusBarBackground,
+    /// A failure on the status line.
+    status_bar_error_text => StatusError,
+    status_bar_text => StatusBarText,
+    /// A caution on the status line.
+    status_bar_warning_text => StatusWarning,
+    subtle_dark => TextMuted,
+    tag_tab_active => TagTabActiveBackground,
+    /// The terminal pane's background, dark in both themes.
+    terminal_bg => TerminalBackground,
+    terminal_error_text => TerminalError,
+    terminal_success_text => TerminalSuccess,
+    /// Terminal text: ordinary lines, then warnings, errors and successes.
+    terminal_text => TerminalText,
+    terminal_warning_text => TerminalWarning,
+    text_dark => Text,
+    /// The strongest text colour: white on dark, black on light. For a hovered
+    /// splitter grip and the clear button's cross.
+    text_strong => TextStrong,
+    /// A rejected draft is visible for correction but is not part of the document.
+    unapplied_value_fill => StatusWarningBackground,
+    unapplied_value_text => StatusWarning,
+    /// A mod-export row with nothing to write.
+    unchanged_text => DiffUnchanged,
+    /// A shader parameter the template no longer uses.
+    unused_value_text => ActionDestructive,
+    /// A value lower than the other side's in a tag comparison.
+    value_decreased => ActionDestructive,
+    /// The welcome screen's left column, over the page. Dark mode shades it;
+    /// light mode lays a pale tint over it instead, so it stays light: sand in
+    /// the warm theme, the same lightness in grey in the classic one.
+    welcome_side_panel => WelcomePanelBackground,
 }
 
 /// Keep page content equally inset from its side and bottom borders.
@@ -753,204 +933,10 @@ pub(in crate::app) fn pane_content_margin() -> egui::Margin {
     egui::Margin { left: 10, right: 10, top: 8, bottom: 10 }
 }
 
-pub(in crate::app) fn foundation_input_edge() -> Color32 {
-    themes::color(themes::Token::InputBorder)
-}
-
-pub(in crate::app) fn text_dark() -> Color32 {
-    themes::color(themes::Token::Text)
-}
-
-pub(in crate::app) fn subtle_dark() -> Color32 {
-    themes::color(themes::Token::TextMuted)
-}
-
-/// Green for good news worth noticing in passing — an available update sitting
-/// in the status bar. Darkened for the light theme so it stays legible against
-/// a pale background.
-pub(in crate::app) fn good_news() -> Color32 {
-    themes::color(themes::Token::StatusSuccess)
-}
-
-/// Shared error fill for inputs: a subtle red tint in either theme.
-pub(in crate::app) fn invalid_value_fill() -> Color32 {
-    themes::color(themes::Token::StatusErrorBackground)
-}
-
-
-/// Text marking the part of a value that is wrong, legible on
-/// [`invalid_value_fill`] and on an ordinary value box.
-pub(in crate::app) fn invalid_value_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
 /// Keep an erroneous input's border red even when the input has focus.
 pub(in crate::app) fn invalid_value_stroke() -> Stroke {
     Stroke::new(1.0_f32, themes::color(themes::Token::StatusErrorBorder))
 }
-
-/// A rejected draft is visible for correction but is not part of the document.
-pub(in crate::app) fn unapplied_value_fill() -> Color32 {
-    themes::color(themes::Token::StatusWarningBackground)
-}
-
-pub(in crate::app) fn unapplied_value_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// Formatting tags in string list text: `<color …>`, `<br/>`.
-pub(in crate::app) fn markup_tag_text() -> Color32 {
-    themes::color(themes::Token::SyntaxMarkupTag)
-}
-
-/// The underline under markup the game won't read the way it looks.
-pub(in crate::app) fn markup_warning_text() -> Color32 {
-    themes::color(themes::Token::SyntaxMarkupWarning)
-}
-
-pub(in crate::app) fn function_plot_bg() -> Color32 {
-    themes::color(themes::Token::GraphBackground)
-}
-
-pub(in crate::app) fn function_grid_line() -> Color32 {
-    themes::color(themes::Token::GraphGrid)
-}
-
-pub(in crate::app) fn field_label() -> Color32 {
-    themes::color(themes::Token::FieldLabelText)
-}
-
-pub(in crate::app) fn flag_panel() -> Color32 {
-    themes::color(themes::Token::FlagsBackground)
-}
-
-pub(in crate::app) fn flag_panel_edge() -> Color32 {
-    themes::color(themes::Token::FlagsBorder)
-}
-
-pub(in crate::app) fn flag_text() -> Color32 {
-    themes::color(themes::Token::FlagsText)
-}
-
-pub(in crate::app) fn foundation_flag_hover() -> Color32 {
-    themes::color(themes::Token::FlagsHover)
-}
-
-/// The material/shader pane's backing fill. A near-white one bled through
-/// every 1-2px gap between the dark grid's rows and cells in dark mode,
-/// outlining the whole editor; dark mode gets a soft grey in the same family
-/// as the grid lines instead.
-pub(in crate::app) fn material_panel() -> Color32 {
-    themes::color(themes::Token::ShaderPanelBackground)
-}
-
-pub(in crate::app) fn material_panel_edge() -> Color32 {
-    themes::color(themes::Token::ShaderPanelBorder)
-}
-/// A data row in the material editor, which is light in every theme, as Guerilla's is.
-#[cfg(test)]
-pub(in crate::app) fn material_editor_data_row() -> Color32 {
-    themes::color(themes::Token::MaterialRowDataBackground)
-}
-
-/// A function row in the material editor.
-#[cfg(test)]
-pub(in crate::app) fn material_editor_function_row() -> Color32 {
-    themes::color(themes::Token::MaterialRowFunctionBackground)
-}
-
-/// A value box at its default in the material editor.
-#[cfg(test)]
-pub(in crate::app) fn material_editor_box() -> Color32 {
-    themes::color(themes::Token::MaterialBoxBackground)
-}
-
-/// The material editor's grid lines.
-#[cfg(test)]
-pub(in crate::app) fn material_editor_grid() -> Color32 {
-    themes::color(themes::Token::MaterialGrid)
-}
-
-/// Outline of an input in the material editor and colour picker.
-pub(in crate::app) fn material_editor_input_edge() -> Color32 {
-    themes::color(themes::Token::MaterialInputBorder)
-}
-
-/// Text in the material editor.
-#[cfg(test)]
-pub(in crate::app) fn material_editor_text() -> Color32 {
-    themes::color(themes::Token::MaterialText)
-}
-
-/// Secondary text in the material editor.
-#[cfg(test)]
-pub(in crate::app) fn material_editor_muted_text() -> Color32 {
-    themes::color(themes::Token::MaterialTextMuted)
-}
-
-
-pub(in crate::app) fn disclosure_triangle_green() -> Color32 {
-    themes::color(themes::Token::TreeFolderOpenIcon)
-}
-
-pub(in crate::app) fn foundation_block_edge() -> Color32 {
-    themes::color(themes::Token::BlockBorder)
-}
-
-pub(in crate::app) fn browser_search_bg() -> Color32 {
-    themes::color(themes::Token::BrowserSearchBackground)
-}
-
-pub(in crate::app) fn browser_toolbar_bg() -> Color32 {
-    themes::color(themes::Token::BrowserToolbarBackground)
-}
-
-pub(in crate::app) fn browser_toolbar_active() -> Color32 {
-    themes::color(themes::Token::BrowserToolbarActiveBackground)
-}
-
-pub(in crate::app) fn context_menu_hover() -> Color32 {
-    themes::color(themes::Token::MenuHover)
-}
-
-pub(in crate::app) fn disclosure_triangle_blue() -> Color32 {
-    themes::color(themes::Token::TreeFolderClosedIcon)
-}
-
-pub(in crate::app) fn material_ref_row() -> Color32 {
-    themes::color(themes::Token::ShaderRowReferenceBackground)
-}
-
-#[cfg(test)]
-pub(in crate::app) fn material_numeric_row() -> Color32 {
-    themes::color(themes::Token::ShaderRowNumericBackground)
-}
-
-#[cfg(test)]
-pub(in crate::app) fn material_data_row() -> Color32 {
-    themes::color(themes::Token::ShaderRowDataBackground)
-}
-
-pub(in crate::app) fn material_grid_light() -> Color32 {
-    themes::color(themes::Token::ShaderGrid)
-}
-
-pub(in crate::app) fn material_input_edge() -> Color32 {
-    themes::color(themes::Token::ShaderInputBorder)
-}
-
-pub(in crate::app) fn material_text() -> Color32 {
-    themes::color(themes::Token::ShaderText)
-}
-
-pub(in crate::app) fn material_muted_text() -> Color32 {
-    themes::color(themes::Token::ShaderTextMuted)
-}
-
-pub(in crate::app) fn material_function_row() -> Color32 {
-    themes::color(themes::Token::ShaderRowFunctionBackground)
-}
-
 
 /// Shared framed color preview for shader parameters and ordinary tag fields.
 pub(in crate::app) fn paint_color_preview(ui: &Ui, rect: egui::Rect, color: Color32) {
@@ -1005,23 +991,6 @@ pub(in crate::app) fn material_color_swatch_edge(color: Color32) -> Color32 {
 // colour is for, so a later change to one role does not drag another along.
 // ---------------------------------------------------------------------------
 
-/// The strongest text colour: white on dark, black on light. For a hovered
-/// splitter grip and the clear button's cross.
-pub(in crate::app) fn text_strong() -> Color32 {
-    themes::color(themes::Token::TextStrong)
-}
-
-/// Hover wash behind a row of a custom menu.
-pub(in crate::app) fn menu_row_hover() -> Color32 {
-    themes::color(themes::Token::MenuBarItemHover)
-}
-
-/// Dims the window behind a modal panel.
-pub(in crate::app) fn modal_scrim() -> Color32 {
-    themes::color(themes::Token::ModalBackdrop)
-}
-
-
 /// The egui theme matching the app's.
 pub(in crate::app) fn egui_theme() -> egui::Theme {
     if is_dark_mode() { egui::Theme::Dark } else { egui::Theme::Light }
@@ -1029,108 +998,7 @@ pub(in crate::app) fn egui_theme() -> egui::Theme {
 
 // Diffs and edited tags.
 
-/// Colour for a tag that this workspace created, with no counterpart in the
-/// game. Paired with a `+` marker wherever it is used, so the meaning does not
-/// rest on colour alone.
-pub(in crate::app) fn added_text() -> Color32 {
-    themes::color(themes::Token::DiffAdded)
-}
-
-/// Background wash behind the shipped side of a diff, and behind the edited
-/// side. Kept dark: the editor draws its own widgets on top, and a strong fill
-/// would fight them rather than frame them.
-pub(in crate::app) fn removed_wash() -> Color32 {
-    themes::color(themes::Token::DiffRemovedBackground)
-}
-
-pub(in crate::app) fn added_wash() -> Color32 {
-    themes::color(themes::Token::DiffAddedBackground)
-}
-
-/// Colour for a value or element that is going away. Paired with a `-` marker,
-/// so red and green never carry the meaning by themselves.
-pub(in crate::app) fn removed_text() -> Color32 {
-    themes::color(themes::Token::DiffRemoved)
-}
-
-/// Colour for a tag or folder holding edits that are not written into the game.
-/// The same goldenrod the workspace tab is tinted with.
-pub(in crate::app) fn modified_text() -> Color32 {
-    themes::color(themes::Token::DiffModified)
-}
-
-/// A mod-export row with nothing to write.
-pub(in crate::app) fn unchanged_text() -> Color32 {
-    themes::color(themes::Token::DiffUnchanged)
-}
-
-/// The goldenrod a Chimp document tab is tinted toward while it has unsaved
-/// edits.
-pub(in crate::app) fn dirty_tab_tint() -> Color32 {
-    themes::color(themes::Token::TabModifiedTint)
-}
-
-/// Accent on a shader parameter edited away from its template's value.
-pub(in crate::app) fn shader_modified_accent() -> Color32 {
-    themes::color(themes::Token::ShaderRowModifiedMarker)
-}
-
-/// A value lower than the other side's in a tag comparison.
-pub(in crate::app) fn value_decreased() -> Color32 {
-    themes::color(themes::Token::ActionDestructive)
-}
-
-/// A tick for two things that match: an identical tag, a finished step.
-pub(in crate::app) fn match_tick() -> Color32 {
-    themes::color(themes::Token::StatusSuccess)
-}
-
-/// An open folder's icon in the tag tree.
-pub(in crate::app) fn open_folder_icon() -> Color32 {
-    themes::color(themes::Token::TreeFolderOpenIcon)
-}
-
-/// Icons for actions that remove something: Clear, Delete, Remove.
-pub(in crate::app) fn destructive_icon() -> Color32 {
-    themes::color(themes::Token::ActionDestructive)
-}
-
-/// The "T" beside a shader row its template supplies.
-pub(in crate::app) fn shader_template_supplied() -> Color32 {
-    themes::color(themes::Token::StatusSuccess)
-}
-
-/// The "T" and padlock of a shader row its template locks.
-pub(in crate::app) fn shader_template_locked() -> Color32 {
-    themes::color(themes::Token::ActionDestructive)
-}
-
-/// A shader parameter the template no longer uses.
-pub(in crate::app) fn unused_value_text() -> Color32 {
-    themes::color(themes::Token::ActionDestructive)
-}
-
 // Badges, highlights and markers.
-
-/// The four-character group badge beside a tag in the tree.
-pub(in crate::app) fn group_badge_fill() -> Color32 {
-    themes::color(themes::Token::BadgeBackground)
-}
-
-pub(in crate::app) fn group_badge_edge() -> Color32 {
-    themes::color(themes::Token::BadgeBorder)
-}
-
-pub(in crate::app) fn group_badge_text() -> Color32 {
-    themes::color(themes::Token::BadgeText)
-}
-
-/// The welcome screen's left column, over the page. Dark mode shades it;
-/// light mode lays a pale tint over it instead, so it stays light: sand in
-/// the warm theme, the same lightness in grey in the classic one.
-pub(in crate::app) fn welcome_side_panel() -> Color32 {
-    themes::color(themes::Token::WelcomePanelBackground)
-}
 
 /// A navigation section's title (Favorites, Shortcuts, Recents) beside its
 /// `accent` icon. Light mode writes it in the text colour, since a pale
@@ -1140,66 +1008,10 @@ pub(in crate::app) fn navigation_title_text(accent: Color32) -> Color32 {
     if is_dark_mode() { accent } else { text_dark() }
 }
 
-/// A favourite's filled star.
-pub(in crate::app) fn favourite_star() -> Color32 {
-    themes::color(themes::Token::FavouriteIcon)
-}
-
-/// Marks string rows waiting to be pasted: cut rows, then copied rows.
-pub(in crate::app) fn clipboard_cut_mark() -> Color32 {
-    themes::color(themes::Token::ClipboardCutBorder)
-}
-
-pub(in crate::app) fn clipboard_copy_mark() -> Color32 {
-    themes::color(themes::Token::ClipboardCopyBorder)
-}
-
 /// Text naming copied or cut rows, in their mark's hue: halfway to the text
 /// colour, so a bright yellow or blue still reads on a footer.
 pub(in crate::app) fn clipboard_mark_text(mark: Color32) -> Color32 {
     mark.lerp_to_gamma(text_dark(), 0.5)
-}
-
-/// Background behind text matching a find, and behind the match the find
-/// is on. Text over either is [`search_match_text`].
-pub(in crate::app) fn search_match_bg() -> Color32 {
-    themes::color(themes::Token::SearchMatchBackground)
-}
-
-pub(in crate::app) fn search_active_match_bg() -> Color32 {
-    themes::color(themes::Token::SearchMatchActiveBackground)
-}
-
-pub(in crate::app) fn search_match_text() -> Color32 {
-    themes::color(themes::Token::SearchMatchText)
-}
-
-/// The glow behind a block a reference jump landed on.
-pub(in crate::app) fn jump_glow() -> Color32 {
-    themes::color(themes::Token::BlockJumpHighlight)
-}
-
-/// The blue "?" beside a field name with documentation.
-pub(in crate::app) fn help_cue() -> Color32 {
-    themes::color(themes::Token::FieldHelpText)
-}
-
-/// A tag saved with a different layout than its definitions (the triangle,
-/// and the "!" painted on it), and the header note on a tag whose edits have
-/// nowhere to be written. Warning-coloured rather than error-coloured: nothing
-/// is wrong, and the tag is fully editable.
-pub(in crate::app) fn read_only_badge() -> Color32 {
-    themes::color(themes::Token::BadgeReadOnlyBackground)
-}
-
-pub(in crate::app) fn read_only_badge_mark() -> Color32 {
-    themes::color(themes::Token::BadgeReadOnlyIcon)
-}
-
-/// The filled Import button on the Blam! surface: dark green with white text
-/// in both themes.
-pub(in crate::app) fn import_button_fill() -> Color32 {
-    themes::color(themes::Token::ButtonPrimaryBackground)
 }
 
 // Function graphs.
@@ -1222,110 +1034,9 @@ pub(in crate::app) fn graph_curve_fill(graph: usize) -> Color32 {
     })
 }
 
-/// A property's Output panel, a neutral partner to the curve fills its
-/// Input and Range panels use.
-pub(in crate::app) fn graph_output_fill() -> Color32 {
-    themes::color(themes::Token::GraphOutputFill)
-}
-
-/// The box a function graph sits in.
-pub(in crate::app) fn graph_container_fill() -> Color32 {
-    themes::color(themes::Token::GraphContainerBackground)
-}
-
-/// The band a function's exclusion range covers, and its edges.
-pub(in crate::app) fn graph_band_fill() -> Color32 {
-    themes::color(themes::Token::GraphBandBackground)
-}
-
-pub(in crate::app) fn graph_band_edge() -> Color32 {
-    themes::color(themes::Token::GraphBandBorder)
-}
-
 // Terminal, progress and help.
 
-/// The terminal pane's background, dark in both themes.
-pub(in crate::app) fn terminal_bg() -> Color32 {
-    themes::color(themes::Token::TerminalBackground)
-}
-
-/// Terminal text: ordinary lines, then warnings, errors and successes.
-pub(in crate::app) fn terminal_text() -> Color32 {
-    themes::color(themes::Token::TerminalText)
-}
-
-pub(in crate::app) fn terminal_warning_text() -> Color32 {
-    themes::color(themes::Token::TerminalWarning)
-}
-
-pub(in crate::app) fn terminal_error_text() -> Color32 {
-    themes::color(themes::Token::TerminalError)
-}
-
-pub(in crate::app) fn terminal_success_text() -> Color32 {
-    themes::color(themes::Token::TerminalSuccess)
-}
-
-/// A dark-mode slider's rail: a see-through shade, so it sinks into
-/// whatever it is drawn on, a card's header bar or its body.
-pub(in crate::app) fn slider_rail_fill() -> Color32 {
-    themes::color(themes::Token::SliderRailBackground)
-}
-
-/// The outline of a slider's rail; none in dark themes.
-pub(in crate::app) fn slider_rail_edge() -> Color32 {
-    themes::color(themes::Token::SliderRailBorder)
-}
-
-/// The loading animation's brightest strokes.
-pub(in crate::app) fn loading_primary() -> Color32 {
-    themes::color(themes::Token::LoadingPrimary)
-}
-
-/// The loading animation's middle strokes.
-pub(in crate::app) fn loading_secondary() -> Color32 {
-    themes::color(themes::Token::LoadingSecondary)
-}
-
-/// The loading animation's faint lines.
-pub(in crate::app) fn loading_lines() -> Color32 {
-    themes::color(themes::Token::LoadingLines)
-}
-
-/// The well inside a checked checkbox or radio button.
-pub(in crate::app) fn control_well() -> Color32 {
-    themes::color(themes::Token::ControlWell)
-}
-
-/// A destructive button's accent: the red of the Garbage and Close Tab icons.
-pub(in crate::app) fn button_destructive_accent() -> Color32 {
-    themes::color(themes::Token::ButtonDestructive)
-}
-
-/// A progress bar's track and its fill.
-pub(in crate::app) fn progress_track() -> Color32 {
-    themes::color(themes::Token::ProgressBackground)
-}
-
-pub(in crate::app) fn progress_fill() -> Color32 {
-    themes::color(themes::Token::ProgressBar)
-}
-
-/// Behind a block of script in the help window.
-pub(in crate::app) fn help_code_bg() -> Color32 {
-    themes::color(themes::Token::CodeBackground)
-}
-
 // Settings cards.
-
-/// A settings card, and one holding a setting that does not work.
-pub(in crate::app) fn settings_card_fill() -> Color32 {
-    themes::color(themes::Token::SettingsCardBackground)
-}
-
-pub(in crate::app) fn settings_card_invalid_fill() -> Color32 {
-    themes::color(themes::Token::SettingsCardErrorBackground)
-}
 
 /// Widgets inside a light settings card get opaque fills over the card's
 /// tint, so they read as they do elsewhere; dark cards keep the default.
@@ -1388,159 +1099,9 @@ pub(in crate::app) fn bitmap_channel_colors(icon: ButtonIcon) -> (Color32, Color
 // Warnings that something will be lost or overwritten were red before the
 // colours were shared, so they keep the error red rather than amber.
 
-/// Warnings in the import, compatibility and cache windows.
-pub(in crate::app) fn import_warning_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// Notes that an action will replace or lose something: mods, Chimp,
-/// closing documents, container dumps.
-pub(in crate::app) fn replace_warning_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// Errors in Chimp's property editor and save dialog.
-pub(in crate::app) fn chimp_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// A save or close that failed, and a missing source folder.
-pub(in crate::app) fn save_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// Saving over the installed game's containers.
-pub(in crate::app) fn installed_overwrite_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// Errors in Chimp's document view and the Model Preview's panels.
-pub(in crate::app) fn panel_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// A bitmap that could not be shown.
-pub(in crate::app) fn bitmap_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// A game's placeholder badge in Port Tags, until each game has its own
-/// engine icon.
-pub(in crate::app) fn game_badge_fill() -> Color32 {
-    themes::color(themes::Token::BadgeGameBackground)
-}
-
 /// The placeholder badge's label.
 pub(in crate::app) fn game_badge_text() -> Color32 {
     Color32::WHITE // fixed: white reads on the badge's blue in both themes
-}
-
-/// Port Tags' good-news banner ("Tag Compatibility"): a green wash behind
-/// the window's own text colour.
-pub(in crate::app) fn port_good_fill() -> Color32 {
-    themes::color(themes::Token::BannerSuccessBackground)
-}
-
-/// The good-news banner's border.
-pub(in crate::app) fn port_good_edge() -> Color32 {
-    themes::color(themes::Token::BannerSuccessBorder)
-}
-
-/// The banner across a tag whose file changed on disk while it had unsaved
-/// edits: an amber wash behind the pane's own text colour.
-pub(in crate::app) fn disk_banner_fill() -> Color32 {
-    themes::color(themes::Token::BannerWarningBackground)
-}
-
-/// The changed-on-disk banner's border.
-pub(in crate::app) fn disk_banner_edge() -> Color32 {
-    themes::color(themes::Token::BannerWarningBorder)
-}
-
-/// The changed-on-disk banner's warning icon.
-pub(in crate::app) fn disk_banner_icon() -> Color32 {
-    themes::color(themes::Token::BannerWarningIcon)
-}
-
-/// The banner across a tag whose file was deleted: a red wash behind the
-/// pane's own text colour.
-pub(in crate::app) fn disk_missing_fill() -> Color32 {
-    themes::color(themes::Token::BannerErrorBackground)
-}
-
-/// The deleted-file banner's border.
-pub(in crate::app) fn disk_missing_edge() -> Color32 {
-    themes::color(themes::Token::BannerErrorBorder)
-}
-
-/// The deleted-file banner's warning icon, and the dot on its tag's tab.
-pub(in crate::app) fn disk_missing_icon() -> Color32 {
-    themes::color(themes::Token::BannerErrorIcon)
-}
-
-/// Read-only and missing notes in Chimp's headers and the New Tag window.
-pub(in crate::app) fn header_notice_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// A browser filter that cannot match as typed.
-pub(in crate::app) fn filter_warning_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// Settings that need attention.
-pub(in crate::app) fn settings_warning_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// Expert mode's note in the reference picker.
-pub(in crate::app) fn expert_mode_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// A drop target that will take what is dragged over it, and a search's
-/// result count.
-pub(in crate::app) fn accept_text() -> Color32 {
-    themes::color(themes::Token::StatusSuccess)
-}
-
-/// The Add icon on a shortcut row.
-pub(in crate::app) fn add_icon() -> Color32 {
-    themes::color(themes::Token::StatusSuccess)
-}
-
-/// Errors and archive names in Chimp's browser.
-pub(in crate::app) fn chimp_browser_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-pub(in crate::app) fn chimp_archive_text() -> Color32 {
-    themes::color(themes::Token::ChimpArchiveText)
-}
-
-/// Untyped bytes Chimp keeps read-only.
-pub(in crate::app) fn chimp_raw_value_text() -> Color32 {
-    themes::color(themes::Token::StatusWarning)
-}
-
-/// Errors in the git review window.
-pub(in crate::app) fn review_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// Errors in the first-run window.
-pub(in crate::app) fn first_run_error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// A reference to a tag that is not in the kit.
-pub(in crate::app) fn reference_missing_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
-}
-
-/// An error message in a window.
-pub(in crate::app) fn error_text() -> Color32 {
-    themes::color(themes::Token::StatusError)
 }
 
 /// How long a status message stays on the status line before it clears.
