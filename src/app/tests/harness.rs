@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::tests::smoke::bases::TempDirs;
 
 // ---------------------------------------------------------------------------
 // Counters
