@@ -322,6 +322,44 @@
     // Highlight behind the current search match.
     "search.match.active.background": "#FFA826",
     // Text of a highlighted search match.
-    "search.match.text": "#000000"
+    "search.match.text": "#000000",
+
+    // Keywords
+    // A keyword pill in the red Manage Keywords colour: its dot, and the tint of its fill, border and text.
+    "keyword.red": "#CC4848",
+    // A keyword pill in the orange Manage Keywords colour: its dot, and the tint of its fill, border and text.
+    "keyword.orange": "#CC8040",
+    // A keyword pill in the yellow Manage Keywords colour: its dot, and the tint of its fill, border and text.
+    "keyword.yellow": "#C0AA40",
+    // A keyword pill in the green Manage Keywords colour: its dot, and the tint of its fill, border and text.
+    "keyword.green": "#48AC48",
+    // A keyword pill in the teal Manage Keywords colour: its dot, and the tint of its fill, border and text.
+    "keyword.teal": "#40AC8C",
+    // A keyword pill in the blue Manage Keywords colour: its dot, and the tint of its fill, border and text.
+    "keyword.blue": "#4884CC",
+    // A keyword pill in the purple Manage Keywords colour: its dot, and the tint of its fill, border and text.
+    "keyword.purple": "#8462CC",
+    // A keyword pill in the pink Manage Keywords colour: its dot, and the tint of its fill, border and text.
+    "keyword.pink": "#C0488E",
+    // A keyword pill with no colour, or the grey Manage Keywords colour: its dot, and the tint of its fill, border and text.
+    "keyword.grey": "#808080",
+
+    // Bitmap channels
+    // Fill of the bitmap viewer's Red channel button when it is on.
+    "bitmap.channel.red.background": "#FF000066",
+    // Outline of the bitmap viewer's Red channel button when it is on.
+    "bitmap.channel.red.border": "#FF0000",
+    // Fill of the bitmap viewer's Green channel button when it is on.
+    "bitmap.channel.green.background": "#00FF0066",
+    // Outline of the bitmap viewer's Green channel button when it is on.
+    "bitmap.channel.green.border": "#00FF00",
+    // Fill of the bitmap viewer's Blue channel button when it is on.
+    "bitmap.channel.blue.background": "#0000FF66",
+    // Outline of the bitmap viewer's Blue channel button when it is on.
+    "bitmap.channel.blue.border": "#0000FF",
+    // Fill of the bitmap viewer's Alpha channel button when it is on.
+    "bitmap.channel.alpha.background": "#FFFFFF66",
+    // Outline of the bitmap viewer's Alpha channel button when it is on.
+    "bitmap.channel.alpha.border": "#FFFFFF"
   }
 }
