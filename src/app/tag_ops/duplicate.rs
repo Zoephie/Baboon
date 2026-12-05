@@ -409,6 +409,17 @@ enum DuplicateBody {
 }
 
 impl DuplicateBody {
+    /// Whether [`Self::into_bytes`] would succeed, asked without serializing:
+    /// the error it would return otherwise.
+    fn check_writable(&self) -> Result<(), String> {
+        match self {
+            Self::Stored(_) => Ok(()),
+            Self::Edited(tag) => tag
+                .check_writable()
+                .map_err(|error| format!("Could not serialize current edits: {error}")),
+        }
+    }
+
     /// The bytes to write.
     fn into_bytes(self) -> Result<Vec<u8>, String> {
         match self {
@@ -859,6 +870,12 @@ impl Baboon {
                 stored_bytes,
                 self.model.kits[self.model.active].parsed_tags.get(key),
             );
+            // Refused here, before the lease, if the edits cannot be written:
+            // the worker's own serialize then cannot fail.
+            if let Err(error) = body.check_writable() {
+                self.model.error(error);
+                return;
+            }
             let diagnostics = DuplicateDiagnostics {
                 display_path: entry.display_path.clone(),
                 source_container: target_container,

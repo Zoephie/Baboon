@@ -741,10 +741,18 @@ impl Baboon {
             .get(key)
             .filter(|document| document.dirty.is_set())
         {
-            Some(document) => {
-                let (tag, stamp) = document.share();
-                (Some(tag), Some(stamp))
-            }
+            // Refused here, before the lease, if the edits cannot be written:
+            // the worker's own serialize then cannot fail.
+            Some(document) => match document.tag().check_writable() {
+                Ok(()) => {
+                    let (tag, stamp) = document.share();
+                    (Some(tag), Some(stamp))
+                }
+                Err(error) => {
+                    self.model.error(format!("Could not serialize unsaved edits: {error}"));
+                    return;
+                }
+            },
             None => (None, None),
         };
 
