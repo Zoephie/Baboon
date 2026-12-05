@@ -14,6 +14,7 @@ use super::super::common::view::posed_on;
 use super::super::effects::marker_name;
 use super::super::effects::{for_each_attached_part, part_markers};
 use super::super::functions::FunctionValues;
+use super::super::common::lazy::Tried;
 use super::super::materials::{decode_image, read_glow};
 use super::super::{RenderModelPreviewMarker, TagReader};
 use super::effect_part::H2EffectPart;
@@ -114,10 +115,10 @@ struct VolumeTag {
 fn read_volume_tag(
     reader: &TagReader,
     path: &str,
-    glow: &mut Option<Option<Arc<Image>>>,
+    glow: &mut Tried<Arc<Image>>,
 ) -> Option<VolumeTag> {
     let tag = reader.load(path, "light_volume", *b"MGS2").ok()?;
-    let glow = glow.get_or_insert_with(|| read_glow(reader));
+    let glow = glow.get_or_try(|| read_glow(reader)).map(|glow| &*glow);
     let root = tag.root();
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let volumes = elements(root, "volumes");
@@ -125,7 +126,7 @@ fn read_volume_tag(
     let not_scaled_by_duration = first_volume_flag(&volumes, "not scaled by event duration");
     let volumes: Vec<H2Volume> = volumes
         .iter()
-        .filter_map(|volume| read_volume(reader, *volume, glow.as_ref()))
+        .filter_map(|volume| read_volume(reader, *volume, glow))
         .collect();
     Some(VolumeTag {
         volumes: Arc::new(volumes),
@@ -238,7 +239,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
 ) -> Vec<H2LightVolume> {
     let (volume_group, light_group) = (u32::from_be_bytes(*b"MGS2"), u32::from_be_bytes(*b"ligh"));
     let mut found = Vec::new();
-    let mut glow = None;
+    let mut glow = Tried::Untried;
     for (kind, path, attachment) in attachment_refs(object) {
         let (path, attached) = if kind == volume_group {
             (path, true)
