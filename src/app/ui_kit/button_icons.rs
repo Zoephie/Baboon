@@ -1437,9 +1437,7 @@ mod tests {
             frame(vec![]);
             let at=frame(vec![]).center();
             frame(vec![egui::Event::PointerMoved(at)]);
-            for pressed in [true,false] {frame(vec![egui::Event::PointerButton {
-                pos:at,button:egui::PointerButton::Primary,pressed,modifiers:Default::default(),
-            }]);}
+            for pressed in [true,false] {frame(vec![crate::app::loose_fixture::primary(at,pressed)]);}
             for _ in 0..3 {frame(vec![]);}
             assert!((trigger.width()-120.0).abs()<0.1,"long entries must not resize the trigger");
             assert!(popup_width>=120.0,"short entries keep the trigger-width minimum");
@@ -1540,7 +1538,7 @@ mod tests {
             }
             for pressed in [true, false] {
                 frame(
-                    vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }],
+                    vec![crate::app::loose_fixture::primary(at, pressed)],
                     picks,
                 );
             }

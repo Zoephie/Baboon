@@ -341,6 +341,65 @@ pub(in crate::app) fn slide(from: egui::Pos2, to: egui::Pos2, steps: usize) -> V
         .collect()
 }
 
+/// A toggle widget drawn alone, frame after frame, on a fresh context: what
+/// a parity test drives a themed widget and the native one it stands in
+/// for through, the same input to each, to compare what they did.
+pub(in crate::app) struct ToggleProbe<D> {
+    ctx: egui::Context,
+    draw: D,
+    /// The value the widget edits.
+    pub(in crate::app) value: bool,
+    time: f64,
+}
+
+impl<D: FnMut(&mut egui::Ui, &mut bool) -> egui::Response> ToggleProbe<D> {
+    /// A probe drawing with `draw`, the value false, on a context configured
+    /// as the app's is.
+    pub(in crate::app) fn new(draw: D) -> Self {
+        let ctx = egui::Context::default();
+        Baboon::configure_context(&ctx);
+        Self { ctx, draw, value: false, time: 0.0 }
+    }
+
+    /// One frame with `events`, a tenth of a second after the last: the
+    /// widget's response.
+    pub(in crate::app) fn frame(&mut self, events: Vec<egui::Event>) -> egui::Response {
+        let Self { ctx, draw, value, time } = self;
+        let mut response = None;
+        let _ = crate::app::run_ui_test(ctx, screen(events, *time), |ui| {
+            response = Some(draw(ui, value));
+        });
+        *time += 0.1;
+        response.expect("the widget was drawn")
+    }
+
+    /// Move to `at` and press there, then release next frame: the release
+    /// frame's response.
+    pub(in crate::app) fn click(&mut self, at: egui::Pos2) -> egui::Response {
+        self.frame(vec![egui::Event::PointerMoved(at), primary(at, true)]);
+        self.frame(vec![primary(at, false)])
+    }
+
+    /// Focus `id`, then press and release Space: whether either frame
+    /// changed the value.
+    pub(in crate::app) fn space(&mut self, id: egui::Id) -> bool {
+        self.ctx.memory_mut(|memory| memory.request_focus(id));
+        let mut changed = false;
+        for pressed in [true, false] {
+            changed |= self
+                .frame(vec![egui::Event::Key {
+                    key: egui::Key::Space,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }])
+                .changed();
+        }
+        changed
+    }
+}
+
 /// Input for one frame on a 1000x800 screen at `time`.
 pub(in crate::app) fn screen(events: Vec<egui::Event>, time: f64) -> egui::RawInput {
     egui::RawInput {
