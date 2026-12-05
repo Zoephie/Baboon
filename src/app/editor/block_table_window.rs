@@ -238,175 +238,175 @@ fn draw_block_table(
             let list_rect = egui::Rect::from_min_size(ui.cursor().min,
                 Vec2::new(ui.available_width(), list_height + 26.0 + ui.spacing().item_spacing.y));
             ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
-            let site = ui.make_persistent_id("block_entry_table");
-            let offset = crate::app::ui_kit::autoscroll::offset(ui, site);
-            let index_width = ui.painter().layout_no_wrap("Index".to_owned(),
-                egui::TextStyle::Body.resolve(ui.style()), text_dark()).size().x.ceil() + 16.0;
-            let scroll = egui_extras::TableBuilder::new(ui)
-                .id_salt("block_entry_table")
-                .autoscroll(offset)
-                .striped(true)
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(egui_extras::Column::exact(inset + 18.0))
-                .column(egui_extras::Column::exact(index_width))
-                .column(egui_extras::Column::exact(4.0))
-                .column(egui_extras::Column::remainder().at_least(160.0).clip(true))
-                .sense(Sense::click())
-                .min_scrolled_height(32.0)
-                .max_scroll_height(list_height)
-                .auto_shrink([false, true])
-                .header(26.0, |mut header| {
-                    header.col(|_| {});
-                    header.col(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.strong("Index");
+                let site = ui.make_persistent_id("block_entry_table");
+                let offset = crate::app::ui_kit::autoscroll::offset(ui, site);
+                let index_width = ui.painter().layout_no_wrap("Index".to_owned(),
+                    egui::TextStyle::Body.resolve(ui.style()), text_dark()).size().x.ceil() + 16.0;
+                let scroll = egui_extras::TableBuilder::new(ui)
+                    .id_salt("block_entry_table")
+                    .autoscroll(offset)
+                    .striped(true)
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(egui_extras::Column::exact(inset + 18.0))
+                    .column(egui_extras::Column::exact(index_width))
+                    .column(egui_extras::Column::exact(4.0))
+                    .column(egui_extras::Column::remainder().at_least(160.0).clip(true))
+                    .sense(Sense::click())
+                    .min_scrolled_height(32.0)
+                    .max_scroll_height(list_height)
+                    .auto_shrink([false, true])
+                    .header(26.0, |mut header| {
+                        header.col(|_| {});
+                        header.col(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.strong("Index");
+                            });
+                        });
+                        header.col(|_| {});
+                        header.col(|ui| { ui.strong("Name"); });
+                        painter.hline(band_left..=band_right,
+                            header.response().rect.bottom(), Stroke::new(1.0_f32, grid_line()));
+                    })
+                    .body(|mut body| {
+                        // As in the Strings table: egui paints the stripes, hover and
+                        // selection edge to edge; the selection at half strength so
+                        // stripes still show, and full strength again in the names.
+                        body.ui_mut().visuals_mut().selection.bg_fill = full_selection.gamma_multiply(0.5);
+                        let mark_painter = painter.with_clip_rect(body.ui_mut().clip_rect());
+                        let mark_color = table.marked.as_ref().map(|mark| {
+                            if mark.cut { crate::app::ui_kit::clipboard_cut_mark() } else { crate::app::ui_kit::clipboard_copy_mark() }
+                        });
+                        // Only the rows in view are laid out: a block can hold
+                        // thousands of entries, and each row is a text box, a drag
+                        // handle and a menu. The last row is Add Entry.
+                        body.rows(36.0, count + 1, |mut cells| {
+                            let index = cells.index();
+                            if index == count {
+                                draw_add_entry_row(&mut cells, inset, can_grow,
+                                    DropLine { painter: &painter, band: band_left..=band_right, stroke: drop_stroke },
+                                    &mut operation, &mut drop_move, count);
+                                return;
+                            }
+                            let row = &mut table.rows[index];
+                            let selected = table.selected.contains(&row.id);
+                            {
+                                cells.set_selected(selected);
+                                cells.col(|ui| {
+                                    ui.add_space(inset - ui.spacing().item_spacing.x);
+                                    let (rect, handle) = ui.allocate_exact_size(Vec2::new(18.0, 30.0), Sense::drag());
+                                    let handle = handle.on_hover_text("Drag to reorder entry").on_hover_cursor(egui::CursorIcon::Grab);
+                                    handle.dnd_set_drag_payload(BlockTableDrag(row.id));
+                                    if handle.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing); }
+                                    for x in [-2.5, 2.5] {
+                                        for y in [-6.0, 0.0, 6.0] {
+                                            ui.painter().circle_filled(rect.center() + Vec2::new(x, y), 1.2, subtle_dark());
+                                        }
+                                    }
+                                });
+                                cells.col(|ui| {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        // Not selectable text: a click selects the row.
+                                        ui.add(egui::Label::new(RichText::new(index.to_string()).monospace()).selectable(false));
+                                    });
+                                });
+                                cells.col(|_| {});
+                                cells.col(|ui| {
+                                    ui.visuals_mut().selection.bg_fill = full_selection;
+                                    // Draw at the current column width, but report
+                                    // only the minimum width to the table. Otherwise
+                                    // the filled width becomes next frame's minimum.
+                                    let mut area = ui.available_rect_before_wrap();
+                                    area.max.x -= inset;
+                                    let mut editor = ui.new_child(egui::UiBuilder::new()
+                                        .max_rect(area)
+                                        .layout(*ui.layout()));
+                                    if row.name_field.is_some() {
+                                        let font = egui::TextStyle::Monospace.resolve(editor.style());
+                                        let row_height = editor.fonts_mut(|fonts| fonts.row_height(&font));
+                                        // A Ctrl- or Shift-click on the name selects
+                                        // the row rather than placing the caret.
+                                        // While the pointer is over an unfocused name,
+                                        // so Shift still types capitals. egui picks a
+                                        // click's widget from the last frame, so the
+                                        // name steps aside on hover, before the press.
+                                        let name_id = egui::Id::unique(("block_table_name", row.id));
+                                        let select_click = selecting
+                                            && !ctx.memory(|memory| memory.has_focus(name_id))
+                                            && ctx.input(|input| {
+                                                input.pointer.interact_pos().is_some_and(|pos| area.contains(pos))
+                                            });
+                                        let response = editor.add_sized(Vec2::new(editor.available_width(), 24.0),
+                                            crate::app::ui_kit::singleline_text_edit(&mut row.name)
+                                            .id(name_id)
+                                            .interactive(!select_click)
+                                            .margin(egui::Margin::symmetric(4, ((24.0 - row_height) * 0.5).max(0.0) as i8))
+                                            .desired_width(editor.available_width()).font(egui::TextStyle::Monospace));
+                                        if response.secondary_clicked() && !selected {
+                                            clicked_row = Some((index, egui::Modifiers::NONE));
+                                        }
+                                        if let Some(menu) = response.context_menu(|ui| draw_selection_menu(
+                                            ui, if selected { selected_count } else { 1 }, &paste, &can_grow_by, &mut picked))
+                                        {
+                                            menu_rect = Some(menu.response.rect);
+                                        }
+                                    } else {
+                                        editor.add(egui::Label::new(&row.name).truncate().selectable(false))
+                                            .on_hover_text("This entry has no editable name field");
+                                    }
+                                    ui.allocate_space(Vec2::new(160.0, editor.min_size().y));
+                                });
+                                let response = cells.response();
+                                if response.clicked() {
+                                    clicked_row = Some((index, modifiers));
+                                }
+                                if response.secondary_clicked() && !selected {
+                                    clicked_row = Some((index, egui::Modifiers::NONE));
+                                }
+                                if let Some(menu) = response.context_menu(|ui| draw_selection_menu(
+                                    ui, if selected { selected_count } else { 1 }, &paste, &can_grow_by, &mut picked))
+                                {
+                                    menu_rect = Some(menu.response.rect);
+                                }
+                                // Copied or cut rows: marching ants, as in the Strings table.
+                                if let Some(color) = mark_color
+                                    && table.marked.as_ref().is_some_and(|mark| mark.ids.contains(&row.id))
+                                {
+                                    let mut rect = response.rect;
+                                    rect.min.x = band_left;
+                                    rect.max.x = band_right;
+                                    // Clear of the window's border at the sides.
+                                    let rect = rect.intersect(mark_painter.clip_rect()).shrink2(Vec2::new(3.0, 1.0));
+                                    if rect.is_positive() && rect.is_finite() {
+                                        // Marching only while the app has focus, as the
+                                        // Strings table's does: a copy mark can stay up
+                                        // indefinitely, and 30 repaints a second behind
+                                        // another window kept the app from idling.
+                                        let animate = ctx.input(|input| input.focused);
+                                        let offset = if animate {
+                                            ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32)
+                                        } else {
+                                            0.0
+                                        };
+                                        mark_painter.extend(egui::Shape::dashed_line_with_offset(
+                                            &[rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()],
+                                            Stroke::new(1.6, color), &[6.0], &[6.0], offset));
+                                        if animate {
+                                            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                                        }
+                                    }
+                                }
+                                if response.dnd_hover_payload::<BlockTableDrag>().is_some() {
+                                    let below = ctx.pointer_hover_pos().is_some_and(|pos| pos.y > response.rect.center().y);
+                                    let y = if below { response.rect.bottom() } else { response.rect.top() };
+                                    painter.hline(band_left..=band_right, y, drop_stroke);
+                                }
+                                if let Some(source) = response.dnd_release_payload::<BlockTableDrag>() {
+                                    let below = ctx.pointer_hover_pos().is_some_and(|pos| pos.y > response.rect.center().y);
+                                    drop_move = Some((source.0, index + usize::from(below)));
+                                }
+                            }
                         });
                     });
-                    header.col(|_| {});
-                    header.col(|ui| { ui.strong("Name"); });
-                    painter.hline(band_left..=band_right,
-                        header.response().rect.bottom(), Stroke::new(1.0_f32, grid_line()));
-                })
-                .body(|mut body| {
-                    // As in the Strings table: egui paints the stripes, hover and
-                    // selection edge to edge; the selection at half strength so
-                    // stripes still show, and full strength again in the names.
-                    body.ui_mut().visuals_mut().selection.bg_fill = full_selection.gamma_multiply(0.5);
-                    let mark_painter = painter.with_clip_rect(body.ui_mut().clip_rect());
-                    let mark_color = table.marked.as_ref().map(|mark| {
-                        if mark.cut { crate::app::ui_kit::clipboard_cut_mark() } else { crate::app::ui_kit::clipboard_copy_mark() }
-                    });
-                    // Only the rows in view are laid out: a block can hold
-                    // thousands of entries, and each row is a text box, a drag
-                    // handle and a menu. The last row is Add Entry.
-                    body.rows(36.0, count + 1, |mut cells| {
-                        let index = cells.index();
-                        if index == count {
-                            draw_add_entry_row(&mut cells, inset, can_grow,
-                                DropLine { painter: &painter, band: band_left..=band_right, stroke: drop_stroke },
-                                &mut operation, &mut drop_move, count);
-                            return;
-                        }
-                        let row = &mut table.rows[index];
-                        let selected = table.selected.contains(&row.id);
-                        {
-                            cells.set_selected(selected);
-                            cells.col(|ui| {
-                                ui.add_space(inset - ui.spacing().item_spacing.x);
-                                let (rect, handle) = ui.allocate_exact_size(Vec2::new(18.0, 30.0), Sense::drag());
-                                let handle = handle.on_hover_text("Drag to reorder entry").on_hover_cursor(egui::CursorIcon::Grab);
-                                handle.dnd_set_drag_payload(BlockTableDrag(row.id));
-                                if handle.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing); }
-                                for x in [-2.5, 2.5] {
-                                    for y in [-6.0, 0.0, 6.0] {
-                                        ui.painter().circle_filled(rect.center() + Vec2::new(x, y), 1.2, subtle_dark());
-                                    }
-                                }
-                            });
-                            cells.col(|ui| {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    // Not selectable text: a click selects the row.
-                                    ui.add(egui::Label::new(RichText::new(index.to_string()).monospace()).selectable(false));
-                                });
-                            });
-                            cells.col(|_| {});
-                            cells.col(|ui| {
-                                ui.visuals_mut().selection.bg_fill = full_selection;
-                                // Draw at the current column width, but report
-                                // only the minimum width to the table. Otherwise
-                                // the filled width becomes next frame's minimum.
-                                let mut area = ui.available_rect_before_wrap();
-                                area.max.x -= inset;
-                                let mut editor = ui.new_child(egui::UiBuilder::new()
-                                    .max_rect(area)
-                                    .layout(*ui.layout()));
-                                if row.name_field.is_some() {
-                                    let font = egui::TextStyle::Monospace.resolve(editor.style());
-                                    let row_height = editor.fonts_mut(|fonts| fonts.row_height(&font));
-                                    // A Ctrl- or Shift-click on the name selects
-                                    // the row rather than placing the caret.
-                                    // While the pointer is over an unfocused name,
-                                    // so Shift still types capitals. egui picks a
-                                    // click's widget from the last frame, so the
-                                    // name steps aside on hover, before the press.
-                                    let name_id = egui::Id::unique(("block_table_name", row.id));
-                                    let select_click = selecting
-                                        && !ctx.memory(|memory| memory.has_focus(name_id))
-                                        && ctx.input(|input| {
-                                            input.pointer.interact_pos().is_some_and(|pos| area.contains(pos))
-                                        });
-                                    let response = editor.add_sized(Vec2::new(editor.available_width(), 24.0),
-                                        crate::app::ui_kit::singleline_text_edit(&mut row.name)
-                                        .id(name_id)
-                                        .interactive(!select_click)
-                                        .margin(egui::Margin::symmetric(4, ((24.0 - row_height) * 0.5).max(0.0) as i8))
-                                        .desired_width(editor.available_width()).font(egui::TextStyle::Monospace));
-                                    if response.secondary_clicked() && !selected {
-                                        clicked_row = Some((index, egui::Modifiers::NONE));
-                                    }
-                                    if let Some(menu) = response.context_menu(|ui| draw_selection_menu(
-                                        ui, if selected { selected_count } else { 1 }, &paste, &can_grow_by, &mut picked))
-                                    {
-                                        menu_rect = Some(menu.response.rect);
-                                    }
-                                } else {
-                                    editor.add(egui::Label::new(&row.name).truncate().selectable(false))
-                                        .on_hover_text("This entry has no editable name field");
-                                }
-                                ui.allocate_space(Vec2::new(160.0, editor.min_size().y));
-                            });
-                            let response = cells.response();
-                            if response.clicked() {
-                                clicked_row = Some((index, modifiers));
-                            }
-                            if response.secondary_clicked() && !selected {
-                                clicked_row = Some((index, egui::Modifiers::NONE));
-                            }
-                            if let Some(menu) = response.context_menu(|ui| draw_selection_menu(
-                                ui, if selected { selected_count } else { 1 }, &paste, &can_grow_by, &mut picked))
-                            {
-                                menu_rect = Some(menu.response.rect);
-                            }
-                            // Copied or cut rows: marching ants, as in the Strings table.
-                            if let Some(color) = mark_color
-                                && table.marked.as_ref().is_some_and(|mark| mark.ids.contains(&row.id))
-                            {
-                                let mut rect = response.rect;
-                                rect.min.x = band_left;
-                                rect.max.x = band_right;
-                                // Clear of the window's border at the sides.
-                                let rect = rect.intersect(mark_painter.clip_rect()).shrink2(Vec2::new(3.0, 1.0));
-                                if rect.is_positive() && rect.is_finite() {
-                                    // Marching only while the app has focus, as the
-                                    // Strings table's does: a copy mark can stay up
-                                    // indefinitely, and 30 repaints a second behind
-                                    // another window kept the app from idling.
-                                    let animate = ctx.input(|input| input.focused);
-                                    let offset = if animate {
-                                        ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32)
-                                    } else {
-                                        0.0
-                                    };
-                                    mark_painter.extend(egui::Shape::dashed_line_with_offset(
-                                        &[rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()],
-                                        Stroke::new(1.6, color), &[6.0], &[6.0], offset));
-                                    if animate {
-                                        ctx.request_repaint_after(std::time::Duration::from_millis(33));
-                                    }
-                                }
-                            }
-                            if response.dnd_hover_payload::<BlockTableDrag>().is_some() {
-                                let below = ctx.pointer_hover_pos().is_some_and(|pos| pos.y > response.rect.center().y);
-                                let y = if below { response.rect.bottom() } else { response.rect.top() };
-                                painter.hline(band_left..=band_right, y, drop_stroke);
-                            }
-                            if let Some(source) = response.dnd_release_payload::<BlockTableDrag>() {
-                                let below = ctx.pointer_hover_pos().is_some_and(|pos| pos.y > response.rect.center().y);
-                                drop_move = Some((source.0, index + usize::from(below)));
-                            }
-                        }
-                    });
-                });
                 crate::app::ui_kit::autoscroll::register(ui, site, &scroll, egui::Vec2b::new(false, true));
             });
             let notes = Frame::NONE.inner_margin(egui::Margin { left: pad, right: pad, top: 0, bottom: 0 });

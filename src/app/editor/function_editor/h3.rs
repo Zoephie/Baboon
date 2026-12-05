@@ -541,9 +541,10 @@ fn draw_function_editor_contents(
             }
         });
     }
-    ui.data_mut(|data| data.insert_temp(graph_view_id, graph_view));
     let master = editor.master_type();
     if master == EngineMasterType::Basic {
+        // A constant draws no graph; keep the view as the graph left it.
+        ui.data_mut(|data| data.insert_temp(graph_view_id, graph_view));
         // A constant's value is its output range (min, and max when ranged).
         // As wide as the rail beside a graph, not the whole editor.
         ui.add_space(8.0);
@@ -928,6 +929,7 @@ fn remap_editor_color_count(editor: &mut TagFunctionEditor, target: ColorGraphTy
             index as f32 / (count - 1) as f32
         };
         let argb = sample_argb_stops(&old, t);
+        // `index` is below the new type's colour count, so this can't fail.
         let _ = editor.set_color(index, argb);
     }
     true
