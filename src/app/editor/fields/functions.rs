@@ -1188,16 +1188,9 @@ mod tests {
         chevron: bool,
     ) -> egui::FullOutput {
         let output = hud_group_frame(ctx, tag, path, docs, vec![]);
-        let rect = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == title => {
-                Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
-            }
-            _ => None,
-        }).unwrap_or_else(|| panic!("missing clickable label: {title}"));
+        let rect = crate::app::text_rect(&output, title).unwrap_or_else(|| panic!("missing clickable label: {title}"));
         let pos = if chevron { crate::app::editor::header_chevron_center(rect) } else { rect.center() };
-        hud_group_frame(ctx, tag, path, docs, vec![egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
+        hud_group_frame(ctx, tag, path, docs, crate::app::click_events(pos));
         hud_group_frame(ctx, tag, path, docs, vec![])
     }
 
@@ -1862,13 +1855,7 @@ mod tests {
     fn meta(label: String) -> FieldDisplayMeta {
         FieldDisplayMeta {
             label: label.into(),
-            unit: None,
-            range: None,
-            help: None,
-            tag_reference_allowed: std::sync::Arc::from(Vec::new()),
-            read_only: false,
-            advanced: false,
-            slider: None,
+            ..FieldDisplayMeta::default()
         }
     }
 
@@ -2078,12 +2065,7 @@ mod tests {
                 }
                 _ => None,
             }).expect("the wrapped row paints its f() icon button");
-            let pos = rect.center();
-            let (_, opened) = frame(vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
-                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
-            ]);
+            let (_, opened) = frame(crate::app::click_events(rect.center()));
             opened
         }
         assert!(opens_editor(false), "an editable wrapped function must open the editor");

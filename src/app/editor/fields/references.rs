@@ -1276,7 +1276,7 @@ mod tests {
     /// over a tags folder holding `altis\sky\snow\snow` as a sky and as a
     /// bitmap, `snowflake.bitmap` beside them, and `altis\sky\snowy.sky`.
     fn with_completion_row(name: &str, allowed: &[u32], test: impl FnOnce(&mut CompletionRow<'_>)) {
-        let root = std::env::temp_dir().join(format!("baboon-ref-completion-{name}-{}", std::process::id()));
+        let root = crate::core::test_kits::unique_temp_dir(&format!("baboon-ref-completion-{name}"));
         let snow = root.join("altis").join("sky").join("snow");
         std::fs::create_dir_all(&snow).unwrap();
         for file in ["snow.sky", "snow.bitmap", "snowflake.bitmap"] {
@@ -1530,11 +1530,7 @@ mod tests {
         let ce_names = TagNameIndex::load_game(&definitions_root, GameId::HaloCe).unwrap();
         let h3_names = TagNameIndex::load_game(&definitions_root, GameId::Halo3).unwrap();
         let coll = parse_group_tag("coll").unwrap();
-        let root = std::env::temp_dir().join(format!(
-            "baboon_ce_collision_reference_test_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::core::test_kits::unique_temp_dir("baboon_ce_collision_reference_test");
         std::fs::create_dir_all(root.join("weapons").join("assault rifle")).unwrap();
         let rel = "weapons\\assault rifle\\assault rifle";
         std::fs::write(
@@ -1580,14 +1576,7 @@ mod tests {
     /// that disappears once that interval has passed.
     #[test]
     fn reference_rows_recheck_their_target_every_second() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-ref-missing-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_dir("baboon-ref-missing");
         std::fs::create_dir_all(root.join("objects")).unwrap();
         let file = root.join("objects/crate.bitmap");
         std::fs::write(&file, []).unwrap();
@@ -1726,7 +1715,7 @@ mod tests {
 
     #[test]
     fn a_picked_tag_under_a_root_spelled_another_way_is_accepted() {
-        let directory = std::env::temp_dir().join(format!("baboon-tag-picker-{}", uuid::Uuid::new_v4()));
+        let directory = crate::core::test_kits::unique_temp_dir("baboon-tag-picker");
         let folder = directory.join("tags").join("objects");
         std::fs::create_dir_all(&folder).unwrap();
         let picked = folder.join("thing.weapon");
@@ -1829,13 +1818,8 @@ mod tests {
         let structure_design = parse_group_tag("sddt").unwrap();
         let meta = FieldDisplayMeta {
             label: std::sync::Arc::from("structure design"),
-            unit: None,
-            range: None,
-            help: None,
             tag_reference_allowed: std::sync::Arc::from(vec![structure_design]),
-            read_only: false,
-            advanced: false,
-            slider: None,
+            ..FieldDisplayMeta::default()
         };
 
         assert_eq!(
@@ -1854,13 +1838,8 @@ mod tests {
         let object = parse_group_tag("obje").unwrap();
         let meta = |allowed| FieldDisplayMeta {
             label: std::sync::Arc::from("object"),
-            unit: None,
-            range: None,
-            help: None,
             tag_reference_allowed: std::sync::Arc::from(allowed),
-            read_only: false,
-            advanced: false,
-            slider: None,
+            ..FieldDisplayMeta::default()
         };
         let accepted = tag_reference_accepted_groups(&meta(vec![object]), &hierarchy).unwrap();
         for group in ["scen", "weap"] {
@@ -1893,13 +1872,8 @@ mod tests {
         assert_eq!(&allowed[..], [parse_group_tag("shdr").unwrap()]);
         let meta = FieldDisplayMeta {
             label: std::sync::Arc::from("shader"),
-            unit: None,
-            range: None,
-            help: None,
             tag_reference_allowed: allowed,
-            read_only: false,
-            advanced: false,
-            slider: None,
+            ..FieldDisplayMeta::default()
         };
         let accepted = tag_reference_accepted_groups(&meta, &hierarchy).unwrap();
         for group in ["shdr", "soso", "senv", "schi", "swat"] {
@@ -1936,13 +1910,8 @@ mod tests {
         assert_eq!(&allowed[..], [parse_group_tag("obje").unwrap()]);
         let meta = FieldDisplayMeta {
             label: std::sync::Arc::from("object"),
-            unit: None,
-            range: None,
-            help: None,
             tag_reference_allowed: allowed,
-            read_only: false,
-            advanced: false,
-            slider: None,
+            ..FieldDisplayMeta::default()
         };
         let accepted = tag_reference_accepted_groups(&meta, &hierarchy).unwrap();
         for (extension, group) in [
@@ -2138,13 +2107,8 @@ mod tests {
         let target = (collision_model, r"objects\foo\foo".to_owned());
         let meta = |allowed| FieldDisplayMeta {
             label: std::sync::Arc::from("reference"),
-            unit: None,
-            range: None,
-            help: None,
             tag_reference_allowed: std::sync::Arc::from(allowed),
-            read_only: false,
-            advanced: false,
-            slider: None,
+            ..FieldDisplayMeta::default()
         };
 
         assert_eq!(

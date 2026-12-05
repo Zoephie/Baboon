@@ -1566,7 +1566,9 @@ pub(in crate::app) struct FieldFilter {
     pub(in crate::app) visible_paths: std::collections::HashSet<String>,
 }
 
-#[derive(Clone)]
+/// `Default` is a bare row: no label, unit, range, help or allowed groups, editable,
+/// not advanced, no slider.
+#[derive(Clone, Default)]
 pub(in crate::app) struct FieldDisplayMeta {
     pub(in crate::app) label: std::sync::Arc<str>,
     /// Shared with the [`crate::app::help::DefEntry`] the row was filled from, not copied

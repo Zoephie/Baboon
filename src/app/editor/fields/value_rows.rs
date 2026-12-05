@@ -1470,13 +1470,7 @@ pub(in crate::app) fn draw_foundation_enum_row(
 fn plain_option_meta(label: &str) -> FieldDisplayMeta {
     FieldDisplayMeta {
         label: label.into(),
-        unit: None,
-        range: None,
-        help: None,
-        tag_reference_allowed: std::sync::Arc::from(Vec::new()),
-        read_only: false,
-        advanced: false,
-        slider: None,
+        ..FieldDisplayMeta::default()
     }
 }
 
