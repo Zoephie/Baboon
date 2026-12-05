@@ -331,7 +331,6 @@ pub(super) fn draw_table_contents(
     }
     let height = (ui.available_height() - HEADER_HEIGHT).max(0.0);
     let top = ui.cursor().min;
-    let mut clicked: Option<(usize, egui::Modifiers)> = None;
     let table_id = edit.widget_id("string list table");
     let grouped = view.grouped == Some(true);
     let mut id_header_rect = None;
@@ -342,9 +341,8 @@ pub(super) fn draw_table_contents(
     let column_spacing = ui.spacing().item_spacing.x;
     let mut controls_edge = None;
     let mut checkbox_center_x = None;
-    let mut add_row_rect = None;
     let mut header_bottom = top.y;
-    let mut drop_move = None;
+    let mut out = RowOutputs::default();
     let checkboxes = edit.string_list_checkboxes;
     let wrap = edit.string_list_wrap_text;
     let handles = view.sort == StringSort::Index;
@@ -511,405 +509,33 @@ pub(super) fn draw_table_contents(
             if let Some(marks) = find_marks {
                 string_marks = Some(string_find_marks(marks, find_tag, language, &layout, &row_offsets, &row_heights));
             }
-            let mut rename_drawn = false;
-            let mut height_changes = Vec::new();
-            let mut row_rects = BTreeMap::new();
-            let mut drop_indicator = None;
-            let mut draw_row = |mut row: egui_extras::TableRow<'_, '_>| {
-                let display_index = row.index();
-                let shown = layout.rows[display_index];
-                if let DisplayRow::Group(group_index) = shown {
-                    let group = &layout.groups[group_index];
-                    let mut header_rect = egui::Rect::NOTHING;
-                    let selected = group.members.iter().all(|index| view.selected.contains(index));
-                    let header_fill = if selected { foundation_section_bar().blend(selection_fill.gamma_multiply(0.5)) } else { foundation_section_bar() };
-                    let header_text = foundation_block_text();
-                    let mut header_controls = Vec::new();
-                    let editing_group = view.group_rename.as_ref().is_some_and(|rename|rename.prefix == group.prefix);
-                    let mut title_clicked = false;
-                    let mut toggle_clicked = false;
-                    let mut selection_control_clicked = false;
-                    if handles {
-                        string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| {
-                            if group.is_ungrouped() {return;}
-                            let handle = string_grabber(ui, reorder);
-                            header_controls.push(handle.clone());
-                            if reorder {
-                                if handle.drag_started() {
-                                    view.selected = layout.group_drag_indices(group_index,&view.selected);
-                                    view.anchor = group.members.first().copied();
-                                }
-                                handle.on_hover_cursor(egui::CursorIcon::Grab)
-                                    .on_hover_text("Drag to reorder selected whole groups in every language; hold Ctrl to duplicate them")
-                                    .dnd_set_drag_payload(StringRowDrag { table: table_id,
-                                        indices: view.selected.clone(), whole_group: true });
-                            }
-                        });
-                    }
-                    string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |_| {});
-                    if checkboxes { string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| padded_table_cell(ui, |ui| {
-                        let any = group.members.iter().any(|index| view.selected.contains(index));
-                        let mut all = group.members.iter().all(|index| view.selected.contains(index));
-                        let partial = any && !all;
-                        let checkbox = ui.add(ThemedCheckbox::without_text(&mut all).indeterminate(partial)
-                            .icon_center_x(checkbox_center_x.expect("selection header defines the column centre")));
-                        header_controls.push(checkbox.clone());
-                        selection_control_clicked=checkbox.clicked();
-                        if checkbox.changed() {
-                            if all { view.selected.extend(group.members.iter().copied()); }
-                            else { view.selected.retain(|index| !group.members.contains(index)); }
-                            view.anchor = group.members.first().copied();
-                        }
-                    })); }
-                    string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| padded_table_cell(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let toggle = foundation_header_toggle_cell(ui, group.open, cache.filter_key.is_none());
-                        header_controls.push(toggle.clone());
-                        toggle_clicked = toggle.clicked();
-                        if cache.filter_key.is_none() && toggle_clicked {
-                            if !view.expanded.remove(&group.prefix) { view.expanded.insert(group.prefix.clone()); }
-                            ctx.request_repaint();
-                        }
-                        if editing_group {
-                            rename_drawn = true;
-                            let response = draw_group_rename(ui, group.indices.len(), edit,
-                                view.group_rename.as_mut().unwrap(), actions);
-                            header_controls.push(response);
-                        } else {
-                            let count = if cache.filter_key.is_some() { format!("{} / {}", group.members.len(), group.indices.len()) }
-                                else { group.indices.len().to_string() };
-                            let font = bold_font(12.5);
-                            let count_width = ui.painter().layout_no_wrap(count.clone(),font.clone(),header_text).size().x;
-                            // Match the count's inset inside the rename input.
-                            let count_x = ui.max_rect().right()-8.0;
-                            let label_width = (count_x-count_width-12.0-ui.cursor().left()).max(0.0);
-                            let label = ui.scope(|ui| {
-                                ui.set_max_width(label_width);
-                                ui.add(egui::Label::new(RichText::new(group.title())
-                                    .font(font.clone()).color(header_text)).truncate().sense(Sense::click()))
-                            }).inner;
-                            ui.painter().text(egui::pos2(count_x,label.rect.center().y),egui::Align2::RIGHT_CENTER,
-                                count,font,header_text.gamma_multiply(0.5));
-                            title_clicked = label.clicked();
-                            header_controls.push(label);
-                        }
-                    }));
-                    string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| {
-                        if editing_group { padded_table_cell(ui, |ui| {
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.label(RichText::new("⚠").size(16.0).color(markup_warning_text()));
-                                ui.small("Changing String IDs does not update references in other tags.");
-                                if let Some(error) = view.group_rename.as_ref().and_then(|rename|rename.error.as_ref()) {
-                                    ui.colored_label(ui.visuals().error_fg_color,error);
-                                }
-                            });
-                        }); }
-                    });
-                    let mut response = row.response();
-                    for control in header_controls { response = response.union(control); }
-                    response.rect = header_rect;
-                    row_rects.insert(display_index, header_rect);
-                    let modifiers=ctx.input(|input|input.modifiers);
-                    if (!checkboxes || modifiers.ctrl || modifiers.command || modifiers.shift)
-                        && !toggle_clicked && !selection_control_clicked && (title_clicked || response.clicked()) {
-                        select_group(view,&layout,group_index,modifiers);
-                        ctx.request_repaint();
-                    }
-                    if response.secondary_clicked() && !editing_group && !group.is_ungrouped() {
-                        view.selected = group.indices.iter().copied().collect();
-                        view.anchor = group.indices.iter().min().copied();
-                        // Resolve boundaries against all sections, even during Find filtering.
-                        let full = display::layout(list,&(0..list.entries.len()).collect::<Vec<_>>(),true,
-                            view.sort,view.descending,&view.expanded,false,editable);
-                        let owner = full.groups.iter().position(|g|g.prefix==group.prefix).unwrap();
-                        ctx.data_mut(|data|data.insert_temp(response.id.with("group menu target"),GroupMenuTarget {
-                            prefix:group.prefix.clone(),indices:view.selected.clone(),
-                            below:full.drop_before(DisplayRow::Group(owner),true,view.descending,true,list.entries.len()),
-                            revision:cache.revision,
-                        }));
-                    }
-                    if !editing_group && !group.is_ungrouped() { context_menu(&response, |ui| {
-                        if let Some(target) = ui.data(|data|data.get_temp::<GroupMenuTarget>(response.id.with("group menu target"))) {
-                            draw_group_menu(ui,cache,&target,syntax,editable,edit,view,actions);
-                        }
-                    }); }
-                    if reorder && let Some(drop) = string_drop_target(&ctx, &response,
-                        &layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut drop_indicator) { drop_move = Some(drop); }
-                    return;
-                }
-                if matches!(shown, DisplayRow::Add | DisplayRow::AddGroup(_)) {
-                    row.set_hovered(false);
-                    let mut current_rect = egui::Rect::NOTHING;
-                    if handles { string_table_column(&mut row, &mut current_rect, selection_fill, |_| {}); }
-                    string_table_column(&mut row, &mut current_rect, selection_fill, |_| {});
-                    if checkboxes { string_table_column(&mut row, &mut current_rect, selection_fill, |_| {}); }
-                    let mut add = false;
-                    string_table_column(&mut row, &mut current_rect, selection_fill, |ui| padded_table_cell(ui, |ui| {
-                        let width = if multilingual { ui.available_width() } else { ui.available_width().min(244.0) };
-                        let image = button_icon_image(ui, ButtonIcon::Add, text_dark(), BUTTON_ICON_SIZE);
-                        add |= ui.add_sized(Vec2::new(width, BUTTON_HEIGHT), egui::Button::image_and_text(image, "Add String").right_text("")).clicked();
-                    }));
-                    if multilingual { string_table_column(&mut row, &mut current_rect, selection_fill, |_| {}); }
-                    let mut response = row.response();
-                    response.rect = current_rect;
-                    row_rects.insert(display_index, current_rect);
-                    if shown == DisplayRow::Add { add_row_rect = Some(response.rect); }
-                    if add {
-                        if let DisplayRow::AddGroup(group) = shown {
-                            let group = &layout.groups[group];
-                            actions.group_add = Some((group.prefix.clone(), display::insertion_index(group,
-                                view.sort, view.descending, list.entries.len())));
-                        } else { actions.add = true; }
-                    }
-                    if reorder && let Some(drop) = string_drop_target(&ctx, &response,
-                        &layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut drop_indicator) { drop_move = Some(drop); }
-                    context_menu(&response, |ui| {
-                        let clipboard = row_clipboard::clipboard(ui.ctx(), list, language, syntax);
-                        row_actions_menu(
-                            ui,
-                            view.selected.len(),
-                            editable,
-                            structural,
-                            false,
-                            view.grouped == Some(true),
-                            clipboard.as_deref(),
-                            actions,
-                        );
-                    });
-                    return;
-                }
-                let mut current_rect = egui::Rect::NOTHING;
-                let DisplayRow::Entry { index, group } = shown else { unreachable!() };
-                let entry = &list.entries[index];
-                let mut controls = Vec::new();
-                let row_reorder = reorder && (!checkboxes || view.selected.contains(&index));
-                row.set_selected(view.selected.contains(&index));
-                if handles { string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| {
-                    if list.storage == Storage::HudMessages && !structural {
-                        ui.allocate_exact_size(Vec2::new(18.0,30.0),Sense::hover()).1
-                            .on_hover_text(super::hud_messages::EXPERT_REQUIRED);
-                        return;
-                    }
-                    let handle = string_grabber(ui, row_reorder);
-                    controls.push(handle.clone());
-                    if !checkboxes && handle.clicked() { clicked = Some((index, ui.input(|input| input.modifiers))); }
-                    if row_reorder {
-                        let handle = handle.on_hover_text(if group.is_some() {
-                            "Drag to reorder or move into another prefix group; hold Ctrl to copy. Moving between groups changes String IDs."
-                        } else { "Drag to reorder string in every language; hold Ctrl to duplicate" }).on_hover_cursor(egui::CursorIcon::Grab);
-                        if handle.drag_started() {
-                            select_context_row(view, index);
-                            view.anchor = Some(index);
-                        }
-                        handle.dnd_set_drag_payload(StringRowDrag { table: table_id, indices: view.selected.clone(), whole_group: false });
-                        if handle.dragged() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                        }
-                    } else if list.storage == Storage::HudMessages && !structural {
-                        handle.on_hover_text(super::hud_messages::EXPERT_REQUIRED);
-                    } else if checkboxes && !view.selected.contains(&index) {
-                        handle.on_hover_text("Select this row's checkbox before dragging");
-                    } else if cache.filter_key.is_some() {
-                        handle.on_hover_text("Show the full list to reorder strings");
-                    }
-                }); }
-                string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| padded_index_cell(ui, |ui| {
-                    let response = ui.add(egui::Label::new(RichText::new(index.to_string()).monospace()).sense(Sense::click()));
-                    controls.push(response.clone());
-                    if !checkboxes && response.clicked() {
-                        clicked = Some((index, ui.input(|input| input.modifiers)));
-                    }
-                }));
-                if checkboxes { string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
-                    let mut selected = view.selected.contains(&index);
-                    let response = ui.add(ThemedCheckbox::without_text(&mut selected)
-                        .icon_center_x(checkbox_center_x.expect("selection header defines the column centre")));
-                    controls.push(response.clone());
-                    if response.changed() {
-                        if selected { view.selected.insert(index); }
-                        else { view.selected.remove(&index); }
-                        view.anchor = Some(index);
-                    }
-                })); }
-                let mut text_cells = Vec::new();
-                if multilingual {
-                    string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
-                        let selecting = text_row_selection_gesture(ui, checkboxes);
-                        let response = id_cell(ui, list, index, editable, !selecting, syntax, edit);
-                        let response = if selecting { response.interact(Sense::click()) } else { response };
-                        text_cells.push((response, "string id", format!("{}|strings|{index}|id", edit.tag_key), entry.id.clone().unwrap_or_default()));
-                    }));
-                }
-                string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
-                    let text = entry.texts.get(language).cloned().flatten().unwrap_or_default();
-                    let shown = strings::format_shown(&text, syntax);
-                    let target = TextTarget { index, language, max_units: list.max_text_units(), list };
-                    let selecting = text_row_selection_gesture(ui, checkboxes);
-                    let response = text_cell(ui, &shown, target, syntax, editable, !selecting, edit, &mut view.completion);
-                    let response = if selecting { response.interact(Sense::click()) } else { response };
-                    text_cells.push((response, "string text", format!("{}|strings|{index}|{language}", edit.tag_key), shown));
-                }));
-                let mut row_response = row.response();
-                row_response.rect = current_rect;
-                row_rects.insert(display_index, current_rect);
-                if !editable && group.is_some_and(|g| layout.groups[g].members.last() == Some(&index)) {
-                    row_painter.hline(current_rect.x_range(), current_rect.bottom(), Stroke::new(1.0, foundation_block_edge()));
-                }
-                if let Some(active) = row_clipboard::active(&ctx).filter(|active| edit.string_row_document.as_ref() == Some(&active.source) && active.revision == cache.revision.edit && active.indices.contains(&index)) {
-                    // The sizing pass can offer effectively unbounded table
-                    // cells. Bound the path before generating individual dashes.
-                    let rect = row_response.rect.intersect(row_painter.clip_rect()).intersect(ctx.content_rect()).shrink(1.0);
-                    if rect.is_positive() && rect.is_finite() {
-                        let offset = ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32);
-                        row_painter.extend(egui::Shape::dashed_line_with_offset(&[rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()], egui::Stroke::new(1.6, active.border_color()), &[6.0], &[6.0], offset));
-                        // The marching border animates only while the window
-                        // has focus; copy mode can stay on indefinitely, and
-                        // 30 repaints a second behind another window is waste.
-                        if ctx.input(|input| input.focused) {
-                            ctx.request_repaint_after(std::time::Duration::from_millis(33));
-                        }
-                    }
-                }
-                if let Some(heights) = &heights {
-                    let height = text_cells.iter().map(|(cell, ..)| cell.rect.height() + 12.0).fold(ROW_HEIGHT, f32::max);
-                    if (height - heights.heights[index]).abs() > 0.5 {
-                        height_changes.push((index, height));
-                    }
-                }
-                if !checkboxes && row_response.clicked() { clicked = Some((index, ctx.input(|input| input.modifiers))); }
-                let mut response = row_response;
-                for control in controls { response = response.union(control); }
-                let mut text_target = None;
-                for (cell, salt, key, original) in text_cells {
-                    let normal_press = ctx.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary)
-                        && !input.modifiers.shift && !input.modifiers.ctrl && !input.modifiers.command);
-                    if !checkboxes && (cell.clicked() || normal_press && cell.contains_pointer()) {
-                        clicked = Some((index, ctx.input(|input| input.modifiers)));
-                    }
-                    if view.focus_new == Some(index) && text_target.is_none() {
-                        cell.request_focus();
-                        view.focus_new = None;
-                    }
-                    if cell.contains_pointer() {
-                        let id = edit.widget_id((salt, &key));
-                        let text = edit.buffers.draft_mut_exact(&key, &original).text.clone();
-                        let selection = ctx.data(|data| data.get_temp::<Option<egui::text::CCursorRange>>(id.with("context selection")))
-                            .unwrap_or_else(|| egui::TextEdit::load_state(&ctx, id).and_then(|state| state.cursor.char_range()));
-                        text_target = Some(StringTextMenu { id, text, selection });
-                    }
-                    response = response.union(cell);
-                }
-                if !checkboxes && response.secondary_clicked() { select_context_row(view, index); }
-                context_menu(&response, |ui| {
-                    // Keep the text target when the pointer moves into the popup.
-                    let target_id = table_id.with(("context text", index));
-                    if response.secondary_clicked() {
-                        ui.data_mut(|data| data.insert_temp(target_id, text_target.clone()));
-                    }
-                    let target = ui.data(|data| data.get_temp::<Option<StringTextMenu>>(target_id)).flatten();
-                    let text_context = target.is_some();
-                    if let Some(target) = target {
-                        text_clipboard_menu(ui, &target, editable);
-                        ui.separator();
-                    }
-                    let clipboard = row_clipboard::clipboard(ui.ctx(), list, language, syntax);
-                    row_actions_menu(
-                            ui,
-                            view.selected.len(),
-                            editable,
-                            structural,
-                            text_context,
-                            view.grouped == Some(true),
-                            clipboard.as_deref(),
-                            actions,
-                        );
-                });
-                if reorder && let Some(drop) = string_drop_target(&ctx, &response,
-                    &layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut drop_indicator) { drop_move = Some(drop); }
+            let frame = RowContext {
+                cache, list, layout: &layout, syntax, ctx: &ctx, row_painter: &row_painter, table_id,
+                table_bounds, table_background, selection_fill, checkbox_center_x,
+                heights: heights.as_deref(), row_insets: &row_insets,
+                editable, structural, handles, checkboxes, reorder, multilingual, language,
+            };
+            let mut draw_row = |row: egui_extras::TableRow<'_, '_>| match layout.rows[row.index()] {
+                DisplayRow::Group(_) => draw_group_header_row(row, &frame, view, edit, actions, &mut out),
+                DisplayRow::Add | DisplayRow::AddGroup(_) => draw_add_row(row, &frame, view, actions, &mut out),
+                DisplayRow::Entry { .. } => draw_entry_row(row, &frame, view, edit, actions, &mut out),
             };
             body.heterogeneous_rows(row_heights.iter().copied(), &mut draw_row);
             // Derive full group bounds from this pass's visible rows. This also
             // keeps the outline steady when either end is virtualized away.
-            if let Some((&anchor, rect)) = row_rects.first_key_value() {
-                let anchor_inset = row_insets[anchor];
-                let origin = rect.top() - row_offsets[anchor] - anchor_inset;
-                for (start, shown) in layout.rows.iter().enumerate() {
-                    let DisplayRow::Group(group) = shown else { continue; };
-                    let end = if layout.groups[*group].open {
-                        (start + 1..layout.rows.len()).find(|&i| !matches!(layout.rows[i],
-                            DisplayRow::Entry { group:Some(g), .. } | DisplayRow::AddGroup(g) if g == *group)).unwrap_or(layout.rows.len())
-                    } else { start + 1 };
-                    let bounds = egui::Rect::from_min_max(
-                        egui::pos2(table_bounds.left(), origin + row_offsets[start] + 8.0),
-                        egui::pos2(table_bounds.right(), origin + row_offsets[end] - row_spacing));
-                    // Table backgrounds have rectangular clips. Clear the
-                    // rounded perimeter before outlining so footer stripes and
-                    // hover/selection fills cannot leave square corner pixels.
-                    row_painter.rect_stroke(bounds, 4.0, Stroke::new(2.0, table_background), egui::StrokeKind::Outside);
-                    row_painter.rect_stroke(bounds, 4.0, Stroke::new(1.0, foundation_block_edge()), egui::StrokeKind::Inside);
-                }
-            }
+            paint_group_outlines(&frame, &out.row_rects, &row_offsets, row_spacing);
             // A virtualized-away input has no response to report lost focus.
-            if !rename_drawn && let Some(rename)=&mut view.group_rename
+            if !out.rename_drawn && let Some(rename)=&mut view.group_rename
                 && rename.pending_merge.is_none() && !rename.focus {
                 match super::string_group_edit::normalize_prefix(&rename.text) {
                     Ok(target) => actions.group_rename=Some((rename.prefix.clone(),target)),
                     Err(error) => {rename.error=Some(error);rename.focus=true;ctx.request_repaint();}
                 }
             }
-            if let Some(source)=egui::DragAndDrop::payload::<StringRowDrag>(&ctx).filter(|source|source.table==table_id) {
-                if let Some((index,_))=drop_indicator {
-                    let target=layout.row_group(layout.rows[index]);
-                    let changing_prefix=!source.whole_group && target.is_some()
-                        && source.indices.iter().any(|index|layout.group_for(*index)!=target);
-                    egui::Tooltip::always_open(ctx.clone(),row_painter.layer_id(),table_id.with("drag feedback"),egui::PopupAnchor::Pointer)
-                        .gap(32.0).show(|ui| {
-                            let copy=ui.input(|input|input.modifiers.ctrl);
-                            let action=if copy {"Copy"}else{"Move"};
-                            let count=if source.whole_group {layout.groups.iter().filter(|group| !group.is_ungrouped()
-                                && group.indices.iter().all(|index|source.indices.contains(index))).count()}else{source.indices.len()};
-                            let kind=if source.whole_group {"group"}else{"string"};
-                            let mut lines=vec![format!("{action} {count} {kind}{}",if count==1 {""}else{"s"})];
-                            if changing_prefix {
-                                let prefix=&layout.groups[target.unwrap()].prefix;
-                                lines.push(format!("Prefix will be changed to {prefix}_"));
-                                if !copy {lines.push("References in other tags are not updated.".into());}
-                            }
-                            let font=TextStyle::Body.resolve(ui.style());
-                            let width=lines.iter().map(|line|ui.painter().layout_no_wrap(line.clone(),font.clone(),text_dark()).size().x)
-                                .fold(0.0,f32::max);
-                            ui.set_width(width.min((ctx.content_rect().width()-32.0).max(1.0)));
-                            ui.with_layout(egui::Layout::top_down(egui::Align::Min),|ui| {
-                                for line in lines {ui.add(egui::Label::new(line).wrap());}
-                            });
-                        });
-                }
-                ctx.set_cursor_icon(if drop_indicator.is_some() {
-                    if ctx.input(|input|input.modifiers.ctrl) {
-                        paint_string_copy_badge(&ctx,table_id);
-                        egui::CursorIcon::Copy
-                    } else {egui::CursorIcon::Grabbing}
-                } else {egui::CursorIcon::NotAllowed});
-            }
-            // A gap has one identity regardless of which adjacent row was hovered.
-            // Resolve it from this frame's two row bounds, then paint last so a
-            // following row's gapless background cannot hide half of the stroke.
-            if let Some((index, below)) = drop_indicator {
-                let gap = index + usize::from(below);
-                let above = gap.checked_sub(1).and_then(|index| row_rects.get(&index));
-                let below = row_rects.get(&gap);
-                let y = match (above, below) {
-                    (Some(a), Some(b)) => (a.bottom() + b.top()) * 0.5,
-                    (Some(a), None) => a.bottom() + row_spacing * 0.5,
-                    (None, Some(b)) => b.top() - row_spacing * 0.5,
-                    (None, None) => unreachable!("hovered row has recorded bounds"),
-                };
-                row_painter.hline(above.or(below).unwrap().x_range(), y,
-                    Stroke::new(2.0, ctx.global_style().visuals.selection.stroke.color));
-            }
-            if !height_changes.is_empty() {
+            draw_drag_feedback(&frame, &out.row_rects, out.drop_indicator, row_spacing);
+            if !out.height_changes.is_empty() {
                 let rows = Arc::make_mut(view.wrapped_rows.as_mut().unwrap());
-                for (index, height) in height_changes { rows.heights[index] = height; }
+                for (index, height) in out.height_changes.drain(..) { rows.heights[index] = height; }
                 ctx.request_repaint();
             }
         });
@@ -947,99 +573,583 @@ pub(super) fn draw_table_contents(
     // The fixed row controls form one group; only its outer edge needs a
     // divider, without creating a resize handle for those columns.
     if let Some(x) = controls_edge.filter(|_| view.grouped != Some(true)) {
-        painter.vline(x, top.y..=add_row_rect.map_or(ui.min_rect().bottom(), |rect| rect.top()), separator_stroke);
+        painter.vline(x, top.y..=out.add_row_rect.map_or(ui.min_rect().bottom(), |rect| rect.top()), separator_stroke);
     }
-    if let Some((index, modifiers)) = clicked {
+    if let Some((index, modifiers)) = out.clicked {
         select(view, visible, &layout.display_order(), index, modifiers);
     }
-    if let Some(StringDrop {indices:from,before,whole_group,copy,target_group}) = drop_move {
-        if edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) {
-            set_status(edit, "Finish or cancel the current string edit before reordering.".to_owned());
-            return egui::Rect::from_min_max(top, ui.min_rect().max.max(top));
-        }
-        if !whole_group && let Some(target)=target_group
-            && (copy || from.iter().any(|index|layout.group_for(*index) != Some(target))) {
-            let prefix=&layout.groups[target].prefix;
-            let mut ordered=layout.selected_in_display_order(&from);
-            // Physical insertion is ascending; reverse for descending display.
-            if view.descending {ordered.reverse();}
-            match super::string_group_edit::transfer(list,&ordered,before,prefix,copy) {
-                Ok(plan) => {
-                    edit.string_list_ops.extend(plan.edits.into_iter().map(|edit_op|StringListOp {game:edit.game,edit:edit_op}));
-                    view.selected=(plan.at..plan.at+plan.count).collect();
-                    view.anchor=Some(plan.at);
-                    view.scroll_to=Some(plan.at);
-                    view.scroll_group=None;
-                    view.expanded.insert(prefix.clone());
-                    view.completion.close();
-                }
-                Err(error) => set_status(edit,error),
-            }
-            return egui::Rect::from_min_max(top, ui.min_rect().max.max(top));
-        }
-        if copy {
-            if whole_group {
-                let mut groups: Vec<_>=layout.groups.iter().filter(|group| !group.is_ungrouped()
-                    && group.indices.iter().all(|index|from.contains(index))).collect();
-                if view.descending {groups.reverse();}
-                let prefixes:Vec<_>=groups.iter().map(|group|group.prefix.as_str()).collect();
-                match super::string_group_edit::duplicate_many(list,&prefixes) {
-                    Ok(copies) => {
-                        let scroll=copies.get(if view.descending {copies.len().saturating_sub(1)}else{0}).map(|(prefix,_)|prefix.clone());
-                        let mut entries=Vec::new();
-                        for (source,(target,mut members)) in groups.iter().zip(copies) {
-                            if source.open {view.expanded.insert(target);}
-                            entries.append(&mut members);
-                        }
-                        insert_entries(edit,view,before,entries);
-                        view.scroll_to=None;
-                        view.scroll_group=scroll;
-                    }
-                    Err(error)=>set_status(edit,error),
-                }
-            } else {
-                let mut taken = list.entries.iter().filter_map(|entry|entry.id.clone()).collect();
-                let copies = from.iter().map(|&index| {
-                    let mut entry = list.entries[index].clone();
-                    entry.id = entry.id.map(|id|unused_copy_id(&id,&mut taken,list.storage));
-                    entry
-                }).collect();
-                insert_entries(edit,view,before,copies);
-            }
-            return egui::Rect::from_min_max(top, ui.min_rect().max.max(top));
-        }
-        let mut order = if whole_group {
-            let mut ordered=layout.selected_in_display_order(&from);
-            if view.descending {ordered.reverse();}
-            move_ordered_string_rows(list.entries.len(),&ordered,before)
-        } else {move_string_rows(list.entries.len(), &from, before)};
-        if !whole_group && let Some(group) = from.first().and_then(|index| layout.group_for(*index)) {
-            // Group members can be interleaved in storage. Reorder only their
-            // existing slots so other groups retain every stored index.
-            let members = &layout.groups[group].indices;
-            let moved: Vec<_> = order.iter().copied().filter(|index| members.contains(index)).collect();
-            order = (0..list.entries.len()).collect();
-            for (&slot, index) in members.iter().zip(moved) { order[slot] = index; }
-        }
-        if order.iter().enumerate().any(|(new, &old)| new != old) {
-            view.selected = order.iter().enumerate().filter_map(|(new, old)| view.selected.contains(old).then_some(new)).collect();
-            view.anchor = view.anchor.and_then(|old| order.iter().position(|&index| index == old));
-            if whole_group {
-                view.scroll_to = None;
-                view.scroll_group = layout.groups.iter().find(|group| !group.is_ungrouped()
-                    && group.indices.iter().all(|index|from.contains(index))).map(|group|group.prefix.clone());
-            } else {
-                view.scroll_group = None;
-                view.scroll_to = order.iter().position(|index| from.contains(index));
-            }
-            view.completion.close();
-            edit.block_ops.push(crate::core::document::ops::BlockOp {
-                path: list.storage.rows_block().to_owned(),
-                kind: crate::core::document::ops::BlockOpKind::Reorder { order },
-            });
-        }
+    if let Some(drop) = out.drop_move.take() {
+        apply_drop(drop, list, &layout, edit, view);
     }
     egui::Rect::from_min_max(top, ui.min_rect().max.max(top))
+}
+
+/// What every row of one frame's strings table draws with.
+#[derive(Clone, Copy)]
+pub(super) struct RowContext<'a> {
+    cache: &'a ListCache,
+    list: &'a StringList,
+    layout: &'a display::Layout,
+    syntax: &'a TextSyntax,
+    ctx: &'a egui::Context,
+    row_painter: &'a egui::Painter,
+    table_id: egui::Id,
+    table_bounds: egui::Rect,
+    table_background: Color32,
+    selection_fill: Color32,
+    checkbox_center_x: Option<f32>,
+    /// The wrapped rows' heights, when text wraps.
+    heights: Option<&'a WrappedRows>,
+    row_insets: &'a [f32],
+    editable: bool,
+    structural: bool,
+    handles: bool,
+    checkboxes: bool,
+    reorder: bool,
+    multilingual: bool,
+    language: usize,
+}
+
+/// What the rows of one frame report back once the table is drawn.
+#[derive(Default)]
+pub(super) struct RowOutputs {
+    clicked: Option<(usize, egui::Modifiers)>,
+    rename_drawn: bool,
+    height_changes: Vec<(usize, f32)>,
+    row_rects: BTreeMap<usize, egui::Rect>,
+    drop_indicator: Option<(usize, bool)>,
+    drop_move: Option<StringDrop>,
+    add_row_rect: Option<egui::Rect>,
+}
+
+/// A prefix group's header row: its grip, selection box, open toggle, title or
+/// rename box, count, menu and drop target.
+pub(super) fn draw_group_header_row(
+    mut row: egui_extras::TableRow<'_, '_>, f: &RowContext<'_>, view: &mut StringListView,
+    edit: &mut FieldEditContext<'_>, actions: &mut ToolbarActions, out: &mut RowOutputs,
+) {
+    let RowContext {
+        cache, list, layout, syntax, ctx, row_painter, table_id, table_bounds, table_background,
+        selection_fill, checkbox_center_x, editable, handles, checkboxes, reorder, ..
+    } = *f;
+    let display_index = row.index();
+    let shown = layout.rows[display_index];
+    let DisplayRow::Group(group_index) = shown else { unreachable!() };
+    let group = &layout.groups[group_index];
+    let mut header_rect = egui::Rect::NOTHING;
+    let selected = group.members.iter().all(|index| view.selected.contains(index));
+    let header_fill = if selected { foundation_section_bar().blend(selection_fill.gamma_multiply(0.5)) } else { foundation_section_bar() };
+    let header_text = foundation_block_text();
+    let mut header_controls = Vec::new();
+    let editing_group = view.group_rename.as_ref().is_some_and(|rename|rename.prefix == group.prefix);
+    let mut title_clicked = false;
+    let mut toggle_clicked = false;
+    let mut selection_control_clicked = false;
+    if handles {
+        string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| {
+            if group.is_ungrouped() {return;}
+            let handle = string_grabber(ui, reorder);
+            header_controls.push(handle.clone());
+            if reorder {
+                if handle.drag_started() {
+                    view.selected = layout.group_drag_indices(group_index,&view.selected);
+                    view.anchor = group.members.first().copied();
+                }
+                handle.on_hover_cursor(egui::CursorIcon::Grab)
+                    .on_hover_text("Drag to reorder selected whole groups in every language; hold Ctrl to duplicate them")
+                    .dnd_set_drag_payload(StringRowDrag { table: table_id,
+                        indices: view.selected.clone(), whole_group: true });
+            }
+        });
+    }
+    string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |_| {});
+    if checkboxes { string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| padded_table_cell(ui, |ui| {
+        let any = group.members.iter().any(|index| view.selected.contains(index));
+        let mut all = group.members.iter().all(|index| view.selected.contains(index));
+        let partial = any && !all;
+        let checkbox = ui.add(ThemedCheckbox::without_text(&mut all).indeterminate(partial)
+            .icon_center_x(checkbox_center_x.expect("selection header defines the column centre")));
+        header_controls.push(checkbox.clone());
+        selection_control_clicked=checkbox.clicked();
+        if checkbox.changed() {
+            if all { view.selected.extend(group.members.iter().copied()); }
+            else { view.selected.retain(|index| !group.members.contains(index)); }
+            view.anchor = group.members.first().copied();
+        }
+    })); }
+    string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| padded_table_cell(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let toggle = foundation_header_toggle_cell(ui, group.open, cache.filter_key.is_none());
+        header_controls.push(toggle.clone());
+        toggle_clicked = toggle.clicked();
+        if cache.filter_key.is_none() && toggle_clicked {
+            if !view.expanded.remove(&group.prefix) { view.expanded.insert(group.prefix.clone()); }
+            ctx.request_repaint();
+        }
+        if editing_group {
+            out.rename_drawn = true;
+            let response = draw_group_rename(ui, group.indices.len(), edit,
+                view.group_rename.as_mut().unwrap(), actions);
+            header_controls.push(response);
+        } else {
+            let count = if cache.filter_key.is_some() { format!("{} / {}", group.members.len(), group.indices.len()) }
+                else { group.indices.len().to_string() };
+            let font = bold_font(12.5);
+            let count_width = ui.painter().layout_no_wrap(count.clone(),font.clone(),header_text).size().x;
+            // Match the count's inset inside the rename input.
+            let count_x = ui.max_rect().right()-8.0;
+            let label_width = (count_x-count_width-12.0-ui.cursor().left()).max(0.0);
+            let label = ui.scope(|ui| {
+                ui.set_max_width(label_width);
+                ui.add(egui::Label::new(RichText::new(group.title())
+                    .font(font.clone()).color(header_text)).truncate().sense(Sense::click()))
+            }).inner;
+            ui.painter().text(egui::pos2(count_x,label.rect.center().y),egui::Align2::RIGHT_CENTER,
+                count,font,header_text.gamma_multiply(0.5));
+            title_clicked = label.clicked();
+            header_controls.push(label);
+        }
+    }));
+    string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| {
+        if editing_group { padded_table_cell(ui, |ui| {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(RichText::new("⚠").size(16.0).color(markup_warning_text()));
+                ui.small("Changing String IDs does not update references in other tags.");
+                if let Some(error) = view.group_rename.as_ref().and_then(|rename|rename.error.as_ref()) {
+                    ui.colored_label(ui.visuals().error_fg_color,error);
+                }
+            });
+        }); }
+    });
+    let mut response = row.response();
+    for control in header_controls { response = response.union(control); }
+    response.rect = header_rect;
+    out.row_rects.insert(display_index, header_rect);
+    let modifiers=ctx.input(|input|input.modifiers);
+    if (!checkboxes || modifiers.ctrl || modifiers.command || modifiers.shift)
+        && !toggle_clicked && !selection_control_clicked && (title_clicked || response.clicked()) {
+        select_group(view,&layout,group_index,modifiers);
+        ctx.request_repaint();
+    }
+    if response.secondary_clicked() && !editing_group && !group.is_ungrouped() {
+        view.selected = group.indices.iter().copied().collect();
+        view.anchor = group.indices.iter().min().copied();
+        // Resolve boundaries against all sections, even during Find filtering.
+        let full = display::layout(list,&(0..list.entries.len()).collect::<Vec<_>>(),true,
+            view.sort,view.descending,&view.expanded,false,editable);
+        let owner = full.groups.iter().position(|g|g.prefix==group.prefix).unwrap();
+        ctx.data_mut(|data|data.insert_temp(response.id.with("group menu target"),GroupMenuTarget {
+            prefix:group.prefix.clone(),indices:view.selected.clone(),
+            below:full.drop_before(DisplayRow::Group(owner),true,view.descending,true,list.entries.len()),
+            revision:cache.revision,
+        }));
+    }
+    if !editing_group && !group.is_ungrouped() { context_menu(&response, |ui| {
+        if let Some(target) = ui.data(|data|data.get_temp::<GroupMenuTarget>(response.id.with("group menu target"))) {
+            draw_group_menu(ui,cache,&target,syntax,editable,edit,view,actions);
+        }
+    }); }
+    if reorder && let Some(drop) = string_drop_target(&ctx, &response,
+        &layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut out.drop_indicator) { out.drop_move = Some(drop); }
+
+}
+
+/// The Add String row, at the table's end or a group's.
+pub(super) fn draw_add_row(
+    mut row: egui_extras::TableRow<'_, '_>, f: &RowContext<'_>, view: &mut StringListView,
+    actions: &mut ToolbarActions, out: &mut RowOutputs,
+) {
+    let RowContext {
+        list, layout, syntax, ctx, table_id, selection_fill, editable, structural, handles,
+        checkboxes, reorder, multilingual, language, ..
+    } = *f;
+    let display_index = row.index();
+    let shown = layout.rows[display_index];
+    row.set_hovered(false);
+    let mut current_rect = egui::Rect::NOTHING;
+    if handles { string_table_column(&mut row, &mut current_rect, selection_fill, |_| {}); }
+    string_table_column(&mut row, &mut current_rect, selection_fill, |_| {});
+    if checkboxes { string_table_column(&mut row, &mut current_rect, selection_fill, |_| {}); }
+    let mut add = false;
+    string_table_column(&mut row, &mut current_rect, selection_fill, |ui| padded_table_cell(ui, |ui| {
+        let width = if multilingual { ui.available_width() } else { ui.available_width().min(244.0) };
+        let image = button_icon_image(ui, ButtonIcon::Add, text_dark(), BUTTON_ICON_SIZE);
+        add |= ui.add_sized(Vec2::new(width, BUTTON_HEIGHT), egui::Button::image_and_text(image, "Add String").right_text("")).clicked();
+    }));
+    if multilingual { string_table_column(&mut row, &mut current_rect, selection_fill, |_| {}); }
+    let mut response = row.response();
+    response.rect = current_rect;
+    out.row_rects.insert(display_index, current_rect);
+    if shown == DisplayRow::Add { out.add_row_rect = Some(response.rect); }
+    if add {
+        if let DisplayRow::AddGroup(group) = shown {
+            let group = &layout.groups[group];
+            actions.group_add = Some((group.prefix.clone(), display::insertion_index(group,
+                view.sort, view.descending, list.entries.len())));
+        } else { actions.add = true; }
+    }
+    if reorder && let Some(drop) = string_drop_target(&ctx, &response,
+        &layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut out.drop_indicator) { out.drop_move = Some(drop); }
+    context_menu(&response, |ui| {
+        let clipboard = row_clipboard::clipboard(ui.ctx(), list, language, syntax);
+        row_actions_menu(
+            ui,
+            view.selected.len(),
+            editable,
+            structural,
+            false,
+            view.grouped == Some(true),
+            clipboard.as_deref(),
+            actions,
+        );
+    });
+
+}
+
+/// One string's row: grip, index, selection box, ID and text cells, copy-mode
+/// border, menu and drop target.
+pub(super) fn draw_entry_row(
+    mut row: egui_extras::TableRow<'_, '_>, f: &RowContext<'_>, view: &mut StringListView,
+    edit: &mut FieldEditContext<'_>, actions: &mut ToolbarActions, out: &mut RowOutputs,
+) {
+    let RowContext {
+        cache, list, layout, syntax, ctx, row_painter, table_id, table_background, selection_fill,
+        checkbox_center_x, heights, row_insets, editable, structural, handles, checkboxes, reorder,
+        multilingual, language, ..
+    } = *f;
+    let display_index = row.index();
+    let shown = layout.rows[display_index];
+    let mut current_rect = egui::Rect::NOTHING;
+    let DisplayRow::Entry { index, group } = shown else { unreachable!() };
+    let entry = &list.entries[index];
+    let mut controls = Vec::new();
+    let row_reorder = reorder && (!checkboxes || view.selected.contains(&index));
+    row.set_selected(view.selected.contains(&index));
+    if handles { string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| {
+        if list.storage == Storage::HudMessages && !structural {
+            ui.allocate_exact_size(Vec2::new(18.0,30.0),Sense::hover()).1
+                .on_hover_text(super::hud_messages::EXPERT_REQUIRED);
+            return;
+        }
+        let handle = string_grabber(ui, row_reorder);
+        controls.push(handle.clone());
+        if !checkboxes && handle.clicked() { out.clicked = Some((index, ui.input(|input| input.modifiers))); }
+        if row_reorder {
+            let handle = handle.on_hover_text(if group.is_some() {
+                "Drag to reorder or move into another prefix group; hold Ctrl to copy. Moving between groups changes String IDs."
+            } else { "Drag to reorder string in every language; hold Ctrl to duplicate" }).on_hover_cursor(egui::CursorIcon::Grab);
+            if handle.drag_started() {
+                select_context_row(view, index);
+                view.anchor = Some(index);
+            }
+            handle.dnd_set_drag_payload(StringRowDrag { table: table_id, indices: view.selected.clone(), whole_group: false });
+            if handle.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+        } else if list.storage == Storage::HudMessages && !structural {
+            handle.on_hover_text(super::hud_messages::EXPERT_REQUIRED);
+        } else if checkboxes && !view.selected.contains(&index) {
+            handle.on_hover_text("Select this row's checkbox before dragging");
+        } else if cache.filter_key.is_some() {
+            handle.on_hover_text("Show the full list to reorder strings");
+        }
+    }); }
+    string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| padded_index_cell(ui, |ui| {
+        let response = ui.add(egui::Label::new(RichText::new(index.to_string()).monospace()).sense(Sense::click()));
+        controls.push(response.clone());
+        if !checkboxes && response.clicked() {
+            out.clicked = Some((index, ui.input(|input| input.modifiers)));
+        }
+    }));
+    if checkboxes { string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
+        let mut selected = view.selected.contains(&index);
+        let response = ui.add(ThemedCheckbox::without_text(&mut selected)
+            .icon_center_x(checkbox_center_x.expect("selection header defines the column centre")));
+        controls.push(response.clone());
+        if response.changed() {
+            if selected { view.selected.insert(index); }
+            else { view.selected.remove(&index); }
+            view.anchor = Some(index);
+        }
+    })); }
+    let mut text_cells = Vec::new();
+    if multilingual {
+        string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
+            let selecting = text_row_selection_gesture(ui, checkboxes);
+            let response = id_cell(ui, list, index, editable, !selecting, syntax, edit);
+            let response = if selecting { response.interact(Sense::click()) } else { response };
+            text_cells.push((response, "string id", format!("{}|strings|{index}|id", edit.tag_key), entry.id.clone().unwrap_or_default()));
+        }));
+    }
+    string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
+        let text = entry.texts.get(language).cloned().flatten().unwrap_or_default();
+        let shown = strings::format_shown(&text, syntax);
+        let target = TextTarget { index, language, max_units: list.max_text_units(), list };
+        let selecting = text_row_selection_gesture(ui, checkboxes);
+        let response = text_cell(ui, &shown, target, syntax, editable, !selecting, edit, &mut view.completion);
+        let response = if selecting { response.interact(Sense::click()) } else { response };
+        text_cells.push((response, "string text", format!("{}|strings|{index}|{language}", edit.tag_key), shown));
+    }));
+    let mut row_response = row.response();
+    row_response.rect = current_rect;
+    out.row_rects.insert(display_index, current_rect);
+    if !editable && group.is_some_and(|g| layout.groups[g].members.last() == Some(&index)) {
+        row_painter.hline(current_rect.x_range(), current_rect.bottom(), Stroke::new(1.0, foundation_block_edge()));
+    }
+    if let Some(active) = row_clipboard::active(&ctx).filter(|active| edit.string_row_document.as_ref() == Some(&active.source) && active.revision == cache.revision.edit && active.indices.contains(&index)) {
+        // The sizing pass can offer effectively unbounded table
+        // cells. Bound the path before generating individual dashes.
+        let rect = row_response.rect.intersect(row_painter.clip_rect()).intersect(ctx.content_rect()).shrink(1.0);
+        if rect.is_positive() && rect.is_finite() {
+            let offset = ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32);
+            row_painter.extend(egui::Shape::dashed_line_with_offset(&[rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()], egui::Stroke::new(1.6, active.border_color()), &[6.0], &[6.0], offset));
+            // The marching border animates only while the window
+            // has focus; copy mode can stay on indefinitely, and
+            // 30 repaints a second behind another window is waste.
+            if ctx.input(|input| input.focused) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
+        }
+    }
+    if let Some(heights) = &heights {
+        let height = text_cells.iter().map(|(cell, ..)| cell.rect.height() + 12.0).fold(ROW_HEIGHT, f32::max);
+        if (height - heights.heights[index]).abs() > 0.5 {
+            out.height_changes.push((index, height));
+        }
+    }
+    if !checkboxes && row_response.clicked() { out.clicked = Some((index, ctx.input(|input| input.modifiers))); }
+    let mut response = row_response;
+    for control in controls { response = response.union(control); }
+    let mut text_target = None;
+    for (cell, salt, key, original) in text_cells {
+        let normal_press = ctx.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary)
+            && !input.modifiers.shift && !input.modifiers.ctrl && !input.modifiers.command);
+        if !checkboxes && (cell.clicked() || normal_press && cell.contains_pointer()) {
+            out.clicked = Some((index, ctx.input(|input| input.modifiers)));
+        }
+        if view.focus_new == Some(index) && text_target.is_none() {
+            cell.request_focus();
+            view.focus_new = None;
+        }
+        if cell.contains_pointer() {
+            let id = edit.widget_id((salt, &key));
+            let text = edit.buffers.draft_mut_exact(&key, &original).text.clone();
+            let selection = ctx.data(|data| data.get_temp::<Option<egui::text::CCursorRange>>(id.with("context selection")))
+                .unwrap_or_else(|| egui::TextEdit::load_state(&ctx, id).and_then(|state| state.cursor.char_range()));
+            text_target = Some(StringTextMenu { id, text, selection });
+        }
+        response = response.union(cell);
+    }
+    if !checkboxes && response.secondary_clicked() { select_context_row(view, index); }
+    context_menu(&response, |ui| {
+        // Keep the text target when the pointer moves into the popup.
+        let target_id = table_id.with(("context text", index));
+        if response.secondary_clicked() {
+            ui.data_mut(|data| data.insert_temp(target_id, text_target.clone()));
+        }
+        let target = ui.data(|data| data.get_temp::<Option<StringTextMenu>>(target_id)).flatten();
+        let text_context = target.is_some();
+        if let Some(target) = target {
+            text_clipboard_menu(ui, &target, editable);
+            ui.separator();
+        }
+        let clipboard = row_clipboard::clipboard(ui.ctx(), list, language, syntax);
+        row_actions_menu(
+                ui,
+                view.selected.len(),
+                editable,
+                structural,
+                text_context,
+                view.grouped == Some(true),
+                clipboard.as_deref(),
+                actions,
+            );
+    });
+    if reorder && let Some(drop) = string_drop_target(&ctx, &response,
+        &layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut out.drop_indicator) { out.drop_move = Some(drop); }
+
+}
+
+/// Outlines every prefix group, from this frame's drawn rows: the full bounds
+/// are derived even when either end of a group is virtualized away.
+pub(super) fn paint_group_outlines(
+    f: &RowContext<'_>, row_rects: &BTreeMap<usize, egui::Rect>, row_offsets: &[f32], row_spacing: f32,
+) {
+    let RowContext { layout, row_painter, table_bounds, table_background, row_insets, .. } = *f;
+    if let Some((&anchor, rect)) = row_rects.first_key_value() {
+        let anchor_inset = row_insets[anchor];
+        let origin = rect.top() - row_offsets[anchor] - anchor_inset;
+        for (start, shown) in layout.rows.iter().enumerate() {
+            let DisplayRow::Group(group) = shown else { continue; };
+            let end = if layout.groups[*group].open {
+                (start + 1..layout.rows.len()).find(|&i| !matches!(layout.rows[i],
+                    DisplayRow::Entry { group:Some(g), .. } | DisplayRow::AddGroup(g) if g == *group)).unwrap_or(layout.rows.len())
+            } else { start + 1 };
+            let bounds = egui::Rect::from_min_max(
+                egui::pos2(table_bounds.left(), origin + row_offsets[start] + 8.0),
+                egui::pos2(table_bounds.right(), origin + row_offsets[end] - row_spacing));
+            // Table backgrounds have rectangular clips. Clear the
+            // rounded perimeter before outlining so footer stripes and
+            // hover/selection fills cannot leave square corner pixels.
+            row_painter.rect_stroke(bounds, 4.0, Stroke::new(2.0, table_background), egui::StrokeKind::Outside);
+            row_painter.rect_stroke(bounds, 4.0, Stroke::new(1.0, foundation_block_edge()), egui::StrokeKind::Inside);
+        }
+    }
+
+}
+
+/// While rows are dragged over this table: the tooltip saying what the drop
+/// does, the cursor, and the line where they land.
+pub(super) fn draw_drag_feedback(
+    f: &RowContext<'_>, row_rects: &BTreeMap<usize, egui::Rect>, drop_indicator: Option<(usize, bool)>,
+    row_spacing: f32,
+) {
+    let RowContext { layout, ctx, row_painter, table_id, .. } = *f;
+    if let Some(source)=egui::DragAndDrop::payload::<StringRowDrag>(&ctx).filter(|source|source.table==table_id) {
+        if let Some((index,_))=drop_indicator {
+            let target=layout.row_group(layout.rows[index]);
+            let changing_prefix=!source.whole_group && target.is_some()
+                && source.indices.iter().any(|index|layout.group_for(*index)!=target);
+            egui::Tooltip::always_open(ctx.clone(),row_painter.layer_id(),table_id.with("drag feedback"),egui::PopupAnchor::Pointer)
+                .gap(32.0).show(|ui| {
+                    let copy=ui.input(|input|input.modifiers.ctrl);
+                    let action=if copy {"Copy"}else{"Move"};
+                    let count=if source.whole_group {layout.groups.iter().filter(|group| !group.is_ungrouped()
+                        && group.indices.iter().all(|index|source.indices.contains(index))).count()}else{source.indices.len()};
+                    let kind=if source.whole_group {"group"}else{"string"};
+                    let mut lines=vec![format!("{action} {count} {kind}{}",if count==1 {""}else{"s"})];
+                    if changing_prefix {
+                        let prefix=&layout.groups[target.unwrap()].prefix;
+                        lines.push(format!("Prefix will be changed to {prefix}_"));
+                        if !copy {lines.push("References in other tags are not updated.".into());}
+                    }
+                    let font=TextStyle::Body.resolve(ui.style());
+                    let width=lines.iter().map(|line|ui.painter().layout_no_wrap(line.clone(),font.clone(),text_dark()).size().x)
+                        .fold(0.0,f32::max);
+                    ui.set_width(width.min((ctx.content_rect().width()-32.0).max(1.0)));
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min),|ui| {
+                        for line in lines {ui.add(egui::Label::new(line).wrap());}
+                    });
+                });
+        }
+        ctx.set_cursor_icon(if drop_indicator.is_some() {
+            if ctx.input(|input|input.modifiers.ctrl) {
+                paint_string_copy_badge(&ctx,table_id);
+                egui::CursorIcon::Copy
+            } else {egui::CursorIcon::Grabbing}
+        } else {egui::CursorIcon::NotAllowed});
+    }
+    // A gap has one identity regardless of which adjacent row was hovered.
+    // Resolve it from this frame's two row bounds, then paint last so a
+    // following row's gapless background cannot hide half of the stroke.
+    if let Some((index, below)) = drop_indicator {
+        let gap = index + usize::from(below);
+        let above = gap.checked_sub(1).and_then(|index| row_rects.get(&index));
+        let below = row_rects.get(&gap);
+        let y = match (above, below) {
+            (Some(a), Some(b)) => (a.bottom() + b.top()) * 0.5,
+            (Some(a), None) => a.bottom() + row_spacing * 0.5,
+            (None, Some(b)) => b.top() - row_spacing * 0.5,
+            (None, None) => unreachable!("hovered row has recorded bounds"),
+        };
+        row_painter.hline(above.or(below).unwrap().x_range(), y,
+            Stroke::new(2.0, ctx.global_style().visuals.selection.stroke.color));
+    }
+
+}
+
+/// Carries out a drop of rows or groups: a move into another group (changing
+/// their IDs), a copy, or a reorder.
+pub(super) fn apply_drop(
+    drop: StringDrop, list: &StringList, layout: &display::Layout, edit: &mut FieldEditContext<'_>,
+    view: &mut StringListView,
+) {
+    let StringDrop { indices: from, before, whole_group, copy, target_group } = drop;
+    if edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) {
+        set_status(edit, "Finish or cancel the current string edit before reordering.".to_owned());
+        return;
+    }
+    if !whole_group && let Some(target)=target_group
+        && (copy || from.iter().any(|index|layout.group_for(*index) != Some(target))) {
+        let prefix=&layout.groups[target].prefix;
+        let mut ordered=layout.selected_in_display_order(&from);
+        // Physical insertion is ascending; reverse for descending display.
+        if view.descending {ordered.reverse();}
+        match super::string_group_edit::transfer(list,&ordered,before,prefix,copy) {
+            Ok(plan) => {
+                edit.string_list_ops.extend(plan.edits.into_iter().map(|edit_op|StringListOp {game:edit.game,edit:edit_op}));
+                view.selected=(plan.at..plan.at+plan.count).collect();
+                view.anchor=Some(plan.at);
+                view.scroll_to=Some(plan.at);
+                view.scroll_group=None;
+                view.expanded.insert(prefix.clone());
+                view.completion.close();
+            }
+            Err(error) => set_status(edit,error),
+        }
+        return;
+    }
+    if copy {
+        if whole_group {
+            let mut groups: Vec<_>=layout.groups.iter().filter(|group| !group.is_ungrouped()
+                && group.indices.iter().all(|index|from.contains(index))).collect();
+            if view.descending {groups.reverse();}
+            let prefixes:Vec<_>=groups.iter().map(|group|group.prefix.as_str()).collect();
+            match super::string_group_edit::duplicate_many(list,&prefixes) {
+                Ok(copies) => {
+                    let scroll=copies.get(if view.descending {copies.len().saturating_sub(1)}else{0}).map(|(prefix,_)|prefix.clone());
+                    let mut entries=Vec::new();
+                    for (source,(target,mut members)) in groups.iter().zip(copies) {
+                        if source.open {view.expanded.insert(target);}
+                        entries.append(&mut members);
+                    }
+                    insert_entries(edit,view,before,entries);
+                    view.scroll_to=None;
+                    view.scroll_group=scroll;
+                }
+                Err(error)=>set_status(edit,error),
+            }
+        } else {
+            let mut taken = list.entries.iter().filter_map(|entry|entry.id.clone()).collect();
+            let copies = from.iter().map(|&index| {
+                let mut entry = list.entries[index].clone();
+                entry.id = entry.id.map(|id|unused_copy_id(&id,&mut taken,list.storage));
+                entry
+            }).collect();
+            insert_entries(edit,view,before,copies);
+        }
+        return;
+    }
+    let mut order = if whole_group {
+        let mut ordered=layout.selected_in_display_order(&from);
+        if view.descending {ordered.reverse();}
+        move_ordered_string_rows(list.entries.len(),&ordered,before)
+    } else {move_string_rows(list.entries.len(), &from, before)};
+    if !whole_group && let Some(group) = from.first().and_then(|index| layout.group_for(*index)) {
+        // Group members can be interleaved in storage. Reorder only their
+        // existing slots so other groups retain every stored index.
+        let members = &layout.groups[group].indices;
+        let moved: Vec<_> = order.iter().copied().filter(|index| members.contains(index)).collect();
+        order = (0..list.entries.len()).collect();
+        for (&slot, index) in members.iter().zip(moved) { order[slot] = index; }
+    }
+    if order.iter().enumerate().any(|(new, &old)| new != old) {
+        view.selected = order.iter().enumerate().filter_map(|(new, old)| view.selected.contains(old).then_some(new)).collect();
+        view.anchor = view.anchor.and_then(|old| order.iter().position(|&index| index == old));
+        if whole_group {
+            view.scroll_to = None;
+            view.scroll_group = layout.groups.iter().find(|group| !group.is_ungrouped()
+                && group.indices.iter().all(|index|from.contains(index))).map(|group|group.prefix.clone());
+        } else {
+            view.scroll_group = None;
+            view.scroll_to = order.iter().position(|index| from.contains(index));
+        }
+        view.completion.close();
+        edit.block_ops.push(crate::core::document::ops::BlockOp {
+            path: list.storage.rows_block().to_owned(),
+            kind: crate::core::document::ops::BlockOpKind::Reorder { order },
+        });
+    }
 }
 
 /// Windows' windowing backend maps the native Copy cursor to an arrow.
