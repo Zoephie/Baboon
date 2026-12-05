@@ -7,8 +7,8 @@ use super::super::super::{
 };
 use super::super::errors::append_model_errors;
 use super::{
-    COLLISION_COLOR, JMS_SCALE, Overflow, VertexBase, empty_preview,
-    ensure_preview_region_permutation, face_normal, finish_preview, point, rotate,
+    COLLISION_COLOR, Overflow, VertexBase, empty_preview, ensure_preview_region_permutation,
+    face_normal, finish_preview, place, point, rotate, to_world,
 };
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
 use blam_tags::JmsFile;
@@ -43,10 +43,7 @@ pub(super) fn append_collision_jms(
             continue;
         };
         let source_vertices = [a, b, c];
-        let positions = source_vertices.map(|vertex| {
-            let p = point(&vertex.position);
-            [p[0] / JMS_SCALE, p[1] / JMS_SCALE, p[2] / JMS_SCALE]
-        });
+        let positions = source_vertices.map(|vertex| to_world(point(&vertex.position)));
         let normal = face_normal(positions[0], positions[1], positions[2]);
         // A negative material is a face with none: it keeps the plain
         // collision colour rather than taking material 0's name and colour.
@@ -305,12 +302,11 @@ fn pose_collision_value(
         let Some(node) = skeleton.get(target_index) else {
             continue;
         };
-        let mut transformed = rotate(&node.rotation, value);
-        if include_translation {
-            transformed[0] += node.translation.x / JMS_SCALE;
-            transformed[1] += node.translation.y / JMS_SCALE;
-            transformed[2] += node.translation.z / JMS_SCALE;
-        }
+        let transformed = if include_translation {
+            place(&node.rotation, to_world(point(&node.translation)), value)
+        } else {
+            rotate(&node.rotation, value)
+        };
         for axis in 0..3 {
             posed.value[axis] += weight * transformed[axis];
         }

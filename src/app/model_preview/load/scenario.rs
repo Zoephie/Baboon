@@ -4,6 +4,7 @@ use super::super::{
     ModelPreviewData, RenderModelPreview, RenderModelPreviewRegion, TagEntry, TagFile,
     model_preview_data, tag_path, tag_ref_path,
 };
+use super::super::common::geometry::zero_unreached_bounds;
 use super::jobs::PreviewLoadSettings;
 use super::merge::merge_preview_append;
 use super::{TagReader, build_sbsp_preview, feature};
@@ -132,10 +133,7 @@ pub(super) fn load_scenario(
                 None => {}
             }
         }
-        if !preview.bounds_min.iter().all(|bound| bound.is_finite()) {
-            preview.bounds_min = [0.0; 3];
-            preview.bounds_max = [0.0; 3];
-        }
+        zero_unreached_bounds(&mut preview);
     }
     let mut data = model_preview_data(
         entry.key.clone(),

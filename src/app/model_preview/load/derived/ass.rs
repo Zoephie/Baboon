@@ -5,8 +5,8 @@ use super::super::super::{
     RenderModelPreviewVertex,
 };
 use super::{
-    COLLISION_COLOR, COLLISION_REGION, JMS_SCALE, Overflow, PORTAL_COLOR, VertexBase,
-    WEATHER_COLOR, empty_preview, ensure_preview_region, point, rotate,
+    COLLISION_COLOR, COLLISION_REGION, Overflow, PORTAL_COLOR, VertexBase,
+    WEATHER_COLOR, empty_preview, ensure_preview_region, place, point, rotate, to_world,
 };
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
 use blam_tags::{AssFile, AssObjectPayload, AssTriangle};
@@ -107,13 +107,8 @@ pub(super) fn ass_to_preview(ass: &AssFile, render_only: bool) -> RenderModelPre
                 p[1] * instance.local_scale,
                 p[2] * instance.local_scale,
             ];
-            let rotated = rotate(&instance.local_rotation, scaled);
             let translation = point(&instance.local_translation);
-            let position = [
-                (rotated[0] + translation[0]) / JMS_SCALE,
-                (rotated[1] + translation[1]) / JMS_SCALE,
-                (rotated[2] + translation[2]) / JMS_SCALE,
-            ];
+            let position = to_world(place(&instance.local_rotation, translation, scaled));
             let normal = rotate(
                 &instance.local_rotation,
                 [vertex.normal.i, vertex.normal.j, vertex.normal.k],

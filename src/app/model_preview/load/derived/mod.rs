@@ -11,7 +11,9 @@ use super::super::{
     RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex, TagEntry,
     TagFile, model_preview_data, owning_model_skeleton,
 };
-use super::super::common::geometry::expand_preview_bounds_local;
+use super::super::common::geometry::{
+    empty_preview, expand_preview_bounds_local, zero_unreached_bounds,
+};
 use super::TagReader;
 use blam_tags::JmsFile;
 use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
@@ -49,6 +51,17 @@ fn rotate(q: &RealQuaternion, v: [f32; 3]) -> [f32; 3] {
         k: v[2],
     });
     [r.i, r.j, r.k]
+}
+
+/// A JMS or ASS position, in centimetres, in world units.
+fn to_world(p: [f32; 3]) -> [f32; 3] {
+    [p[0] / JMS_SCALE, p[1] / JMS_SCALE, p[2] / JMS_SCALE]
+}
+
+/// `local` turned by `q`, then moved to `at`.
+fn place(q: &RealQuaternion, at: [f32; 3], local: [f32; 3]) -> [f32; 3] {
+    let r = rotate(q, local);
+    [r[0] + at[0], r[1] + at[1], r[2] + at[2]]
 }
 
 fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
@@ -151,14 +164,6 @@ fn ensure_preview_region_permutation(
     }
 }
 
-fn empty_preview() -> RenderModelPreview {
-    RenderModelPreview {
-        bounds_min: [f32::INFINITY; 3],
-        bounds_max: [f32::NEG_INFINITY; 3],
-        ..Default::default()
-    }
-}
-
 fn finish_preview(
     mut preview: RenderModelPreview,
     what: &str,
@@ -166,10 +171,7 @@ fn finish_preview(
     if preview.vertices.is_empty() {
         return Err(format!("This {what} has no previewable geometry."));
     }
-    if !preview.bounds_min.iter().all(|b| b.is_finite()) {
-        preview.bounds_min = [0.0; 3];
-        preview.bounds_max = [0.0; 3];
-    }
+    zero_unreached_bounds(&mut preview);
     Ok(preview)
 }
 
@@ -195,10 +197,7 @@ fn append_jms_triangles(
         let (Some(a), Some(b), Some(c)) = (corners[0], corners[1], corners[2]) else {
             continue;
         };
-        let positions = [a, b, c].map(|vertex| {
-            let p = point(&vertex.position);
-            [p[0] / JMS_SCALE, p[1] / JMS_SCALE, p[2] / JMS_SCALE]
-        });
+        let positions = [a, b, c].map(|vertex| to_world(point(&vertex.position)));
         let flat = face_normal(positions[0], positions[1], positions[2]);
         for (vertex, position) in [a, b, c].into_iter().zip(positions) {
             let normal = if authored_normals {
