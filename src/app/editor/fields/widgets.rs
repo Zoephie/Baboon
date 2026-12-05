@@ -724,70 +724,30 @@ pub(in crate::app) fn flag_value_parts(value: &TagFieldData) -> Option<(u64, &[(
     }
 }
 
+/// The read-only boxes of a multi-part value no other row draws: a rectangle and
+/// a plane. Points, vectors, quaternions and euler angles draw through
+/// [`foundation_editable_component_parts`] and bounds through
+/// [`foundation_bounds_values`], editable or not, before a row gets here.
 pub(in crate::app) fn foundation_value_parts(
     value: &TagFieldData,
 ) -> Option<Vec<(String, String)>> {
-    let pair = |a: &str, av: String, b: &str, bv: String| {
-        Some(vec![(a.to_owned(), av), (b.to_owned(), bv)])
-    };
-    let triple = |a: &str, av: String, b: &str, bv: String, c: &str, cv: String| {
-        Some(vec![
-            (a.to_owned(), av),
-            (b.to_owned(), bv),
-            (c.to_owned(), cv),
-        ])
+    let parts = |parts: &[(&str, String)]| {
+        Some(parts.iter().map(|(label, value)| ((*label).to_owned(), value.clone())).collect())
     };
     match value {
-        TagFieldData::Point2d(p) => pair("x", p.x.to_string(), "y", p.y.to_string()),
-        TagFieldData::Rectangle2d(r) => Some(vec![
-            ("top".to_owned(), r.top.to_string()),
-            ("left".to_owned(), r.left.to_string()),
-            ("bottom".to_owned(), r.bottom.to_string()),
-            ("right".to_owned(), r.right.to_string()),
+        TagFieldData::Rectangle2d(r) => parts(&[
+            ("top", r.top.to_string()),
+            ("left", r.left.to_string()),
+            ("bottom", r.bottom.to_string()),
+            ("right", r.right.to_string()),
         ]),
-        TagFieldData::RealPoint2d(p) => pair("x", fmt_real(p.x), "y", fmt_real(p.y)),
-        TagFieldData::RealPoint3d(p) => {
-            triple("x", fmt_real(p.x), "y", fmt_real(p.y), "z", fmt_real(p.z))
-        }
-        TagFieldData::RealVector2d(v) => pair("i", fmt_real(v.i), "j", fmt_real(v.j)),
-        TagFieldData::RealVector3d(v) => {
-            triple("i", fmt_real(v.i), "j", fmt_real(v.j), "k", fmt_real(v.k))
-        }
-        TagFieldData::RealQuaternion(q) => Some(vec![
-            ("i".to_owned(), fmt_real(q.i)),
-            ("j".to_owned(), fmt_real(q.j)),
-            ("k".to_owned(), fmt_real(q.k)),
-            ("w".to_owned(), fmt_real(q.w)),
+        TagFieldData::RealPlane2d(p) => parts(&[("i", fmt_real(p.i)), ("j", fmt_real(p.j)), ("d", fmt_real(p.d))]),
+        TagFieldData::RealPlane3d(p) => parts(&[
+            ("i", fmt_real(p.i)),
+            ("j", fmt_real(p.j)),
+            ("k", fmt_real(p.k)),
+            ("d", fmt_real(p.d)),
         ]),
-        // Angles, so `fmt_angle` like every other angle-typed value. This path
-        // draws the read-only copy of a field the editable path renders with
-        // `foundation_editable_component_parts`; the two used to disagree, so a
-        // euler field in a read-only tag showed radians while the same field in
-        // a loose one showed degrees.
-        TagFieldData::RealEulerAngles2d(e) => {
-            pair("yaw", fmt_angle(e.yaw), "pitch", fmt_angle(e.pitch))
-        }
-        TagFieldData::RealEulerAngles3d(e) => Some(vec![
-            ("yaw".to_owned(), fmt_angle(e.yaw)),
-            ("pitch".to_owned(), fmt_angle(e.pitch)),
-            ("roll".to_owned(), fmt_angle(e.roll)),
-        ]),
-        TagFieldData::RealPlane2d(p) => {
-            triple("i", fmt_real(p.i), "j", fmt_real(p.j), "d", fmt_real(p.d))
-        }
-        TagFieldData::RealPlane3d(p) => Some(vec![
-            ("i".to_owned(), fmt_real(p.i)),
-            ("j".to_owned(), fmt_real(p.j)),
-            ("k".to_owned(), fmt_real(p.k)),
-            ("d".to_owned(), fmt_real(p.d)),
-        ]),
-        TagFieldData::ShortIntegerBounds(b) => {
-            pair("low", b.lower.to_string(), "high", b.upper.to_string())
-        }
-        TagFieldData::AngleBounds(b) => pair("low", fmt_angle(b.lower), "high", fmt_angle(b.upper)),
-        TagFieldData::RealBounds(b) | TagFieldData::FractionBounds(b) => {
-            pair("low", fmt_real(b.lower), "high", fmt_real(b.upper))
-        }
         _ => None,
     }
 }
@@ -2091,35 +2051,6 @@ mod tests {
             );
             value = reparsed;
         }
-    }
-
-    /// Euler angles are angles, so they follow the unit too — in both the
-    /// editable and the read-only renderer, which used to disagree.
-    #[test]
-    fn euler_angles_follow_the_unit_in_both_renderers() {
-        use crate::app::editor::fields::{foundation_editable_component_parts, foundation_value_parts};
-        let euler = TagFieldData::RealEulerAngles3d(blam_tags::math::RealEulerAngles3d {
-            yaw: std::f32::consts::FRAC_PI_2,
-            pitch: 0.0,
-            roll: 0.0,
-        });
-
-        {
-            let _units = crate::core::format::AngleUnitGuard::set(true);
-            let editable = foundation_editable_component_parts(&euler).unwrap();
-            let read_only = foundation_value_parts(&euler).unwrap();
-            assert_eq!(editable[0].1, "90", "half pi is 90 degrees");
-            assert_eq!(
-                read_only, editable,
-                "a read-only euler field used to show radians while an editable one showed degrees"
-            );
-        }
-
-        let _units = crate::core::format::AngleUnitGuard::set(false);
-        let editable = foundation_editable_component_parts(&euler).unwrap();
-        let read_only = foundation_value_parts(&euler).unwrap();
-        assert!(editable[0].1.starts_with("1.57"), "{editable:?}");
-        assert_eq!(read_only, editable);
     }
 
     /// Editing an angle repeatedly must not walk it: degrees are shown to six
