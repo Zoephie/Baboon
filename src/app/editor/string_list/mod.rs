@@ -86,6 +86,9 @@ struct StringListView {
     focus_new: Option<usize>,
     completion: CompletionView,
     wrapped_rows: Option<Arc<WrappedRows>>,
+    /// The display rows Find's matches fall on, kept for the scroll bar's
+    /// marks (see `table::string_find_marks`).
+    find_rows: Option<table::StringFindRows>,
     document: Option<u64>,
     history_epoch: u64,
     grouped: Option<bool>,
