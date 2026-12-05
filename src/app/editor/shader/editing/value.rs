@@ -668,20 +668,9 @@ fn draw_shader_template_ref_value(ui: &mut Ui, cell: &ShaderValueCell<'_>, edit:
         drop_value: |payload| payload.rel_path.clone(),
         normalize: normalize_shader_template_browse_path,
     };
-    let commit_ops = |edit: &FieldEditContext<'_>| -> ReferenceCommitOps {
+    let commit_ops = |_edit: &FieldEditContext<'_>| -> ReferenceCommitOps {
         let path = row_edit.path.clone();
-        let tags_root = edit.tags_root.map(std::path::Path::to_path_buf);
-        let definitions_root = edit.definitions_root.map(std::path::Path::to_path_buf);
-        let game = edit.game;
-        Box::new(move |text| {
-            Ok(h2_template_reference_ops(
-                &path,
-                text,
-                tags_root.as_deref(),
-                game,
-                definitions_root.as_deref(),
-            ))
-        })
+        Box::new(move |text| Ok(h2_template_reference_ops(&path, text)))
     };
     if let Some(input) = draw_shader_reference_cell(
         ui,

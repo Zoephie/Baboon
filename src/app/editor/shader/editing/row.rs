@@ -243,9 +243,9 @@ impl<'r> ShaderRowPlan<'r> {
         let height = if show_range_values {
             shader_row_height(56.0)
         } else if graph_preview.is_some() && has_preview && !show_override {
-            shader_grid_row_height(ui, row, value_width).max(shader_row_height(40.0))
+            shader_grid_row_height(row).max(shader_row_height(40.0))
         } else {
-            shader_grid_row_height(ui, row, value_width)
+            shader_grid_row_height(row)
         };
         Self {
             editable,
@@ -1032,7 +1032,7 @@ pub(super) fn is_h2_function_view(function: &FunctionView) -> bool {
         .is_some_and(|edit| matches!(edit.data, FunctionDataStorage::Halo2ByteBlock(_)))
 }
 
-pub(super) fn shader_grid_row_height(_ui: &mut Ui, row: &ShaderGridRow, _value_width: f32) -> f32 {
+pub(super) fn shader_grid_row_height(row: &ShaderGridRow) -> f32 {
     if let Some(ShaderRowEdit {
         kind: ShaderRowEditKind::Flags(options),
         ..

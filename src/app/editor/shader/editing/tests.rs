@@ -974,7 +974,7 @@ fn shader_flags_row_keeps_tag_spacing_at_larger_control_sizes() {
                     (0..count).map(|index| format!("flag {index}")).collect(),
                 ),
             });
-            let height = shader_grid_row_height(ui, &row, 300.0);
+            let height = shader_grid_row_height(&row);
             assert_eq!(height, count as f32 * FLAG_OPTION_HEIGHT + 21.0);
             let rect = egui::Rect::from_min_size(
                 ui.cursor().min + Vec2::new(0.0, 4.0),
