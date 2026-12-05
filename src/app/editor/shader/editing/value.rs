@@ -487,6 +487,44 @@ fn shader_value_text_edit(ui: &mut Ui, id: egui::Id, text: &mut String, width: f
     )
 }
 
+/// The one committing text box six shader cells share: `buffer_key`'s draft
+/// in the cell (after `value:` when `h2_prefixed`), committed on Enter or
+/// focus loss and kept as a draft commit while it differs. `make_ops` builds
+/// the function both commits run, and only runs when one is needed.
+fn draw_shader_commit_box<F>(
+    ui: &mut Ui,
+    cell: &ShaderValueCell<'_>,
+    edit: &mut FieldEditContext<'_>,
+    id: egui::Id,
+    buffer_key: &str,
+    h2_prefixed: bool,
+    make_ops: impl Fn() -> F,
+) where
+    F: Fn(&str) -> Result<DeferredOps, String> + 'static,
+{
+    let rect = cell.rect;
+    let current = cell.row_edit.current.clone();
+    let draft = edit.buffers.draft_mut(buffer_key, &current);
+    let mut commit = None;
+    shader_cell_scope(ui, rect, |ui| {
+        ui.visuals_mut().extreme_bg_color = foundation_input();
+        let resp = if h2_prefixed {
+            draw_h2_value_prefixed_text_edit(ui, id, &mut draft.text, rect.width())
+        } else {
+            shader_value_text_edit(ui, id, &mut draft.text, rect.width())
+        };
+        select_all_on_double_click(ui, &resp, &draft.text);
+        draft.note_response(&resp);
+        if shader_should_commit(ui, draft, &resp) {
+            commit = Some(make_ops()(&draft.text));
+        }
+        draft.keep_commit(|| shader_draft_commit(edit.tag_key, buffer_key, make_ops()));
+    });
+    if let Some(commit) = commit {
+        push_shader_commit(edit, commit);
+    }
+}
+
 /// The colour a cell shows: its text, and the colour used when that doesn't
 /// parse; and how it shows it: as the preview swatch, and with its label.
 #[derive(Clone, Copy)]
@@ -595,30 +633,11 @@ fn draw_shader_flags_value(
 }
 
 fn draw_shader_function_scalar_value(ui: &mut Ui, cell: &ShaderValueCell<'_>, edit: &mut FieldEditContext<'_>) {
-    let (row_edit, buffer_key) = (cell.row_edit, cell.buffer_key);
-    let current = row_edit.current.clone();
-    let text_rect = cell.rect;
-    let id = edit.widget_id(("shader_fn_scalar", buffer_key));
-    let draft = edit.buffers.draft_mut(buffer_key, &current);
-    let mut commit = None;
-    shader_cell_scope(ui, text_rect, |ui| {
-        ui.visuals_mut().extreme_bg_color = foundation_input();
-        let resp = shader_value_text_edit(ui, id, &mut draft.text, text_rect.width());
-        select_all_on_double_click(ui, &resp, &draft.text);
-        draft.note_response(&resp);
-        if shader_should_commit(ui, draft, &resp) {
-            commit = Some(function_scalar_ops(&row_edit.path, &draft.text));
-        }
-        draft.keep_commit(|| {
-            let path = row_edit.path.clone();
-            shader_draft_commit(edit.tag_key, buffer_key, move |text| {
-                function_scalar_ops(&path, text)
-            })
-        });
+    let id = edit.widget_id(("shader_fn_scalar", cell.buffer_key));
+    draw_shader_commit_box(ui, cell, edit, id, cell.buffer_key, false, || {
+        let path = cell.row_edit.path.clone();
+        move |text: &str| function_scalar_ops(&path, text)
     });
-    if let Some(commit) = commit {
-        push_shader_commit(edit, commit);
-    }
 }
 
 fn draw_shader_bitmap_ref_value(
@@ -835,30 +854,13 @@ fn draw_shader_create_function_scalar_value(
     edit: &mut FieldEditContext<'_>,
     target: &ShaderFunctionCreateTarget,
 ) {
-    let (rect, label, row_edit) = (cell.rect, cell.label, cell.row_edit);
-    let current = row_edit.current.clone();
+    let label = cell.label;
     let create_buf_key = format!("{}|create_fn_scalar:{label}", edit.tag_key);
     let id = edit.widget_id(("shader_create_fn_scalar", label));
-    let draft = edit.buffers.draft_mut(&create_buf_key, &current);
-    let mut commit = None;
-    shader_cell_scope(ui, rect, |ui| {
-        ui.visuals_mut().extreme_bg_color = foundation_input();
-        let resp = shader_value_text_edit(ui, id, &mut draft.text, rect.width());
-        select_all_on_double_click(ui, &resp, &draft.text);
-        draft.note_response(&resp);
-        if shader_should_commit(ui, draft, &resp) {
-            commit = Some(create_function_scalar_ops(target, &draft.text));
-        }
-        draft.keep_commit(|| {
-            let target = target.clone();
-            shader_draft_commit(edit.tag_key, &create_buf_key, move |text| {
-                create_function_scalar_ops(&target, text)
-            })
-        });
+    draw_shader_commit_box(ui, cell, edit, id, &create_buf_key, false, || {
+        let target = target.clone();
+        move |text: &str| create_function_scalar_ops(&target, text)
     });
-    if let Some(commit) = commit {
-        push_shader_commit(edit, commit);
-    }
 }
 
 fn draw_h2_function_color_value(
@@ -924,33 +926,11 @@ fn draw_h2_function_scalar_value(
     block_path: &str,
     legacy_data: Option<&[u8]>,
 ) {
-    let (rect, row_edit, buffer_key) = (cell.rect, cell.row_edit, cell.buffer_key);
-    let current = row_edit.current.clone();
-    let id = edit.widget_id(("h2_shader_fn_scalar", buffer_key));
-    let draft = edit.buffers.draft_mut(buffer_key, &current);
-    let mut commit = None;
-    shader_cell_scope(ui, rect, |ui| {
-        ui.visuals_mut().extreme_bg_color = foundation_input();
-        let resp = draw_h2_value_prefixed_text_edit(ui, id, &mut draft.text, rect.width());
-        select_all_on_double_click(ui, &resp, &draft.text);
-        draft.note_response(&resp);
-        if shader_should_commit(ui, draft, &resp) {
-            commit = Some(h2_function_scalar_ops(
-                block_path,
-                legacy_data,
-                &draft.text,
-            ));
-        }
-        draft.keep_commit(|| {
-            let (block_path, legacy_data) = (block_path.to_owned(), legacy_data.map(<[u8]>::to_vec));
-            shader_draft_commit(edit.tag_key, buffer_key, move |text| {
-                h2_function_scalar_ops(&block_path, legacy_data.as_deref(), text)
-            })
-        });
+    let id = edit.widget_id(("h2_shader_fn_scalar", cell.buffer_key));
+    draw_shader_commit_box(ui, cell, edit, id, cell.buffer_key, true, || {
+        let (block_path, legacy_data) = (block_path.to_owned(), legacy_data.map(<[u8]>::to_vec));
+        move |text: &str| h2_function_scalar_ops(&block_path, legacy_data.as_deref(), text)
     });
-    if let Some(commit) = commit {
-        push_shader_commit(edit, commit);
-    }
 }
 
 fn draw_h2_create_function_scalar_value(
@@ -959,30 +939,12 @@ fn draw_h2_create_function_scalar_value(
     edit: &mut FieldEditContext<'_>,
     create_op: &H2ShaderParamOp,
 ) {
-    let (rect, label, row_edit) = (cell.rect, cell.label, cell.row_edit);
-    let current = row_edit.current.clone();
-    let create_buf_key = format!("{}|{}", edit.tag_key, row_edit.path);
-    let id = edit.widget_id(("h2_shader_create_fn_scalar", label));
-    let draft = edit.buffers.draft_mut(&create_buf_key, &current);
-    let mut commit = None;
-    shader_cell_scope(ui, rect, |ui| {
-        ui.visuals_mut().extreme_bg_color = foundation_input();
-        let resp = draw_h2_value_prefixed_text_edit(ui, id, &mut draft.text, rect.width());
-        select_all_on_double_click(ui, &resp, &draft.text);
-        draft.note_response(&resp);
-        if shader_should_commit(ui, draft, &resp) {
-            commit = Some(h2_create_function_scalar_ops(create_op, &draft.text));
-        }
-        draft.keep_commit(|| {
-            let create_op = create_op.clone();
-            shader_draft_commit(edit.tag_key, &create_buf_key, move |text| {
-                h2_create_function_scalar_ops(&create_op, text)
-            })
-        });
+    let create_buf_key = format!("{}|{}", edit.tag_key, cell.row_edit.path);
+    let id = edit.widget_id(("h2_shader_create_fn_scalar", cell.label));
+    draw_shader_commit_box(ui, cell, edit, id, &create_buf_key, true, || {
+        let create_op = create_op.clone();
+        move |text: &str| h2_create_function_scalar_ops(&create_op, text)
     });
-    if let Some(commit) = commit {
-        push_shader_commit(edit, commit);
-    }
 }
 
 fn draw_shader_create_scalar_param_value(
@@ -992,54 +954,30 @@ fn draw_shader_create_scalar_param_value(
     target: CreateScalarParamTarget<'_>,
 ) {
     let CreateScalarParamTarget { parameters_block_path, parameter_name, parameter_type_index, field, seed } = target;
-    let (rect, label, row_edit) = (cell.rect, cell.label, cell.row_edit);
-    let current = row_edit.current.clone();
+    let label = cell.label;
     let create_buf_key = format!("{}|create:{label}", edit.tag_key);
     let id = edit.widget_id(("shader_create_scalar", label));
-    let draft = edit.buffers.draft_mut(&create_buf_key, &current);
-    let mut commit = None;
-    shader_cell_scope(ui, rect, |ui| {
-        ui.visuals_mut().extreme_bg_color = foundation_input();
-        let resp = shader_value_text_edit(ui, id, &mut draft.text, rect.width());
-        select_all_on_double_click(ui, &resp, &draft.text);
-        draft.note_response(&resp);
-        if shader_should_commit(ui, draft, &resp) {
-            commit = Some(create_scalar_param_ops(
+    draw_shader_commit_box(ui, cell, edit, id, &create_buf_key, false, || {
+        let (block, name, type_index, field, seed) = (
+            parameters_block_path.to_owned(),
+            parameter_name.to_owned(),
+            parameter_type_index,
+            field.to_owned(),
+            seed.to_vec(),
+        );
+        move |text: &str| {
+            create_scalar_param_ops(
                 CreateScalarParamTarget {
-                    parameters_block_path,
-                    parameter_name,
-                    parameter_type_index,
-                    field,
-                    seed,
+                    parameters_block_path: &block,
+                    parameter_name: &name,
+                    parameter_type_index: type_index,
+                    field: &field,
+                    seed: &seed,
                 },
-                &draft.text,
-            ));
+                text,
+            )
         }
-        draft.keep_commit(|| {
-            let (block, name, type_index, field, seed) = (
-                parameters_block_path.to_owned(),
-                parameter_name.to_owned(),
-                parameter_type_index,
-                field.to_owned(),
-                seed.to_vec(),
-            );
-            shader_draft_commit(edit.tag_key, &create_buf_key, move |text| {
-                create_scalar_param_ops(
-                    CreateScalarParamTarget {
-                        parameters_block_path: &block,
-                        parameter_name: &name,
-                        parameter_type_index: type_index,
-                        field: &field,
-                        seed: &seed,
-                    },
-                    text,
-                )
-            })
-        });
     });
-    if let Some(commit) = commit {
-        push_shader_commit(edit, commit);
-    }
 }
 
 /// Where a typed value creates a Halo 2 template-backed parameter: the
@@ -1059,41 +997,18 @@ fn draw_h2_create_template_value(
     parameter: H2TemplateParameter<'_>,
 ) {
     let H2TemplateParameter { parameters_block_path, parameter_name, parameter_type_index, field } = parameter;
-    let (rect, label, row_edit) = (cell.rect, cell.label, cell.row_edit);
-    let current = row_edit.current.clone();
+    let label = cell.label;
     let create_buf_key = format!("{}|h2_create:{label}", edit.tag_key);
     let id = edit.widget_id(("h2_shader_create_value", label));
-    let draft = edit.buffers.draft_mut(&create_buf_key, &current);
-    let mut commit = None;
-    shader_cell_scope(ui, rect, |ui| {
-        ui.visuals_mut().extreme_bg_color = foundation_input();
-        let resp = draw_h2_value_prefixed_text_edit(ui, id, &mut draft.text, rect.width());
-        select_all_on_double_click(ui, &resp, &draft.text);
-        draft.note_response(&resp);
-        if shader_should_commit(ui, draft, &resp) {
-            commit = Some(h2_create_template_value_ops(
-                parameters_block_path,
-                parameter_name,
-                parameter_type_index,
-                field,
-                &draft.text,
-            ));
-        }
-        draft.keep_commit(|| {
-            let (block, name, type_index, field) = (
-                parameters_block_path.to_owned(),
-                parameter_name.to_owned(),
-                parameter_type_index,
-                field.to_owned(),
-            );
-            shader_draft_commit(edit.tag_key, &create_buf_key, move |text| {
-                h2_create_template_value_ops(&block, &name, type_index, &field, text)
-            })
-        });
+    draw_shader_commit_box(ui, cell, edit, id, &create_buf_key, true, || {
+        let (block, name, type_index, field) = (
+            parameters_block_path.to_owned(),
+            parameter_name.to_owned(),
+            parameter_type_index,
+            field.to_owned(),
+        );
+        move |text: &str| h2_create_template_value_ops(&block, &name, type_index, &field, text)
     });
-    if let Some(commit) = commit {
-        push_shader_commit(edit, commit);
-    }
 }
 
 fn draw_h2_create_template_color_value(
