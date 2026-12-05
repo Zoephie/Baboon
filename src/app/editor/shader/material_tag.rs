@@ -41,7 +41,7 @@ fn function_type_index(kind: MaterialFunctionType) -> i32 {
 
 /// One parameter of a material or its shader, read with its element index.
 struct Parameter {
-    index: usize,
+    /// blam-tags' reading of the element, its block index included.
     parsed: blam_tags::material::MaterialParameter,
     /// `display name` and `display group`: the shader's labels for it. Empty
     /// on a material's own copies. (Its `display help text` and display
@@ -58,27 +58,21 @@ fn display_text(element: &TagStruct<'_>, field: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The `material parameters` of `root`, with their element indices, as
-/// `parsed` (blam-tags' reading of the same block) has them. blam-tags
-/// leaves out an element whose `parameter type` it can't read, so the same
-/// test pairs the rest with their indices.
+/// The `material parameters` of `root` that blam-tags read (`parsed`), each
+/// with its element's display labels.
 fn read_parameters(root: &TagStruct<'_>, parsed: Vec<blam_tags::material::MaterialParameter>) -> Vec<Parameter> {
     let Some(block) = root.field(PARAMETERS).and_then(|field| field.as_block()) else {
         return Vec::new();
     };
-    let readable = block.iter().enumerate().filter(|(_, element)| {
-        element
-            .read_int_any("parameter type")
-            .and_then(|kind| usize::try_from(kind).ok())
-            .is_some_and(|kind| kind < MaterialParameterType::ALL.len())
-    });
-    readable
-        .zip(parsed)
-        .map(|((index, element), parsed)| Parameter {
-            index,
-            parsed,
-            display_name: display_text(&element, "display name"),
-            display_group: display_text(&element, "display group"),
+    parsed
+        .into_iter()
+        .filter_map(|parsed| {
+            let element = block.element(parsed.index)?;
+            Some(Parameter {
+                display_name: display_text(&element, "display name"),
+                display_group: display_text(&element, "display group"),
+                parsed,
+            })
         })
         .collect()
 }
@@ -193,7 +187,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
                 rows,
                 delete: BlockOp {
                     path: PARAMETERS.to_owned(),
-                    kind: BlockOpKind::Delete(own.index),
+                    kind: BlockOpKind::Delete(own.parsed.index),
                 },
             }
         })
@@ -357,7 +351,7 @@ fn function_target(
 ) -> ShaderFunctionCreateTarget {
     match own {
         Some(own) => ShaderFunctionCreateTarget::ExistingParameter {
-            animated_block_path: format!("{PARAMETERS}[{}]/function parameters", own.index),
+            animated_block_path: format!("{PARAMETERS}[{}]/function parameters", own.parsed.index),
             output_type_index: function_type_index(kind),
         },
         None => ShaderFunctionCreateTarget::NewParameter {
@@ -428,7 +422,7 @@ fn parameter_rows(parameter: &Parameter, own: Option<&Parameter>) -> Vec<ShaderG
             let Some(curve) = function.function.clone() else {
                 continue;
             };
-            let view = function_view(function, curve, function_paths(own.index, index));
+            let view = function_view(function, curve, function_paths(own.parsed.index, index));
             rows.push(shader_function_grid_row(
                 format!("{label} {}", function_kind_label(function.kind)),
                 view,
@@ -493,7 +487,7 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
     );
     scale_u.is_overridden = holds;
     scale_u.edit = editable.then(|| ShaderRowEdit {
-        path: field_path(own.index, "real"),
+        path: field_path(own.parsed.index, "real"),
         current: format_shader_float(own.parsed.real),
         kind: ShaderRowEditKind::Scalar,
     });
@@ -501,7 +495,7 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
     // never deletes the override with its bitmap and functions (Foundation
     // has no per-field clear that removes an element).
     scale_u.field_reset = editable.then(|| PendingFieldEdit {
-        path: field_path(own.index, "real"),
+        path: field_path(own.parsed.index, "real"),
         input: exact_shader_float(parameter.parsed.real),
     });
     let mut rest = shader_plain_value_row(
@@ -513,12 +507,12 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
     rest.is_overridden = holds;
     // A text box: the field parser reads the three components.
     rest.edit = editable.then(|| ShaderRowEdit {
-        path: field_path(own.index, "vector"),
+        path: field_path(own.parsed.index, "vector"),
         current: transform_vector_text(own.parsed.vector),
         kind: ShaderRowEditKind::Text,
     });
     rest.field_reset = editable.then(|| PendingFieldEdit {
-        path: field_path(own.index, "vector"),
+        path: field_path(own.parsed.index, "vector"),
         input: parameter.parsed.vector.map(exact_shader_float).join(", "),
     });
     [scale_u, rest]
@@ -539,7 +533,7 @@ fn value_row(
             own.parsed.functions.iter().enumerate().find(|(_, function)| function.kind == kind)
         && let Some(curve) = function.function.clone()
     {
-        return function_value_row(label, default, own.index, index, function, &curve);
+        return function_value_row(label, default, own.parsed.index, index, function, &curve);
     }
     match default.kind {
         MaterialParameterType::Real => {
@@ -554,7 +548,7 @@ fn value_row(
             row.is_overridden = own.is_some();
             row.edit = Some(match own {
                 Some(own) => ShaderRowEdit {
-                    path: field_path(own.index, "real"),
+                    path: field_path(own.parsed.index, "real"),
                     current: format_shader_float(current),
                     kind: ShaderRowEditKind::Scalar,
                 },
@@ -592,7 +586,7 @@ fn value_row(
             row.is_overridden = own.is_some();
             row.edit = Some(match own {
                 Some(own) => ShaderRowEdit {
-                    path: field_path(own.index, "int/bool"),
+                    path: field_path(own.parsed.index, "int/bool"),
                     current: current.to_string(),
                     kind: ShaderRowEditKind::Int,
                 },
@@ -620,7 +614,7 @@ fn value_row(
             );
             row.is_overridden = own.is_some();
             row.edit = Some(ShaderRowEdit {
-                path: own.map(|own| field_path(own.index, "int/bool")).unwrap_or_default(),
+                path: own.map(|own| field_path(own.parsed.index, "int/bool")).unwrap_or_default(),
                 current: current.to_string(),
                 kind: ShaderRowEditKind::Bool {
                     create: own.is_none().then(|| create_target(parameter, "int/bool")),
@@ -644,7 +638,7 @@ fn value_row(
             );
             row.is_overridden = own.is_some();
             row.edit = Some(ShaderRowEdit {
-                path: own.map(|own| field_path(own.index, "bitmap")).unwrap_or_default(),
+                path: own.map(|own| field_path(own.parsed.index, "bitmap")).unwrap_or_default(),
                 // With its extension, as the render method grid's bitmap rows
                 // write it: a bare path is not a reference the applier takes.
                 current: reference_input(
@@ -696,7 +690,7 @@ fn value_row(
                 function: None,
                 edit: Some(match own {
                     Some(own) => ShaderRowEdit {
-                        path: field_path(own.index, "color"),
+                        path: field_path(own.parsed.index, "color"),
                         current: current_text,
                         kind: ShaderRowEditKind::ColorField { argb: true },
                     },
@@ -918,8 +912,8 @@ mod tests {
 
     fn bitmap_parameter(index: usize, real: f32, vector: [f32; 3]) -> Parameter {
         Parameter {
-            index,
             parsed: blam_tags::material::MaterialParameter {
+                index,
                 name: "base_map".to_owned(),
                 kind: MaterialParameterType::Bitmap,
                 bitmap: None,
