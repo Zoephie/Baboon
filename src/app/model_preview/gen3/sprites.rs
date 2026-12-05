@@ -10,7 +10,7 @@ use eframe::glow::{self, HasContext as _};
 use crate::app::effects::EffectOnsets;
 use super::effects::flares::Gen3FlareFrame;
 use super::super::particles::{ParticleDraw, ParticleLight, ParticleMaps};
-use super::super::common::sprite_gl::{SpriteGl, draw_flare_sprites, sprite_occlusion};
+use super::super::common::sprite_gl::{SpriteGl, draw_flare_sprites, sprite_occlusion_late};
 use super::super::common::sprites::{
     ParticleTargets, advance_sprite_simulations, begin_flares, draw_antennas, draw_particle_system,
     draw_sprite_quad,
@@ -609,6 +609,10 @@ impl SpritePass<'_> {
         );
         let pixels =
             |center: [f32; 3], half: [f32; 2]| sprite_pixels(camera, viewport, center, half);
+        // SAFETY: the context is current, and nothing binds a query buffer.
+        uploaded
+            .flare_occlusion
+            .begin_frame(&mut unsafe { super::super::gl::occlusion::GlQueries::new(gl) });
         for (index, at) in frame.preview.gen3.flares.iter().enumerate() {
             if !frame
                 .shown
@@ -643,7 +647,16 @@ impl SpritePass<'_> {
             let occlusion =
                 match at.occlusion_patch(flare_at, &pixels) {
                     None => Some(1.0),
-                    Some(patch) => unsafe { sprite_occlusion(gl, flares, camera, view, &patch) },
+                    Some(patch) => unsafe {
+                        sprite_occlusion_late(
+                            gl,
+                            &mut uploaded.flare_occlusion,
+                            index,
+                            camera,
+                            view,
+                            &patch,
+                        )
+                    },
                 };
             let Some(occlusion) = occlusion else {
                 continue;

@@ -89,6 +89,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
             };
             inspect::face_under_cached(ui, response.id.with("inspect"), data.mesh_id, pick)
         });
+    let repaint = ui.ctx().clone();
     painter.add(egui::PaintCallback {
         rect,
         callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
@@ -96,6 +97,12 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
                 super::renderer::paint_snapshot(painter, request);
             }
             paint_model_gl(&info, painter, &frame);
+            // A flare's occlusion comes back a frame late, as the games read
+            // it: the pane paints on demand, so it asks for the frame that
+            // brings the result in, until the result settles.
+            if super::gl::occlusion::take_owed() {
+                repaint.request_repaint_after(std::time::Duration::from_millis(16));
+            }
         })),
     });
     painter.rect_stroke(

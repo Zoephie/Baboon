@@ -85,14 +85,20 @@ fn corner_scale(center_w: f32, corner_w: f32) -> f32 {
     center_w / corner_w.max(super::camera::PERSPECTIVE_NEAR_FRACTION)
 }
 
-/// How much of `patch` the model leaves showing, if any of it is on screen.
-pub(in crate::app::model_preview) unsafe fn sprite_occlusion(
+/// `patch` drawn into the depth buffer under `queries`, the samples past the
+/// depth and then all of them, each query handed to `ended` once it ends.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
+unsafe fn draw_occlusion_patch(
     gl: &glow::Context,
-    flares: &SpriteGl,
     camera: &ModelGpuCamera,
     view: &common::view::ViewFrame,
     patch: &crate::app::model_preview::common::flares::FlareSprite,
-) -> Option<f32> {
+    queries: [glow::NativeQuery; 2],
+    mut ended: impl FnMut(usize, glow::NativeQuery),
+) {
     unsafe {
         let vertices = sprite_quad(camera, view, patch);
         gl.buffer_data_u8_slice(
@@ -102,20 +108,71 @@ pub(in crate::app::model_preview) unsafe fn sprite_occlusion(
         );
         gl.enable(glow::DEPTH_TEST);
         gl.color_mask(false, false, false, false);
-        let mut samples = [0.0; 2];
-        for (sample, (query, compare)) in samples.iter_mut().zip([
-            (flares.queries[0], glow::LEQUAL),
-            (flares.queries[1], glow::ALWAYS),
-        ]) {
+        for (index, (query, compare)) in queries
+            .into_iter()
+            .zip([glow::LEQUAL, glow::ALWAYS])
+            .enumerate()
+        {
             gl.depth_func(compare);
             gl.begin_query(glow::SAMPLES_PASSED, query);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             gl.end_query(glow::SAMPLES_PASSED);
-            *sample = super::super::gl::query::samples_passed(gl, query) as f32;
+            ended(index, query);
         }
         gl.disable(glow::DEPTH_TEST);
         gl.color_mask(true, true, true, false);
-        (samples[1] > 0.0).then(|| samples[0] / samples[1])
+    }
+}
+
+/// How much of `patch` the model leaves showing, if any of it is on screen,
+/// each count waited for as its query ends: Halo CE's and Halo 2's flares.
+///
+/// # Safety
+///
+/// The context must be current on this thread, and the GL names used made in it.
+pub(in crate::app::model_preview) unsafe fn sprite_occlusion(
+    gl: &glow::Context,
+    flares: &SpriteGl,
+    camera: &ModelGpuCamera,
+    view: &common::view::ViewFrame,
+    patch: &crate::app::model_preview::common::flares::FlareSprite,
+) -> Option<f32> {
+    let mut samples = [0.0; 2];
+    unsafe {
+        draw_occlusion_patch(gl, camera, view, patch, flares.queries, |index, query| {
+            samples[index] = super::super::gl::query::samples_passed(gl, query) as f32;
+        });
+    }
+    (samples[1] > 0.0).then(|| samples[0] / samples[1])
+}
+
+/// [`sprite_occlusion`] read as Halo 3, ODST and Reach read it, a frame or
+/// more late (see `gl::occlusion`): flare `key`'s patch drawn under its own
+/// queries unless they are still out, and the share its last result showed;
+/// 0 before the first, none when that result saw none of the patch.
+///
+/// # Safety
+///
+/// The context must be current on this thread, the GL names used made in it,
+/// and no buffer bound to `GL_QUERY_BUFFER`.
+pub(in crate::app::model_preview) unsafe fn sprite_occlusion_late(
+    gl: &glow::Context,
+    queries: &mut super::super::gl::occlusion::OcclusionQueries<glow::NativeQuery>,
+    key: usize,
+    camera: &ModelGpuCamera,
+    view: &common::view::ViewFrame,
+    patch: &crate::app::model_preview::common::flares::FlareSprite,
+) -> Option<f32> {
+    unsafe {
+        let mut backend = super::super::gl::occlusion::GlQueries::new(gl);
+        let counts = queries.sample(&mut backend, key, 2, |made| {
+            draw_occlusion_patch(gl, camera, view, patch, [made[0], made[1]], |_, _| {});
+        });
+        match counts {
+            None => Some(0.0),
+            Some(&[passed, total]) => (total > 0).then(|| passed as f32 / total as f32),
+            Some(_) => None,
+        }
     }
 }
 
