@@ -394,6 +394,7 @@ impl Baboon {
     pub(in crate::app) fn refresh_favorite_entries_for(&mut self, kit: usize) {
         self.refresh_recent_entries_for(kit);
         self.model.kits[kit].active_favorite_entries.clear();
+        self.model.kits[kit].note_favorite_entries_changed();
         std::sync::Arc::make_mut(&mut self.model.kits[kit].active_favorite_folders).clear();
         let Some(root) = self.model.loaded_tags_root_for(kit) else {
             return;
@@ -419,6 +420,7 @@ impl Baboon {
                 self.model.kits[kit].active_favorite_entries.push(entry);
             }
         }
+        self.model.kits[kit].note_favorite_entries_changed();
         let mut missing_folders = Vec::new();
         for relative_path in saved_folders {
             if root.join(&relative_path).is_dir() {
@@ -484,12 +486,14 @@ impl Baboon {
             kit.tags.remove(position);
             self.model.kits[self.model.active].active_favorite_entries
                 .retain(|favorite| favorite.key != entry.key);
+            self.model.kits[self.model.active].note_favorite_entries_changed();
             self.model.drop_empty_favorites(index);
             self.model.info(format!("Removed {} from Favorites", entry.display_path));
         } else {
             kit.tags.push(relative_path);
             self.model.kits[self.model.active].active_favorite_entries
                 .push(entry.clone());
+            self.model.kits[self.model.active].note_favorite_entries_changed();
             self.model.info(format!("Added {} to Favorites", entry.display_path));
         }
     }

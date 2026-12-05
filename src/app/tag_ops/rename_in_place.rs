@@ -1475,6 +1475,7 @@ mod tests {
             // Re-derived by the caller once the source entries have moved, because
             // it needs the tag's new `display_path` and this function only has keys.
             active_favorite_entries: _,
+            favorite_keys: _,
             active_favorite_folders: _,
 
             // Not addressed by a tag key at all.
