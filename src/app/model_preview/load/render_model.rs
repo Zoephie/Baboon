@@ -1,7 +1,7 @@
 //! Render models and particle models as preview geometry.
 
 use super::super::{
-    HashMap, ModelPreviewData, ModelPreviewLayer, RenderModel, RenderModelPreview,
+    BatchSortPosition, HashMap, ModelPreviewData, ModelPreviewLayer, RenderModel, RenderModelPreview,
     RenderModelPreviewBatch, RenderModelPreviewMarker, RenderModelPreviewMaterial,
     RenderModelPreviewNode, RenderModelPreviewRegion, RenderModelPreviewVertex, TagEntry, TagFile,
     TagSource, common, is_object_family_group, load_referenced_tag_from_source, model_preview_data,
@@ -188,12 +188,21 @@ pub(in crate::app::model_preview) fn build_render_preview_at(
         &render_model,
         &render_meshes,
         PartRule::of_tag(render_tag),
+        &PartSort::of_tag(render_tag, &render_meshes),
     );
     preview.detail_levels = detail_levels;
     super::games::finish_render_preview(generation, render_tag, &mut preview);
     super::games::read_render_prt(render_tag, &render_model, &render_meshes, &mut preview);
     append_model_errors(render_tag, &mut preview, ModelPreviewLayer::Render);
     Ok(preview)
+}
+
+/// Whether a render model is Halo 3's or ODST's: of the generation that
+/// shares their geometry, the one whose parts carry no `specialized render`
+/// (see [`parts_have_specialized_render`]).
+fn is_halo3_or_odst(render_tag: &TagFile) -> bool {
+    blam_tags::game::Game::of(render_tag) == blam_tags::game::Game::Halo3
+        && !parts_have_specialized_render(render_tag)
 }
 
 /// Whether the tag's mesh parts carry a `specialized render` field, as
@@ -246,11 +255,13 @@ impl PartRule {
     /// Reach drops the part-type test. Their parts are the ones carrying
     /// that field, so a tag whose parts have it keeps every part drawn.
     pub(in crate::app::model_preview) fn of_tag(render_tag: &TagFile) -> Self {
-        let generation = blam_tags::game::Game::of(render_tag);
-        if generation == blam_tags::game::Game::Halo3 && parts_have_specialized_render(render_tag) {
-            return Self::Every;
+        if is_halo3_or_odst(render_tag) {
+            return Self::Renderable;
         }
-        Self::of(generation)
+        match blam_tags::game::Game::of(render_tag) {
+            blam_tags::game::Game::Halo3 => Self::Every,
+            generation => Self::of(generation),
+        }
     }
 
     fn draws(
@@ -279,14 +290,129 @@ pub(in crate::app::model_preview) fn part_draws(
             .is_some_and(|material| !material.shader_path.trim().is_empty())
 }
 
+/// Where a render model's parts sort among the transparents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app::model_preview) enum PartSort {
+    /// Nowhere of their own: the sort measures each batch where it is posed.
+    /// Reach's, Halo 4's, H2A's and Halo 2's, whose rules are not carried.
+    /// Reach's is Halo 3's (`add_transparent_mesh_part` X360 0x82742f80, its
+    /// caller's origin choice and `render_model_build_skinning` 0x83046d20
+    /// match Ares), but a render model tag alone does not tell Reach from
+    /// Halo 4, whose `add_transparent_mesh_part` (X360 0x83b211b0) also adds
+    /// its material's transparent sort offset.
+    Unsorted,
+    /// At the engine's sorting position, on its first node: Halo CE's part
+    /// centroid, and whatever the Campaign Evolved reconstruction carries.
+    Authored,
+    /// Halo 3's and ODST's (`c_object_renderer::submit_object_mesh_parts`
+    /// and `add_transparent_mesh_part`, Ares `render/render_objects.cpp`
+    /// 541-551 and 661-700): the part's positioning point, or the origin when
+    /// it has none or its mesh sorts by region index, through its region's
+    /// first skinning matrix, taken `region_index * 0.1` farther. ODST's
+    /// (atlas_tag_test 0x140976760 and its caller 0x14097a460) is the same.
+    /// By mesh, the node that matrix poses ([`region_first_node`]).
+    Region(Vec<usize>),
+}
+
+impl PartSort {
+    /// How `render_tag`'s game sorts its parts; `meshes` are its derived
+    /// meshes, in the tag's order.
+    pub(in crate::app::model_preview) fn of_tag(render_tag: &TagFile, meshes: &[RenderMesh]) -> Self {
+        if blam_tags::game::Game::of(render_tag) == blam_tags::game::Game::Halo1 {
+            return Self::Authored;
+        }
+        if !is_halo3_or_odst(render_tag) {
+            return Self::Unsorted;
+        }
+        let node_maps = render_tag
+            .root()
+            .field("render geometry")
+            .and_then(|field| field.as_struct())
+            .and_then(|geometry| geometry.field("per mesh node map"))
+            .and_then(|field| field.as_block());
+        let has_node_maps = node_maps.as_ref().is_some_and(|maps| maps.len() > 0);
+        let first_mapped = |mesh: usize| -> Option<u8> {
+            let map = node_maps.as_ref()?.element(mesh)?;
+            let nodes = map.field("node map")?.as_block()?;
+            let first = nodes.element(0)?;
+            first.read_int_any("node index").map(|node| node as u8)
+        };
+        Self::Region(
+            meshes
+                .iter()
+                .enumerate()
+                .map(|(index, mesh)| {
+                    region_first_node(has_node_maps, first_mapped(index), mesh.rigid_node_index)
+                })
+                .collect(),
+        )
+    }
+
+    /// How the parts of mesh `mesh_index`, in region `region_index`, sort.
+    fn of_mesh(&self, region_index: usize, mesh_index: usize) -> MeshSort {
+        match self {
+            Self::Unsorted => MeshSort::Unsorted,
+            Self::Authored => MeshSort::Authored,
+            Self::Region(nodes) => MeshSort::Region {
+                region_index,
+                node: nodes.get(mesh_index).copied().unwrap_or(0),
+            },
+        }
+    }
+}
+
+/// The node whose skinning matrix comes first in a mesh's region, as Halo
+/// 3's `render_model_build_skinning` lays them out (Ares
+/// `models/model_skinning.cpp:196-237`): the mesh's first node-map entry when
+/// the geometry has node maps at all, else its rigid node, else node 0 (the
+/// skeleton's own matrices, from the first). A mesh with an empty map in
+/// geometry that has them takes node 0.
+fn region_first_node(has_node_maps: bool, first_mapped: Option<u8>, rigid: Option<i16>) -> usize {
+    if has_node_maps {
+        return first_mapped.map_or(0, usize::from);
+    }
+    rigid.and_then(|node| usize::try_from(node).ok()).unwrap_or(0)
+}
+
+/// [`PartSort`] for one mesh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MeshSort {
+    Unsorted,
+    Authored,
+    Region { region_index: usize, node: usize },
+}
+
+impl MeshSort {
+    /// Where `part`, of `mesh`, sorts.
+    fn part(self, mesh: &RenderMesh, part: &blam_tags::render_model::RenderMeshPart) -> Option<BatchSortPosition> {
+        match self {
+            Self::Unsorted => None,
+            Self::Authored => part.sort_position.map(|at| BatchSortPosition {
+                point: point3_to_array(at.position),
+                node: usize::from(at.node_indices[0]),
+                farther: 0.0,
+            }),
+            Self::Region { region_index, node } => Some(BatchSortPosition {
+                point: part
+                    .sort_position
+                    .filter(|_| !mesh.use_region_index_for_sorting)
+                    .map_or([0.0; 3], |at| point3_to_array(at.position)),
+                node,
+                farther: region_index as f32 * 0.1,
+            }),
+        }
+    }
+}
+
 /// Build flat preview geometry with draw batches grouped by region and
 /// permutation. Ported from blam-tags so the GUI owns its preview type; the
 /// render meshes are derived separately via `RenderModel::derive_render_meshes`.
-/// `rule` says which parts draw.
+/// `rule` says which parts draw, and `sort` where they sort.
 pub(in crate::app::model_preview) fn render_model_to_preview(
     model: &RenderModel,
     render_meshes: &[RenderMesh],
     rule: PartRule,
+    sort: &PartSort,
 ) -> RenderModelPreview {
     let node_world = preview_node_world_transforms(&model.nodes);
     let mut preview = RenderModelPreview {
@@ -320,10 +446,10 @@ pub(in crate::app::model_preview) fn render_model_to_preview(
         ..empty_preview()
     };
 
-    for (region, permutation, mesh_index) in preview_mesh_order(model, render_meshes.len()) {
+    for (region_index, permutation, mesh_index) in preview_mesh_order(model, render_meshes.len()) {
         let (region, permutation) = (
-            &model.regions[region],
-            &model.regions[region].permutations[permutation],
+            &model.regions[region_index],
+            &model.regions[region_index].permutations[permutation],
         );
         append_render_mesh_to_preview(
             &mut preview,
@@ -331,6 +457,7 @@ pub(in crate::app::model_preview) fn render_model_to_preview(
             &region.name,
             &permutation.name,
             rule,
+            sort.of_mesh(region_index, mesh_index),
         );
     }
 
@@ -554,6 +681,7 @@ fn append_render_mesh_to_preview(
     region_name: &str,
     permutation_name: &str,
     rule: PartRule,
+    sort: MeshSort,
 ) {
     let vertices = mesh.vertices.iter().map(|vertex| RenderModelPreviewVertex {
         position: point3_to_array(vertex.position),
@@ -598,12 +726,7 @@ fn append_render_mesh_to_preview(
         };
         let index_count = index_end - index_start;
         if index_count > 0 {
-            let sort_position = part.sort_position.map(|at| {
-                (
-                    point3_to_array(at.position),
-                    usize::from(at.node_indices[0]),
-                )
-            });
+            let sort_position = sort.part(mesh, part);
             preview.batches.push(RenderModelPreviewBatch {
                 region_name: region_name.to_owned(),
                 permutation_name: permutation_name.to_owned(),
@@ -782,7 +905,7 @@ mod tests {
         };
         let mut preview = empty_preview();
 
-        append_render_mesh_to_preview(&mut preview, &mesh, "body", "default", PartRule::Every);
+        append_render_mesh_to_preview(&mut preview, &mesh, "body", "default", PartRule::Every, MeshSort::Unsorted);
 
         assert_eq!(preview.vertices.len(), 4);
         assert_eq!(preview.indices, vec![0, 1, 2, 0, 2, 3]);
@@ -801,6 +924,88 @@ mod tests {
             ),
             (3, 3)
         );
+    }
+
+    /// WP16a-S2-04: Halo 3 sorts a transparent part by its positioning point
+    /// through its region's first skinning matrix, a tenth farther per region
+    /// (Ares `render/render_objects.cpp` 541-551, 661-700); the point is the
+    /// origin when the part has none or its mesh sorts by region index.
+    #[test]
+    fn halo_3_parts_sort_by_their_positioning_point_on_the_regions_first_node() {
+        let vertex = |x, y| RenderVertex {
+            position: RealPoint3d { x, y, z: 0.0 },
+            texcoord: RealPoint2d { x, y },
+            normal: RealVector3d { i: 0.0, j: 0.0, k: 1.0 },
+            tangent: RealVector3d::ZERO,
+            binormal: RealVector3d::ZERO,
+            node_indices: [0; 4],
+            node_weights: [0.0; 4],
+            lightmap_texcoord: RealPoint2d { x: 0.0, y: 0.0 },
+            vert_color: RealVector3d::ZERO,
+        };
+        let positioned = blam_tags::render_model::SortingPosition {
+            position: RealPoint3d { x: 1.0, y: 2.0, z: 3.0 },
+            plane: Default::default(),
+            radius: 0.0,
+            node_indices: [7, 0, 0, 0],
+            node_weights: [1.0, 0.0, 0.0],
+        };
+        let part = |index_start, sort_position: Option<blam_tags::render_model::SortingPosition>| RenderMeshPart {
+            material_index: 0,
+            index_start,
+            index_count: 3,
+            part_type: GeometryPartType::Transparent,
+            transparent_sorting_index: if sort_position.is_some() { 0 } else { -1 },
+            sort_position,
+        };
+        let mesh = |by_region| {
+            let mut mesh = RenderMesh::new(
+                vec![vertex(0.0, 0.0), vertex(1.0, 0.0), vertex(1.0, 1.0)],
+                vec![0, 1, 2, 0, 1, 2],
+                vec![part(0, Some(positioned)), part(3, None)],
+                None,
+            );
+            mesh.use_region_index_for_sorting = by_region;
+            mesh
+        };
+        let sorts = |mesh: &RenderMesh, sort| {
+            let mut preview = empty_preview();
+            append_render_mesh_to_preview(&mut preview, mesh, "body", "default", PartRule::Every, sort);
+            preview.batches.iter().map(|batch| batch.sort_position).collect::<Vec<_>>()
+        };
+        let at = |point, node, farther| Some(BatchSortPosition { point, node, farther });
+        let region = MeshSort::Region { region_index: 2, node: 5 };
+        assert_eq!(
+            sorts(&mesh(false), region),
+            [at([1.0, 2.0, 3.0], 5, 0.2), at([0.0; 3], 5, 0.2)],
+            "the positioning point, or the origin, on the region's node and not the point's own"
+        );
+        assert_eq!(
+            sorts(&mesh(true), region),
+            [at([0.0; 3], 5, 0.2), at([0.0; 3], 5, 0.2)],
+            "a mesh that sorts by region index sorts every part from the origin"
+        );
+        assert_eq!(
+            sorts(&mesh(false), MeshSort::Authored),
+            [at([1.0, 2.0, 3.0], 7, 0.0), None],
+            "Halo CE keeps its centroid on its own node"
+        );
+        assert_eq!(sorts(&mesh(false), MeshSort::Unsorted), [None, None]);
+        assert_eq!(
+            PartSort::Region(vec![4, 9]).of_mesh(3, 1),
+            MeshSort::Region { region_index: 3, node: 9 }
+        );
+    }
+
+    /// The node a Halo 3 region's first skinning matrix poses: the mesh's
+    /// first node-map entry once the geometry has node maps, whatever its
+    /// rigid node; else its rigid node; else node 0.
+    #[test]
+    fn a_halo_3_regions_first_matrix_is_its_first_mapped_node_else_its_rigid_node() {
+        assert_eq!(region_first_node(true, Some(12), Some(3)), 12);
+        assert_eq!(region_first_node(true, None, Some(3)), 0);
+        assert_eq!(region_first_node(false, Some(12), Some(3)), 3);
+        assert_eq!(region_first_node(false, None, None), 0);
     }
 
     #[test]

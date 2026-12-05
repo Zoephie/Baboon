@@ -103,7 +103,7 @@ use animation::{
 use ce::frame::object_states;
 use data::{MODEL_ERROR_FALLBACK_COLOR, NEXT_MODEL_GEOMETRY_ID, model_preview_data};
 pub(in crate::app) use data::{
-    BatchOutline, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewData, ModelPreviewLayer,
+    BatchOutline, BatchSortPosition, ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewData, ModelPreviewLayer,
     ModelVariantPreview, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMarker,
     RenderModelPreviewMaterial, RenderModelPreviewNode, RenderModelPreviewRegion,
     RenderModelPreviewVertex,

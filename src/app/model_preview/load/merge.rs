@@ -234,9 +234,10 @@ pub(in crate::app::model_preview) fn merge_attached(
         batch.material_index = batch.material_index.saturating_add(material_base);
         batch.region_name = label(&batch.region_name);
         // Moved and bound as its vertices are.
-        batch.sort_position = batch
-            .sort_position
-            .map(|(point, _)| (attach_point(&parent, &child, point), node));
+        if let Some(sort) = &mut batch.sort_position {
+            sort.point = attach_point(&parent, &child, sort.point);
+            sort.node = node;
+        }
         preview.batches.push(batch);
     }
     for mut region in other.regions {

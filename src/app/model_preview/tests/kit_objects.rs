@@ -532,7 +532,9 @@ fn a_halo_3_light_alone_counts_as_an_effect() {
 
 /// A Halo CE part sorts from its centroid on the node tool's postprocess
 /// gives it, the one its vertices weigh most: tags on disk say node 0 for
-/// every part. The later games' batches carry no sort position.
+/// every part. Halo 3's render model parts sort from their positioning
+/// point on their region's first node, a tenth farther per region
+/// (WP16a-S2-04); Reach's carry no sort position.
 #[test]
 fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
     // Each game's half runs with its own kit, so one kit set still tests it.
@@ -542,11 +544,39 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
     if let Some(h3) = kit_root(GameId::Halo3) {
         let chief = "objects\\characters\\masterchief\\masterchief";
         let data = kit_preview(&h3, GameId::Halo3, chief, "biped", *b"bipd");
+        let render: Vec<_> = data
+            .preview
+            .batches
+            .iter()
+            .filter(|batch| batch.layer == ModelPreviewLayer::Render)
+            .collect();
+        assert!(!render.is_empty());
+        for batch in &render {
+            let sort = batch
+                .sort_position
+                .expect("every Halo 3 render model part knows where it sorts");
+            assert!(sort.point.iter().all(|axis| axis.is_finite()));
+            let regions = sort.farther / 0.1;
+            assert!(
+                regions >= 0.0 && (regions - regions.round()).abs() < 1e-3,
+                "a tenth farther per region: {}",
+                sort.farther
+            );
+        }
+        assert!(
+            render.iter().any(|batch| batch.sort_position.is_some_and(|sort| sort.farther > 0.0)),
+            "the chief has parts past his first region"
+        );
+    }
+    if let Some(reach) = kit_root(GameId::HaloReach) {
+        let warthog = "objects\\vehicles\\human\\warthog\\warthog";
+        let data = kit_preview(&reach, GameId::HaloReach, warthog, "vehicle", *b"vehi");
         assert!(
             data.preview
                 .batches
                 .iter()
-                .all(|batch| batch.sort_position.is_none())
+                .all(|batch| batch.sort_position.is_none()),
+            "Reach's own rule is not carried"
         );
     }
 }
@@ -566,9 +596,10 @@ fn halo_ce_parts_sort_from_their_heaviest_node(ce: &std::path::Path) {
         .iter()
         .filter(|batch| batch.layer == ModelPreviewLayer::Render)
     {
-        let (point, node) = batch
+        let super::super::BatchSortPosition { point, node, farther } = batch
             .sort_position
             .expect("every CE part knows where it sorts");
+        assert_eq!(farther, 0.0, "Halo CE takes no region offset");
         let start = batch.index_start as usize;
         let indices = &preview.indices[start..start + batch.index_count as usize];
         // As the postprocess weighs a part: each of its vertices once (its
