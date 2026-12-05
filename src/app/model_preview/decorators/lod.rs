@@ -8,6 +8,7 @@
 //! come from their 360 tag builds, checked against MCC's `reach_tag_test` and
 //! `halo4_tag_test`. See `docs/decorator-preview-plan.md`.
 
+use crate::app::model_preview::common::math::{length, minus};
 use super::Placement;
 use crate::core::game::GameId;
 use eframe::glow;
@@ -200,11 +201,7 @@ pub(crate) fn blocks(placements: &[Placement], size: f32) -> (Vec<usize>, Vec<Bl
         .into_iter()
         .map(|(low, high)| {
             let center = std::array::from_fn(|axis| (low[axis] + high[axis]) * 0.5);
-            let radius = (0..3)
-                .map(|axis| (high[axis] - low[axis]) * 0.5)
-                .map(|half| half * half)
-                .sum::<f32>()
-                .sqrt();
+            let radius = length(std::array::from_fn(|axis| (high[axis] - low[axis]) * 0.5));
             Block { center, radius }
         })
         .collect();
@@ -240,11 +237,7 @@ pub(crate) fn choose(
     eye: [f32; 3],
     fov: f32,
 ) -> Vec<LevelDraw> {
-    let distance = (0..3)
-        .map(|axis| eye[axis] - block.center[axis])
-        .map(|delta| delta * delta)
-        .sum::<f32>()
-        .sqrt();
+    let distance = length(minus(eye, block.center));
     match levels.rule {
         LodRule::Reach => choose_reach(levels, block, distance, fov),
         LodRule::Halo4 => choose_halo_4(levels, block, distance, fov),

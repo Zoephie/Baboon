@@ -7,7 +7,7 @@ use super::super::common::time::TICKS_PER_SECOND;
 use super::super::{SimClock, resume_point};
 use super::super::common::view::posed_on;
 use super::Antenna;
-use crate::app::model_preview::common::math::{minus, plus, scaled};
+use crate::app::model_preview::common::math::{length, minus, plus, scaled};
 use crate::app::model_preview::common::point_physics::PointPhysics;
 
 /// The step `antennas_update` hands every antenna, whatever the tick's length:
@@ -81,7 +81,7 @@ impl RunningAntenna {
         }
         // Held at its length from the near end, then eased toward its rest.
         let out = minus(place, marker);
-        let distance = out.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
+        let distance = length(out);
         if distance > 0.0 {
             place = plus(marker, scaled(out, spring.length / distance));
         }
@@ -160,7 +160,7 @@ pub(in crate::app::model_preview) fn posed_marker(
     bones: Option<&[[f32; 4]]>,
 ) -> ([f32; 3], [f32; 3]) {
     let (place, forward) = posed_on(node, position, forward, bones);
-    let length = forward.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
+    let length = super::super::common::math::length(forward);
     (
         place,
         if length > 0.0 {
