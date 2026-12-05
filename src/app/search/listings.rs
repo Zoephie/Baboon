@@ -38,14 +38,7 @@ impl Baboon {
                 .cloned()
                 .collect(),
             Err(note) => {
-                self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
-                    kit,
-                    title: listing.title().to_owned(),
-                    entries: Vec::new(),
-                    annotations: Vec::new(),
-                    note: Some(note),
-                    ref_target: None,
-                }));
+                self.dialogs.open(QueryResultsWindow::new(TagQueryResults::note_only(kit, listing.title(), note)));
                 return;
             }
         };
@@ -53,14 +46,11 @@ impl Baboon {
             return;
         };
         let count = entries.len();
-        let waiting = QueryResultsWindow::new(TagQueryResults {
+        let waiting = QueryResultsWindow::new(TagQueryResults::note_only(
             kit,
-            title: listing.title().to_owned(),
-            entries: Vec::new(),
-            annotations: Vec::new(),
-            note: Some(format!("{LISTING_READING}{count} tag(s)…")),
-            ref_target: None,
-        });
+            listing.title(),
+            format!("{LISTING_READING}{count} tag(s)…"),
+        ));
         let request = waiting.request;
         self.dialogs.open(waiting);
         let stamp = self.model.kit_stamp();
@@ -75,14 +65,7 @@ impl Baboon {
             move |error| WorkerMessage::SourceListingReady {
                 stamp,
                 request,
-                results: TagQueryResults {
-                    kit: stamp.kit,
-                    title: listing.title().to_owned(),
-                    entries: Vec::new(),
-                    annotations: Vec::new(),
-                    note: Some(error),
-                    ref_target: None,
-                },
+                results: TagQueryResults::note_only(stamp.kit, listing.title(), error),
             },
         );
     }
@@ -436,14 +419,11 @@ mod tests {
     fn a_stale_listing_does_not_leave_its_window_reading() {
         let mut app = Baboon::for_test();
         let kit = app.model.kits[0].id;
-        app.dialogs.open(QueryResultsWindow::new(TagQueryResults {
+        app.dialogs.open(QueryResultsWindow::new(TagQueryResults::note_only(
             kit,
-            title: "Sounds by class".to_owned(),
-            entries: Vec::new(),
-            annotations: Vec::new(),
-            note: Some("Reading 3 tag(s)…".to_owned()),
-            ref_target: None,
-        }));
+            "Sounds by class",
+            "Reading 3 tag(s)…".to_owned(),
+        )));
         let request = app.dialogs.get::<QueryResultsWindow>().map_or(0, |window| window.request);
         let stamp = KitStamp { kit, generation: app.model.kits[0].generation.wrapping_sub(1) };
         let results = TagQueryResults {

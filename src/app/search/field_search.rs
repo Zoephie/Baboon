@@ -342,14 +342,11 @@ impl Baboon {
         let base_entries = match self.model.shared_listing_entries() {
             Ok(entries) => entries,
             Err(note) => {
-                self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
-                    kit: self.model.active_kit_id(),
-                    title: format!("Field value '{display}'"),
-                    entries: Vec::new(),
-                    annotations: Vec::new(),
-                    note: Some(note),
-                    ref_target: None,
-                }));
+                self.dialogs.open(QueryResultsWindow::new(TagQueryResults::note_only(
+                    self.model.active_kit_id(),
+                    format!("Field value '{display}'"),
+                    note,
+                )));
                 return;
             }
         };

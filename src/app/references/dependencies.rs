@@ -111,14 +111,11 @@ impl Baboon {
                 }));
             }
             None => {
-                self.dialogs.open(QueryResultsWindow::new(TagQueryResults {
-                    kit: self.model.active_kit_id(),
-                    title: "Unreferenced tags".to_owned(),
-                    entries: Vec::new(),
-                    annotations: Vec::new(),
-                    note: Some(self.model.reference_index_unavailable_note()),
-                    ref_target: None,
-                }));
+                self.dialogs.open(QueryResultsWindow::new(TagQueryResults::note_only(
+                    self.model.active_kit_id(),
+                    "Unreferenced tags",
+                    self.model.reference_index_unavailable_note(),
+                )));
             }
         }
     }
