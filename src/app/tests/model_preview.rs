@@ -648,6 +648,6 @@ fn a_level_of_detail_switch_keeps_the_page_steady() {
     h.idle(30);
     assert_eq!(shown(&h), before, "after the switch");
     let state = &h.app.views[id].caches.model_previews[&key];
-    assert_eq!(state.loaded_detail_level, Some(0));
+    assert_eq!(state.loaded.detail_level, Some(0));
     assert!(frame > 0, "the switch loaded nothing");
 }

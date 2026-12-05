@@ -391,6 +391,6 @@ pub(in crate::app::model_preview) fn draw_ce_weapon_picker(
         carry_through_reload(data, state);
         state.weapon = choice;
     }
-    let held = state.loaded_weapon.clone();
+    let held = state.loaded.weapon.clone();
     draw_held_regions(ui, data, state, &mut rows, held.as_deref());
 }

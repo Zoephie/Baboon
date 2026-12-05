@@ -557,11 +557,11 @@ impl Baboon {
         settings
             .campaign_evolved
             .loading_into(&mut state.campaign_evolved);
-        state.loaded_scenario_selection.clone_from(&settings.scenario_selection);
-        state.loaded_weapon.clone_from(&settings.weapon);
-        state.loaded_secondary_weapon.clone_from(&settings.secondary_weapon);
-        state.loaded_game_shaders = settings.game_shaders;
-        state.loaded_detail_level = settings.detail_level;
+        state.loaded.scenario_selection.clone_from(&settings.scenario_selection);
+        state.loaded.weapon.clone_from(&settings.weapon);
+        state.loaded.secondary_weapon.clone_from(&settings.secondary_weapon);
+        state.loaded.game_shaders = settings.game_shaders;
+        state.loaded.detail_level = settings.detail_level;
         state.preview_load_id = Some(request_id);
         // What this load reads, from scratch: the last one's list described
         // the model being replaced.

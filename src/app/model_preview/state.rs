@@ -71,18 +71,14 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) campaign_evolved: super::campaign_evolved::CampaignEvolvedState,
     /// Bipeds: the weapon held, by path. They start with none.
     pub(in crate::app) weapon: Option<String>,
-    /// The `weapon` the cached `data` was built with.
-    pub(in crate::app) loaded_weapon: Option<String>,
     /// Halo 2 and later bipeds: what the left hand holds.
     pub(in crate::app) secondary_weapon: Option<String>,
-    pub(in crate::app) loaded_secondary_weapon: Option<String>,
-    /// The `game_shaders` the cached `data` was read for: turned on or off,
-    /// the preview reads again (`TagReader::game_shaders`).
-    pub(in crate::app) loaded_game_shaders: bool,
+    /// The settings the cached `data` was built with: any changed, the
+    /// preview reads again.
+    pub(in crate::app) loaded: LoadSettings,
     /// Halo CE's and Halo 2's level of detail picked, lowest first; `None`
     /// for the highest. A view setting: never written to the tag.
     pub(in crate::app) detail_level: Option<usize>,
-    pub(in crate::app) loaded_detail_level: Option<usize>,
     /// The weapon picker opened before the unit's weapons were listed: the
     /// pane lists them on a worker (`maybe_request_unit_weapons`).
     pub(in crate::app) list_weapons: bool,
@@ -114,8 +110,6 @@ pub(in crate::app) struct ModelPreviewState {
     /// loaded into the composite preview. Empty until the user picks some —
     /// loading every BSP of a campaign scenario unasked would stall the pane.
     pub(in crate::app) scenario_bsp_selection: std::collections::BTreeSet<usize>,
-    /// The selection the cached `data` was built for.
-    pub(in crate::app) loaded_scenario_selection: std::collections::BTreeSet<usize>,
     /// Decorator sets only: the patch their placements fill. Changing it lays
     /// the patch out again in place, with no load.
     pub(in crate::app) decorator_layout: super::decorators::Layout,
@@ -247,12 +241,9 @@ impl Default for ModelPreviewState {
             marker_filter: String::new(),
             campaign_evolved: Default::default(),
             weapon: None,
-            loaded_weapon: None,
             secondary_weapon: None,
-            loaded_secondary_weapon: None,
-            loaded_game_shaders: false,
+            loaded: LoadSettings::default(),
             detail_level: None,
-            loaded_detail_level: None,
             list_weapons: false,
             weapons_pending: false,
             reload_carry: None,
@@ -263,7 +254,6 @@ impl Default for ModelPreviewState {
             overlays_pending: None,
             overlays_loaded: false,
             scenario_bsp_selection: std::collections::BTreeSet::new(),
-            loaded_scenario_selection: std::collections::BTreeSet::new(),
             decorator_layout: Default::default(),
             render_mode: ModelRenderMode::Textured,
             show_backfaces: false,
@@ -397,11 +387,7 @@ impl ModelPreviewState {
         self.loaded_key.as_deref() == Some(entry_key)
             && !self.reads_changed
             && self.campaign_evolved.loaded_as_set()
-            && self.loaded_weapon == self.weapon
-            && self.loaded_secondary_weapon == self.secondary_weapon
-            && self.loaded_game_shaders == self.game_shaders
-            && self.loaded_detail_level == self.detail_level
-            && self.loaded_scenario_selection == self.scenario_bsp_selection
+            && self.loaded.is_requested_by(self)
             && self.ce_marker_picks_match()
     }
 
@@ -414,6 +400,29 @@ impl ModelPreviewState {
             }),
             _ => true,
         }
+    }
+}
+
+/// What a load is read with, of the settings the panel changes: the held
+/// weapons, Game Shaders (`TagReader::game_shaders`), the level of detail and
+/// a scenario's BSPs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(in crate::app) struct LoadSettings {
+    pub(in crate::app) weapon: Option<String>,
+    pub(in crate::app) secondary_weapon: Option<String>,
+    pub(in crate::app) game_shaders: bool,
+    pub(in crate::app) detail_level: Option<usize>,
+    pub(in crate::app) scenario_selection: std::collections::BTreeSet<usize>,
+}
+
+impl LoadSettings {
+    /// Whether these are what `state` asks for now.
+    pub(in crate::app) fn is_requested_by(&self, state: &ModelPreviewState) -> bool {
+        self.weapon == state.weapon
+            && self.secondary_weapon == state.secondary_weapon
+            && self.game_shaders == state.game_shaders
+            && self.detail_level == state.detail_level
+            && self.scenario_selection == state.scenario_bsp_selection
     }
 }
 

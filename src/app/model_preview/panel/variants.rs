@@ -21,7 +21,7 @@ use eframe::egui::{RichText, Ui};
 /// The names of the weapons the preview was read holding: their regions
 /// are named `"{weapon}: {region}"`, and show in the Weapons card.
 pub(in crate::app::model_preview) fn held_weapon_names(state: &ModelPreviewState) -> Vec<&str> {
-    [state.loaded_weapon.as_deref(), state.loaded_secondary_weapon.as_deref()]
+    [state.loaded.weapon.as_deref(), state.loaded.secondary_weapon.as_deref()]
         .into_iter()
         .flatten()
         .map(crate::core::tag_path::name)

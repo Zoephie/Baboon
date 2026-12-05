@@ -186,7 +186,7 @@ pub(in crate::app::model_preview) fn draw_unit_weapon_pickers(
         }
         state.weapon = choice;
     }
-    let primary = state.loaded_weapon.clone();
+    let primary = state.loaded.weapon.clone();
     draw_held_regions(ui, data, state, &mut rows, primary.as_deref());
     let secondaries = weapons.secondaries(state.weapon.as_deref());
     if secondaries.is_empty() {
@@ -209,7 +209,7 @@ pub(in crate::app::model_preview) fn draw_unit_weapon_pickers(
         carry_through_reload(data, state);
         state.secondary_weapon = choice;
     }
-    let secondary = state.loaded_secondary_weapon.clone();
+    let secondary = state.loaded.secondary_weapon.clone();
     draw_held_regions(ui, data, state, &mut rows, secondary.as_deref());
 }
 
