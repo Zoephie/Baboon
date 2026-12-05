@@ -20,6 +20,29 @@ fn h2_template_parameter_rows(
         .collect()
 }
 
+/// A Halo 2 shader template with one category named `category` holding one
+/// parameter per entry, each given its `name` and then its `(field, value)`
+/// edits in order.
+fn h2_template(category: &str, parameters: &[(&str, &[(&str, &str)])]) -> TagFile {
+    let mut template =
+        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
+    let add = |template: &mut TagFile, path: &str| {
+        apply_one_block_op(template, &BlockOp { path: path.to_owned(), kind: BlockOpKind::Add })
+            .unwrap();
+    };
+    add(&mut template, "categories");
+    apply_field_edit(&mut template, "categories[0]/name", category).unwrap();
+    for (index, (name, fields)) in parameters.iter().enumerate() {
+        add(&mut template, "categories[0]/parameters");
+        let parameter = format!("categories[0]/parameters[{index}]");
+        apply_field_edit(&mut template, &format!("{parameter}/name"), name).unwrap();
+        for (field, value) in *fields {
+            apply_field_edit(&mut template, &format!("{parameter}/{field}"), value).unwrap();
+        }
+    }
+    template
+}
+
 fn first_halo2_byte_block_function_row(
     model: &ShaderEditorModel,
 ) -> Option<(Vec<u8>, String)> {
@@ -894,39 +917,10 @@ fn h2ek_shader_template_rows_drive_visible_parameters() {
 #[test]
 fn h2ek_shader_3d_bitmap_template_rows_include_z_transform() {
     let shader = h2_classic_shader_tag();
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/name", "transparent").unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories[0]/parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/name", "noyze0").unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "0").unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/bitmap type",
-        "3D",
-    )
-    .unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/bitmap animation flags",
-        "5",
-    )
-    .unwrap();
+    let template = h2_template(
+        "transparent",
+        &[("noyze0", &[("type", "0"), ("bitmap type", "3D"), ("bitmap animation flags", "5")])],
+    );
 
     let labels = h2_template_row_labels_for_test(&shader, &template);
 
@@ -947,39 +941,10 @@ fn h2ek_shader_3d_bitmap_template_rows_include_z_transform() {
 #[test]
 fn h2ek_shader_missing_function_rows_are_numeric_create_fields() {
     let shader = h2_classic_shader_tag();
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/name", "transparent").unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories[0]/parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/name", "noyze0").unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "0").unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/bitmap animation flags",
-        "5",
-    )
-    .unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/bitmap scale",
-        "7.5",
-    )
-    .unwrap();
+    let template = h2_template(
+        "transparent",
+        &[("noyze0", &[("type", "0"), ("bitmap animation flags", "5"), ("bitmap scale", "7.5")])],
+    );
 
     assert_eq!(
         h2_template_row_edit_kind_for_test(&shader, &template, "noyze0_scale"),
@@ -1051,33 +1016,10 @@ fn h2ek_shader_existing_constant_function_rows_stay_numeric() {
         },
     Some(crate::core::game::GameId::Halo2))
     .unwrap();
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/name", "transparent").unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories[0]/parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/name", "noyze0").unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "0").unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/bitmap animation flags",
-        "1",
-    )
-    .unwrap();
+    let mut template = h2_template(
+        "transparent",
+        &[("noyze0", &[("type", "0"), ("bitmap animation flags", "1")])],
+    );
 
     assert_eq!(
         h2_template_row_edit_kind_for_test(&shader, &template, "noyze0_scale"),
