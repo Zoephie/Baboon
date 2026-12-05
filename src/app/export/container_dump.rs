@@ -203,4 +203,120 @@ mod tests {
         assert!(message.contains("ucas read out of range"), "{message}");
         assert_eq!(catching_panics(|| Ok(Some(4))).unwrap(), Some(4));
     }
+
+    /// Tests against a Campaign Evolved install's containers; each skips
+    /// without one.
+    mod ce_paks {
+        use super::*;
+        use crate::core::test_kits::mount_ce_paks;
+
+        /// Bulk extraction writes the *shipped* payload to a mirror of the browser
+        /// tree.
+        ///
+        /// Run over a slice of the install rather than all of it: the layout, the
+        /// choice of payload, and the skip accounting are what can be wrong, and none of
+        /// them need forty thousand tags to show it.
+        #[test]
+        fn extracting_container_tags_mirrors_the_tree_with_shipped_bytes() {
+            let Some(loaded) = mount_ce_paks() else { return };
+            let sample = loaded
+                .entries
+                .iter()
+                .filter(|entry| matches!(entry.location, TagEntryLocation::Container { .. }))
+                // Deliberately small. What can be wrong here is the layout, the choice
+                // of payload, and the skip accounting, and none of them need volume to
+                // show it — while a fixture that writes hundreds of files makes the
+                // whole suite's disk busy, and the index tests share one SQLite file.
+                .take(24)
+                .cloned()
+                .collect::<Vec<_>>();
+            assert!(!sample.is_empty(), "the mount enumerated container tags");
+
+            let output = crate::core::test_kits::unique_temp_path("dump");
+            let _ = std::fs::remove_dir_all(&output);
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let report = crate::app::export::container_dump::dump_shipped_container_tags(
+                &loaded.source,
+                &sample,
+                &output,
+                &cancel,
+                &|_, _| {},
+            )
+            .expect("extract sample");
+
+            assert_eq!(
+                report.written + report.skipped + report.failed,
+                sample.len(),
+                "every sampled tag is accounted for"
+            );
+            assert!(report.written > 0, "the sample produced files");
+            assert!(!report.cancelled);
+            // Failures are named rather than swallowed. Not asserted to be zero: a run
+            // over the whole install turns up a handful of payloads the Oodle decoder
+            // rejects, and the contract is that those are reported and the rest are
+            // still written — not that the game decompresses perfectly.
+            assert_eq!(
+                report.failures.len(),
+                report.failed.min(20),
+                "every failure up to the report cap is named"
+            );
+
+            for entry in &sample {
+                let path = output.join(&entry.display_path);
+                let shipped = match crate::core::source::read_shipped_entry_bytes(&loaded.source, entry) {
+                    Ok(shipped) => shipped,
+                    // Unreadable here means unreadable for the extraction too, and it is
+                    // already counted in `failed`.
+                    Err(_) => continue,
+                };
+                let Some(shipped) = shipped else {
+                    // Mod-only: counted as skipped, and nothing written for it.
+                    assert!(!path.exists(), "{} is mod-only", entry.display_path);
+                    continue;
+                };
+                // `display_path` is the browser's own path, so joining it onto the
+                // output root is the whole layout claim.
+                let written =
+                    std::fs::read(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+                assert_eq!(
+                    written, shipped,
+                    "{} was extracted verbatim from the shipped pack",
+                    entry.display_path
+                );
+            }
+            let _ = std::fs::remove_dir_all(&output);
+        }
+
+        /// Cancelling stops the run and still reports what it managed, rather than
+        /// failing outright — a partial extraction has files on disk worth naming.
+        #[test]
+        fn a_cancelled_extraction_reports_what_it_wrote() {
+            let Some(loaded) = mount_ce_paks() else { return };
+            let sample = loaded
+                .entries
+                .iter()
+                .filter(|entry| matches!(entry.location, TagEntryLocation::Container { .. }))
+                .take(24)
+                .cloned()
+                .collect::<Vec<_>>();
+            assert!(!sample.is_empty());
+            let output = crate::core::test_kits::unique_temp_path("dump-cancel");
+            let _ = std::fs::remove_dir_all(&output);
+            // Already cancelled: every worker breaks on its first check, so nothing is
+            // read and the run is still a reported outcome rather than an error.
+            let cancel = std::sync::atomic::AtomicBool::new(true);
+            let report = crate::app::export::container_dump::dump_shipped_container_tags(
+                &loaded.source,
+                &sample,
+                &output,
+                &cancel,
+                &|_, _| {},
+            )
+            .expect("a cancelled run is not a failure");
+            assert!(report.cancelled);
+            assert_eq!(report.written, 0);
+            assert_eq!(report.failed, 0);
+            let _ = std::fs::remove_dir_all(&output);
+        }
+    }
 }

@@ -91,6 +91,42 @@ pub(crate) fn ce_paks() -> PathBuf {
     ce_install().join("Meteorite/Content/Paks")
 }
 
+/// The Campaign Evolved `Paks` folder the container tests run against:
+/// `BABOON_CE_PAKS`, else [`ce_paks`]. `None`, saying so, when it isn't
+/// there, so the test skips.
+///
+/// The override makes the fixtures runnable wherever the game happens to be
+/// installed. Without it a machine with a perfectly good install still skips
+/// every container test, and a skip reads exactly like a pass.
+pub(crate) fn ce_paks_present() -> Option<PathBuf> {
+    let path = std::env::var_os("BABOON_CE_PAKS").map(PathBuf::from).unwrap_or_else(ce_paks);
+    if !path.exists() {
+        eprintln!("skipping: Campaign Evolved not present at {}", path.display());
+        return None;
+    }
+    Some(path)
+}
+
+/// The install's containers mounted as a tag source, or `None` when there is
+/// no install ([`ce_paks_present`]).
+pub(crate) fn mount_ce_paks() -> Option<crate::core::source::LoadedSourceData> {
+    let paks = ce_paks_present()?;
+    let defs = definitions();
+    let names = crate::core::format::TagNameIndex::load_from_definitions(defs);
+    Some(crate::core::source::load_iostore_container_set(paks, &names, defs).expect("mount container set"))
+}
+
+/// A mod container the install mounted, to copy from. Taken from the mount
+/// rather than a listing of `Paks`, because mods are installed under
+/// `Paks/~mods` (where Export Mod writes by default) and the mount finds them
+/// at any depth.
+pub(crate) fn mounted_ce_mod(loaded: &crate::core::source::LoadedSourceData) -> Option<PathBuf> {
+    let crate::core::source::TagSource::IoStoreContainerSet { containers, .. } = &loaded.source else {
+        return None;
+    };
+    containers.iter().find(|container| container.is_mod).map(|container| container.utoc_path.clone())
+}
+
 /// A folder of Halo CE `.scenario` tags for the script round-trip tests,
 /// from `BLAM_TEST_CE_SCENARIOS`.
 pub(crate) fn ce_scenarios() -> PathBuf {

@@ -1955,4 +1955,66 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, "Tag names cannot contain a Windows-illegal character");
     }
+
+    /// Tests against a Campaign Evolved install's containers; each skips
+    /// without one.
+    mod ce_paks {
+        use super::*;
+        use crate::core::test_kits::mount_ce_paks;
+
+        /// Every tag the install mounts must be able to name the `.uasset` wrapper it
+        /// belongs to.
+        ///
+        /// The Marine biped could not: swapping `.ubulk` for `.uasset` on the indexed
+        /// payload path produced `objects/characters/Marine/marine-biped.uasset`, and
+        /// the container spells that folder `marine`. A directory index is matched byte
+        /// for byte, so the copy failed with "path not found in container" against a
+        /// path nothing had ever held. This is that failure, asked of every tag at once
+        /// rather than of the one that happened to be reported.
+        #[test]
+        fn every_container_tag_can_name_its_wrapper() {
+            let Some(loaded) = mount_ce_paks() else { return };
+            let TagSource::IoStoreContainerSet {
+                containers,
+                packages,
+                ..
+            } = &loaded.source
+            else {
+                panic!("not a container set");
+            };
+            let mut unresolved = Vec::new();
+            let mut assembled_would_have_failed = 0usize;
+            for entry in &loaded.entries {
+                let TagEntryLocation::Container {
+                    container,
+                    rel_path,
+                } = &entry.location
+                else {
+                    continue;
+                };
+                match resolve_source_uasset(containers, packages, *container, rel_path) {
+                    Ok(resolved) => {
+                        if resolved.how != "same container" {
+                            assembled_would_have_failed += 1;
+                        }
+                    }
+                    Err(_) if unresolved.len() < 20 => {
+                        unresolved.push(format!("{} ({rel_path})", entry.display_path))
+                    }
+                    Err(_) => {}
+                }
+            }
+            eprintln!(
+                "{assembled_would_have_failed} of {} tags need more than an extension swap to find their \
+             wrapper",
+                loaded.entries.len()
+            );
+            assert!(
+                unresolved.is_empty(),
+                "{} tag(s) have no resolvable wrapper, e.g. {}",
+                unresolved.len(),
+                unresolved.join(", ")
+            );
+        }
+    }
 }
