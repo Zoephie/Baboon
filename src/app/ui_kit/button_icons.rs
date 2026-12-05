@@ -496,17 +496,15 @@ fn mono_icon_uri(ctx: &egui::Context, icon: ButtonIcon, color: Color32) -> Strin
 }
 
 /// Colorized icon SVGs, made once per icon and color.
-type IconSvgCache = std::cell::RefCell<HashMap<(ButtonIcon, Color32), Arc<[u8]>>>;
+type IconSvgCache = super::icon_cache::IconCache<(ButtonIcon, Color32)>;
 /// [`IconSvgCache`] keyed by the backdrop too: light mode darkens icons'
 /// colours to read on it, and each light theme has its own.
-type ThemedIconSvgCache = std::cell::RefCell<HashMap<(ButtonIcon, Color32, Option<Color32>), Arc<[u8]>>>;
+type ThemedIconSvgCache = super::icon_cache::IconCache<(ButtonIcon, Color32, Option<Color32>)>;
 
 /// `icon` entirely in `color`, its own accent colors included.
 fn mono_icon_bytes(icon: ButtonIcon, color: Color32) -> egui::load::Bytes {
     let bytes = MONO.with(|mono| {
-        mono.borrow_mut()
-            .entry((icon, color))
-            .or_insert_with(|| {
+        mono.get_or_make((icon, color), || {
                 // Every colour the asset carries goes, whatever it is, so a
                 // new accent colour in an asset cannot survive on the fill.
                 let svg = recolored_icon_svg(icon, color);
@@ -521,7 +519,6 @@ fn mono_icon_bytes(icon: ButtonIcon, color: Color32) -> egui::load::Bytes {
                     .into_bytes()
                     .into()
             })
-            .clone()
     });
     egui::load::Bytes::Shared(bytes)
 }
@@ -622,11 +619,7 @@ fn icon_color(icon: ButtonIcon, fallback: Color32) -> Color32 {
 /// a sixth of a frame with one weapon tag open.
 fn colorized_icon_bytes(icon: ButtonIcon, color: Color32) -> egui::load::Bytes {
     let bytes = COLORIZED.with(|colorized| {
-        colorized
-            .borrow_mut()
-            .entry((icon, color, icon_backdrop()))
-            .or_insert_with(|| colorized_icon_svg(icon, color).into_bytes().into())
-            .clone()
+        colorized.get_or_make((icon, color, icon_backdrop()), || colorized_icon_svg(icon, color).into_bytes().into())
     });
     egui::load::Bytes::Shared(bytes)
 }
@@ -1362,8 +1355,8 @@ fn icon_dpi_bucket(pixels_per_point: f32) -> u32 {
 }
 
 std::thread_local! {
-    static MONO: IconSvgCache = std::cell::RefCell::new(HashMap::new());
-    static COLORIZED: ThemedIconSvgCache = std::cell::RefCell::new(HashMap::new());
+    static MONO: IconSvgCache = IconSvgCache::default();
+    static COLORIZED: ThemedIconSvgCache = ThemedIconSvgCache::default();
 }
 
 /// Drops every cached icon texture, for a theme that changed colours. Each is
@@ -1378,8 +1371,8 @@ pub(super) fn forget_icon_textures(ctx: &egui::Context) {
 /// Empties the recoloured button-icon SVGs, for a theme that changed colours.
 /// The textures made from them go with [`forget_icon_textures`].
 pub(super) fn forget_button_icon_svgs() {
-    MONO.with(|cache| cache.borrow_mut().clear());
-    COLORIZED.with(|cache| cache.borrow_mut().clear());
+    MONO.with(|cache| cache.clear());
+    COLORIZED.with(|cache| cache.clear());
 }
 
 #[cfg(test)]

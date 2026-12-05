@@ -70,26 +70,23 @@ pub(in crate::app) fn tiny_game_icon(
 }
 
 /// By icon, tint and state, the tiny icon's SVG bytes.
-type TinyIconSvgs = std::collections::HashMap<(usize, [u8; 3], bool), std::sync::Arc<[u8]>>;
+type TinyIconSvgs = super::icon_cache::IconCache<(usize, [u8; 3], bool)>;
 
 std::thread_local! {
-    static TINY_ICON_SVGS: std::cell::RefCell<TinyIconSvgs> =
-        Default::default();
+    static TINY_ICON_SVGS: TinyIconSvgs = Default::default();
 }
 
 /// Empties the recoloured tiny game icons, for a theme that changed colours:
 /// each colouring was otherwise kept for good.
 pub(super) fn forget_tiny_icon_svgs() {
-    TINY_ICON_SVGS.with(|made| made.borrow_mut().clear());
+    TINY_ICON_SVGS.with(|made| made.clear());
 }
 
 /// A tiny icon's artwork with `currentColor` in `color`, and its disc white
 /// in light themes. Each colouring is made once.
 fn tiny_icon_svg(svg: &'static str, color: [u8; 3], dark: bool) -> std::sync::Arc<[u8]> {
     TINY_ICON_SVGS.with(|made| {
-        made.borrow_mut()
-            .entry((svg.as_ptr() as usize, color, dark))
-            .or_insert_with(|| {
+        made.get_or_make((svg.as_ptr() as usize, color, dark), || {
                 let [r, g, b] = color;
                 let mut svg = svg.replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}"));
                 if !dark {
@@ -97,7 +94,6 @@ fn tiny_icon_svg(svg: &'static str, color: [u8; 3], dark: bool) -> std::sync::Ar
                 }
                 svg.into_bytes().into()
             })
-            .clone()
     })
 }
 

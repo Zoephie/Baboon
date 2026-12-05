@@ -323,8 +323,7 @@ pub(in crate::app) fn tag_icon_accent(icon: TagIcon) -> Option<egui::Color32> {
 }
 
 /// Each tag icon redrawn in a colour, by icon name and that colour.
-type ColoredIconBytes =
-    std::cell::RefCell<std::collections::HashMap<(&'static str, [u8; 3]), std::sync::Arc<[u8]>>>;
+type ColoredIconBytes = super::icon_cache::IconCache<(&'static str, [u8; 3])>;
 
 /// `icon` drawn all in `color`, `size` points wide: over a fill of its own
 /// accent, say, where the accent itself would not show.
@@ -338,10 +337,7 @@ pub(in crate::app) fn tag_icon_image_in(
     let (ink, alpha) = icon_ink(color);
     let [r, g, b, _] = ink.to_array();
     let bytes = COLORED_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry((icon.name, [r, g, b]))
-            .or_insert_with(|| {
+        cache.get_or_make((icon.name, [r, g, b]), || {
                 let to = format!("#{r:02x}{g:02x}{b:02x}");
                 let mut svg = icon.svg.replace("currentColor", &to);
                 if let Some(accent) = tag_icon_accent(icon) {
@@ -355,7 +351,6 @@ pub(in crate::app) fn tag_icon_image_in(
                 }
                 svg.into_bytes().into()
             })
-            .clone()
     });
     let uri = format!("{}-in{r:02x}{g:02x}{b:02x}.svg", uri.trim_end_matches(".svg"));
     super::recoloured_icons::note_recoloured_uri(&uri);
@@ -364,9 +359,7 @@ pub(in crate::app) fn tag_icon_image_in(
 
 /// Each tag icon in the theme: its text colour, and the backdrop its own
 /// colours are darkened against (light mode only).
-type ThemedIconBytes = std::cell::RefCell<
-    std::collections::HashMap<(&'static str, [u8; 3], Option<[u8; 3]>), std::sync::Arc<[u8]>>,
->;
+type ThemedIconBytes = super::icon_cache::IconCache<(&'static str, [u8; 3], Option<[u8; 3]>)>;
 
 /// `icon` with `currentColor` as `rgb`, and, given a `backdrop`, each of its
 /// own colours darkened until it reads against that backdrop. The ink is
@@ -378,10 +371,7 @@ fn themed_tag_icon_bytes(
     backdrop: Option<[u8; 3]>,
 ) -> std::sync::Arc<[u8]> {
     THEMED_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry((icon.name, rgb, backdrop))
-            .or_insert_with(|| {
+        cache.get_or_make((icon.name, rgb, backdrop), || {
                 let [r, g, b] = rgb;
                 // Darkened before the ink goes in, so only the icon's own
                 // colours are.
@@ -393,7 +383,6 @@ fn themed_tag_icon_bytes(
                     .into_bytes()
                     .into()
             })
-            .clone()
     })
 }
 
@@ -480,8 +469,8 @@ std::thread_local! {
 /// URIs carry their colours; the images egui made from them are forgotten
 /// through [`super::recoloured_icons::note_recoloured_uri`].
 pub(super) fn forget_tag_icon_svgs() {
-    COLORED_SVGS.with(|cache| cache.borrow_mut().clear());
-    THEMED_SVGS.with(|cache| cache.borrow_mut().clear());
+    COLORED_SVGS.with(|cache| cache.clear());
+    THEMED_SVGS.with(|cache| cache.clear());
 }
 
 #[cfg(test)]
