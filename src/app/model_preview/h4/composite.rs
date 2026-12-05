@@ -119,12 +119,14 @@ impl H4Game {
         unsafe {
             let grading = self.grading_texture(gl, frame);
             if self.composite_program.is_none() {
-                self.composite_program = screen_program(gl, H4_COMPOSITE_FRAGMENT);
+                self.composite_program = screen_program(gl, H4_COMPOSITE_FRAGMENT)
+                    .map(crate::app::model_preview::gl::program::Linked::new);
             }
-            let Some(program) = self.composite_program else {
+            let Some(linked) = self.composite_program.as_ref() else {
                 return;
             };
-            let at = |name: &str| gl.get_uniform_location(program, name);
+            let program = linked.program;
+            let at = |name: &str| linked.location(gl, name);
             let grading_texture = grading
                 .as_ref()
                 .map(|grading| grading.texture)
@@ -141,19 +143,19 @@ impl H4Game {
                 (grading.scale, grading.offset)
             });
             gl.uniform_3_f32_slice(
-                gl.get_uniform_location(program, "grading_scale").as_ref(),
+                at("grading_scale").as_ref(),
                 &scale,
             );
             gl.uniform_3_f32_slice(
-                gl.get_uniform_location(program, "grading_offset").as_ref(),
+                at("grading_offset").as_ref(),
                 &offset,
             );
             gl.uniform_1_f32(
-                gl.get_uniform_location(program, "dark_multiplier").as_ref(),
+                at("dark_multiplier").as_ref(),
                 H4_DARK_MULTIPLIER,
             );
             let filmic = super::lighting::h4_filmic_params(super::lighting::H4_FILMIC_CURVE, false);
-            gl.uniform_1_f32_slice(gl.get_uniform_location(program, "filmic").as_ref(), &filmic);
+            gl.uniform_1_f32_slice(at("filmic").as_ref(), &filmic);
             core.set_composite_window(gl, program, screen.view_scale(HALF_LENS));
             premultiplied_over(state.empty_array(gl)).apply(gl);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);

@@ -119,13 +119,15 @@ impl H3Game {
         };
         unsafe {
             if self.suck_program.is_none() {
-                self.suck_program = screen_program(gl, SUCK_FRAGMENT);
+                self.suck_program = screen_program(gl, SUCK_FRAGMENT)
+                    .map(crate::app::model_preview::gl::program::Linked::new);
             }
-            let Some(program) = self.suck_program else {
+            let Some(linked) = self.suck_program.as_ref() else {
                 return;
             };
+            let program = linked.program;
             gl.use_program(Some(program));
-            let spot = |name: &str| gl.get_uniform_location(program, name);
+            let spot = |name: &str| linked.location(gl, name);
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(depth));
             gl.uniform_1_i32(spot("depth").as_ref(), 1);
@@ -164,14 +166,16 @@ impl H3Game {
         };
         unsafe {
             if self.vision_program.is_none() {
-                self.vision_program = screen_program(gl, VISION_FRAGMENT);
+                self.vision_program = screen_program(gl, VISION_FRAGMENT)
+                    .map(crate::app::model_preview::gl::program::Linked::new);
             }
-            let Some(program) = self.vision_program else {
+            let Some(linked) = self.vision_program.as_ref() else {
                 return;
             };
+            let program = linked.program;
             let view = camera_view_frame(&frame.camera);
             gl.use_program(Some(program));
-            let spot = |name: &str| gl.get_uniform_location(program, name);
+            let spot = |name: &str| linked.location(gl, name);
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(depth));
             gl.uniform_1_i32(spot("depth").as_ref(), 0);

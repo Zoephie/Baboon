@@ -76,12 +76,15 @@ pub(in crate::app::model_preview) struct Gen3State {
     /// Whether this frame's particles drew any distortion to apply.
     pub(in crate::app::model_preview) distorted: bool,
     /// `apply_distortions`' program.
-    pub(in crate::app::model_preview) distortion_program: Option<glow::NativeProgram>,
+    pub(in crate::app::model_preview) distortion_program: Option<crate::app::model_preview::gl::program::Linked>,
     /// This frame's copy of the H3 scene's depth, for soft particles; set
     /// only while an H3 picture draws its sprites.
     pub(in crate::app::model_preview) depth_copy: Option<glow::NativeTexture>,
     /// The screen effects' blur program.
-    pub(in crate::app::model_preview) blur_program: Option<glow::NativeProgram>,
+    pub(in crate::app::model_preview) blur_program: Option<crate::app::model_preview::gl::program::Linked>,
+    /// Where a decorator set's `a_position`, `a_texcoord` and `a_normal`
+    /// landed in the program they were last asked of.
+    pub(in crate::app::model_preview) decorator_attributes: Option<(glow::NativeProgram, [Option<u32>; 3])>,
     /// How much of its effect the `shader_screen` drawing now is.
     pub(in crate::app::model_preview) screen_alpha: Option<f32>,
     /// What a full-screen triangle draws from.
@@ -121,6 +124,7 @@ impl Default for Gen3State {
             distortion_program: Default::default(),
             depth_copy: Default::default(),
             blur_program: Default::default(),
+            decorator_attributes: Default::default(),
             screen_alpha: Default::default(),
             empty_vertex_array: Default::default(),
             inline_lights: Default::default(),

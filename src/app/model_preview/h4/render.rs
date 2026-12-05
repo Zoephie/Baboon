@@ -31,7 +31,7 @@ pub(in crate::app::model_preview) struct H4Game {
     /// Each slot's surfaces while another slot draws.
     panes: SlotSurfaces<H4Pane>,
     /// The final composite's program.
-    pub(super) composite_program: Option<glow::NativeProgram>,
+    pub(super) composite_program: Option<crate::app::model_preview::gl::program::Linked>,
     /// The corners the flare reflections draw from.
     pub(super) flare_geometry: Option<(glow::NativeVertexArray, glow::NativeBuffer)>,
     holograms: Vec<Gen3Batch>,

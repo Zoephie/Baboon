@@ -173,8 +173,15 @@ impl Gen3State {
                 gl.use_program(Some(program.program));
                 // A decorator set's meshes and placements, its wind run on.
                 if material.decorator {
-                    let locations = ["a_position", "a_texcoord", "a_normal"]
-                        .map(|name| gl.get_attrib_location(this.program, name));
+                    let locations = match state.decorator_attributes {
+                        Some((asked, locations)) if asked == this.program => locations,
+                        _ => {
+                            let locations = ["a_position", "a_texcoord", "a_normal"]
+                                .map(|name| gl.get_attrib_location(this.program, name));
+                            state.decorator_attributes = Some((this.program, locations));
+                            locations
+                        }
+                    };
                     DecoratorBuffers::sync(&mut this.slots[slot].decorators, gl, frame, locations);
                 }
                 let size = state
