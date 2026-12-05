@@ -39,12 +39,7 @@ pub(in crate::app) struct DeleteConfirm {
     pub(in crate::app) scripts: Option<crate::app::tag_ops::script_fixes::ScriptCheck>,
 }
 
-/// Paths of the immutable pre-mutation backup kept beside the target UTOC.
-#[derive(Clone, Debug)]
-pub(in crate::app) struct DuplicateBackupPaths {
-    pub(in crate::app) utoc: PathBuf,
-    pub(in crate::app) manifest: PathBuf,
-}
+pub(in crate::app) use crate::core::created_tags::DuplicateBackupPaths;
 
 #[derive(Clone, Debug)]
 pub(in crate::app) struct NewTagGroup {

@@ -5,12 +5,12 @@
 //! modules; what lives here is the bookkeeping in between.
 
 use super::*;
-use crate::core::created_tags::{CreatedTagOrigin, package_id_for};
+use crate::core::created_tags::{CreatedTagOrigin, create_duplicate_backup, package_id_for};
 
 use super::container_folders::normalize_folder_rel;
 use super::duplicate::{
     backup_paths_text, container_duplicate_index_key, container_index_for_utoc,
-    create_duplicate_backup, validate_leaf_characters,
+    validate_leaf_characters,
 };
 
 /// Where a rename is going, in every form the write and the browser need.

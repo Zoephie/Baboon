@@ -15,7 +15,8 @@ use std::fmt::Write as _;
 use super::*;
 use crate::core::created_tags::CreatedTagOrigin;
 
-use super::duplicate::{backup_paths_text, create_duplicate_backup};
+use super::duplicate::backup_paths_text;
+use crate::core::created_tags::create_duplicate_backup;
 
 /// Drop every per-kit trace of a tag that no longer exists.
 ///
