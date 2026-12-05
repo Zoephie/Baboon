@@ -399,89 +399,89 @@ impl Dialog for PokeDialog {
                 crate::app::search::draw_icon_window_header(ui, "Poke Current Tag", ButtonIcon::Poke, &mut open);
                 ui.add_space(8.0);
                 match &dialog.state {
-                PokeDialogState::Scanning => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(
-                            "Resolving the live tag, validating the game build, and building a read-only plan…",
-                        );
-                    });
-                }
-                PokeDialogState::Writing => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Writing and verifying runtime memory…");
-                    });
-                }
-                PokeDialogState::Error(error) => {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                    ui.add_space(8.0);
-                    if ui.button("Close").clicked() {
-                        close = true;
+                    PokeDialogState::Scanning => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                "Resolving the live tag, validating the game build, and building a read-only plan…",
+                            );
+                        });
                     }
-                }
-                PokeDialogState::Ready(plan) => {
-                    ui.label(format!(
-                        "Process: {} (PID {})",
-                        PROCESS_NAME, plan.identity.process_id
-                    ));
-                    ui.label(format!("Build: {}", plan.profile.label));
-                    ui.label(format!(
-                        "Live tag: {}.{}",
-                        plan.tag_path,
-                        format_group_tag(plan.group_tag)
-                    ));
-                    ui.label(format!(
-                        "{} supported field change(s), {} byte(s)",
-                        plan.patches.len(),
-                        plan.byte_count()
-                    ));
-                    ui.separator();
-                    if plan.patches.is_empty() {
-                        // Said of the tag, not of the game: with no record of an
-                        // earlier poke, a value poked before and reverted here is
-                        // not seen.
-                        ui.label("No supported field differs from the shipped tag.");
-                    } else {
-                        // Only the visible rows are formatted: a plan can
-                        // hold hundreds of patches and this draws every frame.
-                        // Rows are truncated so each stays one line high.
-                        let row_height = ui.text_style_height(&egui::TextStyle::Body);
-                        ScrollArea::vertical().max_height(300.0).show_rows(
-                            ui,
-                            row_height,
-                            plan.patches.len(),
-                            |ui, rows| {
-                                for patch in plan.patches.get(rows).unwrap_or_default() {
-                                    ui.add(
-                                        egui::Label::new(format!(
-                                            "{} — {} byte(s) at 0x{:X}",
-                                            patch.field_path,
-                                            patch.edited.len(),
-                                            patch.address
-                                        ))
-                                        .truncate(),
-                                    );
-                                }
-                            },
-                        );
+                    PokeDialogState::Writing => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Writing and verifying runtime memory…");
+                        });
                     }
-                    ui.separator();
-                    ui.baboon_checkbox(&mut dont_ask, "Don't ask again (changeable in Settings)");
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!plan.patches.is_empty(), egui::Button::new("Poke"))
-                            .clicked()
-                        {
-                            confirm = true;
-                        }
-                        if ui.button("Cancel").clicked() {
+                    PokeDialogState::Error(error) => {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                        ui.add_space(8.0);
+                        if ui.button("Close").clicked() {
                             close = true;
                         }
-                    });
+                    }
+                    PokeDialogState::Ready(plan) => {
+                        ui.label(format!(
+                            "Process: {} (PID {})",
+                            PROCESS_NAME, plan.identity.process_id
+                        ));
+                        ui.label(format!("Build: {}", plan.profile.label));
+                        ui.label(format!(
+                            "Live tag: {}.{}",
+                            plan.tag_path,
+                            format_group_tag(plan.group_tag)
+                        ));
+                        ui.label(format!(
+                            "{} supported field change(s), {} byte(s)",
+                            plan.patches.len(),
+                            plan.byte_count()
+                        ));
+                        ui.separator();
+                        if plan.patches.is_empty() {
+                            // Said of the tag, not of the game: with no record of an
+                            // earlier poke, a value poked before and reverted here is
+                            // not seen.
+                            ui.label("No supported field differs from the shipped tag.");
+                        } else {
+                            // Only the visible rows are formatted: a plan can
+                            // hold hundreds of patches and this draws every frame.
+                            // Rows are truncated so each stays one line high.
+                            let row_height = ui.text_style_height(&egui::TextStyle::Body);
+                            ScrollArea::vertical().max_height(300.0).show_rows(
+                                ui,
+                                row_height,
+                                plan.patches.len(),
+                                |ui, rows| {
+                                    for patch in plan.patches.get(rows).unwrap_or_default() {
+                                        ui.add(
+                                            egui::Label::new(format!(
+                                                "{} — {} byte(s) at 0x{:X}",
+                                                patch.field_path,
+                                                patch.edited.len(),
+                                                patch.address
+                                            ))
+                                            .truncate(),
+                                        );
+                                    }
+                                },
+                            );
+                        }
+                        ui.separator();
+                        ui.baboon_checkbox(&mut dont_ask, "Don't ask again (changeable in Settings)");
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(!plan.patches.is_empty(), egui::Button::new("Poke"))
+                                .clicked()
+                            {
+                                confirm = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                        });
+                    }
                 }
-            }
             });
         self.dont_ask = dont_ask;
         if !open || close {

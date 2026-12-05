@@ -195,10 +195,10 @@ impl Dialog for FirstRunWizardState {
                 crate::app::search::draw_icon_window_header_without_close(ui, "Welcome to Baboon", ButtonIcon::Home);
                 ui.add_space(8.0);
                 match page {
-                FirstRunPage::Storage => draw_first_run_storage(ui, &mut s),
-                FirstRunPage::Interface => draw_first_run_interface(ui, &mut s),
-                FirstRunPage::EditingKits => draw_first_run_editing_kits(ui, &mut s),
-            }
+                    FirstRunPage::Storage => draw_first_run_storage(ui, &mut s),
+                    FirstRunPage::Interface => draw_first_run_interface(ui, &mut s),
+                    FirstRunPage::EditingKits => draw_first_run_editing_kits(ui, &mut s),
+                }
             });
         let FirstRunDraw { prefs, effects, .. } = s;
         if prefs != crate::app::shell::settings::PrefsDraft::of(&cx.model.prefs) {
