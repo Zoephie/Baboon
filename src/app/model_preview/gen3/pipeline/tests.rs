@@ -137,15 +137,35 @@ fn a_turn_moves_the_bright_side_and_keeps_the_sky_and_the_energy() {
     assert!((turned[0][4] - DEFAULT_PROBE[0][4]).abs() > 0.01);
 }
 
-/// A screen shader's `alpha` overlay used to be rebuilt inside the uniform loop: every
-/// name the pass carried paid a whole-map clone and a re-keyed `"alpha"` (the audit's
-/// WP16a-03). `draw_pass` now builds it once, before that loop, through `screen_overlay`.
-/// What this test pins is the overlay itself: the map it returns is exactly the one the
-/// loop used to make, its `alpha` reaches the animations, and the copy is skipped when
-/// no animation could read it. The hoist is structural (the call sits outside the
-/// uniform loop); `draw_pass` needs a GL context, so no headless test watches it.
+/// The row comes from the uniform's name in the kit's shader, so one past
+/// the ten lighting constants is left unset rather than panicking.
 #[test]
-fn a_screen_shader_overlay_is_the_old_map_and_copies_only_for_an_animation() {
+fn a_lighting_constant_past_the_tenth_row_is_unset() {
+    use super::super::super::{
+        ModelPreviewState, RenderModelPreview, frame::build_frame, model_preview_data,
+    };
+    let preview = RenderModelPreview {
+        game: Some(crate::core::game::GameId::Halo3),
+        ..Default::default()
+    };
+    let data = model_preview_data(String::new(), String::new(), preview, Vec::new());
+    let rect = eframe::egui::Rect::from_min_size(
+        eframe::egui::Pos2::ZERO,
+        eframe::egui::vec2(64.0, 64.0),
+    );
+    let frame = build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
+    assert!(frame_value(&frame, "p_lighting_constant_9", [64, 64]).is_some());
+    assert!(frame_value(&frame, "p_lighting_constant_10", [64, 64]).is_none());
+}
+
+/// A screen shader's `alpha` overlay used to be rebuilt inside the uniform loop: every
+/// name the pass carried paid a whole-map clone and a re-keyed `"alpha"` — twelve frames
+/// of a nine-uniform pass copied the object's function values 108 times (the audit's
+/// WP16a-03). The hoist: one build per pass; the map it returns is exactly the one the
+/// loop used to make, its `alpha` reaches the animations, and the copy is gated on there
+/// being an animation to read it.
+#[test]
+fn a_screen_shader_overlays_its_alpha_once_a_pass() {
     use super::super::super::{
         frame::build_frame, functions::copied_function_values, functions::function_value_copies,
         functions::FunctionValues, model_preview_data, ModelGpuFrame, ModelPreviewState,
@@ -224,6 +244,27 @@ fn a_screen_shader_overlay_is_the_old_map_and_copies_only_for_an_animation() {
     assert_eq!(read(Some(&overlay))[0], 0.5, "the overlaid alpha never reaches the animation");
     assert_eq!(read(frame.function_values_of(0))[0], 1.0, "and without the overlay the frame's own alpha is what reads");
 
+    // Twelve frames of one pass, hoisted, against the same twelve frames run the way
+    // the loop used to: one map per pass, where a nine-uniform pass used to pay nine.
+    let before = function_value_copies();
+    for _ in 0..12 {
+        let overlay = screen_overlay(&frame, 0, &animated, Some(0.5));
+        let _values = overlay.as_ref().or_else(|| frame.function_values_of(0));
+    }
+    let per_pass = function_value_copies() - before;
+    let before = function_value_copies();
+    for _ in 0..12 {
+        for _ in 0..9 {
+            let _values = screen_overlay(&frame, 0, &animated, Some(0.5));
+        }
+    }
+    let per_uniform = function_value_copies() - before;
+    assert_eq!(
+        (per_pass, per_uniform),
+        (12, 108),
+        "twelve frames of a nine-uniform screen pass copied the object's values {per_uniform} times; once a pass is twelve"
+    );
+
     // The gate: the copy is the overlay's, and the overlay is the animations'.
     let before = function_value_copies();
     assert!(
@@ -232,25 +273,4 @@ fn a_screen_shader_overlay_is_the_old_map_and_copies_only_for_an_animation() {
     );
     assert!(screen_overlay(&frame, 0, &animated, None).is_none(), "no screen shader draws, so there is no alpha to overlay");
     assert_eq!(function_value_copies(), before, "a skipped overlay still copied the map");
-}
-
-/// The row comes from the uniform's name in the kit's shader, so one past
-/// the ten lighting constants is left unset rather than panicking.
-#[test]
-fn a_lighting_constant_past_the_tenth_row_is_unset() {
-    use super::super::super::{
-        ModelPreviewState, RenderModelPreview, frame::build_frame, model_preview_data,
-    };
-    let preview = RenderModelPreview {
-        game: Some(crate::core::game::GameId::Halo3),
-        ..Default::default()
-    };
-    let data = model_preview_data(String::new(), String::new(), preview, Vec::new());
-    let rect = eframe::egui::Rect::from_min_size(
-        eframe::egui::Pos2::ZERO,
-        eframe::egui::vec2(64.0, 64.0),
-    );
-    let frame = build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
-    assert!(frame_value(&frame, "p_lighting_constant_9", [64, 64]).is_some());
-    assert!(frame_value(&frame, "p_lighting_constant_10", [64, 64]).is_none());
 }
