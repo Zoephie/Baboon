@@ -560,7 +560,7 @@ fn ass_mesh(material: i32) -> AssObject {
 fn ass_material(name: &str) -> AssMaterial {
     AssMaterial {
         name: name.to_owned(),
-        lightmap_variant: String::new(),
+        material_name: String::new(),
         bm_strings: Vec::new(),
     }
 }
