@@ -263,9 +263,12 @@ pub(in crate::app) fn draw_foundation_block_control(
             // read-only and available for any element collection (including
             // fixed-size arrays); the size/content-changing paste & replace
             // actions are gated behind `allow_structural`.
-            let name_label = name_label.on_hover_ui(|ui| {
-                ui.label(format!("{block_title}\nRight-click for block options"));
-            });
+            // The hover text is built only while it can show.
+            let name_label = if name_label.hovered() {
+                name_label.on_hover_text(format!("{block_title}\nRight-click for block options"))
+            } else {
+                name_label
+            };
             context_menu(&name_label, |ui| {
                 draw_block_header_menu(ui, count, max_count, allow_structural, editable, paste_gate, &mut actions);
             });
@@ -287,11 +290,11 @@ pub(in crate::app) fn draw_foundation_block_control(
                 });
             }
             if narrow && let Some(size_label) = block_size_label {
-                ui.add_sized(Vec2::new(size_label_width, 24.0),
-                    egui::Label::new(RichText::new(size_label).color(subtle_dark()).monospace().small()).truncate())
-                    .on_hover_ui(|ui| {
-                        ui.label(format!("Block memory usage: elements × element byte size\n{size_label}"));
-                    });
+                let size = ui.add_sized(Vec2::new(size_label_width, 24.0),
+                    egui::Label::new(RichText::new(size_label).color(subtle_dark()).monospace().small()).truncate());
+                if size.hovered() {
+                    size.on_hover_text(format!("Block memory usage: elements × element byte size\n{size_label}"));
+                }
             }
         };
         if narrow {
@@ -423,9 +426,12 @@ pub(in crate::app) fn draw_foundation_block_control(
             .max_rect(jump_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let jump = icon_button(
             &mut jump_ui, ButtonIcon::JumpUp, "Jump to parent block", true, foundation_block_text(),
-        ).on_hover_ui(|ui| {
-            ui.label(format!("Jump to parent block\n{}", breadcrumb_for_path(path_salt)));
-        });
+        );
+        let jump = if jump.hovered() {
+            jump.on_hover_text(format!("Jump to parent block\n{}", breadcrumb_for_path(path_salt)))
+        } else {
+            jump
+        };
         if jump.clicked() {
             ui.data_mut(|d| d.insert_temp(parent_jump_id, parent));
             ui.ctx().request_repaint();

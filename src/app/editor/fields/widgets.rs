@@ -334,14 +334,20 @@ fn foundation_label_cell_inner(ui: &mut Ui, text: &str, help: Option<&str>, stac
     );
     // Hovering the name (or the cue) shows the field documentation (prefixed with
     // the full name when the displayed label was truncated).
-    let tip = match (help, truncated) {
-        (Some(help), true) => Some(format!("{text}\n\n{help}")),
-        (Some(help), false) => Some(help.to_owned()),
-        (None, true) => Some(text.to_owned()),
-        (None, false) => None,
-    };
-    if let Some(tip) = tip {
-        response.on_hover_text(tip);
+    // Built only while the pointer is over the cell, not for every documented row.
+    if response.hovered() {
+        match (help, truncated) {
+            (Some(help), true) => {
+                response.on_hover_text(format!("{text}\n\n{help}"));
+            }
+            (Some(help), false) => {
+                response.on_hover_text(help);
+            }
+            (None, true) => {
+                response.on_hover_text(text);
+            }
+            (None, false) => {}
+        }
     }
 }
 
@@ -1298,18 +1304,20 @@ pub(in crate::app) fn picker_button(
         count_font,
         foreground.gamma_multiply(0.5),
     );
-    ui.interact(
+    let count_hover = ui.interact(
         egui::Rect::from_center_size(
             count_pos - egui::vec2(count_width * 0.5, 0.0),
             Vec2::new(count_width, response.rect.height()),
         ),
         popup_id.with("entry_count"),
         Sense::hover(),
-    )
-    .on_hover_text(count.map_or_else(
-        || "Not listed yet".to_owned(),
-        |count| format!("{count} entries"),
-    ));
+    );
+    if count_hover.hovered() {
+        count_hover.on_hover_text(count.map_or_else(
+            || "Not listed yet".to_owned(),
+            |count| format!("{count} entries"),
+        ));
+    }
     response
 }
 

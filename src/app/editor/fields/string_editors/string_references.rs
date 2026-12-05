@@ -369,12 +369,15 @@ pub(super) fn draw_row(
             validation == StringReferenceValidation::Missing,
         );
         draft.note_response(&response);
-        let hover = match validation {
-            StringReferenceValidation::Missing => "This ID was not found in the HUD message list. Manual edits and saving are still allowed.".to_owned(),
-            StringReferenceValidation::Unavailable => format!("Could not validate: {}",list.unavailable.as_deref().unwrap_or("source unavailable")),
-            StringReferenceValidation::Valid => value_preview(&list, &draft.text),
-        };
-        response.clone().on_hover_text(hover);
+        // The preview scans the whole list, so it is built only while it can show.
+        if response.hovered() {
+            let hover = match validation {
+                StringReferenceValidation::Missing => "This ID was not found in the HUD message list. Manual edits and saving are still allowed.".to_owned(),
+                StringReferenceValidation::Unavailable => format!("Could not validate: {}",list.unavailable.as_deref().unwrap_or("source unavailable")),
+                StringReferenceValidation::Valid => value_preview(&list, &draft.text),
+            };
+            response.clone().on_hover_text(hover);
+        }
         if enabled && draft.should_commit(ui, &response) {
             edit.pending
                 .extend(field_edit_ops(path, &draft.text).pending);
