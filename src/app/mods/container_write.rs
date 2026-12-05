@@ -1151,22 +1151,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_mapped_partition_refuses_truncation_until_it_is_released() {
-        let scratch = std::env::temp_dir().join(format!(
-            "baboon-lease-mapping-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&scratch).expect("scratch dir");
-        let utoc = scratch.join("leased_P.utoc");
-        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new();
-        let mut id = [0u8; 12];
-        id[..8].copy_from_slice(&0x0bad_f00d_dead_beefu64.to_le_bytes());
-        id[11] = blam_tags::iostore::CHUNK_TYPE_BULK_DATA;
-        writer.add_chunk(blam_tags::iostore::FIoChunkId(id), vec![7u8; 2048]);
-        writer.write(&utoc).expect("write a container to lease");
+        let (scratch, utoc) = scratch_container("lease-mapping", "leased_P.utoc");
 
         let mut archive = blam_tags::iostore::IoStoreArchive::open(&utoc).expect("open");
         assert!(archive.is_partition_mapped());
@@ -1205,22 +1190,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_mapped_partition_still_allows_append_and_a_utoc_rename() {
-        let scratch = std::env::temp_dir().join(format!(
-            "baboon-lease-append-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&scratch).expect("scratch dir");
-        let utoc = scratch.join("leased_P.utoc");
-        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new();
-        let mut id = [0u8; 12];
-        id[..8].copy_from_slice(&0x0bad_f00d_dead_beefu64.to_le_bytes());
-        id[11] = blam_tags::iostore::CHUNK_TYPE_BULK_DATA;
-        writer.add_chunk(blam_tags::iostore::FIoChunkId(id), vec![7u8; 2048]);
-        writer.write(&utoc).expect("write a container to lease");
+        let (scratch, utoc) = scratch_container("lease-append", "leased_P.utoc");
 
         let archive = blam_tags::iostore::IoStoreArchive::open(&utoc).expect("open");
         assert!(archive.is_partition_mapped());
@@ -1253,26 +1223,24 @@ mod tests {
         let _ = fs::remove_dir_all(&scratch);
     }
 
-    /// A scratch folder holding one synthetic override container, and the
-    /// container's `.utoc`.
-    fn synthetic_container(name: &str) -> (PathBuf, PathBuf) {
-        let scratch = std::env::temp_dir().join(format!(
-            "{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+    /// A scratch folder holding one synthetic override container (one 2 KiB
+    /// bulk chunk) written as `utoc_name`, and the container's `.utoc`.
+    fn scratch_container(name: &str, utoc_name: &str) -> (PathBuf, PathBuf) {
+        let scratch = crate::core::test_kits::unique_temp_path(name);
         fs::create_dir_all(&scratch).expect("scratch dir");
-        let utoc = scratch.join("held_P.utoc");
+        let utoc = scratch.join(utoc_name);
         let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new();
         let mut id = [0u8; 12];
         id[..8].copy_from_slice(&0x0bad_f00d_dead_beefu64.to_le_bytes());
         id[11] = blam_tags::iostore::CHUNK_TYPE_BULK_DATA;
         writer.add_chunk(blam_tags::iostore::FIoChunkId(id), vec![7u8; 2048]);
-        writer.write(&utoc).expect("write a container to mount");
+        writer.write(&utoc).expect("write a scratch container");
         (scratch, utoc)
+    }
+
+    /// [`scratch_container`] as `held_P.utoc`, for mounting.
+    fn synthetic_container(name: &str) -> (PathBuf, PathBuf) {
+        scratch_container(name, "held_P.utoc")
     }
 
     /// Mount `utoc` into the active workspace the way the loader mounts it;

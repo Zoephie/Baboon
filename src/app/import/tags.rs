@@ -1619,7 +1619,7 @@ mod tests {
     #[test]
     fn a_tag_that_fits_its_destination_among_several_is_taken_as_the_destinations() {
         let definitions = locate_definitions_root();
-        let path = std::env::temp_dir().join(format!("baboon_import_target_{}.weapon", std::process::id()));
+        let path = crate::core::test_kits::unique_temp_path("import_target").with_extension("weapon");
         let mut tag = TagFile::new(definitions.join("halo3_mcc/weapon.json")).unwrap();
         apply_editing_kit_mcc_header(&mut tag, "halo3_mcc").unwrap();
         tag.write_atomic(&path).unwrap();
@@ -1650,14 +1650,7 @@ mod tests {
     #[test]
     fn resolving_a_folder_counts_tags_and_skips_everything_else() {
         let definitions = locate_definitions_root();
-        let root = std::env::temp_dir().join(format!(
-            "baboon_import_resolve_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("import_resolve");
         let nested = root.join("weapons/nested");
         fs::create_dir_all(&nested).unwrap();
         let mut tag = TagFile::new(definitions.join("halo3_mcc/weapon.json")).unwrap();
@@ -1724,14 +1717,7 @@ mod tests {
     #[test]
     fn a_folder_import_recreates_the_source_shape_under_the_destination() {
         let definitions = locate_definitions_root();
-        let root = std::env::temp_dir().join(format!(
-            "baboon_folder_import_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("folder_import");
         // A Halo 3 kit laid out the way a real one is, and a Reach kit to import
         // into.
         let source_folder = root.join("H3EK/tags/objects/characters/jackal");
@@ -1840,14 +1826,7 @@ mod tests {
     #[test]
     fn a_kit_root_is_taken_as_given_and_its_template_is_found() {
         let definitions = locate_definitions_root();
-        let root = std::env::temp_dir().join(format!(
-            "baboon_routed_roots_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("routed_roots");
         // Deliberately *not* named `tags`, which is what made the double resolve
         // visible; a folder called `tags` would have hidden it.
         let target_root = root.join("reach_content");

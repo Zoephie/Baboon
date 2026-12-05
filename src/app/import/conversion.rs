@@ -1667,15 +1667,7 @@ mod tests {
     #[test]
     fn a_run_told_to_keep_a_tag_does_not_write_over_it() {
         let definitions = locate_definitions_root();
-        let unique = format!(
-            "baboon_replace_policy_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
+        let root = crate::core::test_kits::unique_temp_path("replace_policy");
         let source_root = root.join("source_tags");
         let source_folder = source_root.join("characters/jackal");
         let target_tags = root.join("target_tags");
@@ -1759,15 +1751,7 @@ mod tests {
     #[test]
     fn folder_conversion_recurses_overwrites_and_continues_after_failure() {
         let definitions = locate_definitions_root();
-        let unique = format!(
-            "baboon_folder_conversion_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
+        let root = crate::core::test_kits::unique_temp_path("folder_conversion");
         let source_root = root.join("source_tags");
         let source_folder = source_root.join("characters/jackal");
         let target_tags = root.join("target_tags");
@@ -1869,15 +1853,7 @@ mod tests {
     #[test]
     fn a_folder_run_writes_a_renamed_class_under_its_new_name() {
         let definitions = locate_definitions_root();
-        let unique = format!(
-            "baboon_renamed_class_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
+        let root = crate::core::test_kits::unique_temp_path("renamed_class");
         let source_root = root.join("source_tags");
         let source_folder = source_root.join("fx");
         let target_tags = root.join("target_tags");
@@ -2137,14 +2113,7 @@ mod tests {
             .map(|entry| entry.key.clone())
             .collect();
 
-        let target_tags = std::env::temp_dir().join(format!(
-            "baboon_cache_import_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let target_tags = crate::core::test_kits::unique_temp_path("cache_import");
         fs::create_dir_all(&target_tags).unwrap();
         let templates_root = Some(crate::core::test_kits::hrek_tags()).filter(|root| root.is_dir());
 
@@ -2276,7 +2245,6 @@ mod tests {
             }
         }
         let _ = fs::remove_dir_all(&target_tags);
-        let _ = folder_keys;
         // With nothing written there is nothing to read references from, and
         // the check below would pass over an empty list.
         if written.is_empty() {

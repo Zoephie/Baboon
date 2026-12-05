@@ -629,7 +629,7 @@ mod tests {
     // struct graph. These tests pin the hole and that it is now closed.
 
     fn definitions() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions")
+        crate::core::test_kits::definitions().to_path_buf()
     }
 
     fn definition(game: &str, group: &str) -> std::path::PathBuf {
@@ -933,9 +933,13 @@ mod tests {
             return;
         }
         let definitions = locate_definitions_root();
-        let mut graphs = Vec::new();
-        collect_graphs(root, &mut graphs);
-        graphs.sort();
+        let graphs: Vec<_> = blam_tags::convert::walk_files(root)
+            .into_iter()
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("model_animation_graph"))
+            })
+            .collect();
         assert!(!graphs.is_empty(), "HREK should ship animation graphs");
 
         let mut converted = 0usize;
@@ -966,23 +970,6 @@ mod tests {
             failures.len(),
             graphs.len(),
         );
-    }
-
-    fn collect_graphs(directory: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_graphs(&path, out);
-            } else if path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("model_animation_graph"))
-            {
-                out.push(path);
-            }
-        }
     }
 
     /// A Halo Reach `model` converts, even though Campaign Evolved has no
@@ -1051,9 +1038,10 @@ mod tests {
             .map(|group| group.name)
             .collect();
 
-        let mut files = Vec::new();
-        collect_all(root, &mut files);
-        files.sort();
+        let files: Vec<_> = blam_tags::convert::walk_files(root)
+            .into_iter()
+            .filter(|path| path.extension().is_some())
+            .collect();
 
         let mut converted = 0usize;
         let mut skipped_group = 0usize;
@@ -1102,19 +1090,5 @@ mod tests {
             "{} group(s) failed to convert",
             failures.len()
         );
-    }
-
-    fn collect_all(directory: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_all(&path, out);
-            } else if path.extension().is_some() {
-                out.push(path);
-            }
-        }
     }
 }

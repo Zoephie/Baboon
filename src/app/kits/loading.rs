@@ -2208,14 +2208,7 @@ mod tests {
     /// to move the generation the panes rebuild on.
     #[test]
     fn a_finished_scan_moves_the_kit_generation() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-scan-generation-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("scan-generation");
         std::fs::create_dir_all(&root).unwrap();
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
@@ -2339,14 +2332,7 @@ mod tests {
     /// and start another scan, which landed empty and started another.
     #[test]
     fn an_empty_folder_is_scanned_once() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-empty-scan-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("empty-scan");
         std::fs::create_dir_all(&root).unwrap();
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
@@ -2392,14 +2378,7 @@ mod tests {
     /// started a scan nobody asked for.
     #[test]
     fn a_scan_builds_its_own_kits_reference_index_not_the_focused_ones() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-scan-kit-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("scan-kit");
         std::fs::create_dir_all(&root).unwrap();
         let loose = |root: &Path| LoadedSourceData {
             label: "test".to_owned(),

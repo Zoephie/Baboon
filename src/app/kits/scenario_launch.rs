@@ -453,7 +453,6 @@ fn scenario_launchable(source: &LoadedSourceData, entry: &TagEntry, tool: Scenar
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn loaded_source(root: PathBuf, game: &str) -> LoadedSourceData {
         LoadedSourceData {
@@ -509,7 +508,7 @@ mod tests {
     /// within a second the answer comes from memory, not from another stat.
     #[test]
     fn scenario_header_readiness_is_not_restatted_every_frame() {
-        let kit_root = std::env::temp_dir().join(format!("baboon-scenario-ready-{}", std::process::id()));
+        let kit_root = crate::core::test_kits::unique_temp_path("scenario-ready");
         let tags_root = kit_root.join("tags");
         std::fs::create_dir_all(&tags_root).unwrap();
         let tag_test = kit_root.join(tag_test_executable_for_game(Some(GameId::Halo3)));
@@ -717,14 +716,7 @@ mod tests {
 
     #[test]
     fn startup_file_is_created_and_atomically_replaced() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-scenario-init-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("scenario-init");
         fs::create_dir_all(&root).unwrap();
         let path = root.join("init.txt");
         update_scenario_startup_file(&path, "game_start levels\\first").unwrap();
