@@ -343,8 +343,9 @@ fn note_definition_scan() {
 }
 
 /// The games whose definitions folder (one with a `_meta.json`) is on disk,
-/// by id, Halo 5's `halo5_guardians` included. A folder named for no game
-/// this build knows is left out: nothing could build a tag from it by id.
+/// by id. A folder named for no game this build knows is left out: nothing
+/// could build a tag from it by id. Halo 5 is left out too: its definitions
+/// are read-only (the engine edits Halo 5 tags but never creates one).
 fn available_definition_games_uncached() -> Vec<GameId> {
     let root = locate_definitions_root();
     let mut games = fs::read_dir(root)
@@ -353,6 +354,7 @@ fn available_definition_games_uncached() -> Vec<GameId> {
         .flat_map(|entries| entries.flatten())
         .filter(|entry| entry.path().join("_meta.json").is_file())
         .filter_map(|entry| GameId::from_id(entry.file_name().to_string_lossy().trim()))
+        .filter(|game| *game != GameId::Halo5)
         .collect::<Vec<_>>();
     // By id, as the folders were listed.
     games.sort_by_key(|game| game.as_str());
@@ -1350,7 +1352,7 @@ mod tests {
     #[test]
     fn new_tag_offers_each_bundled_definitions_folder_as_a_game() {
         let games = available_definition_games_uncached();
-        assert!(games.contains(&GameId::Halo5), "{games:?}");
+        assert!(!games.contains(&GameId::Halo5), "Halo 5 tags are never created: {games:?}");
         assert!(games.contains(&GameId::Halo3), "{games:?}");
         assert!(games.windows(2).all(|pair| pair[0].as_str() < pair[1].as_str()), "sorted by id: {games:?}");
     }

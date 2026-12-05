@@ -4,11 +4,7 @@ use super::*;
 /// converter's reason, and clicking it again hides them.
 #[test]
 fn a_field_losses_tag_opens_to_list_its_fields() {
-    let mut h = Harness::new();
-    h.frame(Vec::new());
-    loose_kit(&mut h);
-    h.frame(Vec::new());
-    seed_port_conversion(&mut h);
+    let mut h = Harness::port_tags(seed_port_conversion);
     h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap().copy.tab =
         crate::app::import::PortTab::FieldLosses;
     h.idle(5);
@@ -27,11 +23,7 @@ fn a_field_losses_tag_opens_to_list_its_fields() {
 /// choose, so it reads Fix Later and Port doesn't wait for it.
 #[test]
 fn missing_references_the_source_lacks_are_fixed_later_without_asking() {
-    let mut h = Harness::new();
-    h.frame(Vec::new());
-    loose_kit(&mut h);
-    h.frame(Vec::new());
-    seed_port_review(&mut h);
+    let mut h = Harness::port_tags(seed_port_review);
     let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
     dialog.copy.conflicts_chosen = true;
     dialog.copy.tab = crate::app::import::copy_import::PortTab::MissingReferences;
@@ -48,11 +40,7 @@ fn missing_references_the_source_lacks_are_fixed_later_without_asking() {
 /// Port waits until every tab with a dropdown has been answered.
 #[test]
 fn port_waits_for_a_choice_on_each_tab() {
-    let mut h = Harness::new();
-    h.frame(Vec::new());
-    loose_kit(&mut h);
-    h.frame(Vec::new());
-    seed_port_review(&mut h);
+    let mut h = Harness::port_tags(seed_port_review);
     h.idle(30);
     assert!(h.painted_contains("Action required on Conflicts and Missing References"));
 
@@ -85,17 +73,9 @@ fn port_waits_for_a_choice_on_each_tab() {
 /// while it checks again too, and in a window as narrow as it goes.
 #[test]
 fn ticking_leaves_port_tags_as_tall_as_it_was() {
-    let mut h = Harness::new();
-    h.frame(Vec::new());
-    loose_kit(&mut h);
-    h.frame(Vec::new());
-    seed_port_review(&mut h);
+    let mut h = Harness::port_tags(seed_port_review);
     h.idle(30);
-    let window = |h: &Harness| {
-        h.ctx
-            .memory(|memory| memory.area_rect(egui::Id::unique("port_tags")))
-            .expect("Port Tags is open")
-    };
+    let window = |h: &Harness| h.window_rect("port_tags");
     let rounds = |h: &mut Harness, width: &str| {
         let before = window(h).height();
         for round in 0..4 {
@@ -128,9 +108,9 @@ fn ticking_leaves_port_tags_as_tall_as_it_was() {
     // As narrow as it goes, where the banner and footer wrap, and taller,
     // so the box has room to give rather than sitting at its least.
     let rect = window(&h);
-    drag(&mut h, egui::pos2(rect.right() - 1.0, rect.center().y), egui::vec2(-2000.0, 0.0));
+    h.drag(egui::pos2(rect.right() - 1.0, rect.center().y), egui::vec2(-2000.0, 0.0));
     let rect = window(&h);
-    drag(&mut h, egui::pos2(rect.center().x, rect.bottom() - 1.0), egui::vec2(0.0, 200.0));
+    h.drag(egui::pos2(rect.center().x, rect.bottom() - 1.0), egui::vec2(0.0, 200.0));
     h.idle(10);
     assert!(window(&h).width() < 500.0, "the window narrows");
     rounds(&mut h, "narrow");
@@ -158,11 +138,7 @@ pub(super) fn converting(dialog: &mut crate::app::import::TagImportDialog) {
 /// its box stands empty where the lists will go.
 #[test]
 fn converting_keeps_the_reviews_shape_and_says_the_kit_is_untouched() {
-    let mut h = Harness::new();
-    h.frame(Vec::new());
-    loose_kit(&mut h);
-    h.frame(Vec::new());
-    seed_port_conversion(&mut h);
+    let mut h = Harness::port_tags(seed_port_conversion);
     converting(h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap());
     h.idle(5);
     assert!(h.painted_contains("Porting Tags"));
@@ -175,11 +151,7 @@ fn converting_keeps_the_reviews_shape_and_says_the_kit_is_untouched() {
 /// the port's progress and a Cancel that stops it.
 #[test]
 fn a_running_port_shows_the_lock_in_place_of_port_tags() {
-    let mut h = Harness::new();
-    h.frame(Vec::new());
-    loose_kit(&mut h);
-    h.frame(Vec::new());
-    seed_port_review(&mut h);
+    let mut h = Harness::port_tags(seed_port_review);
     h.idle(30);
     let control = std::sync::Arc::new(crate::app::tag_ops::folder_merge_review::MergeControl::default());
     let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
@@ -205,11 +177,7 @@ fn a_running_port_shows_the_lock_in_place_of_port_tags() {
 /// Port, rather than the Port Tags window.
 #[test]
 fn a_finished_port_says_what_it_did_in_its_own_window() {
-    let mut h = Harness::new();
-    h.frame(Vec::new());
-    loose_kit(&mut h);
-    h.frame(Vec::new());
-    seed_port_review(&mut h);
+    let mut h = Harness::port_tags(seed_port_review);
     h.idle(30);
     let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
     dialog.copy.summary = Some("3 copied".to_owned());
@@ -228,29 +196,21 @@ fn a_finished_port_says_what_it_did_in_its_own_window() {
 /// dragging a side edge keeps its height.
 #[test]
 fn port_tags_moves_by_its_header_and_keeps_its_height_when_widened() {
-    let mut h = Harness::new();
-    h.frame(Vec::new());
-    loose_kit(&mut h);
-    h.frame(Vec::new());
-    seed_port_review(&mut h);
+    let mut h = Harness::port_tags(seed_port_review);
     for _ in 0..30 {
         h.frame(Vec::new());
     }
-    let window = |h: &Harness| {
-        h.ctx
-            .memory(|memory| memory.area_rect(egui::Id::unique("port_tags")))
-            .expect("Port Tags is showing")
-    };
+    let window = |h: &Harness| h.window_rect("port_tags");
     let start = window(&h);
 
     // A drag in the body, away from any control, leaves it where it is.
     let body = egui::pos2(start.center().x, start.top() + 300.0);
-    drag(&mut h, body, egui::vec2(-60.0, 40.0));
+    h.drag(body, egui::vec2(-60.0, 40.0));
     assert_eq!(window(&h).min, start.min, "a body drag moved the window");
 
     // A drag on its header moves it.
     let header = egui::pos2(start.left() + 60.0, start.top() + 14.0);
-    drag(&mut h, header, egui::vec2(30.0, 20.0));
+    h.drag(header, egui::vec2(30.0, 20.0));
     let moved = window(&h);
     assert!(
         (moved.min - (start.min + egui::vec2(30.0, 20.0))).length() < 3.0,
@@ -261,7 +221,7 @@ fn port_tags_moves_by_its_header_and_keeps_its_height_when_widened() {
 
     // Made taller from its bottom edge, the boxes take the room.
     let bottom = egui::pos2(moved.center().x, moved.bottom() - 1.0);
-    drag(&mut h, bottom, egui::vec2(0.0, 150.0));
+    h.drag(bottom, egui::vec2(0.0, 150.0));
     let tall = window(&h);
     assert!(tall.height() > moved.height() + 100.0, "{moved:?} to {tall:?}");
 
@@ -269,7 +229,7 @@ fn port_tags_moves_by_its_header_and_keeps_its_height_when_widened() {
     for _ in 0..3 {
         let before = window(&h);
         let edge = egui::pos2(before.right() - 1.0, before.center().y);
-        drag(&mut h, edge, egui::vec2(20.0, 0.0));
+        h.drag(edge, egui::vec2(20.0, 0.0));
         let widened = window(&h);
         assert!(widened.width() > before.width() + 10.0, "{before:?} to {widened:?}");
         assert!(

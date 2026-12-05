@@ -724,70 +724,30 @@ pub(in crate::app) fn flag_value_parts(value: &TagFieldData) -> Option<(u64, &[(
     }
 }
 
+/// The read-only boxes of a multi-part value no other row draws: a rectangle and
+/// a plane. Points, vectors, quaternions and euler angles draw through
+/// [`foundation_editable_component_parts`] and bounds through
+/// [`foundation_bounds_values`], editable or not, before a row gets here.
 pub(in crate::app) fn foundation_value_parts(
     value: &TagFieldData,
 ) -> Option<Vec<(String, String)>> {
-    let pair = |a: &str, av: String, b: &str, bv: String| {
-        Some(vec![(a.to_owned(), av), (b.to_owned(), bv)])
-    };
-    let triple = |a: &str, av: String, b: &str, bv: String, c: &str, cv: String| {
-        Some(vec![
-            (a.to_owned(), av),
-            (b.to_owned(), bv),
-            (c.to_owned(), cv),
-        ])
+    let parts = |parts: &[(&str, String)]| {
+        Some(parts.iter().map(|(label, value)| ((*label).to_owned(), value.clone())).collect())
     };
     match value {
-        TagFieldData::Point2d(p) => pair("x", p.x.to_string(), "y", p.y.to_string()),
-        TagFieldData::Rectangle2d(r) => Some(vec![
-            ("top".to_owned(), r.top.to_string()),
-            ("left".to_owned(), r.left.to_string()),
-            ("bottom".to_owned(), r.bottom.to_string()),
-            ("right".to_owned(), r.right.to_string()),
+        TagFieldData::Rectangle2d(r) => parts(&[
+            ("top", r.top.to_string()),
+            ("left", r.left.to_string()),
+            ("bottom", r.bottom.to_string()),
+            ("right", r.right.to_string()),
         ]),
-        TagFieldData::RealPoint2d(p) => pair("x", fmt_real(p.x), "y", fmt_real(p.y)),
-        TagFieldData::RealPoint3d(p) => {
-            triple("x", fmt_real(p.x), "y", fmt_real(p.y), "z", fmt_real(p.z))
-        }
-        TagFieldData::RealVector2d(v) => pair("i", fmt_real(v.i), "j", fmt_real(v.j)),
-        TagFieldData::RealVector3d(v) => {
-            triple("i", fmt_real(v.i), "j", fmt_real(v.j), "k", fmt_real(v.k))
-        }
-        TagFieldData::RealQuaternion(q) => Some(vec![
-            ("i".to_owned(), fmt_real(q.i)),
-            ("j".to_owned(), fmt_real(q.j)),
-            ("k".to_owned(), fmt_real(q.k)),
-            ("w".to_owned(), fmt_real(q.w)),
+        TagFieldData::RealPlane2d(p) => parts(&[("i", fmt_real(p.i)), ("j", fmt_real(p.j)), ("d", fmt_real(p.d))]),
+        TagFieldData::RealPlane3d(p) => parts(&[
+            ("i", fmt_real(p.i)),
+            ("j", fmt_real(p.j)),
+            ("k", fmt_real(p.k)),
+            ("d", fmt_real(p.d)),
         ]),
-        // Angles, so `fmt_angle` like every other angle-typed value. This path
-        // draws the read-only copy of a field the editable path renders with
-        // `foundation_editable_component_parts`; the two used to disagree, so a
-        // euler field in a read-only tag showed radians while the same field in
-        // a loose one showed degrees.
-        TagFieldData::RealEulerAngles2d(e) => {
-            pair("yaw", fmt_angle(e.yaw), "pitch", fmt_angle(e.pitch))
-        }
-        TagFieldData::RealEulerAngles3d(e) => Some(vec![
-            ("yaw".to_owned(), fmt_angle(e.yaw)),
-            ("pitch".to_owned(), fmt_angle(e.pitch)),
-            ("roll".to_owned(), fmt_angle(e.roll)),
-        ]),
-        TagFieldData::RealPlane2d(p) => {
-            triple("i", fmt_real(p.i), "j", fmt_real(p.j), "d", fmt_real(p.d))
-        }
-        TagFieldData::RealPlane3d(p) => Some(vec![
-            ("i".to_owned(), fmt_real(p.i)),
-            ("j".to_owned(), fmt_real(p.j)),
-            ("k".to_owned(), fmt_real(p.k)),
-            ("d".to_owned(), fmt_real(p.d)),
-        ]),
-        TagFieldData::ShortIntegerBounds(b) => {
-            pair("low", b.lower.to_string(), "high", b.upper.to_string())
-        }
-        TagFieldData::AngleBounds(b) => pair("low", fmt_angle(b.lower), "high", fmt_angle(b.upper)),
-        TagFieldData::RealBounds(b) | TagFieldData::FractionBounds(b) => {
-            pair("low", fmt_real(b.lower), "high", fmt_real(b.upper))
-        }
         _ => None,
     }
 }
@@ -1043,9 +1003,10 @@ pub(in crate::app) fn format_foundation_scalar_value(
 ///
 /// The shortest decimal that reads back as the same `f32`, which is both tidy
 /// (`0.3`, `70`, `50000`) and lossless, with one exception: `-0.0` is shown as
-/// `0`, which reads back as `+0.0`. A row with several boxes commits every
-/// box's text, so an untouched `-0.0` beside an edited box is written as
-/// `+0.0`; the two compare equal. It used to truncate to two decimals — and
+/// `0`, which reads back as `+0.0` when typed. A row with several boxes writes
+/// an untouched box as the stored component, not its text
+/// (`committed_component`), so an untouched `-0.0` beside an edited box stays
+/// `-0.0`. It used to truncate to two decimals — and
 /// because this same text seeds the edit box, committing a field wrote the
 /// truncation back: anything under 0.01 displayed as `0` and became `0` the moment
 /// it was touched.
@@ -1077,7 +1038,9 @@ const ANGLE_SIGNIFICANT_DIGITS: i32 = 6;
 /// Degrees are rounded to six significant digits rather than round-tripped
 /// exactly, because the conversion itself is inexact: 20° stored is
 /// `0.34906584`, which comes back as 19.999998. Six digits shows that as `20`,
-/// and repeated edits are stable. **Radians get no such rounding** — nothing is
+/// and repeated edits are stable; an untouched box of a multi-box angle row is
+/// written back as the stored radians, not this text, so editing one angle leaves
+/// its siblings' bytes alone. **Radians get no such rounding** — nothing is
 /// converted, so the shortest decimal that reads back as the same `f32` is both
 /// exact and stable, and rounding 0.15 rad to six digits of *radians* would be
 /// a precision loss with nothing to buy it.
@@ -2090,35 +2053,6 @@ mod tests {
         }
     }
 
-    /// Euler angles are angles, so they follow the unit too — in both the
-    /// editable and the read-only renderer, which used to disagree.
-    #[test]
-    fn euler_angles_follow_the_unit_in_both_renderers() {
-        use crate::app::editor::fields::{foundation_editable_component_parts, foundation_value_parts};
-        let euler = TagFieldData::RealEulerAngles3d(blam_tags::math::RealEulerAngles3d {
-            yaw: std::f32::consts::FRAC_PI_2,
-            pitch: 0.0,
-            roll: 0.0,
-        });
-
-        {
-            let _units = crate::core::format::AngleUnitGuard::set(true);
-            let editable = foundation_editable_component_parts(&euler).unwrap();
-            let read_only = foundation_value_parts(&euler).unwrap();
-            assert_eq!(editable[0].1, "90", "half pi is 90 degrees");
-            assert_eq!(
-                read_only, editable,
-                "a read-only euler field used to show radians while an editable one showed degrees"
-            );
-        }
-
-        let _units = crate::core::format::AngleUnitGuard::set(false);
-        let editable = foundation_editable_component_parts(&euler).unwrap();
-        let read_only = foundation_value_parts(&euler).unwrap();
-        assert!(editable[0].1.starts_with("1.57"), "{editable:?}");
-        assert_eq!(read_only, editable);
-    }
-
     /// Editing an angle repeatedly must not walk it: degrees are shown to six
     /// significant digits, so the display has to be a fixed point of
     /// parse-then-format even though rad↔deg is not exact.
@@ -2202,42 +2136,6 @@ mod tests {
         assert_eq!(fmt_real(0.0), "0");
         assert_eq!(fmt_real(-0.0), "0");
         assert_eq!(fmt_real(70.0), "70");
-    }
-
-    #[test]
-    fn supported_scenario_schemas_define_object_rotation_as_euler_angles() {
-        fn has_object_rotation(value: &serde_json::Value) -> bool {
-            match value {
-                serde_json::Value::Object(object) => {
-                    (object.get("name").and_then(serde_json::Value::as_str) == Some("rotation")
-                        && object.get("type").and_then(serde_json::Value::as_str)
-                            == Some("real_euler_angles_3d"))
-                        || object.values().any(has_object_rotation)
-                }
-                serde_json::Value::Array(values) => values.iter().any(has_object_rotation),
-                _ => false,
-            }
-        }
-
-        for game in [
-            "haloce_mcc",
-            "halo2_mcc",
-            "halo2amp_mcc",
-            "halo3_mcc",
-            "halo3odst_mcc",
-            "haloreach_mcc",
-            "halo4_mcc",
-            "haloce_evolved",
-        ] {
-            let path = test_definition_path(&format!("{game}/scenario.json"));
-            let value: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            assert!(
-                has_object_rotation(&value),
-                "{} has no real_euler_angles_3d object rotation",
-                path.display()
-            );
-        }
     }
 
     #[test]
@@ -2441,81 +2339,5 @@ mod tests {
         elsewhere.extend(click_at(egui::pos2(350.0, 150.0)));
         elsewhere.extend([Vec::new(), Vec::new(), Vec::new()]);
         assert_eq!(losses_of_a(["a", "b"], &elsewhere), 1);
-    }
-
-    /// How far a scroll area scrolled under a mouse wheel turned while a drag
-    /// from outside it is held over it.
-    fn scroll_while_dragging(take_wheel: bool, payload: bool, edge: bool) -> f32 {
-        let ctx = egui::Context::default();
-        ctx.global_style_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
-        let mut time = 0.0;
-        let mut offset = 0.0;
-        let mut frame = |events: Vec<egui::Event>, offset: &mut f32| {
-            time += 1.0 / 60.0;
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
-                time: Some(time),
-                events,
-                ..Default::default()
-            };
-            let _ = crate::app::run_ui_test(&ctx, input, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    // The drag starts above the scroll area, as one from the
-                    // browser starts outside the editor.
-                    let (_, source) = ui.allocate_exact_size(egui::vec2(100.0, 60.0), egui::Sense::drag());
-                    if payload { source.dnd_set_drag_payload(7_u32); }
-                    let output = crate::app::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                        if take_wheel {
-                            scroll_during_drag(ui);
-                        }
-                        for row in 0..200 {
-                            ui.label(format!("row {row}"));
-                        }
-                    });
-                    *offset = output.state.clamped_offset().y;
-                });
-            });
-        };
-        let source = egui::pos2(50.0, 30.0);
-        let over = egui::pos2(300.0, if edge { 350.0 } else { 200.0 });
-        for _ in 0..3 {
-            frame(vec![egui::Event::PointerMoved(source)], &mut offset);
-        }
-        frame(
-            vec![egui::Event::PointerButton { pos: source, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }],
-            &mut offset,
-        );
-        for step in 1..=6 {
-            frame(vec![egui::Event::PointerMoved(source + (over - source) * step as f32 / 6.0)], &mut offset);
-        }
-        for _ in 0..10 {
-            frame(
-                if edge { Vec::new() } else { vec![egui::Event::MouseWheel { source: egui::MouseWheelSource::Unknown,
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0.0, -40.0),
-                    phase: egui::TouchPhase::Move,
-                    modifiers: egui::Modifiers::NONE,
-                }] },
-                &mut offset,
-            );
-        }
-        offset
-    }
-
-    /// The wheel scrolls the tag editor while a tag is dragged over it. egui
-    /// (0.36 and later) stops scroll areas taking the wheel during any drag, so a field
-    /// below the fold couldn't be reached to drop on.
-    #[test]
-    fn the_wheel_scrolls_while_a_tag_is_dragged() {
-        assert_eq!(scroll_while_dragging(false, true, false), 0.0, "control: egui ignores the wheel mid-drag");
-        assert!(scroll_while_dragging(true, true, false) > 0.0, "the editor takes it");
-    }
-
-    #[test]
-    fn edge_scrolling_requires_dragged_content_rather_than_a_window_or_control() {
-        assert_eq!(scroll_while_dragging(true, false, true), 0.0,
-            "moving a window or control near the edge must not scroll the pane");
-        assert!(scroll_while_dragging(true, true, true) > 0.0,
-            "dragging content to the edge still scrolls");
     }
 }

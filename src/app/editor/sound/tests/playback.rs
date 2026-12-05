@@ -93,7 +93,7 @@ fn a_chained_ce_sound_is_one_row_playing_every_piece() {
     let RowKind::InlinePermutation { codec: Some(codec), channels, sample_rate, .. } = rows[0].kind else {
         panic!("not an inline permutation");
     };
-    let pcm = super::audio::decode_inline_chunked(codec, &bytes, &offsets, channels, sample_rate).unwrap();
+    let pcm = super::audio::decode_inline_chunked(codec, &bytes, &offsets, channels, sample_rate).unwrap().pcm;
     assert_eq!(pcm.frame_count(), 3 * SAMPLE_RATE, "all three pieces play");
     // The length shown is the whole chain's, not the head piece's.
     assert_eq!(rows[0].inline_bytes, 3 * piece);
@@ -121,7 +121,7 @@ fn a_chained_ce_music_track_plays_whole() {
     let RowKind::InlinePermutation { codec: Some(codec), channels, sample_rate, .. } = rows[0].kind else {
         panic!("not an inline permutation");
     };
-    let whole = super::audio::decode_inline_chunked(codec, &bytes, &offsets, channels, sample_rate).unwrap();
+    let whole = super::audio::decode_inline_chunked(codec, &bytes, &offsets, channels, sample_rate).unwrap().pcm;
     let mut ends = offsets;
     ends.push(bytes.len());
     let pieces: usize = ends

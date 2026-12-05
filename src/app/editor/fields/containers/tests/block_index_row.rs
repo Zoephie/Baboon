@@ -208,7 +208,8 @@ fn palette_addition_reaches_the_block_index_dropdown() {
         ),
         ("haloce_mcc", "levels/d40/d40.scenario"),
     ];
-    let defs = std::path::Path::new("definitions");
+    let defs_root = crate::core::bundled::locate_definitions_root();
+    let defs = defs_root.as_path();
     let names = crate::core::format::TagNameIndex::default();
     let group = u32::from_be_bytes(*b"scnr");
     let mut failures = Vec::new();
@@ -349,7 +350,8 @@ fn collect_block_index_fields(
 /// dropdown immediately, with no save and reopen.
 #[test]
 fn adding_to_a_targeted_block_reaches_its_dropdown_at_every_depth() {
-    let defs = std::path::Path::new("definitions");
+    let defs_root = crate::core::bundled::locate_definitions_root();
+    let defs = defs_root.as_path();
     let cases = [
         (
             "halo3_mcc",
@@ -490,11 +492,12 @@ fn closed_block_index_dropdowns_do_not_label_every_target_element() {
             edit.game = Some(GameId::HaloReach);
             edit.definitions_root = Some(definitions_root.as_path());
             edit.editable = true;
+            edit.expert_mode = true;
             egui::CentralPanel::default().show(ui, |ui| {
                 draw_fields_with_docs(
                     ui,
                     &tag.root(),
-                    FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: true, path_prefix: "" },
+                    FieldScope { depth: 0, path_prefix: "" },
                     &mut edit,
                     None,
                 );

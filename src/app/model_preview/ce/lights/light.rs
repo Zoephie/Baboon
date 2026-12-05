@@ -3,10 +3,12 @@
 use crate::app::model_preview::common::attached::attachments_of;
 use super::super::super::{TagFile, TagReader};
 use super::super::markers::{CeFound, CeMarker, CeObjectMarkers};
-use super::flare::CeFlare;
+use super::flare::{BrightnessScale, CeFlare, CoronaRotation};
+use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction};
 use super::point::read_light_tag;
 use super::{
-    FlareSprite, OcclusionOffset, ViewFrame, cross, dot, function_slot_of, lerp, periodic_evaluate, posed_on, rgb_colors_interpolate,
+    FlareSprite, OcclusionOffset, RgbInterpolation, ViewFrame, cross, dot, function_slot_of, lerp,
+    periodic_evaluate, posed_on, rgb_colors_interpolate,
 };
 use std::sync::Arc;
 
@@ -26,14 +28,14 @@ pub(crate) struct CeReflection {
     pub(super) rotation: f32,
     pub(super) radius: [f32; 2],
     pub(super) brightness: [f32; 2],
-    pub(super) brightness_scaled_by: usize,
+    pub(super) brightness_scaled_by: BrightnessScale,
     pub(super) tint: [f32; 4],
     pub(super) lower: [f32; 4],
     pub(super) upper: [f32; 4],
     /// [`rgb_colors_interpolate`]'s flags.
-    pub(super) interpolation: i128,
-    /// `animation function`'s number, which [`periodic_evaluate`] switches on.
-    pub(super) animation_function: usize,
+    pub(super) interpolation: RgbInterpolation,
+    /// `animation function`, which [`periodic_evaluate`] switches on.
+    pub(super) animation_function: PeriodicFunction,
     pub(super) animation_period: f32,
     pub(super) animation_phase: f32,
 }
@@ -52,7 +54,7 @@ pub(crate) struct CeLight {
     pub(super) lower: [f32; 4],
     pub(super) upper: [f32; 4],
     /// `interpolation flags`, for [`rgb_colors_interpolate`].
-    pub(super) interpolation: i128,
+    pub(super) interpolation: RgbInterpolation,
     /// `lights_preprocess_scene` submits it to light models.
     pub(super) dynamic: bool,
     /// `find_point_lights_for_object_in_cluster` leaves its own object out.
@@ -76,7 +78,7 @@ fn rgb_of(color: [f32; 4]) -> [f32; 3] {
 /// `lens_flare_evaluate_corona_rotation_function`: how far round a corona
 /// turns as a share of a whole turn, or none for `none`.
 pub(super) fn corona_rotation(
-    function: i128,
+    function: CoronaRotation,
     forward: [f32; 3],
     to_light: [f32; 3],
     view: &ViewFrame,
@@ -84,11 +86,11 @@ pub(super) fn corona_rotation(
     let back = view.forward.map(|axis| -axis);
     let along = cross(cross(forward, view.right), forward);
     let (sine, cosine) = match function {
-        1 => (dot(along, view.forward), -dot(forward, view.forward)),
-        2 => (-dot(view.right, forward), dot(back, forward)),
-        3 => (dot(along, to_light), -dot(forward, to_light)),
-        4 => (dot(view.right, to_light), -dot(back, to_light)),
-        _ => return 0.0,
+        CoronaRotation::RotationA => (dot(along, view.forward), -dot(forward, view.forward)),
+        CoronaRotation::RotationB => (-dot(view.right, forward), dot(back, forward)),
+        CoronaRotation::RotationTranslation => (dot(along, to_light), -dot(forward, to_light)),
+        CoronaRotation::Translation => (dot(view.right, to_light), -dot(back, to_light)),
+        CoronaRotation::None => return 0.0,
     };
     if sine == 0.0 {
         0.0
@@ -100,7 +102,7 @@ pub(super) fn corona_rotation(
 /// `rgb_colors_interpolate_and_scale`: the bounds' alphas say how much of the
 /// color the change color tints.
 pub(super) fn light_color(
-    flags: i128,
+    flags: RgbInterpolation,
     lower: [f32; 4],
     upper: [f32; 4],
     change: [f32; 3],
@@ -275,10 +277,7 @@ impl CeLight {
         let mut brightness = fade * occlusion;
         let mut sprites = Vec::new();
         for (index, reflection) in flare.reflections.iter().enumerate() {
-            let scale = scales
-                .get(reflection.brightness_scaled_by)
-                .copied()
-                .unwrap_or(1.0);
+            let scale = scales[reflection.brightness_scaled_by.number()];
             let alpha = lerp(reflection.brightness[0], reflection.brightness[1], value)
                 * scale
                 * brightness;
@@ -332,13 +331,13 @@ impl CeLight {
 
 impl CeReflection {
     /// The light's color, unless the reflection sets its own. An animation
-    /// function past `one` and `zero` runs it between its bounds.
+    /// function other than `one` and `zero` runs it between its bounds.
     fn tinted(&self, light: [f32; 3], time: f32) -> [f32; 3] {
         if self.tint == NO_COLOR && self.lower == NO_COLOR && self.upper == NO_COLOR {
             return light;
         }
         let tint: [f32; 3] = std::array::from_fn(|channel| self.tint[channel]);
-        let own = if self.animation_function > 1 {
+        let own = if !self.animation_function.is_constant() {
             let period = if self.animation_period == 0.0 {
                 1.0
             } else {

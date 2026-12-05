@@ -146,7 +146,7 @@ pub(in crate::app) fn draw_favorites(
                     action = Some(folder_action);
                 }
                 context_menu_separator(ui);
-                if context_menu_button(ui, "Dump folder to JSON...").clicked() {
+                if context_menu_icon_button(ui, ButtonIcon::Json, "Dump folder to JSON...").clicked() {
                     action = Some(BrowserAction::DumpLooseFolderJson {
                         rel_path: folder.clone(),
                         label: label.clone(),

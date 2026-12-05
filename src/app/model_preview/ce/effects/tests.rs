@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::model_preview::ce::options::ParticleOrientation;
 
 /// `effect_update`'s byte: truncated, then its low eight bits.
 #[test]
@@ -23,7 +24,7 @@ fn effects_tick_at_30_whatever_the_frame_rate() {
         change_colors: [[0.0; 3]; 4],
     };
     let mut field = CeParticleField::default();
-    field.advance(&[], &CeEventPlays::default(), inputs, CeAdvanceTo { bones: None, ground: 0.0, time: 10.0 }, 0);
+    field.advance(&[], &CeEventPlays::default(), inputs, CeAdvanceTo { bones: None, ground: 0.0, time: 10.0, load: 0 }, 0);
     let settled = field.tick;
     let mut ticks = Vec::new();
     for frame in 1..=8 {
@@ -35,6 +36,7 @@ fn effects_tick_at_30_whatever_the_frame_rate() {
                 bones: None,
                 ground: 0.0,
                 time: 10.0 + frame as f32 / 120.0,
+                load: 0,
             },
             0,
         );
@@ -52,15 +54,15 @@ fn a_sprite_turns_as_build_sprite_compute_basis_turns_it() {
         up: [0.0, 0.0, 1.0],
     };
     // Parallel: across along the way it goes, up square to it and the eye.
-    let (across, up) = sprite_basis(1, [0.0, 2.0, 0.0], [1.0, 0.0, 0.0], &view);
+    let (across, up) = sprite_basis(ParticleOrientation::ParallelToDirection, [0.0, 2.0, 0.0], [1.0, 0.0, 0.0], &view);
     assert_eq!(across, [0.0, 1.0, 0.0]);
     assert_eq!(up, [0.0, 0.0, 1.0]);
     // Perpendicular, falling: square to world left, not to the eye.
-    let (across, up) = sprite_basis(2, [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], &view);
+    let (across, up) = sprite_basis(ParticleOrientation::PerpendicularToDirection, [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], &view);
     assert_eq!(across, [1.0, 0.0, 0.0]);
     assert!(dot(up, across).abs() < 1e-6 && dot(up, [0.0, 0.0, 1.0]).abs() < 1e-6);
     // Perpendicular, level: square to world up.
-    let (across, _) = sprite_basis(2, [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], &view);
+    let (across, _) = sprite_basis(ParticleOrientation::PerpendicularToDirection, [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], &view);
     assert_eq!(across, [0.0, -1.0, 0.0]);
 }
 
@@ -196,4 +198,99 @@ fn a_spawned_effect_hands_on_its_velocity_per_second() {
     };
     let [x, y, z] = spawn.velocity_per_second();
     assert!((x - 3.0).abs() < 1e-4 && y == 0.0 && (z + 6.0).abs() < 1e-4);
+}
+
+/// With `BLAM_TEST_HCEEK`: drawing is no step of the simulation. A tiled
+/// snapshot draws one frame once per tile on the same slot, so drawing a
+/// frame twice and then stepping on must leave the effects' particles and
+/// systems, and the object's particle systems, where drawing it once does:
+/// a system particle's first sprite is picked from a draw seed of its own,
+/// and a particle's undrawn frames count once per clock time.
+#[test]
+fn drawing_a_frame_twice_leaves_the_simulation_where_drawing_it_once_does() {
+    use super::super::particle_systems::CeParticleSystemField;
+    use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
+    use crate::core::game::GameId;
+    let Some(root) = kit_root(GameId::HaloCe) else {
+        return;
+    };
+    let data = kit_preview(
+        &root,
+        GameId::HaloCe,
+        "vehicles\\pelican\\pelican_crashing",
+        "vehicle",
+        *b"vehi",
+    );
+    let effects = &data.preview.ce.effects;
+    let systems = &data.preview.ce.particle_systems;
+    let view = ViewFrame {
+        eye: [-20.0, 0.0, 2.0],
+        forward: [1.0, 0.0, 0.0],
+        right: [0.0, -1.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+    };
+    let inputs = |_| CeObjectInputs {
+        outputs: [1.0; 4],
+        active: [true; 4],
+        change_colors: [[1.0; 3]; 4],
+    };
+    let system_inputs = |_| ([1.0; 4], [true; 4], [[1.0; 3]; 4]);
+    let plays = CeEventPlays::default();
+    // Sprites drawn, and the fields' Debug text after the next frame.
+    let run = |draws: usize, size: f32| {
+        let mut field = CeParticleField::default();
+        let mut pctl = CeParticleSystemField::default();
+        let to = |time| CeAdvanceTo {
+            bones: None,
+            ground: -1000.0,
+            time,
+            load: 0,
+        };
+        let mut drawn = 0;
+        for frame in 0..40 {
+            let time = 10.0 + frame as f32 / 30.0;
+            field.advance(effects, &plays, inputs, to(time), 0);
+            pctl.advance(systems, system_inputs, None, -1000.0, time, 0, 0);
+            for _ in 0..draws {
+                drawn += field.quads(effects, None, &view, |_, radius| radius * size).len();
+                drawn += field.system_quads(effects, &view, |_| 0.001).len();
+                drawn += pctl.quads(systems, &view, |_| 0.001).len();
+            }
+        }
+        (drawn, format!("{field:?}\n{pctl:?}"))
+    };
+    // Large on screen, and too small to draw, which counts undrawn frames.
+    for size in [1000.0, 0.0] {
+        let (once_drawn, once) = run(1, size);
+        let (twice_drawn, twice) = run(2, size);
+        if size > 0.0 {
+            assert!(once_drawn > 0, "the crashing pelican draws nothing to test with");
+        }
+        assert_eq!(twice_drawn, 2 * once_drawn, "at size {size}");
+        assert!(once == twice, "drawing twice moved the simulation on, at size {size}");
+    }
+}
+
+/// With `BLAM_TEST_HCEEK`: one object load reads each effect and particle
+/// system once. The attached effects and the event effects used to read
+/// through caches of their own, and particle systems through none, so one
+/// named twice was decoded twice and its maps uploaded twice (the textures
+/// are kept by the definition's `Arc`).
+#[test]
+fn an_effect_or_system_named_twice_is_read_once() {
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::core::game::GameId;
+    let Some(source) = kit_source(GameId::HaloCe) else {
+        return;
+    };
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
+    let mut cache = CeEffectCache::default();
+    let effect = "weapons\\flamethrower\\effects\\flame thrower jet";
+    let first = cache.effect(&reader, effect).expect("the flamethrower's jet");
+    let again = cache.effect(&reader, effect).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+    let system = "effects\\particle systems\\steam";
+    let first = cache.system(&reader, system).expect("the steam system");
+    let again = cache.system(&reader, system).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
 }

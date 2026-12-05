@@ -684,6 +684,219 @@ fn draw_diff_column(
     }
 }
 
+/// The Git Review's header: its title, the branch and repository, and the
+/// header actions, which wrap below the title when the pane is narrow.
+fn draw_header(
+    ui: &mut Ui,
+    state: &GitReviewState,
+    github_desktop: bool,
+    inner_spacing_y: f32,
+    action: &mut Option<GitReviewAction>,
+) {
+    let branch = &state.branch;
+    let repo = &state.repo_root;
+    Frame::NONE
+        .inner_margin(egui::Margin {
+            left: 10,
+            right: 10,
+            top: 8,
+            bottom: 0,
+        })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = inner_spacing_y;
+            ui.add_space(10.0);
+            let refresh_inline = ui.available_width()
+                >= if github_desktop {
+                    900.0
+                } else {
+                    760.0
+                };
+            ui.horizontal(|ui| {
+                ui.add(super::git_review_icon(PANE_HEADER_ICON_SIZE));
+                ui.vertical(|ui| {
+                    ui.heading(
+                        RichText::new(GIT_REVIEW_TITLE).color(text_dark()).strong(),
+                    );
+                    let location = repo
+                        .as_ref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "No Git repository found".to_owned());
+                    ui.label(
+                        RichText::new(if branch.is_empty() {
+                            location
+                        } else {
+                            format!("{branch}  ·  {location}")
+                        })
+                        .small()
+                        .color(subtle_dark()),
+                    );
+                });
+                if refresh_inline {
+                    git_review_header_actions(
+                        ui,
+                        repo.is_some(),
+                        github_desktop,
+                        action,
+                    );
+                }
+            });
+            if !refresh_inline {
+                ui.add_space(8.0);
+                git_review_header_actions(
+                    ui,
+                    repo.is_some(),
+                    github_desktop,
+                    action,
+                );
+            }
+            ui.add_space(20.0);
+        });
+}
+
+/// The Git Review's left column: Local Changes, then the commit history,
+/// filtered by `commit_filter`.
+fn draw_revisions_column(
+    ui: &mut Ui,
+    kit: KitId,
+    state: &GitReviewState,
+    commit_filter: &mut String,
+    action: &mut Option<GitReviewAction>,
+) {
+    let commits = &state.commits;
+    let selection = &state.selection;
+    let local_count = state.local_files.len();
+    Frame::NONE.fill(editor_bg()).show(ui, |ui| {
+        list_header(ui, |ui| {
+                pane_title(ui, "Changes & Commit History");
+                ui.add_space(4.0);
+                browser_search_field(
+                    ui,
+                    ("git_review_commit_search", kit),
+                    commit_filter,
+                    "search commits",
+                );
+        });
+        ui.separator();
+        let filter = ListFilter::new(commit_filter);
+        let shown_commits: Vec<&GitCommit> = commits
+            .iter()
+            .filter(|commit| commit_matches_filter(commit, &filter))
+            .collect();
+        // Local Changes first, then the commits: only
+        // the rows in view are drawn.
+        crate::app::ScrollArea::vertical()
+            .id_salt(("git_review_revisions", kit))
+            .show_rows(ui, COMMIT_ROW_HEIGHT, shown_commits.len() + 1, |ui, rows| {
+                for row in rows {
+                    let Some(&commit) =
+                        row.checked_sub(1).and_then(|at| shown_commits.get(at))
+                    else {
+                        let local = GitCommit {
+                            hash: String::new(),
+                            short_hash: format!("{local_count} changed tag(s)"),
+                            author: String::new(),
+                            date: String::new(),
+                            subject: "Local Changes".to_owned(),
+                        };
+                        let local_selected = *selection == GitReviewSelection::Local;
+                        if commit_row(ui, &local, local_selected).clicked() {
+                            *action = Some(GitReviewAction::SelectRevision(
+                                GitReviewSelection::Local,
+                            ));
+                        }
+                        continue;
+                    };
+                    let selected = matches!(selection, GitReviewSelection::Commit(hash) if hash == &commit.hash);
+                    if commit_row(ui, commit, selected).clicked() {
+                        *action = Some(GitReviewAction::SelectRevision(
+                            GitReviewSelection::Commit(commit.hash.clone()),
+                        ));
+                    }
+                }
+            });
+    });
+}
+
+/// The Git Review's middle column: the selected revision's changed tags,
+/// filtered by `filter_text`, or a spinner while they are read.
+fn draw_changes_column(
+    ui: &mut Ui,
+    kit: KitId,
+    game: Option<GameId>,
+    state: &GitReviewState,
+    filter_text: &mut String,
+    loading_changes: bool,
+    action: &mut Option<GitReviewAction>,
+) {
+    let files = &state.files;
+    let selected_path = &state.selected_path;
+    let revision_title = selected_revision_title(&state.selection, &state.commits);
+    let mut visible_files = Vec::new();
+    list_header(ui, |ui| {
+            let (header_rect, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), BUTTON_HEIGHT),
+                Sense::hover(),
+            );
+            ui.add_space(4.0);
+            browser_search_field(
+                ui,
+                ("git_review_tag_search", kit),
+                filter_text,
+                "search tags",
+            );
+            let filter = ListFilter::new(filter_text);
+            visible_files = files
+                .iter()
+                .filter(|file| filter.matches(&file.path))
+                .collect();
+            change_list_header(
+                ui,
+                header_rect,
+                &visible_files,
+                files.len(),
+                !filter.is_empty(),
+                &revision_title,
+            );
+    });
+    ui.separator();
+    if loading_changes {
+        pane_spinner(ui);
+        return;
+    }
+    if visible_files.is_empty() {
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(if filter_text.trim().is_empty() {
+                "No changed tags in this revision."
+            } else {
+                "No tags match this search."
+            })
+            .color(subtle_dark()),
+        );
+        return;
+    }
+    // A new kit can list thousands of untracked
+    // tags: only the rows in view are drawn.
+    crate::app::ScrollArea::vertical()
+        .id_salt(("git_review_files", kit))
+        .show_rows(ui, TAG_CHANGE_ROW_HEIGHT, visible_files.len(), |ui, rows| {
+            for &file in &visible_files[rows] {
+                let selected = selected_path.as_deref()
+                    == Some(file.path.as_str());
+                let response = tag_change_row(ui, file, game, selected);
+                if response.double_clicked() {
+                    *action = Some(GitReviewAction::OpenFile(
+                        file.path.clone(),
+                    ));
+                } else if response.clicked() {
+                    *action = Some(GitReviewAction::SelectFile(
+                        file.path.clone(),
+                    ));
+                }
+            }
+        });
+}
+
 /// The Git Review pane of `kit`, drawn from its view's review state.
 pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: &mut GitReviewState) {
     let game = cx
@@ -693,34 +906,24 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
         .and_then(|source| source.game);
     // Read for the draw, which writes only locals until the end: the commit
     // list, the change list and a diff of up to 5,000 rows used to be
-    // copied out every frame.
-    // The text, selection and error are borrowed for the same reason; the
-    // two filters the draw edits are taken and put back at the end.
-    let branch = &state.branch;
-    let repo = &state.repo_root;
+    // copied out every frame. The columns borrow the state; the two filters
+    // the draw edits are taken and put back at the end.
     // Looking for GitHub Desktop stats the disk (on macOS, every folder on
     // PATH), so it is asked once a second rather than every frame.
     let github_desktop =
         recheck_cached(ui.ctx(), "github_desktop_launcher", github_desktop_launcher);
-    let commits = &state.commits;
-    let files = &state.files;
-    let selection = &state.selection;
-    let revision_title = selected_revision_title(selection, commits);
-    let selected_path = &state.selected_path;
-    let error = &state.error;
     // A refresh Baboon started on its own replaces the page quietly.
     let loading = if state.loading && !state.background {
         state.loading_panes
     } else {
         GitReviewPanes::default()
     };
-    let local_count = state.local_files.len();
     let mut commit_filter = std::mem::take(&mut state.commit_filter);
     let mut filter_text = std::mem::take(&mut state.filter);
     let mut view = std::mem::take(&mut state.view);
     // Another tag or commit starts closed; the same one, refreshed, keeps
     // its open entries.
-    view.compare((selection, selected_path));
+    view.compare((&state.selection, &state.selected_path));
     let mut action = None;
 
     Frame::NONE
@@ -730,62 +933,7 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
             // the full-width divider and the three-pane table.
             let inner_spacing_y = ui.spacing().item_spacing.y;
             ui.spacing_mut().item_spacing.y = 0.0;
-            Frame::NONE
-                .inner_margin(egui::Margin {
-                    left: 10,
-                    right: 10,
-                    top: 8,
-                    bottom: 0,
-                })
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = inner_spacing_y;
-                    ui.add_space(10.0);
-                    let refresh_inline = ui.available_width()
-                        >= if github_desktop.is_some() {
-                            900.0
-                        } else {
-                            760.0
-                        };
-                    ui.horizontal(|ui| {
-                        ui.add(super::git_review_icon(PANE_HEADER_ICON_SIZE));
-                        ui.vertical(|ui| {
-                            ui.heading(
-                                RichText::new(GIT_REVIEW_TITLE).color(text_dark()).strong(),
-                            );
-                            let location = repo
-                                .as_ref()
-                                .map(|path| path.display().to_string())
-                                .unwrap_or_else(|| "No Git repository found".to_owned());
-                            ui.label(
-                                RichText::new(if branch.is_empty() {
-                                    location
-                                } else {
-                                    format!("{branch}  ·  {location}")
-                                })
-                                .small()
-                                .color(subtle_dark()),
-                            );
-                        });
-                        if refresh_inline {
-                            git_review_header_actions(
-                                ui,
-                                repo.is_some(),
-                                github_desktop.is_some(),
-                                &mut action,
-                            );
-                        }
-                    });
-                    if !refresh_inline {
-                        ui.add_space(8.0);
-                        git_review_header_actions(
-                            ui,
-                            repo.is_some(),
-                            github_desktop.is_some(),
-                            &mut action,
-                        );
-                    }
-                    ui.add_space(20.0);
-                });
+            draw_header(ui, state, github_desktop.is_some(), inner_spacing_y, &mut action);
             let (divider, _) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width(), 1.0),
                 Sense::hover(),
@@ -795,7 +943,7 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                 Stroke::new(1.0_f32, grid_line()),
             );
 
-            if let Some(error) = error.as_ref() {
+            if let Some(error) = state.error.as_ref() {
                 Frame::NONE
                     .inner_margin(egui::Margin {
                         left: 10,
@@ -822,125 +970,13 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                 .body(|mut body| {
                     body.row(height, |mut row| {
                         row.col(|ui| {
-                            Frame::NONE.fill(editor_bg()).show(ui, |ui| {
-                                list_header(ui, |ui| {
-                                        pane_title(ui, "Changes & Commit History");
-                                        ui.add_space(4.0);
-                                        browser_search_field(
-                                            ui,
-                                            ("git_review_commit_search", kit),
-                                            &mut commit_filter,
-                                            "search commits",
-                                        );
-                                });
-                                ui.separator();
-                                let filter = ListFilter::new(&commit_filter);
-                                let shown_commits: Vec<&GitCommit> = commits
-                                    .iter()
-                                    .filter(|commit| commit_matches_filter(commit, &filter))
-                                    .collect();
-                                // Local Changes first, then the commits: only
-                                // the rows in view are drawn.
-                                crate::app::ScrollArea::vertical()
-                                    .id_salt(("git_review_revisions", kit))
-                                    .show_rows(ui, COMMIT_ROW_HEIGHT, shown_commits.len() + 1, |ui, rows| {
-                                        for row in rows {
-                                            let Some(&commit) =
-                                                row.checked_sub(1).and_then(|at| shown_commits.get(at))
-                                            else {
-                                                let local = GitCommit {
-                                                    hash: String::new(),
-                                                    short_hash: format!("{local_count} changed tag(s)"),
-                                                    author: String::new(),
-                                                    date: String::new(),
-                                                    subject: "Local Changes".to_owned(),
-                                                };
-                                                let local_selected = *selection == GitReviewSelection::Local;
-                                                if commit_row(ui, &local, local_selected).clicked() {
-                                                    action = Some(GitReviewAction::SelectRevision(
-                                                        GitReviewSelection::Local,
-                                                    ));
-                                                }
-                                                continue;
-                                            };
-                                            let selected = matches!(selection, GitReviewSelection::Commit(hash) if hash == &commit.hash);
-                                            if commit_row(ui, commit, selected).clicked() {
-                                                action = Some(GitReviewAction::SelectRevision(
-                                                    GitReviewSelection::Commit(commit.hash.clone()),
-                                                ));
-                                            }
-                                        }
-                                    });
-                            });
+                            draw_revisions_column(ui, kit, state, &mut commit_filter, &mut action);
                         });
                         row.col(|ui| {
-                            let mut visible_files = Vec::new();
-                            list_header(ui, |ui| {
-                                    let (header_rect, _) = ui.allocate_exact_size(
-                                        Vec2::new(ui.available_width(), BUTTON_HEIGHT),
-                                        Sense::hover(),
-                                    );
-                                    ui.add_space(4.0);
-                                    browser_search_field(
-                                        ui,
-                                        ("git_review_tag_search", kit),
-                                        &mut filter_text,
-                                        "search tags",
-                                    );
-                                    let filter = ListFilter::new(&filter_text);
-                                    visible_files = files
-                                        .iter()
-                                        .filter(|file| filter.matches(&file.path))
-                                        .collect();
-                                    change_list_header(
-                                        ui,
-                                        header_rect,
-                                        &visible_files,
-                                        files.len(),
-                                        !filter.is_empty(),
-                                        &revision_title,
-                                    );
-                            });
-                            ui.separator();
-                            if loading.changes {
-                                pane_spinner(ui);
-                                return;
-                            }
-                            if visible_files.is_empty() {
-                                ui.add_space(10.0);
-                                ui.label(
-                                    RichText::new(if filter_text.trim().is_empty() {
-                                        "No changed tags in this revision."
-                                    } else {
-                                        "No tags match this search."
-                                    })
-                                    .color(subtle_dark()),
-                                );
-                                return;
-                            }
-                            // A new kit can list thousands of untracked
-                            // tags: only the rows in view are drawn.
-                            crate::app::ScrollArea::vertical()
-                                .id_salt(("git_review_files", kit))
-                                .show_rows(ui, TAG_CHANGE_ROW_HEIGHT, visible_files.len(), |ui, rows| {
-                                    for &file in &visible_files[rows] {
-                                        let selected = selected_path.as_deref()
-                                            == Some(file.path.as_str());
-                                        let response = tag_change_row(ui, file, game, selected);
-                                        if response.double_clicked() {
-                                            action = Some(GitReviewAction::OpenFile(
-                                                file.path.clone(),
-                                            ));
-                                        } else if response.clicked() {
-                                            action = Some(GitReviewAction::SelectFile(
-                                                file.path.clone(),
-                                            ));
-                                        }
-                                    }
-                                });
+                            draw_changes_column(ui, kit, game, state, &mut filter_text, loading.changes, &mut action);
                         });
                         row.col(|ui| {
-                            draw_diff_column(ui, kit, game, &*state, loading.diff, &mut view);
+                            draw_diff_column(ui, kit, game, state, loading.diff, &mut view);
                         });
                     });
                 });

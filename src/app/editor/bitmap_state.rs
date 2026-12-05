@@ -158,7 +158,6 @@ pub(in crate::app) struct BitmapPreviewState {
     /// The document id and revision `decoding` was read from.
     pub(in crate::app) decoding_stamp: Option<(u64, u64)>,
     pub(in crate::app) texture: Option<egui::TextureHandle>,
-    pub(in crate::app) checker_texture: Option<egui::TextureHandle>,
     pub(in crate::app) texture_dirty: bool,
     pub(in crate::app) zoom: f32,
     /// Pan offset of the image center relative to the canvas center, in
@@ -249,7 +248,6 @@ impl Default for BitmapPreviewState {
             decoded_stamp: None,
             decoding_stamp: None,
             texture: None,
-            checker_texture: None,
             texture_dirty: true,
             zoom: 1.0,
             pan: Vec2::ZERO,

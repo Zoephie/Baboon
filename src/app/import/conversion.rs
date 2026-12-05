@@ -17,6 +17,7 @@ use std::fmt::Write as _;
 // does not land in every `use super::*` of the app.
 pub(in crate::app) use blam_tags::convert::{
     CONVERSION_PROFILES,
+    ConversionOptions,
     ConversionIssueKind,
     GameTagIndex,
     LossPolicy,
@@ -24,7 +25,7 @@ pub(in crate::app) use blam_tags::convert::{
     TagConversionDraft,
     TagConversionReport,
     TemplateSource,
-    analyze_conversion,
+    analyze as analyze_tag_conversion,
     apply_editing_kit_mcc_header,
     conversion_pair_supported,
     conversion_routes,
@@ -405,10 +406,21 @@ pub(in crate::app) fn run_id(cancel: &Arc<AtomicBool>) -> usize {
     Arc::as_ptr(cancel) as usize
 }
 
+/// What a run's scan found: the tags it starts from.
+struct ConversionScan {
+    /// The seed entries, sorted by key.
+    entries: Vec<TagEntry>,
+    /// The files that were not tags.
+    ignored_files: Vec<String>,
+    /// A row for each file that could not be identified.
+    failures: Vec<FolderConversionFileResult>,
+}
+
+/// The class a source class lands in (its group tag and name), or why it has
+/// none in the target.
+type Landing = Result<(u32, String), String>;
+
 /// Read the tags a run starts from.
-///
-/// The seed entries, the files that were not tags, and the unidentified files' rows.
-type ConversionScan = (Vec<TagEntry>, Vec<String>, Vec<FolderConversionFileResult>);
 
 /// Returns the seed entries, the files that were not tags, and a row for each
 /// one that could not be identified — those are reported rather than fatal,
@@ -495,7 +507,7 @@ fn scan_folder_conversion_source(
         }
     }
     entries.sort_by(|left, right| left.key.cmp(&right.key));
-    Ok((entries, ignored_files, scan_failures))
+    Ok(ConversionScan { entries, ignored_files, failures: scan_failures })
 }
 
 /// Whether a cache entry sits at or beneath `prefix`.
@@ -545,7 +557,7 @@ pub(in crate::app) fn run_folder_conversion_job(
         return Err("Folder conversion destination escapes the target tags folder".to_owned());
     }
 
-    let (entries, ignored_files, scan_failures) = scan_folder_conversion_source(job, tx)?;
+    let ConversionScan { entries, ignored_files, failures: scan_failures } = scan_folder_conversion_source(job, tx)?;
 
     let definitions_root = locate_definitions_root();
     let source_groups = GameTagIndex::load(&definitions_root, &job.source_game)?;
@@ -558,7 +570,7 @@ pub(in crate::app) fn run_folder_conversion_job(
     //
     // Filled as classes turn up rather than up front, because following
     // references brings in classes the selected folder never held.
-    let mut landing_groups: HashMap<u32, Result<(u32, String), String>> = HashMap::new();
+    let mut landing_groups: HashMap<u32, Landing> = HashMap::new();
     send_folder_conversion_progress(
         tx,
         job,
@@ -1061,7 +1073,7 @@ fn discover_outside_references(
     job: &FolderConversionJob,
     walk: OutsideWalk<'_>,
     seed_refs: Vec<DependencyRef>,
-    landing: &mut HashMap<u32, Result<(u32, String), String>>,
+    landing: &mut HashMap<u32, Landing>,
     tx: &Sender<WorkerMessage>,
 ) -> (Vec<OutsideReference>, BTreeSet<String>, bool) {
     let OutsideWalk { by_key, converted, destination_root, source_groups, definitions_root } = walk;
@@ -1168,8 +1180,8 @@ fn landing_group_for<'a>(
     source_groups: &GameTagIndex,
     job: &FolderConversionJob,
     definitions_root: &Path,
-    memo: &'a mut HashMap<u32, Result<(u32, String), String>>,
-) -> &'a Result<(u32, String), String> {
+    memo: &'a mut HashMap<u32, Landing>,
+) -> &'a Landing {
     memo.entry(entry.group_tag).or_insert_with(|| {
         match source_groups.by_tag.get(&entry.group_tag) {
             Some(name) => {
@@ -1260,7 +1272,7 @@ fn target_destination_for_entry(
     scope: &FolderConversionScope,
     source_root: &Path,
     destination_root: &Path,
-    landed: &Result<(u32, String), String>,
+    landed: &Landing,
 ) -> Result<PathBuf, String> {
     let relative = match (&entry.location, scope) {
         (TagEntryLocation::LooseFile(source_path), FolderConversionScope::LooseSubtree { .. }) => {
@@ -1290,7 +1302,7 @@ fn target_destination_for_entry(
 fn own_path_destination(
     entry: &TagEntry,
     destination_root: &Path,
-    landed: &Result<(u32, String), String>,
+    landed: &Landing,
 ) -> Result<PathBuf, String> {
     let TagEntryLocation::Monolithic { name, .. } = &entry.location else {
         return Err("Folder conversion cannot place this tag".to_owned());
@@ -1317,7 +1329,7 @@ pub(in crate::app) fn append_extension(path: PathBuf, extension: &str) -> PathBu
 fn destination_from_relative(
     relative: PathBuf,
     destination_root: &Path,
-    landed: &Result<(u32, String), String>,
+    landed: &Landing,
     extensionless: bool,
 ) -> Result<PathBuf, String> {
     // The target game's own name for the group, which is its file extension.

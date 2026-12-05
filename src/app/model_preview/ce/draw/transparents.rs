@@ -6,12 +6,13 @@ use super::super::super::common::sprite_gl::link_sprite_gl;
 use super::super::super::common::view::camera_view_frame;
 use super::super::super::dx9::binds::Dx9Binds;
 use super::super::super::dx9::passes::Dx9Layer;
+use super::super::super::gl::pass_state::{PassState, TextureUnit};
 use super::super::super::{ModelGpuFrame, RenderCore, common};
 use super::effect_gl::CeEffectGl;
 use super::sprites::{CeGroup, ce_groups, ce_has_groups, ce_z_sort, draw_ce_group};
 use crate::app::model_preview::ce;
 use crate::app::model_preview::common::lazy::Tried;
-use eframe::glow::{self, HasContext as _};
+use eframe::glow;
 
 /// Halo CE's transparents as `rasterizer_transparent_geometry_draw` draws
 /// them: the model's transparent parts and the effects' groups in one sort
@@ -63,12 +64,10 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_transparents(
                 Transparent::Part(index) => {
                     // What the passes take as theirs: the model's vertices
                     // and the frame's culling.
-                    gl.bind_vertex_array(Some(vertex_array));
-                    if frame.show_backfaces {
-                        gl.disable(glow::CULL_FACE);
-                    } else {
-                        gl.enable(glow::CULL_FACE);
-                    }
+                    PassState::new()
+                        .bind_vertex_array(vertex_array)
+                        .culling_unless(frame.show_backfaces)
+                        .apply(gl);
                     core.draw_dx9_layer(
                         gl,
                         Dx9Batches { frame, slot, order: &[index] },
@@ -93,20 +92,28 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_transparents(
                 }
             }
         }
-        // As the passes leave it.
-        gl.use_program(Some(core.program));
-        gl.bind_vertex_array(Some(vertex_array));
-        gl.disable(glow::BLEND);
-        gl.blend_equation(glow::FUNC_ADD);
-        gl.enable(glow::DEPTH_TEST);
-        gl.depth_func(glow::LESS);
-        gl.depth_mask(true);
-        gl.color_mask(true, true, true, true);
-        gl.active_texture(glow::TEXTURE0);
-        if frame.show_backfaces {
-            gl.disable(glow::CULL_FACE);
-        } else {
-            gl.enable(glow::CULL_FACE);
-        }
+        after_transparents(core.program, vertex_array, frame.show_backfaces).apply(gl);
     }
+}
+
+/// The state the transparents hand back, as the passes leave it: the main
+/// program and the model's vertices, no blending, the depth tested nearer
+/// and written, every channel written, unit 0 active, and culling as the
+/// model shows its back faces.
+fn after_transparents(
+    program: glow::NativeProgram,
+    vertex_array: glow::NativeVertexArray,
+    show_backfaces: bool,
+) -> PassState {
+    PassState::new()
+        .use_program(program)
+        .bind_vertex_array(vertex_array)
+        .disable(glow::BLEND)
+        .blend_equation(glow::FUNC_ADD)
+        .enable(glow::DEPTH_TEST)
+        .depth_func(glow::LESS)
+        .depth_mask(true)
+        .color_mask([true; 4])
+        .active_texture(TextureUnit(0))
+        .culling_unless(show_backfaces)
 }

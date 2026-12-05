@@ -249,6 +249,17 @@ fn scope_matches(games: &[String], game: &str) -> bool {
     games.is_empty() || games.iter().any(|candidate| candidate == game)
 }
 
+/// `reason`, plus the converter's one exception when `group` is
+/// `contrail_system`: a target kit holding a native `contrail_system` tag
+/// starts the conversion from it, and the catalog rule does not apply.
+fn with_native_contrail_exception(group: &str, reason: &str) -> String {
+    if group.eq_ignore_ascii_case("contrail_system") {
+        format!("{reason} (lifted when the target kit holds a native contrail_system tag to start from)")
+    } else {
+        reason.to_owned()
+    }
+}
+
 impl ReviewedCatalog {
     /// Parse a catalog. A catalog that does not parse is an error, never an
     /// empty one: an empty catalog silently drops every reviewed refusal and
@@ -298,12 +309,17 @@ impl ReviewedCatalog {
         }
     }
 
+    /// Why the converter refuses this group for the pair, as
+    /// `blam_tags::convert`'s `refuse_catalog_incompatibilities` decides it.
+    ///
+    /// An unusable schema refuses only when it is the *target's*: that is the
+    /// schema a conversion builds, and the source tag is read without one. The
+    /// converter skips both rules for `contrail_system` when the target kit
+    /// holds a native tag to start from; this database is derived from
+    /// definitions alone, so it reports the refusal and says when it lifts.
     fn refusal(&self, group: &str, source: &str, target: &str) -> Option<String> {
-        if let Some(rule) = self.unusable_schemas.iter().find(|rule| {
-            rule.group.eq_ignore_ascii_case(group)
-                && (scope_matches(&rule.games, source) || scope_matches(&rule.games, target))
-        }) {
-            return Some(rule.reason.clone());
+        if let Some(reason) = self.unusable_schema(group, target) {
+            return Some(with_native_contrail_exception(group, reason));
         }
         self.incompatible_pairs
             .iter()
@@ -314,7 +330,15 @@ impl ReviewedCatalog {
                         || (scope_matches(&rule.source_games, target)
                             && scope_matches(&rule.target_games, source)))
             })
-            .map(|rule| rule.reason.clone())
+            .map(|rule| with_native_contrail_exception(group, &rule.reason))
+    }
+
+    /// The catalog's reason this game's schema for `group` cannot be built.
+    fn unusable_schema(&self, group: &str, game: &str) -> Option<&str> {
+        self.unusable_schemas
+            .iter()
+            .find(|rule| rule.group.eq_ignore_ascii_case(group) && scope_matches(&rule.games, game))
+            .map(|rule| rule.reason.as_str())
     }
 
     /// Reviewed renames for this group and direction, each facing
@@ -517,7 +541,7 @@ fn rows_for(
 
             let detail = match &row.verdict {
                 FieldVerdict::Renamed { alias } => format!("was `{alias}`"),
-                FieldVerdict::TypeEquivalent { reason } => reason.as_str().to_owned(),
+                FieldVerdict::TypeEquivalent { reason } => type_equivalence_prose(*reason).to_owned(),
                 FieldVerdict::Requantized {
                     source_width,
                     target_width,
@@ -699,6 +723,18 @@ pub fn analyze_pair(
             continue;
         }
 
+        // The converter reads the source tag without building its schema, so
+        // an unusable source schema is no refusal; but this comparison does
+        // build it, so the group cannot be compared here. Say so rather than
+        // let the build panic or pass the catalog's reason off as a refusal.
+        if let Some(reason) = catalog.unusable_schema(&group, source_game) {
+            let reason = format!(
+                "{source_game}'s schema cannot be built to compare (the converter does not refuse on it): {reason}"
+            );
+            groups.push(blocked_group(group, source_fourcc, target_fourcc, reason));
+            continue;
+        }
+
         // A malformed dumped definition can panic while the layout is built
         // or compared. Catch it and record the group as blocked rather than
         // losing the whole run to one bad schema.
@@ -788,6 +824,18 @@ fn blocked_group(
         blocked_reason: Some(reason),
         structs: Vec::new(),
         fields: Vec::new(),
+    }
+}
+
+/// The `detail` for a [`CompatVerdict::TypeChangedSafe`] field, in prose like
+/// every other detail. Matched by variant rather than taken from the engine's
+/// variant name, so a rename there cannot silently change shown text or the
+/// content digest.
+fn type_equivalence_prose(reason: blam_tags::TypeEquivalence) -> &'static str {
+    match reason {
+        blam_tags::TypeEquivalence::SameWidthInteger => "same-width integer, signedness differs",
+        blam_tags::TypeEquivalence::SameWidthReal => "same-width real under another unit",
+        blam_tags::TypeEquivalence::SameStringId => "the same string id under another spelling",
     }
 }
 
@@ -965,7 +1013,10 @@ fn fill_database(definitions: &Path, reports: &[PairReport], transaction: &Trans
             .map_err(|e| e.to_string())?;
         for group in &report.groups {
             transaction.execute(
-                "INSERT INTO groups(pair_id,group_name,source_fourcc,target_fourcc,verdict,shared_structs,field_diff_structs,size_diff_structs,source_only_fields,target_only_fields,option_loss_fields,blocked_reason) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                "INSERT INTO groups(pair_id,group_name,source_fourcc,target_fourcc,verdict,\
+                 shared_structs,field_diff_structs,size_diff_structs,source_only_fields,\
+                 target_only_fields,option_loss_fields,blocked_reason) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
                 params![
                     pair_id, group.group, group.source_fourcc, group.target_fourcc,
                     group.verdict.as_str(), group.shared_structs as i64,
@@ -976,7 +1027,9 @@ fn fill_database(definitions: &Path, reports: &[PairReport], transaction: &Trans
             ).map_err(|e| e.to_string())?;
             for row in &group.structs {
                 transaction.execute(
-                    "INSERT INTO structs(pair_id,group_name,struct_key,first_path,source_struct,target_struct,source_guid,target_guid,source_size,target_size,pairing,verdict) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                    "INSERT INTO structs(pair_id,group_name,struct_key,first_path,source_struct,\
+                     target_struct,source_guid,target_guid,source_size,target_size,pairing,verdict) \
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
                     params![
                         pair_id, group.group, row.struct_key, row.first_path,
                         row.source_struct, row.target_struct, row.source_guid, row.target_guid,
@@ -987,7 +1040,9 @@ fn fill_database(definitions: &Path, reports: &[PairReport], transaction: &Trans
             }
             for row in &group.fields {
                 transaction.execute(
-                    "INSERT INTO fields(pair_id,group_name,struct_key,ordinal,source_name,source_type,target_name,target_type,verdict,rule,detail) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                    "INSERT INTO fields(pair_id,group_name,struct_key,ordinal,source_name,\
+                     source_type,target_name,target_type,verdict,rule,detail) \
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                     params![
                         pair_id, group.group, row.struct_key, row.ordinal as i64,
                         row.source_name, row.source_type, row.target_name, row.target_type,
@@ -1580,6 +1635,48 @@ mod tests {
             r#"{{{header}, "incompatible_pairs": [{{"group": "sound", "reason": "draft"}}]}}"#
         );
         assert!(ReviewedCatalog::parse(&unscoped, origin).is_err(), "an unscoped incompatible pair");
+    }
+
+    /// A type-equivalent field's detail is prose, as every other detail is,
+    /// never the engine's variant name.
+    #[test]
+    fn a_type_equivalent_field_reads_as_prose() {
+        let details: Vec<&str> = reach_to_ce()
+            .iter()
+            .flat_map(|report| &report.groups)
+            .flat_map(|group| &group.fields)
+            .filter(|row| row.verdict == CompatVerdict::TypeChangedSafe && row.rule == "schema")
+            .map(|row| row.detail.as_str())
+            .filter(|detail| !detail.is_empty() && !detail.contains(' '))
+            .collect();
+        assert!(details.is_empty(), "variant names left as details: {details:?}");
+        assert_eq!(
+            type_equivalence_prose(blam_tags::TypeEquivalence::SameWidthInteger),
+            "same-width integer, signedness differs"
+        );
+    }
+
+    /// An unusable schema refuses a conversion only when it is the target's,
+    /// as the converter decides it; the source's is read without one. The
+    /// `contrail_system` refusal says the native-tag exception lifts it.
+    #[test]
+    fn an_unusable_schema_refuses_only_as_the_target() {
+        let header = r#""version": 1, "coverage": "all_supported_groups""#;
+        let text = format!(
+            r#"{{{header}, "unusable_schemas": [
+                {{"group": "sound", "games": ["haloreach_mcc"], "reason": "draft"}},
+                {{"group": "contrail_system", "games": ["haloreach_mcc"], "reason": "bad layout"}}
+            ]}}"#
+        );
+        let catalog = ReviewedCatalog::parse(&text, "test").expect("the test catalog parses");
+        assert_eq!(catalog.refusal("sound", "halo4_mcc", "haloreach_mcc").as_deref(), Some("draft"));
+        assert_eq!(catalog.refusal("sound", "haloreach_mcc", "halo4_mcc"), None, "the source's schema");
+        assert_eq!(catalog.unusable_schema("sound", "haloreach_mcc"), Some("draft"));
+        let contrail = catalog
+            .refusal("contrail_system", "halo4_mcc", "haloreach_mcc")
+            .expect("the target's contrail_system schema is refused");
+        assert!(contrail.starts_with("bad layout") && contrail.contains("native contrail_system"), "{contrail}");
+        assert_eq!(catalog.refusal("contrail_system", "haloreach_mcc", "halo4_mcc"), None);
     }
 
     /// `--suggest-drops` has to emit something a reviewer can paste, for the group

@@ -128,6 +128,45 @@ impl GroupDefinitions {
 mod tests {
     use super::*;
 
+    /// The editor draws a scenario object's `rotation` as euler angles (yaw, pitch,
+    /// roll in the angle unit); every game's scenario definition must say it is one.
+    #[test]
+    fn supported_scenario_schemas_define_object_rotation_as_euler_angles() {
+        fn has_object_rotation(value: &serde_json::Value) -> bool {
+            match value {
+                serde_json::Value::Object(object) => {
+                    (object.get("name").and_then(serde_json::Value::as_str) == Some("rotation")
+                        && object.get("type").and_then(serde_json::Value::as_str)
+                            == Some("real_euler_angles_3d"))
+                        || object.values().any(has_object_rotation)
+                }
+                serde_json::Value::Array(values) => values.iter().any(has_object_rotation),
+                _ => false,
+            }
+        }
+
+        for game in [
+            "haloce_mcc",
+            "halo2_mcc",
+            "halo2amp_mcc",
+            "halo3_mcc",
+            "halo3odst_mcc",
+            "haloreach_mcc",
+            "halo4_mcc",
+            "haloce_evolved",
+        ] {
+            let path = crate::core::test_kits::test_definition_path(&format!("{game}/scenario.json"));
+            let value: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert!(
+                has_object_rotation(&value),
+                "{} has no real_euler_angles_3d object rotation",
+                path.display()
+            );
+        }
+    }
+
+
     #[test]
     fn a_biped_descends_from_unit_and_object() {
         let definitions = GroupDefinitions::for_game(GameId::Halo2);

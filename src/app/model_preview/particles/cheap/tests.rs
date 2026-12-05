@@ -704,7 +704,7 @@ fn a_cheap_step_reads_the_function_values_without_copying_them() {
             &[],
             |object| (object == 0).then_some(&values),
             &mut onsets,
-            SimFrame { bones: None, eye: [0.0; 3], time: frame as f32 / 60.0 },
+            SimFrame { bones: None, eye: [0.0; 3], time: frame as f32 / 60.0, load: 0 },
         );
     }
     let copies = function_value_copies() - before;
@@ -749,7 +749,7 @@ fn a_cheap_step_reads_the_function_values_without_copying_them() {
             &[],
             |object| (object == 0).then_some(&other),
             &mut onsets,
-            SimFrame { bones: None, eye: [0.0; 3], time: frame as f32 / 60.0 },
+            SimFrame { bones: None, eye: [0.0; 3], time: frame as f32 / 60.0, load: 0 },
         );
     }
     assert_ne!(
@@ -776,7 +776,7 @@ fn no_more_than_200_emitters_spawn_a_frame() {
             &[],
             |_| None,
             &mut EffectOnsets::default(),
-            SimFrame { bones: None, eye: [0.0; 3], time: 1.0 / 60.0 },
+            SimFrame { bones: None, eye: [0.0; 3], time: 1.0 / 60.0, load: 0 },
         );
         live(&field)
     };

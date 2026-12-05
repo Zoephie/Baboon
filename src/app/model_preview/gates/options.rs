@@ -1523,6 +1523,39 @@ fn read_both(
     }
 }
 
+/// A kit's files of the extensions [`OPTION_ROWS`] names for its game, by
+/// extension, from one walk of the kit rather than one per group.
+struct KitTags {
+    by_extension: std::collections::HashMap<String, Vec<PathBuf>>,
+}
+
+impl KitTags {
+    /// Walk `root` once, keeping the files whose extension a row of `game`
+    /// names.
+    fn walk(root: &std::path::Path, game: GameId) -> Self {
+        let mut by_extension: std::collections::HashMap<String, Vec<PathBuf>> = OPTION_ROWS
+            .iter()
+            .filter(|row| row.game == game)
+            .map(|row| (row.extension.to_owned(), Vec::new()))
+            .collect();
+        for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
+            let path = entry.path();
+            let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+                continue;
+            };
+            if let Some(paths) = by_extension.get_mut(extension) {
+                paths.push(path.to_path_buf());
+            }
+        }
+        Self { by_extension }
+    }
+
+    /// The files of `extension`, in walk order.
+    fn of(&self, extension: &str) -> &[PathBuf] {
+        self.by_extension.get(extension).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// What one row of [`OPTION_ROWS`] found over its group's tags.
 #[derive(Clone, Default)]
 struct RowTally {
@@ -1543,10 +1576,16 @@ struct RowTally {
 /// every tag that holds its bit or value. For a bit, "by number" is the raw
 /// value; for an enum value, both reads come down to the raw value, so the
 /// gate checks the name's index and presence. Each control must fail in the
-/// way it names.
+/// way it names. Opt-in, like the other gates: it reads every tag of its
+/// groups, so it runs only with `BABOON_GATE_DIR` set, and walks each kit
+/// once for all its groups.
 #[test]
 fn gate_options() {
     use crate::core::source::read_tag_from_bytes;
+    if super::gate_dir().is_none() {
+        eprintln!("skipping: BABOON_GATE_DIR is not set");
+        return;
+    }
     let definitions = crate::core::bundled::locate_definitions_root();
     let mut failures = Vec::new();
     let mut groups: Vec<(GameId, &str)> = OPTION_ROWS
@@ -1556,28 +1595,24 @@ fn gate_options() {
     // By kit variable, then group, as the table ran when it named them.
     groups.sort_by_key(|(game, extension)| (crate::core::test_kits::kit_var(*game), *extension));
     groups.dedup();
+    // Each kit's tags of the table's extensions, from one walk of the kit.
+    let mut walked: std::collections::HashMap<GameId, KitTags> = std::collections::HashMap::new();
     for (game, extension) in groups {
         let Some(root) = super::super::harness::kit::kit_root(game) else {
             eprintln!("skipping {game:?} {extension}");
             continue;
         };
+        let kit = walked.entry(game).or_insert_with(|| KitTags::walk(&root, game));
         let rows: Vec<&OptionRow> = OPTION_ROWS
             .iter()
             .filter(|row| row.game == game && row.extension == extension)
             .collect();
         let mut tallies = vec![RowTally::default(); rows.len()];
-        let suffix = format!(".{extension}");
         // Tags that will not read or decode are counted and named, so a
         // layout change that breaks some of a group shows as lost coverage.
         let mut unread: Vec<String> = Vec::new();
-        for entry in walkdir::WalkDir::new(&root)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
-            let path = entry.path();
-            if !path.to_string_lossy().ends_with(&suffix) {
-                continue;
-            }
+        for path in kit.of(extension) {
+            let path = path.as_path();
             let Ok(bytes) = std::fs::read(path) else {
                 unread.push(path.display().to_string());
                 continue;

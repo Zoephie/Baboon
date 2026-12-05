@@ -926,7 +926,7 @@ fn a_system_step_reads_the_frames_values_once_per_system() {
             Some(&values)
         },
         &mut onsets,
-        SimFrame { bones: None, eye: [0.0; 3], time: 0.5 },
+        SimFrame { bones: None, eye: [0.0; 3], time: 0.5, load: 0 },
         -1.0,
     );
     let steps = frame_steps(0.5 - PRE_ROLL, 0.5).count();
@@ -952,7 +952,7 @@ fn a_system_step_reads_the_frames_values_once_per_system() {
     assert!(made(&field, 0) > 0, "the scaled system made nothing");
     let mut blank = ParticleField::default();
     let mut onsets = EffectOnsets::default();
-    blank.advance(&systems, |_| None, &mut onsets, SimFrame { bones: None, eye: [0.0; 3], time: 0.5 }, -1.0);
+    blank.advance(&systems, |_| None, &mut onsets, SimFrame { bones: None, eye: [0.0; 3], time: 0.5, load: 0 }, -1.0);
     assert_eq!(
         made(&blank, 0),
         0,
@@ -970,7 +970,7 @@ fn a_system_step_reads_the_frames_values_once_per_system() {
             Some(&values)
         },
         &mut onsets,
-        SimFrame { bones: None, eye: [0.0; 3], time: 0.5 + 1.0 / 60.0 },
+        SimFrame { bones: None, eye: [0.0; 3], time: 0.5 + 1.0 / 60.0, load: 0 },
         -1.0 + 1.0 / 60.0,
     );
     assert_eq!(
@@ -1577,7 +1577,7 @@ fn a_systems_seeds_are_consecutive_draws_of_its_own_stream() {
         &[Arc::new(system)],
         |_| None,
         &mut onsets,
-        SimFrame { bones: None, eye: [0.0; 3], time: 0.5 },
+        SimFrame { bones: None, eye: [0.0; 3], time: 0.5, load: 0 },
         -1.0,
     );
     assert_eq!(field.running[0][0].system_seeds, seeds);

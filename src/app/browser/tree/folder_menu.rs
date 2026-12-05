@@ -49,11 +49,11 @@ pub(in crate::app::browser) fn draw_folder_context_menu_contents(
         // means rewriting every tag beneath it — a container write, not a
         // workspace edit, and not what this menu does.
         if let Some(rel) = folder_rel.filter(|_| folder_is_pending_and_empty(node)) {
-            if context_menu_button(ui, "Rename folder...").clicked() {
+            if context_menu_icon_button(ui, ButtonIcon::Rename, "Rename folder...").clicked() {
                 clicked = Some(BrowserAction::RenameContainerFolder { rel: rel.clone() });
                 close_menu(ui);
             }
-            if context_menu_button(ui, "Delete folder").clicked() {
+            if context_menu_icon_button(ui, ButtonIcon::Garbage, "Delete folder").clicked() {
                 clicked = Some(BrowserAction::DeleteContainerFolder { rel });
                 close_menu(ui);
             }
@@ -65,7 +65,7 @@ pub(in crate::app::browser) fn draw_folder_context_menu_contents(
     // indexed/cache folders have no Favorites context, but their browser
     // path is still useful on the clipboard.
     if !groups_mode && favorite_keys.is_none() {
-        if context_menu_button(ui, "Copy Folder Path").clicked() {
+        if context_menu_icon_button(ui, ButtonIcon::CopyPath, "Copy Folder Path").clicked() {
             clicked = Some(BrowserAction::CopyFolderPath(node.rel_path.clone()));
             close_menu(ui);
         }
@@ -80,7 +80,7 @@ pub(in crate::app::browser) fn draw_folder_context_menu_contents(
     let tag_count = scope.tag_count();
     if tag_count == 0 {
         ui.label(RichText::new("No tags in this folder").color(subtle_dark()));
-    } else if context_menu_button(ui, &format!("Dump folder to JSON... ({tag_count})"))
+    } else if context_menu_icon_button(ui, ButtonIcon::Json, &format!("Dump folder to JSON... ({tag_count})"))
         .clicked()
     {
         clicked = Some(BrowserAction::DumpLoadedFolderJson(scope.tag_keys()));
@@ -94,7 +94,7 @@ pub(in crate::app::browser) fn draw_folder_context_menu_contents(
     if !groups_mode {
         let cache_tags = scope.cache_tag_count();
         if cache_tags > 0
-            && context_menu_button(ui, &format!("Import into editing kit... ({cache_tags})"))
+            && context_menu_icon_button(ui, ButtonIcon::Import, &format!("Import into editing kit... ({cache_tags})"))
                 .on_hover_text(
                     "Convert this folder to little-endian tags in an open editing kit, \
                      at the same paths, pulling in whatever they reference",
@@ -708,10 +708,7 @@ pub(super) fn folder_extract_contents(
             .inner
             .on_hover_text("Load the workspace tag list so Extract includes every tag beneath the selected folders, including unopened subfolders. This does not open editor tabs.");
         if response.clicked() {
-            action = Some(BrowserAction::LoadFolderExtractables {
-                rel_path: PathBuf::new(),
-                label: "Tags".into(),
-            });
+            action = Some(BrowserAction::LoadExtractionCatalog);
             close_menu(ui);
         }
         if scanning {
@@ -728,11 +725,7 @@ pub(super) fn folder_extract_contents(
     }
     if include_container_tags && counts.container > 0 {
         let count = counts.container;
-        let response = ui
-            .add_enabled_ui(count > 0, |ui| {
-                context_menu_button(ui, &format!("Extract Tags to Folder... ({count})"))
-            })
-            .inner
+        let response = context_menu_icon_button(ui, ButtonIcon::Export, &format!("Extract Tags to Folder... ({count})"))
             .on_hover_text(
                 "Write every tag this folder ships to a folder on disk, laid out like an \
          editing kit",
@@ -748,11 +741,7 @@ pub(super) fn folder_extract_contents(
 
     let bitmap_count = counts.bitmap;
     if bitmap_count > 0 {
-        let bitmap_response = ui
-            .add_enabled_ui(bitmap_count > 0, |ui| {
-                context_menu_button(ui, &format!("Extract Bitmaps... ({bitmap_count})"))
-            })
-            .inner;
+        let bitmap_response = context_menu_icon_button(ui, ButtonIcon::Export, &format!("Extract Bitmaps... ({bitmap_count})"));
         if bitmap_response.clicked() {
             action = Some(BrowserAction::ExtractBitmapFolder(
                 source.keys(ExtractKind::Bitmaps),
@@ -760,11 +749,7 @@ pub(super) fn folder_extract_contents(
             close_menu(ui);
         }
         if browser_game_keeps_bitmap_sources(ui) {
-            let source_response = ui
-                .add_enabled_ui(bitmap_count > 0, |ui| {
-                    context_menu_button(ui, &format!("Extract Bitmap Sources... ({bitmap_count})"))
-                })
-                .inner
+            let source_response = context_menu_icon_button(ui, ButtonIcon::Export, &format!("Extract Bitmap Sources... ({bitmap_count})"))
                 .on_hover_text(BITMAP_SOURCE_HOVER);
             if source_response.clicked() {
                 action = Some(BrowserAction::ExtractBitmapSourceFolder(
@@ -787,11 +772,7 @@ pub(super) fn folder_extract_contents(
         } else {
             format!("Extract Sounds ({sound_count})")
         };
-        let sound_response = ui
-            .add_enabled_ui(sound_count > 0, |ui| {
-                context_menu_button(ui, &selected_label)
-            })
-            .inner
+        let sound_response = context_menu_icon_button(ui, ButtonIcon::Export, &selected_label)
             .on_hover_text(format!(
                 "Extract {} from {sound_count} sound tag(s){}",
                 if has_localized_sounds {
@@ -817,22 +798,20 @@ pub(super) fn folder_extract_contents(
             available_languages.map_or_else(String::new, |count| format!(" ×{count}"));
         // Shared SFX have no meaningful language fan-out.
         if has_localized_sounds {
+            // The one real gate here: a sound count above zero is already known.
             let all_sound_response = ui
-        .add_enabled_ui(
-            sound_count > 0 && available_languages != Some(0),
-            |ui| {
-                context_menu_button(
-                    ui,
-                    &format!(
-                        "Extract Sounds (All Available Languages) ({sound_count}){language_suffix}"
-                    ),
-                )
-            },
-        )
-        .inner
-        .on_hover_text(
-            "Extract every installed language from localized tags; shared SFX are extracted once",
-        );
+                .add_enabled_ui(available_languages != Some(0), |ui| {
+                    context_menu_icon_button(
+                        ui, ButtonIcon::Export,
+                        &format!(
+                            "Extract Sounds (All Available Languages) ({sound_count}){language_suffix}"
+                        ),
+                    )
+                })
+                .inner
+                .on_hover_text(
+                    "Extract every installed language from localized tags; shared SFX are extracted once",
+                );
             if all_sound_response.clicked() {
                 action = Some(BrowserAction::ExtractSound {
                     keys: source.keys(ExtractKind::Sounds),
@@ -844,14 +823,8 @@ pub(super) fn folder_extract_contents(
     }
     let shader_count = counts.material_shader;
     if shader_count > 0 {
-        let shader_response = ui
-            .add_enabled_ui(shader_count > 0, |ui| {
-                context_menu_button(
-                    ui,
-                    &format!("Extract Material Shader Sources... ({shader_count})"),
-                )
-            })
-            .inner;
+        let shader_response =
+            context_menu_icon_button(ui, ButtonIcon::Export, &format!("Extract Material Shader Sources... ({shader_count})"));
         if shader_response.clicked() {
             action = Some(BrowserAction::ExtractMaterialShaderSourceFolder(
                 source.keys(ExtractKind::MaterialShaders),
@@ -861,11 +834,7 @@ pub(super) fn folder_extract_contents(
     }
     let hlsl_count = counts.hlsl_include;
     if hlsl_count > 0 {
-        let hlsl_response = ui
-            .add_enabled_ui(hlsl_count > 0, |ui| {
-                context_menu_button(ui, &format!("Extract HLSL Includes... ({hlsl_count})"))
-            })
-            .inner;
+        let hlsl_response = context_menu_icon_button(ui, ButtonIcon::Export, &format!("Extract HLSL Includes... ({hlsl_count})"));
         if hlsl_response.clicked() {
             action = Some(BrowserAction::ExtractHlslIncludeFolder(
                 source.keys(ExtractKind::HlslIncludes),
@@ -889,8 +858,8 @@ pub(in crate::app) fn loose_folder_primary_menu_items(
 ) -> Option<BrowserAction> {
     let mut action = loose_folder_transfer_menu_items(ui, rel_path, label);
     if let Some(favorited) = favorited
-        && context_menu_button(
-            ui,
+        && context_menu_icon_button(
+            ui, ButtonIcon::Favourite,
             if favorited {
                 "Remove from Favorites"
             } else {
@@ -903,7 +872,7 @@ pub(in crate::app) fn loose_folder_primary_menu_items(
             close_menu(ui);
         }
     if open_in_new_tab
-        && context_menu_button(ui, "Open in new tab").clicked() {
+        && context_menu_icon_button(ui, ButtonIcon::Open, "Open in new tab").clicked() {
             action = Some(BrowserAction::OpenFolderBrowser {
                 rel_path: rel_path.to_path_buf(),
                 label: label.to_owned(),
@@ -935,13 +904,13 @@ pub(super) fn loose_folder_location_menu_items(
     tags_root: Option<&Path>,
 ) -> Option<BrowserAction> {
     let mut action = None;
-    if context_menu_button(ui, crate::app::browser::actions::folder_opener_label()).clicked() {
+    if context_menu_icon_button(ui, ButtonIcon::FileExplorer, crate::app::browser::actions::folder_opener_label()).clicked() {
         action = Some(BrowserAction::OpenLooseFolderInExplorer {
             rel_path: tags_root.map_or_else(|| rel_path.to_path_buf(), |root| root.join(rel_path)),
         });
         close_menu(ui);
     }
-    if context_menu_button(ui, "Copy Folder Path").clicked() {
+    if context_menu_icon_button(ui, ButtonIcon::CopyPath, "Copy Folder Path").clicked() {
         action = Some(BrowserAction::CopyFolderPath(rel_path.to_path_buf()));
         close_menu(ui);
     }
@@ -961,7 +930,7 @@ pub(in crate::app) fn loose_folder_transfer_menu_items(
     let mut action = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = GAP;
-        if context_menu_primary_button(ui, "Rename", enabled, width)
+        if context_menu_primary_button(ui, ButtonIcon::Rename, "Rename", enabled, width)
             .on_hover_text("Rename this folder and update every reference to the tags inside it")
             .clicked()
         {
@@ -970,19 +939,19 @@ pub(in crate::app) fn loose_folder_transfer_menu_items(
                 label: label.to_owned(),
             });
         }
-        if context_menu_primary_button(ui, "Move", enabled, width).clicked() {
+        if context_menu_primary_button(ui, ButtonIcon::Move, "Move", enabled, width).clicked() {
             action = Some(BrowserAction::MoveLooseFolder {
                 rel_path: rel_path.to_path_buf(),
                 label: label.to_owned(),
             });
         }
-        if context_menu_primary_button(ui, "Copy To", enabled, width).clicked() {
+        if context_menu_primary_button(ui, ButtonIcon::Copy, "Copy To", enabled, width).clicked() {
             action = Some(BrowserAction::CopyLooseFolder {
                 rel_path: rel_path.to_path_buf(),
                 label: label.to_owned(),
             });
         }
-        if context_menu_primary_button(ui, "Delete", enabled, width)
+        if context_menu_primary_button(ui, ButtonIcon::Garbage, "Delete", enabled, width)
             .on_hover_text("Delete this folder after reviewing its tags and outside references")
             .clicked()
         {
@@ -1004,7 +973,7 @@ fn loose_folder_import_menu_item(ui: &mut Ui, rel_path: &Path) -> Option<Browser
     {
         return Some(copy);
     }
-    if context_menu_button(ui, "Port tags here...")
+    if context_menu_icon_button(ui, ButtonIcon::Port, "Port tags here...")
         .on_hover_text(
             "Bring in tags from another kit or a download: this game's are copied as they \
              are, and another game's are converted",
@@ -1022,7 +991,7 @@ fn loose_folder_import_menu_item(ui: &mut Ui, rel_path: &Path) -> Option<Browser
 /// Port to Another Kit, for a loose folder (`rel_path` in the tags folder)
 /// or tag (its file).
 pub(super) fn copy_to_another_kit_menu_item(ui: &mut Ui, rel_path: &Path) -> Option<BrowserAction> {
-    if context_menu_button(ui, "Port to Another Kit...")
+    if context_menu_icon_button(ui, ButtonIcon::Port, "Port to Another Kit...")
         .on_hover_text(
             "Copy this into another kit, converted if that kit is for another game, after \
              reviewing what it already has",
@@ -1061,19 +1030,19 @@ pub(in crate::app::browser) fn container_authoring_menu_items(
     folder_rel: Option<String>,
 ) -> Option<BrowserAction> {
     let mut clicked = None;
-    if context_menu_button(ui, "New tag here...").clicked() {
+    if context_menu_icon_button(ui, ButtonIcon::Add, "New tag here...").clicked() {
         clicked = Some(BrowserAction::NewTagInFolder {
             folder_rel: folder_rel.clone(),
         });
         close_menu(ui);
     }
-    if context_menu_button(ui, "Import tag here...").clicked() {
+    if context_menu_icon_button(ui, ButtonIcon::Import, "Import tag here...").clicked() {
         clicked = Some(BrowserAction::ImportTagInFolder {
             folder_rel: folder_rel.clone(),
         });
         close_menu(ui);
     }
-    if context_menu_button(ui, "New folder here...").clicked() {
+    if context_menu_icon_button(ui, ButtonIcon::FolderClosed, "New folder here...").clicked() {
         clicked = Some(BrowserAction::NewContainerFolder {
             parent_rel: folder_rel,
         });

@@ -154,9 +154,7 @@ mod tests {
         let mut demo = FieldsDemo::new(false);
         let at = demo.rects[0].left_center() + Vec2::new(25.0, 0.0);
         for pressed in [true, false] {
-            demo.frame(vec![egui::Event::PointerMoved(at), egui::Event::PointerButton {
-                pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
-            }]);
+            demo.frame(vec![egui::Event::PointerMoved(at), crate::app::loose_fixture::primary(at, pressed)]);
         }
         assert!(demo.selection(0).is_empty());
         let length = demo.values[0].chars().count();

@@ -280,6 +280,8 @@ pub(in crate::app) trait ThumbnailSource: Sized + 'static {
     /// The one item a cell's right-click menu offers. Choosing it sends
     /// [`CellAction::MenuAction`].
     const MENU_ITEM: &'static str;
+    /// The icon leading [`Self::MENU_ITEM`], if it has one.
+    const MENU_ICON: Option<ButtonIcon>;
     /// Which library this is, for the commands its cells send.
     const LIBRARY: Library;
     /// Why a worker sent no thumbnail, when it panicked.
@@ -1008,7 +1010,12 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
                     action = Some(CellAction::BrowserAction(BrowserAction::OpenTagFolder(key.to_owned())));
                 }
             }
-        } else if context_menu_button(ui, S::MENU_ITEM).clicked() {
+        } else if match S::MENU_ICON {
+            Some(icon) => context_menu_icon_button(ui, icon, S::MENU_ITEM),
+            None => context_menu_button(ui, S::MENU_ITEM),
+        }
+        .clicked()
+        {
             action = Some(CellAction::MenuAction(key.to_owned()));
             close_menu(ui);
         }

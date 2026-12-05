@@ -3,6 +3,7 @@
 use super::super::super::common::sprite_gl::SpriteGl;
 use super::super::super::dx9::draw::{gl_blend_equation, gl_blend_factor};
 use super::super::super::gl::buffer::slice_bytes;
+use super::super::super::gl::pass_state::{PassState, TextureUnit};
 use super::super::super::gl::texture::upload_image;
 use super::super::super::{
     ModelGpuCamera, ModelGpuFrame, RenderModelPreview, clip_position, common,
@@ -11,20 +12,13 @@ use super::effect_gl::{CE_EFFECT_FLOATS, CeEffectGl, ce_effect_gl};
 use crate::app::model_preview::ce;
 use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-thread_local! {
-    /// Models whose played Halo CE event effects still have something
-    /// running, as the last frame drawn left them.
-    pub(in crate::app::model_preview) static CE_EVENTS_RUNNING:
-        RefCell<std::collections::HashSet<u64>> = RefCell::new(Default::default());
-}
-
-/// Whether a played event effect on `geometry_id` still needs frames.
+/// Whether a played event effect on `geometry_id` still needs frames: what
+/// the slot drawing it found when its last frame stepped the effects.
 pub(in crate::app::model_preview) fn ce_events_running(geometry_id: u64) -> bool {
-    CE_EVENTS_RUNNING.with(|running| running.borrow().contains(&geometry_id))
+    crate::app::model_preview::renderer::model_gl_ce_events_running(geometry_id)
 }
 
 /// Whether a played event effect or a weapon's shots still run on `data` at
@@ -71,18 +65,11 @@ pub(in crate::app::model_preview) fn advance_ce_effects(
             bones,
             ground,
             time: frame.time,
+            load: frame.geometry_id,
         },
         others,
     );
-    let running = ce.simulations.particles.runs_played(effects.len());
-    CE_EVENTS_RUNNING.with(|set| {
-        let mut set = set.borrow_mut();
-        if running {
-            set.insert(frame.geometry_id);
-        } else {
-            set.remove(&frame.geometry_id);
-        }
-    });
+    ce.events_running = ce.simulations.particles.runs_played(effects.len());
 }
 
 /// A Halo CE sprite through the `effect` shader: its map, framebuffer blend
@@ -271,18 +258,21 @@ pub(in crate::app::model_preview) fn ce_groups(
     };
     ce.simulations
         .contrails
-        .advance(contrails, switched, bones, ground, frame.time);
+        .advance(contrails, switched, bones, ground, frame.time, frame.geometry_id);
     let change_colors = |object: u8| frame.ce.state_of(object).1;
     let mut sprites = CeSpriteGroups::default();
     // Made afresh every frame, as the game draws it.
     let seed = (frame.time * 1000.0) as u32;
+    // One list for every lightning's quads in turn.
+    let mut bolts = Vec::new();
     for (index, lightning) in frame.preview.ce.lightning.iter().enumerate() {
         let Some(texture) = ce.textures.lightning.get(index).copied().flatten() else {
             continue;
         };
         let seed = seed.wrapping_add(index as u32 * 7919);
         let (outputs, colors) = frame.ce.state_of(lightning.object);
-        for quad in lightning.quads(&outputs, &colors, bones, view, seed) {
+        lightning.quads(&outputs, &colors, bones, view, seed, &mut bolts);
+        for quad in bolts.drain(..) {
             let sprite = CeSprite {
                 texture,
                 blend: lightning.blend,
@@ -341,7 +331,7 @@ pub(in crate::app::model_preview) fn ce_groups(
         let others = ce.simulations.particles.system_particle_count();
         ce.simulations
             .pctl
-            .advance(systems, inputs, bones, ground, frame.time, others);
+            .advance(systems, inputs, bones, ground, frame.time, frame.geometry_id, others);
         let pixel = |center: [f32; 3]| 2.0 / pixels(center, 1.0).max(0.0001);
         for quad in ce.simulations.pctl.quads(systems, view, pixel) {
             let texture = ce
@@ -374,7 +364,7 @@ pub(in crate::app::model_preview) fn ce_groups(
     };
     ce.simulations
         .glows
-        .advance(glows, read_if_on, bones, frame.time);
+        .advance(glows, read_if_on, bones, frame.time, frame.geometry_id);
     let pixel = |center: [f32; 3]| 2.0 / pixels(center, 1.0).max(0.0001);
     for (index, quad) in ce.simulations.glows.quads(glows, view, pixel) {
         if let Some(texture) = ce.textures.glows.get(index).copied().flatten() {
@@ -506,6 +496,21 @@ pub(in crate::app::model_preview) fn ce_groups(
     groups
 }
 
+/// What [`draw_ce_group`] sets for every group: the model's depth tested at
+/// or nearer and not written, no culling, color written but not alpha,
+/// blending by adding, and unit 0 active.
+pub(in crate::app::model_preview) fn ce_group_state() -> PassState {
+    PassState::new()
+        .enable(glow::DEPTH_TEST)
+        .depth_func(glow::LEQUAL)
+        .depth_mask(false)
+        .disable(glow::CULL_FACE)
+        .color_mask([true, true, true, false])
+        .enable(glow::BLEND)
+        .blend_equation(glow::FUNC_ADD)
+        .active_texture(TextureUnit(0))
+}
+
 /// `rasterizer_transparent_geometry_group_draw` for one of Halo CE's groups,
 /// tested against the model's depth and not written.
 pub(in crate::app::model_preview) unsafe fn draw_ce_group(
@@ -518,14 +523,7 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_group(
     group: CeGroup,
 ) {
     unsafe {
-        gl.enable(glow::DEPTH_TEST);
-        gl.depth_func(glow::LEQUAL);
-        gl.depth_mask(false);
-        gl.disable(glow::CULL_FACE);
-        gl.color_mask(true, true, true, false);
-        gl.enable(glow::BLEND);
-        gl.blend_equation(glow::FUNC_ADD);
-        gl.active_texture(glow::TEXTURE0);
+        ce_group_state().apply(gl);
         match group.draw {
             CeGroupDraw::Sprites(sprites) => {
                 if let Some(effect_gl) = effect_gl.get_or_try(|| ce_effect_gl(gl, main)) {
@@ -577,7 +575,8 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_group(
 /// Consecutive sprites that share a map, blend and tint, and have no second
 /// map, go to the GPU together as one upload and one draw: a pool of a
 /// thousand particles was a thousand uploads and draws a frame. The order is
-/// kept, so blending comes out as it did sprite by sprite.
+/// kept, so blending comes out as it did sprite by sprite. The depth,
+/// blend and texture unit are [`ce_group_state`]'s, which the group set.
 unsafe fn draw_ce_sprites(
     gl: &glow::Context,
     effect_gl: &CeEffectGl,
@@ -589,11 +588,6 @@ unsafe fn draw_ce_sprites(
         gl.use_program(Some(effect_gl.program));
         gl.bind_vertex_array(Some(effect_gl.vertex_array));
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(effect_gl.buffer));
-        gl.active_texture(glow::TEXTURE0);
-        gl.enable(glow::DEPTH_TEST);
-        gl.depth_func(glow::LEQUAL);
-        gl.depth_mask(false);
-        gl.enable(glow::BLEND);
         // `C_ZSPRITE_PARAMS`' radius moves a pixel toward the eye; these are
         // how far clip z and w go for each unit of that.
         let zsprite_z = camera.scale * camera.depth_scale * camera.depth_map[0];
@@ -631,7 +625,7 @@ unsafe fn draw_ce_sprites(
                     gl.active_texture(glow::TEXTURE1);
                     gl.bind_texture(glow::TEXTURE_2D, Some(map));
                     gl.active_texture(glow::TEXTURE0);
-                    gl.uniform_1_i32(effect_gl.mode.as_ref(), draw.mode);
+                    gl.uniform_1_i32(effect_gl.mode.as_ref(), draw.anchor.shader_mode());
                     gl.uniform_4_f32_slice(effect_gl.rows.as_ref(), draw.rows.as_flattened());
                     gl.uniform_3_f32(
                         effect_gl.zsprite.as_ref(),

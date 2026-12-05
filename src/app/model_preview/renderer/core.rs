@@ -20,7 +20,7 @@ use super::grid::{background_is_dark, grid_line_color};
 use super::program::{
     MAIN_ATTRIBUTES, SAMPLER_UNIFORMS, model_shader_sources, pass_context_supported,
 };
-use super::slot::{MODEL_GPU_SLOTS, MaterialGlTextures, ModelSlotLru};
+use super::slot::{MaterialGlTextures, ModelSlotTable};
 use eframe::egui::Color32;
 use eframe::glow;
 use eframe::glow::HasContext as _;
@@ -94,7 +94,8 @@ pub(in crate::app::model_preview) struct RenderCore {
 
     pub(in crate::app::model_preview) program: glow::NativeProgram,
     pub(in crate::app::model_preview) slots: Vec<ModelGpuSlot>,
-    pub(super) lru: ModelSlotLru,
+    /// Which slot each model draws from: one per preview on screen.
+    pub(super) slot_table: ModelSlotTable,
     pub(in crate::app::model_preview) center: glow::NativeUniformLocation,
     pub(in crate::app::model_preview) scale: glow::NativeUniformLocation,
     pub(super) angles: glow::NativeUniformLocation,
@@ -150,13 +151,8 @@ impl RenderCore {
     }
 
     /// The slot holding `geometry_id`, if one does.
-    #[cfg(test)]
     pub(super) fn slot_of(&self, geometry_id: u64) -> Option<usize> {
-        let index = self
-            .lru
-            .slots
-            .iter()
-            .position(|(id, _)| *id == geometry_id)?;
+        let index = self.slot_table.slot_of(geometry_id)?;
         (index < self.slots.len()).then_some(index)
     }
 
@@ -226,7 +222,7 @@ impl RenderCore {
                 tile_view_scale: 1.0,
                 program,
                 slots: Vec::new(),
-                lru: ModelSlotLru::default(),
+                slot_table: ModelSlotTable::default(),
                 center: uniform("u_center")?,
                 scale: uniform("u_scale")?,
                 angles: uniform("u_angles")?,
@@ -257,6 +253,24 @@ impl RenderCore {
         }
     }
 
+    /// Empty each slot whose preview closed while off screen at UI frame
+    /// `frame` ([`ModelSlotTable::closed`]), letting go of its GPU memory.
+    /// The slots emptied, whose games' state goes too.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+    pub(super) unsafe fn release_closed_slots(&mut self, gl: &glow::Context, frame: u64) -> Vec<usize> {
+        let closed = self.slot_table.closed(frame);
+        for &slot in &closed {
+            if let Some(held) = self.slots.get_mut(slot) {
+                // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+                unsafe { held.release_model(gl) };
+            }
+        }
+        closed
+    }
+
     /// The frame's slot, its geometry and textures uploaded and its
     /// simulations restarted for a new model; none if no slot can be made.
     /// The slot `frame` draws in, and whether it just took the frame's model
@@ -272,13 +286,13 @@ impl RenderCore {
     ) -> Option<(usize, bool)> {
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
-            let (slot, upload) = self.lru.acquire(frame.geometry_id, MODEL_GPU_SLOTS);
+            let (slot, upload) = self.slot_table.acquire(frame.geometry_id, frame.ui_frame, &frame.preview);
             if slot == self.slots.len() {
                 match ModelGpuSlot::new(gl, self.program) {
                     Ok(created) => self.slots.push(created),
                     Err(error) => {
                         eprintln!("model preview: {error}");
-                        self.lru.abandon(slot);
+                        self.slot_table.abandon(slot);
                         return None;
                     }
                 }

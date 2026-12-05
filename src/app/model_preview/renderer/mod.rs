@@ -39,6 +39,25 @@ struct CachedModelGlRenderer {
     notes: HashMap<u64, Vec<String>>,
 }
 
+/// Whether a played Halo CE event effect still ran in the slot drawing
+/// `geometry_id` when that slot's last frame stepped its effects. False with
+/// no renderer or no slot holding it: a frame that found none draws nothing.
+pub(super) fn model_gl_ce_events_running(geometry_id: u64) -> bool {
+    MODEL_GL_RENDERER.with(|cell| {
+        let cell = cell.borrow();
+        let Some(Ok(renderer)) = cell.as_ref().map(|cached| &cached.renderer) else {
+            return false;
+        };
+        renderer.core.slot_of(geometry_id).is_some_and(|slot| {
+            renderer
+                .games
+                .ce
+                .game()
+                .events_running(slot, renderer.core.slot_uploads(slot))
+        })
+    })
+}
+
 /// Why drawing `geometry_id` stopped, if it panicked.
 pub(super) fn model_gl_failure(geometry_id: u64) -> Option<String> {
     MODEL_GL_RENDERER.with(|cell| cell.borrow().as_ref()?.failed.get(&geometry_id).cloned())
@@ -158,7 +177,7 @@ pub(in crate::app::model_preview) fn paint_model_gl(
         }
         // Every load takes a new geometry id: keep notes only for geometry
         // still resident, and this frame's, so reloads do not pile them up.
-        let resident = &renderer.core.lru;
+        let resident = &renderer.core.slot_table;
         notes.retain(|&id, _| id == frame.geometry_id || resident.holds(id));
         if let Err(panic) = painted {
             // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
@@ -236,6 +255,11 @@ impl ModelGlRenderer {
         self.games.of(frame).begin(frame);
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
+            // A closed preview's slot lets go of its model, the core's part
+            // and every game's.
+            for slot in self.core.release_closed_slots(gl, frame.ui_frame) {
+                self.games.slot_released(gl, slot);
+            }
             let Some((slot, uploaded)) = self.core.acquire_frame_slot(gl, frame) else {
                 return;
             };

@@ -79,7 +79,7 @@ impl Gen3Game for H3Game {
         let h3 = self.slots.of(cx.slot, cx.uploads);
         unsafe { h3.sync_textures(cx.gl, cx.frame) };
         h3.leaves
-            .advance(&cx.frame.preview.h3.leaves, cx.frame.time);
+            .advance(&cx.frame.preview.h3.leaves, cx.frame.time, cx.frame.geometry_id);
     }
 
     /// The leaves, through the particle program.

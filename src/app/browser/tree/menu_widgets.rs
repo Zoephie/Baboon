@@ -91,7 +91,71 @@ pub(in crate::app) fn hover_tooltip_beside_pointer(ui: &Ui, response: &egui::Res
     painter.galley(rect.min + padding, galley, text_dark());
 }
 
+/// What a context-menu row draws before its label: one of the app's vector
+/// icons, tinted with the text, or a bundled application's artwork.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum MenuIcon {
+    Button(ButtonIcon),
+    App(AppIcon),
+}
+
+impl From<ButtonIcon> for MenuIcon {
+    fn from(icon: ButtonIcon) -> Self {
+        Self::Button(icon)
+    }
+}
+
+impl From<AppIcon> for MenuIcon {
+    fn from(icon: AppIcon) -> Self {
+        Self::App(icon)
+    }
+}
+
+/// The applications whose own artwork marks their launch rows, as the tag
+/// header shows them, instead of the generic vector Open icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum AppIcon {
+    Sapien,
+    TagTest,
+    VsCode,
+}
+
+impl AppIcon {
+    fn image(self) -> egui::Image<'static> {
+        let (uri, bytes): (&'static str, &'static [u8]) = match self {
+            Self::Sapien => (
+                "bytes://baboon_app_icons/sapien.png",
+                include_root_bytes!("assets/App Icons/Sapien.png"),
+            ),
+            Self::TagTest => (
+                "bytes://baboon_app_icons/tag-test.png",
+                include_root_bytes!("assets/App Icons/Tag Test.png"),
+            ),
+            Self::VsCode => (
+                "bytes://baboon_app_icons/vs-code.svg",
+                include_root_bytes!("assets/App Icons/VS Code.svg"),
+            ),
+        };
+        egui::Image::from_bytes(uri, bytes).fit_to_exact_size(Vec2::splat(16.0))
+    }
+}
+
+/// A context-menu row with no icon.
 pub(in crate::app) fn context_menu_button(ui: &mut Ui, label: &str) -> egui::Response {
+    context_menu_row(ui, None, label)
+}
+
+/// A context-menu row led by `icon`. The caller names the icon: it used to be
+/// looked up from the label's text, so renaming an item silently dropped it.
+pub(in crate::app) fn context_menu_icon_button(
+    ui: &mut Ui,
+    icon: impl Into<MenuIcon>,
+    label: &str,
+) -> egui::Response {
+    context_menu_row(ui, Some(icon.into()), label)
+}
+
+fn context_menu_row(ui: &mut Ui, icon: Option<MenuIcon>, label: &str) -> egui::Response {
     let size = Vec2::new(ui.available_width().max(1.0), 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
@@ -117,26 +181,25 @@ pub(in crate::app) fn context_menu_button(ui: &mut Ui, label: &str) -> egui::Res
             ui.visuals().widgets.noninteractive.fg_stroke.color
         };
         let mut text_x = rect.left() + 8.0;
-        if let Some(image) = context_menu_app_icon(label) {
+        if let Some(icon) = icon {
             let icon_rect = egui::Rect::from_center_size(
                 egui::pos2(rect.left() + 16.0, rect.center().y),
                 Vec2::splat(16.0),
             );
-            image
-                .tint(if enabled {
-                    Color32::WHITE
-                } else {
-                    // fixed: dims the icon image itself
-                    Color32::from_white_alpha(90)
-                })
-                .paint_at(ui, icon_rect);
-            text_x += 22.0;
-        } else if let Some(icon) = context_menu_icon(label) {
-            let icon_rect = egui::Rect::from_center_size(
-                egui::pos2(rect.left() + 16.0, rect.center().y),
-                Vec2::splat(16.0),
-            );
-            button_icon_image(ui, icon, color, 16.0).paint_at(ui, icon_rect);
+            match icon {
+                MenuIcon::App(app) => app
+                    .image()
+                    .tint(if enabled {
+                        Color32::WHITE
+                    } else {
+                        // fixed: dims the icon image itself
+                        Color32::from_white_alpha(90)
+                    })
+                    .paint_at(ui, icon_rect),
+                MenuIcon::Button(icon) => {
+                    button_icon_image(ui, icon, color, 16.0).paint_at(ui, icon_rect);
+                }
+            }
             text_x += 22.0;
         }
         ui.painter().text(
@@ -152,6 +215,7 @@ pub(in crate::app) fn context_menu_button(ui: &mut Ui, label: &str) -> egui::Res
 
 pub(in crate::app::browser) fn context_menu_primary_button(
     ui: &mut Ui,
+    icon: ButtonIcon,
     label: &str,
     enabled: bool,
     width: f32,
@@ -205,19 +269,17 @@ pub(in crate::app::browser) fn context_menu_primary_button(
             } else {
                 ui.visuals().widgets.noninteractive.fg_stroke.color
             };
-            if let Some(icon) = context_menu_icon(label) {
-                let icon_rect = egui::Rect::from_center_size(
-                    egui::pos2(
-                        rect.center().x,
-                        rect.top() + VERTICAL_PADDING + ICON_SIZE * 0.5,
-                    ),
-                    Vec2::splat(ICON_SIZE),
-                );
-                if interactive {
-                    button_icon_image(ui, icon, color, ICON_SIZE).paint_at(ui, icon_rect);
-                } else {
-                    paint_button_icon_at(ui, icon, icon_rect, color);
-                }
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(
+                    rect.center().x,
+                    rect.top() + VERTICAL_PADDING + ICON_SIZE * 0.5,
+                ),
+                Vec2::splat(ICON_SIZE),
+            );
+            if interactive {
+                button_icon_image(ui, icon, color, ICON_SIZE).paint_at(ui, icon_rect);
+            } else {
+                paint_button_icon_at(ui, icon, icon_rect, color);
             }
             let text_pos = egui::pos2(
                 rect.center().x - text_galley.size().x * 0.5,
@@ -228,62 +290,6 @@ pub(in crate::app::browser) fn context_menu_primary_button(
         response
     })
     .inner
-}
-
-pub(super) fn context_menu_icon(label: &str) -> Option<ButtonIcon> {
-    let exact = match label {
-        "Reveal in Browser" => Some(ButtonIcon::NavigationPane),
-        "Open Tag Folder" => Some(ButtonIcon::FolderOpen),
-        "Collapse All" => Some(ButtonIcon::Closed),
-        "Close Tab" => Some(ButtonIcon::CloseTab),
-        "Discard Unsaved Changes" => Some(ButtonIcon::Undo),
-        "Open Selected Items" => Some(ButtonIcon::Open),
-        "Dump Selection to JSON..." => Some(ButtonIcon::Json),
-        "Rename" => Some(ButtonIcon::Rename),
-        "Duplicate" => Some(ButtonIcon::Duplicate),
-        "Delete" => Some(ButtonIcon::Garbage),
-        "Edit Shortcut..." => Some(ButtonIcon::Edit),
-        "Remove Shortcut" => Some(ButtonIcon::Garbage),
-        "Move" => Some(ButtonIcon::Move),
-        "Copy To" => Some(ButtonIcon::Copy),
-        "Open in File Explorer" | "Open in Finder" | "Open in File Manager" => Some(ButtonIcon::FileExplorer),
-        "Add to Favorites" | "Remove from Favorites" => Some(ButtonIcon::Favourite),
-        "Copy Tag Path" => Some(ButtonIcon::CopyPath),
-        "Copy Folder Path" => Some(ButtonIcon::CopyPath),
-        "Find Tag References..." => Some(ButtonIcon::Find),
-        "Dump Tag to JSON..." => Some(ButtonIcon::Json),
-        "Dump Tag References..." => Some(ButtonIcon::Doc),
-        "Reimport" | "Recompile" => Some(ButtonIcon::Import),
-        "Export Strings..." => Some(ButtonIcon::Export),
-        _ => None,
-    };
-    exact.or_else(|| {
-        if label.starts_with("Move to") {
-            Some(ButtonIcon::Move)
-        } else if label.starts_with("Copy to") {
-            Some(ButtonIcon::Copy)
-        } else if label.starts_with("Import ") {
-            Some(ButtonIcon::Import)
-        } else if label.starts_with("Port ") {
-            Some(ButtonIcon::Port)
-        } else if label.starts_with("Open in new tab") {
-            Some(ButtonIcon::Open)
-        } else if label.starts_with("New tag") {
-            Some(ButtonIcon::Add)
-        } else if label.starts_with("New folder") {
-            Some(ButtonIcon::FolderClosed)
-        } else if label.starts_with("Rename folder") {
-            Some(ButtonIcon::Rename)
-        } else if label.starts_with("Delete folder") {
-            Some(ButtonIcon::Garbage)
-        } else if label.starts_with("Dump folder") {
-            Some(ButtonIcon::Json)
-        } else if label.starts_with("Extract") {
-            Some(ButtonIcon::Export)
-        } else {
-            None
-        }
-    })
 }
 
 /// Keep extract actions in egui's nested menu so their clicks reach the
@@ -384,27 +390,6 @@ pub(super) fn supports_tag_reimport(entry: &TagEntry) -> bool {
         .as_deref()
         .and_then(geometry_import_verb_for_group_name)
         .is_some()
-}
-
-/// The scenario launch rows use the same bundled application artwork as the
-/// tag header instead of the generic vector icon used by ordinary Open actions.
-pub(super) fn context_menu_app_icon(label: &str) -> Option<egui::Image<'static>> {
-    let (uri, bytes): (&'static str, &'static [u8]) = match label {
-        "Open in Sapien" => (
-            "bytes://baboon_app_icons/sapien.png",
-            include_root_bytes!("assets/App Icons/Sapien.png"),
-        ),
-        "Open in Tag Test" => (
-            "bytes://baboon_app_icons/tag-test.png",
-            include_root_bytes!("assets/App Icons/Tag Test.png"),
-        ),
-        "Open in VS Code" => (
-            "bytes://baboon_app_icons/vs-code.svg",
-            include_root_bytes!("assets/App Icons/VS Code.svg"),
-        ),
-        _ => return None,
-    };
-    Some(egui::Image::from_bytes(uri, bytes).fit_to_exact_size(Vec2::splat(16.0)))
 }
 
 pub(in crate::app) fn context_menu_separator(ui: &mut Ui) {

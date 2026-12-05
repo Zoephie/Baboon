@@ -413,8 +413,9 @@ impl H2ContrailField {
         values: impl Fn(u8) -> Option<&'v FunctionValues>,
         bones: Option<&[[f32; 4]]>,
         time: f32,
+        load: u64,
     ) {
-        if self.running.len() != contrails.len() || self.clock.needs_reset(time) {
+        if self.clock.needs_reset(time, load) {
             self.running = (0..contrails.len())
                 .map(|at| RunningContrail {
                     random: at as u32 * 977 + 1,
@@ -604,6 +605,7 @@ mod tests {
             },
             None,
             0.5,
+            0,
         );
         let steps = frame_steps(0.5 - PRE_ROLL, 0.5).count();
         assert!(
@@ -635,7 +637,7 @@ mod tests {
             "nothing spawned, so asking nothing would have passed too"
         );
         let mut quiet = H2ContrailField::default();
-        quiet.advance(&contrails, |_| None, None, 0.5);
+        quiet.advance(&contrails, |_| None, None, 0.5, 0);
         let without: Vec<f32> = quiet
             .running
             .iter()
@@ -657,6 +659,7 @@ mod tests {
             },
             None,
             1.5,
+            0,
         );
         assert_eq!(
             asks.get(),
@@ -683,9 +686,9 @@ mod tests {
         let on = FunctionValues::from([("on".to_owned(), 1.0)]);
         let off = FunctionValues::from([("on".to_owned(), 0.0)]);
         let mut field = H2ContrailField::default();
-        field.advance(&contrails, |_| Some(&on), None, 0.5);
+        field.advance(&contrails, |_| Some(&on), None, 0.5, 0);
         assert!(!field.running[0].points.is_empty(), "it was spawning");
-        field.advance(&contrails, |_| Some(&off), None, 2.0);
+        field.advance(&contrails, |_| Some(&off), None, 2.0, 0);
         assert!(
             field.running[0].points.is_empty(),
             "{} points let go after the contrail was turned off",
@@ -702,7 +705,7 @@ mod tests {
         slow.states = Arc::new(vec![state(100.0, 0.0), state(0.0, 0.0)]);
         let contrails = vec![slow];
         let mut field = H2ContrailField::default();
-        field.advance(&contrails, |_| None, None, 0.5);
+        field.advance(&contrails, |_| None, None, 0.5, 0);
         let count = field.running[0].points.len();
         assert!((38..=42).contains(&count), "{count} points over the 4 s pre-roll");
         let points = &field.running[0].points;
@@ -712,7 +715,7 @@ mod tests {
         );
         // A 9.5 s jump is a stall: it picks up at `resume_point`, one frame
         // gap past the pre-roll before 10 s, and spawns at the rate from there.
-        field.advance(&contrails, |_| None, None, 10.0);
+        field.advance(&contrails, |_| None, None, 10.0, 0);
         let resumed = resume_point(0.5, 10.0, PRE_ROLL);
         let owed = ((10.0 - resumed) * 10.0) as usize;
         let after = field.running[0].points.len();
@@ -720,7 +723,7 @@ mod tests {
             (count + owed - 2..=count + owed + 2).contains(&after),
             "{after} points after resuming at {resumed} s from {count}"
         );
-        field.advance(&contrails, |_| None, None, 0.5);
+        field.advance(&contrails, |_| None, None, 0.5, 0);
         let again = field.running[0].points.len();
         assert!((38..=42).contains(&again), "{again} points after time ran back");
     }
@@ -734,7 +737,7 @@ mod tests {
         brief.states = Arc::new(vec![state(0.5, 0.0), state(0.0, 0.0)]);
         let contrails = vec![brief];
         let mut field = H2ContrailField::default();
-        field.advance(&contrails, |_| None, None, 0.5);
+        field.advance(&contrails, |_| None, None, 0.5, 0);
         let count = field.running[0].points.len();
         assert!(count < 10, "{count} points held; about half a second's should be");
         assert!(field.running[0].points.iter().all(|point| !point.done));
@@ -758,7 +761,7 @@ mod tests {
         drawn.fade_last = true;
         let contrails = vec![drawn];
         let mut field = H2ContrailField::default();
-        field.advance(&contrails, |_| None, None, 0.5);
+        field.advance(&contrails, |_| None, None, 0.5, 0);
         let count = field.running[0].points.len();
         assert!(count > 2);
         let white = [[1.0; 3]; 4];

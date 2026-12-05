@@ -2,7 +2,7 @@
 //! uniforms, drawing each material's passes in order, the texaccum fill and the frame copy.
 
 use super::super::common::streams::VertexStreamKind;
-use super::super::dx9::passes::Dx9Clock;
+use super::super::dx9::passes::{Dx9Clock, Dx9TextureSource};
 use super::super::dx9::passes::{
     DX9_REFLECTION_SCALE, Dx9BlendEquation, Dx9BlendFactor, Dx9Compare, Dx9Cull, Dx9DrawPass,
     Dx9Layer, Dx9Light, PASS_GLSL_VERSION, normalization_face,
@@ -529,7 +529,11 @@ impl RenderCore {
                     .any(|layer| {
                         Self::dx9_passes_of(frame, material, *layer)
                             .iter()
-                            .any(|pass| pass.textures.iter().any(|texture| texture.frame_copy))
+                            .any(|pass| {
+                                pass.textures
+                                    .iter()
+                                    .any(|texture| matches!(texture.source, Dx9TextureSource::FrameCopy))
+                            })
                     })
             })
         });
@@ -649,31 +653,28 @@ impl RenderCore {
                                 let target =
                                     self.dx9.texaccum_target.as_ref().map(|target| target.color);
                                 let gel = self.dx9.gel_now.and_then(|(texture, _)| texture);
-                                let bound = if texture.gel {
-                                    gel.or(self.placeholder)
-                                } else if texture.texaccum {
-                                    target.or(self.placeholder)
-                                } else if texture.frame_copy {
-                                    let copy = self.dx9.frame_copy.as_ref();
-                                    copy.map(|copy| copy.color).or(self.placeholder)
-                                } else {
-                                    uploaded.or(self.placeholder)
+                                let bound = match texture.source {
+                                    Dx9TextureSource::Gel => gel.or(self.placeholder),
+                                    Dx9TextureSource::Texaccum => target.or(self.placeholder),
+                                    Dx9TextureSource::FrameCopy => {
+                                        let copy = self.dx9.frame_copy.as_ref();
+                                        copy.map(|copy| copy.color).or(self.placeholder)
+                                    }
+                                    _ => uploaded.or(self.placeholder),
                                 };
                                 (glow::TEXTURE_2D, bound)
                             }
                             SamplerKind::Cube => (
                                 glow::TEXTURE_CUBE_MAP,
-                                if texture.normalization {
-                                    self.dx9.normalization_cube
-                                } else {
-                                    uploaded.or(self.black_cube)
+                                match texture.source {
+                                    Dx9TextureSource::Normalization => self.dx9.normalization_cube,
+                                    _ => uploaded.or(self.black_cube),
                                 },
                             ),
                             SamplerKind::Volume => {
-                                let fallback = if texture.falloff {
-                                    self.white_volume
-                                } else {
-                                    self.black_volume
+                                let fallback = match texture.source {
+                                    Dx9TextureSource::Falloff => self.white_volume,
+                                    _ => self.black_volume,
                                 };
                                 (glow::TEXTURE_3D, uploaded.or(fallback))
                             }

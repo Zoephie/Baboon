@@ -1,5 +1,4 @@
 use super::*;
-use crate::app::tests::typed_edits::click_point;
 
 // An open tag's pane hands its edits on every frame, an empty set included,
 // because applying none is what ends the undo step that typing coalesces
@@ -113,7 +112,7 @@ fn ce_collision_material_type_dropdown_stays_open() {
     let option = h.painted_rects.iter().rfind(|(text, _)| text.contains("dirt"))
         .expect("default material type is displayed").1.center();
     assert!(option.y > 200.0 && option.y < SCREEN.y - 50.0, "the material dropdown is in view: {option:?}");
-    click_point(&mut h, option);
+    h.press_at(option, egui::PointerButton::Primary);
     for _ in 0..12 { h.frame(Vec::new()); }
     assert!(h.painted.iter().any(|text| text == "Search…"),
         "the material dropdown must remain open after its search gains focus: {:?}", h.painted);
@@ -151,11 +150,11 @@ fn block_entry_dropdown_focuses_search_in_full_editor() {
     let jump = h.ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique((
         "block_index_jump_test", key.as_str(), "indirect damage material",
     )))).unwrap();
-    click_point(&mut h, jump.center());
+    h.press_at(jump.center(), egui::PointerButton::Primary);
     h.idle(30);
     let selector = h.painted_rects.iter().find(|(text, _)| text.contains("0.") && text.contains("Alpha"))
         .expect("the materials selector is visible").1.center();
-    click_point(&mut h, selector);
+    h.press_at(selector, egui::PointerButton::Primary);
     h.idle(8);
     assert!(h.painted.iter().any(|text| text == "Search Entries"));
     h.frame(vec![egui::Event::Text("Bravo".to_owned())]);
@@ -188,7 +187,7 @@ fn block_index_jump_scrolls_to_already_selected_and_other_entries() {
         let jump = h.ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique((
             "block_index_jump_test", key.as_str(), "indirect damage material",
         )))).expect("the index reference's Jump To button is visible");
-        click_point(&mut h, jump.center());
+        h.press_at(jump.center(), egui::PointerButton::Primary);
         h.idle(30);
         let expected = if index == 0 { "Alpha" } else { "Bravo" };
         assert!(h.painted_rects.iter().any(|(text, rect)| text == expected
@@ -286,7 +285,7 @@ fn block_index_pick(nested: bool) {
         .map(|(_, rect)| *rect)
         .unwrap_or_else(|| panic!("nested {nested}: the dropdown shows Bravo at rest: {:?}", h.painted));
     assert_eq!(before.as_deref(), Some("ShortBlockIndex(1)"));
-    click_point(&mut h, button.center());
+    h.press_at(button.center(), egui::PointerButton::Primary);
     // Held open as the pointer moves down over it.
     for step in 1..=6 {
         h.frame(vec![pointer_at(button.center() + egui::vec2(0.0, 6.0 * step as f32))]);
@@ -304,7 +303,7 @@ fn block_index_pick(nested: bool) {
         .map(|(_, rect)| *rect)
         .min_by(|a, b| a.top().total_cmp(&b.top()))
         .unwrap_or_else(|| panic!("nested {nested}: the dropdown lists Alpha: {:?}", h.painted));
-    click_point(&mut h, row.center());
+    h.press_at(row.center(), egui::PointerButton::Primary);
     h.idle(4);
     assert_eq!(value(&h).as_deref(), Some("ShortBlockIndex(0)"), "nested {nested}: picking Alpha writes its index");
 }
@@ -471,7 +470,7 @@ fn each_object_type_dropdown_opens_its_own_popup() {
         for (row, text) in shown.iter().enumerate() {
             egui::Popup::close_all(&h.ctx);
             h.idle(3);
-            click_point(h, text.center());
+            h.press_at(text.center(), egui::PointerButton::Primary);
             h.idle(6);
             let opened = popup(h).unwrap_or_else(|| panic!("{case}: row {row}'s dropdown at {text:?} opened nothing"));
             // Below the button, or flipped above it near the pane's bottom.

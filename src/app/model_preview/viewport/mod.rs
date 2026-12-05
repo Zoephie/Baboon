@@ -40,14 +40,18 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     follow_snapshot(ui.ctx(), state);
     let time = preview_clock(ui);
     // Shared by this pass's paint and the snapshot source it leaves.
-    let frame = Arc::new(build_frame(
-        data,
-        state,
-        rect,
-        time,
-        state.background.color(preview_background(ui.visuals())),
-        &[],
-    ));
+    let frame = Arc::new(super::ModelGpuFrame {
+        // Which models are on screen, so none loses its GPU slot.
+        ui_frame: ui.ctx().cumulative_frame_nr(),
+        ..build_frame(
+            data,
+            state,
+            rect,
+            time,
+            state.background.color(preview_background(ui.visuals())),
+            &[],
+        )
+    });
     // The overlays below draw over the same view and pose.
     let camera = PreviewCamera::new(data, state, rect);
     let bones = frame.bones.clone();
@@ -282,7 +286,8 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
                 continue;
             }
             let axis_deltas = marker_axis_screen_deltas(&camera, axes);
-            draw_marker_axes(&painter, projected.pos, axis_deltas);
+            let dimmed = !marker_shown(marker, &state.region_selections);
+            draw_marker_axes(&painter, projected.pos, axis_deltas, dimmed);
             if hover_pos.is_some_and(|pos| marker_axes_hovered(pos, projected.pos, axis_deltas)) {
                 draw_preview_hover_label(
                     &painter,
@@ -338,7 +343,7 @@ fn handle_camera_input(
         state.focus[1] += moved[1];
         state.focus[2] += moved[2];
     };
-    state.pose.follow(data.geometry_id);
+    state.pose.follow(&data.preview.nodes);
     let wheel = viewport_wheel_zoom(ui, response);
     let posing = state.pose.on && pose_drag(ui, response, data, state, rect, wheel);
     if response.dragged_by(egui::PointerButton::Middle) {
@@ -518,7 +523,7 @@ fn pose_drag(
         && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
         && let Some(joint) = joint_at(state, pointer)
     {
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         if shift {
             state.pose.select_below(&data.preview.nodes, joint);
         } else {
@@ -576,20 +581,23 @@ fn pose_drag(
                 axes,
                 grabbed: [0.0; 3],
             }),
-            Some((joint, Handle::Scale(centre))) => Some(PoseDrag {
-                joint,
-                twist: false,
-                lock: None,
-                anchor: positions[joint],
-                held: positions[joint],
-                ring: None,
-                scale: pointer.map(|pointer| ScaleGrab {
-                    centre: [centre.x, centre.y],
-                    press: (pointer - centre).length(),
-                    from: state.pose.scale_of(joint),
-                }),
-                axes,
-                grabbed: [0.0; 3],
+            Some((joint, Handle::Scale(centre))) => Some({
+                // Every selected joint scales from where it stood at the press.
+                state.pose.press_scales(&state.pose.joints());
+                PoseDrag {
+                    joint,
+                    twist: false,
+                    lock: None,
+                    anchor: positions[joint],
+                    held: positions[joint],
+                    ring: None,
+                    scale: pointer.map(|pointer| ScaleGrab {
+                        centre: [centre.x, centre.y],
+                        press: (pointer - centre).length(),
+                    }),
+                    axes,
+                    grabbed: [0.0; 3],
+                }
             }),
             None => pointer.and_then(|pointer| joint_at(state, pointer)).map(|joint| {
                 // A drag on a selected joint takes the selection with it.
@@ -604,6 +612,7 @@ fn pose_drag(
     }
     if !response.dragged_by(egui::PointerButton::Primary) {
         state.pose.dragging = None;
+        state.pose.scales_at_press.clear();
         return false;
     }
     let Some(drag) = state.pose.dragging else {
@@ -625,10 +634,7 @@ fn pose_drag(
     let joints = state.pose.joints();
     if let Some(grab) = drag.scale {
         if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-            let ratio = grab.scale([pointer.x, pointer.y]) / state.pose.scale_of(drag.joint);
-            for &joint in &joints {
-                state.pose.set_scale(joint, state.pose.scale_of(joint) * ratio);
-            }
+            state.pose.scale_from_press(&joints, grab.factor([pointer.x, pointer.y]));
         }
     } else if let Some(ring) = drag.ring {
         if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {

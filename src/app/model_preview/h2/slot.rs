@@ -153,4 +153,59 @@ impl H2Slot {
         }
         &self.gels
     }
+
+    /// Every map and gel held, deleted: the slot took another model, of
+    /// Halo 2 or another game, and the next Halo 2 frame in it uploads its
+    /// own again.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+    pub(in crate::app::model_preview) unsafe fn release_textures(&mut self, gl: &glow::Context) {
+        if self.textures_for.take().is_some() {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            unsafe { self.textures.delete(gl) };
+        }
+        self.gels_for = None;
+        for texture in self.gels.drain(..).flatten() {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            unsafe { gl.delete_texture(texture) };
+        }
+    }
+}
+
+// Only where the harness makes a GL context.
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod tests {
+    use super::*;
+
+    /// A slot released lets go of its sprite maps and gels, and forgets
+    /// which geometry they were for, so the next Halo 2 frame uploads again.
+    #[test]
+    fn a_released_slot_deletes_its_maps_and_gels() {
+        let gl = crate::app::model_preview::harness::gl::headless_gl();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe {
+            let (map, gel) = (gl.create_texture().unwrap(), gl.create_texture().unwrap());
+            // A name is a texture once bound.
+            for texture in [map, gel] {
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            }
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            let mut slot = H2Slot {
+                textures_for: Some(7),
+                textures: H2Textures {
+                    contrails: vec![Some(map)],
+                    ..Default::default()
+                },
+                gels: vec![Some(gel)],
+                gels_for: Some(7),
+                ..Default::default()
+            };
+            slot.release_textures(&gl);
+            assert!(!gl.is_texture(map) && !gl.is_texture(gel));
+            assert!(slot.textures_for.is_none() && slot.gels_for.is_none());
+            assert!(slot.gels.is_empty() && slot.textures.contrails.is_empty());
+        }
+    }
 }

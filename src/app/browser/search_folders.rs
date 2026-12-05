@@ -71,11 +71,11 @@ impl SearchFolders {
     }
 
     /// Bring the open folders up to date with the latest results and the
-    /// clicks drawn since; `open_all` is Collapse All (Some(false)).
-    pub(in crate::app) fn sync(&mut self, cache: &FilterCache, groups: bool, open_all: Option<bool>) {
+    /// clicks drawn since; `collapse_all` is View → Collapse All.
+    pub(in crate::app) fn sync(&mut self, cache: &FilterCache, groups: bool, collapse_all: bool) {
         let toggles = std::mem::take(&mut *self.toggles.borrow_mut());
         let stale = self.built_for != Some(cache.serial) || self.groups != groups;
-        if !stale && toggles.is_empty() && open_all.is_none() {
+        if !stale && toggles.is_empty() && !collapse_all {
             return;
         }
         if self.groups != groups {
@@ -90,8 +90,8 @@ impl SearchFolders {
                 self.set(key, open);
             }
         }
-        if let Some(open) = open_all {
-            self.set_all(&cache.tree, "", open);
+        if collapse_all {
+            self.set_all(&cache.tree, "", false);
         }
         self.counts = Arc::clone(&cache.counts);
         self.built_for = Some(cache.serial);
@@ -224,7 +224,7 @@ mod tests {
     fn folders_start_closed_with_their_counts() {
         let cache = cache(results(), 1);
         let mut folders = SearchFolders::default();
-        folders.sync(&cache, false, None);
+        folders.sync(&cache, false, false);
         assert!(opened(&folders).is_empty());
         assert_eq!(folders.count(Path::new("objects")), Some(4));
         assert_eq!(folders.count(Path::new("scenarios")), Some(2));
@@ -234,13 +234,13 @@ mod tests {
     fn opening_a_folder_follows_a_lone_path_until_it_branches() {
         let cache = cache(results(), 1);
         let mut folders = SearchFolders::default();
-        folders.sync(&cache, false, None);
+        folders.sync(&cache, false, false);
         folders.toggle(Path::new("objects"), true, false);
-        folders.sync(&cache, false, None);
+        folders.sync(&cache, false, false);
         // characters holds two folders, so the chain stops there.
         assert_eq!(opened(&folders), ["objects", "objects\\characters"]);
         folders.toggle(Path::new("scenarios"), true, false);
-        folders.sync(&cache, false, None);
+        folders.sync(&cache, false, false);
         assert!(folders.is_open(Path::new("scenarios\\solo")));
     }
 
@@ -251,10 +251,10 @@ mod tests {
             entries: Vec::new(),
         };
         let mut folders = SearchFolders::default();
-        folders.sync(&cache(tree(), 1), false, None);
+        folders.sync(&cache(tree(), 1), false, false);
         assert_eq!(opened(&folders), ["objects", "objects\\weapons"]);
         folders.toggle(Path::new("objects"), false, false);
-        folders.sync(&cache(tree(), 2), false, None);
+        folders.sync(&cache(tree(), 2), false, false);
         assert!(!folders.is_open(Path::new("objects")));
     }
 
@@ -262,10 +262,11 @@ mod tests {
     fn expand_all_and_collapse_all_reach_every_level() {
         let cache = cache(results(), 1);
         let mut folders = SearchFolders::default();
-        folders.sync(&cache, false, Some(true));
+        folders.toggle(Path::new(""), true, true);
+        folders.sync(&cache, false, false);
         assert_eq!(opened(&folders).len(), 6);
         folders.toggle(Path::new("objects"), false, true);
-        folders.sync(&cache, false, None);
+        folders.sync(&cache, false, false);
         assert_eq!(opened(&folders), ["scenarios", "scenarios\\solo"]);
         folders.clear();
         assert!(opened(&folders).is_empty());
@@ -278,7 +279,7 @@ mod tests {
             entries: Vec::new(),
         };
         let mut folders = SearchFolders::default();
-        folders.sync(&cache(tree, 1), true, None);
+        folders.sync(&cache(tree, 1), true, false);
         assert_eq!(opened(&folders), ["biped"]);
     }
 

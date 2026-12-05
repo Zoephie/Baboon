@@ -28,16 +28,24 @@ impl RenderCore {
         slot: usize,
     ) {
         unsafe {
-            if self.begin_sprites(gl, frame, slot).is_none() {
+            let gen3 = self.gen3_draws(frame);
+            if RenderCore::begin_sprites(
+                &mut self.sprite_gl,
+                &mut self.particle_gl,
+                &mut self.slots[slot],
+                self.program,
+                gen3,
+                gl,
+                frame,
+            )
+            .is_none()
+            {
                 return;
             }
             self.draw_dx9_particles(frame, gl, slot);
             // The particles left their own state; the maps and programs are
             // already up to date from the call above.
-            let Some(gen3) = self.sprite_state(gl, frame) else {
-                return;
-            };
-            let Some(flares) = self.sprite_gl.made() else {
+            let Some(flares) = RenderCore::sprite_state(&self.sprite_gl, gen3, gl) else {
                 return;
             };
             let uploaded = &mut self.slots[slot];

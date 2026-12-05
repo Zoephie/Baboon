@@ -344,38 +344,13 @@ fn rightmost_on_row(h: &Harness, label: &str, text: &str) -> egui::Pos2 {
 /// overridden from the window, is a parameter of the material, unsaved.
 #[test]
 fn an_edit_in_the_material_editor_lands_in_the_shaders_document() {
-    let kit_tags = std::path::PathBuf::from(crate::core::test_kits::tag_path("halo4_mcc", ""));
-    let material = "objects\\multi\\darth_shader.material";
-    let shader = "shaders\\material_shaders\\materials\\srf_lambert.material_shader";
-    if !kit_tags.join(material.replace('\\', "/")).exists() {
-        eprintln!("skipping: set BLAM_TEST_H4EK");
-        return;
-    }
     let mut h = Harness::new();
-    let kit = crate::app::loose_fixture::LooseKit::new("material_editor_edit", "halo4_mcc");
-    for tag in [material, shader] {
-        let to = kit.path(tag);
-        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-        std::fs::copy(kit_tags.join(tag.replace('\\', "/")), to).unwrap();
-    }
-    kit.write_mcc("objects\\smoke", "render_model", |_| {});
-    kit.install(&mut h.app);
-    let model = kit.open(&mut h.app, "objects\\smoke.render_model");
-    let material_key = kit.key(material);
+    let Some((_kit, model, material_key)) =
+        open_darth_material_editor(&mut h, "material_editor_edit", false, "Diffuse Intensity")
+    else {
+        return;
+    };
     let id = h.app.model.kits[h.app.model.active].id;
-    let mut state = crate::app::model_preview::state::ModelPreviewState::loaded_with_shaders_for_test(
-        &model,
-        &[(b"mat ", "objects\\multi\\darth_shader")],
-    );
-    state.open_material_editor_for_test();
-    // Room for the shader's grid at its own width, as the editor wants,
-    // and for the whole card without scrolling the sidebar.
-    h.app.model.prefs.model_setup_width = 760.0;
-    h.screen = egui::vec2(SCREEN.x, 2400.0);
-    h.app.views[id].caches.model_previews.insert(model.clone(), state);
-    frames_until(&mut h, "the material's grid", |h| h.painted_contains("Diffuse Intensity"));
-    // The card's room follows what it drew.
-    h.idle(4);
     // The card is as tall as the shader's fields, scrolling with the
     // sidebar rather than in a box of its own: it ends just under its
     // last row, however much room the sidebar has.
@@ -393,34 +368,57 @@ fn an_edit_in_the_material_editor_lands_in_the_shaders_document() {
     type_into_row(&mut h, "Diffuse Intensity", "1.0", "0.5");
     let document = &h.app.model.kits[0].parsed_tags[&material_key];
     assert!(document.dirty.is_set(), "the material has unsaved edits");
-    let names: Vec<String> = document
-        .tag
-        .root()
-        .field("material parameters")
-        .and_then(|field| field.as_block())
-        .map(|block| block.iter().map(|element| element.read_string_id("parameter name").unwrap_or_default()).collect())
-        .unwrap_or_default();
+    let names = parameter_names(&document.tag);
     assert!(names.contains(&"diffuse_intensity".to_owned()), "{names:?}");
     assert!(!h.app.model.kits[0].open_tabs.contains(&material_key), "still no tab");
+}
+
+/// The Halo 4 kit's `darth_shader.material`, in kit-relative form.
+const DARTH_MATERIAL: &str = "objects\\multi\\darth_shader.material";
+/// The material shader `darth_shader.material` is built on.
+const DARTH_SHADER: &str = "shaders\\material_shaders\\materials\\srf_lambert.material_shader";
+
+/// A loose Halo 4 kit named `name` holding copies of the Halo 4 editing
+/// kit's `darth_shader.material` and its material shader; `None`, with a
+/// skip message, without that kit.
+fn darth_kit(name: &str) -> Option<crate::app::loose_fixture::LooseKit> {
+    let kit_tags = std::path::PathBuf::from(crate::core::test_kits::tag_path("halo4_mcc", ""));
+    if !kit_tags.join(DARTH_MATERIAL.replace('\\', "/")).exists() {
+        eprintln!("skipping: set BLAM_TEST_H4EK");
+        return None;
+    }
+    let kit = crate::app::loose_fixture::LooseKit::new(name, "halo4_mcc");
+    copy_kit_tags(&kit, &kit_tags, &[DARTH_MATERIAL, DARTH_SHADER]);
+    Some(kit)
+}
+
+/// Copy `tags` (kit-relative, with extensions) from the editing kit's
+/// `kit_tags` folder into `kit`.
+fn copy_kit_tags(kit: &crate::app::loose_fixture::LooseKit, kit_tags: &std::path::Path, tags: &[&str]) {
+    for tag in tags {
+        let to = kit.path(tag);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(kit_tags.join(tag.replace('\\', "/")), to).unwrap();
+    }
 }
 
 /// A Halo 4 material's preview, with its Material Editor open on it and
 /// its material drawn as a load resolved it, in a loose kit holding the
 /// kit's `darth_shader.material`; `None` without the kit.
 fn material_editor_on_darth(h: &mut Harness, name: &str) -> Option<(crate::app::loose_fixture::LooseKit, String, String)> {
-    let kit_tags = std::path::PathBuf::from(crate::core::test_kits::tag_path("halo4_mcc", ""));
-    let material = "objects\\multi\\darth_shader.material";
-    let shader = "shaders\\material_shaders\\materials\\srf_lambert.material_shader";
-    if !kit_tags.join(material.replace('\\', "/")).exists() {
-        eprintln!("skipping: set BLAM_TEST_H4EK");
-        return None;
-    }
-    let kit = crate::app::loose_fixture::LooseKit::new(name, "halo4_mcc");
-    for tag in [material, shader] {
-        let to = kit.path(tag);
-        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-        std::fs::copy(kit_tags.join(tag.replace('\\', "/")), to).unwrap();
-    }
+    open_darth_material_editor(h, name, true, "Color Tint")
+}
+
+/// [`material_editor_on_darth`], drawing the material as a load resolved
+/// it only when `set_textures`, and settled once `ready` is painted.
+fn open_darth_material_editor(
+    h: &mut Harness,
+    name: &str,
+    set_textures: bool,
+    ready: &str,
+) -> Option<(crate::app::loose_fixture::LooseKit, String, String)> {
+    let material = DARTH_MATERIAL;
+    let kit = darth_kit(name)?;
     kit.write_mcc("objects\\smoke", "render_model", |_| {});
     kit.install(&mut h.app);
     let model = kit.open(&mut h.app, "objects\\smoke.render_model");
@@ -435,11 +433,11 @@ fn material_editor_on_darth(h: &mut Harness, name: &str) -> Option<(crate::app::
     // and for the whole card without scrolling the sidebar.
     h.app.model.prefs.model_setup_width = 760.0;
     h.screen = egui::vec2(SCREEN.x, 2400.0);
-    if let Some(Ok(data)) = state.data.as_mut() {
+    if set_textures && let Some(Ok(data)) = state.data.as_mut() {
         data.set_textures(vec![Default::default()], false);
     }
     h.app.views[id].caches.model_previews.insert(model.clone(), state);
-    frames_until(h, "the material's grid", |h| h.painted_contains("Color Tint"));
+    frames_until(h, "the material's grid", |h| h.painted_contains(ready));
     // The card's room follows what it drew.
     h.idle(4);
     Some((kit, model, material_key))
@@ -552,16 +550,7 @@ fn a_live_pickers_draft_goes_when_its_documents_layout_moves() {
     frames_until(&mut h, "the draft", |h| live(h, &model).draft.is_some());
 
     // A parameter added: the material's blocks change shape.
-    let ops = crate::core::document::apply::DeferredOps {
-        shader_param_ops: vec![crate::core::document::ops::ShaderParamOp {
-            parameters_block_path: "material parameters".to_owned(),
-            parameter_name: "added".to_owned(),
-            initial_fields: Vec::new(),
-            animated_parameters: Vec::new(),
-        }],
-        ..Default::default()
-    };
-    h.app.apply_doc_ops(0, &material, "Add", ops, crate::core::document::apply::UndoStep::Own);
+    add_shader_param_op(&mut h, &material, "added");
     frames_until(&mut h, "the draft to go", |h| live(h, &model).draft.is_none());
 }
 
@@ -570,6 +559,21 @@ fn a_live_pickers_draft_goes_when_its_documents_layout_moves() {
 fn override_diffuse_intensity(h: &mut Harness, material: &str) {
     type_into_row(h, "Diffuse Intensity", "1.0", "0.5");
     frames_until(h, "the edit", |h| h.app.model.kits[0].parsed_tags[material].dirty.is_set());
+}
+
+/// Add the parameter `name` to the open `material`'s parameters, as the
+/// grid's Add does, as its own undo step.
+fn add_shader_param_op(h: &mut Harness, material: &str, name: &str) {
+    let ops = crate::core::document::apply::DeferredOps {
+        shader_param_ops: vec![crate::core::document::ops::ShaderParamOp {
+            parameters_block_path: "material parameters".to_owned(),
+            parameter_name: name.to_owned(),
+            initial_fields: Vec::new(),
+            animated_parameters: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    h.app.apply_doc_ops(0, material, "Add", ops, crate::core::document::apply::UndoStep::Own);
 }
 
 fn parameter_names(tag: &TagFile) -> Vec<String> {
@@ -600,7 +604,7 @@ fn the_cards_save_writes_the_material_without_a_load() {
 
     press_material_action(&mut h, 0);
     assert!(!h.app.model.kits[0].parsed_tags[&material].dirty.is_set(), "saved");
-    let on_disk = TagFile::read(kit.path("objects\\multi\\darth_shader.material")).unwrap();
+    let on_disk = TagFile::read(kit.path(DARTH_MATERIAL)).unwrap();
     assert!(parameter_names(&on_disk).contains(&"diffuse_intensity".to_owned()));
     let state = &h.app.views[id].caches.model_previews[&model];
     assert!(!state.reads_changed && !state.needs_preview_load(&model), "no load for a save it already draws");
@@ -643,16 +647,7 @@ fn reset_with_the_shader_in_a_tab_warns_and_reloads_the_tab() {
     h.click_at(rightmost_on_row(&h, "objects\\multi\\darth_shader", "Open"));
     frames_until(&mut h, "the shader's tab", |h| h.app.model.kits[0].open_tabs.contains(&material));
     // An edit, then back to the model, whose preview the editor is over.
-    let ops = crate::core::document::apply::DeferredOps {
-        shader_param_ops: vec![crate::core::document::ops::ShaderParamOp {
-            parameters_block_path: "material parameters".to_owned(),
-            parameter_name: "diffuse_intensity".to_owned(),
-            initial_fields: Vec::new(),
-            animated_parameters: Vec::new(),
-        }],
-        ..Default::default()
-    };
-    h.app.apply_doc_ops(0, &material, "Add", ops, crate::core::document::apply::UndoStep::Own);
+    add_shader_param_op(&mut h, &material, "diffuse_intensity");
     let model = h.app.model.kits[0].open_tabs.iter().find(|key| key.ends_with("smoke.render_model")).unwrap().clone();
     h.app.kit_and_view(0).open_tag_pane(&model);
     h.app.kit_and_view(0).focus_pane(model);
@@ -670,22 +665,10 @@ fn reset_with_the_shader_in_a_tab_warns_and_reloads_the_tab() {
 /// Default there adds the parameter.
 #[test]
 fn a_halo_4_materials_own_tab_overrides_a_default() {
-    let kit_tags = std::path::PathBuf::from(crate::core::test_kits::tag_path("halo4_mcc", ""));
-    let material = "objects\\multi\\darth_shader.material";
-    let shader = "shaders\\material_shaders\\materials\\srf_lambert.material_shader";
-    if !kit_tags.join(material.replace('\\', "/")).exists() {
-        eprintln!("skipping: set BLAM_TEST_H4EK");
-        return;
-    }
+    let Some(kit) = darth_kit("material_tab_edit") else { return };
     let mut h = Harness::new();
-    let kit = crate::app::loose_fixture::LooseKit::new("material_tab_edit", "halo4_mcc");
-    for tag in [material, shader] {
-        let to = kit.path(tag);
-        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-        std::fs::copy(kit_tags.join(tag.replace('\\', "/")), to).unwrap();
-    }
     kit.install(&mut h.app);
-    let key = kit.open(&mut h.app, material);
+    let key = kit.open(&mut h.app, DARTH_MATERIAL);
     frames_until(&mut h, "the material's grid", |h| h.painted_contains("Diffuse Intensity"));
     // The card's room follows what it drew.
     h.idle(4);
@@ -707,7 +690,7 @@ fn an_unsaveable_material_says_why_and_its_save_writes_nothing() {
     override_diffuse_intensity(&mut h, &material);
     h.idle(4);
     assert!(h.painted_contains("Cannot be saved: Only little-endian MCC tags can be saved"), "{:?}", h.painted);
-    let file = kit.path("objects\\multi\\darth_shader.material");
+    let file = kit.path(DARTH_MATERIAL);
     let before = std::fs::read(&file).unwrap();
     press_material_action(&mut h, 0);
     press_material_action(&mut h, 2);
@@ -762,42 +745,14 @@ fn ok_on_a_live_picker_writes_what_it_drew() {
 /// the model again.
 #[test]
 fn an_edit_in_the_material_editor_redraws_its_material_without_a_load() {
-    let kit_tags = std::path::PathBuf::from(crate::core::test_kits::tag_path("halo4_mcc", ""));
-    let material = "objects\\multi\\darth_shader.material";
-    let shader = "shaders\\material_shaders\\materials\\srf_lambert.material_shader";
-    if !kit_tags.join(material.replace('\\', "/")).exists() {
-        eprintln!("skipping: set BLAM_TEST_H4EK");
-        return;
-    }
     let mut h = Harness::new();
-    let kit = crate::app::loose_fixture::LooseKit::new("material_editor_live", "halo4_mcc");
-    for tag in [material, shader] {
-        let to = kit.path(tag);
-        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-        std::fs::copy(kit_tags.join(tag.replace('\\', "/")), to).unwrap();
-    }
-    kit.write_mcc("objects\\smoke", "render_model", |_| {});
-    kit.install(&mut h.app);
-    let model = kit.open(&mut h.app, "objects\\smoke.render_model");
-    let material_key = kit.key(material);
-    let id = h.app.model.kits[h.app.model.active].id;
-    let mut state = crate::app::model_preview::state::ModelPreviewState::loaded_with_shaders_for_test(
-        &model,
-        &[(b"mat ", "objects\\multi\\darth_shader")],
-    );
-    state.open_material_editor_for_test();
-    // Room for the shader's grid at its own width, as the editor wants,
-    // and for the whole card without scrolling the sidebar.
-    h.app.model.prefs.model_setup_width = 760.0;
-    h.screen = egui::vec2(SCREEN.x, 2400.0);
     // Drawn with its material as a load resolved it.
-    if let Some(Ok(data)) = state.data.as_mut() {
-        data.set_textures(vec![Default::default()], false);
-    }
-    h.app.views[id].caches.model_previews.insert(model.clone(), state);
-    frames_until(&mut h, "the material's grid", |h| h.painted_contains("Diffuse Intensity"));
-    // The card's room follows what it drew.
-    h.idle(4);
+    let Some((_kit, model, material_key)) =
+        open_darth_material_editor(&mut h, "material_editor_live", true, "Diffuse Intensity")
+    else {
+        return;
+    };
+    let id = h.app.model.kits[h.app.model.active].id;
     let loaded = |h: &Harness| {
         let state = &h.app.views[id].caches.model_previews[&model];
         let Some(Ok(data)) = state.data.as_ref() else { panic!("the preview is loaded") };

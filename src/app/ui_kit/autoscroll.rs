@@ -269,9 +269,7 @@ mod tests {
 
         fn settle(&mut self) { for _ in 0..8 { self.frame(vec![]); } }
         fn pointer(&mut self, at: egui::Pos2, button: egui::PointerButton, pressed: bool) {
-            self.frame(vec![egui::Event::PointerMoved(at), egui::Event::PointerButton {
-                pos: at, button, pressed, modifiers: Default::default(),
-            }]);
+            self.frame(vec![egui::Event::PointerMoved(at), crate::app::loose_fixture::pointer_button(at, button, pressed)]);
         }
         fn click(&mut self, at: egui::Pos2, button: egui::PointerButton) {
             self.pointer(at, button, true);

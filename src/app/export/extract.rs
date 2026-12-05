@@ -203,7 +203,7 @@ impl Baboon {
     /// them. Loose kits retain the sound pane's automatic `data[_lang]` layout;
     /// container sounds have no editing-kit data root and therefore retain
     /// their existing folder picker behavior.
-    pub(in crate::app) fn begin_extract_sounds(&mut self, keys: &[String], all_languages: bool) {
+    pub(in crate::app) fn begin_extract_sounds(&mut self, keys: &[String], all_languages: bool, ctx: &egui::Context) {
         let entries: Vec<TagEntry> = keys
             .iter()
             .filter_map(|key| self.model.entry_for_key(key).cloned())
@@ -223,55 +223,31 @@ impl Baboon {
                     self.model.error("Could not resolve the editing kit's data folder");
                     return;
                 };
-                let mut items = Vec::new();
-                let mut read_errors = 0usize;
-                for entry in &entries {
-                    let abs = match &entry.location {
-                        TagEntryLocation::LooseFile(path) => path.clone(),
-                        _ => continue,
-                    };
-                    match crate::core::source::read_entry(
-                        self.model.source()
-                            .map(|source| &source.source)
-                            .expect("source exists"),
-                        entry,
-                    ) {
-                        Ok(tag) => items.extend(crate::app::editor::browser_sound_extract_items(
-                            &tag,
-                            &abs,
+                let source = self.model.source().map(|source| source.source.clone()).expect("source exists");
+                // Every selected tag is read to find its audio: on a worker,
+                // so a large selection doesn't hold the frame.
+                let stamp = self.model.kit_stamp();
+                self.model.info(format!("Reading {} sound tag(s)", entries.len()));
+                spawn_worker(
+                    &self.tx,
+                    ctx,
+                    move || WorkerMessage::SoundExtractBuilt {
+                        stamp,
+                        result: loose_sound_extract_request(
+                            &source,
+                            &entries,
                             &layout,
                             game,
                             selected_language.as_deref(),
                             all_languages,
-                        )),
-                        Err(_) => read_errors += 1,
-                    }
-                }
-                if items.is_empty() {
-                    self.model.set_status(if read_errors > 0 {
-                        Status::error(format!("Could not read {read_errors} sound tag(s)"))
-                    } else {
-                        Status::warning("The selected sound tags contain no extractable audio")
-                    });
-                    return;
-                }
-                let count = entries.len();
-                let mut label = if all_languages {
-                    format!("{count} sound tag(s), all available languages")
-                } else {
-                    format!("{count} sound tag(s)")
-                };
-                // Some tags extracting does not make the rest readable: say
-                // how many were left out.
-                if read_errors > 0 {
-                    let _ = write!(label, " \u{b7} {read_errors} could not be read");
-                }
-                self.export.pending_sound_extract = Some(crate::app::export::sound_extract::ExtractRequest {
-                    skipped: 0,
-                    items,
-                    tags_root: Some(root),
-                    label,
-                });
+                            root,
+                        ),
+                    },
+                    move |panic| WorkerMessage::SoundExtractBuilt {
+                        stamp,
+                        result: Err(Status::error(format!("Could not read the sound tags: {panic}"))),
+                    },
+                );
             }
             Some(TagSource::IoStoreContainerSet { root, .. }) => {
                 let Some(base) = rfd::FileDialog::new()
@@ -339,6 +315,23 @@ impl Baboon {
                 self.model.warning("Sound extraction requires an editing-kit or container source");
             }
         }
+    }
+
+    /// A worker's sound extract request, queued for the audio layer if its
+    /// kit is still the one it was read from; its status otherwise.
+    pub(in crate::app) fn handle_sound_extract_built(
+        &mut self,
+        stamp: KitStamp,
+        result: Result<crate::app::export::sound_extract::ExtractRequest, Status>,
+    ) -> bool {
+        if self.model.resolve_stamp(stamp).is_none() {
+            return true;
+        }
+        match result {
+            Ok(request) => self.export.pending_sound_extract = Some(request),
+            Err(status) => self.model.set_status(status),
+        }
+        false
     }
 
     /// Asks where to put every shipped tag in the mounted containers, then
@@ -836,6 +829,56 @@ impl Model {
     }
 }
 
+/// The extract request for the loose sound tags `entries`, each read from
+/// `source` for the audio it lists: run on a worker. A status saying why
+/// when nothing can be extracted; the label counts the tags that could not
+/// be read when some could.
+pub(in crate::app) fn loose_sound_extract_request(
+    source: &TagSource,
+    entries: &[TagEntry],
+    layout: &crate::core::source::KitLayout,
+    game: Option<GameId>,
+    selected_language: Option<&str>,
+    all_languages: bool,
+    tags_root: PathBuf,
+) -> Result<crate::app::export::sound_extract::ExtractRequest, Status> {
+    let mut items = Vec::new();
+    let mut read_errors = 0usize;
+    for entry in entries {
+        let TagEntryLocation::LooseFile(abs) = &entry.location else { continue };
+        match crate::core::source::read_entry(source, entry) {
+            Ok(tag) => items.extend(crate::app::editor::browser_sound_extract_items(
+                &tag,
+                abs,
+                layout,
+                game,
+                selected_language,
+                all_languages,
+            )),
+            Err(_) => read_errors += 1,
+        }
+    }
+    if items.is_empty() {
+        return Err(if read_errors > 0 {
+            Status::error(format!("Could not read {read_errors} sound tag(s)"))
+        } else {
+            Status::warning("The selected sound tags contain no extractable audio")
+        });
+    }
+    let count = entries.len();
+    let mut label = if all_languages {
+        format!("{count} sound tag(s), all available languages")
+    } else {
+        format!("{count} sound tag(s)")
+    };
+    // Some tags extracting does not make the rest readable: say how many
+    // were left out.
+    if read_errors > 0 {
+        let _ = write!(label, " \u{b7} {read_errors} could not be read");
+    }
+    Ok(crate::app::export::sound_extract::ExtractRequest { skipped: 0, items, tags_root: Some(tags_root), label })
+}
+
 /// The folder a Campaign Evolved sound's files go in, under the extract's own.
 ///
 /// Container display paths use `\` and never came from a file system, so they
@@ -862,6 +905,38 @@ mod tests {
     //! test whose fixture only holds one folder, so every fixture here holds two.
 
     use super::*;
+
+    /// Extract Sounds reads the selected loose tags on a worker through
+    /// `loose_sound_extract_request`: a tag that can't be read is counted in
+    /// the status, and a selection with nothing readable queues nothing.
+    #[test]
+    fn a_sound_extract_with_nothing_readable_says_why() {
+        let root = crate::core::test_kits::unique_temp_dir("sound-extract-unreadable");
+        let tags = root.join("tags");
+        std::fs::create_dir_all(&tags).unwrap();
+        let missing = tags.join("missing.sound");
+        let source = TagSource::LooseFolder {
+            root: tags.clone(),
+            game: Some(GameId::Halo3),
+            definitions_root: locate_definitions_root(),
+        };
+        let entry = TagEntry {
+            key: "file:missing.sound".to_owned(),
+            display_path: "missing.sound".to_owned(),
+            group_tag: u32::from_be_bytes(*b"snd!"),
+            group_name: Some("sound".to_owned()),
+            location: TagEntryLocation::LooseFile(missing),
+        };
+        let layout = crate::core::source::KitLayout::from_tags_folder(&tags).unwrap();
+        let build = |entries: &[TagEntry]| {
+            loose_sound_extract_request(&source, entries, &layout, Some(GameId::Halo3), None, false, tags.clone())
+        };
+        let unreadable = build(std::slice::from_ref(&entry)).err().expect("nothing to extract");
+        assert_eq!(unreadable.text(), "Could not read 1 sound tag(s)");
+        let empty = build(&[]).err().expect("nothing to extract");
+        assert_eq!(empty.text(), "The selected sound tags contain no extractable audio");
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn a_ce_sound_folder_splits_its_path_and_stays_inside_the_extract() {

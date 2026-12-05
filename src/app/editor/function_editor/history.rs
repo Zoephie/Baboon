@@ -30,9 +30,15 @@ impl FunctionHistory {
         self.settled_snapshot = FunctionSnapshot::from_view(view);
     }
 
-    pub(super) fn observe(&mut self, view: &FunctionView, dragging: bool) {
-        if dragging || self.settled_snapshot == FunctionSnapshot::from_view(view) {
-            return;
+    /// Settle `view` as an undo step when it differs from the settled one
+    /// and no drag is in progress. Whether it may have changed: a drag
+    /// counts, since its view is not compared until it ends.
+    pub(super) fn observe(&mut self, view: &FunctionView, dragging: bool) -> bool {
+        if dragging {
+            return true;
+        }
+        if self.settled_snapshot == FunctionSnapshot::from_view(view) {
+            return false;
         }
         self.undo.push_back(self.settled.clone());
         if self.undo.len() > HISTORY_LIMIT {
@@ -40,6 +46,7 @@ impl FunctionHistory {
         }
         self.redo.clear();
         self.settle(view);
+        true
     }
 
     pub(super) fn can_step(&self, redo: bool) -> bool {

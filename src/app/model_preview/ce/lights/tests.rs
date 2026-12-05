@@ -1,5 +1,6 @@
 use super::*;
 use super::super::functions::mark_outputs_read;
+use crate::app::model_preview::ce::options::{PeriodicFunction, TransitionFunction};
 use std::sync::Arc;
 
 /// A view from 10 units down -y, looking along +y.
@@ -20,12 +21,12 @@ fn reflection(position: f32) -> CeReflection {
         rotation: 0.0,
         radius: [0.1, 0.5],
         brightness: [1.0, 1.0],
-        brightness_scaled_by: 0,
+        brightness_scaled_by: BrightnessScale::None,
         tint: NO_COLOR,
         lower: NO_COLOR,
         upper: NO_COLOR,
-        interpolation: 0,
-        animation_function: 0,
+        interpolation: RgbInterpolation::default(),
+        animation_function: PeriodicFunction::One,
         animation_period: 0.0,
         animation_phase: 0.0,
     }
@@ -42,7 +43,7 @@ fn light(reflections: Vec<CeReflection>) -> CeLight {
         change_color: None,
         lower: [0.0, 0.0, 0.0, 1.0],
         upper: [1.0, 0.5, 0.0, 1.0],
-        interpolation: 0,
+        interpolation: RgbInterpolation::default(),
         dynamic: true,
         spares_owner: false,
         radius: 2.0,
@@ -53,7 +54,7 @@ fn light(reflections: Vec<CeReflection>) -> CeLight {
             cones: [1.0, 1.0],
             fade: [0.0, 0.0],
             corona_scale: [2.0, 1.0],
-            rotation_function: 0,
+            rotation_function: CoronaRotation::None,
             rotation_scale: std::f32::consts::TAU,
             occlusion_radius: 0.1,
             occlusion_offset: OcclusionOffset::TowardViewer,
@@ -217,15 +218,15 @@ fn the_occlusion_patch_sits_where_the_flare_says() {
 fn a_corona_turns_with_how_the_light_faces_the_view() {
     // Seen head on, the light points straight back at the viewer.
     let facing = [0.0, -1.0, 0.0];
-    assert_eq!(corona_rotation(0, facing, [0.0, 1.0, 0.0], &VIEW), 0.0);
-    assert_eq!(corona_rotation(1, facing, [0.0, 1.0, 0.0], &VIEW), 0.0);
+    assert_eq!(corona_rotation(CoronaRotation::None, facing, [0.0, 1.0, 0.0], &VIEW), 0.0);
+    assert_eq!(corona_rotation(CoronaRotation::RotationA, facing, [0.0, 1.0, 0.0], &VIEW), 0.0);
     // Turned a quarter away to the right, the share is a quarter turn.
-    let sideways = corona_rotation(2, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &VIEW);
+    let sideways = corona_rotation(CoronaRotation::RotationB, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &VIEW);
     assert!((sideways.abs() - 0.25).abs() < 1e-5, "{sideways}");
     // Only the first reflection, the corona, carries it.
     let mut turning = light(vec![reflection(0.0), reflection(0.0)]);
     let flare = Arc::make_mut(turning.flare.as_mut().unwrap());
-    flare.rotation_function = 2;
+    flare.rotation_function = CoronaRotation::RotationB;
     turning.forward = [1.0, 0.0, 0.0];
     let drawn = sprites(&turning, 1.0);
     assert!(drawn[0].rotation.abs() > 1.0);
@@ -306,9 +307,9 @@ fn the_first_reflection_dims_the_rest() {
 
 #[test]
 fn a_change_color_tints_by_the_bounds_alpha() {
-    assert_eq!(light_color(0, [1.0; 4], [1.0; 4], [0.5; 3], 1.0), [1.0; 3]);
+    assert_eq!(light_color(RgbInterpolation::default(), [1.0; 4], [1.0; 4], [0.5; 3], 1.0), [1.0; 3]);
     let unset = [1.0, 1.0, 1.0, 0.0];
-    assert_eq!(light_color(0, unset, unset, [0.5; 3], 1.0), [0.5; 3]);
+    assert_eq!(light_color(RgbInterpolation::default(), unset, unset, [0.5; 3], 1.0), [0.5; 3]);
 }
 
 #[test]
@@ -316,7 +317,7 @@ fn an_effects_light_fades_by_its_age_and_then_is_gone() {
     let def = CeEffectLightDef {
         light: light(Vec::new()),
         duration: 30.0,
-        falloff: 0,
+        falloff: TransitionFunction::Linear,
     };
     let made = |age| def.at(0, 0, [0.0; 3], [1.0, 0.0, 0.0], age, 0.5);
     assert_eq!(made(0).and_then(|light| light.fixed), Some(0.5));
