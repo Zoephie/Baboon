@@ -118,75 +118,56 @@ fn draw_clip_selector(
     width: f32,
 ) -> Option<usize> {
     let popup_id = ui.make_persistent_id(("clip_player_combo", id_salt, tag_key));
-    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let title = clips
         .get(selected)
         .map(clip_title)
         .unwrap_or_else(|| "<None>".to_owned());
-    let response = picker_button(
+    searchable_picker(
         ui,
-        popup_id,
-        &title,
-        Some(clips.len()),
-        width,
-        text_dark(),
-        !clips.is_empty(),
-    );
-    let just_opened = response.clicked() && !open;
-    if response.clicked() {
-        egui::Popup::toggle_id(ui.ctx(), popup_id);
-    }
-    let mut selection = None;
-    // Open while its id is open in memory, as the button above toggles it;
-    // left alone, a popup built from a response is always open.
-    egui::Popup::from_response(&response)
-        .id(popup_id)
-        .open_memory(None)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            picker_popup_width(ui, &response);
-            let filter_id = popup_id.with("entry_search");
-            let mut filter = ui
-                .data(|data| data.get_temp::<String>(filter_id))
-                .unwrap_or_default();
-            let changed = picker_search_field(ui, &mut filter, "search sounds…", just_opened);
-            ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-            ui.separator();
-            let query = filter.trim().to_lowercase();
-            picker_results(ui, 300.0, changed, |ui| {
-                let mut group: Option<&str> = None;
-                let mut shown = 0;
-                for &index in order {
-                    let clip = &clips[index];
-                    if !query.is_empty() && !clip_title(clip).to_lowercase().contains(&query) {
-                        continue;
-                    }
-                    shown += 1;
-                    if clip.group.as_deref() != group {
-                        group = clip.group.as_deref();
-                        if let Some(heading) = group {
-                            ui.label(RichText::new(heading).strong().color(subtle_dark()));
-                        }
-                    }
-                    let text = match clip.duration {
-                        Some(seconds) => format!("{}    {}", clip.name, format_play_time(seconds)),
-                        None => clip.name.clone(),
-                    };
-                    let row = ui.selectable_label(index == selected, text);
-                    if just_opened && query.is_empty() && index == selected {
-                        row.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if row.clicked() {
-                        selection = Some(index);
-                        egui::Popup::close_id(ui.ctx(), popup_id);
+        PickerButton {
+            popup_id,
+            label: &title,
+            count: Some(clips.len()),
+            width,
+            foreground: text_dark(),
+            enabled: !clips.is_empty(),
+        },
+        PickerSearch {
+            salt: "entry_search",
+            hint: "search sounds…",
+            max_height: 300.0,
+            empty: "No sounds match.",
+            clear_on_open: false,
+        },
+        |ui, rows| {
+            let mut group: Option<&str> = None;
+            let mut selection = None;
+            let mut shown = 0;
+            for &index in order {
+                let clip = &clips[index];
+                if !rows.matches(&clip_title(clip)) {
+                    continue;
+                }
+                shown += 1;
+                if clip.group.as_deref() != group {
+                    group = clip.group.as_deref();
+                    if let Some(heading) = group {
+                        ui.label(RichText::new(heading).strong().color(subtle_dark()));
                     }
                 }
-                if shown == 0 {
-                    ui.label(RichText::new("No sounds match.").color(subtle_dark()));
+                let text = match clip.duration {
+                    Some(seconds) => format!("{}    {}", clip.name, format_play_time(seconds)),
+                    None => clip.name.clone(),
+                };
+                let row = ui.selectable_label(index == selected, text);
+                if rows.pick(ui, &row, index == selected) {
+                    selection = Some(index);
                 }
-            });
-        });
-    selection
+            }
+            (selection, shown)
+        },
+    )
+    .choice
 }
 
 /// Draw the player over `clips` and return the index of the selected one.

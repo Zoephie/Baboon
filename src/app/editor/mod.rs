@@ -45,7 +45,6 @@ pub(super) use model::*;
 pub(in crate::app) mod string_list;
 pub(in crate::app) mod string_groups;
 mod string_picker;
-mod string_list_layout;
 mod string_group_edit;
 pub(in crate::app) mod string_row_clipboard;
 use string_list::draw_string_list_tag;

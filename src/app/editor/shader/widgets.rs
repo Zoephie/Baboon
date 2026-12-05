@@ -672,13 +672,14 @@ pub(in crate::app) fn draw_shader_grid_section_header(ui: &mut Ui, title: &str) 
         ui,
         title,
         ("shader_static_section", title),
-        0,
-        false,
-        None,
-        foundation_block_bar(),
-        FindTargetKind::Block,
-        false,
-        None,
+        HeaderStyle {
+            default_open: false,
+            open_override: None,
+            bar_fill: foundation_block_bar(),
+            find_kind: FindTargetKind::Block,
+            collapsible: false,
+            leading_icon: None,
+        },
         |_| {},
     );
 }

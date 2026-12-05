@@ -8,7 +8,33 @@ pub(in crate::app) fn display_field_name(name: &str) -> String {
     blam_tags::parse_field_name(name).display().into_owned()
 }
 
+/// How many names [`field_display_meta`] keeps before it starts over: more
+/// than a kit's schemas name, so a session's rows are each parsed once.
+const FIELD_META_CACHE_LIMIT: usize = 1 << 16;
+
+/// The display meta for a field named `name`, parsed once per name: it
+/// depends on the name alone, and every visible row asks for it every frame.
+/// A copy is a handful of `Arc` clones.
 pub(in crate::app) fn field_display_meta(name: &str) -> FieldDisplayMeta {
+    thread_local! {
+        static PARSED: std::cell::RefCell<HashMap<Box<str>, FieldDisplayMeta>> =
+            std::cell::RefCell::new(HashMap::new());
+    }
+    PARSED.with(|parsed| {
+        let mut parsed = parsed.borrow_mut();
+        if let Some(meta) = parsed.get(name) {
+            return meta.clone();
+        }
+        if parsed.len() >= FIELD_META_CACHE_LIMIT {
+            parsed.clear();
+        }
+        let meta = parse_field_display_meta(name);
+        parsed.insert(name.into(), meta.clone());
+        meta
+    })
+}
+
+fn parse_field_display_meta(name: &str) -> FieldDisplayMeta {
     // The engine owns the canonical field-name markup grammar (Foundation's
     // `TagFieldNameInfo`). We map its decomposition onto Baboon's display meta.
     // Note the Foundation marker semantics adopted here: `*` = read-only,
@@ -89,6 +115,16 @@ mod tests {
             assert!(!options.is_empty());
         }
         assert_eq!(labels.len(), 8);
+    }
+
+    /// A name is parsed once: asking again shares the first answer's text.
+    #[test]
+    fn a_fields_display_meta_is_parsed_once_per_name() {
+        let first = field_display_meta("spread angle:degrees#how far apart");
+        let again = field_display_meta("spread angle:degrees#how far apart");
+        assert!(std::sync::Arc::ptr_eq(&first.label, &again.label));
+        assert!(std::sync::Arc::ptr_eq(&first.tag_reference_allowed, &again.tag_reference_allowed));
+        assert_eq!(&*again.label, &*parse_field_display_meta("spread angle:degrees#how far apart").label);
     }
 
     // Editor unit and fixture tests.
