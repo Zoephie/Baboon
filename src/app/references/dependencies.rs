@@ -73,11 +73,7 @@ impl Baboon {
         let before = doc.tag.write_to_bytes().ok();
         let report = fix_tag_dependencies_in_tag(&mut doc.tag, &root, &names, &index);
         if report.fixed > 0 {
-            if let Some(before) = before {
-                doc.journal.end_edit_window();
-                doc.journal.begin_edit(&PreEditBytes(before), "Fix Tag Dependencies");
-                doc.journal.end_edit_window();
-            }
+            doc.journal.record_step(before, "Fix Tag Dependencies");
             doc.dirty.touch();
             // A draft still holding a fixed field's old path would write it
             // back when committed; and previews drawn from the old references
@@ -320,15 +316,6 @@ fn build_reverse_dependency_index_parallel(
         }
     });
     (index, total - answered)
-}
-
-/// A tag's bytes from before an edit made in place, for its undo step.
-struct PreEditBytes(Vec<u8>);
-
-impl crate::core::document::journal::JournalDocument for PreEditBytes {
-    fn snapshot_bytes(&self) -> Option<Vec<u8>> {
-        Some(self.0.clone())
-    }
 }
 
 type DependencyCandidateIndex = HashMap<(u32, String), Vec<String>>;
