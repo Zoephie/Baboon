@@ -5,9 +5,8 @@ use blam_tags::string_list::{self as strings, StringEntry, StringList, StringLis
 use serde::{Serialize, Deserialize};
 use std::collections::BTreeSet;
 
-#[path = "string_row_clipboard_app.rs"]
-mod application;
-pub(in crate::app) use application::RowCommand;
+mod app;
+pub(in crate::app) use app::RowCommand;
 
 const CLIPBOARD_ID: &str = "string row clipboard";
 const ROW_MODE_ID: &str = "string row clipboard mode";

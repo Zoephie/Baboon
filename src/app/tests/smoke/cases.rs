@@ -1586,7 +1586,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "string_move_language_warning",
             &["dialog:LanguageWarning"],
-            &["editor/string_row_clipboard_app.rs"],
+            &["editor/string_row_clipboard/app.rs"],
             string_kit,
             open_string_language_warning,
             &["Move String Rows Between Languages", "These source languages cannot be retained in the destination:", "Move Rows"],
