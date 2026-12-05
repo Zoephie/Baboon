@@ -65,7 +65,7 @@ pub(super) fn request_copy(
             label: clean_field_name(target.name),
             element_size: target.element_size,
             whole_block: asked.whole,
-            elements,
+            elements: elements.into(),
             id: BlockClipboard::next_id(),
         });
     }

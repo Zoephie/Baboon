@@ -1546,9 +1546,9 @@ mod tests {
         assert_eq!(block.definition().max_count(), 1);
         let copied = block.element_snapshot(0).unwrap();
         for kind in [
-            BlockOpKind::Paste { at: 1, elements: vec![copied.clone()] },
-            BlockOpKind::ReplaceElement { at: 0, elements: vec![copied.clone(), copied.clone()] },
-            BlockOpKind::ReplaceBlock { elements: vec![copied.clone(), copied.clone()] },
+            BlockOpKind::Paste { at: 1, elements: vec![copied.clone()].into() },
+            BlockOpKind::ReplaceElement { at: 0, elements: vec![copied.clone(), copied.clone()].into() },
+            BlockOpKind::ReplaceBlock { elements: vec![copied.clone(), copied.clone()].into() },
         ] {
             let result = apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(), kind });
             assert!(result.is_err(), "An oversized HUD effect paste must be refused: {result:?}");
@@ -1556,15 +1556,15 @@ mod tests {
                 "Refused replacements must leave the original block intact");
         }
         for kind in [
-            BlockOpKind::ReplaceElement { at: 0, elements: vec![copied.clone()] },
-            BlockOpKind::ReplaceBlock { elements: vec![copied.clone()] },
+            BlockOpKind::ReplaceElement { at: 0, elements: vec![copied.clone()].into() },
+            BlockOpKind::ReplaceBlock { elements: vec![copied.clone()].into() },
         ] {
             apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(), kind }).unwrap();
             assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().len(), 1);
         }
         apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(), kind: BlockOpKind::DeleteAll }).unwrap();
         apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(),
-            kind: BlockOpKind::Paste { at: 0, elements: vec![copied] } }).unwrap();
+            kind: BlockOpKind::Paste { at: 0, elements: vec![copied].into() } }).unwrap();
         assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().len(), 1);
     }
 
@@ -1577,9 +1577,9 @@ mod tests {
             let copied = tag.root().field_path("basic block").unwrap().as_block().unwrap()
                 .element_snapshot(0).unwrap();
             let kind = if whole_block {
-                BlockOpKind::ReplaceBlock { elements: vec![copied] }
+                BlockOpKind::ReplaceBlock { elements: vec![copied].into() }
             } else {
-                BlockOpKind::ReplaceElement { at: 1, elements: vec![copied] }
+                BlockOpKind::ReplaceElement { at: 1, elements: vec![copied].into() }
             };
             apply_one_block_op(&mut tag, &BlockOp { path: "basic block".to_owned(), kind }).unwrap();
             assert_eq!(test_indices(&tag), if whole_block { [-1, -1, -1] } else { [0, 1, 2] });
@@ -1595,14 +1595,14 @@ mod tests {
         for _ in 0..3 { add_block_element(&mut tag, path).unwrap(); }
         let copied = tag.root().field_path(path).unwrap().as_block().unwrap().element_snapshot(0).unwrap();
         for kind in [
-            BlockOpKind::ReplaceElement { at: 1, elements: vec![copied.clone()] },
-            BlockOpKind::ReplaceBlock { elements: vec![copied.clone(), copied.clone()] },
+            BlockOpKind::ReplaceElement { at: 1, elements: vec![copied.clone()].into() },
+            BlockOpKind::ReplaceBlock { elements: vec![copied.clone(), copied.clone()].into() },
         ] {
             apply_one_block_op(&mut tag, &BlockOp { path: path.into(), kind }).unwrap();
         }
         assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().len(), 2);
         assert!(apply_one_block_op(&mut tag, &BlockOp { path: path.into(),
-            kind: BlockOpKind::Paste { at: 0, elements: vec![copied] } }).is_err());
+            kind: BlockOpKind::Paste { at: 0, elements: vec![copied].into() } }).is_err());
     }
 
     #[test]

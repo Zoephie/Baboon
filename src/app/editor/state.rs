@@ -371,7 +371,8 @@ pub(in crate::app) struct BlockClipboard {
     /// Preserve Copy Entire Block even when the collection contains one entry.
     pub(in crate::app) whole_block: bool,
     /// One entry (Copy Entry) or every entry (Copy Entire Block).
-    pub(in crate::app) elements: Vec<blam_tags::TagBlockElement>,
+    /// Shared with every paste staged from it, which copies none of them.
+    pub(in crate::app) elements: std::sync::Arc<[blam_tags::TagBlockElement]>,
     /// Which copy this is, from `BlockClipboard::next_id`: a later copy has
     /// a larger id, so a cut's marks know when it has been replaced.
     pub(in crate::app) id: u64,

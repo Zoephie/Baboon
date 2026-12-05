@@ -20,7 +20,7 @@ fn a_structure_locked_tag_offers_no_paste_into_a_block_or_an_array() {
         label: "values".to_owned(),
         element_size: None,
         whole_block: false,
-        elements: Vec::new(),
+        elements: Vec::new().into(),
         id: 0,
     };
     let mut sinks = crate::app::editor::state::EditSinks::default();
