@@ -48,14 +48,10 @@ pub(crate) fn resolve_model_textures(
 /// kit's own group names.
 pub(in crate::app::model_preview) fn resolve_caches(source: &TagSource) -> ResolveCaches {
     ResolveCaches {
-        kit_names: match source {
-            TagSource::LooseFolder {
-                game: Some(game),
-                definitions_root,
-                ..
-            } => TagNameIndex::load_game(definitions_root, *game).ok(),
-            _ => None,
-        },
+        kit_names: source
+            .definitions_root()
+            .zip(source.game())
+            .and_then(|(definitions_root, game)| TagNameIndex::load_game(definitions_root, game).ok()),
         ..Default::default()
     }
 }

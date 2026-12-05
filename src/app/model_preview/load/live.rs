@@ -117,10 +117,9 @@ impl Baboon {
             ctx,
             move || {
                 let _recording = crate::core::source::reads::record_reads(&reads);
-                let definitions_root = match &source {
-                    crate::core::source::TagSource::LooseFolder { definitions_root, .. } => definitions_root.clone(),
-                    _ => crate::core::bundled::locate_definitions_root(),
-                };
+                let definitions_root = source
+                    .definitions_root()
+                    .map_or_else(crate::core::bundled::locate_definitions_root, std::path::Path::to_path_buf);
                 let shader = match edited_shader(bytes, draft, source.game(), &definitions_root, group) {
                     Ok(shader) => shader,
                     // Not drawn from the file in its place: that would show

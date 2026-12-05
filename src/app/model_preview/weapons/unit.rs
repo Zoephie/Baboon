@@ -7,7 +7,7 @@ use super::graph::{
     IK_OVERLAYS, NO_IK_ACTIONS, ONLY_DUAL, PoseLayer, UNARMED, accepts, clips_without_ik,
     graph_entries, graph_ik, graph_overlays, string_id_in, unit_graph,
 };
-use super::{TagSource, has_flag, holder_of, loose_weapon_paths};
+use super::{has_flag, holder_of, loose_weapon_paths};
 use blam_tags::TagFile;
 use std::collections::BTreeSet;
 
@@ -282,7 +282,7 @@ pub(in crate::app::model_preview) fn list_unit_weapons(
     reader: &TagReader,
     unit: &TagFile,
 ) -> Vec<Equippable> {
-    let TagSource::LooseFolder { root, .. } = &reader.source else {
+    let Some(root) = reader.source.loose_root() else {
         return Vec::new();
     };
     let Some(tag) = unit_graph(reader, unit) else {
