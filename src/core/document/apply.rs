@@ -248,16 +248,7 @@ fn apply_halo5_ops(
     game: Option<crate::core::game::GameId>,
 ) -> AppliedDeferredOps {
     let change_layout = ops.change_layout();
-    let group_tag = doc.tag.group().tag;
-    let copy = doc
-        .tag
-        .write_to_bytes()
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| crate::core::source::read_tag_from_bytes(&bytes, None, None, group_tag));
-    let mut trial = match copy {
-        Ok(trial) => trial,
-        Err(error) => return refused_batch(ops, unchanged, &error.to_string()),
-    };
+    let mut trial = doc.tag.clone();
     let mut trial_dirty = Dirty::default();
     let mut applied = apply_ops_to(&mut trial, &mut trial_dirty, ops, parsed, game);
     if let Err(error) = trial.write_to_bytes() {

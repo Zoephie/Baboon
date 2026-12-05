@@ -164,10 +164,7 @@ impl Baboon {
         if !plan.edits.is_empty() {
             // Preflight the complete import, including engine limits and Reach's pairs,
             // before any change reaches the actual document or its undo journal.
-            let bytes = document.tag.write_to_bytes().map_err(|error| error.to_string())?;
-            let mut candidate = crate::core::source::read_tag_from_bytes(
-                &bytes, game, definitions, document.tag.group().tag,
-            ).map_err(|error| error.to_string())?;
+            let mut candidate = document.tag.clone();
             strings::apply_string_list_edits(&mut candidate, game, &plan.edits)?;
             if list.storage == Storage::HudMessages {
                 let after = strings::read_string_list(&candidate).ok_or("Could not read imported HUD messages")?;

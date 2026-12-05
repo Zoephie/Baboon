@@ -573,14 +573,13 @@ impl Baboon {
                         hit.tag_key
                     ));
                 }
+                // The bytes stay as the baseline "unchanged" is asked of
+                // (what Save would write); the candidate is a clone.
                 let bytes = doc
                     .tag
                     .write_to_bytes()
                     .map_err(|error| format!("{}: {error}", hit.tag_key))?;
-                candidates.push((
-                    hit.tag_key.clone(),
-                    self.parse_replace_tag(index, &hit.tag_key, &bytes)?,
-                ));
+                candidates.push((hit.tag_key.clone(), doc.tag.clone()));
                 original_bytes.insert(hit.tag_key.clone(), bytes);
             }
         }
@@ -924,7 +923,7 @@ impl Baboon {
             };
             if self.model.editing_kit_is_read_only(index)
                 || stack.last().is_none_or(|snapshot| snapshot.id != *expected)
-                || doc.tag.write_to_bytes().is_err()
+                || doc.tag.check_writable().is_err()
                 || self.views[*kit]
                     .edit_buffers
                     .has_changed_prefix_except(&format!("{key}|"), |key, text|

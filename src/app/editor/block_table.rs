@@ -73,17 +73,7 @@ impl BlockTableState {
     /// Validate on a fresh copy; a failed rename or index remap never partly
     /// mutates even the staged tag, much less the live document.
     pub(in crate::app) fn candidate(&self) -> Result<TagFile, String> {
-        let bytes = self
-            .tag
-            .write_to_bytes()
-            .map_err(|error| error.to_string())?;
-        let mut candidate = crate::core::source::read_tag_from_bytes(
-            &bytes,
-            self.game,
-            self.definitions_root.as_deref(),
-            self.tag.group().tag,
-        )
-        .map_err(|error| error.to_string())?;
+        let mut candidate = self.tag.clone();
         for (index, row) in self.rows.iter().enumerate() {
             if row.name == row.stored_name {
                 continue;
@@ -490,13 +480,10 @@ pub(in crate::app) fn block_table_for(
         } => Some(definitions_root.clone()),
         _ => None,
     });
-    let tag = crate::core::source::read_tag_from_bytes(
-        &baseline_bytes,
-        game,
-        definitions_root.as_deref(),
-        doc.tag.group().tag,
-    )
-    .map_err(|error| error.to_string())?;
+    // The staged copy is a clone; the baseline stays as bytes because
+    // "unchanged" is asked of what Save would write (`TagFile` has no
+    // equality of its own).
+    let tag = doc.tag.clone();
     let request_selected = request.selected;
     let count = tag
         .root()

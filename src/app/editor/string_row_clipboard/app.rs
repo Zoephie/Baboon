@@ -251,8 +251,7 @@ impl Baboon {
 
     fn row_candidate(&self, index: usize, key: &str, list: &StringList, rows: Vec<StringEntry>, game: Option<GameId>) -> Result<TagFile, String> {
         if list.storage == Storage::HudMessages { self.check_hud_rows(index, key, &list.entries, &rows)?; }
-        let bytes = self.model.kits[index].parsed_tags[key].tag.write_to_bytes().map_err(|error| error.to_string())?;
-        let mut candidate = self.row_parse(index, key, &bytes)?;
+        let mut candidate = self.model.kits[index].parsed_tags[key].tag.clone();
         let edits = replace_ops(list, rows, game).string_list_ops.into_iter().map(|op| op.edit).collect::<Vec<_>>();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| strings::apply_string_list_edits(&mut candidate, game, &edits)))
             .map_err(|_| "The engine could not rebuild the pasted string rows.".to_owned())??;
@@ -304,7 +303,7 @@ impl Baboon {
                 self.model.warning("One of the tags is reloading; try again in a moment.");
                 return true;
             }
-            if doc.tag.write_to_bytes().is_err() {
+            if doc.tag.check_writable().is_err() {
                 self.model.warning("Finish correcting the tag before undoing this linked move.");
                 return true;
             }
