@@ -17,7 +17,7 @@ fn find_searches_a_large_tag_over_frames_and_reveals_the_first_match() {
     h.app.open_find();
     h.idle(2);
     h.frame(vec![egui::Event::Text("0".to_owned())]);
-    assert_eq!(h.app.search.find.query, "0");
+    assert_eq!(h.app.search.find.query.text, "0");
     assert!(h.app.search.find.run.is_some(), "still searching after the keystroke's frame");
     h.frame(Vec::new());
     assert!(h.painted.iter().any(|text| text == "Searching\u{2026}"), "{:?}", h.painted);
@@ -37,7 +37,7 @@ fn find_searches_a_large_tag_over_frames_and_reveals_the_first_match() {
     // neither walks the tag again.
     let zeros = h.app.search.find.occurrences.len();
     h.frame(vec![egui::Event::Text(".".to_owned())]);
-    assert_eq!(h.app.search.find.query, "0.");
+    assert_eq!(h.app.search.find.query.text, "0.");
     assert!(h.app.search.find.run.is_none(), "narrowed at once");
     assert!(h.app.search.find.occurrences.iter().all(|hit| &hit.text[hit.range.clone()] == "0."));
     h.frame(vec![egui::Event::Key {
@@ -47,11 +47,11 @@ fn find_searches_a_large_tag_over_frames_and_reveals_the_first_match() {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     }]);
-    assert_eq!(h.app.search.find.query, "0");
+    assert_eq!(h.app.search.find.query.text, "0");
     assert!(h.app.search.find.run.is_none(), "recalled at once");
     assert_eq!(h.app.search.find.occurrences.len(), zeros);
     // Anything else walks again, once typing pauses.
-    h.app.search.find.match_case = true;
+    h.app.search.find.query.match_case = true;
     h.frame(Vec::new());
     let now = h.ctx.input(|input| input.time);
     let run = h.app.search.find.run.as_ref().expect("the next search is waiting");
@@ -189,7 +189,7 @@ fn a_waiting_search_ends_when_replace_or_all_tags_takes_over() {
     h.app.set_find_mode(false, &ctx);
     waiting(&mut h);
     let stuck = h.app.search.find.run.as_ref().map(|run| run.key.clone());
-    h.app.search.find.within = crate::app::search::FindWithin::AllTags;
+    h.app.search.find.query.within = crate::app::search::FindWithin::AllTags;
     h.app.refresh_find(&ctx);
     // All Tags walks the open tags in slices through a run of its own
     // (which may itself wait for typing to pause); what must be gone is
@@ -296,7 +296,7 @@ fn probe_find_on_a_large_scenario() {
         }
         eprintln!(
             "{:>8?}: own frame {own:>10.1?}, slowest after {slowest:>10.1?}, results in {:>10.1?}, {}{} matches",
-            h.app.search.find.query,
+            h.app.search.find.query.text,
             started.elapsed(),
             h.app.search.find.occurrences.len(),
             if h.app.search.find.capped { "+" } else { "" }

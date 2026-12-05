@@ -453,7 +453,7 @@ mod tests {
                 let mut app = Baboon::for_test();
                 app.open_find();
                 app.set_find_mode(replace, &driver.ctx);
-                if strings { app.search.find.strings = Some(StringFindOptions::default()); }
+                if strings { app.search.find.query.strings = Some(StringFindOptions::default()); }
                 driver.frame(&mut app, Vec::new());
                 driver.frame(&mut app, Vec::new());
                 let pos = driver.ctx.read_response(egui::Id::unique("find_replace_help")).unwrap().rect.center();
@@ -637,7 +637,7 @@ mod tests {
                 query,
             );
         }
-        assert_eq!(app.search.find.query, "sky");
+        assert_eq!(app.search.find.query.text, "sky");
     }
 
     #[test]
@@ -646,7 +646,7 @@ mod tests {
         let mut app = Baboon::for_test();
         app.open_find();
         app.set_find_mode(true, &ctx);
-        app.search.find.query = "needle".into();
+        app.search.find.query.text = "needle".into();
         frame(&mut app, &ctx, Vec::new(), Some(egui::Id::unique("find_query")));
         assert!(app.search.find.replace_run.is_none());
         frame(&mut app, &ctx, vec![key(egui::Key::Enter)], None);

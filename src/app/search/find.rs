@@ -844,10 +844,10 @@ fn recall_find_results(
         find.recent.push(recent);
         return Some(found);
     }
-    if find.whole_word {
+    if find.query.whole_word {
         return None;
     }
-    let fold = |text: &str| if find.match_case { text.to_owned() } else { text.to_ascii_lowercase() };
+    let fold = |text: &str| if find.query.match_case { text.to_owned() } else { text.to_ascii_lowercase() };
     let folded = fold(query);
     let wider = find
         .recent
@@ -862,7 +862,7 @@ fn recall_find_results(
         })
         .max_by_key(|(len, _)| *len)?
         .1;
-    let mut occurrences = narrow_find_occurrences(&wider.occurrences, query, find.match_case);
+    let mut occurrences = narrow_find_occurrences(&wider.occurrences, query, find.query.match_case);
     let capped = limit.is_some_and(|limit| occurrences.len() > limit);
     if let Some(limit) = limit.filter(|_| capped) {
         occurrences.truncate(limit);
@@ -932,7 +932,7 @@ impl Baboon {
     fn find_all_reply_is_current(&self, stamp: KitStamp, request_id: u64) -> bool {
         self.model.resolve_stamp(stamp) == Some(self.model.active)
             && self.search.find.open && self.search.find.all_requested
-            && self.search.find.within == FindWithin::AllTags && request_id == self.search.find.all_request_id
+            && self.search.find.query.within == FindWithin::AllTags && request_id == self.search.find.all_request_id
     }
 
     pub(in crate::app) fn handle_find_all_progress(
@@ -1017,7 +1017,7 @@ impl Baboon {
         // `busy()` stayed true, Enter did nothing, the step arrows stayed off.
         let find = &self.search.find;
         let steps_over_frames = (!find.replace_mode || find.replace_pending.is_some())
-            && find.strings.is_none();
+            && find.query.strings.is_none();
         if !steps_over_frames {
             self.search.find.run = None;
             self.search.find.jump_on_results = false;
@@ -1033,7 +1033,7 @@ impl Baboon {
             }
             if !self.refresh_replace_capture(ctx) { return; }
         }
-        if self.search.find.open && self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows || self.search.find.replace_mode) {
+        if self.search.find.open && self.search.find.query.strings.as_ref().is_some_and(|options| options.selected_rows || self.search.find.replace_mode) {
             if self.search.find.selection_run.as_ref().is_some_and(|run| run.query != self.search.find.query()) {
                 self.search.find.selection_run = None;
                 self.search.find.occurrences.clear();
@@ -1070,7 +1070,7 @@ impl Baboon {
             self.publish_find_snapshot(ctx);
             return;
         }
-        if self.search.find.within == FindWithin::AllTags && !self.search.find.all_requested {
+        if self.search.find.query.within == FindWithin::AllTags && !self.search.find.all_requested {
             // All Tags searches only when asked; a run still waiting from the
             // scope before it would keep Find on "Searching…" for good.
             self.search.find.run = None;
@@ -1081,8 +1081,8 @@ impl Baboon {
             self.publish_find_snapshot(ctx);
             return;
         }
-        let nothing = self.search.find.strings.as_ref().map_or_else(|| self.search.find.look_in.is_empty(), |options| !options.ids && !options.text);
-        if !self.search.find.open || self.search.find.query.is_empty() || nothing {
+        let nothing = self.search.find.query.strings.as_ref().map_or_else(|| self.search.find.query.look_in.is_empty(), |options| !options.ids && !options.text);
+        if !self.search.find.open || self.search.find.query.text.is_empty() || nothing {
             self.search.find.run = None;
             self.search.find.occurrences.clear();
             self.search.find.capped = false;
@@ -1101,10 +1101,10 @@ impl Baboon {
             return;
         }
         let old_active = self.search.find.active_occurrence().cloned();
-        if self.search.find.strings.is_some() {
+        if self.search.find.query.strings.is_some() {
             self.search.find.capped = false;
             self.refresh_string_find();
-        } else if self.search.find.within == FindWithin::AllTags {
+        } else if self.search.find.query.within == FindWithin::AllTags {
             self.search.find.capped = false;
             if !self.refresh_all_tag_find(ctx) {
                 self.publish_find_snapshot(ctx);
@@ -1147,7 +1147,7 @@ impl Baboon {
     /// the rest from disk).
     pub(super) fn find_run_tags(&self) -> Vec<String> {
         let kit = &self.model.kits[self.model.active];
-        match self.search.find.within {
+        match self.search.find.query.within {
             FindWithin::CurrentTag => kit.selected_key.iter().cloned().collect(),
             FindWithin::OpenTags => kit.open_tabs.clone(),
             FindWithin::AllTags => {
@@ -1203,10 +1203,10 @@ impl Baboon {
         let deadline = std::time::Instant::now() + self.search.find.slice();
         run.slices += 1;
         let groups = self.active_group_hierarchy();
-        let query = self.search.find.query.clone();
-        let look_in = self.search.find.look_in;
-        let match_case = self.search.find.match_case;
-        let whole_word = self.search.find.whole_word;
+        let query = self.search.find.query.text.clone();
+        let look_in = self.search.find.query.look_in;
+        let match_case = self.search.find.query.match_case;
+        let whole_word = self.search.find.query.whole_word;
         let expert_mode = self.model.prefs.expert_mode;
         let search = FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit: run.limit };
         let mut capped = false;
@@ -1269,7 +1269,7 @@ impl Baboon {
     pub(super) fn find_results_key(&self) -> Option<FindResultsKey> {
         Some(FindResultsKey {
             base: self.find_results_base(true)?,
-            query: self.search.find.query.clone(),
+            query: self.search.find.query.text.clone(),
         })
     }
 
@@ -1279,7 +1279,7 @@ impl Baboon {
     fn find_open_half_key(&self) -> Option<FindResultsKey> {
         Some(FindResultsKey {
             base: self.find_results_base(false)?,
-            query: self.search.find.query.clone(),
+            query: self.search.find.query.text.clone(),
         })
     }
 
@@ -1294,14 +1294,14 @@ impl Baboon {
         // refresh, and Current or Open Tags results depend only on their
         // documents, whose content stamps are hashed below. In their key it
         // restarted a running search and emptied the remembered results.
-        (kit.id, find.within, find.look_in, find.match_case, find.whole_word, self.model.prefs.expert_mode, self.model.prefs.angles_in_degrees)
+        (kit.id, find.query.within, find.query.look_in, find.query.match_case, find.query.whole_word, self.model.prefs.expert_mode, self.model.prefs.angles_in_degrees)
             .hash(&mut hasher);
         // Every edit of the query moves the All Tags request: only its own
         // searches depend on it, and others are remembered across queries.
-        if find.within == FindWithin::AllTags && with_all_request {
+        if find.query.within == FindWithin::AllTags && with_all_request {
             (find.all_request_id, find.searching).hash(&mut hasher);
         }
-        if let Some(options) = &find.strings {
+        if let Some(options) = &find.query.strings {
             let context = find.string_context.as_ref()?;
             let current = if options.language == StringFindLanguage::Current { context.language } else { 0 };
             (1u8, options, context.kit, &context.tag_key, current, &context.scope).hash(&mut hasher);
@@ -1312,7 +1312,7 @@ impl Baboon {
             tag_key.hash(&mut hasher);
             kit.parsed_tags.get(tag_key).map(|doc| doc.content_stamp()).hash(&mut hasher);
         };
-        match find.within {
+        match find.query.within {
             FindWithin::CurrentTag => kit.selected_key.iter().for_each(&mut hash_tag),
             FindWithin::OpenTags => kit.open_tabs.iter().for_each(&mut hash_tag),
             FindWithin::AllTags => {
@@ -1369,7 +1369,7 @@ impl Baboon {
                 .map(|hit| (hit.tag_key.clone(), hit.field_path.clone(), hit.kind))
                 .collect(),
         );
-        if self.search.find.within == FindWithin::AllTags && self.search.find.all_requested {
+        if self.search.find.query.within == FindWithin::AllTags && self.search.find.all_requested {
             self.capture_find_filter();
         }
         self.publish_find_snapshot(ctx);
@@ -1391,15 +1391,15 @@ impl Baboon {
         let filter = self.search.find.filter_run.as_ref().filter(|run|
             self.search.find.explicit_find() && self.search.find.filter_results && run.kit == self.model.active_kit_id());
         let run = self.search.find.selection_run.as_ref()
-            .filter(|_| self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows));
+            .filter(|_| self.search.find.query.strings.as_ref().is_some_and(|options| options.selected_rows));
         // This runs every frame Find is open. egui keeps temp data between
         // frames, so a snapshot equal to the installed one is left in place
         // rather than rebuilt, which cloned the query, the active occurrence
         // and the string context each time.
         let find = &self.search.find;
-        let query = filter.map_or_else(|| run.map_or(find.query.as_str(), |run| run.query.text.as_str()), |run| run.query.text.as_str());
-        let match_case = filter.map_or_else(|| run.map_or(find.match_case, |run| run.query.match_case), |run| run.query.match_case);
-        let whole_word = filter.map_or_else(|| run.map_or(find.whole_word, |run| run.query.whole_word), |run| run.query.whole_word);
+        let query = filter.map_or_else(|| run.map_or(find.query.text.as_str(), |run| run.query.text.as_str()), |run| run.query.text.as_str());
+        let match_case = filter.map_or_else(|| run.map_or(find.query.match_case, |run| run.query.match_case), |run| run.query.match_case);
+        let whole_word = filter.map_or_else(|| run.map_or(find.query.whole_word, |run| run.query.whole_word), |run| run.query.whole_word);
         let matching_cells = filter.map_or_else(|| find.replace_run.as_ref().filter(|_| find.replace_mode)
             .map_or(&find.matching_cells, |run| &run.matching_cells), |run| &run.cells);
         let string_context = filter.map_or(find.string_context.as_ref(), |run| run.context.as_ref());
@@ -1487,11 +1487,11 @@ impl Baboon {
                 (
                     kit.id,
                     kit.generation,
-                    self.search.find.look_in,
-                    self.search.find.match_case,
-                    self.search.find.whole_word,
+                    self.search.find.query.look_in,
+                    self.search.find.query.match_case,
+                    self.search.find.query.whole_word,
                     self.model.prefs.expert_mode,
-                    &self.search.find.query,
+                    &self.search.find.query.text,
                     entries.len(),
                     entries.first().map(|entry| entry.key.as_str()).unwrap_or(""),
                 )
@@ -1561,10 +1561,10 @@ impl Baboon {
         let label_root = source.source.definitions_root().map(std::path::Path::to_path_buf);
         let label_game = source.game;
         let names = self.model.names().clone();
-        let query = self.search.find.query.clone();
-        let look_in = self.search.find.look_in;
-        let match_case = self.search.find.match_case;
-        let whole_word = self.search.find.whole_word;
+        let query = self.search.find.query.text.clone();
+        let look_in = self.search.find.query.look_in;
+        let match_case = self.search.find.query.match_case;
+        let whole_word = self.search.find.query.whole_word;
         let expert_mode = self.model.prefs.expert_mode;
         let total = entries.len();
         let tx = self.tx.clone();
@@ -1739,8 +1739,8 @@ mod tests {
         let mut app = Baboon::for_test();
         let ctx = egui::Context::default();
         app.open_find();
-        app.search.find.within = FindWithin::AllTags;
-        app.search.find.query = "needle".into();
+        app.search.find.query.within = FindWithin::AllTags;
+        app.search.find.query.text = "needle".into();
         app.search.find.all_requested = true;
         app.search.find.searching = true;
         let stamp = app.model.kit_stamp();
@@ -1763,8 +1763,8 @@ mod tests {
     fn an_index_refresh_keeps_the_current_tag_find_key() {
         let mut app = Baboon::for_test();
         app.open_find();
-        app.search.find.within = FindWithin::CurrentTag;
-        app.search.find.query = "x".into();
+        app.search.find.query.within = FindWithin::CurrentTag;
+        app.search.find.query.text = "x".into();
         let before = app.find_results_key().map(|key| key.base);
         app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
         assert!(before.is_some());
@@ -1777,7 +1777,7 @@ mod tests {
     fn switching_the_angle_unit_changes_the_find_results_key() {
         let mut app = Baboon::for_test();
         app.open_find();
-        app.search.find.query = "90".into();
+        app.search.find.query.text = "90".into();
         let before = app.find_results_key();
         app.model.prefs.angles_in_degrees = !app.model.prefs.angles_in_degrees;
         let after = app.find_results_key();
@@ -1791,8 +1791,8 @@ mod tests {
         let mut app = Baboon::for_test();
         let ctx = egui::Context::default();
         app.open_find();
-        app.search.find.within = FindWithin::AllTags;
-        app.search.find.query = "needle".into();
+        app.search.find.query.within = FindWithin::AllTags;
+        app.search.find.query.text = "needle".into();
         app.search.find.all_requested = true;
         app.search.find.searching = true;
         let stamp = app.model.kit_stamp();
@@ -1811,8 +1811,8 @@ mod tests {
         let mut app = Baboon::for_test();
         let ctx = egui::Context::default();
         app.open_find();
-        app.search.find.within = FindWithin::AllTags;
-        app.search.find.query = "needle".into();
+        app.search.find.query.within = FindWithin::AllTags;
+        app.search.find.query.text = "needle".into();
         app.search.find.all_requested = true;
         app.search.find.searching = true;
         app.search.find.all_signature = Some(1);
@@ -1847,7 +1847,7 @@ mod tests {
         app.add_kit();
         app.install_loaded_source(container());
         assert_eq!(app.model.kits[0].generation, app.model.kits[1].generation);
-        app.search.find.query = "marine".to_owned();
+        app.search.find.query.text = "marine".to_owned();
         let ctx = egui::Context::default();
 
         app.model.active = 0;
@@ -1877,7 +1877,7 @@ mod tests {
                 shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
             }, Vec::new())
         });
-        app.search.find.query = "marine".to_owned();
+        app.search.find.query.text = "marine".to_owned();
         let ctx = egui::Context::default();
         app.refresh_all_tag_find(&ctx);
         let request = app.search.find.all_request_id;
@@ -1894,7 +1894,7 @@ mod tests {
         assert_eq!(app.search.find.all_request_id, request, "no new worker search was started");
 
         // A new query does need the kit read again.
-        app.search.find.query = "elite".to_owned();
+        app.search.find.query.text = "elite".to_owned();
         app.refresh_all_tag_find(&ctx);
         assert_ne!(app.search.find.all_signature, signature);
         assert_ne!(app.search.find.all_request_id, request, "a new worker search was started");
@@ -1913,7 +1913,7 @@ mod tests {
         app.model.kits[0].scanning_entries = false;
         let generation = app.model.kits[0].generation;
         app.model.kits[0].index_jobs.scan_failed = Some((generation, "access denied".to_owned()));
-        app.search.find.query = "marine".to_owned();
+        app.search.find.query.text = "marine".to_owned();
 
         assert!(app.refresh_all_tag_find(&egui::Context::default()));
 
@@ -1929,7 +1929,7 @@ mod tests {
     fn expert_mode_is_part_of_the_find_results_key() {
         let mut app = Baboon::for_test();
         app.search.find.open = true;
-        app.search.find.query = "needle".to_owned();
+        app.search.find.query.text = "needle".to_owned();
         app.model.prefs.expert_mode = false;
         let normal = app.find_results_key();
         app.model.prefs.expert_mode = true;
@@ -2688,11 +2688,11 @@ mod tests {
         let mut find = FindDialogState::default();
         remember_find_results(&mut find, &key("a", "i"), &std::sync::Arc::new(vec![hit("rifle rig", 1, 2)]), false);
         assert_eq!(recall(&mut find, "a", "rig", Some(5)), None);
-        find.match_case = true;
+        find.query.match_case = true;
         remember_find_results(&mut find, &key("a", "RI"), &std::sync::Arc::new(vec![]), true);
         assert_eq!(recall(&mut find, "a", "RIFL", None), Some((Vec::new(), false)));
         assert_eq!(recall(&mut find, "a", "rif", None), None, "Match Case: \"rif\" doesn't hold \"RI\"");
-        find.whole_word = true;
+        find.query.whole_word = true;
         assert_eq!(recall(&mut find, "a", "rifle", None), None);
         for index in 0..FIND_RECENT_SEARCHES {
             remember_find_results(&mut find, &key("c", &index.to_string()), &std::sync::Arc::new(Vec::new()), true);
@@ -2756,13 +2756,13 @@ mod tests {
             ctx.data(|data| data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id()))
                 .expect("a snapshot")
         };
-        app.search.find.query = "grass".to_owned();
+        app.search.find.query.text = "grass".to_owned();
         app.publish_find_snapshot(&ctx);
         let first = installed();
         app.publish_find_snapshot(&ctx);
         assert!(std::sync::Arc::ptr_eq(&first, &installed()), "an unchanged snapshot was rebuilt");
 
-        app.search.find.query = "dirt".to_owned();
+        app.search.find.query.text = "dirt".to_owned();
         app.publish_find_snapshot(&ctx);
         assert_eq!(installed().query, "dirt");
     }

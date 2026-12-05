@@ -466,7 +466,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             },
             |h| {
                 h.app.open_find();
-                h.app.search.find.query = "sky".to_owned();
+                h.app.search.find.query.text = "sky".to_owned();
             },
             &["Find", "Filter Results"],
         ),

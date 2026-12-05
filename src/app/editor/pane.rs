@@ -591,7 +591,7 @@ pub(in crate::app) fn draw_tag_body(
         row_heights: Some(row_heights),
         // Matches name tags by key alone: a pane of another kit showing the
         // same key is not marked with this kit's matches.
-        find_marks: (find.open && !find.query.is_empty() && !find.filter_results && find.occurrences.are_for(kit_id))
+        find_marks: (find.open && !find.query.text.is_empty() && !find.filter_results && find.occurrences.are_for(kit_id))
             .then_some(FindScrollMarks {
                 occurrences: &find.occurrences,
                 generation: find.occurrences.generation(),
@@ -859,7 +859,7 @@ pub(in crate::app) fn draw_tag_body(
     }
     // New entries may not match Find. Reveal them so the requested scroll/focus
     // can reach the actual rows rather than leaving an invisible selection.
-    if find.filter_results && find.strings.as_ref().is_some_and(|options| !options.selected_rows)
+    if find.filter_results && find.query.strings.as_ref().is_some_and(|options| !options.selected_rows)
         && find.string_context.as_ref().is_some_and(|context| context.kit == kit_id && context.tag_key == key && context.scope == scope)
         && ops.string_list_ops.iter().any(|op| matches!(op.edit, blam_tags::string_list::StringListEdit::Insert { .. })) {
         cx.send(SearchCommand::FindFilter(false));

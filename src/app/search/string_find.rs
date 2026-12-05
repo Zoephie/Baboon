@@ -192,7 +192,7 @@ impl Baboon {
             self.search.find.string_context = Some(latest);
         }
         let find = &self.search.find;
-        let selected_rows = find.strings.as_ref().is_some_and(|options| options.selected_rows);
+        let selected_rows = find.query.strings.as_ref().is_some_and(|options| options.selected_rows);
         if !selected_rows && !find.replace_mode { return; }
         let Some(context) = find.string_context.clone().filter(|context| (!selected_rows || !context.selected.is_empty()) && context.kit == self.model.active_kit_id()) else { return; };
         let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(&context.tag_key) else { return; };
@@ -309,10 +309,10 @@ impl Baboon {
         self.search.find.occurrences.set(Some(context.kit), collect_string_find_occurrences(
             &list,
             context,
-            self.search.find.strings.as_ref().expect("string Find mode"),
-            &self.search.find.query,
-            self.search.find.match_case,
-            self.search.find.whole_word,
+            self.search.find.query.strings.as_ref().expect("string Find mode"),
+            &self.search.find.query.text,
+            self.search.find.query.match_case,
+            self.search.find.query.whole_word,
             &syntax,
         ));
     }
@@ -443,11 +443,11 @@ mod tests {
         let ctx = egui::Context::default();
         let mut cx = context(&key, app.model.active_kit_id());
         ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx.clone()));
-        app.search.find.within = FindWithin::OpenTags;
-        app.search.find.query = "Find".to_owned();
+        app.search.find.query.within = FindWithin::OpenTags;
+        app.search.find.query.text = "Find".to_owned();
         app.open_find_in_context(&ctx);
-        assert_eq!(app.search.find.within, FindWithin::CurrentTag);
-        assert!(app.search.find.strings.is_some());
+        assert_eq!(app.search.find.query.within, FindWithin::CurrentTag);
+        assert!(app.search.find.query.strings.is_some());
         app.refresh_find(&ctx);
         assert_eq!(app.search.find.occurrences.len(), 3);
         app.step_find(&ctx, 1);
@@ -455,7 +455,7 @@ mod tests {
             ctx.data(|data| data.get_temp::<FindOccurrence>(string_find_jump_id("test", &key)))
                 .is_some()
         );
-        app.search.find.strings.as_mut().unwrap().ids = false;
+        app.search.find.query.strings.as_mut().unwrap().ids = false;
         cx.language = 1;
         ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx.clone()));
         app.refresh_find(&ctx);
@@ -495,7 +495,7 @@ mod tests {
         ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx));
         app.open_find_in_context(&ctx);
         assert!(
-            app.search.find.strings.is_none(),
+            app.search.find.query.strings.is_none(),
             "Tag Fields uses ordinary Find"
         );
         app.refresh_find(&ctx);
@@ -521,9 +521,9 @@ mod tests {
         let mut cx = context(&key, app.model.active_kit_id());
         cx.selected.insert(0);
         ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx));
-        app.search.find.query = "Find".to_owned();
+        app.search.find.query.text = "Find".to_owned();
         app.open_find_in_context(&ctx);
-        app.search.find.strings.as_mut().unwrap().selected_rows = true;
+        app.search.find.query.strings.as_mut().unwrap().selected_rows = true;
         app.run_selected_string_find(&ctx);
         app.search.find.filter_results = true;
         let apply = |app: &mut Baboon, edits: Vec<StringListEdit>, blocks: Vec<BlockOp>| {
@@ -571,9 +571,9 @@ mod tests {
         let mut cx = context(&key, app.model.active_kit_id());
         cx.selected.insert(0);
         ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx));
-        app.search.find.query = "Find".to_owned();
+        app.search.find.query.text = "Find".to_owned();
         app.open_find_in_context(&ctx);
-        app.search.find.strings.as_mut().unwrap().selected_rows = true;
+        app.search.find.query.strings.as_mut().unwrap().selected_rows = true;
         app.run_selected_string_find(&ctx);
         assert_eq!(app.search.find.occurrences.len(), 3);
         app.search.find.active = Some(2);
@@ -617,7 +617,7 @@ mod tests {
         cx.selected.insert(0);
         let publish = |cx: &StringFindContext| ctx.data_mut(|data| data.insert_temp(string_find_context_id(cx.kit, &key), cx.clone()));
         publish(&cx);
-        app.search.find.query = "Find".to_owned();
+        app.search.find.query.text = "Find".to_owned();
         app.open_find_in_context(&ctx);
         let mut query = app.search.find.query();
         query.strings.as_mut().unwrap().selected_rows = true;
@@ -661,7 +661,7 @@ mod tests {
     #[test]
     fn familiar_find_window_exposes_only_string_options_in_string_mode() {
         let mut app = Baboon::for_test();
-        app.search.find.strings = Some(StringFindOptions::default());
+        app.search.find.query.strings = Some(StringFindOptions::default());
         app.search.find.string_context = Some(context("strings", app.model.active_kit_id()));
         app.open_find();
         let mut driver = PromptDriver::new();
@@ -684,24 +684,24 @@ mod tests {
         assert!(targets.iter().any(|(text, _)| text == "String IDs"));
         assert!(targets.iter().any(|(text, _)| text == "String Text"));
         driver.click(&mut app, "String IDs");
-        assert!(!app.search.find.strings.as_ref().unwrap().ids);
-        assert!(app.search.find.strings.as_ref().unwrap().text);
+        assert!(!app.search.find.query.strings.as_ref().unwrap().ids);
+        assert!(app.search.find.query.strings.as_ref().unwrap().text);
         // A tick leaves the dropdown open, so both boxes change in one
         // opening. The IDs go back on first: while only the text is ticked,
         // the closed box also reads "String Text".
         driver.click(&mut app, "String IDs");
-        assert!(app.search.find.strings.as_ref().unwrap().ids);
+        assert!(app.search.find.query.strings.as_ref().unwrap().ids);
         driver.click(&mut app, "String Text");
-        assert!(!app.search.find.strings.as_ref().unwrap().text);
+        assert!(!app.search.find.query.strings.as_ref().unwrap().text);
         driver.click(&mut app, "String Text");
-        assert!(app.search.find.strings.as_ref().unwrap().text);
+        assert!(app.search.find.query.strings.as_ref().unwrap().text);
         driver.frame(&mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None,
             pressed: true, repeat: false, modifiers: Default::default() }]);
         let closed = driver.frame(&mut app, Vec::new());
         assert!(!closed.iter().any(|(text, _)| text == "String IDs"), "Escape closes the dropdown");
         driver.click(&mut app, "Filter Results");
         assert!(app.search.find.filter_results);
-        app.search.find.strings.as_mut().unwrap().selected_rows = true;
+        app.search.find.query.strings.as_mut().unwrap().selected_rows = true;
         driver.frame(&mut app, Vec::new());
         let labels = driver.frame(&mut app, Vec::new());
         assert!(labels.iter().any(|(text, _)| text == "Selected Rows"));

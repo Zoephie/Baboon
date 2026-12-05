@@ -248,13 +248,10 @@ pub(in crate::app) struct FindDialogState {
     pub(in crate::app) all_requested: bool,
     pub(in crate::app) selection_run: Option<StringSelectionRun>,
     pub(in crate::app) open: bool,
-    pub(in crate::app) query: String,
-    pub(in crate::app) within: FindWithin,
-    pub(in crate::app) look_in: FindLookIn,
-    pub(in crate::app) strings: Option<StringFindOptions>,
+    /// What Find searches for, as the window edits it: held whole, so a
+    /// run, capture or filter compares against it in place.
+    pub(in crate::app) query: FindQuery,
     pub(in crate::app) string_context: Option<StringFindContext>,
-    pub(in crate::app) match_case: bool,
-    pub(in crate::app) whole_word: bool,
     pub(in crate::app) filter_results: bool,
     pub(in crate::app) filter_run: Option<FindFilterRun>,
     pub(in crate::app) occurrences: FindHits,
@@ -450,7 +447,7 @@ pub(in crate::app) struct FindFilterRun {
 }
 
 /// What Find searches for, as the Find window edits it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::app) struct FindQuery {
     pub(in crate::app) text: String,
     pub(in crate::app) within: FindWithin,
@@ -528,13 +525,12 @@ impl FindDialogState {
     }
 
     pub(in crate::app) fn explicit_find(&self) -> bool {
-        self.replace_mode || self.within == FindWithin::AllTags
-            || self.strings.as_ref().is_some_and(|options| options.selected_rows)
+        self.query.is_explicit(self.replace_mode)
     }
 
     pub(in crate::app) fn replace_needs_refresh(&self) -> bool {
         self.replace_run.as_ref().is_none_or(|run| run.changed || !self.query_is(&run.query))
-            || self.strings.as_ref().is_some_and(|options| {
+            || self.query.strings.as_ref().is_some_and(|options| {
                 self.selection_run.as_ref().is_none_or(|run| self.string_context.as_ref().is_none_or(|context|
                     context.kit != run.context.kit || context.tag_key != run.context.tag_key || context.scope != run.context.scope
                     || (options.selected_rows && context.selected != run.context.selected)
@@ -550,36 +546,18 @@ impl FindDialogState {
                     && context.language != run.context.language))
         })
     }
-    /// Whether `query` is the query as it stands, compared in place rather
-    /// than through a fresh [`Self::query`].
+    /// Whether `query` is the query as it stands, compared in place.
     pub(in crate::app) fn query_is(&self, query: &FindQuery) -> bool {
-        query.text == self.query
-            && query.within == self.within
-            && query.look_in == self.look_in
-            && query.match_case == self.match_case
-            && query.whole_word == self.whole_word
-            && query.strings == self.strings
+        *query == self.query
     }
 
-    /// The query as it stands.
+    /// A copy of the query as it stands, for a run or capture to keep.
     pub(in crate::app) fn query(&self) -> FindQuery {
-        FindQuery {
-            text: self.query.clone(),
-            within: self.within,
-            look_in: self.look_in,
-            match_case: self.match_case,
-            whole_word: self.whole_word,
-            strings: self.strings.clone(),
-        }
+        self.query.clone()
     }
 
     pub(in crate::app) fn set_query(&mut self, query: FindQuery) {
-        self.query = query.text;
-        self.within = query.within;
-        self.look_in = query.look_in;
-        self.match_case = query.match_case;
-        self.whole_word = query.whole_word;
-        self.strings = query.strings;
+        self.query = query;
     }
 
     /// Currently selected occurrence, if its stored index remains valid.

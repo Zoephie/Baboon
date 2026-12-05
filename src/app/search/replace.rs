@@ -197,24 +197,24 @@ impl Baboon {
                 && let Some(latest) = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(context.kit, &context.tag_key))) {
                     self.search.find.string_context = Some(latest);
                 }
-        let default_selection = replace && self.search.find.strings.is_some()
+        let default_selection = replace && self.search.find.query.strings.is_some()
             && self.search.find.string_context.as_ref().is_some_and(|context|
                 context.editor_active && context.kit == self.model.active_kit_id() && context.selected.len() > 1);
-        let change_scope = default_selection && self.search.find.strings.as_ref().is_some_and(|options| !options.selected_rows);
+        let change_scope = default_selection && self.search.find.query.strings.as_ref().is_some_and(|options| !options.selected_rows);
         if self.search.find.replace_mode == replace && !change_scope { return; }
         // A capped list is the first matches typing kept, not every match: carried
         // into Replace, Replace All would quietly skip the rest. It waits for
         // Replace's own Find instead, which walks every match.
         let has_results = replace && self.search.find.open && !self.search.find.searching
             && !self.search.find.capped
-            && self.search.find.within != FindWithin::AllTags && !self.search.find.query.is_empty()
+            && self.search.find.query.within != FindWithin::AllTags && !self.search.find.query.text.is_empty()
             && self.search.find.occurrences.iter().any(|hit| hit.kind.is_replaceable());
         // Validate the existing Find results before capturing them. Opening
         // Replace on its own must still wait for an explicit Find.
         if has_results { self.refresh_find(ctx); }
         let carry_results = has_results && (!self.search.find.replace_mode || !self.search.find.replace_needs_refresh())
             && self.search.find.occurrences.iter().any(|hit| hit.kind.is_replaceable())
-            && (!self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows)
+            && (!self.search.find.query.strings.as_ref().is_some_and(|options| options.selected_rows)
                 || !self.search.find.selection_needs_refresh());
         let active = carry_results.then(|| self.search.find.active_occurrence().cloned()).flatten();
         let find = &mut self.search.find;
@@ -222,20 +222,20 @@ impl Baboon {
         find.replace_mode = replace;
         find.replace_run = None;
         if replace {
-            if entering_replace { find.find_look_in = Some(find.look_in); }
+            if entering_replace { find.find_look_in = Some(find.query.look_in); }
             if default_selection {
-                find.strings.as_mut().unwrap().selected_rows = true;
+                find.query.strings.as_mut().unwrap().selected_rows = true;
             }
-            find.look_in = FindLookIn {
+            find.query.look_in = FindLookIn {
                 field_names: false,
                 field_values: true,
                 blocks: false,
             };
-            if find.within == FindWithin::AllTags {
-                find.within = FindWithin::CurrentTag;
+            if find.query.within == FindWithin::AllTags {
+                find.query.within = FindWithin::CurrentTag;
             }
         } else if let Some(options) = find.find_look_in.take() {
-            find.look_in = options;
+            find.query.look_in = options;
         }
         find.results_key = None;
         find.replace_pending = None;
@@ -281,11 +281,11 @@ impl Baboon {
         self.search.find.selection_run = None;
         self.search.find.replace_status = None;
         self.search.find.replace_pending = None;
-        if self.search.find.query.is_empty() || self.search.find.within == FindWithin::AllTags {
+        if self.search.find.query.text.is_empty() || self.search.find.query.within == FindWithin::AllTags {
             self.refresh_find(ctx);
             return;
         }
-        if self.search.find.strings.is_some() {
+        if self.search.find.query.strings.is_some() {
             self.run_selected_string_find(ctx);
             if self.search.find.selection_run.is_none() { return; }
             self.capture_replace_results(ctx, None);
@@ -337,7 +337,7 @@ impl Baboon {
         }).collect();
         self.search.find.replace_run = Some(ReplaceRun {
             query: self.search.find.query(), kit: kit.id,
-            selected_tag: (self.search.find.within == FindWithin::CurrentTag).then(|| kit.selected_key.clone()).flatten(),
+            selected_tag: (self.search.find.query.within == FindWithin::CurrentTag).then(|| kit.selected_key.clone()).flatten(),
             documents, matching_cells: self.search.find.matching_cells.clone(), changed: false,
         });
         self.capture_find_filter();
@@ -348,7 +348,7 @@ impl Baboon {
     /// rebasing. Standard results remain fixed, even after their values change.
     pub(super) fn refresh_replace_capture(&mut self, ctx: &egui::Context) -> bool {
         let kit = &self.model.kits[self.model.active];
-        let strings = self.search.find.strings.is_some();
+        let strings = self.search.find.query.strings.is_some();
         // Index refreshes change the kit generation without replacing its
         // open documents. Captures belong to those documents, not the index.
         let valid = self.search.find.replace_run.as_ref().is_some_and(|run|
@@ -423,8 +423,8 @@ impl Baboon {
         let find = &self.search.find;
         if !find.open
             || !find.replace_mode
-            || find.query.is_empty()
-            || find.within == FindWithin::AllTags
+            || find.query.text.is_empty()
+            || find.query.within == FindWithin::AllTags
             || find.searching
         {
             return Err("Run Find in an editable scope before replacing.".to_owned());
@@ -587,7 +587,7 @@ impl Baboon {
         for (key, candidate) in &mut candidates {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
                 let mut edits = Vec::new();
-                let string_list = self.search.find.strings.as_ref().and_then(|_| strings::read_string_list(candidate));
+                let string_list = self.search.find.query.strings.as_ref().and_then(|_| strings::read_string_list(candidate));
                 for group in groups.iter().filter(|group| group[0].tag_key == *key) {
                     let hit = &group[0];
                     let label = if hit.field_path.is_empty() { format!("{:?}", hit.kind) } else { hit.field_path.clone() };
@@ -717,7 +717,7 @@ impl Baboon {
             doc.journal.end_edit_window();
             doc.tag = candidate;
             doc.dirty.touch();
-            if self.search.find.strings.is_some() {
+            if self.search.find.query.strings.is_some() {
                 doc.note_layout_change();
             }
             link.documents.push((kit, key.clone(), doc.id));
@@ -850,7 +850,7 @@ impl Baboon {
         run.changed = true;
         // A recorded replacement edits values only. Its inverse has the same
         // field paths and row order, even if it restores a String ID or CE text.
-        if self.search.find.strings.is_some() {
+        if self.search.find.query.strings.is_some() {
             if let Some(list) = strings::read_string_list(&doc.tag) {
                 let mapping = (0..list.entries.len()).map(Some).collect();
                 let stamp = doc.content_stamp();
@@ -1036,8 +1036,8 @@ mod tests {
                 game: Some(GameId::Halo2), definitions_root: None, language: 0,
                 languages: list.languages.iter().map(|language| language.name.clone()).collect(), has_ids: true, editor_active: true,
             });
-            app.search.find.strings = Some(StringFindOptions { ids: false, ..Default::default() });
-            app.search.find.query = "&plasma_sword".into();
+            app.search.find.query.strings = Some(StringFindOptions { ids: false, ..Default::default() });
+            app.search.find.query.text = "&plasma_sword".into();
             app.open_find();
             app.set_find_mode(true, &ctx);
             (app, fixture, ctx, key)
@@ -1195,7 +1195,7 @@ mod tests {
         std::fs::write(fixture.path("messages.hud_message_text"),tag.write_to_bytes().unwrap()).unwrap();
         let mut app=Baboon::for_test(); fixture.install(&mut app); let key=fixture.open(&mut app,"messages.hud_message_text"); let ctx=egui::Context::default();
         app.search.find.string_context=Some(StringFindContext {selected:Default::default(),kit:app.model.active_kit_id(),tag_key:key.clone(),scope:"hud-test".into(),game:Some(GameId::HaloCe),definitions_root:None,language:0,languages:vec!["Text".into()],has_ids:true,editor_active:true});
-        app.search.find.strings=Some(StringFindOptions {ids:false,..Default::default()}); app.search.find.query="%action".into(); app.search.find.replacement="%jump".into();
+        app.search.find.query.strings=Some(StringFindOptions {ids:false,..Default::default()}); app.search.find.query.text="%action".into(); app.search.find.replacement="%jump".into();
         app.open_find(); app.set_find_mode(true,&ctx);
         let before=app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
         app.run_replace_find(&ctx); assert_eq!(app.search.find.occurrences.len(),1); app.replace_find_matches(true,&ctx);
@@ -1279,7 +1279,7 @@ mod tests {
         app.model.prefs.expert_mode = expert;
         let ctx = egui::Context::default();
         app.open_find();
-        app.search.find.query = "17".into();
+        app.search.find.query.text = "17".into();
         app.set_find_mode(true, &ctx);
         app.search.find.replacement = "18".into();
         app.run_replace_find(&ctx);
@@ -1416,9 +1416,9 @@ mod tests {
             let ctx = egui::Context::default();
             ctx.set_fonts(crate::app::ui_kit::foundation_fonts());
             app.open_find();
-            app.search.find.query = "17".into();
+            app.search.find.query.text = "17".into();
             if replace { app.set_find_mode(true, &ctx); }
-            else { app.search.find.within = FindWithin::AllTags; }
+            else { app.search.find.query.within = FindWithin::AllTags; }
             app.apply_search_command(SearchCommand::FindRunSelection, &ctx);
             app.search.find.filter_results = true;
             let visible = |app: &mut Baboon| rendered_pane_texts(app, &ctx, &key, "test").iter().any(|text| text == "stun time");
@@ -1438,7 +1438,7 @@ mod tests {
     fn manual_string_filter_waits_for_find_after_typing() {
         let (mut app, _fixture, ctx, key) = strings_fixture("manual-string-filter");
         ctx.set_fonts(crate::app::ui_kit::foundation_fonts());
-        app.search.find.query = "a a".into();
+        app.search.find.query.text = "a a".into();
         app.run_replace_find(&ctx);
         app.search.find.filter_results = true;
         app.refresh_find(&ctx);
@@ -1547,8 +1547,8 @@ mod tests {
         fixture.open(&mut app, "b.damage_effect");
         let ctx = egui::Context::default();
         app.open_find();
-        app.search.find.within = FindWithin::OpenTags;
-        app.search.find.query = "17".into();
+        app.search.find.query.within = FindWithin::OpenTags;
+        app.search.find.query.text = "17".into();
         app.set_find_mode(true, &ctx);
         app.run_replace_find(&ctx);
         app.search.find.active = Some(1);
@@ -1622,11 +1622,11 @@ mod tests {
             has_ids: true,
             editor_active: true,
         });
-        app.search.find.strings = Some(StringFindOptions {
+        app.search.find.query.strings = Some(StringFindOptions {
             ids: false,
             ..Default::default()
         });
-        app.search.find.query = "a".into();
+        app.search.find.query.text = "a".into();
         app.open_find();
         app.set_find_mode(true, &ctx);
         (app, fixture, ctx, key)
@@ -1675,7 +1675,7 @@ mod tests {
             .tag
             .write_to_bytes()
             .unwrap();
-        app.search.find.strings.as_mut().unwrap().ids = true;
+        app.search.find.query.strings.as_mut().unwrap().ids = true;
         app.search.find.replacement.clear();
         app.run_replace_find(&ctx);
         app.replace_find_matches(true, &ctx);
@@ -1709,11 +1709,11 @@ mod tests {
             context.selected = (0..count).collect();
             ctx.data_mut(|data| data.insert_temp(string_find_context_id(context.kit, &key), context));
             app.search.find.close();
-            app.search.find.strings = None;
+            app.search.find.query.strings = None;
             app.search.find.string_context = None;
             app.apply_app_action(crate::app::shell::AppAction::OpenReplace, &ctx);
             assert!(app.search.find.open && app.search.find.replace_mode);
-            assert_eq!(app.search.find.strings.as_ref().unwrap().selected_rows, count > 1);
+            assert_eq!(app.search.find.query.strings.as_ref().unwrap().selected_rows, count > 1);
             assert!(app.search.find.replace_needs_refresh(), "opening still waits for Find");
         }
     }
@@ -1728,7 +1728,7 @@ mod tests {
         context.selected = [0, 1].into_iter().collect();
         ctx.data_mut(|data| data.insert_temp(string_find_context_id(context.kit, &key), context));
         app.apply_app_action(crate::app::shell::AppAction::OpenReplace, &ctx);
-        assert!(app.search.find.strings.as_ref().unwrap().selected_rows);
+        assert!(app.search.find.query.strings.as_ref().unwrap().selected_rows);
         assert!(app.search.find.filter_results && !app.search.find.replace_needs_refresh());
         assert_eq!(app.search.find.occurrences.len(), 3);
         assert_eq!(app.search.find.find_look_in, look_in);
@@ -1753,7 +1753,7 @@ mod tests {
         app.search.find.active = Some(3);
         app.search.find.filter_results = true;
         app.set_find_mode(true, &ctx);
-        assert!(app.search.find.strings.as_ref().unwrap().selected_rows);
+        assert!(app.search.find.query.strings.as_ref().unwrap().selected_rows);
         assert_eq!(app.search.find.occurrences.len(), 3);
         assert!(app.search.find.occurrences.iter().all(|hit| hit.kind.string_row().unwrap() < 2));
         assert!(app.search.find.filter_results && !app.search.find.replace_needs_refresh());
@@ -1768,7 +1768,7 @@ mod tests {
     #[test]
     fn selected_rows_replace_requires_find_and_excludes_other_rows() {
         let (mut app, _fixture, ctx, key) = strings_fixture("replace-selected");
-        app.search.find.strings.as_mut().unwrap().selected_rows = true;
+        app.search.find.query.strings.as_mut().unwrap().selected_rows = true;
         app.search.find.replacement = "aa".into();
         app.replace_find_matches(true, &ctx);
         assert!(app.model.status.text().contains("Press Find"));
@@ -1831,7 +1831,7 @@ mod tests {
         // Stopping at every chance: too large for a frame, on any machine.
         app.search.find.tuning.slice = Some(std::time::Duration::ZERO);
         app.open_find();
-        app.search.find.query = "0".into();
+        app.search.find.query.text = "0".into();
         app.set_find_mode(true, &ctx);
 
         app.run_replace_find(&ctx);
@@ -1856,18 +1856,18 @@ mod tests {
     fn switching_modes_restores_targets_but_keeps_current_scope() {
         let mut app = Baboon::for_test();
         let ctx = egui::Context::default();
-        let original = app.search.find.look_in;
-        app.search.find.within = FindWithin::AllTags;
+        let original = app.search.find.query.look_in;
+        app.search.find.query.within = FindWithin::AllTags;
         app.set_find_mode(true, &ctx);
-        assert_eq!(app.search.find.within, FindWithin::CurrentTag);
+        assert_eq!(app.search.find.query.within, FindWithin::CurrentTag);
         assert!(
-            !app.search.find.look_in.field_names
-                && app.search.find.look_in.field_values
-                && !app.search.find.look_in.blocks
+            !app.search.find.query.look_in.field_names
+                && app.search.find.query.look_in.field_values
+                && !app.search.find.query.look_in.blocks
         );
         app.set_find_mode(false, &ctx);
-        assert_eq!(app.search.find.within, FindWithin::CurrentTag);
-        assert_eq!(app.search.find.look_in, original);
+        assert_eq!(app.search.find.query.within, FindWithin::CurrentTag);
+        assert_eq!(app.search.find.query.look_in, original);
     }
 
     #[test]
@@ -1883,7 +1883,7 @@ mod tests {
         ctx.set_global_style(crate::app::ui_kit::foundation_style());
         ctx.set_fonts(crate::app::ui_kit::foundation_fonts());
         app.open_find();
-        app.search.find.query = "17".into();
+        app.search.find.query.text = "17".into();
         app.set_find_mode(true, &ctx);
         app.search.find.replacement = "18".into();
         app.run_replace_find(&ctx);
@@ -1914,7 +1914,7 @@ mod tests {
         let (mut app, _fixture, ctx, key) = strings_fixture("replace-filtered-string-pane");
         ctx.set_global_style(crate::app::ui_kit::foundation_style());
         ctx.set_fonts(crate::app::ui_kit::foundation_fonts());
-        app.search.find.query = "a a".into();
+        app.search.find.query.text = "a a".into();
         app.search.find.replacement = "gone".into();
         app.run_replace_find(&ctx);
         app.search.find.filter_results = true;
@@ -1981,8 +1981,8 @@ mod tests {
         fixture.open(&mut app, "b.damage_effect");
         let ctx = egui::Context::default();
         app.open_find();
-        app.search.find.within = FindWithin::OpenTags;
-        app.search.find.query = "17".into();
+        app.search.find.query.within = FindWithin::OpenTags;
+        app.search.find.query.text = "17".into();
         app.set_find_mode(true, &ctx);
         app.search.find.replacement = "18".into();
         app.run_replace_find(&ctx);
@@ -2021,8 +2021,8 @@ mod tests {
         fixture.open(&mut app, "b.damage_effect");
         let ctx = egui::Context::default();
         app.open_find();
-        app.search.find.within = FindWithin::OpenTags;
-        app.search.find.query = "17".into();
+        app.search.find.query.within = FindWithin::OpenTags;
+        app.search.find.query.text = "17".into();
         app.set_find_mode(true, &ctx);
         app.search.find.replacement = "18".into();
         app.run_replace_find(&ctx);
@@ -2072,8 +2072,8 @@ mod tests {
     fn undoing_string_id_replacement_preserves_captured_row_identity() {
         let (mut app, _fixture, ctx, key) = strings_fixture("replace-id-filter-history");
         ctx.set_fonts(crate::app::ui_kit::foundation_fonts());
-        app.search.find.query = "first".into();
-        let options = app.search.find.strings.as_mut().unwrap();
+        app.search.find.query.text = "first".into();
+        let options = app.search.find.query.strings.as_mut().unwrap();
         options.ids = true;
         options.text = false;
         app.search.find.replacement = "renamed".into();
@@ -2157,7 +2157,7 @@ mod tests {
     fn switching_from_selected_rows_find_reuses_the_executed_capture() {
         let (mut app, _fixture, ctx, key) = strings_fixture("replace-carry-selected");
         app.set_find_mode(false, &ctx);
-        app.search.find.strings.as_mut().unwrap().selected_rows = true;
+        app.search.find.query.strings.as_mut().unwrap().selected_rows = true;
         app.run_selected_string_find(&ctx);
         app.search.find.active = Some(1);
         let hits = app.search.find.occurrences.clone();
@@ -2177,9 +2177,9 @@ mod tests {
         let (mut app, _fixture, ctx, _key) = strings_fixture("replace-carry-all-tags");
         app.set_find_mode(false, &ctx);
         assert!(!app.search.find.occurrences.is_empty());
-        app.search.find.within = FindWithin::AllTags;
+        app.search.find.query.within = FindWithin::AllTags;
         app.set_find_mode(true, &ctx);
-        assert_eq!(app.search.find.within, FindWithin::CurrentTag);
+        assert_eq!(app.search.find.query.within, FindWithin::CurrentTag);
         assert!(app.search.find.occurrences.is_empty());
         assert!(app.search.find.replace_needs_refresh());
     }
@@ -2195,7 +2195,7 @@ mod tests {
         let key = fixture.open(&mut app, "a.damage_effect");
         let ctx = egui::Context::default();
         app.open_find();
-        app.search.find.query = "17".into();
+        app.search.find.query.text = "17".into();
         app.refresh_find(&ctx);
         let hits = app.search.find.occurrences.clone();
         assert_eq!(hits.len(), 1);
@@ -2302,8 +2302,8 @@ mod tests {
         let b = fixture.open(&mut app, "b.damage_effect");
         let ctx = egui::Context::default();
         app.open_find();
-        app.search.find.within = FindWithin::OpenTags;
-        app.search.find.query = "17".into();
+        app.search.find.query.within = FindWithin::OpenTags;
+        app.search.find.query.text = "17".into();
         app.set_find_mode(true, &ctx);
         app.search.find.replacement = "18".into();
         assert!(app.search.find.occurrences.is_empty(), "Open Tags Replace waits for Find");

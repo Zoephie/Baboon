@@ -219,7 +219,7 @@ impl Baboon {
                 }
                 let clipboard_error = if active.is_some() { consume_cut(ctx, &data).err() } else { None };
                 super::super::string_list::select_pasted_rows(ctx, &command.request.scope, &command.document.key, plan.selected);
-                if !self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows)
+                if !self.search.find.query.strings.as_ref().is_some_and(|options| options.selected_rows)
                     && self.search.find.string_context.as_ref().is_some_and(|context| context.kit == command.document.kit && context.tag_key == command.document.key) { self.search.find.filter_results = false; }
                 let kind = if unsupported.is_empty() && missing.is_empty() { StatusKind::Info } else { StatusKind::Warning };
                 self.model.set_status(Status::new(kind, pasted_rows_status(&unsupported, &missing)));

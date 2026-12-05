@@ -83,14 +83,14 @@ impl Baboon {
         }).filter(|context| context.editor_active);
         let strings = context.as_ref().map(|context| {
             let same_tag = self.search.find.string_context.as_ref().is_some_and(|previous| previous.kit == context.kit && previous.tag_key == context.tag_key);
-            let mut options = if same_tag { self.search.find.strings.clone().unwrap_or_default() } else { StringFindOptions::default() };
+            let mut options = if same_tag { self.search.find.query.strings.clone().unwrap_or_default() } else { StringFindOptions::default() };
             if !context.has_ids { options.ids = false; }
             if let StringFindLanguage::Language(index) = options.language && index >= context.languages.len() {
                 options.language = StringFindLanguage::Current;
             }
             options
         });
-        if self.search.find.strings != strings || self.search.find.string_context.as_ref().map(|c| (&c.tag_key, c.kit)) != context.as_ref().map(|c| (&c.tag_key, c.kit)) {
+        if self.search.find.query.strings != strings || self.search.find.string_context.as_ref().map(|c| (&c.tag_key, c.kit)) != context.as_ref().map(|c| (&c.tag_key, c.kit)) {
             self.search.find.results_key = None;
             self.search.find.selection_run = None;
             self.search.find.active = None;
@@ -100,8 +100,8 @@ impl Baboon {
             self.search.find.searching = false;
             self.search.pending_find_jump = None;
         }
-        if strings.is_some() { self.search.find.within = FindWithin::CurrentTag; }
-        self.search.find.strings = strings;
+        if strings.is_some() { self.search.find.query.within = FindWithin::CurrentTag; }
+        self.search.find.query.strings = strings;
         self.search.find.string_context = context;
         self.open_find();
     }
@@ -156,12 +156,12 @@ impl Baboon {
             SearchCommand::FindRunSelection => {
                 if self.search.find.replace_mode {
                     self.run_replace_find(ctx);
-                } else if self.search.find.within == FindWithin::AllTags && self.search.find.strings.is_none() {
+                } else if self.search.find.query.within == FindWithin::AllTags && self.search.find.query.strings.is_none() {
                     self.search.find.all_requested = true;
                     self.search.find.all_signature = None;
                     self.search.find.results_key = None;
                     self.refresh_find(ctx);
-                } else if self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows) {
+                } else if self.search.find.query.strings.as_ref().is_some_and(|options| options.selected_rows) {
                     self.run_selected_string_find(ctx);
                 } else {
                     self.search.find.results_key = None;
@@ -181,7 +181,7 @@ impl Baboon {
                 if let Some(index) = self.model.kit_index(kit) {
                     self.focus_kit(index);
                     self.model.kits[index].selected_key = Some(key);
-                    self.search.find.within = FindWithin::CurrentTag;
+                    self.search.find.query.within = FindWithin::CurrentTag;
                     self.open_find_in_context(ctx);
                 }
             }
