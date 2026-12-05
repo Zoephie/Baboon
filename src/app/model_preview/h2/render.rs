@@ -97,8 +97,8 @@ impl Dx9Game for H2Game {
         unsafe {
             super::lighting::draw_h2_point_lights(cx.core, cx.gl, cx.frame, cx.slot, order);
             let h2 = self.slots.of(cx.slot, cx.core.slot_uploads(cx.slot));
-            let gels = h2.gels(cx.gl, cx.frame).to_vec();
-            super::lighting::draw_h2_gel_lights(cx.core, cx.gl, cx.frame, cx.slot, order, &gels);
+            let gels = h2.gels(cx.gl, cx.frame);
+            super::lighting::draw_h2_gel_lights(cx.core, cx.gl, cx.frame, cx.slot, order, gels);
         }
     }
 
