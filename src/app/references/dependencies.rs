@@ -524,37 +524,109 @@ fn visit_tag_references(
     path_prefix: Option<&str>,
     visit: &mut impl FnMut(Option<String>, u32, String),
 ) {
-    for field in tag_struct.fields() {
-        let field_path = path_prefix.map(|prefix| append_field_path_for(prefix, &field));
-        match field.value() {
-            Some(TagFieldData::TagReference(reference)) => {
-                let Some((group_tag, rel_path)) = reference.group_tag_and_name else {
-                    continue;
-                };
-                let rel_path = sanitize_ref_path(&rel_path);
-                if rel_path.is_empty() || rel_path.eq_ignore_ascii_case("none") {
-                    continue;
-                }
-                visit(field_path, group_tag, rel_path);
-                continue;
-            }
-            Some(_) => continue,
-            None => {}
-        }
-        if let Some(nested) = struct_or_resource(&field) {
-            visit_tag_references(nested, field_path.as_deref(), visit);
-        } else if let Some(block) = field.as_block() {
-            for (index, element) in block.iter().enumerate() {
-                let element_path = field_path.as_ref().map(|path| format!("{path}[{index}]"));
-                visit_tag_references(element, element_path.as_deref(), visit);
-            }
-        } else if let Some(array) = field.as_array() {
-            for (index, element) in array.iter().enumerate() {
-                let element_path = field_path.as_ref().map(|path| format!("{path}[{index}]"));
-                visit_tag_references(element, element_path.as_deref(), visit);
+    let mut path = path_prefix.map(str::to_owned);
+    let _ = visit_fields(tag_struct, path.as_mut().map(|path| (path, FieldSegment::Positional)), &mut |field, field_path| {
+        if let Some(TagFieldData::TagReference(reference)) = field.value()
+            && let Some((group_tag, rel_path)) = reference.group_tag_and_name
+        {
+            let rel_path = sanitize_ref_path(&rel_path);
+            if !rel_path.is_empty() && !rel_path.eq_ignore_ascii_case("none") {
+                visit(field_path.map(str::to_owned), group_tag, rel_path);
             }
         }
+        std::ops::ControlFlow::Continue(())
+    });
+}
+
+/// How [`visit_fields`] writes each field's segment of the path it builds.
+#[derive(Clone, Copy)]
+pub(in crate::app) enum FieldSegment {
+    /// `clean name#ordinal`, as the editor and every edit address a field
+    /// (`append_field_path_for`).
+    Positional,
+    /// The clean name alone, as a breadcrumb reads.
+    Clean,
+}
+
+/// Visit every field under `tag_struct` that holds a value, in the editor's
+/// order: nested structs and exploded resources inline, blocks and arrays
+/// element by element. `path`, when given, is the path of `tag_struct` and is
+/// grown in place for each field (`name/child`, `block[2]/child`), so a walk
+/// that names no field builds no path. `visit` gets each field and its path,
+/// and stops the walk by breaking. A malformed tag can't recurse without end:
+/// the walk goes no deeper than real tags nest by far.
+pub(in crate::app) fn visit_fields<'a>(
+    tag_struct: TagStruct<'a>,
+    mut path: Option<(&mut String, FieldSegment)>,
+    visit: &mut impl FnMut(&blam_tags::TagField<'a>, Option<&str>) -> std::ops::ControlFlow<()>,
+) -> std::ops::ControlFlow<()> {
+    visit_fields_at(tag_struct, &mut path, 0, visit)
+}
+
+fn visit_fields_at<'a>(
+    tag_struct: TagStruct<'a>,
+    path: &mut Option<(&mut String, FieldSegment)>,
+    depth: usize,
+    visit: &mut impl FnMut(&blam_tags::TagField<'a>, Option<&str>) -> std::ops::ControlFlow<()>,
+) -> std::ops::ControlFlow<()> {
+    use std::fmt::Write as _;
+    const MAX_DEPTH: usize = 256;
+    if depth > MAX_DEPTH {
+        return std::ops::ControlFlow::Continue(());
     }
+    for field in tag_struct.fields() {
+        let parent_len = path.as_ref().map(|(path, _)| path.len());
+        if let Some((path, segment)) = path.as_mut() {
+            if !path.is_empty() {
+                path.push('/');
+            }
+            match segment {
+                FieldSegment::Positional => {
+                    let _ = write!(path, "{}#{}", field.clean_name(), field.ordinal());
+                }
+                FieldSegment::Clean => path.push_str(&clean_field_name(field.name())),
+            }
+        }
+        let flow = if let Some(nested) = struct_or_resource(&field) {
+            visit_fields_at(nested, path, depth + 1, visit)
+        } else if let Some(block) = field.as_block() {
+            visit_elements(block.len(), |index| block.element(index), path, depth, visit)
+        } else if let Some(array) = field.as_array() {
+            visit_elements(array.len(), |index| array.element(index), path, depth, visit)
+        } else {
+            visit(&field, path.as_ref().map(|(path, _)| path.as_str()))
+        };
+        if let (Some((path, _)), Some(len)) = (path.as_mut(), parent_len) {
+            path.truncate(len);
+        }
+        flow?;
+    }
+    std::ops::ControlFlow::Continue(())
+}
+
+/// [`visit_fields_at`] over a block's or an array's elements, each at
+/// `path[index]`.
+fn visit_elements<'a>(
+    len: usize,
+    element: impl Fn(usize) -> Option<TagStruct<'a>>,
+    path: &mut Option<(&mut String, FieldSegment)>,
+    depth: usize,
+    visit: &mut impl FnMut(&blam_tags::TagField<'a>, Option<&str>) -> std::ops::ControlFlow<()>,
+) -> std::ops::ControlFlow<()> {
+    use std::fmt::Write as _;
+    for index in 0..len {
+        let Some(child) = element(index) else { continue };
+        let parent_len = path.as_ref().map(|(path, _)| path.len());
+        if let Some((path, _)) = path.as_mut() {
+            let _ = write!(path, "[{index}]");
+        }
+        let flow = visit_fields_at(child, path, depth + 1, visit);
+        if let (Some((path, _)), Some(len)) = (path.as_mut(), parent_len) {
+            path.truncate(len);
+        }
+        flow?;
+    }
+    std::ops::ControlFlow::Continue(())
 }
 
 /// The struct a field holds: a nested struct, or an exploded pageable

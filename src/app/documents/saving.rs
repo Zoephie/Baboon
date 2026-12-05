@@ -679,7 +679,7 @@ impl Baboon {
         let kit = &mut self.model.kits[self.model.active];
         let blob = kit.parsed_tags.get(&entry.key).map(|doc| {
             let mut blob = String::new();
-            crate::app::search::collect_searchable_text(&doc.tag.root(), &mut blob, 0);
+            crate::app::search::collect_searchable_text(&doc.tag.root(), &mut blob);
             blob
         });
         match blob {

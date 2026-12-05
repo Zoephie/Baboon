@@ -8,7 +8,6 @@ use crate::app::shell::{
 };
 use crate::app::kits::{KitId, KitStamp, TerminalLineEntry};
 use crate::app::search::QueryResultsWindow;
-use crate::core::document::value::append_field_path_for;
 use crate::app::editor::{
     OpenTagRequest, clean_field_name, field_jump_target_id, format_reference_path,
     is_inherited_parent_name, jump_target_id, parent_block_path, sanitize_ref_path,
