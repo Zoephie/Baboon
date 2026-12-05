@@ -237,7 +237,7 @@ impl Dialog for StringTransferWindow {
                         match &self.paths {
                             Some((cached, paths)) if *cached == key => paths.clone(),
                             _ => {
-                                let paths = transfer_paths(&list, self.language, &self.stem, &self.relative, &key.path, layout.as_ref(), game, key.options);
+                                let paths = transfer_paths(&list, self.language, TransferTag { stem: &self.stem, relative: &self.relative }, &key.path, layout.as_ref(), game, key.options);
                                 self.paths = Some((key, paths.clone()));
                                 paths
                             }

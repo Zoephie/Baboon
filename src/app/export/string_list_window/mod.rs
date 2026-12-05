@@ -149,7 +149,7 @@ impl Baboon {
         let stem = tag_file_stem(&entry);
         let relative = PathBuf::from(entry.display_path.replace('\\', "/")).with_extension("");
         let layout = self.model.kit_layout_for(index);
-        let paths = transfer_paths(&list, language, &stem, &relative, path, layout.as_ref(), game, options)?;
+        let paths = transfer_paths(&list, language, TransferTag { stem: &stem, relative: &relative }, path, layout.as_ref(), game, options)?;
         if !import {
             let files = if options.format == StringFormat::Csv {
                 write_file(&paths[0].1, &export_csv(&list, language, &syntax)?)?;
