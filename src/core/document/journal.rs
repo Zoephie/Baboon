@@ -311,12 +311,14 @@ fn push_capped_into(
     stack.push(snapshot);
     // Always keep the newest entry, even on its own over budget: dropping it
     // would mean an edit that cannot be undone at all.
-    let mut evicted = None;
-    while stack.len() > 1
-        && (stack.len() > limit || stack.iter().map(|s| s.bytes.len()).sum::<usize>() > byte_limit)
-    {
-        evicted = Some(stack.remove(0).id);
+    let mut total: usize = stack.iter().map(|s| s.bytes.len()).sum();
+    let mut dropped = 0;
+    while stack.len() - dropped > 1 && (stack.len() - dropped > limit || total > byte_limit) {
+        total -= stack[dropped].bytes.len();
+        dropped += 1;
     }
+    let evicted = dropped.checked_sub(1).map(|newest| stack[newest].id);
+    stack.drain(..dropped);
     evicted
 }
 

@@ -56,25 +56,49 @@ pub(crate) struct DeferredOps {
 }
 
 impl DeferredOps {
+    // Both destructure without `..`, so a new kind of op fails to compile
+    // until each says whether it counts.
     pub(crate) fn is_empty(&self) -> bool {
-        self.pending.is_empty()
-            && self.block_ops.is_empty()
-            && self.shader_ops.is_empty()
-            && self.shader_param_ops.is_empty()
-            && self.h2_shader_param_ops.is_empty()
-            && self.model_variant_ops.is_empty()
-            && self.function_data_ops.is_empty()
-            && self.string_list_ops.is_empty()
+        let Self {
+            pending,
+            block_ops,
+            index_targets: _,
+            shader_ops,
+            shader_param_ops,
+            h2_shader_param_ops,
+            model_variant_ops,
+            function_data_ops,
+            string_list_ops,
+        } = self;
+        pending.is_empty()
+            && block_ops.is_empty()
+            && shader_ops.is_empty()
+            && shader_param_ops.is_empty()
+            && h2_shader_param_ops.is_empty()
+            && model_variant_ops.is_empty()
+            && function_data_ops.is_empty()
+            && string_list_ops.is_empty()
     }
 
     /// Whether these ops can move fields, not just change their values.
     fn change_layout(&self) -> bool {
-        !(self.block_ops.is_empty()
-            && self.shader_ops.is_empty()
-            && self.shader_param_ops.is_empty()
-            && self.h2_shader_param_ops.is_empty()
-            && self.model_variant_ops.is_empty()
-            && self.string_list_ops.is_empty())
+        let Self {
+            pending: _,
+            block_ops,
+            index_targets: _,
+            shader_ops,
+            shader_param_ops,
+            h2_shader_param_ops,
+            model_variant_ops,
+            function_data_ops: _,
+            string_list_ops,
+        } = self;
+        !(block_ops.is_empty()
+            && shader_ops.is_empty()
+            && shader_param_ops.is_empty()
+            && h2_shader_param_ops.is_empty()
+            && model_variant_ops.is_empty()
+            && string_list_ops.is_empty())
     }
 }
 

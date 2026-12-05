@@ -81,16 +81,32 @@ pub(crate) struct TagDocument {
     /// field path with element indices in it, which point somewhere else
     /// once this moves.
     layout_revision: u64,
-    /// The journal's top step when the document last matched its file:
-    /// `Some(None)` for an empty stack, `None` when no state is known to
-    /// match. An undo or redo landing back on it means the document is as
-    /// saved again.
-    saved_at: Option<Option<u64>>,
+    /// The journal's top step when the document last matched its file. An
+    /// undo or redo landing back on it means the document is as saved again.
+    saved_at: SavedAt,
     /// The loose file this document was read from or last saved to, as it
     /// was then. `None` when there is no such file, or it is not known (a
     /// container tag, a new tag, a reimported bitmap): those are not checked
     /// for changes on disk.
     pub(crate) disk: Option<DiskStamp>,
+}
+
+/// Where the journal stood when a document last matched its file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SavedAt {
+    /// No state is known to match the file.
+    Unknown,
+    /// The journal's stacks were empty.
+    EmptyStack,
+    /// This step was on top of the undo stack.
+    Step(u64),
+}
+
+impl SavedAt {
+    /// The journal's top step, from [`EditJournal::top_id`].
+    fn top(top: Option<u64>) -> Self {
+        top.map_or(Self::EmptyStack, Self::Step)
+    }
 }
 
 fn next_document_id() -> u64 {
@@ -106,7 +122,7 @@ impl TagDocument {
             dirty: Dirty::default(),
             journal: EditJournal::default(),
             layout_revision: 0,
-            saved_at: Some(None),
+            saved_at: SavedAt::EmptyStack,
             disk: None,
         }
     }
@@ -124,7 +140,7 @@ impl TagDocument {
             dirty,
             journal: EditJournal::default(),
             layout_revision: 0,
-            saved_at: None,
+            saved_at: SavedAt::Unknown,
             disk: None,
         }
     }
@@ -153,14 +169,14 @@ impl TagDocument {
     pub(crate) fn mark_saved(&mut self) {
         self.dirty.clear();
         self.journal.end_edit_window();
-        self.saved_at = Some(self.journal.top_id());
+        self.saved_at = SavedAt::top(self.journal.top_id());
     }
 
     /// After an undo or redo restored the document: if it is back at the
     /// step it was saved at, it holds nothing unsaved. Undoing back to the
     /// saved state used to leave the tag marked modified.
     pub(crate) fn settle_after_step(&mut self) {
-        if self.saved_at == Some(self.journal.top_id()) {
+        if self.saved_at == SavedAt::top(self.journal.top_id()) {
             self.dirty.clear();
         }
     }
@@ -168,6 +184,10 @@ impl TagDocument {
     /// After the journal's history was replaced (a recovered session): a
     /// clean document matches its file where the history now stands.
     pub(crate) fn note_history_replaced(&mut self) {
-        self.saved_at = (!self.dirty.is_set()).then(|| self.journal.top_id());
+        self.saved_at = if self.dirty.is_set() {
+            SavedAt::Unknown
+        } else {
+            SavedAt::top(self.journal.top_id())
+        };
     }
 }
