@@ -53,9 +53,10 @@ impl ValueComboBox {
         self
     }
 
-    /// Muted text at the right, before the arrow.
-    pub(in crate::app) fn selected_note(mut self, note: &str) -> Self {
-        note.clone_into(&mut self.note);
+    /// Muted text at the right, before the arrow. An owned `String` is
+    /// moved in, not copied.
+    pub(in crate::app) fn selected_note(mut self, note: impl Into<String>) -> Self {
+        self.note = note.into();
         self
     }
 

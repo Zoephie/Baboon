@@ -322,7 +322,7 @@ fn kit_box(
         crate::app::ui_kit::ValueComboBox::from_id_salt(id)
             .selected_image(icon)
             .selected_text(chosen.map_or("Choose a kit".to_owned(), |(name, _)| name.to_owned()))
-            .selected_note(&game_name(game))
+            .selected_note(game_name(game))
             .width(ui.available_width())
             .truncate()
             .show_ui(ui, |ui| {
