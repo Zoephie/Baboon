@@ -8,7 +8,7 @@ pub(in crate::app) fn tag_reference_catalog_for_source(
     source: &LoadedSourceData,
     expert_mode: bool,
 ) -> Option<TagReferenceCatalog<'_>> {
-    matches!(&source.source, TagSource::IoStoreContainerSet { .. }).then_some(TagReferenceCatalog {
+    source.source.is_container_set().then_some(TagReferenceCatalog {
         entries: &source.entries,
         revision: source.entries.revision(),
         group_tree: &source.group_tree,

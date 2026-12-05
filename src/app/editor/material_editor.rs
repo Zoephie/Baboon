@@ -778,14 +778,8 @@ fn draw_shader_reference_row(
                     edit.buffers = &mut view.edit_buffers;
                     edit.group_tag = kit.entry_for_key(key).map_or(0, |entry| entry.group_tag);
                     edit.game = source.and_then(|source| source.game);
-                    edit.definitions_root = source.and_then(|source| match &source.source {
-                        TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()),
-                        _ => None,
-                    });
-                    edit.tags_root = source.and_then(|source| match &source.source {
-                        TagSource::LooseFolder { root, .. } => Some(root.as_path()),
-                        _ => None,
-                    });
+                    edit.definitions_root = source.and_then(|source| source.source.definitions_root());
+                    edit.tags_root = source.and_then(|source| source.source.loose_root());
                     edit.names = Some(&kit.names);
                     edit.tag_reference_catalog = source
                         .and_then(|source| tag_reference_catalog_for_source(source, cx.model.prefs.expert_mode));

@@ -56,10 +56,7 @@ impl Baboon {
         if !ops.block_ops.is_empty() {
             let kit = &self.model.kits[kit_index];
             let source = kit.source.as_ref();
-            let root = source.and_then(|source| match &source.source {
-                TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()),
-                _ => None,
-            });
+            let root = source.and_then(|source| source.source.definitions_root());
             let halo5 = kit.parsed_tags.get(tag_key)?.tag.is_halo5();
             ops.index_targets = Some(crate::core::index_targets::load(root, source.and_then(|source| source.game), halo5));
         }

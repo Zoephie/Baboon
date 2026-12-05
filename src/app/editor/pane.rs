@@ -494,10 +494,7 @@ pub(in crate::app) fn draw_tag_body(
     // to load, every block-index field falls back to a number and the tag's
     // structure is locked from the first field on, with the reason shown once.
     let (index_targets, structure_locked) = match crate::core::index_targets::load(
-        source.and_then(|source| match &source.source {
-            TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()),
-            _ => None,
-        }),
+        source.and_then(|source| source.source.definitions_root()),
         source.and_then(|source| source.game),
         doc.tag.is_halo5(),
     ) {
@@ -522,10 +519,7 @@ pub(in crate::app) fn draw_tag_body(
             _ => None,
         }),
         names: Some(names),
-        tags_root: source.and_then(|source| match &source.source {
-            TagSource::LooseFolder { root, .. } => Some(root.as_path()),
-            _ => None,
-        }),
+        tags_root: source.and_then(|source| source.source.loose_root()),
         kit_layout: kit_layout.as_ref(),
         bitmap_hover_entries: source.map(LoadedSourceData::full_entry_set),
         tag_reference_catalog: source
@@ -801,10 +795,7 @@ pub(in crate::app) fn draw_tag_body(
         });
     }
     if let Some(popup) = grid_function_popup.or(function_request) {
-        let definitions_root = source.and_then(|source| match &source.source {
-            TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()),
-            _ => None,
-        });
+        let definitions_root = source.and_then(|source| source.source.definitions_root());
         let inputs = fields::string_editors::string_editors(definitions_root, source.and_then(|source| source.game))
             .and_then(|editors| editors.built_in_function_menu());
         let popup = popup.with_function_inputs(inputs);
@@ -910,10 +901,7 @@ fn pane_has_focus(ui: &Ui) -> bool {
 /// The definitions a kit's tags are compared with: a loose kit's own, else
 /// the bundled ones.
 fn layout_definitions_root(kit: &Kit) -> Option<&Path> {
-    Some(match &kit.source.as_ref()?.source {
-        TagSource::LooseFolder { definitions_root, .. } => definitions_root.as_path(),
-        _ => crate::core::bundled::definitions_root(),
-    })
+    Some(kit.source.as_ref()?.source.definitions_root().unwrap_or_else(|| crate::core::bundled::definitions_root()))
 }
 
 /// How the open tag's layout differs from its game's definitions, if it does.
