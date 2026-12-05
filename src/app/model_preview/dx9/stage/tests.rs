@@ -4,55 +4,19 @@ use crate::app::model_preview::harness::kit::kit_root;
 use crate::core::game::GameId;
 use crate::core::shader_translate::h2::{PixelShaderOptions, translate};
 
-const STAGES: [Dx9VertexStage; 47] = [
-    Dx9VertexStage::CeActiveCamo,
-    Dx9VertexStage::CePlasma,
-    Dx9VertexStage::CeGlassLit,
-    Dx9VertexStage::CeGlassFlat,
-    Dx9VertexStage::CeMeter,
-    Dx9VertexStage::CeWaterOpacity,
-    Dx9VertexStage::CeModel,
-    Dx9VertexStage::CeTransparent,
-    Dx9VertexStage::CeTransparentReflection,
-    Dx9VertexStage::CeTransparentObject,
-    Dx9VertexStage::CeTransparentViewer,
-    Dx9VertexStage::CeTransparentScreen,
-    Dx9VertexStage::LightDiffuseTarget,
-    Dx9VertexStage::LightDiffuseDetail,
-    Dx9VertexStage::LightDiffuse,
-    Dx9VertexStage::LightGel,
-    Dx9VertexStage::LightGelTarget,
-    Dx9VertexStage::LightGelDetail,
-    Dx9VertexStage::LightSpecular,
-    Dx9VertexStage::LightFrustum,
-    Dx9VertexStage::LightFrustumTarget,
-    Dx9VertexStage::LightFrustumDetail,
-    Dx9VertexStage::Emissive,
-    Dx9VertexStage::Environment,
-    Dx9VertexStage::LightmapTarget,
-    Dx9VertexStage::LightmapTargetEye,
-    Dx9VertexStage::ActiveCamo,
-    Dx9VertexStage::ShadowCaster,
-    Dx9VertexStage::ShadowMask,
-    Dx9VertexStage::TextureCamera,
-    Dx9VertexStage::Water,
-    Dx9VertexStage::Hologram,
-    Dx9VertexStage::Prt,
-    Dx9VertexStage::PrtDetail,
-    Dx9VertexStage::LightmapEye,
-    Dx9VertexStage::LightmapEyeBlend,
-    Dx9VertexStage::Texaccum,
-    Dx9VertexStage::Lightmap,
-    Dx9VertexStage::LightmapEnv,
-    Dx9VertexStage::LightmapMark,
-    Dx9VertexStage::LightmapEnvStencil,
-    Dx9VertexStage::LightmapMarkStencil,
-    Dx9VertexStage::LightmapStencil,
-    Dx9VertexStage::Default,
-    Dx9VertexStage::Reflection,
-    Dx9VertexStage::Offset,
-    Dx9VertexStage::Bumped,
-];
+/// Every stage whose source the preview holds, from the one list that
+/// cannot miss a new one ([`Dx9VertexStage::PLAIN`]).
+const STAGES: [Dx9VertexStage; 47] = Dx9VertexStage::PLAIN;
+
+/// The list is every plain stage once: a new variant must be listed (or
+/// named as carrying its own source) before the crate builds, so it is
+/// never left out of the link tests below (WP14b-23).
+#[test]
+fn the_plain_stage_list_has_each_stage_once() {
+    let distinct: std::collections::HashSet<_> = STAGES.iter().collect();
+    assert_eq!(distinct.len(), STAGES.len());
+    assert!(STAGES.iter().all(|stage| stage.is_plain()));
+}
 
 /// Stages must link with what the translator produces, so a varying
 /// renamed on one side fails here rather than as a preview drawing nothing.
