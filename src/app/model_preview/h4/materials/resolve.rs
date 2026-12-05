@@ -31,7 +31,7 @@ pub(in crate::app::model_preview) struct H4ResolveCaches {
     pub(in crate::app::model_preview) hologram_post:
         Option<Result<Arc<super::submit::H4HologramPost>, Arc<str>>>,
     /// `globals`' `camo distortion texture`, read once.
-    pub(in crate::app::model_preview) camo_texture: Option<Option<String>>,
+    pub(in crate::app::model_preview) camo_texture: std::cell::OnceCell<Option<String>>,
 }
 
 /// A full-screen triangle for an explicit shader's pass, its texcoord running
@@ -430,7 +430,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
             let camo_texture = caches
                 .h4
                 .camo_texture
-                .get_or_insert_with(|| {
+                .get_or_init(|| {
                     super::super::super::h4::camo::H4Camo::read(reader)
                         .and_then(|camo| camo.texture)
                 })

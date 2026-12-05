@@ -128,7 +128,7 @@ pub(super) fn gen3_shield(
     reader: &TagReader,
     caches: &mut ResolveCaches,
 ) -> Option<Arc<Gen3Shield>> {
-    if let Some(found) = &caches.gen3_shield {
+    if let Some(found) = caches.gen3_shield.get() {
         return found.clone();
     }
     let settings = read_shield_settings(reader, "globals\\global_shield_impact_settings");
@@ -144,6 +144,6 @@ pub(super) fn gen3_shield(
             settings,
         }))
     });
-    caches.gen3_shield = Some(shield.clone());
+    caches.gen3_shield = std::cell::OnceCell::from(shield.clone());
     shield
 }

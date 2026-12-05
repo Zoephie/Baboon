@@ -35,7 +35,7 @@ pub(in crate::app::model_preview) struct H2ResolveCaches {
     pub(in crate::app::model_preview) templates: HashMap<String, Option<Arc<H2TemplateDefaults>>>,
     /// The kit's `global shader`, read at most once; see
     /// [`prepare_h2_camo_passes`].
-    pub(in crate::app::model_preview) camo_shader: Option<Option<Arc<TagFile>>>,
+    pub(in crate::app::model_preview) camo_shader: std::cell::OnceCell<Option<Arc<TagFile>>>,
     /// Decorator vertex stages, translated, by vertex shader and slot.
     pub(in crate::app::model_preview) decorator_stages: HashMap<(String, DecoratorSlot), Result<Arc<str>, String>>,
 }
@@ -210,7 +210,7 @@ fn prepare_h2_camo_passes(
     let shader = caches
         .h2
         .camo_shader
-        .get_or_insert_with(|| {
+        .get_or_init(|| {
             let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
             let root = globals.root();
             let path = root
