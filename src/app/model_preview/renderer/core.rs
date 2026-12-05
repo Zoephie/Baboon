@@ -580,7 +580,8 @@ impl RenderCore {
             gl.enable(glow::POLYGON_OFFSET_FILL);
             gl.polygon_offset(-1.0, -1.0);
             let draw = |core: &Self, wire: bool, color: Color32| {
-                core.draw_batches_in(gl, frame, &frame.highlight, wire, &|_, _| false, &[], Some(color));
+                let look = BatchColor { wire, fixed: Some(color) };
+                core.draw_batches_in(gl, frame, &frame.highlight, look, &|_, _| false, &[]);
             };
             gl.color_mask(false, false, false, false);
             gl.depth_func(glow::LESS);
@@ -851,21 +852,21 @@ impl RenderCore {
         replaced: &dyn Fn(&Self, usize) -> bool,
         materials: &[MaterialGlTextures],
     ) {
-        unsafe { self.draw_batches_in(gl, frame, batches, wire, replaced, materials, None) }
+        let look = BatchColor { wire, fixed: None };
+        unsafe { self.draw_batches_in(gl, frame, batches, look, replaced, materials) }
     }
 
-    /// [`Self::draw_batches`], every batch in `fixed` when given one.
-    #[allow(clippy::too_many_arguments)]
+    /// [`Self::draw_batches`], every batch in `look.fixed` when given one.
     unsafe fn draw_batches_in(
         &self,
         gl: &glow::Context,
         frame: &ModelGpuFrame,
         batches: &[usize],
-        wire: bool,
+        look: BatchColor,
         replaced: &dyn Fn(&Self, usize) -> bool,
         materials: &[MaterialGlTextures],
-        fixed: Option<Color32>,
     ) {
+        let BatchColor { wire, fixed } = look;
         for &batch_index in batches {
             let Some(batch) = frame.preview.batches.get(batch_index) else {
                 continue;
@@ -930,6 +931,15 @@ impl RenderCore {
             }
         }
     }
+}
+
+/// How [`RenderCore::draw_batches_in`] colours its batches: as the
+/// wireframe pass (flat, untextured) or not, and all in one `fixed` colour
+/// when given one.
+#[derive(Clone, Copy)]
+struct BatchColor {
+    wire: bool,
+    fixed: Option<Color32>,
 }
 
 /// How strongly collision and physics faces cover what is behind them.

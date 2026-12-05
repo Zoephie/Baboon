@@ -141,9 +141,7 @@ impl Gen3Game for H4Game {
         } else {
             let holograms = std::mem::take(&mut self.holograms);
             let picture = self.in_pane(cx.slot, |game| unsafe {
-                game.generate_holograms(
-                    cx.core, cx.state, cx.gl, cx.frame, cx.slot, &holograms, albedo, size,
-                )
+                game.generate_holograms(cx, &holograms, albedo, size)
             });
             self.holograms = holograms;
             picture
@@ -204,9 +202,7 @@ impl Gen3Game for H4Game {
             .take_if(|picture| layered_distance(2, picture.distance) > nearer_than)
         {
             self.in_pane(cx.slot, |game| unsafe {
-                game.composite_holograms(
-                    cx.core, cx.state, cx.gl, cx.frame, cx.slot, &picture, size,
-                )
+                game.composite_holograms(cx, &picture, size)
             })
         }
     }

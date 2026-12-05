@@ -1,5 +1,6 @@
 //! The hologram pass: the screen maps uploaded and the hologram drawn.
 
+use super::super::super::gen3::render::Gen3Cx;
 use super::super::super::{ModelGpuFrame, RenderCore, clip_position};
 use super::super::lighting::h4_frame_values;
 use super::screen::{
@@ -76,18 +77,16 @@ impl H4Game {
     /// `RenderHolograms`' generate pass, after the albedo (`c_player_view::render`
     /// X360 0x82A3B5F4): the holograms into their own surface, then its bloom
     /// and `final_combine_hologram`. `scene` holds the depth to test against.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::app::model_preview) unsafe fn generate_holograms(
         &mut self,
-        core: &mut RenderCore,
-        state: &mut Gen3State,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        slot: usize,
+        cx: &mut Gen3Cx<'_>,
         holograms: &[crate::app::model_preview::gen3::render::Gen3Batch],
         scene: glow::NativeFramebuffer,
         size: [i32; 2],
     ) -> Option<HologramPicture> {
+        let (gl, frame, slot) = (cx.gl, cx.frame, cx.slot);
+        let core: &mut RenderCore = cx.core;
+        let state: &mut Gen3State = cx.state;
         let (first, material) = holograms.first()?;
         let post = Arc::clone(material.h4()?.post()?);
         let owner = frame
@@ -294,18 +293,14 @@ impl H4Game {
                 ("ps_surface_sampler_texture", Some(color)),
                 ("ps_bloom_sampler_texture", bloom.or(core.black_flat)),
             ];
-            self.screen_pass(
-                core,
-                state,
-                gl,
-                frame,
-                &post,
-                &post.combine,
+            let pass = ScreenPass {
+                post: &post,
+                material: &post.combine,
                 owner,
-                &engine,
-                &textures,
-                size,
-            );
+                engine: &engine,
+                targets: &textures,
+            };
+            self.screen_pass(core, state, gl, frame, pass, size);
             gl.disable(glow::SCISSOR_TEST);
             gl.depth_mask(true);
             gl.enable(glow::DEPTH_TEST);
@@ -324,17 +319,15 @@ impl H4Game {
     /// the crop into the scene's light, premultiplied (blend mode 5), with no
     /// depth. Leaves the blend off, as it found it, and depth writes off for
     /// the caller's next draw to set.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::app::model_preview) unsafe fn composite_holograms(
         &mut self,
-        core: &mut RenderCore,
-        state: &mut Gen3State,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        slot: usize,
+        cx: &mut Gen3Cx<'_>,
         picture: &HologramPicture,
         size: [i32; 2],
     ) {
+        let (gl, frame, slot) = (cx.gl, cx.frame, cx.slot);
+        let core: &mut RenderCore = cx.core;
+        let state: &mut Gen3State = cx.state;
         let Some(combined) = self.pane.surfaces.as_ref().map(|holograms| holograms.combined) else {
             return;
         };
@@ -359,18 +352,14 @@ impl H4Game {
             ];
             let textures = [("source_samplerTexture", Some(combined))];
             let post = Arc::clone(&picture.post);
-            self.screen_pass(
-                core,
-                state,
-                gl,
-                frame,
-                &post,
-                &post.composite,
-                picture.owner,
-                &engine,
-                &textures,
-                size,
-            );
+            let screen = ScreenPass {
+                post: &post,
+                material: &post.composite,
+                owner: picture.owner,
+                engine: &engine,
+                targets: &textures,
+            };
+            self.screen_pass(core, state, gl, frame, screen, size);
             gl.disable(glow::BLEND);
             gl.disable(glow::SCISSOR_TEST);
             gl.enable(glow::DEPTH_TEST);
@@ -381,20 +370,22 @@ impl H4Game {
     /// One screen material's pass over the picture: the engine's values
     /// first, then the frame's, then the material's functions on `owner`'s
     /// values, then its bake.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::app::model_preview) unsafe fn screen_pass(
         &mut self,
         core: &mut RenderCore,
         state: &mut Gen3State,
         gl: &glow::Context,
         frame: &ModelGpuFrame,
-        post: &Arc<H4HologramPost>,
-        material: &H4ScreenMaterial,
-        owner: u8,
-        engine: &[(&str, Gen3Value)],
-        targets: &[(&str, Option<glow::NativeTexture>)],
+        screen: ScreenPass<'_>,
         size: [i32; 2],
     ) {
+        let ScreenPass {
+            post,
+            material,
+            owner,
+            engine,
+            targets,
+        } = screen;
         unsafe {
             let holograms = self.pane.surfaces.as_mut().expect("the hologram surfaces");
             if !uploaded_from(holograms.uploaded.as_ref().map(|(known, _)| known), post) {
@@ -473,6 +464,19 @@ impl H4Game {
             });
         }
     }
+}
+
+/// One screen material's pass of a hologram's post: the post, which of its
+/// materials (`combine` or `composite`), the object whose values its
+/// functions read (`owner`), and the engine's values and targets, which go
+/// before the frame's and the material's own.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct ScreenPass<'a> {
+    pub(in crate::app::model_preview) post: &'a Arc<H4HologramPost>,
+    pub(in crate::app::model_preview) material: &'a H4ScreenMaterial,
+    pub(in crate::app::model_preview) owner: u8,
+    pub(in crate::app::model_preview) engine: &'a [(&'a str, Gen3Value)],
+    pub(in crate::app::model_preview) targets: &'a [(&'a str, Option<glow::NativeTexture>)],
 }
 
 /// Whether the uploaded bitmaps are `post`'s: the same post, not one equal to

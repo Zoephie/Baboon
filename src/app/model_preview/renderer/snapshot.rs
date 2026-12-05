@@ -146,7 +146,12 @@ pub(in crate::app::model_preview) unsafe fn draw_snapshot_in_tiles(
             let on_screen = request.size.map(|side| ((side as f32 / request.scale).round() as i32).clamp(1, limit));
             let target = SceneTarget::new(gl, on_screen[0], on_screen[1], Texels::RGBA16F)?;
             renderer.core.held_bloom = false;
-            draw_on(gl, texture_of, renderer, request, &request.frame, &target, 0.0, WHOLE_PICTURE);
+            let onto = SnapshotTarget {
+                target: &target,
+                background: 0.0,
+                window: WHOLE_PICTURE,
+            };
+            draw_on(gl, texture_of, renderer, request, &request.frame, onto);
             target.delete(gl);
         }
         renderer.core.held_bloom = true;
@@ -270,7 +275,12 @@ unsafe fn draw_tile(
             }
         };
         for (target, background) in [(&black, 0.0), (&white, 1.0)] {
-            draw_on(gl, texture_of, renderer, request, &frame, target, background, window);
+            let onto = SnapshotTarget {
+                target,
+                background,
+                window,
+            };
+            draw_on(gl, texture_of, renderer, request, &frame, onto);
         }
         let image = matte(gl, &black, &white);
         black.delete(gl);
@@ -297,20 +307,31 @@ fn place_tile(rgba: &mut [u8], size: [i32; 2], tile: &SnapshotTile, image: &Snap
     }
 }
 
-/// `frame` on `background` (the same grey each channel) into `target`,
-/// without the grid or the Material Editor's hover, then the helpers over it,
-/// seen through `window` of the picture.
-#[allow(clippy::too_many_arguments)]
+/// Where [`draw_on`] draws: into `target`, on `background` (the same grey
+/// each channel), seen through `window` of the picture.
+#[derive(Clone, Copy)]
+struct SnapshotTarget<'a> {
+    target: &'a SceneTarget,
+    background: f32,
+    window: [f32; 4],
+}
+
+/// `frame` on `onto.background` into `onto.target`, without the grid or the
+/// Material Editor's hover, then the helpers over it, seen through
+/// `onto.window` of the picture.
 unsafe fn draw_on(
     gl: &glow::Context,
     texture_of: &TextureOf<'_>,
     renderer: &mut ModelGlRenderer,
     request: &SnapshotRequest,
     frame: &crate::app::model_preview::frame::ModelGpuFrame,
-    target: &SceneTarget,
-    background: f32,
-    window: [f32; 4],
+    onto: SnapshotTarget<'_>,
 ) {
+    let SnapshotTarget {
+        target,
+        background,
+        window,
+    } = onto;
     let [width, height] = target.size;
     let mut frame = frame.clone();
     frame.background = [background; 3];
@@ -508,7 +529,12 @@ pub(in crate::app::model_preview) unsafe fn draw_floats(
     unsafe {
         let target = SceneTarget::new(gl, size[0], size[1], Texels::RGBA16F).expect("a float target");
         renderer.core.held_bloom = held_bloom;
-        draw_on(gl, &|_| None, renderer, &request, frame, &target, background, WHOLE_PICTURE);
+        let onto = SnapshotTarget {
+            target: &target,
+            background,
+            window: WHOLE_PICTURE,
+        };
+        draw_on(gl, &|_| None, renderer, &request, frame, onto);
         renderer.core.held_bloom = false;
         let mut floats = vec![0f32; size[0] as usize * size[1] as usize * 4];
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));

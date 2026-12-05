@@ -135,18 +135,16 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
             // Faces the picture draws from both sides are picked from both.
             let two_sided: Vec<usize> =
                 batches.iter().copied().filter(|&batch| !frame.batch_culls_back(batch)).collect();
-            inspect::face_under_cached(
-                ui,
-                response.id.with("inspect"),
-                data.mesh_id,
-                &frame.preview,
-                &batches,
-                &camera,
-                skinning_rows,
+            let pick = inspect::FacePick {
+                preview: &frame.preview,
+                batches: &batches,
+                camera: &camera,
+                rows: skinning_rows,
                 pointer,
-                !frame.show_backfaces,
-                &two_sided,
-            )
+                cull_backs: !frame.show_backfaces,
+                two_sided: &two_sided,
+            };
+            inspect::face_under_cached(ui, response.id.with("inspect"), data.mesh_id, pick)
         });
     painter.add(egui::PaintCallback {
         rect,
