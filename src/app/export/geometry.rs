@@ -572,10 +572,12 @@ fn halo1_collision_jms(
             };
             append_halo1_collision_bsp(
                 &bsp,
-                node_index,
-                region_index,
-                &region_name,
-                &permutation_name,
+                BspPlacement {
+                    node_index,
+                    region_index,
+                    region_name: &region_name,
+                    permutation_name: &permutation_name,
+                },
                 &collision_materials,
                 skeleton,
                 skeleton_map.as_deref(),
@@ -586,18 +588,24 @@ fn halo1_collision_jms(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn append_halo1_collision_bsp(
-    bsp: &TagStruct<'_>,
+/// Where a Halo 1 collision BSP sits in the model: the node it moves with,
+/// and the region and permutation its surfaces belong to.
+struct BspPlacement<'a> {
     node_index: usize,
     region_index: i32,
-    region_name: &str,
-    permutation_name: &str,
+    region_name: &'a str,
+    permutation_name: &'a str,
+}
+
+fn append_halo1_collision_bsp(
+    bsp: &TagStruct<'_>,
+    placement: BspPlacement<'_>,
     collision_materials: &TagBlock<'_>,
     skeleton: Option<&[blam_tags::JmsNode]>,
     skeleton_map: Option<&[Option<usize>]>,
     out: &mut JmsFile,
 ) {
+    let BspPlacement { node_index, region_index, region_name, permutation_name } = placement;
     let Some(surfaces) = bsp.field("surfaces").and_then(|field| field.as_block()) else {
         return;
     };
