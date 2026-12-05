@@ -317,9 +317,7 @@ mod tests {
 
     /// Build a scratch folder of `.hsc` files under a unique name.
     fn scratch(tag: &str, files: &[(&str, &[u8])]) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("baboon_hsc_test_{tag}"));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::core::test_kits::unique_temp_dir(&format!("hsc-test-{tag}"));
         for (name, body) in files {
             fs::write(dir.join(name), body).unwrap();
         }
@@ -377,8 +375,7 @@ mod tests {
             );
         }
 
-        let out = std::env::temp_dir().join("baboon_hsc_test_out");
-        let _ = fs::remove_dir_all(&out);
+        let out = crate::core::test_kits::unique_temp_path("hsc-test-out");
         write_source_files(&tag, &out, "fixture").expect("extract");
 
         // Every .hsc must come back byte-identical to what went in.
@@ -414,18 +411,19 @@ mod tests {
     /// the schema-built fixture above; skips loudly when the corpus is absent.
     #[test]
     fn extract_then_import_round_trips_shipped_scenarios() {
-        let Ok(dir) = std::env::var("CE_SCENARIO_DIR") else {
-            eprintln!("skipping: set CE_SCENARIO_DIR to a folder of .scenario tags");
+        let dir = crate::core::test_kits::ce_scenarios();
+        if !dir.is_dir() {
+            eprintln!("skipping: set BLAM_TEST_CE_SCENARIOS to a folder of .scenario tags");
             return;
-        };
+        }
         let scenarios: Vec<PathBuf> = fs::read_dir(&dir)
-            .expect("CE_SCENARIO_DIR is readable")
+            .expect("BLAM_TEST_CE_SCENARIOS is readable")
             .filter_map(|entry| {
                 let path = entry.ok()?.path();
                 (path.extension()?.eq_ignore_ascii_case("scenario")).then_some(path)
             })
             .collect();
-        assert!(!scenarios.is_empty(), "no .scenario tags in {dir}");
+        assert!(!scenarios.is_empty(), "no .scenario tags in {}", dir.display());
 
         for path in &scenarios {
             let label = path.display().to_string();
@@ -435,11 +433,10 @@ mod tests {
                 continue;
             }
 
-            let out = std::env::temp_dir().join(format!(
-                "baboon_hsc_{}",
+            let out = crate::core::test_kits::unique_temp_path(&format!(
+                "hsc-{}",
                 path.file_stem().unwrap().to_string_lossy()
             ));
-            let _ = fs::remove_dir_all(&out);
             write_source_files(&tag, &out, &label).expect("extract");
             replace_scenario_scripts(&mut tag, &out).expect("import");
             let after = read_source_files(&tag).expect("still has source files");

@@ -299,11 +299,16 @@ pub(in crate::app) struct SavedProjectState {
     /// One digest over the whole history, so a save can skip it when nothing
     /// moved.
     pub(in crate::app) history: [u8; 32],
-    /// Every history row, `(identity, step id) → (is redo, position)`. A save
+    /// Every history row, `identity → step id → (is redo, position)`. A save
     /// writes the bytes of a step only when it is not already here, and moves
-    /// the rest by updating two integers.
-    pub(in crate::app) history_rows: HashMap<(String, u64), (bool, usize)>,
+    /// the rest by updating two integers. Keyed by identity first, so a lookup
+    /// borrows the identity rather than building a key per step.
+    pub(in crate::app) history_rows: HistoryRows,
 }
+
+/// [`SavedProjectState::history_rows`]: `identity → step id → (is redo,
+/// position)`.
+pub(in crate::app) type HistoryRows = HashMap<String, HashMap<u64, (bool, usize)>>;
 
 /// Which kind of `.baboon` is being written.
 ///
@@ -762,10 +767,16 @@ fn with_baboon_extension(path: PathBuf) -> PathBuf {
 /// the user named. Recovery files are an implementation detail of a workspace —
 /// they are not offered as a save target, and a session that recorded one back
 /// when the two were the same file must not be read as having a project open.
+///
+/// Baboon's names are the stem alone or the stem then `-` (a workspace's
+/// hash, and a set-aside copy's reason and time after that); a name that only
+/// starts with the stem, such as `campaign_evolved_recovery_backup.baboon`,
+/// is the user's, and restoring a session must not drop it.
 pub(in crate::app) fn is_campaign_recovery_file(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with(CAMPAIGN_RECOVERY_STEM))
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.strip_prefix(CAMPAIGN_RECOVERY_STEM))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
 }
 
 /// Bring the history tables in line with `snapshot`, writing only what is
@@ -807,18 +818,23 @@ fn write_history(
     // Only the rows: the whole of `digests()` also rebuilds the overlay map
     // and hashes the history again, neither of which this needs.
     let wanted = history_row_map(snapshot);
-    for (identity, step) in known.keys() {
-        if !wanted.contains_key(&(identity.clone(), *step)) {
-            transaction
-                .execute(
-                    "DELETE FROM history_steps WHERE identity = ?1 AND step = ?2",
-                    params![identity, *step as i64],
-                )
-                .map_err(failed)?;
+    for (identity, steps) in known {
+        for step in steps.keys() {
+            let kept = wanted
+                .get(identity.as_str())
+                .is_some_and(|wanted| wanted.contains_key(step));
+            if !kept {
+                transaction
+                    .execute(
+                        "DELETE FROM history_steps WHERE identity = ?1 AND step = ?2",
+                        params![identity, *step as i64],
+                    )
+                    .map_err(failed)?;
+            }
         }
     }
     for ((identity, id), (is_redo, position), step) in history_rows(snapshot) {
-        match known.get(&(identity.clone(), id)) {
+        match known.get(identity.as_str()).and_then(|steps| steps.get(&id)) {
             None => insert_history_step(transaction, identity, step, is_redo, position)?,
             Some(&place) if place == (is_redo, position) => {}
             Some(_) => {
@@ -858,10 +874,20 @@ fn history_rows(
 
 /// Where each step of `snapshot` sits, by `(identity, id)`: what
 /// [`SavedProjectState::history_rows`] records once it is written.
-fn history_row_map(snapshot: &CampaignProjectSnapshot) -> HashMap<(String, u64), (bool, usize)> {
-    history_rows(snapshot)
-        .map(|((identity, id), place, _)| ((identity.clone(), id), place))
-        .collect()
+fn history_row_map(snapshot: &CampaignProjectSnapshot) -> HistoryRows {
+    let mut rows = HistoryRows::new();
+    for ((identity, id), place, _) in history_rows(snapshot) {
+        // The identity is copied once, for its first step.
+        match rows.get_mut(identity.as_str()) {
+            Some(steps) => {
+                steps.insert(id, place);
+            }
+            None => {
+                rows.insert(identity.clone(), HashMap::from([(id, place)]));
+            }
+        }
+    }
+    rows
 }
 
 fn history_stack_name(is_redo: bool) -> &'static str {
@@ -1543,8 +1569,16 @@ pub(in crate::app) fn campaign_entry_project_parts_with(
         }
         _ => return None,
     };
-    let identity = format!("{:08x}:{logical_path}", entry.group_tag);
+    let identity = campaign_project_identity(entry.group_tag, &entry.display_path);
     Some((identity, logical_path, kind, package))
+}
+
+/// The identity a Campaign Evolved tag's overlay is filed under in its
+/// project: its group and logical path. Built from these two alone so a tag
+/// no longer in the source (deleted, or its container unmounted) can still
+/// be found.
+pub(in crate::app) fn campaign_project_identity(group_tag: u32, display_path: &str) -> String {
+    format!("{group_tag:08x}:{}", logical_path_from_display(display_path))
 }
 
 impl Baboon {
@@ -1932,10 +1966,33 @@ impl Baboon {
         }
     }
 
+    /// This kit's project as it stands, or why one tag of it would not
+    /// serialize. Saving, checkpoints and export take it whole or not at all;
+    /// autosave goes on without the failing tag (see
+    /// [`Self::capture_campaign_project_past_failures`]).
     pub(in crate::app) fn capture_campaign_project(
         &mut self,
         kit: usize,
         now: f64,
+    ) -> Result<Option<CampaignProjectSnapshot>, String> {
+        let mut failures = Vec::new();
+        let snapshot = self.capture_campaign_project_past_failures(kit, now, &mut failures)?;
+        if !failures.is_empty() {
+            return Err(failures.join("; "));
+        }
+        Ok(snapshot)
+    }
+
+    /// [`Self::capture_campaign_project`], going on past a document that
+    /// will not serialize: its overlay keeps the bytes it last captured, and
+    /// why it failed goes into `failures`. One bad tag used to stop every
+    /// other tag's edits reaching the recovery file, and each retry
+    /// serialized again every document it reached before the bad one.
+    pub(in crate::app) fn capture_campaign_project_past_failures(
+        &mut self,
+        kit: usize,
+        now: f64,
+        failures: &mut Vec<String>,
     ) -> Result<Option<CampaignProjectSnapshot>, String> {
         // This kit's source, not the active one: autosave runs for every kit.
         let Some(source) = self.model.kits[kit].source.as_ref() else {
@@ -1993,9 +2050,16 @@ impl Baboon {
                                 overlays.remove(&identity);
                             }
                             CampaignProjectTagKind::New => {
-                                let bytes = document.tag.write_to_bytes().map_err(|error| {
-                                    format!("Could not serialize {}: {error}", entry.display_path)
-                                })?;
+                                let bytes = match document.tag.write_to_bytes() {
+                                    Ok(bytes) => bytes,
+                                    Err(error) => {
+                                        failures.push(format!(
+                                            "Could not serialize {}: {error}",
+                                            entry.display_path
+                                        ));
+                                        continue;
+                                    }
+                                };
                                 overlays.insert(
                                     identity.clone(),
                                     CampaignProjectOverlay {
@@ -2025,14 +2089,20 @@ impl Baboon {
                 continue;
             };
             let revision = document.content_stamp();
-            now_captured.insert(key.clone(), revision);
             if captured.get(key) == Some(&revision) && overlays.contains_key(&identity) {
+                now_captured.insert(key.clone(), revision);
                 continue;
             }
-            let bytes = document
-                .tag
-                .write_to_bytes()
-                .map_err(|error| format!("Could not serialize {}: {error}", entry.display_path))?;
+            // Not recorded as captured until it is, so the next capture tries
+            // it again rather than carrying its stale overlay as current.
+            let bytes = match document.tag.write_to_bytes() {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    failures.push(format!("Could not serialize {}: {error}", entry.display_path));
+                    continue;
+                }
+            };
+            now_captured.insert(key.clone(), revision);
             overlays.insert(
                 identity.clone(),
                 CampaignProjectOverlay {
@@ -2453,7 +2523,17 @@ impl Baboon {
             return;
         }
         if due {
-            let snapshot = match self.capture_campaign_project(kit, now) {
+            let mut failures = Vec::new();
+            let captured = self.capture_campaign_project_past_failures(kit, now, &mut failures);
+            if !failures.is_empty() {
+                // The rest of the project is still stashed; this says which
+                // tag's latest edits are not.
+                self.model.status = format!(
+                    "Campaign project autosave left out a tag: {}",
+                    failures.join("; ")
+                );
+            }
+            let snapshot = match captured {
                 Ok(Some(snapshot)) => snapshot,
                 Ok(None) => return,
                 Err(error) => {
@@ -2913,6 +2993,8 @@ impl Baboon {
         let mut restored_revisions = HashMap::<String, (u64, u64)>::new();
         let mut missing = 0usize;
         let mut registered_new = Vec::<String>::new();
+        // New tags that cannot be placed at all, counted in `missing` here.
+        let mut unplaceable = HashSet::<String>::new();
 
         // Recreate new project tags first, including ones that are currently
         // closed but must remain part of future exports.
@@ -2932,9 +3014,17 @@ impl Baboon {
                 identity_to_key.insert(overlay.identity.clone(), existing.key);
                 continue;
             }
-            let OverlayAdoption::Ready(entry, tag) = self.model.new_overlay_entry(kit, &overlay) else {
-                missing += 1;
-                continue;
+            let (entry, tag) = match self.model.new_overlay_entry(kit, &overlay) {
+                OverlayAdoption::Ready(entry, tag) => (entry, tag),
+                OverlayAdoption::Failed(_) => {
+                    missing += 1;
+                    unplaceable.insert(overlay.identity.clone());
+                    continue;
+                }
+                OverlayAdoption::NotYet => {
+                    missing += 1;
+                    continue;
+                }
             };
             let key = entry.key.clone();
             self.register_in_memory_tag(entry, *tag);
@@ -2992,7 +3082,11 @@ impl Baboon {
             let Some(key) = identity_to_key.get(&tab.identity).cloned() else {
                 continue;
             };
-            if let Some(overlay) = snapshot.overlays.get(&tab.identity) {
+            if registered_new.contains(&key) {
+                // A new tag registered above from these same bytes: parsing
+                // them again only replaced that document with its twin. Its
+                // trail is applied with the other registered tags below.
+            } else if let Some(overlay) = snapshot.overlays.get(&tab.identity) {
                 if let Ok(tag) = TagFile::read_from_bytes(&overlay.bytes) {
                     let payload = self.model.container_payload_for_key(kit, &key);
                     let document = stashed_document(tag, overlay, payload.as_deref());
@@ -3045,6 +3139,12 @@ impl Baboon {
             ActiveCampaignProject::imported(recovery_path, project_path, &snapshot, now);
         project.captured_revisions = restored_revisions;
         project.recovery_writable = recovery_writable;
+        // Already counted in this restore's line: queued again, the next
+        // frame's retry fails the same way and replaces that line with its
+        // own. Their bytes stay stashed in the project either way.
+        project
+            .pending_new_overlays
+            .retain(|overlay| !unplaceable.contains(&overlay.identity));
         // Trails were staged and applied above, before this project existed, so
         // `apply_pending_history` could not retire the ones a restored document
         // took: the project would go on carrying them as awaiting, re-stage them,
@@ -3444,6 +3544,22 @@ fn modified_signature<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The identity built from a group and display path is the one an entry
+    /// is filed under, so a deleted tag's overlay can be found without its
+    /// entry.
+    #[test]
+    fn a_project_identity_from_group_and_path_matches_the_entrys() {
+        let entry = TagEntry {
+            key: "ublock:pakchunk240-Windows:Tags/objects/copy-biped.ubulk".to_owned(),
+            display_path: r"objects\copy.biped".to_owned(),
+            group_tag: u32::from_be_bytes(*b"bipd"),
+            group_name: Some("biped".to_owned()),
+            location: TagEntryLocation::Container { container: 0, rel_path: "Tags/objects/copy-biped.ubulk".to_owned() },
+        };
+        let (identity, ..) = campaign_entry_project_parts(&entry).unwrap();
+        assert_eq!(campaign_project_identity(entry.group_tag, &entry.display_path), identity);
+    }
 
     #[test]
     fn forgetting_the_stash_forgets_new_tags_still_waiting_to_be_placed() {
@@ -4093,6 +4209,10 @@ mod tests {
         assert!(is_campaign_recovery_file(&campaign_recovery_path(None)));
         assert!(!is_campaign_recovery_file(Path::new(
             "/games/evolved/Paks/~mods/mymod_P.baboon"
+        )));
+        // A name the user chose that only starts like Baboon's is theirs.
+        assert!(!is_campaign_recovery_file(Path::new(
+            "/projects/campaign_evolved_recovery_backup.baboon"
         )));
     }
 
@@ -5878,7 +5998,7 @@ mod tests {
         save_user_project(&mut app, &user);
         let user_bytes = fs::read(&user).unwrap();
 
-        app.request_close_action(PendingCloseAction::Tab(rock.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: rock.clone() }, &ctx());
         let prompt = app
             .dialogs
             .get::<SaveChangesPrompt>()
@@ -5922,7 +6042,7 @@ mod tests {
         let user_bytes = fs::read(&user).unwrap();
         edit_field(&mut app, &rock, FRICTION, "0.75");
 
-        app.request_close_action(PendingCloseAction::Tab(rock.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: rock.clone() }, &ctx());
         PromptDriver::new().click(&mut app, "Stash for Mod");
 
         assert_eq!(
@@ -5958,7 +6078,7 @@ mod tests {
         let mut app = kit.app(&["objects/rock"]);
         let rock = key("objects/rock");
         edit_field(&mut app, &rock, FRICTION, "0.5");
-        app.request_close_action(PendingCloseAction::Tab(rock.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: rock.clone() }, &ctx());
 
         PromptDriver::new().click(&mut app, "Save");
 

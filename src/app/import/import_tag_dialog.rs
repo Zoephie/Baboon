@@ -46,19 +46,11 @@ impl Dialog for PendingImport {
 impl Dialog for ImportTagDialog {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
         let ctx = cx.egui;
-        // Snapshot fields for the immutable overwrite lookup before borrowing the
-        // dialog mutably for rendering (the banner lags edits by one frame).
-        let (folder_snapshot, name_snapshot, group_tag) = {
-            let dialog = &*self;
-            (
-                dialog.folder_rel.clone(),
-                dialog.name.clone(),
-                dialog.group_tag,
-            )
-        };
+        // Looked up before the dialog is borrowed mutably for drawing, so the
+        // banner lags an edit by one frame.
         let overwrite_logical =
             cx.model
-                .import_overwrite_target(self.kit, &folder_snapshot, &name_snapshot, group_tag);
+                .import_overwrite_target(self.kit, &self.folder_rel, &self.name, self.group_tag);
 
         let mut open = true;
         let mut do_import = false;
@@ -139,10 +131,12 @@ impl Dialog for ImportTagDialog {
                     }
                 }
 
-                let group_name = dialog.group_name.clone();
+                // Borrowed, not cloned each frame: the mode below is the only
+                // part of the dialog drawn mutably.
+                let group_name = &dialog.group_name;
                 // Only profiles that convert into Campaign Evolved are worth
                 // offering as the source.
-                let identical_profiles: Vec<String> = dialog
+                let identical_profiles: Vec<&str> = dialog
                     .profile_verdicts
                     .iter()
                     .filter(|(game, fit)| {
@@ -152,7 +146,7 @@ impl Dialog for ImportTagDialog {
                                 GameId::CampaignEvolved.as_str(),
                             )
                     })
-                    .map(|(game, _)| game.clone())
+                    .map(|(game, _)| game.as_str())
                     .collect();
                 // Campaign Evolved's own verdict, which is what the Convert
                 // explanation has to describe.
@@ -160,11 +154,11 @@ impl Dialog for ImportTagDialog {
                     .profile_verdicts
                     .iter()
                     .find(|(game, _)| game == GameId::CampaignEvolved.as_str())
-                    .map(|(_, fit)| fit.clone());
+                    .map(|(_, fit)| fit);
                 // Where the destination's own layout differs below the root,
                 // if it does: a matching root cannot vouch for the wire layout.
                 let target_divergence = dialog.profile_verdicts.iter().find_map(|(game, fit)| match fit {
-                    ProfileFit::Diverges(at) if game == GameId::CampaignEvolved.as_str() => Some(at.clone()),
+                    ProfileFit::Diverges(at) if game == GameId::CampaignEvolved.as_str() => Some(at),
                     _ => None,
                 });
                 match &mut dialog.mode {
@@ -174,7 +168,7 @@ impl Dialog for ImportTagDialog {
                                 .color(import_warning_text())
                                 .small(),
                         );
-                        let (explanation, can_convert) = convert_explanation(target_verdict.as_ref(), &group_name);
+                        let (explanation, can_convert) = convert_explanation(target_verdict, group_name);
                         ui.label(RichText::new(explanation).color(subtle_dark()).small());
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
@@ -182,10 +176,13 @@ impl Dialog for ImportTagDialog {
                             crate::app::ui_kit::ValueComboBox::from_id_salt("import_source_profile")
                                 .selected_text(source_game.as_str())
                                 .show_ui(ui, |ui| {
-                                    for game in &identical_profiles {
-                                        if ui.selectable_label(game == source_game, game).clicked()
+                                    for &game in &identical_profiles {
+                                        if ui
+                                            .selectable_label(game == source_game.as_str(), game)
+                                            .clicked()
                                         {
-                                            source_game.clone_from(game);
+                                            source_game.clear();
+                                            source_game.push_str(game);
                                             // The draft belongs to the profile
                                             // it was made from.
                                             *draft = None;

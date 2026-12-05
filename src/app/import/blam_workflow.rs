@@ -1,7 +1,9 @@
 //! The Blam! pane's import workflow: routing an asset's tool source folders
 //! through the blam-tags importers off the UI thread, and filing the built
 //! tags into the kit.
-//! It owns application actions and async coordination; presentation lives in `ui/blam.rs`, folder detection in `app/blam/mod.rs`, and the importers in `blam-tags`.
+//! It owns application actions and async coordination; presentation lives in
+//! `import::blam_pane`, folder detection in `import::blam`, and the importers
+//! in `blam-tags`.
 
 use super::*;
 use crate::app::tag_ops::new_tag::register_created_tag_in_source;
@@ -13,7 +15,7 @@ struct BlamImportJob {
     data_dir: PathBuf,
     /// The kit's `tags` folder, absolute.
     tags_root: PathBuf,
-    /// The asset folder relative to `data`, forward slashes.
+    /// The asset folder relative to `data`, as a tag path (`\` separators).
     asset_rel: String,
     /// Last component of `asset_rel`: what the built tags are named.
     asset_name: String,

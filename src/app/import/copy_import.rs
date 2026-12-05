@@ -1207,7 +1207,6 @@ impl Baboon {
             }
         };
         let names = self.model.kits[index].names.clone();
-        let candidates = crate::app::references::build_dependency_candidate_index(&entries, &names);
         let game = self.model.kits[index].source.as_ref().and_then(|source| source.game);
         let undo = self.import.undo.take_if(|undo| undo.kit == kit);
         self.import.undo_lost = false;
@@ -1218,6 +1217,11 @@ impl Baboon {
         self.model.status = "Fixing the ported tags' dependencies".to_owned();
         self.spawn_job(
             move || {
+                // Built here, not on the UI thread: it walks every tag of
+                // the kit, a stall on each click of a large one.
+                let candidates =
+                    crate::app::references::build_dependency_candidate_index(&entries, &names);
+                drop(entries);
                 WorkerMessage::PortedDependenciesFixed(fix_ported_dependencies_job(
                     kit, &landed, &root, &names, &candidates, game, undo,
                 ))
@@ -1746,15 +1750,28 @@ fn place_included(
     }
     for (tag, lands) in shortened {
         let key = key_identity(&lands);
-        if meeting[&key] > 1 || taken.contains(&key) {
-            // Two would meet: each keeps its whole path.
-            placed.extend(kit_import::scan(vec![tag], "", to, kit_root, &|| false)?);
+        let landed = if meeting[&key] > 1 || taken.contains(&key) {
+            // Two would meet: each keeps its whole path. That path can be
+            // taken too (an outside tag at the source root keeps no folders,
+            // so its whole path is where it would have landed), and two
+            // tags on one target would have the later replace the earlier.
+            let rel = tag.rel.clone();
+            let landed = kit_import::scan(vec![tag], "", to, kit_root, &|| false)?;
+            if let Some(clash) = landed.iter().find(|item| taken.contains(&key_identity(&item.target_rel))) {
+                return Err(format!(
+                    "{rel} cannot be included alongside: {} is already taken by another tag being ported",
+                    clash.target_rel
+                ));
+            }
+            landed
         } else {
             // Ported as a single tag, from its own path to `lands`.
             let stem = tag_path::without_extension(&tag.rel).to_owned();
             let target = tag_path::without_extension(&lands).to_owned();
-            placed.extend(kit_import::scan(vec![tag], &stem, &target, kit_root, &|| false)?);
-        }
+            kit_import::scan(vec![tag], &stem, &target, kit_root, &|| false)?
+        };
+        taken.extend(landed.iter().map(|item| key_identity(&item.target_rel)));
+        placed.extend(landed);
     }
     placed.sort_by_cached_key(|item| crate::core::source::natural_key(&item.target_rel));
     Ok(placed)
@@ -2959,6 +2976,22 @@ mod tests {
             Some("ported\\a\\b\\two"),
             "the ported model points at it where it landed"
         );
+    }
+
+    #[test]
+    fn an_included_tag_whose_whole_path_is_taken_too_is_refused_rather_than_overwriting() {
+        let source = LooseKit::new("port-alongside-root", "halo3_mcc");
+        let names = source.names();
+        let group = names.group_tag_for("effect").unwrap();
+        let tag = |rel: &str| SourceTag { source: source.path(rel), rel: rel.to_owned(), group_tag: group };
+        // Inside the picked folder it lands as mods\brute\hit.effect; the one
+        // at the source root keeps no folders, so both of its places are that.
+        let extra = vec![tag(r"objects\brute\hit.effect"), tag(r"hit.effect")];
+        let beside = (r"objects\brute".to_owned(), r"mods\brute".to_owned());
+        let Err(error) = place_included(extra, Some(&beside), &HashSet::new(), &names, &destination_kit().root) else {
+            panic!("two tags placed on one target");
+        };
+        assert!(error.contains(r"mods\brute\hit.effect"), "{error}");
     }
 
     #[test]

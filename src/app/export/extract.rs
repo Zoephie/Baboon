@@ -259,22 +259,6 @@ impl Baboon {
             Some(TagSource::LooseFolder { root, .. }) => {
                 let game = self.model.source().and_then(|source| source.game);
                 let selected_language = self.audio.language.clone();
-                // A bank that will not open is said alongside the result, not
-                // dropped: the sounds that live in it then extract as nothing.
-                let mut bank_error = None;
-                let shared_fmod_banks = matches!(
-                    game,
-                    Some(GameId::Halo3 | GameId::Halo3Odst | GameId::HaloReach)
-                )
-                .then(|| {
-                    blam_tags::audio::SoundBanks::open_pc_language(
-                        &root,
-                        Some("__baboon_shared_bank_only__"),
-                    )
-                    .map_err(|error| bank_error = Some(error))
-                    .ok()
-                })
-                .flatten();
                 let Some(layout) = self.model.kit_layout_for(self.model.active) else {
                     self.model.status = "Could not resolve the editing kit's data folder".to_owned();
                     return;
@@ -299,7 +283,6 @@ impl Baboon {
                             game,
                             selected_language.as_deref(),
                             all_languages,
-                            shared_fmod_banks.as_ref(),
                         )),
                         Err(_) => read_errors += 1,
                     }
@@ -319,14 +302,12 @@ impl Baboon {
                     format!("{count} sound tag(s)")
                 };
                 // Some tags extracting does not make the rest readable: say
-                // how many were left out, and why the shared bank is missing.
+                // how many were left out.
                 if read_errors > 0 {
                     let _ = write!(label, " \u{b7} {read_errors} could not be read");
                 }
-                if let Some(error) = bank_error {
-                    let _ = write!(label, " \u{b7} the shared sound bank did not open: {error}");
-                }
                 self.export.pending_sound_extract = Some(crate::app::export::sound_extract::ExtractRequest {
+                    skipped: 0,
                     items,
                     tags_root: Some(root),
                     label,
@@ -388,6 +369,7 @@ impl Baboon {
                     return;
                 }
                 self.export.pending_sound_extract = Some(crate::app::export::sound_extract::ExtractRequest {
+                    skipped: 0,
                     items,
                     tags_root: None,
                     label: format!("{} sound tag(s)", entries.len()),
@@ -498,9 +480,9 @@ impl Baboon {
         // Cloning the source is cheap: the mounted archives are behind `Arc`, so
         // this shares them rather than re-mapping the containers.
         let source = source_data.source.clone();
-        // Re-resolved rather than carried over from the confirmation: the user
-        // can edit the workspace while a modeless confirm is up, so this is the
-        // set as it stands at the moment the run actually starts.
+        // The scope's captured keys (or every shipped tag), resolved against
+        // the entries as they stand now: the user can edit the workspace while
+        // a modeless confirm is up, and a tag gone since must not be read.
         let entries: Vec<TagEntry> = container_dump_entries(&source_data.entries, scope)
             .into_iter()
             .cloned()

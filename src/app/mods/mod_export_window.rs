@@ -1289,6 +1289,19 @@ mod tests {
         assert!(chain.children.is_empty());
     }
 
+    /// A review open on a workspace closes when a new source is loaded into
+    /// it, rather than staying on screen over a source it no longer
+    /// describes.
+    #[test]
+    fn a_review_closes_when_a_new_source_replaces_its_workspace() {
+        let mut app = crate::app::Baboon::for_test();
+        let mut review = dialog("mymod");
+        review.kit = app.model.kits[0].id;
+        app.dialogs.open(review);
+        crate::app::loose_fixture::LooseKit::new("review-replaced", "halo3_mcc").install(&mut app);
+        assert!(app.dialogs.get::<ModExportDialog>().is_none());
+    }
+
     fn dialog(name: &str) -> ModExportDialog {
         ModExportDialog {
             kit: KitId(0),

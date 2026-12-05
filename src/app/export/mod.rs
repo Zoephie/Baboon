@@ -10,8 +10,8 @@ use crate::app::editor::material::clean_field_key;
 use crate::app::references::dependency_entry_reference_path;
 use crate::app::editor::clean_field_name;
 use crate::app::browser::{
-    ExtractKind, ExtractTargetPrompt, is_bitmap_tag, is_hlsl_include_group, is_hlsl_include_tag,
-    is_material_shader_group, native_display_path, tag_display_parent, tag_file_name,
+    ExtractKind, ExtractTargetPrompt, is_bitmap_tag, is_hlsl_include_tag,
+    native_display_path, tag_display_parent, tag_file_name,
     tag_file_stem, tag_json_relative_path,
 };
 use std::fmt::Write as _;

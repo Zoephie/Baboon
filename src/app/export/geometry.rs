@@ -9,20 +9,25 @@ use blam_tags::jms_generation::Halo1Permutation;
 /// Write `jms` the way `target`'s tools import it.
 ///
 /// Halo 2 and later take one file, `<dir>/<file_name>`, at the target's JMS
-/// version. Halo CE takes a permutation from a file's name, so an H2/H3-form
-/// JMS is split into one `<halo1_dir>/<permutation>.jms` per permutation; one
-/// that is already Halo CE's (a collision JMS built from a Halo CE tag) is
-/// written as it is. Whatever the target cannot hold is added to `notes`.
+/// version. Halo CE takes a permutation from a file's name, so the JMS is
+/// split into one `<halo1_dir>/<permutation>.jms` per permutation, the
+/// shader on each material line and the region in the region list. Every
+/// JMS that reaches here carries its permutation and region in its material
+/// labels, a Halo CE collision JMS included (built that way so the preview
+/// can tell its permutations apart), so the split goes by that form and not
+/// by the source game: Halo CE tool.exe's collision import makes one
+/// permutation per file, named by its lowercased stem (haloce_mcc_tool.exe
+/// sub_43BB70), and a merged file would come in as one. Whatever the target
+/// cannot hold is added to `notes`.
 fn write_jms_for_target(
     jms: &JmsFile,
-    source: Game,
     target: Game,
     dir: &Path,
     file_name: &str,
     halo1_dir: &Path,
     notes: &mut Vec<String>,
 ) -> anyhow::Result<Vec<PathBuf>> {
-    if target == Game::Halo1 && source != Game::Halo1 {
+    if target == Game::Halo1 {
         let (permutations, warnings) = jms.split_for_halo1();
         notes.extend(warnings);
         return write_halo1_permutations(&permutations, halo1_dir);
@@ -85,7 +90,6 @@ fn write_render_geometry(
         let jms = render_jms_for_game(tag)?;
         return write_jms_for_target(
             &jms,
-            source,
             target,
             dir,
             &format!("{stem}.render.jms"),
@@ -108,12 +112,18 @@ fn write_render_geometry(
     write_jms_for_target(
         &jms,
         target,
-        target,
         dir,
         &format!("{stem}.render.jms"),
         halo1_dir,
         notes,
     )
+}
+
+/// Whether `target`'s tools import render geometry from an ASS: the Halo 3
+/// family's do; Halo CE's read no ASS, and Halo 2's take one only for
+/// structure.
+fn takes_render_ass(target: Game) -> bool {
+    target == Game::Halo3
 }
 
 /// The ASS version `target` reads, or — Halo CE has no ASS — the source's,
@@ -149,8 +159,10 @@ fn display_paths(paths: &[PathBuf]) -> String {
 
 /// Extract `entry`'s geometry for `target`'s tools: the JMS and ASS versions
 /// that game imports, and for Halo CE one JMS per permutation (see
-/// [`write_jms_for_target`]). Level and particle geometry keep the source
-/// game's form.
+/// [`write_jms_for_target`]). A render model with instance placements is
+/// written as an ASS only for the Halo 3 family; Halo CE and Halo 2 get its
+/// JMS, which bakes the placements in. Level and particle geometry keep the
+/// source game's form.
 pub(in crate::app) fn extract_geometry_for_entry(
     source: &TagSource,
     entry: &TagEntry,
@@ -220,7 +232,6 @@ pub(in crate::app) fn extract_geometry_for_entry(
             }
             let written = write_jms_for_target(
                 &jms,
-                source_game,
                 target,
                 output,
                 &format!("{stem}.{kind}.jms"),
@@ -798,7 +809,6 @@ pub(in crate::app) fn extract_model_geometry(
                         // names — so that is what this JMS is built in.
                         let written = write_jms_for_target(
                             &jms,
-                            Game::Halo3,
                             target,
                             &output.join("render"),
                             &format!("{stem}.render.jms"),
@@ -860,15 +870,20 @@ pub(in crate::app) fn extract_model_geometry(
         let render_dir = output.join("render");
         let game = Game::of(tag);
         let prefers_ass = matches!(game, Game::Halo3) && render_model_prefers_ass(tag);
-        // Halo CE's tools read no ASS at all, so a target of Halo CE gets the
-        // JMS this tag also builds, one per permutation, rather than an ASS
-        // its tool.exe cannot import.
-        if prefers_ass && target.ass_version().is_none() {
-            notes.push(
-                "Halo CE has no ASS format, so this render model is written as JMS".to_owned(),
-            );
+        // Only the Halo 3 family's tools import render geometry from an ASS.
+        // Halo CE's read no ASS at all, and Halo 2 MCC tool.exe reads an ASS
+        // only for structure (its render, collision and physics verbs all take
+        // a JMS), so those targets get the JMS this tag also builds, with the
+        // instance placements baked into it as plain triangles.
+        let writes_render_ass = prefers_ass && takes_render_ass(target);
+        if prefers_ass && !writes_render_ass {
+            let target_name = if target == Game::Halo1 { "Halo CE" } else { "Halo 2" };
+            notes.push(format!(
+                "{target_name} imports render geometry only as JMS, so this render model is \
+                 written as JMS with its instance placements baked in"
+            ));
         }
-        if prefers_ass && target.ass_version().is_some() {
+        if writes_render_ass {
             let version = ass_version_for(game, target, &mut notes);
             let written = (|| -> anyhow::Result<String> {
                 let ass = AssFile::from_render_model(tag)?;
@@ -884,7 +899,6 @@ pub(in crate::app) fn extract_model_geometry(
         } else if let Some(jms) = render_jms_for_skeleton.as_ref() {
             let written = write_jms_for_target(
                 jms,
-                game,
                 target,
                 &render_dir,
                 &format!("{stem}.render.jms"),
@@ -907,7 +921,6 @@ pub(in crate::app) fn extract_model_geometry(
                         }
                         let written = write_jms_for_target(
                             &jms,
-                            Game::of(&tag),
                             target,
                             &output.join("collision"),
                             &format!("{stem}.collision.jms"),
@@ -1179,9 +1192,6 @@ pub(in crate::app) fn extract_animations_for_entry(
     Ok(message)
 }
 
-/// Extract per-BSP scenario geometry — one ASS (Halo 2 / Halo 3) or render +
-/// collision JMS (Halo CE) per structure BSP — under
-/// `<output>/<stem>/structure/`, in-process via `blam_tags::extract`.
 /// Write a structure BSP's geometry in its own game's form, as the scenario
 /// export does for each of a level's BSPs: Halo CE as render and collision JMS,
 /// Halo 2 as a version 2 ASS, Halo 3 on as an ASS at `target`'s version. Reading
@@ -1229,6 +1239,9 @@ fn extract_bsp_geometry(
     ))
 }
 
+/// Extract per-BSP scenario geometry — one ASS (Halo 2 / Halo 3) or render +
+/// collision JMS (Halo CE) per structure BSP — under
+/// `<output>/<stem>/structure/`, in-process via `blam_tags::extract`.
 pub(in crate::app) fn extract_scenario_geometry(
     source: &TagSource,
     entry: &TagEntry,
@@ -1642,8 +1655,7 @@ mod tests {
 
             // And the same through the entry point the browser's Extract
             // Geometry menu actually calls.
-            let out = std::env::temp_dir().join("baboon_standalone_geometry_test");
-            let _ = std::fs::remove_dir_all(&out);
+            let out = crate::core::test_kits::unique_temp_path("standalone-geometry-test");
             let message = extract_geometry_for_entry(&source, &entry, &out, Game::Halo3)
                 .expect("extract geometry");
             println!("{message}");
@@ -1797,9 +1809,7 @@ mod tests {
                 .cloned()
         };
 
-        let out = std::env::temp_dir().join("baboon_ce_geometry_test");
-        let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).expect("create out dir");
+        let out = crate::core::test_kits::unique_temp_dir("ce-geometry-test");
 
         // Single BSP → one ASS.
         let bsp = find("c10/_generated_/level_a", b"sbsp")
@@ -1883,6 +1893,8 @@ mod tests {
                     b"mod2" => "gbxmodel",
                     b"mode" => "render_model",
                     b"vehi" => "vehicle",
+                    b"hlmt" => "model",
+                    b"coll" => "model_collision_geometry",
                     b"jmad" => "model_animation_graph",
                     other => panic!("no group name for {other:?}"),
                 }
@@ -1892,11 +1904,10 @@ mod tests {
         }
     }
 
+    /// An empty output folder of this test's own, so parallel runs never
+    /// share one.
     fn fresh_dir(name: &str) -> PathBuf {
-        let out = std::env::temp_dir().join(name);
-        let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).expect("create output dir");
-        out
+        crate::core::test_kits::unique_temp_dir(name)
     }
 
     fn files_with_extension(dir: &Path, extension: &str) -> Vec<PathBuf> {
@@ -1999,6 +2010,38 @@ mod tests {
         }
     }
 
+    /// Halo CE's warthog collision for its own tools: one 8200 file per
+    /// permutation under `physics/`, as Halo CE tool.exe's collision import
+    /// takes a permutation from each file's name. Before, the labelled
+    /// preview form went out as one merged file at the root.
+    #[test]
+    fn halo1_collision_for_halo1_is_one_file_per_permutation() {
+        const CE_WARTHOG_COLLISION: &str = "vehicles/warthog/warthog.model_collision_geometry";
+        let Some(root) = kit_tag(crate::core::test_kits::hceek_tags(), CE_WARTHOG_COLLISION) else {
+            return;
+        };
+        let out = fresh_dir("extract-target-ce-ce-collision");
+        let message = extract_geometry_for_entry(
+            &loose_source(&root, "haloce_mcc"),
+            &entry_for(&root, CE_WARTHOG_COLLISION, *b"coll"),
+            &out,
+            Game::Halo1,
+        )
+        .expect("extract");
+        assert!(
+            !out.join("warthog.collision.jms").exists(),
+            "a merged collision JMS was written: {message}"
+        );
+        let files = files_with_extension(&out.join("physics"), "jms");
+        assert!(!files.is_empty(), "no permutation files: {message}");
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            assert!(text.starts_with("8200"), "{}: not Halo CE's JMS", file.display());
+            let jms = read_halo1_jms(file);
+            assert!(jms.triangles > 0 && !jms.regions.is_empty(), "{}", file.display());
+        }
+    }
+
     /// The same warthog for Halo 2 and Halo 3's tools: one modern file at each
     /// version, every triangle of every permutation in it, with material lines
     /// naming the permutation and region each came from.
@@ -2086,6 +2129,67 @@ mod tests {
         assert_eq!(written, permutations, "{message}");
         let triangles: usize = files.iter().map(|f| read_halo1_jms(f).triangles).sum();
         assert_eq!(triangles, modern.triangles.len());
+    }
+
+    /// The first Halo 3 `.model` under `root`'s `objects` whose render model
+    /// has instance placements (the kind the Halo 3 family exports as a
+    /// render ASS), as a tags-relative path.
+    fn first_model_preferring_ass(root: &Path) -> Option<String> {
+        files_with_extension(&root.join("objects"), "model")
+            .into_iter()
+            .find_map(|path| {
+                let model = crate::core::source::read_tag_at_path(
+                    &path,
+                    Some(GameId::Halo3),
+                    None,
+                    u32::from_be_bytes(*b"hlmt"),
+                )
+                .ok()?;
+                let render = blam_tags::paths::tag_ref_path(&model.root(), "render model")?;
+                let render_path = root.join(format!("{}.render_model", render.replace('\\', "/")));
+                let render = crate::core::source::read_tag_at_path(
+                    &render_path,
+                    Some(GameId::Halo3),
+                    None,
+                    u32::from_be_bytes(*b"mode"),
+                )
+                .ok()?;
+                render_model_prefers_ass(&render).then(|| {
+                    path.strip_prefix(root)
+                        .ok()
+                        .map(|rel| rel.to_string_lossy().into_owned())
+                })?
+            })
+    }
+
+    /// Halo 2 tool.exe imports render geometry only from a JMS (an ASS only
+    /// for structure), so a Halo 3 model whose render model the Halo 3 family
+    /// would export as an ASS is written for Halo 2 as the JMS, with a note.
+    #[test]
+    fn an_instanced_render_model_for_halo_2_is_written_as_jms_not_ass() {
+        let root = crate::core::test_kits::h3ek_tags();
+        let Some(model_rel) = first_model_preferring_ass(&root) else {
+            eprintln!(
+                "skipping: no model with instance placements under {} (set BLAM_TEST_H3EK)",
+                root.display()
+            );
+            return;
+        };
+        let source = loose_source(&root, "halo3_mcc");
+        let entry = entry_for(&root, &model_rel, *b"hlmt");
+        let out = fresh_dir("extract-h3-instanced-for-h2");
+        let message =
+            extract_geometry_for_entry(&source, &entry, &out, Game::Halo2).expect("extract");
+        assert!(
+            files_with_extension(&out, "ass").is_empty(),
+            "{model_rel}: an ASS was written for Halo 2: {message}"
+        );
+        let jms = files_with_extension(&out.join("render"), "jms");
+        assert_eq!(jms.len(), 1, "{model_rel}: {message}");
+        let (_, version) =
+            JmsFile::parse(&std::fs::read_to_string(&jms[0]).unwrap()).expect("parse");
+        assert_eq!(version, 8210);
+        assert!(message.contains("only as JMS"), "{model_rel}: {message}");
     }
 
     /// Animations take the target's JMA version: 16392 for Halo CE, 16394 —
@@ -2202,16 +2306,14 @@ mod tests {
     #[test]
     fn extracting_a_gen3_particle_model_writes_a_resolvable_jmi() {
         assert!(
-            supports_tag_extract_menu(&crate::app::browser::unnamed_entry_of(*b"pmdf")),
+            supports_tag_extract_menu(&crate::app::browser::unnamed_entry_of(*b"pmdf"), None),
             "the menu item that reaches this action is not drawn",
         );
         let rel = "fx/particles/models/debris/generic_shards/generic_shards.particle_model";
         let Some(root) = kit_tag(crate::core::test_kits::hrek_tags(), rel) else {
             return;
         };
-        let out = std::env::temp_dir().join("baboon_pm_extract_gen3");
-        let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).expect("create output dir");
+        let out = crate::core::test_kits::unique_temp_dir("pm-extract-gen3");
 
         let summary = extract_geometry_for_entry(
             &loose_source(&root, "haloreach_mcc"),
@@ -2270,16 +2372,14 @@ mod tests {
     #[test]
     fn extracting_a_halo2_particle_model_keeps_its_object_names() {
         assert!(
-            supports_tag_extract_menu(&crate::app::browser::unnamed_entry_of(*b"PRTM")),
+            supports_tag_extract_menu(&crate::app::browser::unnamed_entry_of(*b"PRTM"), None),
             "the menu item that reaches this action is not drawn",
         );
         let rel = "effects/particle_models/urban_debris/urban_debris.particle_model";
         let Some(root) = kit_tag(crate::core::test_kits::h2ek_tags(), rel) else {
             return;
         };
-        let out = std::env::temp_dir().join("baboon_pm_extract_h2");
-        let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).expect("create output dir");
+        let out = crate::core::test_kits::unique_temp_dir("pm-extract-h2");
 
         let summary = extract_geometry_for_entry(
             &loose_source(&root, "halo2_mcc"),

@@ -72,6 +72,29 @@ pub(in crate::app) struct ExtractRequest {
     pub(in crate::app) tags_root: Option<PathBuf>,
     /// Human label for the resulting status line (tag or permutation name).
     pub(in crate::app) label: String,
+    /// Sounds the request meant to cover but could not read, so have no
+    /// items. The status line names them, rather than reporting the rest as
+    /// if they were everything.
+    pub(in crate::app) skipped: usize,
+}
+
+/// The status line once a batch has run: `ok` of `total` items written, the
+/// first error if any, and the `skipped` sounds left out before it started.
+pub(in crate::app) fn extract_status_line(
+    label: &str,
+    ok: usize,
+    total: usize,
+    skipped: usize,
+    first_err: Option<&str>,
+) -> String {
+    let skipped = match skipped {
+        0 => String::new(),
+        count => format!(", skipped {count} (unreadable)"),
+    };
+    match first_err {
+        None => format!("extracted {ok}/{total}{skipped} \u{2014} {label}"),
+        Some(err) => format!("extracted {ok}/{total}{skipped} \u{2014} {label} ({err})"),
+    }
 }
 
 /// Turn a filesystem-unsafe permutation/pitch-range string-id into a clean file
@@ -212,6 +235,22 @@ pub(in crate::app) fn write_wav_pcm16(
 mod tests {
     use super::*;
 
+    /// Sounds a request left out because they would not read are counted on
+    /// the status line, so "extracted 2/2" never hides a third that was
+    /// skipped.
+    #[test]
+    fn a_request_with_skipped_sounds_says_so_on_its_status_line() {
+        assert_eq!(
+            extract_status_line("loop", 2, 2, 1, None),
+            "extracted 2/2, skipped 1 (unreadable) \u{2014} loop"
+        );
+        assert_eq!(
+            extract_status_line("loop", 1, 2, 1, Some("bad bank")),
+            "extracted 1/2, skipped 1 (unreadable) \u{2014} loop (bad bank)"
+        );
+        assert_eq!(extract_status_line("loop", 2, 2, 0, None), "extracted 2/2 \u{2014} loop");
+    }
+
     /// A batch never writes two files to one path: a repeated name, in any
     /// letter case, gets the next free number.
     #[test]
@@ -230,8 +269,7 @@ mod tests {
 
     #[test]
     fn wav_header_is_canonical_pcm16() {
-        let dir = std::env::temp_dir().join("baboon_wav_test");
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::core::test_kits::unique_temp_dir("wav-test");
         let path = dir.join("t.wav");
         write_wav_pcm16(&path, &[0, 1, -1, 32767], 2, 44_100).unwrap();
         let bytes = std::fs::read(&path).unwrap();

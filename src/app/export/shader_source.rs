@@ -30,11 +30,23 @@ pub(in crate::app) fn extract_material_shader_source_entries(
     // Every tag's sources share one folder, keyed by the path each element
     // names, so two tags can name the same file.
     let mut claimed = std::collections::HashSet::new();
-    export_each(
+    // What each tag that did write left out, named by its tag: a folder
+    // extract that only counted files hid them.
+    let mut skipped = Vec::new();
+    let line = export_each(
         entries
             .iter()
-            .filter(|entry| is_material_shader_group(entry.group_tag)),
-        |entry| write_material_shader_sources(source, entry, output, &mut claimed).map(|(written, _)| written),
+            .filter(|entry| crate::app::editor::is_material_shader_tag(entry)),
+        |entry| {
+            let (written, left_out) =
+                write_material_shader_sources(source, entry, output, &mut claimed)?;
+            skipped.extend(
+                left_out
+                    .into_iter()
+                    .map(|why| format!("{}: {why}", entry.display_path)),
+            );
+            Ok(written)
+        },
     )
     .finish(
         "no material shader sources found",
@@ -46,7 +58,8 @@ pub(in crate::app) fn extract_material_shader_source_entries(
                 output.display()
             )
         },
-    )
+    )?;
+    Ok(line + &listed_summary("skipped", &skipped))
 }
 
 /// Write a material shader's source files under `output`: how many were
@@ -61,7 +74,8 @@ fn write_material_shader_sources(
     output: &Path,
     claimed: &mut std::collections::HashSet<String>,
 ) -> anyhow::Result<(usize, Vec<String>)> {
-    if !is_material_shader_group(entry.group_tag) {
+    // The browser's own test, so whatever its menus offer this for is taken.
+    if !crate::app::editor::is_material_shader_tag(entry) {
         anyhow::bail!(
             "source shader extraction is only available for material_shader tags, got {}",
             format_group_tag(entry.group_tag)
@@ -178,7 +192,7 @@ fn write_hlsl_include_source(
     output: &Path,
     named: &std::collections::HashSet<PathBuf>,
 ) -> anyhow::Result<PathBuf> {
-    if !is_hlsl_include_group(entry.group_tag) {
+    if !is_hlsl_include_tag(entry) {
         anyhow::bail!(
             "HLSL include extraction is only available for hlsl_include tags, got {}",
             format_group_tag(entry.group_tag)

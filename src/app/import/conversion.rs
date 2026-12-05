@@ -345,6 +345,7 @@ fn send_folder_conversion_progress(
     }
     let scope = &job.scope;
     let progress = FolderConversionProgress {
+        run: run_id(&job.cancel),
         phase: phase.to_owned(),
         current: current.to_owned(),
         processed,
@@ -360,6 +361,12 @@ fn send_folder_conversion_progress(
         }
         FolderConversionScope::CacheSubtree { .. } => WorkerMessage::CacheImportProgress(progress),
     });
+}
+
+/// A conversion run's identity: its cancel flag, which the window that
+/// started it holds for as long as the run is its current one.
+pub(in crate::app) fn run_id(cancel: &Arc<AtomicBool>) -> usize {
+    Arc::as_ptr(cancel) as usize
 }
 
 /// Read the tags a run starts from.
@@ -753,28 +760,29 @@ pub(in crate::app) fn run_folder_conversion_job(
             }
             // The main tag is serialised before any companion is written, so
             // the usual failure -- a tag that will not serialise -- leaves
-            // nothing behind. A companion that did not exist before is taken
-            // away again if the main tag still fails to land: on its own it is
-            // half of a pair.
+            // nothing behind. If a companion or the main tag still fails to
+            // land, the companions written are put back as they were: on its
+            // own each is half of a pair, and one that replaced the kit's own
+            // would leave that pair disagreeing.
             draft
                 .tag
                 .write_to_bytes()
                 .map_err(|error| format!("Could not save {}: {error}", output.display()))?;
-            let mut created_companions = Vec::new();
+            let mut companions = CompanionWrites::default();
             for (companion, path) in draft.companion_tags.iter().zip(&companion_outputs) {
-                let existed = path.exists();
-                companion
-                    .tag
-                    .write_atomic(path)
-                    .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
-                if !existed {
-                    created_companions.push(path);
+                let written = companions.write(path, || {
+                    companion
+                        .tag
+                        .write_atomic(path)
+                        .map_err(|error| format!("Could not save {}: {error}", path.display()))
+                });
+                if let Err(error) = written {
+                    companions.roll_back();
+                    return Err(error);
                 }
             }
             if let Err(error) = draft.tag.write_atomic(&output) {
-                for path in created_companions {
-                    let _ = fs::remove_file(path);
-                }
+                companions.roll_back();
                 return Err(format!("Could not save {}: {error}", output.display()));
             }
             let status = if native_layout_template.is_some() {
@@ -1261,6 +1269,46 @@ fn destination_from_relative(
     Ok(output)
 }
 
+/// The companion tags written so far for one converted file, each with what
+/// its path held before, so a later failure can put them all back.
+#[derive(Default)]
+struct CompanionWrites<'a> {
+    written: Vec<(&'a Path, Option<Vec<u8>>)>,
+}
+
+impl<'a> CompanionWrites<'a> {
+    /// Run `write` for `path`, remembering what was there. A file that is
+    /// there but cannot be read is refused before anything is written, as
+    /// it could not be put back.
+    fn write(
+        &mut self,
+        path: &'a Path,
+        write: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let before = if path.exists() {
+            Some(fs::read(path).map_err(|error| {
+                format!("Could not read {} to keep a copy: {error}", path.display())
+            })?)
+        } else {
+            None
+        };
+        write()?;
+        self.written.push((path, before));
+        Ok(())
+    }
+
+    /// Put every companion written back as it was: its old bytes restored,
+    /// or removed when there was none.
+    fn roll_back(self) {
+        for (path, before) in self.written.into_iter().rev() {
+            let _ = match before {
+                Some(bytes) => crate::core::keywords::write_bytes_atomic(path, &bytes),
+                None => fs::remove_file(path),
+            };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1270,6 +1318,27 @@ mod tests {
     // the bare name ambiguous. Name the engine's explicitly: this scaffolding is a
     // copy of the engine's own, so it should key fields the way the engine does.
     use blam_tags::convert::clean_field_key;
+
+    /// A companion that replaced the kit's own is put back, and one that
+    /// was new is taken away, when the file it belongs with fails to land.
+    #[test]
+    fn rolled_back_companions_are_restored_or_removed() {
+        let dir = crate::core::test_kits::unique_temp_dir("companion-rollback");
+        let replaced = dir.join("replaced.bitmap");
+        let created = dir.join("created.bitmap");
+        fs::write(&replaced, b"the kit's own").unwrap();
+        let mut companions = CompanionWrites::default();
+        companions
+            .write(&replaced, || fs::write(&replaced, b"converted").map_err(|e| e.to_string()))
+            .unwrap();
+        companions
+            .write(&created, || fs::write(&created, b"converted").map_err(|e| e.to_string()))
+            .unwrap();
+        companions.roll_back();
+        assert_eq!(fs::read(&replaced).unwrap(), b"the kit's own");
+        assert!(!created.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     /// A long scan reports once per whole percent and always reports its end,
     /// rather than once per file.

@@ -160,6 +160,31 @@ fn draw_cache_import_body(
         .monospace(),
     );
 
+    // The cache does not say which game built it, and the conversion reads
+    // its tags as that game's: settled when its groups fit one game, chosen
+    // here otherwise.
+    ui.add_space(8.0);
+    ui.label(RichText::new("Built for").strong());
+    let game_before = dialog.source_game;
+    let offered: Vec<GameId> = if dialog.source_games.is_empty() {
+        super::cache::MONOLITHIC_CACHE_GAMES.to_vec()
+    } else {
+        dialog.source_games.clone()
+    };
+    ui.add_enabled_ui(!dialog.running && (offered.len() > 1 || dialog.source_game.is_none()), |ui| {
+        crate::app::ui_kit::ValueComboBox::from_id_salt("cache_import_source_game")
+            .selected_text(
+                dialog
+                    .source_game
+                    .map_or_else(|| "choose a game".to_owned(), |game| game.to_string()),
+            )
+            .show_ui(ui, |ui| {
+                for &game in &offered {
+                    ui.selectable_value(&mut dialog.source_game, Some(game), game.to_string());
+                }
+            });
+    });
+
     ui.add_space(8.0);
     ui.label(RichText::new("Into").strong());
     let selected_label = dialog
@@ -167,22 +192,31 @@ fn draw_cache_import_body(
         .map(|target| format!("{} ({})", target.label, target.game))
         .unwrap_or_else(|| "no kit loaded".to_owned());
     let target_before = dialog.target_index;
+    let fits: Vec<bool> = dialog
+        .targets
+        .iter()
+        .map(|target| dialog.takes_tags(target.game))
+        .collect();
     ui.add_enabled_ui(!dialog.running, |ui| {
         crate::app::ui_kit::ValueComboBox::from_id_salt("cache_import_target")
             .selected_text(selected_label)
             .show_ui(ui, |ui| {
                 for (index, target) in dialog.targets.iter().enumerate() {
-                    ui.selectable_value(
-                        &mut dialog.target_index,
-                        index,
-                        format!("{} ({})", target.label, target.game),
-                    );
+                    // A kit the cache's game cannot reach is shown, greyed,
+                    // so the list still says what is open.
+                    ui.add_enabled_ui(fits[index], |ui| {
+                        ui.selectable_value(
+                            &mut dialog.target_index,
+                            index,
+                            format!("{} ({})", target.label, target.game),
+                        );
+                    });
                 }
             });
     });
-    // Another kit holds another set of tags, so what the last scan found is an
-    // answer about somewhere else.
-    if dialog.target_index != target_before {
+    // Another kit (or another reading of the cache) holds another set of
+    // tags, so what the last scan found is an answer about somewhere else.
+    if dialog.target_index != target_before || dialog.source_game != game_before {
         dialog.mark_conflicts_stale();
     }
     // Where it lands. Their own paths by default, for both a folder and a
@@ -671,6 +705,8 @@ mod tests {
                 tags_root: PathBuf::from("D:/HREK/tags"),
             }],
             target_index: 0,
+            source_game: Some(GameId::HaloReach),
+            source_games: vec![GameId::HaloReach],
             outside_tree: OutsideTree::default(),
             outside_picked: std::collections::BTreeMap::new(),
             single: None,
@@ -737,6 +773,7 @@ mod tests {
         let mut running = dialog(None);
         running.running = true;
         running.progress = Some(FolderConversionProgress {
+            run: 0,
             phase: "Converting tags".to_owned(),
             current: r"objects\weapons\rifle\assault_rifle".to_owned(),
             processed: 40,

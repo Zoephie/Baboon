@@ -56,17 +56,21 @@ pub(in crate::app) fn source_stamp(path: &Path) -> u64 {
 /// which are spread about the source's kit rather than in one folder.
 /// Added up, so the order they come in doesn't matter.
 pub(in crate::app) fn files_stamp<P: AsRef<Path>>(files: impl IntoIterator<Item = P>) -> u64 {
+    files
+        .into_iter()
+        .fold(0u64, |stamp, file| stamp.wrapping_add(one_file_stamp(file.as_ref())))
+}
+
+/// One file's part of [`files_stamp`]: its name, size and modified time.
+fn one_file_stamp(file: &Path) -> u64 {
     use std::hash::{Hash, Hasher};
-    files.into_iter().fold(0u64, |stamp, file| {
-        let file = file.as_ref();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        file.hash(&mut hasher);
-        if let Ok(metadata) = fs::metadata(file) {
-            metadata.len().hash(&mut hasher);
-            metadata.modified().ok().hash(&mut hasher);
-        }
-        stamp.wrapping_add(hasher.finish())
-    })
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    file.hash(&mut hasher);
+    if let Ok(metadata) = fs::metadata(file) {
+        metadata.len().hash(&mut hasher);
+        metadata.modified().ok().hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Built [`NativeTemplateIndex`]es, one per game, for the length of one
@@ -747,23 +751,46 @@ impl Baboon {
         // shared by every workspace and nothing clears it when the run ends,
         // so writing the phase there would outlive the run and overwrite what
         // the user's own actions said.
-        if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
+        // Only a run the window still holds: one it let go of may already
+        // have queued a message before it saw its cancel flag.
+        if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>()
+            && [&dialog.copy.stage_stop, &dialog.copy.include_stop]
+                .into_iter()
+                .flatten()
+                .any(|stop| stop.guards(progress.run))
+        {
             dialog.progress = Some(progress);
         }
         false
     }
 
-    /// Bring the imported tags into the browser.
-    ///
-    /// Returns to the kit the import was started from first: the tags landed in
-    /// that kit's tree, and refreshing whichever workspace happens to be focused
-    /// would rescan the wrong one and leave the right one stale.
+    /// Show what a finished port or undo wrote in `kit`'s browser. The
+    /// refresh runs on that kit, wherever the user is working now, rather
+    /// than moving them to it; and one that cannot start yet (a scan or
+    /// refresh is running) waits for it to end instead of being dropped,
+    /// which left the new tags out of the browser until some later refresh.
     pub(in crate::app) fn refresh_after_import(&mut self, kit: KitId, ctx: &egui::Context) {
-        if !self.focus_navigation_kit(kit) {
+        let Some(index) = self.model.kit_index(kit) else {
+            return;
+        };
+        let target = &mut self.model.kits[index];
+        if !target
+            .source
+            .as_ref()
+            .is_some_and(|source| matches!(source.source, TagSource::LooseFolder { .. }))
+        {
             return;
         }
-        if self.model.can_import_tags() && !self.model.kits[self.model.active].scanning_entries {
-            self.refresh_tag_browser(&ctx.clone());
+        // Relist the folders too, as a refresh the user asks for does: a port
+        // can make folders the tag index alone would not show.
+        target.index_jobs.refresh_browser = true;
+        let busy = target.scanning_entries
+            || target.index_jobs.refreshing
+            || self.tag_ops.folder_refactor.is_some();
+        if busy {
+            self.refresh_entry_index_soon(index, ctx);
+        } else {
+            self.begin_refresh_entry_index_in(index, ctx);
         }
     }
 }
@@ -827,7 +854,11 @@ fn resolve_import_source_job(
     let mut tag_files = 0usize;
     let mut skipped_files = 0usize;
     let mut samples = Vec::new();
+    // The stamp is folded in on this one walk: a second walk for
+    // `source_stamp` was another full pass over a kit of 97,000 files.
+    let mut stamp = 0u64;
     for file in blam_tags::convert::walk_files(&path) {
+        stamp = stamp.wrapping_add(one_file_stamp(&file));
         match crate::core::source::probe_tag_group(&file) {
             Ok(Some(_)) => {
                 tag_files += 1;
@@ -843,7 +874,7 @@ fn resolve_import_source_job(
     }
     let detected = detect_folder_game(&path, kit_roots, &samples, target_game);
     Ok(ImportSourceFacts {
-        stamp: source_stamp(&path),
+        stamp,
         included_stamp: None,
         path,
         is_folder: true,
@@ -1025,6 +1056,53 @@ impl Model {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// A folder's stamp, taken on the walk that counts its tags, is the one
+    /// `source_stamp` gives, so a staged conversion still matches it.
+    #[test]
+    fn a_folders_resolved_stamp_matches_its_source_stamp() {
+        let kit = crate::app::loose_fixture::LooseKit::new("resolve-stamp", "halo3_mcc");
+        let first = kit.write_mcc(r"objects", "bitmap", |_| {});
+        kit.write_mcc(r"objects
+ested", "bitmap", |_| {});
+        let folder = first.parent().unwrap().to_path_buf();
+        std::fs::write(folder.join("notes.txt"), b"not a tag").unwrap();
+        let facts = resolve_import_source_job(&folder.display().to_string(), &[], &[], None)
+            .expect("resolve the folder");
+        assert_eq!(facts.tag_files, 2);
+        assert_eq!(facts.skipped_files, 1);
+        assert_eq!(facts.stamp, source_stamp(&folder));
+    }
+
+    /// A port that finishes into a kit the user has moved away from
+    /// refreshes that kit where it is, without taking them back to it; and
+    /// one that finishes during a scan waits for the scan rather than being
+    /// dropped.
+    #[test]
+    fn a_finished_port_refreshes_its_kit_without_moving_focus() {
+        let kit = crate::app::loose_fixture::LooseKit::new("refresh-after-port", "halo3_mcc");
+        let mut app = Baboon::for_test();
+        kit.install(&mut app);
+        let ported = app.model.kits[0].id;
+        let other = app.add_kit();
+        let ctx = egui::Context::default();
+
+        app.refresh_after_import(ported, &ctx);
+        assert_eq!(app.model.active_kit_id(), other, "focus stayed where the user is");
+        let jobs = &app.model.kits[0].index_jobs;
+        assert!(jobs.refreshing, "the ported kit's refresh started");
+        assert!(jobs.refresh_browser);
+
+        app.model.kits[0].index_jobs.refreshing = false;
+        app.model.kits[0].index_jobs.refresh_browser = false;
+        app.model.kits[0].scanning_entries = true;
+        app.refresh_after_import(ported, &ctx);
+        let jobs = &app.model.kits[0].index_jobs;
+        assert!(!jobs.refreshing, "nothing starts during a scan");
+        assert!(jobs.refresh_again, "the refresh waits for the scan");
+        assert!(jobs.refresh_browser);
+        assert_eq!(app.model.active_kit_id(), other);
+    }
 
     /// A kit closed while Import Tags was open on it is not written into:
     /// the window still names its tags folder, but nothing owns that folder
@@ -1441,7 +1519,11 @@ mod tests {
         kit.install(&mut app);
         app.open_port_tags_dialog(None);
         app.model.status = "Saved".to_owned();
+        let run = Arc::new(AtomicBool::new(false));
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().copy.stage_stop =
+            Some(crate::app::import::port_convert::StopOnDrop::new(run.clone()));
         app.handle_folder_conversion_progress(crate::app::shell::FolderConversionProgress {
+            run: crate::app::import::conversion::run_id(&run),
             phase: "Converting tags".to_owned(),
             current: "objects\\a".to_owned(),
             processed: 1,
@@ -1450,6 +1532,20 @@ mod tests {
             failed: 0,
         });
         assert_eq!(app.model.status, "Saved");
+        let dialog = app.dialogs.get::<TagImportDialog>().unwrap();
+        assert_eq!(dialog.progress.as_ref().map(|progress| progress.processed), Some(1));
+
+        // A message from a run the window has let go of is not drawn.
+        let superseded = Arc::new(AtomicBool::new(true));
+        app.handle_folder_conversion_progress(crate::app::shell::FolderConversionProgress {
+            run: crate::app::import::conversion::run_id(&superseded),
+            phase: "Converting tags".to_owned(),
+            current: "objects\\old".to_owned(),
+            processed: 9,
+            total: 9,
+            converted: 9,
+            failed: 0,
+        });
         let dialog = app.dialogs.get::<TagImportDialog>().unwrap();
         assert_eq!(dialog.progress.as_ref().map(|progress| progress.processed), Some(1));
     }
@@ -1801,8 +1897,8 @@ mod tests {
     #[test]
     fn a_refused_pair_falls_back_to_a_route() {
         let definitions = locate_definitions_root();
-        // Reach has no `pixels offset` field, so a Halo 2 bitmap's pixels have
-        // nothing indexing them there and the catalog refuses the pair by name.
+        // A Halo 2 bitmap carried straight to Reach crashed the Reach mod tools,
+        // so the catalog refuses the pair by name.
         let bitmap = TagFile::new(definitions.join("halo2_mcc/bitmap.json")).unwrap();
         let mut cache = NativeTemplateCache::default();
         let draft = convert_tag_routed(

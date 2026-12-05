@@ -45,6 +45,8 @@ pub(in crate::app) fn extract_import_info_for_model_entry(
     ];
     let mut extracted = 0usize;
     let mut failures = Vec::new();
+    // Files a referenced tag could not write although it wrote others.
+    let mut partial = Vec::new();
 
     for (folder, reference, extension, group_tag) in references {
         let Some(reference) = reference else {
@@ -52,16 +54,18 @@ pub(in crate::app) fn extract_import_info_for_model_entry(
             continue;
         };
         let target_output = output.join(folder);
-        match load_referenced_tag_from_source(source, &reference, extension, group_tag).and_then(
-            |tag| {
-                extract_import_info_from_tag(
-                    &tag,
-                    &format!("{reference}.{extension}"),
-                    &target_output,
-                )
-            },
-        ) {
-            Ok(_) => extracted += 1,
+        match load_referenced_tag_from_source(source, &reference, extension, group_tag)
+            .and_then(|tag| write_import_info_files(&tag, &target_output))
+        {
+            Ok(written) => {
+                extracted += 1;
+                partial.extend(
+                    written
+                        .failures
+                        .into_iter()
+                        .map(|why| format!("{folder}: {why}")),
+                );
+            }
             Err(error) => failures.push(format!("{folder}: {error}")),
         }
     }
@@ -79,6 +83,7 @@ pub(in crate::app) fn extract_import_info_for_model_entry(
     if !failures.is_empty() {
         let _ = write!(message, "; skipped {}", failures.join("; "));
     }
+    message.push_str(&listed_summary("file(s) failed", &partial));
     Ok(message)
 }
 
@@ -87,6 +92,18 @@ fn extract_import_info_from_tag(
     _display_path: &str,
     output: &Path,
 ) -> anyhow::Result<String> {
+    write_import_info_files(tag, output).map(|written| written.message)
+}
+
+/// What [`write_import_info_files`] wrote: its status line, which names any
+/// file it could not write, and those failures on their own.
+struct ImportInfoWritten {
+    message: String,
+    failures: Vec<String>,
+}
+
+/// Write `tag`'s import-info files under `output`.
+fn write_import_info_files(tag: &TagFile, output: &Path) -> anyhow::Result<ImportInfoWritten> {
     let root = tag.root();
     let import_info = resolve_import_info_struct(tag, root).ok_or_else(|| {
         anyhow::anyhow!(
@@ -171,7 +188,7 @@ fn extract_import_info_from_tag(
     if !failures.is_empty() {
         let _ = write!(message, "; failed {}", failures.join("; "));
     }
-    Ok(message)
+    Ok(ImportInfoWritten { message, failures })
 }
 
 /// `relative`, made unique among the paths already in `used`, and whether it
@@ -253,6 +270,25 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn h2_render_model_import_info_resolves_from_root_block() {
+        let mut tag = blam_tags::TagFile::new(crate::core::test_kits::test_definition_path(
+            "halo2_mcc/render_model.json",
+        ))
+        .unwrap();
+        {
+            let mut root = tag.root_mut();
+            let mut import_info_field = root.field_path_mut("import info").unwrap();
+            let mut import_info = import_info_field.as_block_mut().unwrap();
+            import_info.add_element();
+        }
+
+        let root = tag.root();
+        let import_info = resolve_import_info_struct(&tag, root).expect("root import info block");
+
+        assert!(import_info.field("files").is_some());
+    }
+
+    #[test]
     fn two_recorded_files_with_one_path_are_both_kept() {
         let mut used = std::collections::HashSet::new();
         let (first, first_renamed) = unique_relative_path(PathBuf::from("data/rock.jms"), 0, &mut used);
@@ -329,6 +365,22 @@ mod tests {
         // And the clamp that used to take its place is equally wrong: it merges
         // this entry with a `mcc\source\stolen.JMS` row from the same tag.
         assert!(!output.join("mcc").exists(), "clamped instead of refusing: {message}");
+        let _ = fs::remove_dir_all(&output);
+    }
+
+    /// A tag that writes some of its files lists the ones it could not on
+    /// their own, so a model's extract can name them instead of only
+    /// counting the tag as extracted.
+    #[test]
+    fn a_partly_written_tag_lists_what_it_could_not_write() {
+        let output = output_folder("partial");
+        let tag = tag_recording(&[
+            (r"data\good.JMS", "fine"),
+            (r"c:\mcc\source\..\..\stolen.JMS", "not yours"),
+        ]);
+        let written = write_import_info_files(&tag, &output).expect("one file was written");
+        assert_eq!(written.failures.len(), 1, "{}", written.message);
+        assert!(written.failures[0].contains("refused"), "{:?}", written.failures);
         let _ = fs::remove_dir_all(&output);
     }
 

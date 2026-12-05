@@ -29,6 +29,13 @@ pub(in crate::app) struct CacheImportDialog {
     /// cursor, and a kit that closes mid-run is caught by the stamp instead.
     pub(in crate::app) targets: Vec<CacheImportTarget>,
     pub(in crate::app) target_index: usize,
+    /// The game the cache's tags were built for, which the conversion reads
+    /// them as. A monolithic cache does not say: Halo 3, ODST, Reach, Halo 4
+    /// and Halo 2 Anniversary all build them. Set when the cache's groups fit
+    /// one game only ([`detect_cache_games`]), else chosen by the user.
+    pub(in crate::app) source_game: Option<GameId>,
+    /// The games the cache's groups fit, offered as its game.
+    pub(in crate::app) source_games: Vec<GameId>,
     /// The last run's outside references as a folder tree.
     pub(in crate::app) outside_tree: OutsideTree,
     /// Which of them the user has ticked, keyed by [`OutsideReference::key`].
@@ -215,6 +222,17 @@ impl CacheImportDialog {
         self.targets.get(self.target_index)
     }
 
+    /// Whether a kit of `game` can take this cache's tags: one of the
+    /// cache's own game, the same profile at another byte order, or one a
+    /// conversion from the cache's game reaches. Unknown until the cache's
+    /// game is.
+    pub(in crate::app) fn takes_tags(&self, game: GameId) -> bool {
+        self.source_game.is_some_and(|source| {
+            source == game
+                || blam_tags::convert::conversion_pair_supported(source.as_str(), game.as_str())
+        })
+    }
+
     /// The scan's answer is about another target, destination or set of tags
     /// now, so it has to be asked again. A failure is forgotten too: what
     /// failed was a question about what was selected then.
@@ -228,8 +246,14 @@ impl CacheImportDialog {
     /// `first_pass` is false for the run that brings outside references, which
     /// lands them at their own paths whatever folder was chosen.
     pub(in crate::app) fn import_blocker(&self, first_pass: bool) -> Option<&'static str> {
-        if self.target().is_none() {
+        let Some(target) = self.target() else {
             return Some("There is no kit to import into");
+        };
+        if self.source_game.is_none() {
+            return Some("Choose the game this cache was built for first");
+        }
+        if !self.takes_tags(target.game) {
+            return Some("That kit's game cannot take this cache's tags");
         }
         if first_pass && self.folder_mode && self.destination.is_none() {
             return Some("Choose a folder first");
@@ -276,6 +300,7 @@ impl Baboon {
             self.model.status = format!("{prefix} holds no tags to import");
             return;
         }
+        let source_games = detect_cache_games(&source_data.entries);
         let targets = self.model.cache_import_targets();
         if targets.is_empty() {
             self.model.status = "Open the editing kit these tags should land in first — File › Load \
@@ -283,12 +308,19 @@ impl Baboon {
                 .to_owned();
             return;
         }
+        let source_game = match source_games.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        };
+        let target_index = first_target_for(&targets, source_game);
         self.dialogs.open(CacheImportDialog {
             kit,
             prefix,
             selected,
             targets,
-            target_index: 0,
+            target_index,
+            source_game,
+            source_games,
             outside_tree: OutsideTree::default(),
             outside_picked: BTreeMap::new(),
             single: None,
@@ -333,18 +365,26 @@ impl Baboon {
             return;
         };
         let display_path = entry.display_path.clone();
+        let source_games = detect_cache_games(&source_data.entries);
         let targets = self.model.cache_import_targets();
         if targets.is_empty() {
             self.model.status = "Open the editing kit this tag should land in first — File › Load Folder"
                 .to_owned();
             return;
         }
+        let source_game = match source_games.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        };
+        let target_index = first_target_for(&targets, source_game);
         self.dialogs.open(CacheImportDialog {
             kit,
             prefix: display_path.clone(),
             selected: 1,
             targets,
-            target_index: 0,
+            target_index,
+            source_game,
+            source_games,
             outside_tree: OutsideTree::default(),
             outside_picked: BTreeMap::new(),
             single: Some(SingleTagImport {
@@ -449,6 +489,10 @@ impl Baboon {
             ),
         };
         let (target_game, target_tags_root) = (target.game.as_str().to_owned(), target.tags_root.clone());
+        // `import_blocker` has refused a run with no game chosen.
+        let Some(source_game) = dialog.source_game.map(|game| game.as_str().to_owned()) else {
+            return;
+        };
         let cancel = dialog.cancel.clone();
         cancel.store(false, Ordering::Relaxed);
 
@@ -470,11 +514,12 @@ impl Baboon {
             kit,
             generation: self.model.kits[index].generation,
         };
-        // A cache tag is Reach's own format at another byte order, so the source
-        // profile is the destination's. That pair is refused everywhere else and
-        // legal here only because the source is big-endian; see
+        // The cache's own game, as detected or chosen: a monolithic cache is
+        // not Reach's alone (H3, ODST, Reach, Halo 4 and H2A all build them),
+        // so taking the destination's game read another game's tags as the
+        // destination's. When the two are the same, the pair is legal here
+        // only because the source is big-endian; see
         // `blam_tags::convert::analyze_conversion_inner`.
-        let source_game = target_game.clone();
         let job = FolderConversionJob {
             source,
             names,
@@ -507,6 +552,7 @@ impl Baboon {
             dialog.report = None;
             dialog.error = None;
             dialog.progress = Some(FolderConversionProgress {
+                run: super::conversion::run_id(&dialog.cancel),
                 phase: "Preparing".to_owned(),
                 current: String::new(),
                 processed: 0,
@@ -534,6 +580,7 @@ impl Baboon {
     ) -> bool {
         if let Some(dialog) = self.dialogs.get_mut::<CacheImportDialog>()
             && dialog.running
+            && super::conversion::run_id(&dialog.cancel) == progress.run
         {
             dialog.progress = Some(progress);
         }
@@ -735,6 +782,48 @@ impl Baboon {
     }
 }
 
+/// The games whose MCC engines build monolithic caches (their tools and
+/// sapiens carry the `blob_index.dat` reader).
+pub(in crate::app) const MONOLITHIC_CACHE_GAMES: [GameId; 5] = [
+    GameId::Halo3,
+    GameId::Halo3Odst,
+    GameId::HaloReach,
+    GameId::Halo4,
+    GameId::Halo2Amp,
+];
+
+/// The games a monolithic cache holding `entries` could have been built
+/// for: those whose definitions name every group its tags are of. One game
+/// settles it; several (or none) leave it to the user.
+pub(in crate::app) fn detect_cache_games(entries: &[TagEntry]) -> Vec<GameId> {
+    let groups: BTreeSet<u32> = entries.iter().map(|entry| entry.group_tag).collect();
+    let definitions = crate::core::bundled::locate_definitions_root();
+    MONOLITHIC_CACHE_GAMES
+        .into_iter()
+        .filter(|&game| {
+            TagNameIndex::load_game(&definitions, game).is_ok_and(|names| {
+                groups.iter().all(|&group| names.name_for(group).is_some())
+            })
+        })
+        .collect()
+}
+
+/// The first of `targets` a cache of `source` can land in, or the first of
+/// all when its game is not known yet.
+fn first_target_for(targets: &[CacheImportTarget], source: Option<GameId>) -> usize {
+    source
+        .and_then(|source| {
+            targets.iter().position(|target| {
+                target.game == source
+                    || blam_tags::convert::conversion_pair_supported(
+                        source.as_str(),
+                        target.game.as_str(),
+                    )
+            })
+        })
+        .unwrap_or(0)
+}
+
 impl Model {
     /// Every open loose workspace with a detected game, as somewhere to land.
     ///
@@ -804,6 +893,9 @@ mod tests {
                 tags_root: PathBuf::from("/ek/H3EK/tags"),
             }],
             target_index: 0,
+            // The cache is the destination's game, so the same-profile path.
+            source_game: game,
+            source_games: game.into_iter().collect(),
             outside_tree: OutsideTree::default(),
             outside_picked: BTreeMap::new(),
             single: None,
@@ -822,6 +914,41 @@ mod tests {
             error: None,
         });
         app
+    }
+
+    /// A cache's tags are read as the game that built it, which the window
+    /// has to know before a run: taking the destination's game read another
+    /// game's cache as the destination's own.
+    #[test]
+    fn an_import_waits_for_the_caches_game() {
+        let mut app = importing_into_a_loose_kit();
+        let dialog = app.dialogs.get_mut::<CacheImportDialog>().unwrap();
+        assert_eq!(dialog.import_blocker(true), None, "a Halo 3 cache into a Halo 3 kit");
+        dialog.source_game = None;
+        assert_eq!(
+            dialog.import_blocker(true),
+            Some("Choose the game this cache was built for first")
+        );
+        assert!(!dialog.takes_tags(GameId::Halo3));
+        dialog.source_game = Some(GameId::Halo4);
+        assert!(dialog.takes_tags(GameId::Halo3), "a reviewed conversion reaches it");
+        // Campaign Evolved pairs with Reach alone.
+        assert!(!dialog.takes_tags(GameId::CampaignEvolved));
+    }
+
+    /// The window opens on a kit the cache's game can reach, not just the
+    /// first one listed.
+    #[test]
+    fn the_first_target_is_one_the_caches_game_reaches() {
+        let target = |game| CacheImportTarget {
+            kit: KitId(0),
+            label: String::new(),
+            game,
+            tags_root: PathBuf::new(),
+        };
+        let targets = [target(GameId::CampaignEvolved), target(GameId::Halo4)];
+        assert_eq!(first_target_for(&targets, Some(GameId::Halo4)), 1);
+        assert_eq!(first_target_for(&targets, None), 0);
     }
 
     /// The destination is what has to be writable. The check used to look at

@@ -58,6 +58,11 @@ impl StopOnDrop {
     pub(in crate::app) fn new(flag: Arc<AtomicBool>) -> Self {
         Self(flag)
     }
+
+    /// Whether this guards the run `run` names.
+    pub(in crate::app) fn guards(&self, run: usize) -> bool {
+        super::conversion::run_id(&self.0) == run
+    }
 }
 
 impl Drop for StopOnDrop {

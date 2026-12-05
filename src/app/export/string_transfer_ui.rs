@@ -98,7 +98,7 @@ impl Dialog for StringTransferWindow {
                 crate::app::search::draw_icon_window_header_without_close(ui, title, action_icon);
                 // The string list, on the band other windows show their tag on.
                 crate::app::browser::bulk_rename::draw_tag_band(
-                    ui, document.tag.group().tag, game, &native_display_path(&self.display_path),
+                    ui, document.tag.group().tag, game, &self.display_path,
                 );
                 ui.add_space(12.0);
                 let label_font = TextStyle::Body.resolve(ui.style());

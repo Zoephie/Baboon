@@ -41,6 +41,7 @@ pub(in crate::app) struct StringTransferWindow {
     import: bool,
     language: Option<usize>,
     stem: String,
+    /// The tag's path as this system spells it, for the band.
     display_path: String,
     directory: Option<PathBuf>,
     path: Option<PathBuf>,
@@ -102,7 +103,8 @@ impl Baboon {
             method: StringMethod::Baboon, format: StringFormat::Text, mode: None,
             destination: if directory.is_some() { StringDestination::Kit } else { StringDestination::Custom },
             stamp, key: key.to_owned(), import, language: Some(language), stem: tag_file_stem(&entry),
-            display_path: entry.display_path.clone(),
+            // Spelt for this system once, not on every frame the band draws.
+            display_path: crate::app::browser::native_display_path(&entry.display_path),
             directory, path: None, revision: None, list: None, preview: None, error: None,
             syntax: None, paths: None,
         });
