@@ -383,16 +383,7 @@ impl Baboon {
     }
 
     fn parse_replace_tag(&self, index: usize, key: &str, bytes: &[u8]) -> Result<TagFile, String> {
-        let kit = &self.model.kits[index];
-        let source = kit.source.as_ref();
-        let definitions = source.and_then(|source| source.source.definitions_root());
-        crate::core::source::read_tag_from_bytes(
-            bytes,
-            source.and_then(|source| source.game),
-            definitions,
-            kit.parsed_tags[key].tag.group().tag,
-        )
-        .map_err(|error| error.to_string())
+        self.reparse_snapshot(index, key, bytes).map_err(|error| error.to_string())
     }
 
     pub(in crate::app) fn replace_find_matches(&mut self, all: bool, ctx: &egui::Context) {
@@ -867,24 +858,16 @@ impl Baboon {
     /// All peers must have this action at the top. Stage every restored tag
     /// before moving any journal, so a failed undo cannot partially apply.
     pub(in crate::app) fn step_linked_replace(&mut self, key: &str, redo: bool) -> bool {
+        let Some((kit_id, doc_id, step)) = self.linked_step_top(key, redo) else {
+            return false;
+        };
         let kit = &self.model.kits[self.model.active];
-        let Some(doc) = kit.parsed_tags.get(key) else {
-            return false;
-        };
-        let stack = if redo {
-            doc.journal.stacks().1
-        } else {
-            doc.journal.stacks().0
-        };
-        let Some(step) = stack.last().map(|snapshot| snapshot.id) else {
-            return false;
-        };
         let Some(link_index) =
             self.search.replace_links.iter().position(|link| {
                 link.redo == redo
                     && link.documents.iter().zip(&link.steps).any(
                         |((id, path, document), expected)| {
-                            *id == kit.id && path == key && *document == doc.id && *expected == step
+                            *id == kit_id && path == key && *document == doc_id && *expected == step
                         },
                     )
             })
@@ -917,11 +900,7 @@ impl Baboon {
                 return false;
             };
             let doc = &self.model.kits[index].parsed_tags[key];
-            let stack = if redo {
-                doc.journal.stacks().1
-            } else {
-                doc.journal.stacks().0
-            };
+            let stack = crate::app::documents::undo::linked_stack(&doc.journal, redo);
             if self.model.editing_kit_is_read_only(index)
                 || stack.last().is_none_or(|snapshot| snapshot.id != *expected)
                 || doc.tag.write_to_bytes().is_err()
@@ -945,32 +924,14 @@ impl Baboon {
         for (((kit, key, _), _), (index, tag)) in
             link.documents.iter().zip(&link.steps).zip(restored)
         {
-            let doc = self.model.kits[index].parsed_tags.get_mut(key).unwrap();
-            let previous_layout = doc.layout_stamp();
-            if redo {
-                doc.journal.redo(&doc.tag);
-            } else {
-                doc.journal.undo(&doc.tag);
-            }
-            doc.tag = tag;
-            doc.dirty.touch();
-            doc.note_layout_change();
-            doc.settle_after_step();
-            crate::app::editor::string_list::bump_history_epoch(&self.egui_ctx,doc.id);
-            let opposite = if redo {
-                doc.journal.stacks().0
-            } else {
-                doc.journal.stacks().1
-            };
-            steps.push(opposite.last().unwrap().id);
+            let (opposite, previous_layout) = self.install_linked_step(index, key, tag, redo);
+            steps.push(opposite);
             self.preserve_replace_capture_after_history(*kit, key, previous_layout);
-            self.views[*kit].edit_buffers.forget_tag(key);
             if redo {
                 for draft in link.drafts.iter().filter(|draft| draft.tag_key == *key) {
                     draft.apply(&mut self.views[*kit].edit_buffers);
                 }
             }
-            self.invalidate_tag_caches_in(index, key);
         }
         self.search.replace_links[link_index].steps = steps;
         self.search.replace_links[link_index].redo = !redo;

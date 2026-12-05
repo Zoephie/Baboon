@@ -25,7 +25,7 @@ use crate::app::ui_kit::autoscroll::AutoscrollTable;
 use super::*;
 use crate::app::strings_syntax::text_syntax;
 use layout::{self as display, Row as DisplayRow, Sort as StringSort};
-use super::string_row_clipboard::{self as row_clipboard, RowAction, RowRequest, RowData, PasteMode};
+use super::string_row_clipboard::{self as row_clipboard, RowAction, RowRequest, RowData, PasteMode, unused_copy_id};
 
 mod layout;
 mod table;
@@ -356,6 +356,8 @@ struct ListCache {
     /// Find's matching cells while Filter Results is enabled.
     filter_key: Option<Arc<FindMatchingCells>>,
     visible: Arc<Vec<usize>>,
+    /// How many strings carry each id, counted once per decoded list.
+    id_counts: Arc<IdCounts>,
 }
 
 /// Draw the Strings / Tag Fields toggle for a string list tag, and the
@@ -471,9 +473,13 @@ fn cached_list(
 ) -> Option<Arc<ListCache>> {
     let cache_id = edit.widget_id("string list cache");
     let cached: Option<Arc<ListCache>> = ui.data_mut(|data| data.get_temp(cache_id));
-    let list = match &cached {
-        Some(cache) if cache.revision == revision => cache.list.clone(),
-        _ => Arc::new(strings::read_string_list(tag)?),
+    let (list, id_counts) = match &cached {
+        Some(cache) if cache.revision == revision => (cache.list.clone(), cache.id_counts.clone()),
+        _ => {
+            let list = strings::read_string_list(tag)?;
+            let id_counts = Arc::new(IdCounts::of(&list));
+            (Arc::new(list), id_counts)
+        }
     };
     view.language = view.language.min(list.languages.len().saturating_sub(1));
     let filter_key = string_find_snapshot(ui, edit.view_scope, edit.tag_key)
@@ -494,7 +500,7 @@ fn cached_list(
             .filter_map(|(_, _, kind)| kind.string_row()).filter(|&index| index < list.entries.len())
             .collect::<BTreeSet<_>>().into_iter().collect()
     } else { (0..list.entries.len()).collect() };
-    let cache = Arc::new(ListCache { revision, list, filter_key, visible: Arc::new(visible) });
+    let cache = Arc::new(ListCache { revision, list, filter_key, visible: Arc::new(visible), id_counts });
     ui.data_mut(|data| data.insert_temp(cache_id, cache.clone()));
     Some(cache)
 }

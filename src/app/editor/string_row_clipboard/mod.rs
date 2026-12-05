@@ -556,7 +556,9 @@ fn read_paste_payload(
         // as well, which meant a menu opening could quietly end the app's copy mode from
         // inside a draw (WP07d-01).
         if cut(ctx).is_some_and(|active| active.data.token == data.token) && (data.classic != (list.storage == Storage::Classic) || data.hud != (list.storage == Storage::HudMessages)) { return None; }
-        if !data.classic && !data.hud && list.storage == Storage::Multilingual && data.languages.iter().all(|name| !list.languages.iter().any(|language| language_key(name) == language_key(&language.name))) { return None; }
+        let shares_a_language = data.languages.iter()
+            .any(|name| list.languages.iter().any(|language| language_key(name) == language_key(&language.name)));
+        if !data.classic && !data.hud && list.storage == Storage::Multilingual && !shares_a_language { return None; }
         return Some(std::sync::Arc::new(data));
     }
     // Same: a clipboard holding foreign text ends a stale cut, but that is the check
@@ -587,7 +589,9 @@ pub(in crate::app) fn external(text: &str, list: &StringList, language: usize, s
         let shown = super::string_list::shown_input(cells.last().unwrap(), syntax);
         let text = strings::parse_shown(&shown, syntax).map_err(|_| "The clipboard contains an unsupported keyword or invalid string escape.".to_owned())?;
         let id = (expected == 2).then(|| cells[0].clone());
-        if id.as_deref().is_some_and(|id| !id.is_empty() && (id.trim() != id || id.contains(['\r', '\n']))) { return Err("A String ID cannot contain line breaks or surrounding whitespace.".to_owned()); }
+        if id.as_deref().is_some_and(|id| !id.is_empty() && (id.trim() != id || id.contains(['\r', '\n']))) {
+            return Err("A String ID cannot contain line breaks or surrounding whitespace.".to_owned());
+        }
         Ok(Row { id, texts: vec![Some(text)] })
     }).collect::<Result<Vec<_>, String>>()?;
     Ok(RowData { hud: list.storage == Storage::HudMessages, token: uuid::Uuid::new_v4().to_string(), classic: expected == 1,
@@ -617,6 +621,27 @@ pub(in crate::app) fn fit_hud_name(name: &str, suffix: &str) -> String {
     format!("{kept}{suffix}")
 }
 
+/// `id` with `_copy` (or `_copy_2`, `_copy_3`, …) added, unused by any id in
+/// `taken`, which it joins. Every copy of a string ID is named this way:
+/// Duplicate, a pasted row whose id is taken, and a row dragged into a group
+/// as a copy (owner's choice, 2026-12-05).
+pub(in crate::app::editor) fn unused_copy_id(id: &str, taken: &mut BTreeSet<String>, storage: Storage) -> String {
+    unused_copy_id_where(id, storage, |candidate| taken.insert(candidate.to_owned()))
+}
+
+/// [`unused_copy_id`], with the first candidate `claim` accepts (and
+/// records): for a caller that must also keep clear of names it reserves.
+pub(in crate::app::editor) fn unused_copy_id_where(id: &str, storage: Storage, mut claim: impl FnMut(&str) -> bool) -> String {
+    for number in 1.. {
+        let suffix = if number == 1 { "_copy".to_owned() } else { format!("_copy_{number}") };
+        let candidate = if storage == Storage::HudMessages { fit_hud_name(id, &suffix) } else { format!("{id}{suffix}") };
+        if claim(&candidate) { return candidate; }
+    }
+    unreachable!()
+}
+
+/// A pasted row's id: its own when no other row has it, else a copy's
+/// ([`unused_copy_id`]).
 fn numbered_id(id: &str, taken: &mut BTreeSet<String>, storage: Storage) -> String {
     let id = if id.is_empty() { "new_string" } else { id };
     // A HUD name is fitted even when it is already unique: a long or
@@ -624,13 +649,7 @@ fn numbered_id(id: &str, taken: &mut BTreeSet<String>, storage: Storage) -> Stri
     let fitted = (storage == Storage::HudMessages).then(|| fit_hud_name(id, ""));
     let id = fitted.as_deref().unwrap_or(id);
     if taken.insert(id.to_owned()) { return id.to_owned(); }
-    let base = id.rsplit_once(" (").filter(|(_, suffix)| suffix.strip_suffix(')').is_some_and(|number| number.parse::<usize>().is_ok())).map_or(id, |(base, _)| base);
-    for number in 1.. {
-        let suffix = format!(" ({number})");
-        let candidate = if storage == Storage::HudMessages { fit_hud_name(base, &suffix) } else { format!("{base}{suffix}") };
-        if taken.insert(candidate.clone()) { return candidate; }
-    }
-    unreachable!()
+    unused_copy_id(id, taken, storage)
 }
 
 pub(in crate::app) struct PastePlan {
@@ -689,6 +708,18 @@ pub(in crate::app) fn replace_ops(list: &StringList, rows: Vec<StringEntry>, gam
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copied id takes `_copy`, then `_copy_2`, `_copy_3`, … (owner's
+    /// choice), and a pasted row keeps its own id while no row has it.
+    #[test]
+    fn copied_ids_take_copy_then_numbered_copy_suffixes() {
+        let mut taken = BTreeSet::from(["a".to_owned()]);
+        assert_eq!(unused_copy_id("a", &mut taken, Storage::Multilingual), "a_copy");
+        assert_eq!(unused_copy_id("a", &mut taken, Storage::Multilingual), "a_copy_2");
+        assert_eq!(numbered_id("a", &mut taken, Storage::Multilingual), "a_copy_3");
+        assert_eq!(numbered_id("b", &mut taken, Storage::Multilingual), "b");
+        assert!(taken.contains("a_copy_3") && taken.contains("b"));
+    }
 
     #[test]
     fn a_pasted_hud_name_that_is_already_unique_is_still_fitted_to_the_engine_limit() {
@@ -749,11 +780,11 @@ mod tests {
         let list = list(false, &["A", "B", "C", "D", "E", "F"]);
         let source = data(&list, &[1, 3, 5]);
         let pasted = plan(&list, &source, 0, &BTreeSet::from([4, 5]), PasteMode::Overwrite, &BTreeSet::new()).unwrap();
-        assert_eq!(ids(&pasted.rows), ["A", "B", "C", "D", "B (1)", "D (1)", "F"]);
+        assert_eq!(ids(&pasted.rows), ["A", "B", "C", "D", "B_copy", "D_copy", "F"]);
         assert_eq!(pasted.selected, BTreeSet::from([4, 5, 6]));
         assert_eq!(pasted.rows[4].texts, list.entries[1].texts, "hidden languages are copied too");
         let inserted = plan(&list, &source, 0, &BTreeSet::from([1, 4]), PasteMode::Below, &BTreeSet::new()).unwrap();
-        assert_eq!(ids(&inserted.rows), ["A", "B", "C", "D", "E", "B (1)", "D (1)", "F (1)", "F"]);
+        assert_eq!(ids(&inserted.rows), ["A", "B", "C", "D", "E", "B_copy", "D_copy", "F_copy", "F"]);
         let above = plan(&list, &source, 0, &BTreeSet::from([1, 4]), PasteMode::Above, &BTreeSet::new()).unwrap();
         assert_eq!(above.selected, BTreeSet::from([1, 2, 3]));
     }

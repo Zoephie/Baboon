@@ -223,7 +223,11 @@ impl Panel {
                 })
             })
         }).count();
-        Frame { copied: crate::app::copied_text(&output.platform_output), cursor: output.platform_output.cursor_icon, texts, text_rects, grabber_dots, row_borders, row_fill_bounds, row_border_clips, lines, occluded_drop_lines, orders, selected, text_backgrounds, text_colours, pink, edits, rects, image_rects, colour_picker, row_request }
+        Frame {
+            copied: crate::app::copied_text(&output.platform_output), cursor: output.platform_output.cursor_icon,
+            texts, text_rects, grabber_dots, row_borders, row_fill_bounds, row_border_clips, lines, occluded_drop_lines,
+            orders, selected, text_backgrounds, text_colours, pink, edits, rects, image_rects, colour_picker, row_request,
+        }
     }
 
     /// Focus string 0's text, with the cursor at its end.
@@ -244,8 +248,31 @@ pub(super) fn text(text: &str) -> egui::Event {
     egui::Event::Text(text.to_owned())
 }
 
+/// A pointer x inside the text column of the [`Panel`]'s table, clear of
+/// its grip, index and id cells.
+pub(super) const TEXT_X: f32 = 850.0;
+
+/// The id the [`Panel`]'s string list (scope `test`) keeps its view under.
+pub(super) fn panel_view_id() -> egui::Id {
+    string_list_view_id("test", "strings.multilingual_unicode_string_list")
+}
+
+/// The id the [`Panel`]'s string list (scope `test`) keeps its decoded list
+/// under, as `cached_list` stores it.
+pub(super) fn panel_cache_id() -> egui::Id {
+    crate::app::editor::field_widget_id("test", "strings.multilingual_unicode_string_list", "string list cache")
+}
+
+/// The centre of the row grabber (its six dots) nearest `y`.
+pub(super) fn grabber_near(frame: &Frame, y: f32) -> egui::Pos2 {
+    frame.grabber_dots.as_chunks::<6>().0.iter()
+        .map(|dots| egui::pos2(dots.iter().map(|p| p.x).sum::<f32>() / 6.0, dots.iter().map(|p| p.y).sum::<f32>() / 6.0))
+        .min_by(|a, b| (a.y - y).abs().total_cmp(&(b.y - y).abs()))
+        .expect("a row grabber")
+}
+
 pub(super) fn set_display(panel: &Panel, grouped: bool, sort: StringSort, descending: bool, expanded: &[&str]) {
-    let id = string_list_view_id("test", "strings.multilingual_unicode_string_list");
+    let id = panel_view_id();
     let mut view = panel.ctx.data(|data| data.get_temp::<StringListView>(id)).unwrap();
     view.grouped = Some(grouped); view.sort = sort; view.descending = descending;
     view.expanded = expanded.iter().map(|prefix| (*prefix).to_owned()).collect();

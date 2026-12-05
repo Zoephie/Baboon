@@ -5,10 +5,10 @@ use super::*;
 /// `syntax` is the one the table was drawn with: this runs for every visible
 /// row on every frame, and looking it up again per row cost a global lock, a
 /// hash and a clone each time.
-pub(super) fn id_cell(ui: &mut Ui, list: &StringList, index: usize, editable: bool, interactive: bool, syntax: &TextSyntax, edit: &mut FieldEditContext<'_>) -> egui::Response {
+pub(super) fn id_cell(ui: &mut Ui, target: IdTarget<'_>, edit: &mut FieldEditContext<'_>) -> egui::Response {
+    let IdTarget { index, key, list, ids, syntax, editable, interactive } = target;
     let current = list.entries[index].id.clone().unwrap_or_default();
-    let key = string_cell_key(edit.tag_key, index, StringCell::Id);
-    let id = edit.widget_id(("string id", &key));
+    let id = edit.widget_id(("string id", key));
     apply_text_menu_event(ui, id);
     let tag_key = edit.tag_key.to_owned();
     let game = edit.game;
@@ -17,37 +17,17 @@ pub(super) fn id_cell(ui: &mut Ui, list: &StringList, index: usize, editable: bo
     let wrap = edit.string_list_wrap_text;
     let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, width: f32| {
         let mut job = egui::text::LayoutJob::default();
-        let color = if id_has_problem(list, index, buffer.as_str()) { invalid_value_text() } else { text_dark() };
+        let color = if id_has_problem(list, ids, index, buffer.as_str()) { invalid_value_text() } else { text_dark() };
         job.append(buffer.as_str(), 0.0, egui::TextFormat::simple(ui.style().text_styles[&TextStyle::Monospace].clone(), color));
         let mut job = string_find_job(ui, buffer.as_str(), job, &scope, &tag_key, FindTargetKind::StringId(index), syntax);
         if wrap { job.wrap.max_width = width; }
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
-    let draft = edit.buffers.draft_mut_exact(&key, &current);
-    let rect = ui.available_rect_before_wrap();
-    remember_text_menu_selection(ui, id, rect);
-    let background = ui.painter().add(egui::Shape::Noop);
-    let response = cell_box(ui, rect, !editable || !interactive, |ui| {
-        let mut read_only;
-        let buffer: &mut dyn egui::TextBuffer = if editable {
-            &mut draft.text
-        } else {
-            read_only = draft.text.as_str();
-            &mut read_only
-        };
-        crate::app::ui_kit::singleline_text_edit(buffer)
-            .id(id)
-            .interactive(interactive)
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
-            .font(egui::TextStyle::Monospace)
-            .layouter(&mut layouter)
-            .vertical_align(egui::Align::Center)
-            .desired_width(f32::INFINITY)
-            .show(ui)
-            .response
-            .response
-    });
-    let problem = id_problem(list, index, &draft.text);
+    let draft = edit.buffers.draft_mut_exact(key, &current);
+    let StringCellBox { rect, background, output } =
+        string_cell_editor(ui, &mut draft.text, id, editable, interactive, &mut layouter, StringCellKind::Id);
+    let response = output.response.response;
+    let problem = id_problem(list, ids, index, &draft.text);
     paint_cell_fill(ui, background, rect, problem.is_some().then(invalid_value_fill), !editable || !interactive);
     let response = match &problem {
         Some(problem) => response.on_hover_text(problem.as_str()),
@@ -61,7 +41,7 @@ pub(super) fn id_cell(ui: &mut Ui, list: &StringList, index: usize, editable: bo
         edit.string_list_ops.push(StringListOp { game: edit.game, edit: StringListEdit::SetId { index, id: draft.text.clone() } });
     }
     draft.keep_commit(|| {
-        DraftCommit::new(&tag_key, vec![key.clone()], move |texts| {
+        DraftCommit::new(&tag_key, vec![key.to_owned()], move |texts| {
             let id = texts[0];
             if storage == Storage::HudMessages { strings::validate_hud_name(id)?; }
             if !valid_id(id) {
@@ -79,31 +59,104 @@ pub(super) fn id_cell(ui: &mut Ui, list: &StringList, index: usize, editable: bo
     response
 }
 
+/// Which of the two cells [`string_cell_editor`] draws: the id cell's box is
+/// set in monospace, the text cell's shows a hint while empty.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StringCellKind {
+    Id,
+    Text,
+}
+
+/// What [`string_cell_editor`] drew: the cell's rect, the shape reserved
+/// under its box for [`paint_cell_fill`], and the text box's output.
+pub(super) struct StringCellBox {
+    pub(super) rect: egui::Rect,
+    pub(super) background: egui::layers::ShapeIdx,
+    pub(super) output: egui::text_edit::TextEditOutput,
+}
+
+/// A string cell's text box in its cell box, over the rest of the row's
+/// space, editing `text` when `editable` and showing it read-only otherwise,
+/// laid out by `layouter`. The id and text cells share it.
+pub(super) fn string_cell_editor(
+    ui: &mut Ui,
+    text: &mut String,
+    id: egui::Id,
+    editable: bool,
+    interactive: bool,
+    layouter: &mut dyn FnMut(&Ui, &dyn egui::TextBuffer, f32) -> Arc<egui::Galley>,
+    kind: StringCellKind,
+) -> StringCellBox {
+    let rect = ui.available_rect_before_wrap();
+    remember_text_menu_selection(ui, id, rect);
+    let background = ui.painter().add(egui::Shape::Noop);
+    let output = cell_box(ui, rect, !editable || !interactive, |ui| {
+        let mut read_only;
+        let buffer: &mut dyn egui::TextBuffer = if editable {
+            text
+        } else {
+            read_only = text.as_str();
+            &mut read_only
+        };
+        let field = crate::app::ui_kit::singleline_text_edit(buffer)
+            .id(id)
+            .interactive(interactive)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
+            .layouter(layouter)
+            .vertical_align(egui::Align::Center)
+            .desired_width(f32::INFINITY);
+        match kind {
+            StringCellKind::Id => field.font(egui::TextStyle::Monospace),
+            StringCellKind::Text => field.hint_text(RichText::new("no text").italics().color(subtle_dark())),
+        }
+        .show(ui)
+    });
+    StringCellBox { rect, background, output }
+}
+
 pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.trim() == id
 }
 
-/// What is wrong with `id` as string `index`'s id, if anything.
-/// Whether [`id_problem`] has something to say, without counting every
-/// duplicate or building the message: the layouter asks it for each visible
-/// id cell every frame, only to pick the text's colour.
-pub(super) fn id_has_problem(list: &StringList, index: usize, id: &str) -> bool {
-    (list.storage == Storage::HudMessages && strings::validate_hud_name(id).is_err())
-        || !valid_id(id)
-        || list.entries.iter().enumerate().any(|(other, entry)| other != index && entry.id.as_deref() == Some(id))
+/// How many strings of a list carry each id, counted once per decoded list
+/// (its [`ListCache`]) so an id cell's duplicate check is a lookup rather than
+/// a scan of every string, twice per visible cell per frame.
+#[derive(Default)]
+pub(super) struct IdCounts(std::collections::HashMap<String, usize>);
+
+impl IdCounts {
+    pub(super) fn of(list: &StringList) -> Self {
+        let mut counts = std::collections::HashMap::new();
+        for id in list.entries.iter().filter_map(|entry| entry.id.as_deref()) {
+            *counts.entry(id.to_owned()).or_insert(0) += 1;
+        }
+        Self(counts)
+    }
+
+    /// How many strings other than string `index` carry `id`.
+    pub(super) fn others(&self, list: &StringList, index: usize, id: &str) -> usize {
+        let all = self.0.get(id).copied().unwrap_or(0);
+        let own = list.entries.get(index).is_some_and(|entry| entry.id.as_deref() == Some(id));
+        all - usize::from(own)
+    }
 }
 
-pub(super) fn id_problem(list: &StringList, index: usize, id: &str) -> Option<String> {
+/// Whether [`id_problem`] has something to say, without building the
+/// message: the layouter asks it for each visible id cell every frame, only
+/// to pick the text's colour.
+pub(super) fn id_has_problem(list: &StringList, ids: &IdCounts, index: usize, id: &str) -> bool {
+    (list.storage == Storage::HudMessages && strings::validate_hud_name(id).is_err())
+        || !valid_id(id)
+        || ids.others(list, index, id) > 0
+}
+
+/// What is wrong with `id` as string `index`'s id, if anything.
+pub(super) fn id_problem(list: &StringList, ids: &IdCounts, index: usize, id: &str) -> Option<String> {
     if list.storage == Storage::HudMessages && let Err(error) = strings::validate_hud_name(id) { return Some(error); }
     if !valid_id(id) {
         return Some("An id can't be empty, or start or end with a space.".to_owned());
     }
-    let others = list
-        .entries
-        .iter()
-        .enumerate()
-        .filter(|&(other, entry)| other != index && entry.id.as_deref() == Some(id))
-        .count();
+    let others = ids.others(list, index, id);
     (others > 0).then(|| {
         format!(
             "{} other string{} this id. Importing text into the tag sets one string per id.",
@@ -113,35 +166,50 @@ pub(super) fn id_problem(list: &StringList, index: usize, id: &str) -> Option<St
     })
 }
 
-/// Which text a cell edits, the list it is in, and the syntax its text is
-/// written in.
+/// Which id a cell edits: its string, the cell's draft key (built once by the
+/// row), the list it is in with its id counts, the syntax the table was drawn
+/// with, and whether the cell can be edited and interacted with.
+#[derive(Clone, Copy)]
+pub(super) struct IdTarget<'a> {
+    pub(super) index: usize,
+    pub(super) key: &'a str,
+    pub(super) list: &'a StringList,
+    pub(super) ids: &'a IdCounts,
+    pub(super) syntax: &'a TextSyntax,
+    pub(super) editable: bool,
+    pub(super) interactive: bool,
+}
+
+/// Which text a cell edits, its draft key (built once by the row), the list
+/// it is in, the syntax its text is written in, and whether the cell can be
+/// edited and interacted with.
 #[derive(Clone, Copy)]
 pub(super) struct TextTarget<'a> {
     pub(super) index: usize,
     pub(super) language: usize,
+    pub(super) key: &'a str,
     pub(super) max_units: usize,
     pub(super) list: &'a StringList,
     pub(super) syntax: &'a TextSyntax,
+    pub(super) editable: bool,
+    pub(super) interactive: bool,
 }
 
 pub(super) fn text_cell(
     ui: &mut Ui,
     shown: &str,
     target: TextTarget<'_>,
-    editable: bool,
-    interactive: bool,
     edit: &mut FieldEditContext<'_>,
     completion: &mut CompletionView,
 ) -> egui::Response {
-    let TextTarget { index, language, max_units, list, syntax } = target;
-    let key = string_cell_key(edit.tag_key, index, StringCell::Text(language));
-    let id = edit.widget_id(("string text", &key));
+    let TextTarget { index, language, key, max_units, list, syntax, editable, interactive } = target;
+    let id = edit.widget_id(("string text", key));
     apply_text_menu_event(ui, id);
     let filter_id = id.with("completion filter");
     let tag_key = edit.tag_key.to_owned();
     let scope = edit.view_scope.to_owned();
     let game = edit.game;
-    let draft = edit.buffers.draft_mut_exact(&key, shown);
+    let draft = edit.buffers.draft_mut_exact(key, shown);
     let ours = completion.cell == key;
     let focused = ui.memory(|memory| memory.has_focus(id));
     let filter_focused = ours && ui.memory(|memory| memory.has_focus(filter_id));
@@ -175,7 +243,7 @@ pub(super) fn text_cell(
     if editable && allow_completion && (focused || filter_focused) {
         let open = if focused {
             let cursor = cursor_byte(ui, id, &draft.text);
-            open_completion(syntax, &draft.text, cursor, completion, &key)
+            open_completion(syntax, &draft.text, cursor, completion, key)
         } else {
             completion.open.clone()
         };
@@ -216,8 +284,6 @@ pub(super) fn text_cell(
         }
     }
 
-    let rect = ui.available_rect_before_wrap();
-    remember_text_menu_selection(ui, id, rect);
     let font_id = ui.style().text_styles[&TextStyle::Monospace].clone();
     let colors = TokenColors::new();
     let wrap = edit.string_list_wrap_text;
@@ -235,32 +301,16 @@ pub(super) fn text_cell(
         laid_out = Some((buffer.as_str().to_owned(), analysis));
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
-    let background = ui.painter().add(egui::Shape::Noop);
-    let output = cell_box_output(ui, rect, !editable || !interactive, |ui| {
-        let mut read_only;
-        let buffer: &mut dyn egui::TextBuffer = if editable {
-            &mut draft.text
-        } else {
-            read_only = draft.text.as_str();
-            &mut read_only
-        };
-        crate::app::ui_kit::singleline_text_edit(buffer)
-            .id(id)
-            .interactive(interactive)
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
-            .vertical_align(egui::Align::Center)
-            .desired_width(f32::INFINITY)
-            .hint_text(RichText::new("no text").italics().color(subtle_dark()))
-            .layouter(&mut layouter)
-            .show(ui)
-    });
+    let StringCellBox { rect, background, output } =
+        string_cell_editor(ui, &mut draft.text, id, editable, interactive, &mut layouter, StringCellKind::Text);
     // Judged on the text as this frame's typing left it.
-    let analysis = match laid_out {
+    let mut analysis = match laid_out {
         Some((text, analysis)) if text == draft.text => analysis,
         _ => strings::analyze(&draft.text, syntax),
     };
     let errors = analysis.has_errors();
-    let text = analysis.text.clone();
+    // Taken, not copied: nothing below reads the analysis's own text.
+    let text = std::mem::take(&mut analysis.text);
     let units = text.encode_utf16().count();
     let too_long = units > max_units;
     paint_cell_fill(ui, background, rect, (errors || too_long).then(invalid_value_fill), !editable || !interactive);
@@ -298,7 +348,7 @@ pub(super) fn text_cell(
     }
     draft.keep_commit(|| {
         let syntax = syntax.clone();
-        DraftCommit::new(&tag_key, vec![key.clone()], move |texts| {
+        DraftCommit::new(&tag_key, vec![key.to_owned()], move |texts| {
             let text = strings::parse_shown(texts[0], &syntax)
                 .map_err(|_| format!("string {index}: the tool would refuse its text"))?;
             Ok(DeferredOps {
@@ -311,7 +361,15 @@ pub(super) fn text_cell(
     // A swatch in the gap the layout left before each colour; a click opens
     // the colour picker on it.
     let mut colour_request = None;
-    let mut colours_in_text = strings::scan_markup(&text, syntax.markup()).into_iter().filter_map(|span| span.color);
+    // The colours' digits in the stored text, which the picker writes to;
+    // scanned only when the cell has a colour to show.
+    let mut colours_in_text = if analysis.markup.iter().any(|span| span.color.is_some()) {
+        strings::scan_markup(&text, syntax.markup())
+    } else {
+        Vec::new()
+    }
+    .into_iter()
+    .filter_map(|span| span.color);
     for (n, span) in analysis.markup.iter().filter(|span| span.color.is_some()).enumerate() {
         let colour = span.color.as_ref().expect("filtered");
         let at = draft.text[..span.range.start].chars().count();
@@ -353,7 +411,7 @@ pub(super) fn text_cell(
                 .cursor_range
                 .map(|range| byte_of_char(&draft.text, range.primary.index.0))
                 .unwrap_or(draft.text.len());
-            open_completion(syntax, &draft.text, cursor, completion, &key)
+            open_completion(syntax, &draft.text, cursor, completion, key)
         } else {
             completion.open.clone()
         };
@@ -365,7 +423,7 @@ pub(super) fn text_cell(
                     if reopened {
                         completion.filter.clear();
                     }
-                    completion.cell.clone_from(&key);
+                    key.clone_into(&mut completion.cell);
                     let choices = filtered_choices(syntax, open.kind, &completion.filter);
                     completion.highlighted =
                         strings::best_match(choices.iter().map(|choice| choice.name.as_str()), &open.typed).unwrap_or(0);
@@ -462,15 +520,14 @@ pub(in crate::app::editor) fn shown_input(text: &str, syntax: &TextSyntax) -> St
 /// A cell's box: its edge, and what `contents` draws in it. Its fill is
 /// painted after, by [`paint_cell_fill`], once the cell knows whether what
 /// was typed this frame is valid.
-pub(super) fn cell_box(ui: &mut Ui, rect: egui::Rect, read_only: bool, contents: impl FnOnce(&mut Ui) -> egui::Response) -> egui::Response {
-    cell_box_output(ui, rect, read_only, contents)
-}
-
-pub(super) fn cell_box_output<R: CellOutput>(ui: &mut Ui, rect: egui::Rect, read_only: bool, contents: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn cell_box(
+    ui: &mut Ui, rect: egui::Rect, read_only: bool,
+    contents: impl FnOnce(&mut Ui) -> egui::text_edit::TextEditOutput,
+) -> egui::text_edit::TextEditOutput {
     crate::app::ui_kit::read_only_input_scope(ui, read_only, |ui| {
         let rect = cell_rect(rect);
         let output = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), contents).inner;
-        let stroke = if output.focused() {
+        let stroke = if output.response.response.has_focus() {
             ui.visuals().selection.stroke
         } else {
             Stroke::new(1.0, foundation_input_edge())
@@ -493,21 +550,4 @@ pub(super) fn paint_cell_fill(ui: &mut Ui, background: egui::layers::ShapeIdx, r
             ui.painter().rect_stroke(cell_rect(rect), ui.visuals().widgets.inactive.corner_radius, invalid_value_stroke(), egui::StrokeKind::Inside);
         }
     });
-}
-
-/// What a cell's contents return, for its box to draw focus around.
-pub(super) trait CellOutput {
-    fn focused(&self) -> bool;
-}
-
-impl CellOutput for egui::Response {
-    fn focused(&self) -> bool {
-        self.has_focus()
-    }
-}
-
-impl CellOutput for egui::text_edit::TextEditOutput {
-    fn focused(&self) -> bool {
-        self.response.response.has_focus()
-    }
 }

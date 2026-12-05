@@ -70,13 +70,22 @@ impl Dialog for StringTransferWindow {
             })
             .clone();
         let layout = cx.model.kit_layout_for(index);
-        let tool_command = if list.storage == Storage::HudMessages { Err("Use Baboon to import or export HUD messages.".to_owned()) } else { tool_string_command(game, self.import, &self.relative) };
+        let tool_command = match list.storage {
+            Storage::HudMessages => Err("Use Baboon to import or export HUD messages.".to_owned()),
+            Storage::Multilingual | Storage::Classic => tool_string_command(game, self.import, &self.relative),
+        };
         let text_format = format!(".{}", list.storage.text_extension());
         let tool_error = tool_command.as_ref().err().cloned().or_else(|| {
             // Rechecked now and then, not stat'd every frame.
-            if layout.as_ref().is_none_or(|layout| !crate::app::ui_kit::file_cache::is_file_cached(cx.egui, &layout.root.join("tool.exe"))) { Some("tool.exe was not found in this editing kit".to_owned()) }
-            else if cx.model.editing_kit_is_read_only(index) { Some("tool.exe requires a writable editing kit".to_owned()) }
-            else { None }
+            let has_tool = layout.as_ref()
+                .is_some_and(|layout| crate::app::ui_kit::file_cache::is_file_cached(cx.egui, &layout.root.join("tool.exe")));
+            if !has_tool {
+                Some("tool.exe was not found in this editing kit".to_owned())
+            } else if cx.model.editing_kit_is_read_only(index) {
+                Some("tool.exe requires a writable editing kit".to_owned())
+            } else {
+                None
+            }
         });
         let tool_dirty = if self.import { kit.parsed_tags.values().any(|document| document.dirty.is_set()) } else { document.dirty.is_set() };
         let mut run = false;
@@ -141,7 +150,11 @@ impl Dialog for StringTransferWindow {
                             for (index, language) in list.languages.iter().enumerate() {
                                 settings_changed |= ui.selectable_value(&mut self.language, Some(index), &language.name).changed();
                             }
-                        }).response.on_disabled_hover_text(if csv_import { "CSV column headers determine which languages are imported." } else { "The engine controls the languages used by tool.exe." });
+                        }).response.on_disabled_hover_text(if csv_import {
+                            "CSV column headers determine which languages are imported."
+                        } else {
+                            "The engine controls the languages used by tool.exe."
+                        });
                     });
                     ui.end_row();
                     ui.label("Destination:");
@@ -265,7 +278,10 @@ impl Dialog for StringTransferWindow {
                     if let Some(preview) = &self.preview {
                         match preview {
                             Ok(plan) => {
-                                ui.label(format!("{} file(s): update {}, add {}, delete {}, clear {} translations, reorder {} rows.", plan.files, plan.updated, plan.added, plan.removed, plan.cleared, plan.reordered));
+                                ui.label(format!(
+                                    "{} file(s): update {}, add {}, delete {}, clear {} translations, reorder {} rows.",
+                                    plan.files, plan.updated, plan.added, plan.removed, plan.cleared, plan.reordered
+                                ));
                                 for note in &plan.notes { ui.label(note); }
                             }
                             Err(error) => { ui.colored_label(ui.visuals().error_fg_color, error); }

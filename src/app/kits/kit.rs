@@ -818,10 +818,6 @@ impl Model {
         self.source().and_then(|source| source.game)
     }
 
-    pub(in crate::app) fn source_definitions_root(&self) -> Option<&std::path::Path> {
-        self.source().and_then(|source| source.source.definitions_root())
-    }
-
     pub(in crate::app) fn names(&self) -> &TagNameIndex {
         &self.kits[self.active].names
     }

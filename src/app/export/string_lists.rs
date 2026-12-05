@@ -13,9 +13,26 @@ pub(in crate::app) trait StringStoragePresentation {
 }
 
 impl StringStoragePresentation for Storage {
-    fn identity_label(self) -> &'static str {if self==Self::HudMessages {"Name"}else{"String ID"}}
-    fn text_label(self) -> &'static str {if self==Self::HudMessages {"Text"}else{"String Text"}}
-    fn text_extension(self) -> &'static str {if self==Self::HudMessages {"hmt"}else{"txt"}}
+    fn identity_label(self) -> &'static str {
+        match self {
+            Self::HudMessages => "Name",
+            Self::Multilingual | Self::Classic => "String ID",
+        }
+    }
+
+    fn text_label(self) -> &'static str {
+        match self {
+            Self::HudMessages => "Text",
+            Self::Multilingual | Self::Classic => "String Text",
+        }
+    }
+
+    fn text_extension(self) -> &'static str {
+        match self {
+            Self::HudMessages => "hmt",
+            Self::Multilingual | Self::Classic => "txt",
+        }
+    }
 }
 
 pub(in crate::app) fn string_file_name(stem: &str, list: &StringList, language: usize) -> String {

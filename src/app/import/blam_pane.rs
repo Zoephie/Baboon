@@ -172,7 +172,7 @@ pub(in crate::app) fn draw_blam_pane(cx: &Ctx, ui: &mut Ui, kit_index: usize, bl
 
                     ui.label(RichText::new("Pipelines").color(text_dark()).strong());
                     let scan = blam.scan;
-                                ui.add_enabled(
+                    ui.add_enabled(
                         scan.render,
                         ThemedCheckbox::new(&mut blam.import_render, "Render (render_model)"),
                     )

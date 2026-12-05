@@ -108,7 +108,10 @@ pub(in crate::app) fn export_csv(list: &StringList, language: Option<usize>, syn
     let languages: Vec<_> = language.map_or_else(|| (0..list.languages.len()).collect(), |index| vec![index]);
     if languages.iter().any(|&index| index >= list.languages.len()) { return Err("Language no longer exists".to_owned()); }
     let mut header = vec![if list.storage == Storage::Classic { "Index".to_owned() } else { list.storage.identity_label().to_owned() }];
-    header.extend(languages.iter().map(|&index| if list.storage != Storage::Multilingual { list.storage.text_label().to_owned() } else { format!("{} Text", list.languages[index].name) }));
+    header.extend(languages.iter().map(|&index| match list.storage {
+        Storage::Multilingual => format!("{} Text", list.languages[index].name),
+        Storage::Classic | Storage::HudMessages => list.storage.text_label().to_owned(),
+    }));
     let mut text = format!("\u{feff}{}\r\n", header.iter().map(|value| crate::core::artifacts::csv_field(value)).collect::<Vec<_>>().join(","));
     let mut ids = BTreeSet::new();
     for (index, entry) in list.entries.iter().enumerate() {
@@ -137,7 +140,11 @@ pub(in crate::app) fn plan_csv_import(list: &StringList, bytes: &[u8], mode: Imp
         let normalized = name.trim().to_lowercase();
         if !names.insert(normalized.clone()) { return Err(format!("Duplicate CSV column: {name}")); }
         match normalized.as_str() {
-            "name" | "message name" | "string id" | "string_id" => { if id_column.replace(column).is_some() { return Err("Multiple String ID columns".to_owned()); } }
+            "name" | "message name" | "string id" | "string_id" => {
+                if id_column.replace(column).is_some() {
+                    return Err("Multiple String ID columns".to_owned());
+                }
+            }
             "index" => index_column = Some(column),
             _ => {
                 let language = if list.storage != Storage::Multilingual && matches!(normalized.as_str(), "string text" | "text") { Some(0) }
@@ -159,8 +166,12 @@ pub(in crate::app) fn plan_csv_import(list: &StringList, bytes: &[u8], mode: Imp
             .map(|column| record[column].trim().parse::<usize>().map_err(|_| format!("Invalid Index on CSV row {}", number + 2))).transpose()?;
         let mut texts = vec![None; list.languages.len()];
         for &(column, language) in &columns {
-            let parsed = strings::parse_shown(&record[column], syntax).map_err(|error| format!("CSV row {}, {} contains invalid glyph/escape notation at {error:?}", number + 2, list.languages[language].name))?;
-            if parsed.encode_utf16().count() > list.max_text_units() { return Err(format!("CSV row {} exceeds this engine's string length limit", number + 2)); }
+            let parsed = strings::parse_shown(&record[column], syntax).map_err(|error| {
+                format!("CSV row {}, {} contains invalid glyph/escape notation at {error:?}", number + 2, list.languages[language].name)
+            })?;
+            if parsed.encode_utf16().count() > list.max_text_units() {
+                return Err(format!("CSV row {} exceeds this engine's string length limit", number + 2));
+            }
             texts[language] = (!parsed.is_empty()).then_some(parsed);
         }
         rows.push(ImportRow { id: id_column.map(|column| record[column].clone()), index, texts });
@@ -195,7 +206,9 @@ fn plan_rows(list: &StringList, rows: Vec<ImportRow>, mut languages: BTreeSet<us
         let old = if list.storage.has_ids() {
             let id = row.id.as_deref().unwrap_or_default();
             if list.storage == Storage::HudMessages { strings::validate_hud_name(id)?; }
-            if id.trim().is_empty() || id.trim() != id || id.chars().any(char::is_control) { return Err("String IDs must be nonempty and cannot contain surrounding whitespace or control characters".to_owned()); }
+            if id.trim().is_empty() || id.trim() != id || id.chars().any(char::is_control) {
+                return Err("String IDs must be nonempty and cannot contain surrounding whitespace or control characters".to_owned());
+            }
             if !seen.insert(id.to_owned()) { return Err(format!("Duplicate String ID in file: {id}")); }
             existing.get(id).copied()
         } else if mode == ImportMode::Amend {
@@ -287,7 +300,12 @@ fn moved_rows(old_indices: &[usize]) -> usize {
 }
 
 /// Text files participate in the same Amend/Replace policy as CSV.
-pub(in crate::app) fn plan_text_import(list: &StringList, paths: &[(usize, PathBuf)], mode: ImportMode, syntax: &TextSyntax) -> Result<StringImportPlan, String> {
+pub(in crate::app) fn plan_text_import(
+    list: &StringList,
+    paths: &[(usize, PathBuf)],
+    mode: ImportMode,
+    syntax: &TextSyntax,
+) -> Result<StringImportPlan, String> {
     let mut rows: Vec<ImportRow> = Vec::new();
     let mut by_id = HashMap::new();
     let mut languages = BTreeSet::new();
@@ -304,7 +322,10 @@ pub(in crate::app) fn plan_text_import(list: &StringList, paths: &[(usize, PathB
             }
         } else {
             let mut seen = BTreeSet::new();
-            let parsed = if list.storage == Storage::HudMessages { strings::parse_hud_messages_file(&text, syntax)? } else { strings::parse_strings_file(&text, syntax)? };
+            let parsed = match list.storage {
+                Storage::HudMessages => strings::parse_hud_messages_file(&text, syntax)?,
+                Storage::Multilingual | Storage::Classic => strings::parse_strings_file(&text, syntax)?,
+            };
             for (id, text) in parsed {
                 if !seen.insert(id.clone()) { return Err(format!("Duplicate String ID in {}: {id}", path.display())); }
                 if text.encode_utf16().count() > list.max_text_units() { return Err("An imported string exceeds this engine's length limit".to_owned()); }
@@ -328,7 +349,13 @@ pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Canonical source paths, preserving the tag's relative tree.
-pub(in crate::app) fn kit_text_paths(layout: &crate::core::source::KitLayout, game: Option<GameId>, relative: &Path, list: &StringList, language: Option<usize>) -> Result<Vec<(usize, PathBuf)>, String> {
+pub(in crate::app) fn kit_text_paths(
+    layout: &crate::core::source::KitLayout,
+    game: Option<GameId>,
+    relative: &Path,
+    list: &StringList,
+    language: Option<usize>,
+) -> Result<Vec<(usize, PathBuf)>, String> {
     let mut paths = Vec::new();
     for index in language.map_or_else(|| (0..list.languages.len()).collect(), |index| vec![index]) {
         let name = list.languages.get(index).ok_or("Language no longer exists")?.name.to_lowercase();
@@ -365,13 +392,25 @@ pub(in crate::app) struct TransferTag<'a> {
     pub(in crate::app) relative: &'a Path,
 }
 
-pub(in crate::app) fn transfer_paths(list: &StringList, language: Option<usize>, tag: TransferTag<'_>, path: &Path, layout: Option<&crate::core::source::KitLayout>, game: Option<GameId>, options: StringTransferOptions) -> Result<Vec<(usize, PathBuf)>, String> {
+pub(in crate::app) fn transfer_paths(
+    list: &StringList,
+    language: Option<usize>,
+    tag: TransferTag<'_>,
+    path: &Path,
+    layout: Option<&crate::core::source::KitLayout>,
+    game: Option<GameId>,
+    options: StringTransferOptions,
+) -> Result<Vec<(usize, PathBuf)>, String> {
     let TransferTag { stem, relative } = tag;
     if relative.is_absolute() || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
         return Err("Invalid tag-relative source path".to_owned());
     }
     if options.format == StringFormat::Csv {
-        let path = if options.destination == StringDestination::Kit { crate::app::import::append_extension(layout.ok_or("No editing kit data folder")?.data.join(relative), "csv") } else { path.to_owned() };
+        let path = if options.destination == StringDestination::Kit {
+            crate::app::import::append_extension(layout.ok_or("No editing kit data folder")?.data.join(relative), "csv")
+        } else {
+            path.to_owned()
+        };
         return Ok(vec![(0, path)]);
     }
     if options.destination == StringDestination::Kit { return kit_text_paths(layout.ok_or("No editing kit data folder")?, game, relative, list, language); }
@@ -394,7 +433,12 @@ pub(in crate::app) fn write_text_files(list: &StringList, paths: &[(usize, PathB
     Ok(files.len())
 }
 
-pub(in crate::app) fn transfer_import_plan(list: &StringList, paths: &[(usize, PathBuf)], options: StringTransferOptions, syntax: &TextSyntax) -> Result<StringImportPlan, String> {
+pub(in crate::app) fn transfer_import_plan(
+    list: &StringList,
+    paths: &[(usize, PathBuf)],
+    options: StringTransferOptions,
+    syntax: &TextSyntax,
+) -> Result<StringImportPlan, String> {
     let mode = options.mode.ok_or("Choose Amend or Replace before importing")?;
     match options.format {
         StringFormat::Csv => plan_csv_import(list, &fs::read(&paths[0].1).map_err(|error| error.to_string())?, mode, syntax),
@@ -406,7 +450,9 @@ pub(in crate::app) fn transfer_import_plan(list: &StringList, paths: &[(usize, P
 /// are refused because the existing terminal runner accepts a command line.
 pub(in crate::app) fn tool_string_command(game: Option<GameId>, import: bool, relative: &Path) -> Result<String, String> {
     let path = relative.to_string_lossy().replace('/', "\\");
-    if path.chars().any(|c| c.is_control() || "\"&|<>^%!`$".contains(c)) || relative.is_absolute() || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+    let unsafe_char = path.chars().any(|c| c.is_control() || "\"&|<>^%!`$".contains(c));
+    let escapes = relative.is_absolute() || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_)));
+    if unsafe_char || escapes {
         return Err("This tag path cannot be safely passed to tool.exe".to_owned());
     }
     let parent = path.rsplit_once('\\').map_or("", |(parent, _)| parent);

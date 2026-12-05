@@ -320,7 +320,7 @@ impl Baboon {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::app::editor) mod tests {
     use super::*;
     use crate::app::loose_fixture::{LooseKit, set_reference};
     use crate::core::document::ops::{BlockOp, BlockOpKind, StringListOp};
@@ -360,7 +360,11 @@ mod tests {
         assert!(!same_slots(&before, &shifted));
         assert!(!same_slots(&before, &before[..2]));
     }
-    fn fixture() -> (LooseKit, Baboon, String, String) {
+    /// A Halo CE kit with two HUD message lists of the same three messages:
+    /// a global one (hud globals refer to it, so its slots are locked outside
+    /// Expert Mode) and a mission one (a scenario refers to it). Returns the
+    /// kit, the app with both open, and their keys.
+    pub(in crate::app::editor) fn fixture() -> (LooseKit, Baboon, String, String) {
         let kit = LooseKit::new("hud-index-safety", "haloce_mcc");
         for path in [GLOBAL, MISSION] {
             let mut hud = tag("hud_message_text");

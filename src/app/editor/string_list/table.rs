@@ -947,19 +947,24 @@ pub(super) fn draw_entry_row(
     if multilingual {
         string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
             let selecting = text_row_selection_gesture(ui, checkboxes);
-            let response = id_cell(ui, list, index, editable, !selecting, syntax, edit);
+            let key = string_cell_key(edit.tag_key, index, StringCell::Id);
+            let target = IdTarget { index, key: &key, list, ids: &cache.id_counts, syntax, editable, interactive: !selecting };
+            let response = id_cell(ui, target, edit);
             let response = if selecting { response.interact(Sense::click()) } else { response };
-            text_cells.push((response, "string id", string_cell_key(edit.tag_key, index, StringCell::Id), entry.id.clone().unwrap_or_default()));
+            text_cells.push((response, "string id", key, entry.id.clone().unwrap_or_default()));
         }));
     }
     string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
-        let text = entry.texts.get(language).cloned().flatten().unwrap_or_default();
-        let shown = strings::format_shown(&text, syntax);
-        let target = TextTarget { index, language, max_units: list.max_text_units(), list, syntax };
+        let text = entry.texts.get(language).and_then(Option::as_deref).unwrap_or_default();
+        let shown = strings::format_shown(text, syntax);
         let selecting = text_row_selection_gesture(ui, checkboxes);
-        let response = text_cell(ui, &shown, target, editable, !selecting, edit, &mut view.completion);
+        let key = string_cell_key(edit.tag_key, index, StringCell::Text(language));
+        let target = TextTarget {
+            index, language, key: &key, max_units: list.max_text_units(), list, syntax, editable, interactive: !selecting,
+        };
+        let response = text_cell(ui, &shown, target, edit, &mut view.completion);
         let response = if selecting { response.interact(Sense::click()) } else { response };
-        text_cells.push((response, "string text", string_cell_key(edit.tag_key, index, StringCell::Text(language)), shown));
+        text_cells.push((response, "string text", key, shown));
     }));
     let mut row_response = row.response();
     row_response.rect = current_rect;
