@@ -92,6 +92,7 @@ pub(super) fn rename_fixture() -> ChimpDocument {
             read_order: 0,
         },
         original: Vec::new(),
+        decoded_from: None,
         header,
         payloads: vec![Vec::new()],
         exports: vec![ChimpExport {

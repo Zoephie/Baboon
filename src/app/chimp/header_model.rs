@@ -577,7 +577,11 @@ fn apply_chimp_export_metadata(document: &mut ChimpDocument, edit: &ChimpExportE
             .try_get(entry.object_name)
             .map(|name| name.to_string())
             .unwrap_or_else(|| object_name.to_owned());
-        document.header.export_map[index].public_export_hash = public_export_hash(&resolved);
+        // The hash is of the package-relative path, outers included; only a
+        // top-level export's path is its bare name.
+        document.header.export_map[index].public_export_hash =
+            public_export_hash_of(&document.header, index, &resolved)
+                .unwrap_or_else(|| public_export_hash(&resolved));
     }
 
     document.exports[index].object = document
@@ -604,8 +608,8 @@ fn chimp_redecode_export(
     let (Some(class), Ok(decoded)) = (export.class.as_deref(), &export.decoded) else {
         return Ok(None);
     };
-    let names = document.header.name_map.copy_raw_names();
-    let resolver = world.resolver(&document.header, &document.original, &names);
+    let names = document.header.name_map.names();
+    let resolver = world.resolver(&document.header, document.decoded_bytes(), names);
     let payload = write_export_in(class, decoded, world.usmap(), Some(&resolver))
         .map_err(|error| format!("Could not re-serialize export {index}: {error:#}"))?;
     let bulk: Vec<(i64, i64)> = document
@@ -620,7 +624,7 @@ fn chimp_redecode_export(
     };
     read_export_in(
         &payload,
-        &names,
+        names,
         world.usmap(),
         class,
         object_flags,
@@ -697,13 +701,17 @@ pub(super) fn chimp_export_hash_desyncs(
         // A hash of zero marks an export that is not public: nothing imports
         // it by hash, so a rename leaves nothing out of step.
         .filter(|(_, export)| export.public_export_hash != 0)
-        .filter(|(_, export)| {
+        .filter(|(export_index, export)| {
             let resolved = if export.object_name.number != 0 {
                 format!("{text}_{}", export.object_name.number - 1)
             } else {
                 text.to_owned()
             };
-            export.public_export_hash != public_export_hash(&resolved)
+            // Of the package-relative path, so a nested export is compared
+            // with its outers in front, as the cooker hashed it.
+            let renamed = public_export_hash_of(header, *export_index, &resolved)
+                .unwrap_or_else(|| public_export_hash(&resolved));
+            export.public_export_hash != renamed
         })
         .map(|(index, _)| index)
         .collect()
@@ -1072,6 +1080,22 @@ mod tests {
         // an entry no export is named after never is.
         assert!(chimp_export_hash_desyncs(&document.header, 1, "Material").is_empty());
         assert!(chimp_export_hash_desyncs(&document.header, 0, "Anything").is_empty());
+    }
+
+    /// A nested export's hash covers its outers' names, so comparing a rename
+    /// against the bare name reported a desync for every nested public export.
+    #[test]
+    fn a_nested_exports_hash_desync_is_judged_on_its_whole_path() {
+        let mut document = rename_fixture();
+        let mut outer = document.header.export_map[0].clone();
+        outer.object_name = FMappedName::create(0, EMappedNameType::Package, 0);
+        outer.outer_index = FPackageObjectIndex::create_null();
+        outer.public_export_hash = 0;
+        document.header.export_map.push(outer);
+        document.header.export_map[0].outer_index = FPackageObjectIndex::create_export(1);
+        document.header.export_map[0].public_export_hash = public_export_hash("Warthog/Material");
+        assert!(chimp_export_hash_desyncs(&document.header, 1, "Material").is_empty());
+        assert_eq!(chimp_export_hash_desyncs(&document.header, 1, "Surface"), vec![0]);
     }
 
     /// A private export, whose public hash is zero, is imported by nobody, so

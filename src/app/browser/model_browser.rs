@@ -217,7 +217,6 @@ pub(in crate::app) fn rasterize_model_thumbnail(
         rgba,
         width: edge,
         height: edge,
-        modified: None,
     })
 }
 
@@ -297,8 +296,9 @@ impl ThumbnailSource for Models {
         stamp: KitStamp,
         key: String,
         result: Result<ThumbnailImage, String>,
+        modified: Option<std::time::SystemTime>,
     ) -> WorkerMessage {
-        WorkerMessage::ModelThumbnailRendered { stamp, key, result }
+        WorkerMessage::ModelThumbnailRendered { stamp, key, result, modified }
     }
 }
 

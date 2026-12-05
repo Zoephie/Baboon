@@ -227,6 +227,8 @@ pub(super) fn step_chimp_journal(
     document.header = header;
     document.payloads = payloads;
     document.exports = exports;
+    // Decoded from the journal's bytes, not the baseline's.
+    document.decoded_from = Some(next.to_vec());
     // Drafts name rows of the header that was just replaced.
     pane.header_name_edit = None;
     pane.header_import_edit = None;

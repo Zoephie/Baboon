@@ -729,14 +729,27 @@ fn write_segment_readme(
     report: &SegmentedExportReport,
 ) -> std::io::Result<()> {
     let mut readme = BufWriter::new(File::create(directory.join(format!("{name}_README.txt")))?);
+    // One segment is no split: splitting was turned off (its budget is
+    // then a ceiling nothing reaches) or the level fit. Saying it was split,
+    // and quoting that ceiling as the cut, contradicted the prompt.
+    let split = segments.len() > 1;
     let _ = writeln!(readme, "{name} - exported from Baboon as segmented USD");
     let _ = writeln!(readme);
-    let _ = writeln!(
-        readme,
-        "This level is {} triangles across {} placements, which is more than\n\
-         Blender opens in one file. It has been split into {} segments.",
-        report.triangles, report.instances, report.segments
-    );
+    if split {
+        let _ = writeln!(
+            readme,
+            "This level is {} triangles across {} placements, which is more than\n\
+             Blender opens in one file. It has been split into {} segments.",
+            report.triangles, report.instances, report.segments
+        );
+    } else {
+        let _ = writeln!(
+            readme,
+            "This level is {} triangles across {} placements, exported as one\n\
+             segment.",
+            report.triangles, report.instances
+        );
+    }
     let _ = writeln!(readme);
     let _ = writeln!(readme, "WHAT IS HERE");
     let _ = writeln!(
@@ -755,21 +768,23 @@ fn write_segment_readme(
          \x20 and imports as nothing. Import as many segments as your machine will\n\
          \x20 take; they share a coordinate system, so they line up exactly."
     );
-    let _ = writeln!(readme);
-    let _ = writeln!(readme, "HOW THE SPLIT WAS CHOSEN");
-    let _ = writeln!(
-        readme,
-        "  Segments are regions of the map, not arbitrary slices. The level is\n\
-         \x20 cut in half at the middle of its widest axis, and each half again,\n\
-         \x20 until every piece fits within:\n\
-         \x20     {} triangles across the distinct meshes it uses\n\
-         \x20     {} placements\n\
-         \x20 Both limits matter. Geometry and object count run out separately: a\n\
-         \x20 stand of foliage can place tens of thousands of copies of a handful\n\
-         \x20 of meshes, and a budget counting only triangles would not see it.\n\
-         \x20 Dense areas therefore produce more, smaller segments than open ones.",
-        budget.triangles, budget.placements
-    );
+    if split {
+        let _ = writeln!(readme);
+        let _ = writeln!(readme, "HOW THE SPLIT WAS CHOSEN");
+        let _ = writeln!(
+            readme,
+            "  Segments are regions of the map, not arbitrary slices. The level is\n\
+             \x20 cut in half at the middle of its widest axis, and each half again,\n\
+             \x20 until every piece fits within:\n\
+             \x20     {} triangles across the distinct meshes it uses\n\
+             \x20     {} placements\n\
+             \x20 Both limits matter. Geometry and object count run out separately: a\n\
+             \x20 stand of foliage can place tens of thousands of copies of a handful\n\
+             \x20 of meshes, and a budget counting only triangles would not see it.\n\
+             \x20 Dense areas therefore produce more, smaller segments than open ones.",
+            budget.triangles, budget.placements
+        );
+    }
     if report.over_budget > 0 {
         let _ = writeln!(readme);
         let _ = writeln!(
@@ -1030,6 +1045,30 @@ pub(in crate::app) fn scene_to_usd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A one-segment export (splitting off, or a level that fit) says so in
+    /// its README, without claiming a split or quoting the unreachable
+    /// ceiling an unsplit export runs under as the cut.
+    #[test]
+    fn a_one_segment_readme_does_not_claim_a_split() {
+        let directory = crate::core::test_kits::unique_temp_dir("segment-readme");
+        let report = SegmentedExportReport { segments: 1, triangles: 10, instances: 2, ..Default::default() };
+        let unsplit = SegmentBudget { triangles: usize::MAX, placements: usize::MAX };
+        write_segment_readme(&directory, "lvl", "lvl_prototypes.usda", &[Segment::default()], unsplit, &report).unwrap();
+        let readme = std::fs::read_to_string(directory.join("lvl_README.txt")).unwrap();
+        assert!(readme.contains("exported as one"), "{readme}");
+        assert!(!readme.contains("HOW THE SPLIT WAS CHOSEN"));
+        assert!(!readme.contains(&usize::MAX.to_string()));
+
+        let report = SegmentedExportReport { segments: 2, ..report };
+        let split = SegmentBudget { triangles: 5, placements: 1 };
+        write_segment_readme(&directory, "lvl", "lvl_prototypes.usda", &[Segment::default(), Segment::default()], split, &report)
+            .unwrap();
+        let readme = std::fs::read_to_string(directory.join("lvl_README.txt")).unwrap();
+        assert!(readme.contains("split into 2 segments"));
+        assert!(readme.contains("HOW THE SPLIT WAS CHOSEN"));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 
     /// A re-export with fewer segments removes the earlier export's higher
     /// numbered segment files, and leaves other levels' files alone.

@@ -581,16 +581,15 @@ fn run_files(
         .filter(|(_, path)| path.is_dir())
         .map(|(_, path)| path.clone())
         .collect();
-    let deleted = if request.action == BulkAction::Delete {
-        selection_entries(&request.keys, &previous)
-            .iter()
-            .map(|entry| entry.key.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // The tags the delete actually removed, not the selection resolved
+    // against the UI's snapshot: a review rebuilt because files changed
+    // re-reads the kit, and a tag that appeared in a selected folder
+    // meanwhile is removed too, so it must be cleaned up after too.
+    let mut deleted = Vec::new();
     let done = if request.action == BulkAction::Delete {
-        delete_files(root, paths, names, game, previous, index, context, tx)?
+        let (done, removed) = delete_files(root, paths, names, game, previous, index, context, tx)?;
+        deleted = removed;
+        done
     } else if roots.is_empty() {
         return Err("All selected items are already at the destination; no files changed".into());
     // The quick copy installs what it was given, plus the copies, as the kit's
@@ -835,7 +834,7 @@ fn delete_files(
     index: Option<ReverseDependencyIndex>,
     context: &folder_merge_ops::MergeContext,
     tx: &Sender<WorkerMessage>,
-) -> Result<FolderRefactorFinished, String> {
+) -> Result<(FolderRefactorFinished, Vec<String>), String> {
     use crate::app::tag_ops::refactor;
     let source = TagSource::LooseFolder {
         root: root.to_owned(),
@@ -1018,17 +1017,22 @@ fn delete_files(
             .filter(|entry| !deleting.contains(&entry.key))
             .collect::<Vec<_>>();
         refactor::persist_refactor_indexes(root, game, &all_entries, Some(&index), &changes, tx);
-        return Ok(FolderRefactorFinished {
-            status: format!("Deleted {tags} tags and {other_files} other files"),
-            lines: vec![format!("Deleted items preserved at {}", files.display())],
-            tree,
-            all_entries,
-            reverse_dependencies: Some(index),
-            old_to_new_keys: HashMap::new(),
-            moved: false,
-            moved_folder: None,
-            moved_folders: Vec::new(),
-        });
+        let mut removed: Vec<String> = deleting.into_iter().collect();
+        removed.sort();
+        return Ok((
+            FolderRefactorFinished {
+                status: format!("Deleted {tags} tags and {other_files} other files"),
+                lines: vec![format!("Deleted items preserved at {}", files.display())],
+                tree,
+                all_entries,
+                reverse_dependencies: Some(index),
+                old_to_new_keys: HashMap::new(),
+                moved: false,
+                moved_folder: None,
+                moved_folders: Vec::new(),
+            },
+            removed,
+        ));
     }
 }
 
@@ -1302,6 +1306,37 @@ mod tests {
         assert!(kit.path("other/a.render_model").exists());
         assert!(!kit.path("dest/a.render_model").exists());
     }
+    /// The tags a delete reports are the ones it removed: a tag in a selected
+    /// folder that the UI's snapshot had not listed yet is removed with the
+    /// folder, so it must be reported (and cleaned up after) as well.
+    #[test]
+    fn a_delete_reports_every_tag_it_removed_not_the_snapshot_selection() {
+        let kit = LooseKit::new("bulk-delete-unlisted", "halo3_mcc");
+        kit.write_mcc("a/listed", "model", |_| {});
+        let known = kit.entries();
+        kit.write_mcc("a/unlisted", "model", |_| {});
+        // Probe the keys while the files exist: the delete removes them.
+        let listed = kit.key("a/listed.model");
+        let unlisted = kit.key("a/unlisted.model");
+        let paths = vec![(folder_pane_key(Path::new("a")), kit.path("a"))];
+        let outcome = run_to_knowing(
+            &kit,
+            &paths,
+            BulkAction::Delete,
+            true,
+            &kit.path("dest"),
+            KnownEntries::scanned(known),
+        )
+        .unwrap();
+        assert!(!kit.path("a/unlisted.model").exists(), "the folder delete removes the unlisted tag");
+        assert!(outcome.deleted.contains(&listed), "{:?}", outcome.deleted);
+        assert!(
+            outcome.deleted.contains(&unlisted),
+            "a removed tag the snapshot missed is reported: {:?}",
+            outcome.deleted
+        );
+    }
+
     #[test]
     fn deleting_duplicate_leaf_names_and_empty_folders_uses_one_recoverable_tree() {
         let kit = LooseKit::new("bulk-delete-shared-names", "halo3_mcc");

@@ -234,7 +234,10 @@ impl Baboon {
             kit.generation = kit.generation.wrapping_add(1);
             kit.field_index.invalidate();
             self.refresh_favorite_entries_for(index);
-            if self.browser.reveal_target.as_ref().is_some_and(|target| done.keys.contains(&target.key)) { self.browser.reveal_target = None; }
+            let browser = &mut self.views[self.model.kits[index].id].browser;
+            if browser.reveal_target.as_ref().is_some_and(|target| done.keys.contains(&target.key)) {
+                browser.reveal_target = None;
+            }
         }
         self.model.status = format!("Deleted {} ({} tags) — moved to {}{}", tag_path::relative_tag_path(&done.relative),
             done.keys.len(), done.destination.display(), done.warning.map(|warning| format!("; {warning}")).unwrap_or_default());

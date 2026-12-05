@@ -138,12 +138,12 @@ impl Baboon {
             if let Some(source) = kit.source.as_mut() {
                 if let TagSource::LooseFolder { root, .. } = &source.source {
                     let root = root.clone();
-                    let names = source.names.clone();
+                    // Disjoint fields: the names are borrowed, not cloned.
                     match crate::core::source::build_lazy_folder_tree_beneath(
                         &root,
                         &pane.rel_path,
                         &mut source.entries,
-                        &names,
+                        &source.names,
                     ) {
                         Ok(tree) => pane.tree = tree,
                         Err(error) => {
@@ -245,6 +245,10 @@ pub(in crate::app) fn draw_folder_browser_pane(
     let mut need_scan = false;
     let mut load_requests = Vec::new();
     let scanning = cx.model.kits[kit_index].scanning_entries;
+    // Why the kit's full index is not coming, when its scan failed at this
+    // generation: shown where the pane would say it is indexing, since no
+    // new scan starts until a refresh.
+    let scan_failure = cx.model.kits[kit_index].index_jobs.scan_failure_at(generation);
     let table_keywords = cx.model.kits[kit_index].keywords.snapshot();
     let table_catalog = Arc::clone(&cx.model.keyword_catalog);
     let keyword_reads: crate::app::shell::frame::KeywordReads =
@@ -394,7 +398,8 @@ pub(in crate::app) fn draw_folder_browser_pane(
                 if is_loose && !source.complete_scan {
                     need_scan = !scanning;
                     ui.label(
-                        RichText::new("Indexing assets in this folder…").color(subtle_dark()),
+                        RichText::new(index_wait_label(scan_failure, "Indexing assets in this folder…"))
+                            .color(subtle_dark()),
                     );
                     return;
                 }
@@ -450,7 +455,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
                         &mut pane.table_layout,
                     );
                     if pane.mode == BrowserMode::Flat {
-                        flat::draw(ui, &mut pane, pane_key, kit_id, source, generation, folders_before_tags, double_click_to_open, &favorite_keys, &table_keywords, search_root, scanning, &mut need_scan, &mut action);
+                        flat::draw(ui, &mut pane, pane_key, kit_id, source, generation, folders_before_tags, double_click_to_open, &favorite_keys, &table_keywords, search_root, scanning, scan_failure, &mut need_scan, &mut action);
                     } else { draw_folder_pane_tree(
                         ui,
                         &mut pane,
@@ -461,6 +466,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
                             is_loose,
                             is_container,
                             scanning,
+                            scan_failure,
                             selected: selected.as_deref(),
                             show_prefixes: show_browser_prefixes,
                             folders_before_tags,
@@ -478,7 +484,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
                 });
             });
             });
-            draw_browser_footer(cx, ui, &pane, pane_key, source, generation);
+            draw_browser_footer(cx, ui, kit_id, &pane, pane_key, source, generation);
             });
         });
 
@@ -546,6 +552,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
 fn draw_browser_footer(
     cx: &Ctx,
     ui: &mut Ui,
+    kit_id: KitId,
     pane: &FolderBrowserState,
     pane_key: &str,
     source: &LoadedSourceData,
@@ -570,6 +577,7 @@ fn draw_browser_footer(
     let total = if pane.assets_view {
         thumbnail_library::asset_grid_order(
             ui,
+            kit_id,
             &format!("footer:{:?}:{pane_key}", ui.scope_id()),
             pane,
             source.full_entry_set(),
@@ -684,12 +692,24 @@ fn draw_browser_footer(
     );
 }
 
+/// What a pane waiting on its kit's full index shows: `waiting`, or why the
+/// scan failed when it did. A failed scan is not asked for again until a
+/// refresh moves the generation, so "Indexing…" would be shown for good.
+pub(super) fn index_wait_label(failure: Option<&str>, waiting: &str) -> String {
+    match failure {
+        Some(error) => format!("Indexing failed: {error}. Refresh (F5) to try again."),
+        None => waiting.to_owned(),
+    }
+}
+
 /// What a folder pane's tree reads besides the pane itself.
 struct FolderPaneTree<'a> {
     generation: u64,
     is_loose: bool,
     is_container: bool,
     scanning: bool,
+    /// Why the full index failed at this generation, if it did.
+    scan_failure: Option<&'a str>,
     selected: Option<&'a str>,
     show_prefixes: bool,
     folders_before_tags: bool,
@@ -724,11 +744,10 @@ fn draw_folder_pane_tree(
     if needs_complete_index && !source.complete_scan {
         *need_scan = !reads.scanning;
         ui.label(
-            RichText::new(if reads.scanning {
-                "Indexing tags…"
-            } else {
-                "Preparing tag index…"
-            })
+            RichText::new(index_wait_label(
+                reads.scan_failure,
+                if reads.scanning { "Indexing tags…" } else { "Preparing tag index…" },
+            ))
             .color(subtle_dark())
             .small(),
         );
@@ -863,9 +882,7 @@ pub(in crate::app) fn draw_kit_browser(
     ui: &mut Ui,
     kit_index: usize,
     view: &mut KitView,
-    browser: &mut BrowserFeature,
     banner: Option<&egui::TextureHandle>,
-    blender_icon: Option<&egui::TextureHandle>,
     sound_language: Option<&str>,
 ) {
     let salt = cx.model.kits[kit_index].id.0;
@@ -879,9 +896,7 @@ pub(in crate::app) fn draw_kit_browser(
             ui,
             kit_index,
             view,
-            browser,
             banner,
-            blender_icon,
             sound_language,
         )
     });
@@ -903,9 +918,7 @@ fn draw_kit_browser_inner(
     ui: &mut Ui,
     kit_index: usize,
     view: &mut KitView,
-    browser: &mut BrowserFeature,
     banner: Option<&egui::TextureHandle>,
-    _blender_icon: Option<&egui::TextureHandle>,
     sound_language: Option<&str>,
 ) {
     let game = cx.model.kits[kit_index]
@@ -1112,22 +1125,19 @@ fn draw_kit_browser_inner(
         // One-shot "reveal in tree" request (force-open ancestors +
         // scroll). Borrowed into the Copy `Reveal` for the draw.
         //
-        // Only this kit's browser may consume it: with two browsers on
-        // screen, whichever drew first would otherwise swallow a reveal
-        // meant for the other and scroll to a tag it does not have.
+        // Each kit holds its own: shared, a reveal still waiting on folder
+        // loads in one kit (or left by a kit whose browser stopped drawing)
+        // stopped every other kit from following its active tab.
         //
         // Following the active tab is opt-in. An explicit reveal already
         // waiting always takes precedence over automatic navigation.
         if !cx.model.prefs.reveal_active_tab_in_browser {
             view.browser.followed_item = None;
-        } else if selected != view.browser.followed_item && browser.reveal_target.is_none() {
+        } else if selected != view.browser.followed_item && view.browser.reveal_target.is_none() {
             view.browser.followed_item.clone_from(&selected);
-            browser.reveal_target = selected.as_deref().and_then(|item| follow_reveal(kit_id, kit, item));
+            view.browser.reveal_target = selected.as_deref().and_then(|item| follow_reveal(kit, item));
         }
-        let reveal_owned = match &browser.reveal_target {
-            Some(request) if request.kit == kit_id => browser.reveal_target.take(),
-            _ => None,
-        };
+        let reveal_owned = view.browser.reveal_target.take();
         set_reveal_align(
             ui.ctx(),
             reveal_owned.as_ref().map_or(Some(egui::Align::Center), |request| request.align),
@@ -1415,8 +1425,8 @@ fn draw_kit_browser_inner(
             });
             // A reveal opens one unloaded folder a frame, each loading
             // before the next can open, so it stays until it gets there.
-            if reveal_owned.is_some() && browser.reveal_target.is_none() {
-                browser.reveal_target = reveal_owned;
+            if reveal_owned.is_some() && view.browser.reveal_target.is_none() {
+                view.browser.reveal_target = reveal_owned;
             }
         }
         // Browser actions and the scan resolve against the active kit, and
@@ -1454,8 +1464,6 @@ fn draw_kit_browser_inner(
     queue_bitmap_hover_thumbnails(cx, kit_index, &mut view.bitmap_browser, &bitmap_hover_requests);
 }
 
-/// Draw the controls shared by the sidebar and docked folder browser. Callers
-/// choose the surrounding layout and may place search beside or above them.
 /// Send the two browser toggles both browsers' toolbars bind to, when the
 /// draw changed them.
 fn edit_browser_prefs(cx: &Ctx, show_prefixes: bool, folders_before_tags: bool) {
@@ -2018,7 +2026,7 @@ mod navigation_scroll_hold_tests {
 /// The reveal that follows the current tab to `item`, as
 /// [`current_browser_item`] names it: a tag by its key, a folder by its path.
 /// It scrolls no further than it must.
-fn follow_reveal(kit_id: KitId, kit: &Kit, item: &str) -> Option<RevealRequest> {
+fn follow_reveal(kit: &Kit, item: &str) -> Option<RevealRequest> {
     let (key, ancestors, folder) = match item.strip_prefix(FOLDER_PANE_PREFIX) {
         Some(path) => {
             let mut labels: Vec<String> = tag_path::segments(path).map(str::to_owned).collect();
@@ -2030,7 +2038,7 @@ fn follow_reveal(kit_id: KitId, kit: &Kit, item: &str) -> Option<RevealRequest> 
             (entry.key.clone(), ancestor_labels(&entry.display_path), false)
         }
     };
-    Some(RevealRequest { kit: kit_id, key, ancestors, folder, align: None })
+    Some(RevealRequest { key, ancestors, folder, align: None })
 }
 
 #[cfg(test)]
@@ -2060,8 +2068,10 @@ mod tests {
                                         double_click, &HashSet::new(), BrowserSearchScope::default(),
                                         &std::collections::BTreeMap::new(), None).0.is_some();
                                 } else {
+                                    // The shortcut rows' own predicate, which is what
+                                    // production calls for them.
                                     let response = sidebar_list_button(ui, ButtonIcon::Git, "favorite");
-                                    opened = browser_open_requested(&response, double_click);
+                                    opened = browser_shortcut_open_requested(&response, double_click);
                                 }
                             });
                         },

@@ -166,7 +166,9 @@ pub(in crate::app) fn hover_popup_due(ui: &Ui) -> bool {
 /// how the browser rows and library cards are used, so they show this
 /// instead: pure painting on a Tooltip-order layer. A painter registers no
 /// widgets and no area, so nothing exists for a press to land on.
-pub(in crate::app) fn hover_tooltip_beside_pointer(ui: &Ui, response: &egui::Response, text: &str) {
+/// `text` is asked for only when the tooltip is drawn: every visible row
+/// calls this every frame, hovered or not.
+pub(in crate::app) fn hover_tooltip_beside_pointer(ui: &Ui, response: &egui::Response, text: impl FnOnce() -> String) {
     if !response.hovered() || response.dragged() || !hover_popup_due(ui) {
         return;
     }
@@ -178,7 +180,7 @@ pub(in crate::app) fn hover_tooltip_beside_pointer(ui: &Ui, response: &egui::Res
         response.id.with("hover_tooltip"),
     ));
     let galley = painter.layout(
-        text.to_owned(),
+        text(),
         FontId::proportional(12.5),
         text_dark(),
         360.0,
@@ -524,9 +526,8 @@ pub(in crate::app) fn context_menu_separator(ui: &mut Ui) {
     ui.add_space(3.0);
 }
 
-/// Shared geometry and interaction treatment for ordinary list menus. egui's
-/// menu implementation deliberately replaces normal button padding with a
-/// two-point inset, so restore the roomier application row here.
+// Shared geometry and interaction treatment for ordinary list menus lives in
+// `ui_kit::style_list_menu`, documented there; re-exported for the browser.
 pub(in crate::app) use crate::app::ui_kit::style_list_menu;
 
 pub(in crate::app) fn style_tag_context_menu(ui: &mut Ui) {
@@ -577,7 +578,7 @@ fn tag_extract_menu_button(
             action = Some(BrowserAction::ExtractGeometry(entry.key.clone()));
             close_menu(ui);
         }
-        if supports_animation_extraction(entry)
+        if supports_animation_extraction(entry, browser_game(ui))
             && context_menu_button(ui, "Extract animations").clicked()
         {
             action = Some(BrowserAction::ExtractAnimation(entry.key.clone()));
@@ -589,13 +590,13 @@ fn tag_extract_menu_button(
             action = Some(BrowserAction::ExtractImportInfo(entry.key.clone()));
             close_menu(ui);
         }
-        if is_bitmap_group(entry.group_tag)
+        if is_bitmap_tag(entry)
             && context_menu_button(ui, "Extract bitmap images...").clicked()
         {
             action = Some(BrowserAction::ExtractBitmap(entry.key.clone()));
             close_menu(ui);
         }
-        if is_bitmap_group(entry.group_tag)
+        if is_bitmap_tag(entry)
             && browser_game_keeps_bitmap_sources(ui)
             && context_menu_button(ui, "Extract bitmap source...")
                 .on_hover_text(BITMAP_SOURCE_HOVER)
@@ -642,7 +643,7 @@ fn tag_extract_menu_button(
                 }
             }
         }
-        if is_material_shader_group(entry.group_tag)
+        if crate::app::editor::is_material_shader_tag(entry)
             && context_menu_button(ui, "Extract source shaders...").clicked()
         {
             action = Some(BrowserAction::ExtractMaterialShaderSources(
@@ -650,7 +651,7 @@ fn tag_extract_menu_button(
             ));
             close_menu(ui);
         }
-        if is_hlsl_include_group(entry.group_tag)
+        if is_hlsl_include_tag(entry)
             && context_menu_button(ui, "Extract HLSL include...").clicked()
         {
             action = Some(BrowserAction::ExtractHlslIncludeSource(entry.key.clone()));
@@ -757,15 +758,39 @@ fn ordered_indices_uncached(
     order.into_owned()
 }
 
-fn ordered_child_indices(ui: &Ui, children: &[TagTreeNode], sort: BrowserSort) -> Vec<usize> {
+/// The order a folder level's children draw in. Every open level asks each
+/// frame, so the natural order is a range rather than a fresh `Vec`, and a
+/// sorted one compares labels in place rather than lowercasing each.
+fn ordered_child_indices(ui: &Ui, children: &[TagTreeNode], sort: BrowserSort) -> ChildOrder {
     if let Some(indices) = table_order_folders(ui, children) {
-        return indices;
+        return ChildOrder::Listed(indices.into_iter());
+    }
+    if matches!(sort, BrowserSort::Natural) {
+        return ChildOrder::Natural(0..children.len());
     }
     let mut indices: Vec<usize> = (0..children.len()).collect();
-    if !matches!(sort, BrowserSort::Natural) {
-        indices.sort_by_cached_key(|&index| children[index].label.to_ascii_lowercase());
+    indices.sort_by(|&a, &b| {
+        let lower = |index: usize| children[index].label.bytes().map(|byte| byte.to_ascii_lowercase());
+        lower(a).cmp(lower(b))
+    });
+    ChildOrder::Listed(indices.into_iter())
+}
+
+/// [`ordered_child_indices`]' answer.
+enum ChildOrder {
+    Natural(std::ops::Range<usize>),
+    Listed(std::vec::IntoIter<usize>),
+}
+
+impl Iterator for ChildOrder {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        match self {
+            Self::Natural(range) => range.next(),
+            Self::Listed(indices) => indices.next(),
+        }
     }
-    indices
 }
 
 type FolderChevronCutouts = std::sync::Arc<std::sync::Mutex<Vec<egui::Rect>>>;
@@ -849,7 +874,7 @@ pub(in crate::app) enum FolderOpening<'a> {
     /// first: View → Expand All or Collapse All.
     Remembered(Option<bool>),
     /// Every folder open: tests that measure a whole tree.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "only tests draw a whole tree open"))]
     AllOpen,
     /// A search's results, open as their [`SearchFolders`] say. Kept apart
     /// from the remembered state, which clearing the search shows again.
@@ -1476,11 +1501,7 @@ fn draw_tree_node_lazy_block(
         response.scroll_to_me(reveal_align(ui));
     }
     paint_folder_columns(ui, response.rect, None, Some(&node.rel_path));
-    hover_tooltip_beside_pointer(
-        ui,
-        &response,
-        &tag_path::relative_tag_path(&node.rel_path),
-    );
+    hover_tooltip_beside_pointer(ui, &response, || tag_path::relative_tag_path(&node.rel_path));
     context_menu(&response, |ui| {
         style_tag_context_menu(ui);
         let favorited = browser_favorite_folders(ui).map(|folders| {
@@ -1700,11 +1721,7 @@ fn draw_tree_node_block(
     }
     if !groups_mode {
         paint_folder_columns(ui, header_response.rect, None, Some(&node.rel_path));
-        hover_tooltip_beside_pointer(
-            ui,
-            &header_response,
-            &tag_path::relative_tag_path(&node.rel_path),
-        );
+        hover_tooltip_beside_pointer(ui, &header_response, || tag_path::relative_tag_path(&node.rel_path));
     }
     context_menu(&header_response, |ui| {
         if let Some(action) = draw_folder_context_menu_contents(ui, node, entries, groups_mode, is_container, favorite_keys) { clicked = Some(action); }
@@ -1870,23 +1887,23 @@ fn folder_extract_menu_button(
     include_container_tags: bool,
     groups_mode: bool,
 ) -> Option<BrowserAction> {
-    let catalog = operation_entries(ui);
-    let entries = if browser_loose_source(ui) {
-        catalog.as_deref().map(Vec::as_slice).unwrap_or(entries)
-    } else {
-        entries
-    };
     let label = folder_display_path(node);
-    if browser_loose_source(ui) {
+    // A group node holds its own entries, from a group tree built for the
+    // view that draws it (a folder tab's beneath the tab's folder) and from
+    // the complete index Groups view waits for. Matched by group over the
+    // kit-wide catalogue instead, a folder tab's group counted and extracted
+    // the whole kit's tags of that type.
+    if browser_loose_source(ui) && !groups_mode {
+        let catalog = operation_entries(ui);
+        let entries = catalog.as_deref().map(Vec::as_slice).unwrap_or(entries);
         // A loose source has one canonical loaded-entry list shared by the sidebar,
         // favorites, and every folder pane. Filter that list by path instead of trusting
         // whichever lazy tree happens to be drawing this menu, otherwise the same folder
-        // reports different counts in different views. A group node carries a type label
-        // rather than a directory path, so its entries are matched by group.
+        // reports different counts in different views.
         let scan = ExtractScan {
             entries,
             folder: &node.rel_path,
-            group: groups_mode.then_some(node.label.as_str()),
+            group: None,
             include_container_tags,
         };
         folder_extract_menu(ui, &label, include_container_tags, false, || {
@@ -1970,7 +1987,7 @@ fn extractable_mask(entry: &TagEntry, include_container_tags: bool) -> u8 {
     if crate::app::editor::is_sound_group(entry.group_tag) {
         mask |= EXTRACT_SOUND;
     }
-    if is_material_shader_browser_tag(entry) {
+    if crate::app::editor::is_material_shader_tag(entry) {
         mask |= EXTRACT_SHADER;
     }
     if is_hlsl_include_tag(entry) {
@@ -2961,8 +2978,9 @@ fn show_folder_tree_header<R>(
         // The bare folder name, not the displayed label: with prefixes shown
         // the label starts with the group prefix, and type-ahead matches the
         // start of the name.
-        register_browser_name(ui, &folder_pane_key(path), id_source);
-        if select_browser_tag(ui, &response, &folder_pane_key(path)) {
+        let pane_key = folder_pane_key(path);
+        register_browser_name(ui, &pane_key, id_source);
+        if select_browser_tag(ui, &response, &pane_key) {
             paint_browser_selection_border(ui, response.rect);
         }
         // In a folder tab's Tree view, a place to drop Flat view items.
@@ -3230,7 +3248,7 @@ pub(in crate::app) fn collect_material_shader_keys_into(
 ) {
     for &entry_index in &node.entries {
         if let Some(entry) = entries.get(entry_index)
-            && is_material_shader_browser_tag(entry) {
+            && crate::app::editor::is_material_shader_tag(entry) {
                 keys.push(entry.key.clone());
             }
     }
@@ -3464,9 +3482,10 @@ pub(in crate::app) fn draw_entry_in(
     game: Option<GameId>,
 ) -> Option<BrowserAction> {
     let leaf_label = tag_path::name(&entry.display_path);
-    // Every expanded row runs this each frame, on screen or not, so what a
-    // row allocates waits until it is needed: the payload until a drag
-    // starts, the path until the row is hovered, the label until it is drawn.
+    // Every visible row runs this each frame (the list draws only the rows on
+    // screen), so what a row allocates waits until it is needed: the payload
+    // until a drag starts, the path until the row is hovered, the label until
+    // it is drawn.
     #[cfg(test)]
     TREE_ROWS_LAID_OUT.with(|count| count.set(count.get() + 1));
     let row_size = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
@@ -3492,7 +3511,7 @@ pub(in crate::app) fn draw_entry_in(
             }
             // Keep the path tooltip while the preview is loading, and for
             // empty/unsupported bitmaps whose failed decode is cached.
-            _ => hover_tooltip_beside_pointer(ui, &response, hover_label),
+            _ => hover_tooltip_beside_pointer(ui, &response, || hover_label.clone()),
         }
     }
     // The row is a drag source: drag it onto a tag-reference cell to set the
@@ -3634,7 +3653,7 @@ pub(in crate::app) fn select_browser_tag(ui: &Ui, response: &egui::Response, key
             vertical_arrows: true, horizontal_arrows: true, escape: true, ..Default::default()
         }));
     }
-    multiple.unwrap_or_else(|| browser_selected_tag(ui).as_deref() == Some(key)) || response.context_menu_opened()
+    multiple.unwrap_or_else(|| browser_selected_tag_is(ui, key)) || response.context_menu_opened()
 }
 
 pub(in crate::app) fn paint_browser_selection_border(ui: &Ui, rect: egui::Rect) {
@@ -3691,7 +3710,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
     let duplicate_enabled = supports_duplicate_menu(entry);
     let deletable = browser_deletable_keys(ui);
     let delete_enabled = supports_delete_menu(entry, deletable.as_deref());
-    let extract_enabled = supports_tag_extract_menu(entry);
+    let extract_enabled = supports_tag_extract_menu(entry, browser_game(ui));
     let loose = matches!(entry.location, TagEntryLocation::LooseFile(_));
     // In the browser, gated on the kit being writable as the selection's
     // Copy To is. The tag header publishes no read-only flag (it reads as
@@ -3997,12 +4016,11 @@ pub(in crate::app) fn draw_favorites(
             );
             button_icon_image(ui, ButtonIcon::FolderOpen, text_dark(), BROWSER_TREE_ICON_SIZE)
                 .paint_at(ui, icon_rect);
-            let tooltip = tag_path::relative_tag_path(folder);
             register_browser_folder(ui, response.id, None, folder, &label, false);
             if select_browser_tag(ui, &response, &folder_pane_key(folder)) {
                 paint_browser_selection_border(ui, response.rect);
             }
-            hover_tooltip_beside_pointer(ui, &response, &tooltip);
+            hover_tooltip_beside_pointer(ui, &response, || tag_path::relative_tag_path(folder));
             if browser_open_requested(&response, double_click_to_open) && action.is_none() {
                 action = Some(BrowserAction::OpenFolderBrowser {
                     rel_path: folder.clone(),
@@ -4410,16 +4428,6 @@ pub(in crate::app) fn is_render_model_tag(entry: &TagEntry) -> bool {
     entry_group_in(entry, RENDER_GEOMETRY_GROUPS)
 }
 
-pub(in crate::app) fn is_material_shader_group(group_tag: u32) -> bool {
-    group_tag == u32::from_be_bytes(*b"mats")
-}
-
-pub(in crate::app) fn is_material_shader_browser_tag(entry: &TagEntry) -> bool {
-    is_material_shader_group(entry.group_tag)
-        || entry.group_name.as_deref() == Some("material_shader")
-        || display_path_ends_with(entry, "material_shader")
-}
-
 pub(in crate::app) fn is_hlsl_include_group(group_tag: u32) -> bool {
     group_tag == u32::from_be_bytes(*b"hlsl")
 }
@@ -4430,10 +4438,12 @@ pub(in crate::app) fn is_hlsl_include_tag(entry: &TagEntry) -> bool {
         || display_path_ends_with(entry, "hlsl_include")
 }
 
-/// The groups the animation extractor reads its graph from. A render model
-/// is not one: it names no animation graph, so the extractor refused it
-/// every time the menu offered it.
-pub(in crate::app) fn supports_animation_extraction(entry: &TagEntry) -> bool {
+/// The groups the animation extractor reads its graph from: the graph
+/// itself, a model, Halo CE's `antr`, and any object, whose model it follows
+/// (blam-tags `resolve_animation_inputs`). A render model is not one: it
+/// names no animation graph, so the extractor refused it every time the menu
+/// offered it. Objects are told by `game`'s group ancestry.
+pub(in crate::app) fn supports_animation_extraction(entry: &TagEntry, game: Option<GameId>) -> bool {
     entry_group_in(
         entry,
         &[
@@ -4441,7 +4451,7 @@ pub(in crate::app) fn supports_animation_extraction(entry: &TagEntry) -> bool {
             MODEL_GROUP,
             (b"antr", "model_animations"),
         ],
-    )
+    ) || crate::app::editor::is_object_family_group(entry.group_tag, game)
 }
 
 /// Model geometry an entry exports: a model, its render, collision or
@@ -4452,18 +4462,21 @@ fn is_model_geometry_entry(entry: &TagEntry) -> bool {
         || entry_group_in(entry, COLLISION_GROUPS)
 }
 
-pub(in crate::app) fn supports_tag_extract_menu(entry: &TagEntry) -> bool {
+pub(in crate::app) fn supports_tag_extract_menu(entry: &TagEntry, game: Option<GameId>) -> bool {
     let group_tag = entry.group_tag;
     supports_tag_geometry_extraction(entry)
         || supports_bsp_geometry_extraction(group_tag)
         || supports_scenario_geometry_extraction(group_tag)
         || supports_particle_geometry_extraction(group_tag)
-        || supports_animation_extraction(entry)
+        || supports_animation_extraction(entry, game)
         || supports_tag_import_info_extraction(entry)
-        || is_bitmap_group(group_tag)
+        // The same predicates the folder menu counts with, so a tag known by
+        // group name or extension alone is offered here what its folder's
+        // "Extract Bitmaps (n)" already counted it in.
+        || is_bitmap_tag(entry)
         || crate::app::editor::is_sound_group(group_tag)
-        || is_material_shader_group(group_tag)
-        || is_hlsl_include_group(group_tag)
+        || crate::app::editor::is_material_shader_tag(entry)
+        || is_hlsl_include_tag(entry)
 }
 
 pub(in crate::app) fn supports_tag_geometry_extraction(entry: &TagEntry) -> bool {
@@ -4584,6 +4597,16 @@ mod tests {
     use eframe::egui;
     use std::time::Instant;
 
+    /// A path with mixed separators is shown with this system's alone.
+    #[test]
+    fn displayed_paths_use_the_platform_separator() {
+        let shown = native_display_path(r"C:\kit/tags\objects/example.model");
+        #[cfg(windows)]
+        assert_eq!(shown, r"C:\kit\tags\objects\example.model");
+        #[cfg(not(windows))]
+        assert_eq!(shown, "C:/kit/tags/objects/example.model");
+    }
+
     /// A reveal finds its ancestors and its target folder whatever their
     /// letter case, as the current-folder highlight does.
     #[test]
@@ -4626,15 +4649,38 @@ mod tests {
         assert!(!supports_tag_reimport(&named_entry(*b"mode", "model")));
     }
 
+    /// The single-tag Extract menu goes by the same predicates as the folder
+    /// counts: a bitmap known by its extension alone is counted in its
+    /// folder's "Extract Bitmaps (n)", so it gets its own item too.
+    #[test]
+    fn a_tag_known_by_its_extension_enables_the_extract_menu_its_folder_counts() {
+        let mut bitmap = unnamed_entry_of([0; 4]);
+        bitmap.display_path = r"scenery\rock\rock_diffuse.bitmap".to_owned();
+        assert!(is_bitmap_tag(&bitmap));
+        assert!(supports_tag_extract_menu(&bitmap, None));
+        let mut include = unnamed_entry_of([0; 4]);
+        include.group_name = Some("hlsl_include".to_owned());
+        assert!(supports_tag_extract_menu(&include, None));
+        let mut neither = unnamed_entry_of([0; 4]);
+        neither.display_path = r"scenery\rock\rock.effect".to_owned();
+        assert!(!supports_tag_extract_menu(&neither, None));
+    }
+
     /// Extract animations and Extract import info are offered only on tags
     /// the extractors accept: never a render model for animations, never
     /// Halo CE geometry for import info.
     #[test]
     fn extract_items_are_offered_only_where_they_can_succeed() {
-        assert!(supports_animation_extraction(&named_entry(*b"jmad", "model_animation_graph")));
-        assert!(supports_animation_extraction(&named_entry(*b"hlmt", "model")));
-        assert!(!supports_animation_extraction(&named_entry(*b"mode", "render_model")));
-        assert!(!supports_animation_extraction(&named_entry(*b"mode", "model")));
+        let reach = Some(GameId::HaloReach);
+        assert!(supports_animation_extraction(&named_entry(*b"jmad", "model_animation_graph"), reach));
+        assert!(supports_animation_extraction(&named_entry(*b"hlmt", "model"), reach));
+        assert!(!supports_animation_extraction(&named_entry(*b"mode", "render_model"), reach));
+        assert!(!supports_animation_extraction(&named_entry(*b"mode", "model"), Some(GameId::HaloCe)));
+        // The extractor follows an object's model to its graph, so objects
+        // are offered it; a non-object without a graph is not.
+        assert!(supports_animation_extraction(&named_entry(*b"bipd", "biped"), reach));
+        assert!(supports_animation_extraction(&named_entry(*b"weap", "weapon"), reach));
+        assert!(!supports_animation_extraction(&named_entry(*b"effe", "effect"), reach));
         assert!(supports_tag_import_info_extraction(&named_entry(*b"mode", "render_model")));
         assert!(supports_tag_import_info_extraction(&named_entry(*b"phmo", "physics_model")));
         assert!(!supports_tag_import_info_extraction(&named_entry(*b"mod2", "gbxmodel")));
@@ -5983,7 +6029,7 @@ mod tests {
     }
 
     /// A tree the folder pane has already filtered is drawn with an empty
-    /// query, so the query no longer opens its folders; `expand_folders`
+    /// query, so the query no longer opens its folders; `FolderOpening::AllOpen`
     /// does. Measured by height: an open folder lays out its tags.
     #[test]
     fn a_prefiltered_tree_opens_its_folders_when_asked() {
@@ -6064,7 +6110,7 @@ mod tests {
                                 Sense::click_and_drag(),
                             );
                             *rect = row;
-                            hover_tooltip_beside_pointer(ui, &response, &format!("path/{index}"));
+                            hover_tooltip_beside_pointer(ui, &response, || format!("path/{index}"));
                         }
                         rows.set(rects);
                     });
@@ -6153,7 +6199,7 @@ mod tests {
                         // 0.29 tooltip is interactable and owns the pointer's
                         // hit-test once shown, so the press never reaches the
                         // row and no drag starts).
-                        hover_tooltip_beside_pointer(ui, &response, "objects/example.bitmap");
+                        hover_tooltip_beside_pointer(ui, &response, || "objects/example.bitmap".to_owned());
                         response.dnd_set_drag_payload(DraggedTagRef {
                             group_tag: 0,
                             input: String::new(),
@@ -6598,7 +6644,8 @@ mod tests {
         root.children.push(node("sound/sub", vec![2]));
 
         assert!(supports_tag_extract_menu(
-            &crate::app::browser::unnamed_entry_of(*b"snd!")
+            &crate::app::browser::unnamed_entry_of(*b"snd!"),
+            None,
         ));
         assert_eq!(
             collect_sound_keys(&root, &entries),

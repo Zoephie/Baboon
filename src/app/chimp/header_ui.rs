@@ -852,7 +852,8 @@ fn draw_chimp_export_edit_panel(
             .get(edit.index)
             .map(|entry| entry.public_export_hash)
             .unwrap_or_default();
-        let new_hash = public_export_hash(edit.object_name.trim());
+        let new_hash = public_export_hash_of(header, edit.index, edit.object_name.trim())
+            .unwrap_or_else(|| public_export_hash(edit.object_name.trim()));
         // Zero marks a private export: it has no public hash to fall out of
         // step, and giving it one would make it public.
         if stored_hash != 0 && stored_hash != new_hash {

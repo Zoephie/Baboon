@@ -317,10 +317,18 @@ fn move_key<V>(map: &mut HashMap<String, V>, old: &str, new: &str) {
 /// source and can fail on its own terms. Splitting them keeps this function
 /// total: given any kit, its view and any two keys, it always leaves both
 /// consistent.
-pub(in crate::app) fn rekey_tag_in_kit(kit: &mut Kit, view: &mut KitView, old: &str, new: &str) {
+///
+/// A read of `old` still in flight is not carried: it lands under `old`,
+/// finds it unwanted and is dropped, so a carried "loading" mark would stay
+/// on `new` for good, leaving it unreadable and read-only. The mark and its
+/// pending reload are dropped instead, and the return says a read was in
+/// flight (`Some(reload)`) so the caller can ask again under `new` with
+/// [`Baboon::reread_rekeyed_tag`].
+#[must_use = "a read in flight for the old key has to be asked again under the new one"]
+pub(in crate::app) fn rekey_tag_in_kit(kit: &mut Kit, view: &mut KitView, old: &str, new: &str) -> Option<bool> {
     view.browser.remap_tag_selection(|key| (key == old).then(|| new.to_owned()));
     if old == new {
-        return;
+        return None;
     }
 
     // The document moves whole — `TagDocument` carries the parsed tag, its
@@ -335,9 +343,10 @@ pub(in crate::app) fn rekey_tag_in_kit(kit: &mut Kit, view: &mut KitView, old: &
     move_key(&mut view.pending_expand, old, new);
     move_key(&mut view.find_filter_applied, old, new);
 
-    if kit.loading_tags.remove(old) {
-        kit.loading_tags.insert(new.to_owned());
-    }
+    let in_flight = kit.loading_tags.remove(old).then(|| {
+        // `parsed_tags` has moved already.
+        kit.disk.reloads.remove(old).is_some() || kit.parsed_tags.contains_key(new)
+    });
     kit.disk.rekey(old, new);
     // Held documents follow the rename, as held and as holder: a model's
     // Material Editor keeps its shaders when either is renamed.
@@ -396,15 +405,26 @@ pub(in crate::app) fn rekey_tag_in_kit(kit: &mut Kit, view: &mut KitView, old: &
     view.caches.forget_render_methods();
     view.caches.h2_templates = H2TemplateCache::default();
 
-    // Forces `modified_tags` to be rebuilt: it maps keys to entries, and the
-    // signature is what decides whether that is worth doing again.
-    view.browser.modified_signature = None;
+    // `modified_tags` maps keys to entries, so it has to be rebuilt; its
+    // signature holds the generation moved below, which sees to that.
 
     // Last, and what makes the rest visible: the browser's memoised filter, the
     // deletable-key set and the field-value index are all keyed on the
     // generation, so without this the browser keeps answering with the old key.
     kit.generation = kit.generation.wrapping_add(1);
     kit.field_index.invalidate();
+    in_flight
+}
+
+impl Baboon {
+    /// Ask again, under `new`, for a read that was in flight for a tag's old
+    /// key when [`rekey_tag_in_kit`] moved it; `reload` when it was reading
+    /// over a document already open. Nothing is read if nothing wants it.
+    pub(in crate::app) fn reread_rekeyed_tag(&mut self, kit_index: usize, new: &str, reload: bool, ctx: &egui::Context) {
+        if self.model.kits[kit_index].document_is_wanted(new) {
+            self.load_tag_in(kit_index, new.to_owned(), ctx, reload);
+        }
+    }
 }
 
 /// What a rename is allowed to proceed on: the provenance line the writer
@@ -473,15 +493,8 @@ pub(in crate::app) fn container_rename_eligibility(
         .get(container)
         .ok_or("This tag's container is no longer mounted")?;
 
-    // A record that says `RenamedFromShipped` still names a tag the game
-    // shipped, so it does not qualify — otherwise renaming twice would launder
-    // one into a tag that renames freely.
-    if let Some(record) = ledger.find(&target.utoc_path, rel_path)
-        && record.origin == CreatedTagOrigin::Authored
-    {
-        return Ok(AuthoredRename {
-            minimum_appended_index: record.container_entry_count_before,
-        });
+    if let Some(rename) = rename_verdict(ledger, &target.utoc_path, rel_path) {
+        return Ok(rename);
     }
     Err(format!(
         "{} is one of the game's own tags. Renaming it inside {} would move it \
@@ -489,6 +502,18 @@ pub(in crate::app) fn container_rename_eligibility(
          way to forward those references. Duplicate it instead, and rename the copy.",
         entry.display_path, target.chunk_label
     ))
+}
+
+/// The ledger's half of [`container_rename_eligibility`]: the provenance line
+/// for a tag Baboon authored in this container, `None` for any other. A row
+/// that says `RenamedFromShipped` still names a tag the game shipped, so it
+/// does not qualify — otherwise renaming twice would launder one into a tag
+/// that renames freely.
+fn rename_verdict(ledger: &CreatedTagLedger, utoc_path: &Path, rel_path: &str) -> Option<AuthoredRename> {
+    let record = ledger.find(utoc_path, rel_path)?;
+    (record.origin == CreatedTagOrigin::Authored).then_some(AuthoredRename {
+        minimum_appended_index: record.container_entry_count_before,
+    })
 }
 
 /// Where a renamed tag was, and where it now is, in the terms the mounted
@@ -520,8 +545,8 @@ pub(in crate::app) struct ContainerRenameMove<'a> {
 /// browser tree, and the reference graph.
 ///
 /// The counterpart of `apply_container_duplicate_source_state`, and not a
-/// variation on it — a duplicate only inserts, while this has to remove first.
-/// That ordering is load-bearing in one place and stated at it.
+/// variation on it — a duplicate only inserts, while this also removes the
+/// old rows.
 pub(in crate::app) fn apply_container_rename_source_state(
     source: &mut LoadedSourceData,
     old_key: &str,
@@ -1007,25 +1032,15 @@ impl Baboon {
             self.model.kits[kit_index].set_tag_references(&new_key, Some(references));
         }
         let KitMut { kit, view } = self.kit_and_view(kit_index);
-        rekey_tag_in_kit(kit, view, &result.old_key, &new_key);
+        let in_flight = rekey_tag_in_kit(kit, view, &result.old_key, &new_key);
         settle_carried_edits(kit, &new_key, result.carried_stamp);
-        // A read of the old key still in flight lands under that key, finds
-        // it unwanted and is dropped, so a carried "loading" mark would stay
-        // on the new key for good, leaving it unreadable and read-only. Read
-        // it again under its new key instead.
-        if kit.loading_tags.remove(&new_key) {
-            let reload = kit.disk.reloads.remove(&new_key).is_some() || kit.parsed_tags.contains_key(&new_key);
-            if kit.document_is_wanted(&new_key) {
-                self.load_tag_in(kit_index, new_key.clone(), ctx, reload);
-            }
+        if let Some(reload) = in_flight {
+            self.reread_rekeyed_tag(kit_index, &new_key, reload, ctx);
         }
         self.refresh_favorite_entries_for(kit_index);
-        if self
-            .browser.reveal_target
-            .as_ref()
-            .is_some_and(|target| target.key == result.old_key)
-        {
-            self.browser.reveal_target = None;
+        let browser = &mut self.views[self.model.kits[kit_index].id].browser;
+        if browser.reveal_target.as_ref().is_some_and(|target| target.key == result.old_key) {
+            browser.reveal_target = None;
         }
 
         self.model.status = match ledger_error {
@@ -1222,7 +1237,7 @@ mod tests {
     fn a_rekey_carries_every_map_the_old_key_addressed() {
         let (mut kit, mut view) = kit_with_state();
         let before = kit.generation;
-        rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
+        let in_flight = rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
 
         assert!(!kit.parsed_tags.contains_key(OLD));
         assert!(kit.parsed_tags.contains_key(NEW));
@@ -1237,7 +1252,11 @@ mod tests {
                 .map(|applied| applied.signature.as_str()),
             Some("shield")
         );
-        assert!(!kit.loading_tags.contains(OLD) && kit.loading_tags.contains(NEW));
+        // The read in flight is not carried (it lands under OLD and is
+        // dropped, leaving NEW marked loading for good); the caller is told
+        // to read NEW again, as a reload over the open document.
+        assert!(!kit.loading_tags.contains(OLD) && !kit.loading_tags.contains(NEW));
+        assert_eq!(in_flight, Some(true));
         assert_eq!(kit.keywords.keywords(NEW), ["vehicle".to_owned()]);
         assert!(kit.keywords.keywords(OLD).is_empty());
         assert_eq!(kit.selected_key.as_deref(), Some(NEW));
@@ -1261,7 +1280,7 @@ mod tests {
     fn the_document_keeps_its_unsaved_state_across_the_rename() {
         let (mut kit, mut view) = kit_with_state();
         assert!(kit.parsed_tags[OLD].dirty.is_set());
-        rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
+        let _ = rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
         assert!(
             kit.parsed_tags[NEW].dirty.is_set(),
             "the renamed tag is still unsaved"
@@ -1274,7 +1293,7 @@ mod tests {
     fn a_rename_that_carried_the_edits_leaves_the_document_saved() {
         let (mut kit, mut view) = kit_with_state();
         let carried = kit.parsed_tags[OLD].content_stamp();
-        rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
+        let _ = rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
         settle_carried_edits(&mut kit, NEW, Some(carried));
         assert!(!kit.parsed_tags[NEW].dirty.is_set());
     }
@@ -1285,7 +1304,7 @@ mod tests {
         let (mut kit, mut view) = kit_with_state();
         let carried = kit.parsed_tags[OLD].content_stamp();
         kit.parsed_tags.get_mut(OLD).unwrap().dirty.touch();
-        rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
+        let _ = rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
         settle_carried_edits(&mut kit, NEW, Some(carried));
         assert!(kit.parsed_tags[NEW].dirty.is_set());
     }
@@ -1294,15 +1313,36 @@ mod tests {
     #[test]
     fn a_rename_without_edits_does_not_mark_a_document_saved() {
         let (mut kit, mut view) = kit_with_state();
-        rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
+        let _ = rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
         settle_carried_edits(&mut kit, NEW, None);
         assert!(kit.parsed_tags[NEW].dirty.is_set());
+    }
+
+    /// Held documents follow the rename both ways, as held and as holder, and
+    /// so does the old key's disk notice: a model's Material Editor keeps its
+    /// shaders, and a missing file's banner stays on the renamed tab.
+    #[test]
+    fn a_rekey_carries_held_documents_and_disk_notices() {
+        let (mut kit, mut view) = kit_with_state();
+        kit.held_documents.insert(OLD.to_owned(), [BYSTANDER.to_owned()].into_iter().collect());
+        kit.held_documents.insert(BYSTANDER.to_owned(), [OLD.to_owned()].into_iter().collect());
+        kit.disk.notices.insert(
+            OLD.to_owned(),
+            crate::app::documents::DiskNotice::Missing(entry_at("Objects/Copy-biped.ubulk")),
+        );
+        let _ = rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
+
+        assert!(!kit.held_documents.contains_key(OLD));
+        assert_eq!(kit.held_documents[NEW].iter().collect::<Vec<_>>(), [BYSTANDER]);
+        assert_eq!(kit.held_documents[BYSTANDER].iter().collect::<Vec<_>>(), [NEW]);
+        assert!(!kit.disk.notices.contains_key(OLD));
+        assert!(kit.disk.notices.contains_key(NEW));
     }
 
     #[test]
     fn nothing_belonging_to_another_tag_moves() {
         let (mut kit, mut view) = kit_with_state();
-        rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
+        let _ = rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
 
         assert!(kit.parsed_tags.contains_key(BYSTANDER));
         assert!(view.caches.bitmap_previews.contains_key(BYSTANDER));
@@ -1317,7 +1357,7 @@ mod tests {
     fn rekeying_a_tag_onto_itself_changes_nothing() {
         let (mut kit, mut view) = kit_with_state();
         let before = kit.generation;
-        rekey_tag_in_kit(&mut kit, &mut view, OLD, OLD);
+        assert_eq!(rekey_tag_in_kit(&mut kit, &mut view, OLD, OLD), None);
         assert!(kit.parsed_tags.contains_key(OLD));
         assert_eq!(kit.selected_key.as_deref(), Some(OLD));
         assert_eq!(kit.generation, before);
@@ -1340,7 +1380,7 @@ mod tests {
     #[test]
     fn in_progress_drafts_are_discarded_rather_than_followed() {
         let (mut kit, mut view) = kit_with_state();
-        rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
+        let _ = rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
         assert_eq!(
             draft_keys(&mut view),
             vec![format!("{BYSTANDER}|name")],
@@ -1459,7 +1499,7 @@ mod tests {
             recent_entries: _,
             // Carried by `rekey_tag_in_kit`, including each folder browser.
             selected_tag: _,
-            // Dropped by `rekey_tag_in_kit`, deliberately.
+            // Holds the generation `rekey_tag_in_kit` moves, so it misses.
             modified_signature: _,
             // Rebuilt from the generation the moment it moves.
             filter_cache: _,
@@ -1479,6 +1519,9 @@ mod tests {
             keyword_terms: _,
             search_folders: _,
             open_all: _,
+            // A reveal waiting on the old key is dropped by the rename's
+            // finish (`reveal_target` cleared when it names `old_key`).
+            reveal_target: _,
         } = KitBrowser::default();
         let EditorCaches {
             // Carried by `rekey_tag_in_kit`.
@@ -1681,16 +1724,9 @@ mod tests {
     fn a_renamed_shipped_tag_does_not_become_an_authored_one() {
         let mut ledger = CreatedTagLedger::default();
         ledger.record(record(CreatedTagOrigin::RenamedFromShipped));
-        // With no container mounted the call cannot reach the decision itself, so
-        // this asserts the ledger row that the decision reads.
-        let found = ledger
-            .find(Path::new(UTOC), REL)
-            .expect("the row is addressed by container path");
-        assert_ne!(
-            found.origin,
-            CreatedTagOrigin::Authored,
-            "only an Authored row may be renamed in place"
-        );
+        assert_eq!(rename_verdict(&ledger, Path::new(UTOC), REL), None, "only an Authored row may be renamed in place");
+        // Nor a tag the ledger has no row for.
+        assert_eq!(rename_verdict(&CreatedTagLedger::default(), Path::new(UTOC), REL), None);
     }
 
     /// The line handed to the writer comes from the ledger row, not from anything
@@ -1698,16 +1734,11 @@ mod tests {
     /// here would either refuse a valid rename or authorise an invalid one.
     #[test]
     fn the_provenance_line_is_the_one_the_ledger_recorded() {
+        let mut ledger = CreatedTagLedger::default();
+        ledger.record(record(CreatedTagOrigin::Authored));
         assert_eq!(
-            AuthoredRename {
-                minimum_appended_index: 4096
-            }
-            .minimum_appended_index,
-            4096
-        );
-        assert_eq!(
-            record(CreatedTagOrigin::Authored).container_entry_count_before,
-            4096
+            rename_verdict(&ledger, Path::new(UTOC), REL),
+            Some(AuthoredRename { minimum_appended_index: 4096 })
         );
     }
 
@@ -1851,14 +1882,13 @@ mod tests {
         assert!(source.entries.iter().any(|entry| entry.key == NEW_KEY));
     }
 
-    /// The package index is first-insert-wins, so a rename that inserted before it
-    /// removed would leave the new package resolving to the old, now-retired path
-    /// — and nothing would report an error.
+    /// A destination row the container already had for the new package (left
+    /// over from an earlier use of the name) is replaced by the rename's own,
+    /// not kept: the package index replaces a container's row on insert.
     #[test]
     fn the_package_index_is_not_left_pointing_at_the_retired_path() {
         let mut source = source_with_one_tag();
-        // Seed the destination as though it had been in use before, which is the
-        // case a first-insert-wins map gets wrong.
+        // Seed the destination as though it had been in use before.
         {
             let TagSource::IoStoreContainerSet { packages, .. } = &mut source.source else {
                 unreachable!()

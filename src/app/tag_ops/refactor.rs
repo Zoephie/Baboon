@@ -50,7 +50,12 @@ impl Baboon {
         else {
             return;
         };
-        if !lexical_normalize_path(&destination_parent).starts_with(lexical_normalize_path(&root)) {
+        // In any letter case: a folder picker can spell the kit's folder
+        // differently from the root it stored (`C:\Halo\tags` against `c:\halo\tags`).
+        if !crate::core::tag_key::path_within(
+            &lexical_normalize_path(&destination_parent),
+            &lexical_normalize_path(&root),
+        ) {
             self.picked_outside_kit(&destination_parent, &[source], !move_folder);
             return;
         }
@@ -389,10 +394,13 @@ impl Baboon {
             // A rename: the new tag plus a redirect from the old package.
             match self.export_container_override(&key, &new_rel, true) {
                 Ok(Some(path)) => {
-                    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("mod");
+                    // The full path, not the stem: the containers land under a
+                    // `~mods` folder when the pick was outside one, which is
+                    // not where the user looked.
                     self.model.status = format!(
-                        "Exported renamed tag → {stem}.utoc/.ucas/.pak — copy all three into \
-                         Meteorite/Content/Paks/ (base game unchanged)"
+                        "Exported renamed tag → {}.utoc/.ucas/.pak — copy all three into \
+                         Meteorite/Content/Paks/ (base game unchanged)",
+                        path.with_extension("").display()
                     );
                 }
                 Ok(None) => {}
@@ -487,12 +495,12 @@ impl Baboon {
         };
         let root = lexical_normalize_path(&root);
         let destination_parent = lexical_normalize_path(&destination_parent);
-        if !destination_parent.starts_with(&root) {
+        // In any letter case, as the folder Move/Copy checks.
+        let Some(folder_rel) = crate::core::tag_key::path_relative_to(&destination_parent, &root) else {
             self.picked_outside_kit(&destination_parent, std::slice::from_ref(path), false);
             return;
-        }
-        let folder_rel =
-            tag_path::relative_tag_path(destination_parent.strip_prefix(&root).unwrap_or(Path::new("")));
+        };
+        let folder_rel = tag_path::relative_tag_path(&folder_rel);
         let stem = tag_path::without_extension(tag_path::name(&entry.display_path));
         let new_rel = tag_path::join(&folder_rel, stem);
         self.start_tag_rename_job(root, entry, new_rel, "Moving tag");
@@ -924,10 +932,11 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
     if !source.is_dir() {
         return Err(format!("Folder not found: {}", source.display()));
     }
-    let destination_parent = lexical_normalize_path(destination_parent);
-    if !destination_parent.starts_with(&root) {
-        return Err("Choose a destination inside the loaded tags folder".to_owned());
-    }
+    // Rebased onto the root as stored, so a picker that spelled the kit's
+    // folder in another letter case still compares equal to `source` below.
+    let destination_parent = crate::core::tag_key::path_relative_to(&lexical_normalize_path(destination_parent), &root)
+        .map(|relative| root.join(relative))
+        .ok_or_else(|| "Choose a destination inside the loaded tags folder".to_owned())?;
     let folder_name = source
         .file_name()
         .ok_or_else(|| "Cannot move/copy the tags root itself".to_owned())?;
@@ -3134,6 +3143,32 @@ mod tests {
         );
     }
 
+    /// A destination whose kit folder is spelled in another letter case (as a
+    /// folder picker may return it on Windows) is still inside the kit.
+    #[test]
+    fn a_destination_spelling_the_kit_root_in_another_case_is_inside_the_kit() {
+        let kit = kit("refactor-move-folder-case");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let root_name = kit.root.file_name().unwrap().to_string_lossy().to_ascii_uppercase();
+        let picked = kit.root.parent().unwrap().join(root_name).join("levels");
+        let done = run_folder_refactor_job(
+            &kit.root.clone(),
+            &PathBuf::from("objects/props"),
+            &picked,
+            None,
+            true,
+            "Moving props",
+            &kit.names(),
+            Some(GameId::Halo3),
+            kit.entries(),
+            Some(kit.index()),
+            &tx,
+        )
+        .expect("the differently spelled destination is inside the kit");
+        assert!(done.moved);
+        assert!(kit.path(r"levels\props").is_dir());
+    }
+
     #[test]
     fn folder_move_refreshes_only_missing_dependency_records() {
         let kit = kit("folder-refactor-index-gap");
@@ -3335,6 +3370,16 @@ mod tests {
         assert_ne!(app.model.kits[0].generation, generation);
         assert!(app.dialogs.get::<DeleteConfirm>().is_none());
         assert!(!favourite(&app), "a deleted favourite is no longer listed");
-        let _ = fs::remove_file(destination);
+        // The whole batch, `<batch>/files/<relative>`, not only the file: it
+        // also holds a `recovery-info.json`, and lands in the shared trash.
+        let mut batch = destination.clone();
+        for _ in 0..tag_path::to_relative(doomed).components().count() + 1 {
+            batch.pop();
+        }
+        if batch.join("files").join(tag_path::to_relative(doomed)) == destination {
+            let _ = fs::remove_dir_all(&batch);
+        } else {
+            let _ = fs::remove_file(&destination);
+        }
     }
 }

@@ -160,11 +160,14 @@ impl Baboon {
         };
         match action {
             ChimpSaveAction::Export(output) => {
-                self.model.prefs.chimp_output_dir = output.parent().map(Path::to_path_buf);
+                let folder = output.parent().map(Path::to_path_buf);
                 let action = ChimpSaveAction::Export(output);
-                if !self.begin_chimp_write(kit_index, action, pending_close_action.clone(), ctx)
-                    && let Some(action) = pending_close_action
-                {
+                if self.begin_chimp_write(kit_index, action, pending_close_action.clone(), ctx) {
+                    // Remembered once the build is under way: an export that
+                    // was refused before it started used to replace the
+                    // folder chosen in Settings all the same.
+                    self.model.prefs.chimp_output_dir = folder;
+                } else if let Some(action) = pending_close_action {
                     let reason = self.model.status.clone();
                     self.finish_chimp_close_after_save(kit_index, action, Some(reason), ctx);
                 }
@@ -389,8 +392,13 @@ impl Baboon {
             };
             if reread_payloads {
                 // What is on disk now, whether or not the document has moved
-                // on: it is the baseline a discard returns to.
-                document.original.clone_from(&write.bytes);
+                // on: it is the baseline a discard returns to. The header
+                // still matches the bytes it came from until it is replaced
+                // below, so those are kept for the resolver meanwhile.
+                let previous = std::mem::replace(&mut document.original, write.bytes.clone());
+                if document.decoded_from.is_none() {
+                    document.decoded_from = Some(previous);
+                }
             }
             if document.edits != write.edits {
                 continue;
@@ -403,6 +411,8 @@ impl Baboon {
             if reread_payloads && let Ok((header, payloads)) = chimp_written_header_and_payloads(&write.bytes) {
                 document.header = header;
                 document.payloads = payloads;
+                // Now decoded from `original` again.
+                document.decoded_from = None;
             }
             clean.push(write.package.clone());
         }
@@ -1152,10 +1162,15 @@ impl Model {
             TagSource::IoStoreContainerSet { root, .. } => root,
             _ => return None,
         };
+        // The remembered folder is one install's: with two workspaces on
+        // different installs, the other's Paks folder would install this
+        // kit's packages into the wrong game. Only a folder under this kit's
+        // own root is offered.
         Some(
             self.prefs
                 .chimp_output_dir
                 .clone()
+                .filter(|folder| crate::core::tag_key::path_within(folder, root))
                 .unwrap_or_else(|| root.clone()),
         )
     }
@@ -1405,6 +1420,14 @@ mod tests {
             elsewhere,
             "the last folder saved to"
         );
+
+        // Another install's folder (another workspace's last export) is not
+        // offered for this one.
+        app.dialogs.close::<ChimpSaveDialog>();
+        let other_install = install.root.parent().unwrap().join("other-install-paks");
+        app.model.prefs.chimp_output_dir = Some(other_install);
+        app.open_chimp_save_dialog(0);
+        assert_eq!(app.dialogs.get::<ChimpSaveDialog>().unwrap().folder, install.root);
     }
 
     /// Opening the save dialog again for the same workspace keeps the open

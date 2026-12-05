@@ -43,7 +43,7 @@ use blam_tags::iostore::object::usmap::PropertyType;
 use blam_tags::iostore::object::value::{FName, PropValue, PropertyBlock};
 use blam_tags::iostore::package::builder::{read_payloads, write_package};
 use blam_tags::iostore::package::imports::{
-    ImportSlot, ImportTarget, import_slot_of, public_export_hash,
+    ImportSlot, ImportTarget, import_slot_of, public_export_hash, public_export_hash_of,
     read_import_slots, write_import_slots,
 };
 use blam_tags::iostore::package::name_map::FMappedName;
@@ -357,4 +357,8 @@ pub(in crate::app) struct ChimpFeature {
     pub(in crate::app) chimp_level_job: Option<ChimpLevelJob>,
     /// Kits with a Chimp save running, and the close to run once it lands.
     pub(in crate::app) chimp_writes: HashMap<KitId, Option<PendingCloseAction>>,
+    /// Exports running on a clone of each kit's mounted world (textures,
+    /// meshes, legacy-pak files), counted so a refused container write can
+    /// say that is what holds it.
+    pub(in crate::app) exports_in_flight: HashMap<KitId, usize>,
 }

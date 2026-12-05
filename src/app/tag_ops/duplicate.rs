@@ -1113,10 +1113,13 @@ impl Baboon {
                 lease: lease_id,
                 result: run_container_duplicate(input).map(Box::new),
             },
+            // A crash cannot say how far it got; taken as landed, a write
+            // that did not happen costs the Unreal workspace a remount, while
+            // one taken as unchanged that did would leave it reading a stale TOC.
             move |error| WorkerMessage::ContainerDuplicateFinished {
                 stamp,
                 lease: lease_id,
-                result: Err(error),
+                result: Err(InPlaceWriteFailure::after_write(error)),
             },
         );
     }
@@ -1125,18 +1128,15 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         lease: ContainerLeaseId,
-        result: Result<ContainerDuplicateResult, String>,
+        result: Result<ContainerDuplicateResult, InPlaceWriteFailure>,
         ctx: &egui::Context,
     ) -> bool {
         // Taken and settled before anything else can return early. A write that
         // landed changed the container's `.utoc`, so the Unreal package
-        // workspace's parsed copy of it is stale either way.
+        // workspace's parsed copy of it is stale either way, including when a
+        // step after the write is what failed.
         if let Some(lease) = self.take_container_write_lease(lease) {
-            let outcome = if result.is_ok() {
-                ContainerWriteOutcome::Committed
-            } else {
-                ContainerWriteOutcome::Unchanged
-            };
+            let outcome = InPlaceWriteFailure::outcome(result.as_ref().err());
             self.release_container_write_lease(lease, outcome, ctx);
         }
         let kit_index = self.model.kit_index(stamp.kit);
@@ -1144,12 +1144,17 @@ impl Baboon {
             classify_container_duplicate_completion(result.is_ok(), kit_index.is_some());
         clear_container_duplicate_running(&mut self.tag_ops.container_duplicate_running, stamp.kit);
         if completion == ContainerDuplicateCompletion::Failed {
-            if let Err(error) = &result {
-                self.model.status = error.clone();
+            if let Err(failure) = &result {
+                self.model.status.clone_from(&failure.message);
                 self.dialogs.open(OperationNotice {
-                    title: "Duplicate failed".to_owned(),
-                    message: error.clone(),
-                    failure_note: Some(OperationNotice::CONTAINER_UNCHANGED),
+                    title: if failure.landed { "Duplicated — reload the source" } else { "Duplicate failed" }
+                        .to_owned(),
+                    message: if failure.landed {
+                        format!("{}\n\nReload the source to see the copy.", failure.message)
+                    } else {
+                        failure.message.clone()
+                    },
+                    failure_note: (!failure.landed).then_some(OperationNotice::CONTAINER_UNCHANGED),
                 });
             }
             return false;
@@ -1314,15 +1319,16 @@ impl Baboon {
 
 fn run_container_duplicate(
     input: ContainerDuplicateWorkerInput,
-) -> Result<ContainerDuplicateResult, String> {
+) -> Result<ContainerDuplicateResult, InPlaceWriteFailure> {
     let wrapper = &input.wrapper_bytes;
-    TagFile::read_from_bytes(&input.body_bytes)
-        .map_err(|error| format!("Could not parse duplicate body before mutation: {error}"))?;
+    TagFile::read_from_bytes(&input.body_bytes).map_err(|error| {
+        InPlaceWriteFailure::unwritten(format!("Could not parse duplicate body before mutation: {error}"))
+    })?;
     let target = input
         .containers
         .get(input.target_container)
-        .ok_or("Container provenance is stale")?;
-    let backup = create_duplicate_backup(&target.utoc_path)?;
+        .ok_or_else(|| InPlaceWriteFailure::unwritten("Container provenance is stale"))?;
+    let backup = create_duplicate_backup(&target.utoc_path).map_err(InPlaceWriteFailure::unwritten)?;
     let archive = target.archive.clone();
     let request = blam_tags::iostore::writer::InPlaceTagDuplicate {
         source_uasset: wrapper,
@@ -1338,12 +1344,12 @@ fn run_container_duplicate(
     ) {
         // The resolved paths ride along: a report that says only "path not
         // found" leaves nobody able to tell which path was looked for or where.
-        return Err(format!(
+        return Err(InPlaceWriteFailure::unwritten(format!(
             "Duplicate into {} failed: {error}. Backup kept at {}\n\n{}",
             input.target_label,
             backup_paths_text(&backup),
             input.diagnostics
-        ));
+        )));
     }
     let reopened = crate::core::source::reopen_container_archive(
         &input.root,
@@ -1351,25 +1357,25 @@ fn run_container_duplicate(
         input.target_container,
     )
     .map_err(|error| {
-        format!(
+        InPlaceWriteFailure::after_write(format!(
             "Duplicate wrote {}, but reopening failed: {error}. Backup kept at {}",
             input.target_label,
             backup_paths_text(&backup)
-        )
+        ))
     })?;
     let new_body = reopened.read(&input.paths.ubulk).map_err(|error| {
-        format!(
+        InPlaceWriteFailure::after_write(format!(
             "Duplicate wrote {}, but the new body could not be read: {error}. Backup kept at {}",
             input.target_label,
             backup_paths_text(&backup)
-        )
+        ))
     })?;
     let tag = TagFile::read_from_bytes(&new_body).map_err(|error| {
-        format!(
+        InPlaceWriteFailure::after_write(format!(
             "Duplicate wrote {}, but the new body could not be parsed: {error}. Backup kept at {}",
             input.target_label,
             backup_paths_text(&backup)
-        )
+        ))
     })?;
     let chunk_label = target.chunk_label.clone();
     let entry = TagEntry {

@@ -402,11 +402,19 @@ fn chimp_level_cells(world: &World, package: &str) -> Vec<String> {
     let Some((directory, _)) = package.rsplit_once('/') else {
         return Vec::new();
     };
-    let prefix = format!("{directory}/_Generated_/").to_lowercase();
+    // Compared in place: lowercasing every package name was a `String` for
+    // each of ~104k packages, on the UI thread.
+    let prefix = format!("{directory}/_Generated_/");
     let mut cells: Vec<String> = world
         .packages()
         .iter()
-        .filter(|record| record.name.to_lowercase().starts_with(&prefix))
+        .filter(|record| {
+            record
+                .name
+                .as_bytes()
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+        })
         .map(|record| record.name.clone())
         .collect();
     cells.sort();
@@ -520,8 +528,8 @@ impl Baboon {
         let payload = match chimp_export_bytes(document, index, |class, decoded| {
             let world = world.ok_or("Chimp must be mounted to extract an edited export")?;
             validate_chimp_header(document)?;
-            let names = document.header.name_map.copy_raw_names();
-            let resolver = world.resolver(&document.header, &document.original, &names);
+            let names = document.header.name_map.names();
+            let resolver = world.resolver(&document.header, document.decoded_bytes(), names);
             write_export_in(class, decoded, world.usmap(), Some(&resolver))
                 .map_err(|error| format!("Could not serialize export {index}: {error:#}"))
         }) {
@@ -604,6 +612,40 @@ impl Baboon {
     /// none to say on the status line. Every export asks before its save
     /// dialog and again after it, since the kit can close or remount while
     /// the dialog is open.
+    /// Run an export that holds `kit`'s mounted world on a worker, counted in
+    /// [`ChimpFeature::exports_in_flight`] until it reports, panic or not.
+    pub(super) fn spawn_chimp_world_export<J>(&mut self, kit: KitId, ctx: &egui::Context, job: J)
+    where
+        J: FnOnce() -> Result<String, String> + Send + 'static,
+    {
+        *self.chimp.exports_in_flight.entry(kit).or_default() += 1;
+        spawn_worker(
+            &self.tx,
+            ctx,
+            move || WorkerMessage::ChimpExportFinished { kit, result: job() },
+            move |error| WorkerMessage::ChimpExportFinished {
+                kit,
+                result: Err(format!("The export failed: {error}")),
+            },
+        );
+    }
+
+    /// A world-holding Chimp export reported: count it out, then show its
+    /// result as any export's.
+    pub(in crate::app) fn handle_chimp_export_finished(
+        &mut self,
+        kit: KitId,
+        result: Result<String, String>,
+    ) -> bool {
+        if let Some(count) = self.chimp.exports_in_flight.get_mut(&kit) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.chimp.exports_in_flight.remove(&kit);
+            }
+        }
+        self.handle_export_finished(result)
+    }
+
     fn chimp_export_world(&self, kit: KitId) -> Result<Arc<World>, String> {
         let index = self
             .model
@@ -628,6 +670,21 @@ impl Baboon {
             format!("; unsaved changes to {package} are not included")
         } else {
             String::new()
+        }
+    }
+
+    /// The same for a level export, which reads its cells and every mesh
+    /// they place from the mount: any open package of the kit with unsaved
+    /// edits may be one of them, and none of those edits is in the export.
+    fn chimp_unsaved_level_note(&self, kit: KitId) -> String {
+        let dirty = self
+            .model
+            .kit_index(kit)
+            .map_or(0, |index| self.model.kits[index].chimp.documents.values().filter(|document| document.dirty).count());
+        match dirty {
+            0 => String::new(),
+            1 => "; unsaved changes to 1 open package are not included".to_owned(),
+            count => format!("; unsaved changes to {count} open packages are not included"),
         }
     }
 
@@ -665,10 +722,9 @@ impl Baboon {
                 return;
             }
         };
-        let tx = self.tx.clone();
         let note = self.chimp_unsaved_note(kit, &package);
         self.model.status = format!("Extracting {package}…{note}");
-        spawn_export(&tx, ctx, move || {
+        self.spawn_chimp_world_export(kit, ctx, move || {
             write_chimp_texture(&world, &package, &path, export, export_index).map(|message| message + &note)
         });
     }
@@ -762,7 +818,8 @@ impl Baboon {
             total: cells.len(),
             phase_started: Instant::now(),
         });
-        self.model.status = format!("Exporting {name}…");
+        let note = self.chimp_unsaved_level_note(kit);
+        self.model.status = format!("Exporting {name}…{note}");
         let panic_name = name.clone();
         spawn_worker(
             &self.tx.clone(),
@@ -834,8 +891,8 @@ impl Baboon {
                 WorkerMessage::ChimpLevelExportFinished {
                     job,
                     result: result.map(|message| match left_out {
-                        Some(left_out) => format!("{message}. {left_out}"),
-                        None => message,
+                        Some(left_out) => format!("{message}. {left_out}{note}"),
+                        None => message + &note,
                     }),
                 }
             },
@@ -905,9 +962,8 @@ impl Baboon {
             path,
             ..
         } = prompt;
-        let tx = self.tx.clone();
         self.model.status = format!("Extracting {package} as {}…{note}", format.label());
-        spawn_export(&tx, ctx, move || {
+        self.spawn_chimp_world_export(prompt.kit, ctx, move || {
             write_chimp_mesh(&world, &package, &path, format, textures, texture_export).map(|message| message + &note)
         });
     }
@@ -1013,7 +1069,7 @@ fn material_texture_candidates(
 /// Whether a texture package's leaf name belongs to a mesh's `subject`, as
 /// [`chimp_mesh_texture_subject`] gives it: the leaf holds it, without case.
 fn texture_matches_subject(leaf: &str, subject: &str) -> bool {
-    leaf.to_lowercase().contains(subject)
+    crate::app::browser::contains_ignore_ascii_case(leaf, subject)
 }
 
 fn write_chimp_mesh_textures(
@@ -1562,7 +1618,7 @@ fn write_chimp_mesh(
         ChimpMeshKind::Skeletal => DecodedMesh::Skeletal(
             SkeletalMesh::from_package(
                 &document.bytes,
-                &document.header.name_map.copy_raw_names(),
+                document.header.name_map.names(),
                 document.header.summary.header_size as usize,
             )
             .map_err(|error| format!("Could not decode {package}: {error:#}"))?,
@@ -2988,6 +3044,14 @@ mod tests {
         assert_eq!(app.chimp_unsaved_note(kit, THING), "");
         app.model.kits[0].chimp.documents.get_mut(THING).unwrap().dirty = true;
         assert!(app.chimp_unsaved_note(kit, THING).contains("unsaved changes"));
+        // A level export reads whatever packages its cells place, so any
+        // open package with unsaved edits is named, by count.
+        assert_eq!(
+            app.chimp_unsaved_level_note(kit),
+            "; unsaved changes to 1 open package are not included"
+        );
+        app.model.kits[0].chimp.documents.get_mut(THING).unwrap().dirty = false;
+        assert_eq!(app.chimp_unsaved_level_note(kit), "");
     }
 
     /// The Texture view's pick is its own: it starts from the Properties

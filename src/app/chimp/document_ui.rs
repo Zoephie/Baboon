@@ -469,8 +469,8 @@ fn draw_chimp_document_pane(
                 .show(ui, |ui| {
                     // The package's own resolver, for the user-defined structs it
                     // declares: the same one the save validates against.
-                    let names = document.header.name_map.copy_raw_names();
-                    let resolver = world.resolver(&document.header, &document.original, &names);
+                    let names = document.header.name_map.names();
+                    let resolver = world.resolver(&document.header, document.decoded_bytes(), names);
                     let types = super::property_editor::ChimpTypes { usmap: world.usmap(), resolver: Some(&resolver) };
                     draw_chimp_export_editor(ui, document, pane, types)
                 })
@@ -1279,7 +1279,7 @@ mod tests {
         assert_eq!(metadata["Summary"]["Package"], package);
         assert_eq!(
             metadata["NameMap"].as_array().map(Vec::len),
-            Some(document.header.name_map.copy_raw_names().len())
+            Some(document.header.name_map.len())
         );
         assert_eq!(
             metadata["ExportMap"].as_array().map(Vec::len),

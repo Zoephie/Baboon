@@ -208,8 +208,10 @@ impl Baboon {
         }
         let tag = match TagFile::new(&group.schema_path) {
             Ok(mut tag) => {
-                // `TagFile::new` zeroes the whole file-header generation; the
-                // simulation expects Campaign Evolved's.
+                // `TagFile::new` stamps the generation of the profile its
+                // definitions folder names; stamped again by game here so a
+                // schema read from anywhere still carries Campaign Evolved's,
+                // which the simulation expects.
                 if let Err(error) = apply_editing_kit_mcc_header(&mut tag, GameId::CampaignEvolved.as_str()) {
                     dialog.error = Some(error);
                     return false;
@@ -491,7 +493,9 @@ impl Baboon {
         self.model.kits[kit].set_tag_references(&new_key, references);
         self.model.kits[kit].field_index.invalidate();
         let KitMut { kit: kit_state, view } = self.kit_and_view(kit);
-        super::rename_in_place::rekey_tag_in_kit(kit_state, view, key, &new_key);
+        // An unsaved new tag lives in memory and is never read from disk, so
+        // no read can be in flight for it.
+        let _ = super::rename_in_place::rekey_tag_in_kit(kit_state, view, key, &new_key);
         self.model.kits[kit].selected_key = Some(new_key);
         Ok(format!(
             "Renamed {old_display} → {new_rel}.{extension} (unsaved)"
@@ -672,11 +676,6 @@ pub(in crate::app) fn container_wrapper_path(
     Some((container, swapped))
 }
 
-/// Map a container `.ubulk` path to the UE package path the runtime hashes.
-/// `Meteorite/Content/Tags/objects/.../foo-biped.ubulk` → `/Game/Tags/objects/.../foo-biped`.
-/// Normalize a user-entered container tag path: lowercase, `\`→`/`, collapse
-/// repeated slashes, and trim leading/trailing slashes and any tag extension.
-/// Yields the container-relative logical path (e.g. `objects/foo/bar`).
 /// Walk up from a resolved `Paks` directory to the folder a user would have
 /// picked to open it.
 ///
@@ -712,6 +711,11 @@ pub(in crate::app) fn install_root_for_paks(paks_dir: &Path) -> PathBuf {
     paks_dir.to_path_buf()
 }
 
+/// Normalize a user-entered container tag path into its container-relative
+/// logical tag path: lowercase, either separator taken as `\`, empty
+/// segments dropped (so repeated and leading/trailing separators go), and a
+/// tag extension on the leaf trimmed. `Objects//Foo/bar.biped` is
+/// `objects\foo\bar`.
 pub(in crate::app) fn normalize_container_tag_rel(input: &str) -> String {
     let lowered = tag_path::from_input(input.trim()).to_ascii_lowercase();
     let mut segments: Vec<&str> = tag_path::segments(&lowered).collect();
@@ -849,7 +853,9 @@ pub(in crate::app) fn new_container_package(logical: &str, group_name: &str) -> 
     format!("/Game/Tags/{}-{group_name}", tag_path::to_unreal(logical))
 }
 
-/// A container-relative payload path as a `/Game/…` package path.
+/// A container-relative payload path as a `/Game/…` package path, the one the
+/// runtime hashes: `Meteorite/Content/Tags/objects/.../foo-biped.ubulk` is
+/// `/Game/Tags/objects/.../foo-biped`.
 ///
 /// The content root is stripped case-insensitively and the remainder is left
 /// exactly as the container spells it. Matching `Meteorite/Content/` literally

@@ -476,7 +476,7 @@ impl Baboon {
         };
         let index = self.model.favorite_kit_index(&root).unwrap_or_else(|| {
             self.model.prefs.editing_kit_favorites.push(EditingKitFavorites {
-                tags_root: clean_recent_path(&root.clone()),
+                tags_root: clean_recent_path(&root),
                 tags: Vec::new(),
                 folders: Vec::new(),
             });
@@ -569,7 +569,7 @@ impl Baboon {
         }
         let index = self.model.favorite_kit_index(&root).unwrap_or_else(|| {
             self.model.prefs.editing_kit_favorites.push(EditingKitFavorites {
-                tags_root: clean_recent_path(&root.clone()),
+                tags_root: clean_recent_path(&root),
                 tags: Vec::new(),
                 folders: Vec::new(),
             });
@@ -919,7 +919,8 @@ impl Baboon {
                 return;
             }
         };
-        self.open_file_with(&path, |mut command| command.spawn().map(drop));
+        // Detached, so the opener (`open`, `xdg-open`) is reaped when it exits.
+        self.open_file_with(&path, |mut command| crate::app::shell::worker::spawn_detached(&mut command).map(drop));
     }
 
     fn open_file_with(
@@ -979,7 +980,7 @@ impl Baboon {
     /// told the action was Windows-only, though the git review panel already
     /// opened folders on macOS and Linux its own way.
     pub(in crate::app) fn open_folder_in_explorer(&mut self, path: &Path, label: &str) {
-        self.open_folder_with(path, label, |mut command| command.spawn().map(drop));
+        self.open_folder_with(path, label, |mut command| crate::app::shell::worker::spawn_detached(&mut command).map(drop));
     }
 
     /// [`Self::open_folder_in_explorer`] with the launch passed in, so the
@@ -1010,7 +1011,7 @@ impl Baboon {
             browser.selected_tag=Some(folder_pane_key(&path));
             self.views[kit].navigation_hidden=false;
             let relative=tag_path::relative_tag_path(&path);
-            self.browser.reveal_target=Some(RevealRequest {kit,key:tag_path::name(&relative).to_owned(),ancestors:browser::ancestor_labels(&relative),folder:true,align:Some(egui::Align::Center)});
+            self.views[kit].browser.reveal_target=Some(RevealRequest {key:tag_path::name(&relative).to_owned(),ancestors:browser::ancestor_labels(&relative),folder:true,align:Some(egui::Align::Center)});
             self.kit_and_view(self.model.active).open_tag_pane(key);
             return;
         }
@@ -1027,8 +1028,8 @@ impl Baboon {
         if self.model.kits[self.model.active].open_tabs.contains(&entry.key) {
             self.kit_and_view(self.model.active).open_tag_pane(&entry.key);
         }
-        self.browser.reveal_target = Some(RevealRequest {
-            kit: self.model.active_kit_id(),
+        let kit = self.model.active_kit_id();
+        self.views[kit].browser.reveal_target = Some(RevealRequest {
             key: entry.key.clone(),
             ancestors: browser::ancestor_labels(&entry.display_path),
             folder: false,

@@ -195,6 +195,10 @@ pub(in crate::app) struct ChimpView {
     pub(super) folder_selection: ChimpFolderSelection,
     pub(super) selected_file: Option<String>,
     pub(super) document_tree: Option<egui_tiles::Tree<String>>,
+    /// Unsaved edits the mount could not restore, said again after the
+    /// mount's later status lines ("Reopening…", "classified…"), which
+    /// replaced it before anyone could read it. Cleared with the last of them.
+    pub(super) recovery_notice: Option<String>,
 }
 
 /// One open Unreal package's content: its bytes and decoded header, payloads
@@ -204,6 +208,12 @@ pub(in crate::app) struct ChimpDocument {
     pub(super) package: String,
     pub(super) provider: PackageProvider,
     pub(super) original: Vec<u8>,
+    /// The bytes `header` and `payloads` were decoded from, when they are
+    /// not `original`: a restored recovery checkpoint, an undo step, or a
+    /// save that landed after the document moved on. The struct resolver
+    /// reads in-package layouts at the header's offsets, so it needs bytes
+    /// that agree with the header; see [`ChimpDocument::decoded_bytes`].
+    pub(super) decoded_from: Option<Vec<u8>>,
     pub(super) header: FZenPackageHeader,
     pub(super) payloads: Vec<Vec<u8>>,
     pub(super) exports: Vec<ChimpExport>,
@@ -228,6 +238,14 @@ pub(in crate::app) struct ChimpDocument {
     /// and one such export anywhere in an untouched part of the package
     /// refused every save, extraction and undo step of the whole document.
     pub(super) edited_exports: std::collections::BTreeSet<usize>,
+}
+
+impl ChimpDocument {
+    /// The bytes `header` was decoded from, for a struct resolver: its
+    /// offsets applied to any other bytes read the wrong layouts.
+    pub(super) fn decoded_bytes(&self) -> &[u8] {
+        self.decoded_from.as_deref().unwrap_or(&self.original)
+    }
 }
 
 /// One open package's pane: which tab and export it shows, the text and

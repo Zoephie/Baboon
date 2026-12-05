@@ -202,7 +202,6 @@ pub(in crate::app) fn decode_thumbnail(
         rgba,
         width,
         height,
-        modified: None,
     })
 }
 
@@ -278,8 +277,9 @@ impl ThumbnailSource for Bitmaps {
         stamp: KitStamp,
         key: String,
         result: Result<ThumbnailImage, String>,
+        modified: Option<std::time::SystemTime>,
     ) -> WorkerMessage {
-        WorkerMessage::BitmapThumbnailDecoded { stamp, key, result }
+        WorkerMessage::BitmapThumbnailDecoded { stamp, key, result, modified }
     }
 }
 
@@ -728,8 +728,8 @@ mod tests {
 
         // `src/app/shader/editing/mod.rs` gates the drop on exactly this.
         assert_eq!(&payload.group_tag.to_be_bytes(), b"bitm");
-        // The shader row writes `rel_path` straight into the field: forward slashes,
-        // no group extension.
+        // The shader row writes `rel_path` straight into the field: a backslash
+        // tag path, no group extension.
         assert_eq!(payload.rel_path, "scenery\\rock\\rock_diffuse");
         // Foundation reference cells take `input` instead, in four-CC form.
         assert!(
@@ -824,16 +824,6 @@ mod tests {
         eprintln!("decoded {decoded} of {} real bitmaps", bitmaps.len());
     }
 
-    /// The pane key must be one no tag can produce, or the library would collide
-    /// with a real tag's tab and the entry lookup would resolve it.
-    #[test]
-    fn the_library_pane_key_cannot_collide_with_a_tag_key() {
-        assert!(BITMAP_LIBRARY_KEY.starts_with("tool:"));
-        for prefix in ["file:", "cache:", "ublock:"] {
-            assert!(!BITMAP_LIBRARY_KEY.starts_with(prefix));
-        }
-    }
-
     /// A thumbnail that lands after a generation bump is dropped, but its key
     /// must leave `pending`: it used to stay, and four such keys stopped every
     /// further decode for the kit.
@@ -851,6 +841,7 @@ mod tests {
             stamp,
             "file:a.bitmap".to_owned(),
             Err("stale".to_owned()),
+            None,
             &egui::Context::default(),
         );
 

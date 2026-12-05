@@ -132,9 +132,17 @@ fn keyword_term(term: &str) -> Option<String> {
     })
 }
 
+/// One term of a search: typed text, or a keyword pill's keyword. Told apart
+/// once when the query is parsed; decoding a pill per entry tested was two
+/// `String`s for every pill term on every entry.
+enum Term {
+    Text(String),
+    Keyword(String),
+}
+
 /// Parsed once per search, then matched without per-entry lowercase strings.
 pub(in crate::app) struct ScopedSearchQuery {
-    branches: Vec<Vec<String>>,
+    branches: Vec<Vec<Term>>,
 }
 impl ScopedSearchQuery {
     pub(in crate::app) fn new(query: &str) -> Self {
@@ -144,7 +152,13 @@ impl ScopedSearchQuery {
                 .map(|branch| {
                     branch
                         .split_whitespace()
-                        .map(str::to_ascii_lowercase)
+                        .map(|term| {
+                            let term = term.to_ascii_lowercase();
+                            match keyword_term(&term) {
+                                Some(keyword) => Term::Keyword(keyword),
+                                None => Term::Text(term),
+                            }
+                        })
                         .collect()
                 })
                 .collect(),
@@ -153,13 +167,13 @@ impl ScopedSearchQuery {
     /// Whether the search holds a keyword pill, which finds folders by
     /// their own keywords whatever the scope.
     pub(in crate::app) fn has_keyword_pill(&self) -> bool {
-        self.branches.iter().flatten().any(|term| keyword_term(term).is_some())
+        self.branches.iter().flatten().any(|term| matches!(term, Term::Keyword(_)))
     }
-    fn matches(&self, matches_term: impl Fn(&str) -> bool) -> bool {
+    fn matches(&self, matches_term: impl Fn(&Term) -> bool) -> bool {
         let mut had_term = false;
         for branch in &self.branches {
             had_term |= !branch.is_empty();
-            if !branch.is_empty() && branch.iter().all(|term| matches_term(term)) {
+            if !branch.is_empty() && branch.iter().all(&matches_term) {
                 return true;
             }
         }
@@ -174,17 +188,32 @@ impl ScopedSearchQuery {
         scope: BrowserSearchScope,
         keywords: &[String],
     ) -> bool {
+        self.entry_beneath(entry, scope, keywords, "")
+    }
+    /// [`Self::entry`] for a search of the folder `prefix` (its path and a
+    /// separator, which `entry` lies beneath): folder terms match only the
+    /// folders below it. Matched on the whole path, a folder tab's own name,
+    /// or any folder above it, matched every tag in the tab.
+    pub(in crate::app) fn entry_beneath(
+        &self,
+        entry: &TagEntry,
+        scope: BrowserSearchScope,
+        keywords: &[String],
+        prefix: &str,
+    ) -> bool {
         let split = entry.display_path.rfind(tag_path::SEPARATOR);
         let filename = split
             .map(|at| &entry.display_path[at + 1..])
             .unwrap_or(&entry.display_path);
         let parents = split.map(|at| &entry.display_path[..at]).unwrap_or("");
+        let parents = below_prefix(parents, prefix).unwrap_or("");
         let group_bytes = entry.group_tag.to_be_bytes();
         let fourcc = std::str::from_utf8(&group_bytes).unwrap_or("");
         self.matches(|term| {
-            if let Some(keyword) = keyword_term(term) {
-                return keywords.contains(&keyword);
-            }
+            let term = match term {
+                Term::Keyword(keyword) => return keywords.contains(keyword),
+                Term::Text(term) => term.as_str(),
+            };
             (scope.tags
                 && (search_term_matches(term, filename)
                     || (!term.starts_with('^')
@@ -207,17 +236,26 @@ impl ScopedSearchQuery {
     pub(in crate::app) fn tags_only(&self, entry: &TagEntry) -> bool {
         self.entry(entry, BrowserSearchScope::default(), &[])
     }
-    /// Whether a folder's own keywords match.
-    pub(in crate::app) fn keywords(&self, keywords: &[String]) -> bool {
-        self.matches(|term| match keyword_term(term) {
-            Some(wanted) => keywords.contains(&wanted),
-            None => keywords.iter().any(|keyword| search_term_matches(term, keyword)),
+    /// Whether a folder matches the way [`Self::entry`] matches a tag: each
+    /// term of a branch by the folder's name segments in `path` (Folders
+    /// scope) or a substring of one of its own keywords (Keywords scope), and
+    /// a keyword pill by an exact keyword whatever the scope. Name and
+    /// keywords used to be two passes, each needing every term, and the
+    /// keyword pass matched the typed text even with Keywords unchecked.
+    pub(in crate::app) fn folder_entry(&self, path: &str, keywords: &[String], scope: BrowserSearchScope) -> bool {
+        self.matches(|term| {
+            let term = match term {
+                Term::Keyword(wanted) => return keywords.contains(wanted),
+                Term::Text(term) => term.as_str(),
+            };
+            (scope.folders && tag_path::segments(path).any(|part| search_term_matches(term, part)))
+                || (scope.keywords && keywords.iter().any(|keyword| search_term_matches(term, keyword)))
         })
     }
     pub(in crate::app) fn folder(&self, path: &str) -> bool {
-        self.matches(|term| {
-            keyword_term(term).is_none()
-                && tag_path::segments(path).any(|part| search_term_matches(term, part))
+        self.matches(|term| match term {
+            Term::Text(term) => tag_path::segments(path).any(|part| search_term_matches(term, part)),
+            Term::Keyword(_) => false,
         })
     }
 }
@@ -254,6 +292,23 @@ pub(in crate::app) fn scoped_entry_matches(
 }
 pub(in crate::app) fn scoped_folder_matches(path: &str, filter: &str) -> bool {
     ScopedSearchQuery::new(filter).folder(path)
+}
+
+/// The part of `path` below the folder `prefix` (its path and a separator,
+/// compared without ASCII case), `""` for the folder itself, or `None` when
+/// `path` is not in it. An empty prefix is the root, above everything.
+pub(in crate::app) fn below_prefix<'p>(path: &'p str, prefix: &str) -> Option<&'p str> {
+    if prefix.is_empty() {
+        return Some(path);
+    }
+    if let Some(rest) = path.get(prefix.len()..)
+        && path.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    {
+        return Some(rest);
+    }
+    // The folder itself: its path is the prefix without the separator.
+    let folder = &prefix[..prefix.len() - tag_path::SEPARATOR.len_utf8()];
+    path.eq_ignore_ascii_case(folder).then_some("")
 }
 
 /// The prefix is normalized once by the search job, not once per tag.
@@ -547,6 +602,42 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// In a folder tab, a Folders-scope term matches only the folders below
+    /// the tab: its own name, or a folder above it, matched every tag in it.
+    #[test]
+    fn a_folder_tab_search_matches_only_folders_below_the_tab() {
+        let rifle = entry(r"objects\weapons\rifle\assault.weapon", *b"weap");
+        let scope = BrowserSearchScope { tags: false, folders: true, keywords: false };
+        let tab = r"objects\weapons\";
+        let query = |text: &str| ScopedSearchQuery::new(text);
+        assert!(!query("weapons").entry_beneath(&rifle, scope, &[], tab), "the tab's own name");
+        assert!(!query("objects").entry_beneath(&rifle, scope, &[], tab), "a folder above the tab");
+        assert!(query("rifle").entry_beneath(&rifle, scope, &[], tab), "a folder below it");
+        assert!(query("weapons").entry(&rifle, scope, &[]), "from the root, every folder counts");
+        assert_eq!(below_prefix(r"objects\weapons\rifle", tab), Some("rifle"));
+        assert_eq!(below_prefix(r"Objects\Weapons", tab), Some(""), "the tab folder itself");
+        assert_eq!(below_prefix("objects", tab), None);
+        assert_eq!(below_prefix(r"objects\weaponsmith", tab), None);
+    }
+
+    /// A folder matches as a tag does: text by its name only under Folders
+    /// and by its keywords only under Keywords, and a pill by an exact
+    /// keyword. With the default (Tags only) scope, text plus a pill found a
+    /// folder whose keywords merely contained the text.
+    #[test]
+    fn a_folder_matches_text_and_pills_by_the_search_scope() {
+        let keywords = ["wip".to_owned(), "rockface".to_owned()];
+        let query = ScopedSearchQuery::new(&keyword_query("rock", &["wip".to_owned()]));
+        let tags_only = BrowserSearchScope::default();
+        assert!(!query.folder_entry("drafts", &keywords, tags_only));
+        let keywords_scope = BrowserSearchScope { tags: false, folders: false, keywords: true };
+        assert!(query.folder_entry("drafts", &keywords, keywords_scope));
+        let folders_scope = BrowserSearchScope { tags: false, folders: true, keywords: false };
+        assert!(!query.folder_entry("drafts", &keywords, folders_scope), "no name has rock");
+        assert!(query.folder_entry("rocks", &keywords, folders_scope), "named and tagged");
+        assert!(!query.folder_entry("rocks", &[], folders_scope), "the pill needs its keyword");
+    }
+
     /// A pill whose keyword holds a no-break space or a tab still matches
     /// that keyword, rather than splitting into two terms.
     #[test]
@@ -786,7 +877,7 @@ mod tests {
             (GameId::HaloCe, b"antr"),
         ] {
             assert!(
-                supports_tag_extract_menu(&game_entry(game, *group)),
+                supports_tag_extract_menu(&game_entry(game, *group), Some(game)),
                 "{game:?} {}",
                 String::from_utf8_lossy(group)
             );
@@ -799,7 +890,7 @@ mod tests {
             (GameId::HaloReach, b"hlsl"),
         ] {
             assert!(
-                supports_tag_extract_menu(&game_entry(game, *group)),
+                supports_tag_extract_menu(&game_entry(game, *group), Some(game)),
                 "{} should enable the Extract menu",
                 String::from_utf8_lossy(group)
             );
@@ -810,7 +901,7 @@ mod tests {
         // menu must enable for both groups.
         for group in [b"sbsp", b"scnr"] {
             assert!(
-                supports_tag_extract_menu(&game_entry(GameId::HaloReach, *group)),
+                supports_tag_extract_menu(&game_entry(GameId::HaloReach, *group), Some(GameId::HaloReach)),
                 "{} should enable the Extract menu",
                 String::from_utf8_lossy(group)
             );
@@ -820,16 +911,17 @@ mod tests {
         // tag of the same name, which routes through the same menu item.
         for (game, group) in [(GameId::HaloReach, b"pmdf"), (GameId::Halo2, b"PRTM")] {
             assert!(
-                supports_tag_extract_menu(&game_entry(game, *group)),
+                supports_tag_extract_menu(&game_entry(game, *group), Some(game)),
                 "{} should enable the Extract menu",
                 String::from_utf8_lossy(group)
             );
         }
-        // A plain weapon has no extractor at all — it must leave it disabled.
-        assert!(!supports_tag_extract_menu(&game_entry(
-            GameId::HaloReach,
-            *b"weap"
-        )));
+        // A tag no extractor reads must leave it disabled. (A weapon used to
+        // stand in here, but Extract animations follows an object's model.)
+        assert!(!supports_tag_extract_menu(
+            &game_entry(GameId::HaloReach, *b"effe"),
+            Some(GameId::HaloReach),
+        ));
         // A model FOURCC its game doesn't name as one, or doesn't name at all,
         // is not a model: the FOURCC alone says nothing.
         let mut renamed = game_entry(GameId::HaloReach, *b"mode");

@@ -34,6 +34,15 @@ fn next_chimp_mount_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// `status`, followed by the recovery failure the mount reported earlier, so
+/// a later line of the same mount does not hide it.
+fn with_recovery_notice(status: String, notice: Option<&str>) -> String {
+    match notice {
+        Some(notice) => format!("{status}; {notice}"),
+        None => status,
+    }
+}
+
 impl Baboon {
     pub(in crate::app) fn apply_chimp_usmap_path(
         &mut self,
@@ -153,6 +162,18 @@ impl Baboon {
         if self.chimp.chimp_writes.contains_key(&kit.id) {
             return "saving packages".to_owned();
         }
+        // A referrer scan reads every mounted header from a clone of the world.
+        let scanning = self.views[kit.id]
+            .chimp
+            .documents
+            .values()
+            .any(|pane| matches!(pane.referrers, ChimpReferrerState::Scanning));
+        if scanning {
+            return "searching for referrers".to_owned();
+        }
+        if self.chimp.exports_in_flight.get(&kit.id).is_some_and(|&count| count > 0) {
+            return "exporting from packages".to_owned();
+        }
         "mounted".to_owned()
     }
 
@@ -173,6 +194,8 @@ impl Baboon {
         let root = root.clone();
         let usmap_path = self.model.prefs.chimp_usmap_path.clone();
         self.model.kits[kit_index].chimp.mount = ChimpMount::Loading;
+        // A notice from an earlier mount is not this one's.
+        self.views[self.model.kits[kit_index].id].chimp.recovery_notice = None;
         // Its own id, not the generation: a USMAP change remounts at the same
         // generation, and the superseded mount's answer was taken for this one.
         let mount = next_chimp_mount_id();
@@ -374,13 +397,15 @@ impl Baboon {
             self.open_chimp_document_pane(kit_index, &active);
         }
         if queued > 0 || missing > 0 {
-            self.model.status = match (queued, missing) {
+            let status = match (queued, missing) {
                 (queued, 0) => format!("Reopening {queued} Chimp package(s)"),
                 (0, missing) => format!("Could not find {missing} saved Chimp package(s)"),
                 (queued, missing) => format!(
                     "Reopening {queued} Chimp package(s); {missing} saved package(s) are missing"
                 ),
             };
+            let notice = &self.views[self.model.kits[kit_index].id].chimp.recovery_notice;
+            self.model.status = with_recovery_notice(status, notice.as_deref());
         }
     }
 
@@ -403,8 +428,13 @@ impl Baboon {
         chimp.package_types = type_index.package_types;
         chimp.type_indexing = false;
         chimp.reset_filter();
-        self.model.status =
-            format!("Chimp classified {classified} packages into {kinds} Unreal file types");
+        // The last line the mount writes, so the notice is said once more
+        // here and then let go.
+        let notice = chimp.recovery_notice.take();
+        self.model.status = with_recovery_notice(
+            format!("Chimp classified {classified} packages into {kinds} Unreal file types"),
+            notice.as_deref(),
+        );
         false
     }
 
@@ -469,7 +499,9 @@ impl Baboon {
                     continue;
                 }
             };
-            document.original = source_bytes;
+            // The header and payloads came from the recovery bytes, so those
+            // stay what the resolver reads.
+            document.decoded_from = Some(std::mem::replace(&mut document.original, source_bytes));
             document.dirty = true;
             self.insert_chimp_document(kit_index, package.clone(), document, pane);
             self.open_chimp_document_pane(kit_index, &package);
@@ -477,6 +509,12 @@ impl Baboon {
         }
         // The recovery files are left in place either way, so an edit that
         // could not come back this time is not deleted by having been tried.
+        if let Some(first) = failures.first() {
+            self.views[self.model.kits[kit_index].id].chimp.recovery_notice = Some(format!(
+                "{} unsaved package edit(s) could not be restored ({first})",
+                failures.len()
+            ));
+        }
         self.model.status = match (restored, failures.first()) {
             (0, None) => return,
             (restored, None) => format!("Chimp recovered {restored} unsaved package edit(s)"),
@@ -1181,6 +1219,27 @@ mod tests {
         assert_eq!(app.chimp_activity(0), "saving packages");
     }
 
+    /// A referrer scan and an export running on a clone of the kit's world
+    /// are named too, and an export stops counting once it reports. Both
+    /// used to fall through to "mounted", which nobody can act on.
+    #[test]
+    fn a_kits_activity_names_referrer_scans_and_world_exports() {
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[THING]);
+        let kit = app.model.kits[0].id;
+        app.chimp_pane_mut(0, THING).referrers = ChimpReferrerState::Scanning;
+        assert_eq!(app.chimp_activity(0), "searching for referrers");
+        app.chimp_pane_mut(0, THING).referrers = ChimpReferrerState::Idle;
+        assert_eq!(app.chimp_activity(0), "mounted");
+
+        app.spawn_chimp_world_export(kit, &egui::Context::default(), || Ok("Extracted".to_owned()));
+        app.chimp.exports_in_flight.insert(KitId(kit.0 + 1), 1);
+        assert_eq!(app.chimp_activity(0), "exporting from packages");
+        assert!(apply_next_worker_message(&mut app));
+        assert_eq!(app.model.status, "Extracted");
+        assert_eq!(app.chimp_activity(0), "mounted", "another kit's export is not this kit's");
+    }
+
     /// Opening a package reads it on a worker and lands it as a decoded,
     /// clean document in a focused pane. A second open of the same package
     /// focuses the pane without reading it again.
@@ -1375,6 +1434,12 @@ mod tests {
             install.world.read_package(THING).unwrap(),
             "the discard baseline is the shipped package, not the checkpoint"
         );
+        // The header came from the checkpoint, so the struct resolver reads
+        // the checkpoint's bytes, not the shipped ones at the checkpoint's
+        // offsets.
+        let checkpoint = rebuild_chimp_document(&install.world, document).unwrap().0;
+        assert_ne!(document.decoded_bytes(), document.original.as_slice());
+        assert_eq!(document.decoded_bytes(), checkpoint.as_slice());
 
         edit_count(&mut app, THING, 43);
         app.model.kits[0]
@@ -1757,6 +1822,25 @@ mod tests {
         let pane = install.pane(&document);
         assert!(!app.handle_chimp_package_loaded(stamp, mount, OTHER, Ok((document, pane))));
         assert!(app.model.kits[0].chimp.documents.contains_key(OTHER));
+    }
+
+    /// A recovery failure stays in the status after the mount's later lines:
+    /// the package-type index used to replace it before it could be read.
+    #[test]
+    fn a_recovery_failure_survives_the_type_index_status() {
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[]);
+        let stamp = app.model.kit_stamp();
+        let mount = next_chimp_mount_id();
+        app.model.kits[0].chimp.mount_request = Some(mount);
+        let id = app.model.kits[0].id;
+        app.views[id].chimp.recovery_notice =
+            Some("1 unsaved package edit(s) could not be restored (gone)".to_owned());
+        let index = ChimpTypeIndex { package_types: Vec::new(), type_counts: BTreeMap::new(), failures: 0 };
+        assert!(!app.handle_chimp_types_indexed(stamp, mount, index));
+        assert!(app.model.status.starts_with("Chimp classified"), "{}", app.model.status);
+        assert!(app.model.status.contains("could not be restored (gone)"), "{}", app.model.status);
+        assert!(app.views[id].chimp.recovery_notice.is_none(), "said, then let go");
     }
 
     /// A remount at the same generation (a USMAP change) has its own id, so

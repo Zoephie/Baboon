@@ -29,13 +29,16 @@ fn segments(path: &str) -> Vec<&str> {
     tag_path::segments(path).collect()
 }
 
-/// Everything already occupying a name directly inside `parent_rel`: child
-/// folder labels and the leaf file names of tags sitting in it.
+/// The folder names already directly inside `parent_rel`: those holding
+/// tags, and pending ones the user made that are still empty.
 ///
-/// Both matter. A folder colliding with a subfolder is an obvious duplicate; a
-/// folder colliding with a *tag* leaf is worse, because a pak's directory index
-/// refuses a name that is both a file and a directory, so the collision would
-/// not surface until a write.
+/// Tags sitting directly in the parent are not counted. A tag leaf always
+/// carries its group extension, a dot no folder name may hold, so it can
+/// never equal a valid folder name. Nor does a stem clash (the folder
+/// `warthog` beside `warthog-model.ubulk`) matter to a pak: its directory
+/// index keeps directories and files in separate chains
+/// (`FIoDirectoryIndexEntry` and `FIoFileIndexEntry`), so names never collide
+/// across the two.
 fn folder_siblings(
     entries: &[TagEntry],
     pending: &std::collections::BTreeSet<String>,
@@ -56,7 +59,8 @@ fn folder_siblings(
 
     for entry in entries {
         let parts = segments(&entry.display_path);
-        if parts.len() <= parent.len() {
+        // A tag directly in the parent names no folder (see above).
+        if parts.len() <= parent.len() + 1 {
             continue;
         }
         let matches_parent = parent
@@ -419,14 +423,20 @@ mod tests {
         assert_eq!(root, vec!["objects", "sound"]);
     }
 
-    /// A pak's directory index cannot hold a name that is both a file and a
-    /// directory, so this has to be refused here rather than at write time.
+    /// A folder named like a tag's stem beside it is no collision: the tag's
+    /// leaf carries its extension. Folders still collide with folders, both
+    /// those holding tags and pending empty ones.
     #[test]
-    fn a_folder_cannot_collide_with_a_tag_leaf_in_the_same_parent() {
-        let entries = vec![entry("objects\\warthog.model")];
-        let siblings = folder_siblings(&entries, &folders(&[]), Some("objects"));
-        assert!(validate_folder_leaf_name("warthog.model", &siblings).is_err());
-        assert!(validate_folder_leaf_name("vehicles", &siblings).is_ok());
+    fn a_folder_beside_a_tag_of_the_same_stem_is_accepted() {
+        let entries = vec![
+            entry(r"objects\warthog.model"),
+            entry(r"objects\vehicles\scorpion.model"),
+        ];
+        let siblings = folder_siblings(&entries, &folders(&[r"objects\props"]), Some("objects"));
+        assert_eq!(siblings, ["vehicles", "props"], "no tag leaf among the folder names");
+        assert!(validate_folder_leaf_name("warthog", &siblings).is_ok());
+        assert!(validate_folder_leaf_name("Vehicles", &siblings).is_err());
+        assert!(validate_folder_leaf_name("props", &siblings).is_err());
     }
 
     /// A container's `display_path` is lowercased at mount, so a seed kept in

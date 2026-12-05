@@ -470,17 +470,24 @@ fn draw_chimp_value(
             changed
         }
         PropValue::Unset => {
-            if let Some(PropertyType::Optional(inner)) = declared
-                && ui.button("Set value").clicked()
-            {
-                match default_value_for_type_in_with(inner, usmap, false, types.resolver, names) {
-                    Ok(default) => {
-                        *value = default;
-                        return true;
-                    }
-                    Err(error) => {
-                        ui.colored_label(chimp_error_text(), error.to_string());
-                    }
+            if let Some(PropertyType::Optional(inner)) = declared {
+                // Asked before the click, as the omitted-property menu asks,
+                // so a type with no default greys the button with the reason
+                // rather than flashing it for the one frame of the click. The
+                // names the trial interned go with it.
+                let names_before = names.len();
+                let unavailable = default_value_for_type_in_with(inner, usmap, false, types.resolver, names)
+                    .err()
+                    .map(|error| format!("No default value to set: {error}"));
+                names.truncate(names_before);
+                let response = ui.add_enabled(unavailable.is_none(), egui::Button::new("Set value"));
+                if let Some(reason) = &unavailable {
+                    let _ = response.on_disabled_hover_text(reason);
+                } else if response.clicked()
+                    && let Ok(default) = default_value_for_type_in_with(inner, usmap, false, types.resolver, names)
+                {
+                    *value = default;
+                    return true;
                 }
             } else {
                 ui.label("Unset");
@@ -786,6 +793,7 @@ fn draw_chimp_sequence(
     });
     // Only an edit can introduce a duplicate, so the quadratic scan runs on
     // the frame something changed rather than every frame.
+    let mut refused = None;
     if changed && let Some(before) = before {
         let mut duplicate = false;
         for left in 0..values.len() {
@@ -797,13 +805,26 @@ fn draw_chimp_sequence(
             *values = before;
             names.truncate(names_before);
             changed = false;
-            ui.colored_label(
-                chimp_error_text(),
-                "Sets cannot contain duplicate values.",
-            );
+            refused = Some("Sets cannot contain duplicate values.");
         }
     }
+    chimp_row_refusal(ui, id, refused, changed);
     changed
+}
+
+/// Show why the row's last edit was refused until the next accepted one.
+/// Drawn on the refusing frame only, the message was gone before anyone
+/// could read it, and "+ Add" seemed to do nothing.
+fn chimp_row_refusal(ui: &mut Ui, id: egui::Id, refused: Option<&'static str>, changed: bool) {
+    let key = id.with("chimp_row_refusal");
+    if let Some(message) = refused {
+        ui.data_mut(|data| data.insert_temp(key, message));
+    } else if changed {
+        ui.data_mut(|data| data.remove::<&'static str>(key));
+    }
+    if let Some(message) = ui.data(|data| data.get_temp::<&'static str>(key)) {
+        ui.colored_label(chimp_error_text(), message);
+    }
 }
 
 fn draw_chimp_map(
@@ -863,11 +884,8 @@ fn draw_chimp_map(
         *values = before;
         names.truncate(names_before);
         changed = false;
-        ui.colored_label(
-            chimp_error_text(),
-            "Maps cannot contain duplicate keys.",
-        );
     }
+    chimp_row_refusal(ui, id, duplicate.then_some("Maps cannot contain duplicate keys."), changed);
     changed
 }
 
@@ -1556,8 +1574,10 @@ fn draw_chimp_hand_written(
                 }
                 chimp_hw::HandWritten::MovieSceneInlineValue(value) => {
                     let mut inner = draw_chimp_fstr(ui, "Type", &mut value.type_name);
+                    // The struct the engine decoded the payload as (the type's
+                    // leaf), which is what its schema is looked up by.
+                    let class = value.payload_struct().unwrap_or_default().to_owned();
                     if let Some(payload) = &mut value.payload {
-                        let class = value.type_name.to_string();
                         inner |=
                             draw_chimp_property_block(ui, payload, &class, names, types, depth + 1);
                     }
@@ -1687,49 +1707,55 @@ fn draw_chimp_hand_written(
                     );
                     inner
                 }
-                chimp_hw::HandWritten::TimeWarpVariant(value) => match value {
-                    chimp_hw::TimeWarpVariant::Literal(value) => {
-                        drag_chimp_float(ui, value, "")
-                    }
-                    chimp_hw::TimeWarpVariant::Typed {
-                        kind,
-                        object,
-                        payload,
-                    } => {
-                        // The kind picks what follows: an object for kind 1, a
-                        // payload struct chosen by kind from 2 up. So it is
-                        // shown, and the object is offered only where it is
-                        // read, and only to be set, never taken away.
-                        draw_chimp_discriminant(ui, "Kind", *kind);
-                        let mut inner = false;
-                        if *kind == TIME_WARP_CUSTOM_KIND {
-                            match object {
-                                Some(object) => {
-                                    inner |= ui.add(egui::DragValue::new(object).prefix("Object ")).changed();
-                                }
-                                None => {
-                                    let mut present = false;
-                                    if ui.baboon_checkbox(&mut present, "Object").changed() && present {
-                                        *object = Some(0);
-                                        inner = true;
+                chimp_hw::HandWritten::TimeWarpVariant(value) => {
+                    // The struct the kind's payload was decoded as.
+                    let class = value.payload_struct().unwrap_or_default();
+                    match value {
+                        chimp_hw::TimeWarpVariant::Literal(value) => {
+                            drag_chimp_float(ui, value, "")
+                        }
+                        chimp_hw::TimeWarpVariant::Typed {
+                            kind,
+                            object,
+                            payload,
+                        } => {
+                            // The kind picks what follows: an object for kind 1, a
+                            // payload struct chosen by kind from 2 up. So it is
+                            // shown, and the object is offered only where it is
+                            // read, and only to be set, never taken away.
+                            draw_chimp_discriminant(ui, "Kind", *kind);
+                            let mut inner = false;
+                            if *kind == TIME_WARP_CUSTOM_KIND {
+                                match object {
+                                    Some(object) => {
+                                        inner |= ui.add(egui::DragValue::new(object).prefix("Object ")).changed();
+                                    }
+                                    None => {
+                                        let mut present = false;
+                                        if ui.baboon_checkbox(&mut present, "Object").changed() && present {
+                                            *object = Some(0);
+                                            inner = true;
+                                        }
                                     }
                                 }
                             }
+                            if let Some(payload) = payload {
+                                inner |=
+                                    draw_chimp_property_block(ui, payload, class, names, types, depth + 1);
+                            }
+                            inner
                         }
-                        if let Some(payload) = payload {
-                            inner |=
-                                draw_chimp_property_block(ui, payload, "", names, types, depth + 1);
-                        }
-                        inner
                     }
-                },
+                }
                 chimp_hw::HandWritten::LocatorFragment(value) => {
                     let mut inner =
                         draw_chimp_fname(ui, id, "Fragment type", &mut value.fragment_type, names);
+                    // The struct the fragment type maps to (`subobj` is
+                    // `SubObjectLocator`), as the engine decoded it.
+                    let class = value.payload_struct().unwrap_or_default();
                     if let Some(payload) = &mut value.payload {
-                        let class = value.fragment_type.to_string();
                         inner |=
-                            draw_chimp_property_block(ui, payload, &class, names, types, depth + 1);
+                            draw_chimp_property_block(ui, payload, class, names, types, depth + 1);
                     }
                     inner
                 }
@@ -2478,6 +2504,13 @@ mod tests {
             panic!("Lookup is a map");
         };
         assert_eq!(pairs.len(), 2, "a second zero key is refused");
+        // And says so until the next accepted edit, not for the one frame of
+        // the click.
+        editor.act(|frames, draw| {
+            frames.frame(Vec::new(), draw);
+            frames.frame(Vec::new(), draw);
+        });
+        assert!(editor.shows("Maps cannot contain duplicate keys."));
     }
 
     /// An optional unsets to nothing, and an unset one takes its type's

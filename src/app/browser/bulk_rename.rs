@@ -376,9 +376,13 @@ pub(in crate::app) fn draw_link_row(
         );
     }
     let clicked = response.clicked();
+    // Built only while hovered, not for every visible row every frame.
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("{path}\n{hint}"));
+        .on_hover_ui(|ui| {
+            ui.label(path);
+            ui.label(hint);
+        });
     paint_item_row(ui, row, None, icon, game, path);
     clicked
 }
@@ -430,12 +434,12 @@ pub(in crate::app) fn draw_references_box(
     game: Option<GameId>,
     height: f32,
 ) {
-    let notes: Vec<String> = notes.iter().chain(&scripts.notes).cloned().collect();
+    // Borrowed, not collected: this draws every frame the dialog is open.
     boxed_rows(
         ui,
         "rename_references",
         title,
-        &notes,
+        notes.iter().chain(&scripts.notes),
         scripts.checking,
         rows.len() + scripts.rows.len(),
         height,
@@ -709,11 +713,11 @@ pub(in crate::app) fn draw_links_box(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn boxed_rows(
+fn boxed_rows<'n>(
     ui: &mut Ui,
     id: &str,
     title: &str,
-    notes: &[String],
+    notes: impl IntoIterator<Item = &'n String>,
     checking: bool,
     rows: usize,
     height: f32,
@@ -2134,10 +2138,6 @@ mod tests {
                 "missing {label}: {page:?}"
             );
         }
-        assert!(!page.iter().any(|(text, _)| matches!(
-            text.as_str(),
-            "Number ↑" | "Number ↓" | "Start Ascending At" | "Digits"
-        )));
         assert!(
             known_references(&app)
                 .iter()

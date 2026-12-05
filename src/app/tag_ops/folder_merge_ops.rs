@@ -585,16 +585,6 @@ fn run_batch(
         } else {
             scan_folder_subtree_entries(root, Path::new(""), names).map_err(|e| e.to_string())?
         };
-        // Compared as files: letter case and separators aside, which is how
-        // Windows tells them apart too.
-        let current_keys: HashSet<_> = current_entries
-            .iter()
-            .map(|entry| crate::core::tag_key::key_identity(&entry.key))
-            .collect();
-        let previous_keys: HashSet<_> = all_before
-            .iter()
-            .map(|entry| crate::core::tag_key::key_identity(&entry.key))
-            .collect();
         let mut changed_reference_keys = Vec::new();
         for (path, contents, info) in &reference_files {
             if cancelled() {
@@ -618,19 +608,8 @@ fn run_batch(
                 .unwrap_or_else(|_| path.to_owned())
         };
         let mut reasons = Vec::new();
-        if current_keys != previous_keys {
-            let new: Vec<_> = current_keys.difference(&previous_keys).collect();
-            let gone: Vec<_> = previous_keys.difference(&current_keys).collect();
-            let example = new
-                .first()
-                .or(gone.first())
-                .map(|key| shown(key))
-                .unwrap_or_default();
-            reasons.push(format!(
-                "the kit's tags changed ({} new, {} gone, such as {example})",
-                new.len(),
-                gone.len()
-            ));
+        if let Some(reason) = tags_changed_reason(&current_entries, &all_before) {
+            reasons.push(reason);
         }
         if !plan.vacant_targets()? {
             reasons.push("something now exists where an item would go".to_owned());
@@ -1073,10 +1052,63 @@ fn gone_subfolders(
     gone
 }
 
+/// Why a review has to be rebuilt because the kit's tags changed, naming one
+/// as its tag path; `None` when the same tags are there. Compared as files
+/// (letter case and separators aside, as Windows tells them apart), but
+/// reported from the entry itself: the compared identity is lowercased with
+/// its separators turned, so stripping the kit root from it failed and the
+/// message showed a whole lowercased absolute path.
+fn tags_changed_reason(current: &[TagEntry], previous: &[TagEntry]) -> Option<String> {
+    fn by_identity(entries: &[TagEntry]) -> HashMap<String, &TagEntry> {
+        entries
+            .iter()
+            .map(|entry| (crate::core::tag_key::key_identity(&entry.key), entry))
+            .collect()
+    }
+    let (current, previous) = (by_identity(current), by_identity(previous));
+    let new: Vec<&TagEntry> = current
+        .iter()
+        .filter(|(identity, _)| !previous.contains_key(*identity))
+        .map(|(_, entry)| *entry)
+        .collect();
+    let gone: Vec<&TagEntry> = previous
+        .iter()
+        .filter(|(identity, _)| !current.contains_key(*identity))
+        .map(|(_, entry)| *entry)
+        .collect();
+    let example = new.first().or(gone.first())?;
+    Some(format!(
+        "the kit's tags changed ({} new, {} gone, such as {})",
+        new.len(),
+        gone.len(),
+        example.display_path
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::loose_fixture::*;
+
+    /// A rebuilt review names a changed tag by its tag path, not by the
+    /// lowercased absolute path it is compared under.
+    #[test]
+    fn a_rebuilt_review_names_the_changed_tag_by_its_tag_path() {
+        let entry = |path: &str, display: &str| TagEntry {
+            key: format!("file:{path}"),
+            display_path: display.to_owned(),
+            group_tag: u32::from_be_bytes(*b"bipd"),
+            group_name: Some("biped".to_owned()),
+            location: TagEntryLocation::LooseFile(PathBuf::from(path)),
+        };
+        let kept = entry("/Users/Me/Tags/objects/kept.biped", r"objects\kept.biped");
+        let added = entry("/Users/Me/Tags/objects/Added.biped", r"objects\Added.biped");
+        let reason = tags_changed_reason(&[kept.clone(), added], std::slice::from_ref(&kept)).unwrap();
+        assert_eq!(reason, r"the kit's tags changed (1 new, 0 gone, such as objects\Added.biped)");
+        // The same file in another letter case is no change.
+        let recased = entry("/users/me/tags/objects/KEPT.biped", r"objects\KEPT.biped");
+        assert_eq!(tags_changed_reason(&[recased], &[kept]), None);
+    }
 
     /// A generation bump while Save-before is open (an index refresh, a
     /// reveal) is the same workspace, so Save goes ahead rather than being

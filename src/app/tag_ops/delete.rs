@@ -575,10 +575,12 @@ impl Baboon {
                 lease: lease_id,
                 result: run_container_delete(input),
             },
+            // A crash cannot say how far it got: released as committed, see
+            // the duplicate's.
             move |error| WorkerMessage::ContainerDeleteFinished {
                 stamp,
                 lease: lease_id,
-                result: Err(error),
+                result: Err(InPlaceWriteFailure::after_write(error)),
             },
         );
     }
@@ -587,27 +589,46 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         lease: ContainerLeaseId,
-        result: Result<ContainerDeleteResult, String>,
+        result: Result<ContainerDeleteResult, InPlaceWriteFailure>,
+        ctx: &egui::Context,
     ) -> bool {
+        // A failure after the write landed is still a committed write: see
+        // `InPlaceWriteFailure`.
         if let Some(lease) = self.take_container_write_lease(lease) {
-            let outcome = if result.is_ok() {
-                ContainerWriteOutcome::Committed
-            } else {
-                ContainerWriteOutcome::Unchanged
-            };
-            self.release_in_place_lease(lease, outcome);
+            let outcome = InPlaceWriteFailure::outcome(result.as_ref().err());
+            // Released with the context, as Duplicate and Rename are, so the
+            // Unreal workspaces a committed write idled remount now rather
+            // than on the next frame's lease sweep.
+            self.release_container_write_lease(lease, outcome, ctx);
         }
         let kit_index = self.model.kit_index(stamp.kit);
         self.tag_ops.container_delete_running.remove(&stamp.kit);
         let result = match result {
             Ok(result) => result,
-            Err(error) => {
+            Err(failure) => {
+                // The tag is out of the container even though this workspace
+                // could not reopen it: its ledger row and browser entry go,
+                // or they would keep offering a tag that is not there.
+                let mut ledger_error = None;
+                if let Some(retired) = &failure.retired {
+                    self.tag_ops.created_tags.forget(&retired.target_utoc, &retired.ubulk_path);
+                    ledger_error = self.tag_ops.created_tags.save().err();
+                    if let Some(kit_index) = kit_index {
+                        self.forget_deleted_tag(kit_index, &retired.key);
+                    }
+                }
+                let (title, message) = if failure.landed {
+                    ("Deleted — reload the source", format!("{}\n\nReload the source.", failure.message))
+                } else {
+                    ("Delete failed", failure.message.clone())
+                };
                 self.dialogs.open(OperationNotice {
-                    title: "Delete failed".to_owned(),
-                    message: error.clone(),
-                    failure_note: Some(OperationNotice::CONTAINER_UNCHANGED),
+                    title: title.to_owned(),
+                    message,
+                    failure_note: (!failure.landed).then_some(OperationNotice::CONTAINER_UNCHANGED),
                 });
-                self.model.status = error;
+                self.model.status = failure.message;
+                self.note_ledger_error(ledger_error.as_deref());
                 return false;
             }
         };
@@ -618,8 +639,24 @@ impl Baboon {
             .forget(&result.target_utoc, &result.ubulk_path);
         let ledger_error = self.tag_ops.created_tags.save().err();
         let Some(kit_index) = kit_index else {
+            // Not done: the closed workspace's project file may still stash
+            // an overlay for the tag, which its next load would bring back.
             return true;
         };
+        // Its overlay goes by identity, now, beside the ledger row: every
+        // copy is stashed when made, and a stashed overlay for a tag that no
+        // longer exists would resurrect it on the next project load. The
+        // returns below leave before `forget_deleted_tag`, which also forgets
+        // it but needs the entry it can no longer find there.
+        let identity = crate::app::mods::campaign_project_identity(result.group_tag, &result.display_path);
+        let had_overlay = self.model.kits[kit_index]
+            .project
+            .active
+            .as_mut()
+            .is_some_and(|project| project.overlays.remove(&identity).is_some());
+        if had_overlay {
+            self.refresh_open_mod_review(kit_index);
+        }
         let Some(target_container) = super::duplicate::container_index_for_utoc(
             self.model.kits[kit_index].source.as_ref(),
             result.target_container,
@@ -730,12 +767,9 @@ impl Baboon {
         // would stay listed, and open a file that is gone.
         self.refresh_favorite_entries_for(kit_index);
         // Navigation state names tags by key, and this key now names nothing.
-        if self
-            .browser.reveal_target
-            .as_ref()
-            .is_some_and(|reveal| reveal.key == key)
-        {
-            self.browser.reveal_target = None;
+        let browser = &mut self.views[self.model.kits[kit_index].id].browser;
+        if browser.reveal_target.as_ref().is_some_and(|reveal| reveal.key == key) {
+            browser.reveal_target = None;
         }
     }
 }
@@ -764,12 +798,12 @@ pub(in crate::app) fn discard_unused_recovery_batch(destination: &Path, relative
 
 fn run_container_delete(
     input: ContainerDeleteWorkerInput,
-) -> Result<ContainerDeleteResult, String> {
+) -> Result<ContainerDeleteResult, InPlaceWriteFailure> {
     let target = input
         .containers
         .get(input.target_container)
-        .ok_or("Container provenance is stale")?;
-    let backup = create_duplicate_backup(&target.utoc_path)?;
+        .ok_or_else(|| InPlaceWriteFailure::unwritten("Container provenance is stale"))?;
+    let backup = create_duplicate_backup(&target.utoc_path).map_err(InPlaceWriteFailure::unwritten)?;
     let archive = target.archive.clone();
     let request = blam_tags::iostore::writer::InPlaceTagDeletion {
         package_path: &input.target.package_path,
@@ -783,23 +817,28 @@ fn run_container_delete(
     if let Err(error) =
         blam_tags::iostore::writer::delete_tag_in_place_with(&archive, &target.utoc_path, &request)
     {
-        return Err(format!(
+        return Err(InPlaceWriteFailure::unwritten(format!(
             "Delete from {} failed: {error}. The container was restored; backup kept at {}",
             input.target_label,
             backup_paths_text(&backup)
-        ));
+        )));
     }
     let reopened = crate::core::source::reopen_container_archive(
         &input.root,
         &input.containers,
         input.target_container,
     )
-    .map_err(|error| {
-        format!(
+    .map_err(|error| InPlaceWriteFailure {
+        retired: Some(RetiredTag {
+            key: input.key.clone(),
+            target_utoc: target.utoc_path.clone(),
+            ubulk_path: input.target.ubulk_path.clone(),
+        }),
+        ..InPlaceWriteFailure::after_write(format!(
             "Delete rewrote {}, but reopening failed: {error}. Backup kept at {}",
             input.target_label,
             backup_paths_text(&backup)
-        )
+        ))
     })?;
     Ok(ContainerDeleteResult {
         key: input.key,
@@ -1214,10 +1253,49 @@ mod tests {
         );
 
         let stamp = app.model.kit_stamp();
-        app.handle_container_delete_finished(stamp, lease_id, Err("disk full".to_owned()));
+        app.handle_container_delete_finished(
+            stamp,
+            lease_id,
+            Err(InPlaceWriteFailure::unwritten("disk full")),
+            &egui::Context::default(),
+        );
 
         let again = app
             .acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace).expect("free again once it finished");
         app.release_in_place_lease(again, ContainerWriteOutcome::Unchanged);
+    }
+
+    /// A write that landed before a later step failed is released as
+    /// committed, so the Unreal workspace remounts the rewritten TOC; only a
+    /// failure before the write leaves the container unchanged.
+    #[test]
+    fn a_failure_after_the_write_landed_releases_the_lease_as_committed() {
+        assert_eq!(InPlaceWriteFailure::outcome(None), ContainerWriteOutcome::Committed);
+        let before = InPlaceWriteFailure::unwritten("no backup");
+        assert_eq!(InPlaceWriteFailure::outcome(Some(&before)), ContainerWriteOutcome::Unchanged);
+        let after = InPlaceWriteFailure::after_write("reopening failed");
+        assert_eq!(InPlaceWriteFailure::outcome(Some(&after)), ContainerWriteOutcome::Committed);
+    }
+
+    /// A delete that landed and then failed to reopen says the tag was
+    /// deleted and asks for a reload, not that the container is unchanged.
+    #[test]
+    fn a_delete_that_landed_then_failed_does_not_say_the_container_is_unchanged() {
+        let mut app = Baboon::for_test();
+        let utoc = PathBuf::from("/game/Paks/pakchunk0-WinGDK.utoc");
+        let lease = app
+            .acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace).expect("a free container leases");
+        let lease_id = app.park_container_write_lease(lease);
+        let stamp = app.model.kit_stamp();
+        app.handle_container_delete_finished(
+            stamp,
+            lease_id,
+            Err(InPlaceWriteFailure::after_write("Delete rewrote pakchunk0, but reopening failed: gone.")),
+            &egui::Context::default(),
+        );
+        assert!(app.mods.container_write_leases.is_empty(), "the lease was given back");
+        let notice = app.dialogs.get::<OperationNotice>().expect("a notice");
+        assert_eq!(notice.title, "Deleted — reload the source");
+        assert_eq!(notice.failure_note, None);
     }
 }

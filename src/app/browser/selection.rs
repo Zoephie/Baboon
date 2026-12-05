@@ -221,7 +221,7 @@ pub(in crate::app) fn export_keys(action: BulkAction, entries: &[&TagEntry]) -> 
         .filter(|entry| match action {
             BulkAction::Bitmaps => is_bitmap_tag(entry),
             BulkAction::Sounds => crate::app::editor::is_sound_group(entry.group_tag),
-            BulkAction::Shaders => is_material_shader_browser_tag(entry),
+            BulkAction::Shaders => crate::app::editor::is_material_shader_tag(entry),
             BulkAction::Includes => is_hlsl_include_tag(entry),
             BulkAction::Raw => matches!(entry.location, TagEntryLocation::Container { .. }),
             BulkAction::Json => true,
@@ -372,8 +372,10 @@ pub(super) fn draw_multi_menu(ui: &mut Ui) -> Option<BrowserAction> {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (label, action) in primary {
+            // Says why: the gate is the kit (only a writable loose editing
+            // kit can change files), not anything about the selected items.
             if context_menu_primary_button(ui, label, writable, width)
-                .on_disabled_hover_text("Every selected item must support this action")
+                .on_disabled_hover_text("Only a writable loose editing kit can change its files")
                 .clicked()
             {
                 result = Some(request(action));

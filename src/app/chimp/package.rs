@@ -120,15 +120,15 @@ fn chimp_texture_previews_for(
     {
         return Vec::new();
     }
-    let names = header.name_map.copy_raw_names();
-    let resolver = world.resolver(header, bytes, &names);
+    let names = header.name_map.names();
+    let resolver = world.resolver(header, bytes, names);
     let bulk: Vec<(i64, i64)> = header
         .bulk_data
         .iter()
         .map(|entry| (entry.serial_offset, entry.serial_size))
         .collect();
     decode_chimp_texture_previews(
-        world, provider, header, payloads, &names, &resolver, &bulk, exports,
+        world, provider, header, payloads, names, &resolver, &bulk, exports,
     )
 }
 
@@ -167,8 +167,8 @@ pub(super) fn decode_chimp_exports(
     .map_err(|error| format!("Could not parse {}: {error:#}", provider.entry_path))?;
     let payloads = read_payloads(&header, bytes)
         .map_err(|error| format!("Could not split {}: {error:#}", provider.entry_path))?;
-    let names = header.name_map.copy_raw_names();
-    let resolver = world.resolver(&header, bytes, &names);
+    let names = header.name_map.names();
+    let resolver = world.resolver(&header, bytes, names);
     let bulk: Vec<(i64, i64)> = header
         .bulk_data
         .iter()
@@ -191,7 +191,7 @@ pub(super) fn decode_chimp_exports(
                 .and_then(|class| {
                     read_export_in(
                         payload,
-                        &names,
+                        names,
                         world.usmap(),
                         class,
                         entry.object_flags,
@@ -232,6 +232,7 @@ pub(super) fn decode_chimp_document(
         package: header.package_name(),
         provider,
         original: bytes,
+        decoded_from: None,
         header,
         payloads,
         exports,
@@ -252,7 +253,7 @@ impl ChimpDocumentUi {
         let texture_previews = chimp_texture_previews_for(
             world,
             &document.provider,
-            &document.original,
+            document.decoded_bytes(),
             &document.header,
             &document.payloads,
             &document.exports,
@@ -260,7 +261,7 @@ impl ChimpDocumentUi {
         let (_, mesh_preview, mesh_preview_state) = decode_chimp_mesh_preview(
             world,
             &document.provider,
-            &document.original,
+            document.decoded_bytes(),
             &document.header,
             &document.exports,
         );
@@ -412,7 +413,7 @@ fn decode_chimp_mesh_preview(
         let header_size = header.summary.header_size as usize;
         let preview = match kind {
             ChimpMeshKind::Skeletal => {
-                SkeletalMesh::from_package(bytes, &header.name_map.copy_raw_names(), header_size)
+                SkeletalMesh::from_package(bytes, header.name_map.names(), header_size)
                     .map(chimp_skeletal_mesh_preview)
             }
             ChimpMeshKind::Static => {
@@ -936,8 +937,8 @@ pub(super) fn rebuild_chimp_document(
     // tables they name would otherwise be caught by a panic in the name map, or
     // not at all.
     validate_chimp_header(document)?;
-    let names = document.header.name_map.copy_raw_names();
-    let resolver = world.resolver(&document.header, &document.original, &names);
+    let names = document.header.name_map.names();
+    let resolver = world.resolver(&document.header, document.decoded_bytes(), names);
     let mut payloads = document.payloads.clone();
     for (index, export) in document.exports.iter().enumerate() {
         let (Some(class), Ok(decoded)) = (export.class.as_deref(), &export.decoded) else {
@@ -975,8 +976,12 @@ pub(super) fn load_chimp_usmap(path: Option<&Path>) -> Result<Usmap, String> {
     };
     let bytes = fs::read(path)
         .map_err(|error| format!("Could not read USMAP {}: {error}", path.display()))?;
-    Usmap::parse(&bytes)
-        .map_err(|error| format!("Could not parse USMAP {}: {error:#}", path.display()))
+    let mut usmap = Usmap::parse(&bytes)
+        .map_err(|error| format!("Could not parse USMAP {}: {error:#}", path.display()))?;
+    // A dumped mapping can never hold the editor-plugin classes the cook
+    // shipped exports of; the bundled one gets them in `Usmap::meteorite`.
+    blam_tags::iostore::usmap::register_editor_plugin_classes(&mut usmap);
+    Ok(usmap)
 }
 
 fn chimp_class_display_name(class: Option<&str>) -> &str {
@@ -1032,7 +1037,7 @@ pub(super) fn chimp_document_json(document: &ChimpDocument) -> Value {
         "Summary": {
             "Exports": document.header.export_map.len(),
             "Imports": document.header.import_map.len(),
-            "Names": document.header.name_map.copy_raw_names().len(),
+            "Names": document.header.name_map.len(),
             "OriginalSize": document.original.len(),
         },
         "Imports": document.header.imported_package_names,
@@ -1071,7 +1076,7 @@ fn chimp_metadata_json(document: &ChimpDocument, world: &World) -> Value {
             "ContainerHeaderVersion": format!("{:?}", header.container_header_version),
             "ExportCount": header.export_map.len(),
             "ImportCount": header.import_map.len(),
-            "NameCount": header.name_map.copy_raw_names().len(),
+            "NameCount": header.name_map.len(),
             "BulkDataCount": header.bulk_data.len(),
             "ImportedPackageCount": header.imported_package_names.len(),
             "ExternalDependencyCount": header.external_package_dependencies.len(),

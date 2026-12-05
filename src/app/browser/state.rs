@@ -1,5 +1,7 @@
 //! browser application state.
-//! It owns state types only; drawing them and acting on them belong to the feature's other modules.
+//! It owns the browser's state types and the search a `FilterCache` runs on a
+//! worker (`run_browser_search`); drawing them and acting on them belong to the
+//! feature's other modules.
 
 use super::*;
 
@@ -190,7 +192,8 @@ pub(in crate::app) struct FolderBrowserState {
     pub(in crate::app) filter_cache: FilterCache,
     /// Which of the search's result folders are open.
     pub(in crate::app) search_folders: SearchFolders,
-    /// View → Expand All (true) or Collapse All (false), for the next draw.
+    /// View → Collapse All (`Some(false)`), for the next draw. The `true`
+    /// arm (an Expand All) has no menu item any more.
     pub(in crate::app) open_all: Option<bool>,
     /// Rows to select once the listing has them, by their keys'
     /// [`key_identity`](crate::core::tag_key::key_identity): what an import
@@ -250,7 +253,8 @@ pub(in crate::app) struct LooseFolderRenameState {
     pub(in crate::app) kit: KitId,
     /// The folder, relative to the tags root.
     pub(in crate::app) rel_path: PathBuf,
-    /// Its parent, forward slashes, empty for the root. Shown read-only.
+    /// Its parent as a tag path (backslashes), empty for the root. Shown
+    /// read-only.
     pub(in crate::app) parent_display: String,
     /// Its current name.
     pub(in crate::app) old_name: String,
@@ -289,7 +293,8 @@ pub(in crate::app) struct RenameTagState {
     /// keeps the action on the workspace it was started in.
     pub(in crate::app) kit: KitId,
     pub(in crate::app) key: String,
-    /// Current display path (forward slashes, with extension) — shown read-only.
+    /// Current display path (a backslash tag path, with extension) — shown
+    /// read-only.
     pub(in crate::app) old_display: String,
     /// File extension (kept fixed; the group can't change on rename).
     pub(in crate::app) extension: String,
@@ -400,7 +405,8 @@ pub(in crate::app) struct DraggedTagRef {
     pub(in crate::app) group_tag: u32,
     /// Foundation reference-cell form: `"fourcc:back\\slash\\path"` (no ext).
     pub(in crate::app) input: String,
-    /// Shader bitmap-row form: forward-slash relative path, no extension.
+    /// Shader bitmap-row form: the backslash tag path, no extension
+    /// (`objects\props\crate`), as `entry_rel_path` builds it.
     pub(in crate::app) rel_path: String,
     /// The tag's file on disk, when it has one. This is what leaves Baboon
     /// when the drag ends over Sapien's window; a cache or container tag has
@@ -479,8 +485,6 @@ pub(in crate::app) struct ExtractTargetPrompt {
 /// `ancestors` (root→parent labels) and scroll the entry `key` into view.
 /// Consumed (taken) during the browser draw.
 pub(in crate::app) struct RevealRequest {
-    /// The kit whose browser should reveal it.
-    pub(in crate::app) kit: KitId,
     pub(in crate::app) key: String,
     pub(in crate::app) ancestors: Vec<String>,
     /// `key` is a folder's label, under `ancestors`, rather than a tag key.
@@ -569,6 +573,8 @@ pub(in crate::app) struct FilterCache {
     query_signature: Option<u64>,
     snapshot_for: Option<(u64, usize, usize)>,
     snapshot: Arc<Vec<TagEntry>>,
+    /// The generation and folder (`root` joined with the one searched) that
+    /// `folder_paths` was walked from.
     folder_paths_for: Option<(u64, PathBuf)>,
     folder_paths: Arc<Vec<String>>,
     pending_since: Option<std::time::Instant>,
@@ -691,7 +697,7 @@ impl FilterCache {
                         self.serial += 1;
                         if let Some(folders) = result.folders {
                             self.folder_paths = folders;
-                            self.folder_paths_for = root.map(|root| (generation, root.to_owned()));
+                            self.folder_paths_for = root.map(|root| (generation, root.join(folder)));
                         }
                     }
                     self.receiver = None;
@@ -726,7 +732,7 @@ impl FilterCache {
             self.snapshot_for = Some(snapshot_for);
         }
         let known_folders = root.and_then(|root| {
-            (self.folder_paths_for.as_ref() == Some(&(generation, root.to_owned())))
+            (self.folder_paths_for.as_ref() == Some(&(generation, root.join(folder))))
                 .then(|| Arc::clone(&self.folder_paths))
         });
         let request = SearchRequest {
@@ -792,7 +798,7 @@ impl FilterCache {
             scope,
         };
         let known = root.and_then(|root| {
-            (self.folder_paths_for.as_ref() == Some(&(generation, root.to_owned())))
+            (self.folder_paths_for.as_ref() == Some(&(generation, root.join(folder))))
                 .then(|| Arc::clone(&self.folder_paths))
         });
         let result = run_browser_search(
@@ -811,7 +817,7 @@ impl FilterCache {
         self.serial += 1;
         if let Some(folders) = result.folders {
             self.folder_paths = folders;
-            self.folder_paths_for = root.map(|root| (generation, root.to_owned()));
+            self.folder_paths_for = root.map(|root| (generation, root.join(folder)));
         }
     }
 }
@@ -837,10 +843,11 @@ fn run_browser_search(
             return None;
         }
         if search_entry_is_beneath(entry, &prefix)
-            && query.entry(
+            && query.entry_beneath(
                 entry,
                 request.scope,
                 crate::core::keywords::keywords_in(keywords, &entry.key),
+                &prefix,
             )
         {
             entries.push(entry.clone());
@@ -856,9 +863,13 @@ fn run_browser_search(
             let paths = match known_folders {
                 Some(paths) => paths,
                 None => {
+                    // Only the searched folder's tree: everything else is
+                    // dropped from the results, and walking the whole kit (its
+                    // files too) for a tab deep inside it was most of the cost.
                     let mut paths = Vec::new();
-                    for item in walkdir::WalkDir::new(root)
+                    for item in walkdir::WalkDir::new(root.join(&request.folder))
                         .into_iter()
+                        .filter_entry(|item| item.file_type().is_dir())
                         .filter_map(Result::ok)
                     {
                         if cancelled() {
@@ -887,14 +898,22 @@ fn run_browser_search(
                 if cancelled() {
                     return None;
                 }
-                let named = request.scope.folders && query.folder(path);
-                let tagged = !folder_keywords.is_empty()
-                    && folder_keywords
+                // Only folders inside the searched one, matched by the names
+                // below it: the walk covers the whole kit, and the folders
+                // above the tab are dropped from the tree anyway.
+                let Some(below) = below_prefix(path, &prefix) else {
+                    continue;
+                };
+                let own_keywords = if folder_keywords.is_empty() {
+                    &[][..]
+                } else {
+                    folder_keywords
                         .get(&crate::core::tag_key::key_identity(
                             &crate::core::tag_key::folder_entry_key(root, path),
                         ))
-                        .is_some_and(|list| query.keywords(list));
-                if named || tagged {
+                        .map_or(&[][..], |list| list.as_slice())
+                };
+                if query.folder_entry(below, own_keywords, request.scope) {
                     extra.push(path.clone());
                 }
             }
@@ -936,7 +955,7 @@ fn run_browser_search(
     let found: HashSet<String> = extra.iter().map(|path| path.to_ascii_lowercase()).collect();
     let named = |node: &TagTreeNode| {
         !request.groups
-            && ((request.scope.folders && query.folder(&node.label))
+            && (query.folder_entry(&node.label, &[], request.scope)
                 || found.contains(&search_node_key(&node.rel_path)))
     };
     let counts = super::search_folders::match_counts(&tree, &named);

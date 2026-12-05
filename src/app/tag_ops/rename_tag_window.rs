@@ -57,6 +57,26 @@ fn apply_hover(state: &RenameTagState) -> &'static str {
     }
 }
 
+/// Whether the window lists the tags that reference this one, and the note
+/// beneath that list. A loose rename rewrites them. A move inside a pak does
+/// not, so it lists them too and says they stay on the old path: hidden, the
+/// user had no way to know which tags the move would break.
+fn reference_list(state: &RenameTagState) -> Option<Option<&'static str>> {
+    if state.in_place_pak.is_some() {
+        return Some(Some(if state.referrers_unavailable {
+            "Reference index unavailable, so the tags that reference this one cannot be listed. \
+             None of them follows the move: each keeps naming the old path."
+        } else {
+            "These references do not follow the move: each keeps naming the old path."
+        }));
+    }
+    (!state.is_container).then(|| {
+        state.referrers_unavailable.then_some(
+            "Reference index unavailable. References are still found and fixed when renaming.",
+        )
+    })
+}
+
 fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
     let ctx = cx.egui;
     let mut open = true;
@@ -83,17 +103,13 @@ fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
     } else {
         None
     };
-    let references = (!state.is_container).then(|| {
+    let references = reference_list(state).map(|note| {
         let rows = source
             .map(|source| {
                 crate::app::browser::bulk_rename::referrer_rows(&state.referrers, &source.names)
             })
             .unwrap_or_default();
-        let notes = state.referrers_unavailable.then(|| {
-            "Reference index unavailable. References are still found and fixed when renaming."
-                .to_owned()
-        });
-        (rows, notes.into_iter().collect())
+        (rows, note.map(str::to_owned).into_iter().collect())
     });
     // Scripts name the tag by path: listed with the references.
     let scripts = if state.is_container {
@@ -486,6 +502,16 @@ mod tests {
         assert_eq!(apply_hover(&state), "Move this tag inside the pak that already holds it");
         state.in_place_pak = None;
         assert_eq!(apply_hover(&state), "Copy this tag to the new path in an overlay container");
+
+        // A shipped tag is copied, so nothing that references it breaks and
+        // no list is shown; a move inside a pak lists the tags it leaves on
+        // the old path.
+        assert_eq!(reference_list(&state), None);
+        state.in_place_pak = Some("pakchunk240-Windows".to_owned());
+        let note = reference_list(&state).expect("a move inside a pak lists its referrers");
+        assert!(note.is_some_and(|note| note.contains("do not follow")), "{note:?}");
+        state.referrers_unavailable = true;
+        assert!(reference_list(&state).flatten().is_some_and(|note| note.contains("cannot be listed")));
     }
 
     #[test]

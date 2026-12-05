@@ -115,6 +115,16 @@ pub(in crate::app) fn browser_selected_tag(ui: &Ui) -> Option<String> {
     ui.data(|data| data.get_temp::<Option<String>>(egui::Id::unique("browser_selected_tag"))).flatten()
 }
 
+/// Whether `key` is the selected tag, compared where it is stored: every
+/// visible row asks each frame, and reading it out cloned the key per row.
+pub(in crate::app) fn browser_selected_tag_is(ui: &Ui, key: &str) -> bool {
+    ui.data_mut(|data| {
+        data.get_temp_mut_or_default::<Option<String>>(egui::Id::unique("browser_selected_tag"))
+            .as_deref()
+            == Some(key)
+    })
+}
+
 fn browser_selection_owner_id() -> egui::Id {
     egui::Id::unique("browser_selection_owner")
 }
@@ -356,11 +366,6 @@ pub(in crate::app) use state::*;
 pub(in crate::app) mod keyword_manager;
 pub(in crate::app) use keyword_manager::KeywordManager;
 
-/// The browser: a tag waiting to be revealed.
-pub(in crate::app) struct BrowserFeature {
-    pub(in crate::app) reveal_target: Option<RevealRequest>,
-}
-
 /// How this kit's browser lists its tags: mode, order and filter, the docked
 /// folder browsers, and the modified, deletable and favourite sets it marks,
 /// each with what it was built from.
@@ -383,7 +388,8 @@ pub(in crate::app) struct KitBrowser {
     pub(in crate::app) filter_cache: FilterCache,
     /// Which of the search's result folders are open.
     pub(in crate::app) search_folders: SearchFolders,
-    /// View → Expand All (true) or Collapse All (false), for the next draw.
+    /// View → Collapse All (`Some(false)`), for the next draw. The `true`
+    /// arm (an Expand All) has no menu item any more.
     pub(in crate::app) open_all: Option<bool>,
     /// What the search box matches: tag names, folder names, keywords.
     pub(in crate::app) search_scope: BrowserSearchScope,
@@ -407,6 +413,10 @@ pub(in crate::app) struct KitBrowser {
     /// much to repeat for every frame the browser draws.
     pub(in crate::app) deletable_keys: std::sync::Arc<HashSet<String>>,
     pub(in crate::app) deletable_keys_generation: Option<u64>,
+    /// A tag or folder waiting to be revealed in this kit's tree. Per kit:
+    /// one kit's reveal, waiting on folder loads, must not stop another from
+    /// following its active tab, and it goes when the kit closes.
+    pub(in crate::app) reveal_target: Option<RevealRequest>,
 }
 
 impl KitBrowser {
@@ -548,8 +558,9 @@ impl Baboon {
                 // Not again at the generation a scan already failed at: these
                 // requests come every frame from whatever pane needs the index.
                 if let Some(index) = self.model.kit_index(kit)
-                    && self.model.kits[index].index_jobs.scan_failed_generation
-                        != Some(self.model.kits[index].generation)
+                    && self.model.kits[index].index_jobs
+                        .scan_failure_at(self.model.kits[index].generation)
+                        .is_none()
                 {
                     self.begin_scan_all_entries_in(index, &ctx.clone(), "Indexing tags...");
                 }
@@ -587,6 +598,13 @@ impl Baboon {
     }
 }
 
+/// The Groups tree a lazy folder load keeps in step, only while there is no
+/// full index: once one exists the Groups tree is built from it, and folding
+/// lazily loaded entries in as well emptied its groups.
+fn lazy_group_tree<'a>(all_entries: &[TagEntry], group_tree: &'a mut TagTree) -> Option<&'a mut TagTree> {
+    all_entries.is_empty().then_some(group_tree)
+}
+
 /// Which of a kit's lazy loose-folder trees a folder belongs to.
 pub(in crate::app) enum LazyTree {
     /// The sidebar's, the source's own tree.
@@ -610,18 +628,19 @@ impl Baboon {
             return;
         };
         let root = root.clone();
-        let names = source.names.clone();
+        // Borrowed beside the fields it is passed with, not cloned: two maps
+        // of group names copied on every folder expand.
+        let LoadedSourceData { tree: source_tree, entries, group_tree, names, all_entries, .. } = source;
         let status = match tree {
             LazyTree::Source => {
                 // The Groups view's tree is kept in step only while nothing
                 // better exists: see `load_lazy_folders`.
-                let group_tree = source.all_entries.is_empty().then_some(&mut source.group_tree);
-                load_lazy_folders(&mut source.tree, &mut source.entries, group_tree, &root, &names, paths)
+                load_lazy_folders(source_tree, entries, lazy_group_tree(all_entries, group_tree), &root, names, paths)
             }
             // A pane's Groups view is rebuilt from the full index; nothing to
             // keep in step.
             LazyTree::Pane(key) => match view.browser.folder_browsers.get_mut(&key) {
-                Some(pane) => load_lazy_folders(&mut pane.tree, &mut source.entries, None, &root, &names, paths),
+                Some(pane) => load_lazy_folders(&mut pane.tree, entries, None, &root, names, paths),
                 None => None,
             },
         };
@@ -645,10 +664,33 @@ mod tests {
         kit.install(&mut app);
         let id = app.model.kits[0].id;
         let generation = app.model.kits[0].generation;
-        app.model.kits[0].index_jobs.scan_failed_generation = Some(generation);
+        app.model.kits[0].index_jobs.scan_failed = Some((generation, "unreadable".to_owned()));
         app.apply_browser_command(BrowserCommand::ScanAllEntries { kit: id }, &egui::Context::default());
         assert!(!app.model.kits[0].scanning_entries);
         assert_eq!(app.model.kits[0].generation, generation);
+        // And a pane waiting on the index shows the error, not "Indexing…".
+        let failure = app.model.kits[0].index_jobs.scan_failure_at(generation);
+        assert_eq!(
+            panel::index_wait_label(failure, "Indexing tags…"),
+            "Indexing failed: unreadable. Refresh (F5) to try again."
+        );
+        assert_eq!(panel::index_wait_label(None, "Indexing tags…"), "Indexing tags…");
+    }
+
+    /// A lazy folder load hands it the Groups tree only while the kit has no
+    /// full index, whose own Groups tree it would otherwise disturb.
+    #[test]
+    fn a_lazy_load_keeps_the_group_tree_only_without_a_full_index() {
+        let mut group_tree = TagTree::default();
+        assert!(lazy_group_tree(&[], &mut group_tree).is_some());
+        let indexed = [TagEntry {
+            key: "file:a.bitmap".to_owned(),
+            display_path: "a.bitmap".to_owned(),
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            group_name: Some("bitmap".to_owned()),
+            location: crate::core::source::TagEntryLocation::LooseFile(std::path::PathBuf::from("a.bitmap")),
+        }];
+        assert!(lazy_group_tree(&indexed, &mut group_tree).is_none());
     }
 
     /// The browser's language count is the players' cached scan rather than a
@@ -751,9 +793,6 @@ mod tests {
             "Portuguese"
         );
     }
-
-    // Recovering a bitmap tag's source image to a folder the user picks.
-    // `BLAM_TEST_HCEEK` names a Halo CE kit's `tags` folder.
 
     /// The menu items read the game the browser panel publishes, and are offered
     /// only where bitmaps keep their source.

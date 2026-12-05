@@ -5,6 +5,7 @@
 use super::*;
 use crate::app::shell::{
     ContainerDeleteResult, ContainerDuplicateResult, ContainerRenameFailure, ContainerRenameOutcome, ContainerRenameResult,
+    InPlaceWriteFailure, RetiredTag,
     FolderRefactorFinished,
     FolderRefactorProgress, FolderRefactorUiState, OperationNotice, WorkerMessage, spawn_worker,
 };
@@ -82,9 +83,10 @@ impl TagOpsFeature {
 /// What the tag operation windows commit to. Each acts on the state its
 /// window holds, which stays put until the handler has used it.
 pub(in crate::app) enum TagOpsCommand {
-    /// Delete the tag the delete confirmation names.
+    /// Save the tags a folder operation asked to have saved first, then run it.
     SaveBeforeFolderOperation,
     CancelFolderOperationSave,
+    /// Delete the tag the delete confirmation names.
     Delete,
     DeleteFolder,
     /// Make or rename the folder in the container folder dialog. The dialog

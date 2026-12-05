@@ -11,7 +11,9 @@ struct FlatListing {
     selection_rows: Arc<Vec<(String, String)>>,
 }
 
-fn path_key(path: &Path) -> String {
+/// A folder's key in this listing: its tag path in lowercase. Named apart
+/// from bulk rename's `path_key`, which is `tag_key::path_identity`.
+fn folder_listing_key(path: &Path) -> String {
     tag_path::relative_tag_path(path).to_ascii_lowercase()
 }
 /// Whether `path` is `folder` or lies beneath it. Folder names compare
@@ -53,7 +55,7 @@ fn folder_menu_node(
 ) -> Arc<TagTreeNode> {
     let id = egui::Id::unique(("flat_folder_menu_tree", kit))
         .with((generation, entries.as_ptr() as usize, entries.len()))
-        .with(path_key(&node.rel_path));
+        .with(folder_listing_key(&node.rel_path));
     if let Some(cached) = ui.data(|data| data.get_temp::<Arc<TagTreeNode>>(id)) {
         return cached;
     }
@@ -96,6 +98,7 @@ pub(super) fn draw(
     keywords: &Arc<std::collections::BTreeMap<String, Vec<String>>>,
     search_root: Option<&Path>,
     scanning: bool,
+    scan_failure: Option<&str>,
     need_scan: &mut bool,
     action: &mut Option<BrowserAction>,
 ) {
@@ -103,11 +106,13 @@ pub(super) fn draw(
         // Asked for once: while the scan runs, asking every frame (the
         // spinner repaints) is a command per frame for nothing.
         *need_scan = !scanning;
-        ui.spinner();
-        ui.label("Indexing folder contents…");
+        if scan_failure.is_none() {
+            ui.spinner();
+        }
+        ui.label(super::panel::index_wait_label(scan_failure, "Indexing folder contents…"));
         return;
     }
-    let prefix = path_key(&pane.rel_path);
+    let prefix = folder_listing_key(&pane.rel_path);
     let entries = source.full_entry_set();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let sort = folder_table_sort_signature(ui);
@@ -178,20 +183,23 @@ pub(super) fn draw(
         let mut indices = Vec::new();
         // The folder each listed tag is in, below this one ("" for this one).
         let mut tag_folder = HashMap::<usize, String>::new();
+        // Built once: this walks every entry in the kit to list one folder,
+        // and display paths already hold `\`, so nothing is allocated per
+        // entry to test where it lies.
+        let prefix_sep = if prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{prefix}{}", tag_path::SEPARATOR)
+        };
         for (index, entry) in entries.iter().enumerate() {
-            let display = entry.display_path.replace('/', "\\");
-            let parent = tag_path::parent(&display).unwrap_or("");
+            let display = entry.display_path.as_str();
+            let parent = tag_path::parent(display).unwrap_or("");
             if parent.eq_ignore_ascii_case(&prefix) {
                 if !searching || matched.contains(entry.key.as_str()) {
                     indices.push(index);
                 }
-            } else if let Some(relative) = display.get(prefix.len()..).filter(|_| {
-                prefix.is_empty()
-                    || display
-                        .to_ascii_lowercase()
-                        .starts_with(&(prefix.clone() + "\\"))
-            }) {
-                let relative = relative.trim_start_matches('\\');
+            } else if search_entry_is_beneath(entry, &prefix_sep) {
+                let relative = &display[prefix_sep.len()..];
                 if let Some((name, _)) = relative.split_once('\\') {
                     folders
                         .entry(name.to_ascii_lowercase())
@@ -214,7 +222,7 @@ pub(super) fn draw(
                 .found_folders
                 .iter()
                 .filter(|path| !paths_match_case_insensitive(path, &pane.rel_path))
-                .map(|path| (path_key(path), path.clone()))
+                .map(|path| (folder_listing_key(path), path.clone()))
                 .collect();
         }
         match pane.sort {
@@ -701,6 +709,7 @@ mod tests {
                                 _ => None,
                             },
                             false,
+                            None,
                             &mut false,
                             &mut self.action,
                         );
@@ -741,6 +750,7 @@ mod tests {
                     &self.keywords,
                     None,
                     scanning,
+                    None,
                     &mut need_scan,
                     &mut action,
                 );
