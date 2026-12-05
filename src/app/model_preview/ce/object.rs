@@ -25,6 +25,8 @@ pub(in crate::app) struct CeObjectData {
     /// Those of them a pick could move a marker in: another pick there
     /// loads it again (`markers::picks_match`).
     pub(in crate::app) marker_picks: Option<super::markers::CeMarkerPicks>,
+    /// The names of the panel's Play and Fire buttons.
+    pub(in crate::app) effect_labels: super::panel::CeEffectLabels,
 }
 
 impl super::super::ModelPreviewData {
@@ -216,7 +218,7 @@ pub(in crate::app::model_preview) fn load_ce_object(
         (true, Some(weapons)) => chosen
             .filter(|path| {
                 weapons.equippable.as_ref().is_none_or(|listed| {
-                    listed.iter().any(|weapon| weapon.path == *path)
+                    listed.iter().any(|weapon| weapon.option.path == *path)
                 })
             })
             .map(str::to_owned),
@@ -284,6 +286,16 @@ pub(in crate::app::model_preview) fn load_ce_object(
         });
     }
     data.ce.attached.extend(attached);
+    // A held object's buttons go under its name.
+    let held_name = |object: u8| {
+        let held = usize::from(object).checked_sub(1)?;
+        data.ce.attached.get(held).map(|held| held.name.clone())
+    };
+    data.ce.effect_labels = super::panel::CeEffectLabels::of(
+        &data.preview.ce.effects,
+        &data.preview.ce.firing,
+        held_name,
+    );
     data.ce.weapons = weapons;
     data.notes = notes;
     Ok(data)
