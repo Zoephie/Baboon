@@ -111,7 +111,7 @@ pub(in crate::app::model_preview) fn ce_idle_beneath<'a, 'tag>(
     })
 }
 
-/// The Halo CE half of [`decode_held_animation`]: the extractor's skeleton
+/// The Halo CE half of `decode_held_animation` (in `animation::decode`): the extractor's skeleton
 /// and the gbxmodel's rest pose, with overlays applied as the game applies
 /// them.
 pub(in crate::app::model_preview) fn decode_ce_animation(

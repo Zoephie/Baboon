@@ -403,7 +403,9 @@ pub(super) fn nonzero(value: Option<f32>, default: f32) -> f32 {
 }
 
 /// An effect shader's second map's animation, as the game reads it: no
-/// postprocess fills in its zeros, and it is scaled by one.
+/// postprocess fills in its zeros, and it is scaled by one. One departure:
+/// a period of 0, which the game divides by, reads as 1 here, as
+/// [`TextureWave::read`] reads every period.
 pub(in crate::app::model_preview) fn read_effect_map_animation(
     root: TagStruct<'_>,
 ) -> CeMapAnimation {

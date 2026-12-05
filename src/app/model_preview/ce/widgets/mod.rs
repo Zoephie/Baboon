@@ -1,7 +1,6 @@
-//! Halo CE's widgets beyond antennas: `light_volume` (`mgs2`), drawn by
-//! `light_volume_render` as a row of screen-facing sprites along a marker.
-//! Read from the Xbox 360 build's symbols; what tool's postprocess
-//! (`sub_5251C0`) fills in for the game is filled in here.
+//! Halo CE's widgets beyond antennas: light volumes (`light_volume`),
+//! lightning (`lightning`) and glows (`glow`), each read from an object's
+//! `widgets` block and drawn as screen-facing sprites.
 
 use super::random::CeRandom;
 use super::super::common::color::{rgb_colors_interpolate, rgb_interpolation_flags};

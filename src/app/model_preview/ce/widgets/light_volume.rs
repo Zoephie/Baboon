@@ -1,4 +1,7 @@
-//! Light volume widgets: their frames, read and posed.
+//! Light volume widgets (`mgs2`): their frames, read and posed, drawn by
+//! `light_volume_render` as a row of screen-facing sprites along a marker.
+//! Read from the Xbox 360 build's symbols; what tool's postprocess
+//! (`sub_5251C0`) fills in for the game is filled in here.
 
 use super::super::super::TagReader;
 use super::super::markers::CeObjectMarkers;
