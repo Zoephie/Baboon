@@ -1,0 +1,177 @@
+use super::*;
+
+#[test]
+fn containers_leave_eight_points_before_fields_and_adjacent_containers() {
+    for blocks in [false, true] {
+        for open in [false, true] {
+            let ctx = egui::Context::default();
+            Baboon::configure_context(&ctx);
+            let mut following_top = 0.0;
+            let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for index in 0..2 {
+                    if blocks {
+                        draw_foundation_block_control(
+                            ui,
+                            BlockControl {
+                                name: "Block",
+                                selected_label: "0. entry",
+                                selected_index: 0,
+                                count: 1,
+                                max_count: None,
+                                editable: true,
+                                allow_structural: true,
+                                view_scope: "spacing",
+                                tag_key: "test",
+                                path_salt: &format!("block_{index}"),
+                                depth: 0,
+                                default_open: true,
+                                open_override: Some(open),
+                                show_search_jump: false,
+                                paste_gate: PasteGate::Empty,
+                                block_size_label: None,
+                            }, |_| "0. entry".to_owned(), |ui| {
+                                ui.label("Field");
+                            });
+                    } else {
+                        draw_foundation_group(ui, "Group", index, 0, open, Some(open), |ui| {
+                            ui.label("Field");
+                        });
+                    }
+                }
+                following_top = ui.allocate_exact_size(Vec2::new(100.0, 24.0), Sense::hover()).0.top();
+            });
+            let outlines: Vec<_> = output.shapes.iter().filter_map(|paint| match &paint.shape {
+                egui::Shape::Rect(rect) if rect.stroke.width == 1.0
+                    && rect.stroke.color == foundation_block_edge()
+                    && rect.corner_radius.nw == FOUNDATION_CONTAINER_RADIUS as u8
+                    && rect.rect.width() > 300.0 => Some(rect.rect),
+                _ => None,
+            }).collect();
+            assert_eq!(outlines.len(), 2);
+            assert!((outlines[1].top() - outlines[0].bottom() - 8.0).abs() < 0.1,
+                "adjacent containers share one 8pt gap: blocks={blocks}, open={open}, {outlines:?}");
+            assert!((following_top - outlines[1].bottom() - 8.0).abs() < 0.1,
+                "the following field gets an 8pt gap: blocks={blocks}, open={open}");
+        }
+    }
+}
+
+#[test]
+fn nested_blocks_and_fields_use_fixed_local_padding() {
+    fn nested(ui: &mut Ui, depth: usize, flags: TagField<'_>, positions: &mut Vec<(usize, f32, f32)>) {
+        let left = ui.cursor().left();
+        draw_foundation_block_control(
+            ui,
+            BlockControl {
+                name: &format!("Depth {depth}"),
+                selected_label: "0. entry",
+                selected_index: 0,
+                count: 1,
+                max_count: None,
+                editable: true,
+                allow_structural: true,
+                view_scope: "padding",
+                tag_key: "test",
+                path_salt: &format!("block_{depth}"),
+                depth,
+                default_open: true,
+                open_override: Some(true),
+                show_search_jump: false,
+                paste_gate: PasteGate::Empty,
+                block_size_label: None,
+            }, |_| "0. entry".to_owned(), |ui| {
+                positions.push((depth, ui.max_rect().left(), ui.max_rect().left() - left));
+                with_test_edit_context(|edit| {
+                    draw_foundation_editable_text_row(ui, &field_display_meta(&format!("field_depth_{depth}")),
+                        "0", "real", depth, 140.0, &format!("number_{depth}"), edit);
+                    draw_foundation_flags_row(ui, &field_display_meta(&format!("flags_depth_{depth}")),
+                        0, &[], flags, depth, &format!("flags_{depth}"), edit);
+                });
+                if depth < 3 { nested(ui, depth + 1, flags, positions); }
+            });
+    }
+    let tag = TagFile::new(locate_definitions_root().join("halo3_mcc/damage_effect.json")).unwrap();
+    let root = tag.root();
+    let flags = root.fields_all().find(|field| matches!(field.options(), Some(blam_tags::TagOptions::Flags(_)))).unwrap();
+    for width in [450.0, 1200.0] {
+        let ctx = egui::Context::default();
+        Baboon::configure_context(&ctx);
+        let mut positions = Vec::new();
+        let mut painted = Vec::new();
+        let mut group_inset = 0.0;
+        for _ in 0..2 {
+            positions.clear();
+            let output = crate::app::run_ui_test(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 5000.0))),
+                ..Default::default()
+            }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let group_left = ui.cursor().left();
+                    draw_foundation_group(ui, "Overall group", "overall_padding", 0, true, Some(true), |ui| {
+                        group_inset = ui.max_rect().left() - group_left;
+                        nested(ui, 0, flags, &mut positions);
+                    });
+                });
+            });
+            painted = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.galley.rect.translate(text.pos.to_vec2()))),
+                _ => None,
+            }).collect::<Vec<_>>();
+        }
+        assert_eq!(positions.len(), 4);
+        let inset = positions[0].2;
+        assert!((group_inset - inset).abs() < 1.0, "the overall group and nested block bodies use the same inset");
+        for (depth, body_left, body_inset) in positions {
+            assert!((body_inset - inset).abs() < 1.0, "block body padding is fixed at depth {depth}, {width}px");
+            for label in [format!("field_depth_{depth}"), format!("flags_depth_{depth}")] {
+                let rect = painted.iter().find(|(text, _)| *text == label).unwrap().1;
+                assert!((rect.left() - body_left - FOUNDATION_LABEL_INSET).abs() < 1.0,
+                    "{label} uses the same local field padding at {width}px");
+            }
+        }
+    }
+}
+
+#[test]
+fn foundation_selected_width_reserves_only_current_header_cells() {
+    assert_eq!(foundation_selected_width(1_000.0), 398.0);
+    assert_eq!(foundation_selected_width(500.0), 120.0);
+    assert_eq!(foundation_selected_width(2_000.0), 420.0);
+}
+
+/// A header whose controls wrap onto rows of their own keeps its height
+/// from frame to frame. Centred, the rows sat at the middle of the last
+/// frame's height and the header doubled each frame, pushing a model's
+/// Permutations card far off the sidebar.
+#[test]
+fn a_wrapped_header_keeps_its_height() {
+    let ctx = egui::Context::default();
+    Baboon::configure_context(&ctx);
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(320.0, 2000.0),
+        )),
+        ..Default::default()
+    };
+    let mut heights = Vec::new();
+    for _ in 0..8 {
+        let mut height = 0.0;
+        crate::app::run_ui_test(&ctx, input(), |ui| {
+            let top = ui.cursor().top();
+            draw_resettable_box(ui, "Permutations", "wrapped", false, |ui, part| {
+                if part == BoxPart::Controls {
+                    for _ in 0..3 {
+                        ui.add_sized([120.0, 24.0], egui::Button::new("control"));
+                    }
+                }
+            });
+            height = ui.cursor().top() - top;
+        });
+        heights.push(height);
+    }
+    let settled = heights[heights.len() - 1];
+    assert_eq!(heights[heights.len() - 2], settled, "{heights:?}");
+    assert!(settled < 200.0, "{heights:?}");
+}
