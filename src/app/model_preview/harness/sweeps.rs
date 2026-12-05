@@ -12,10 +12,22 @@ use eframe::glow::{self, HasContext as _};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// The game a Halo 3 family kit's tags folder is: ODST's or Reach's when the
+/// path says so, else Halo 3's.
+fn h3_kit_game(root: &str) -> GameId {
+    if root.contains("odst") {
+        GameId::Halo3Odst
+    } else if root.contains("reach") {
+        GameId::HaloReach
+    } else {
+        GameId::Halo3
+    }
+}
+
 /// What one pass reads: `H3_PASS=<family>|<template>|<entry>`, or
 /// `H3_PASS=explicit|<file>` for one of the explicit shaders, and
-/// `BLAM_TEST_H3EK` to the tags folder (Reach's when the path holds `reach`,
-/// else Halo 3's). `H3_PASS_SOURCE` prints the GLSL too.
+/// `BLAM_TEST_H3EK` to the tags folder (as [`h3_kit_game`] tells its game).
+/// `H3_PASS_SOURCE` prints the GLSL too.
 #[test]
 #[ignore = "manual: set H3_PASS and BLAM_TEST_H3EK"]
 fn h3_pass_inputs() {
@@ -24,11 +36,7 @@ fn h3_pass_inputs() {
         return;
     };
     let root = std::env::var("BLAM_TEST_H3EK").unwrap();
-    let game = if root.contains("reach") {
-        GameId::HaloReach
-    } else {
-        GameId::Halo3
-    };
+    let game = h3_kit_game(&root);
     let source = TagSource::LooseFolder {
         root: root.into(),
         game: Some(game),
@@ -67,8 +75,7 @@ fn h3_pass_inputs() {
 }
 
 /// Every template of one family through translation and the driver. Set
-/// `H3_SWEEP=<limit>` and `BLAM_TEST_H3EK` to the tags folder (ODST's or
-/// Reach's when the path holds `odst` or `reach`, else Halo 3's);
+/// `H3_SWEEP=<limit>` and `BLAM_TEST_H3EK` to the tags folder ([`h3_kit_game`]);
 /// `H3_FAMILY` names the family (default `shader`).
 #[test]
 #[ignore = "manual: set H3_SWEEP and BLAM_TEST_H3EK"]
@@ -84,13 +91,7 @@ fn h3_sweep() {
     let family = std::env::var("H3_FAMILY").unwrap_or_else(|_| "shader".to_owned());
     let source = TagSource::LooseFolder {
         root: root.clone().into(),
-        game: Some(if root.contains("odst") {
-            GameId::Halo3Odst
-        } else if root.contains("reach") {
-            GameId::HaloReach
-        } else {
-            GameId::Halo3
-        }),
+        game: Some(h3_kit_game(&root)),
         definitions_root: crate::core::bundled::locate_definitions_root(),
     };
     let gl = headless_gl();
