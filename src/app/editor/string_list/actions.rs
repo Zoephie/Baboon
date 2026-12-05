@@ -238,9 +238,8 @@ pub(super) fn text_clipboard_menu(ui: &mut Ui, target: &StringTextMenu, editable
 
 /// Apply what the toolbar and keys asked for.
 pub(super) fn apply_actions(
-    _ui: &Ui,
+    ui: &Ui,
     list: &StringList,
-    _syntax: &TextSyntax,
     expert_mode: bool,
     edit: &mut FieldEditContext<'_>,
     view: &mut StringListView,
@@ -275,9 +274,9 @@ pub(super) fn apply_actions(
         actions.group_duplicate = None;
     }
     let count = list.entries.len();
-    if row_clipboard::cut(_ui.ctx()).is_some_and(|active| edit.string_row_document.as_ref() == Some(&active.source))
+    if row_clipboard::cut(ui.ctx()).is_some_and(|active| edit.string_row_document.as_ref() == Some(&active.source))
         && edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) {
-        row_clipboard::cancel_cut(_ui.ctx());
+        row_clipboard::cancel_cut(ui.ctx());
         set_status(edit, Status::warning("Cut cancelled because the source changed. The clipboard can still be pasted as a copy."));
     }
     if actions.cancel_group_rename { view.group_rename = None; }
@@ -289,7 +288,7 @@ pub(super) fn apply_actions(
             Err(error) => if let Some(rename) = &mut view.group_rename { rename.error=Some(error); rename.focus=true; },
             Ok(plan) if plan.merge && !actions.approve_group_merge => {
                 if let Some(rename) = &mut view.group_rename { rename.pending_merge=Some(plan.target); }
-                _ui.ctx().request_repaint();
+                ui.ctx().request_repaint();
             }
             Ok(plan) => {
                 edit.string_list_ops.extend(plan.edits.into_iter().map(|edit_op|StringListOp {game:edit.game,edit:edit_op}));

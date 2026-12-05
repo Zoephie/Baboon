@@ -224,7 +224,7 @@ pub(super) fn draw_strings_frame(
             }
     }
     draw_group_merge(ui, edit, view, &mut actions);
-    apply_actions(ui, list, &syntax, expert_mode, edit, view, actions);
+    apply_actions(ui, list, expert_mode, edit, view, actions);
     // A new String ID moves its row only when rows are ordered or grouped by
     // ID; otherwise it stays where it is, and centring on it would jump the
     // table after every commit.
@@ -1267,12 +1267,12 @@ pub(super) fn string_drop_target(ctx: &egui::Context, response: &egui::Response,
     let below = ctx.pointer_hover_pos().is_some_and(|pos| pos.y > response.rect.center().y);
     if response.dnd_hover_payload::<StringRowDrag>().is_some_and(|source| source.table == table
         && (if source.whole_group { layout.accepts_group_drop(row, below) }
-            else { layout.accepts_row_drop(&source.indices, row, below) })) {
+            else { layout.accepts_row_drop(&source.indices, row) })) {
         *indicator = Some((display_index, below));
     }
     response.dnd_release_payload::<StringRowDrag>().filter(|source| source.table == table
         && (if source.whole_group { layout.accepts_group_drop(row, below) }
-            else { layout.accepts_row_drop(&source.indices, row, below) }))
+            else { layout.accepts_row_drop(&source.indices, row) }))
         .map(|source| {
             let before = if !source.whole_group && matches!(row,DisplayRow::Group(group) if !layout.groups[group].open) && below {
                 display::insertion_index(&layout.groups[match row {DisplayRow::Group(group)=>group,_=>unreachable!()}],StringSort::Index,descending,count)

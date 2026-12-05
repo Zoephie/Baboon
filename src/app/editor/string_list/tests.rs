@@ -1612,7 +1612,7 @@ fn inserting_around_separate_groups_preserves_languages_and_selects_unique_new_e
             let mut view = StringListView { selected: BTreeSet::from([0, 1, 4]), ..Default::default() };
             let mut sinks = EditSinks::default();
             let mut edit = FieldEditContext::read_only(&mut sinks, "test", "strings");
-            apply_actions(ui, &list, &TextSyntax::unknown(), true, &mut edit, &mut view,
+            apply_actions(ui, &list, true, &mut edit, &mut view,
                 ToolbarActions { insert: !below, insert_below: below, ..Default::default() });
             let mut tag = string_list_tag(&["A", "B", "C", "D", "E"]);
             strings::apply_string_list_edits(&mut tag, Some(GameId::Halo3), &[
@@ -2369,12 +2369,11 @@ fn list_of(texts: &[(&str, &str)]) -> StringList {
 #[test]
 fn copying_requests_whole_rows_instead_of_language_only_tool_text() {
     let list = list_of(&[("a", "Say \"hi\" & \u{E100}"), ("b", "B")]);
-    let syntax = text_syntax(None, Some(GameId::Halo3));
     let ctx = egui::Context::default();
     crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
         crate::app::editor::fields::with_test_edit_context(|edit| {
             let mut view = StringListView { selected: BTreeSet::from([0, 1]), ..StringListView::default() };
-            apply_actions(ui, &list, &syntax, false, edit, &mut view, ToolbarActions { copy: true, ..ToolbarActions::default() });
+            apply_actions(ui, &list, false, edit, &mut view, ToolbarActions { copy: true, ..ToolbarActions::default() });
             let request = edit.string_row_request.take().unwrap();
             assert_eq!(request.selected, BTreeSet::from([0, 1]));
             assert!(matches!(request.action, RowAction::Copy { cut: false }));
@@ -2385,17 +2384,16 @@ fn copying_requests_whole_rows_instead_of_language_only_tool_text() {
 #[test]
 fn removing_is_immediate_in_every_mode() {
     let list = list_of(&[("a", "A"), ("b", "B")]);
-    let syntax = text_syntax(None, Some(GameId::Halo3));
     let ctx = egui::Context::default();
     crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
         crate::app::editor::fields::with_test_edit_context(|edit| {
             let remove = || ToolbarActions { remove: true, ..ToolbarActions::default() };
             let mut view = StringListView { selected: BTreeSet::from([1]), ..StringListView::default() };
-            apply_actions(ui, &list, &syntax, false, edit, &mut view, remove());
+            apply_actions(ui, &list, false, edit, &mut view, remove());
             assert_eq!(edit.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![1] }]);
             edit.string_list_ops.clear();
             let mut view = StringListView { selected: BTreeSet::from([0]), ..StringListView::default() };
-            apply_actions(ui, &list, &syntax, true, edit, &mut view, remove());
+            apply_actions(ui, &list, true, edit, &mut view, remove());
             assert_eq!(edit.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![0] }]);
         });
     });
@@ -2408,17 +2406,16 @@ fn removing_is_immediate_in_every_mode() {
 fn a_global_hud_lists_slots_change_only_in_expert_mode() {
     let mut list = list_of(&[("a", "A"), ("b", "B")]);
     list.storage = Storage::HudMessages;
-    let syntax = text_syntax(None, Some(GameId::Halo3));
     let ctx = egui::Context::default();
     crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
         crate::app::editor::fields::with_test_edit_context(|edit| {
             edit.hud_message_usage = super::super::hud_messages::HudMessageUsage::Global;
             let remove = || ToolbarActions { remove: true, ..ToolbarActions::default() };
             let mut view = StringListView { selected: BTreeSet::from([1]), ..StringListView::default() };
-            apply_actions(ui, &list, &syntax, false, edit, &mut view, remove());
+            apply_actions(ui, &list, false, edit, &mut view, remove());
             assert!(edit.string_list_ops.is_empty(), "locked outside expert mode");
             let mut view = StringListView { selected: BTreeSet::from([1]), ..StringListView::default() };
-            apply_actions(ui, &list, &syntax, true, edit, &mut view, remove());
+            apply_actions(ui, &list, true, edit, &mut view, remove());
             assert_eq!(edit.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![1] }]);
         });
     });
@@ -2427,7 +2424,6 @@ fn a_global_hud_lists_slots_change_only_in_expert_mode() {
 #[test]
 fn a_structural_action_waits_for_a_held_string_draft() {
     let list = list_of(&[("a", "A"), ("b", "B"), ("c", "C")]);
-    let syntax = text_syntax(None, Some(GameId::Halo3));
     let ctx = egui::Context::default();
     crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
         crate::app::editor::fields::with_test_edit_context(|edit| {
@@ -2443,7 +2439,7 @@ fn a_structural_action_waits_for_a_held_string_draft() {
                 ToolbarActions { insert: true, ..ToolbarActions::default() },
             ] {
                 let mut view = StringListView { selected: BTreeSet::from([0]), ..StringListView::default() };
-                apply_actions(ui, &list, &syntax, true, edit, &mut view, actions);
+                apply_actions(ui, &list, true, edit, &mut view, actions);
                 assert!(edit.string_list_ops.is_empty(), "a structural edit moved the rows under the draft");
             }
         });
@@ -2453,12 +2449,11 @@ fn a_structural_action_waits_for_a_held_string_draft() {
 #[test]
 fn duplicates_get_ids_of_their_own() {
     let list = list_of(&[("a", "A"), ("a_copy", "A2")]);
-    let syntax = text_syntax(None, Some(GameId::Halo3));
     let ctx = egui::Context::default();
     crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
         crate::app::editor::fields::with_test_edit_context(|edit| {
             let mut view = StringListView { selected: BTreeSet::from([0, 1]), ..StringListView::default() };
-            apply_actions(ui, &list, &syntax, false, edit, &mut view, ToolbarActions { duplicate: true, ..ToolbarActions::default() });
+            apply_actions(ui, &list, false, edit, &mut view, ToolbarActions { duplicate: true, ..ToolbarActions::default() });
             let StringListEdit::Insert { at, entries } = &edit.string_list_ops[0].edit else { panic!() };
             assert_eq!(*at, 2);
             let ids: Vec<_> = entries.iter().map(|entry| entry.id.clone().unwrap()).collect();
