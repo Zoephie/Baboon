@@ -207,7 +207,19 @@ fn dx9_names_no_halo_ce() {
                         && supers.split("::").all(|segment| segment == "super")
                         && supers.split("::").count() == depth + 1
                 });
-            if names_game {
+            // Halo CE's and Halo 2's own constants and register names go
+            // through `Dx9Binds`, not the shared binder (WP14b-17).
+            let names_own = [
+                concat!("halo", "_ce"),
+                concat!("ce_", "registers"),
+                concat!("decorator", "_fade"),
+                concat!("decorator", "_rigid"),
+                concat!("HALO_2_", "RIGID"),
+                concat!("halo_2_", "vertex_constants"),
+            ]
+            .iter()
+            .any(|name| line.contains(name));
+            if names_game || names_own {
                 naming.push(format!("{}:{}", path.display(), number + 1));
             }
         }

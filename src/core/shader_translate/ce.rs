@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 /// `Texture0`, or any other name ending in its register.
 const MAX_TEXTURES: u32 = 8;
 /// Constants bound to a register land here, so an index may be computed.
-const REGISTER_ARRAY: &str = "ce_registers";
+pub(crate) const REGISTER_ARRAY: &str = "ce_registers";
 const REGISTER_COUNT: usize = 32;
 /// HLSL's `dot` of a `float4` and a `float3` drops the fourth component.
 const DOT_TRUNCATING: &str = "float hlsl_dot(vec4 a, vec3 b) { return dot(a.xyz, b); }\n";
