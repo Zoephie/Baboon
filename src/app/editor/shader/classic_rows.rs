@@ -45,7 +45,7 @@ pub(super) fn classic_shader_row_edit(
                 return Some(ShaderRowEdit {
                     path: path.to_owned(),
                     current: "NONE".to_owned(),
-                    kind: ShaderRowEditKind::StringId,
+                    kind: ShaderRowEditKind::Text,
                 });
             };
             let group_tag = &group_tag;
@@ -66,7 +66,7 @@ pub(super) fn classic_shader_row_edit(
                 return Some(ShaderRowEdit {
                     path: path.to_owned(),
                     current: formatted.to_owned(),
-                    kind: ShaderRowEditKind::StringId,
+                    kind: ShaderRowEditKind::Text,
                 });
             }
             let current = if name.is_empty() {

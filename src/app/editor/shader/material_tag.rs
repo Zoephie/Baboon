@@ -501,7 +501,7 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
     rest.edit = editable.then(|| ShaderRowEdit {
         path: field_path(own.index, "vector"),
         current: transform_vector_text(own.parsed.vector),
-        kind: ShaderRowEditKind::StringId,
+        kind: ShaderRowEditKind::Text,
     });
     [scale_u, rest]
 }

@@ -95,6 +95,7 @@ fn shader_row_edit_kind_name(kind: &ShaderRowEditKind) -> &'static str {
         ShaderRowEditKind::Scalar => "scalar",
         ShaderRowEditKind::Int => "int",
         ShaderRowEditKind::StringId => "string_id",
+        ShaderRowEditKind::Text => "text",
         ShaderRowEditKind::BitmapRef { .. } => "bitmap_ref",
         ShaderRowEditKind::ShaderTemplateRef => "shader_template_ref",
         ShaderRowEditKind::StructuralRef { .. } => "structural_ref",

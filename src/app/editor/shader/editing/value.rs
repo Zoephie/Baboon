@@ -182,6 +182,7 @@ pub(super) fn shader_edit_is_text(kind: &ShaderRowEditKind) -> bool {
         ShaderRowEditKind::Scalar
             | ShaderRowEditKind::Int
             | ShaderRowEditKind::StringId
+            | ShaderRowEditKind::Text
             | ShaderRowEditKind::FunctionScalar { .. }
             | ShaderRowEditKind::CreateFunctionScalar { .. }
             | ShaderRowEditKind::H2FunctionScalar { .. }
@@ -466,8 +467,11 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
             color_popup,
             H2TemplateParameter { parameters_block_path, parameter_name, parameter_type_index: *parameter_type_index, field },
         ),
-        // Scalar / Int / StringId → plain single-line text box.
-        ShaderRowEditKind::Scalar | ShaderRowEditKind::Int | ShaderRowEditKind::StringId => {
+        // Scalar / Int / StringId / Text → plain single-line text box.
+        ShaderRowEditKind::Scalar
+        | ShaderRowEditKind::Int
+        | ShaderRowEditKind::StringId
+        | ShaderRowEditKind::Text => {
             draw_shader_text_value(ui, &cell, edit);
         }
     }
