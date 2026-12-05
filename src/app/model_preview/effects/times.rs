@@ -122,8 +122,13 @@ impl EffectTimes {
     }
 
     /// `time` after the onset as a time into this run, none before
-    /// [`Self::offset`] brings it on.
+    /// [`Self::offset`] brings it on. With no offset the time stands as it
+    /// is, before the onset too: a looping run's pre-roll steps it from
+    /// before 0, and its events run there as on any other cycle.
     fn since_offset(&self, time: f32) -> Option<f32> {
+        if self.offset <= 0.0 {
+            return Some(time);
+        }
         let time = time - self.offset;
         (time >= 0.0).then_some(time)
     }

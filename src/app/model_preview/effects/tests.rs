@@ -626,3 +626,14 @@ fn a_nested_effect_waits_for_the_event_that_makes_it() {
     );
     assert_eq!((inner.offset, inner.once), (6.0, true));
 }
+
+/// A looping effect with no offset still runs before its onset, as a
+/// pre-roll steps it from there (the nested-effect offset of WP19-a-S4-01
+/// once cut every looping run off below 0, and Halo 4's power core lost its
+/// pre-rolled crackle).
+#[test]
+fn a_looping_run_without_an_offset_runs_before_its_onset() {
+    let parallel = times(&[([0.0, 0.0], [1.0, 1.0]), ([0.0, 0.0], [1.0, 1.0])], 0, true);
+    assert!(parallel.age(1, -5.5).is_some());
+    assert!(parallel.since_begun(1, -5.5).is_some());
+}
