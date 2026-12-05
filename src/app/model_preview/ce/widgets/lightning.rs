@@ -185,7 +185,8 @@ struct BoltPoint {
 
 impl CeLightning {
     /// `lightning_submit`: `count` bolts through the markers, each displaced
-    /// across the view at every octave, drawn wherever one ends.
+    /// across the view at every octave, drawn wherever one ends. Added to
+    /// `quads`, which the caller keeps from one lightning to the next.
     pub(crate) fn quads(
         &self,
         outputs: &[f32; 4],
@@ -193,7 +194,8 @@ impl CeLightning {
         bones: Option<&[[f32; 4]]>,
         view: &ViewFrame,
         seed: u32,
-    ) -> Vec<CeLightningQuad> {
+        quads: &mut Vec<CeLightningQuad>,
+    ) {
         let mut random = CeRandom(seed | 1);
         let value = |source: Option<usize>| source.map_or(1.0, |slot| outputs[slot]);
         let jitter_scale = value(self.jitter_source);
@@ -214,9 +216,9 @@ impl CeLightning {
             });
             posed_on(marker.node, local, [0.0; 3], bones).0
         };
-        let mut quads = Vec::new();
+        // Each bolt clears it before its first point.
+        let mut points: Vec<BoltPoint> = Vec::new();
         for _ in 0..self.count {
-            let mut points: Vec<BoltPoint> = Vec::new();
             let mut fresh = true;
             for (at, marker) in self.markers.iter().enumerate() {
                 if fresh {
@@ -239,7 +241,7 @@ impl CeLightning {
                             brightness_scale,
                             tint,
                         };
-                        self.strip(&points, look, view, random.next(), &mut quads);
+                        self.strip(&points, look, view, random.next(), quads);
                         fresh = true;
                     }
                     continue;
@@ -284,7 +286,6 @@ impl CeLightning {
                 }
             }
         }
-        quads
     }
 
     /// One strip of a bolt, facing the camera, `u` started at random.
@@ -389,9 +390,9 @@ mod tests {
             right: [1.0, 0.0, 0.0],
             up: [0.0, 0.0, 1.0],
         };
-        lightning
-            .quads(&[1.0; 4], &[[1.0; 3]; 4], None, &view, 1)
-            .len()
+        let mut quads = Vec::new();
+        lightning.quads(&[1.0; 4], &[[1.0; 3]; 4], None, &view, 1, &mut quads);
+        quads.len()
     }
 
     #[test]

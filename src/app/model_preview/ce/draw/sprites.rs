@@ -262,13 +262,16 @@ pub(in crate::app::model_preview) fn ce_groups(
     let mut sprites = CeSpriteGroups::default();
     // Made afresh every frame, as the game draws it.
     let seed = (frame.time * 1000.0) as u32;
+    // One list for every lightning's quads in turn.
+    let mut bolts = Vec::new();
     for (index, lightning) in frame.preview.ce.lightning.iter().enumerate() {
         let Some(texture) = ce.textures.lightning.get(index).copied().flatten() else {
             continue;
         };
         let seed = seed.wrapping_add(index as u32 * 7919);
         let (outputs, colors) = frame.ce.state_of(lightning.object);
-        for quad in lightning.quads(&outputs, &colors, bones, view, seed) {
+        lightning.quads(&outputs, &colors, bones, view, seed, &mut bolts);
+        for quad in bolts.drain(..) {
             let sprite = CeSprite {
                 texture,
                 blend: lightning.blend,
