@@ -982,9 +982,7 @@ fn draw_shader_row_optional_arguments(
         },
     );
     #[cfg(test)]
-    ui.data_mut(|data| data.get_temp_mut_or_default::<Vec<(String, egui::Rect)>>(
-        egui::Id::unique("shader_options_test_rects"),
-    ).push((row.label.clone(), menu_response.rect)));
+    crate::app::editor::shader::record_test_rect(ui, "shader_options_test_rects", row.label.clone(), menu_response.rect);
     #[cfg(not(test))]
     let _ = menu_response;
 }
