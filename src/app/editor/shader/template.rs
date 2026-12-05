@@ -194,6 +194,7 @@ fn locked_part(parameter: &str, label: &str) -> Option<Option<LockedPart>> {
         "wrap_mode" => LockedPart::AddressMode,
         "wrap_mode_x" => LockedPart::AddressModeX,
         "wrap_mode_y" => LockedPart::AddressModeY,
+        "sharpen_mode" => LockedPart::SharpenMode,
         "extern_mode" => LockedPart::ExternMode,
         "scale_uniform" => LockedPart::Animated(Animated::ScaleUniform),
         "scale_x" => LockedPart::Animated(Animated::ScaleX),
@@ -249,13 +250,43 @@ fn strip_edits(row: &mut ShaderGridRow) {
 
 /// A row the template locks: read-only, keeping only the Clear that removes
 /// the shader's own value, if it has one, so the template's applies again.
-fn lock_row(row: &mut ShaderGridRow) {
-    let revert = reset_op_for_row(row);
+/// `whole` says the row is the parameter's own, not one of its parts.
+fn lock_row(row: &mut ShaderGridRow, whole: bool) {
+    let revert = reset_op_for_row(row).or_else(|| animated_backing_revert(row, whole));
     strip_edits(row);
     if let Some(template) = row.template.as_mut() {
         template.locked = true;
         template.revert = revert;
     }
+}
+
+/// The Clear of a row the shader backs with an animated parameter (a value
+/// or color function, an alpha, a bitmap transform), whose edit path ends in
+/// `function/data` and so names no element to delete. A part's function is
+/// deleted alone, so the template's applies to it; the parameter's own row
+/// deletes the whole element, as Clear does for a plain value.
+fn animated_backing_revert(row: &ShaderGridRow, whole: bool) -> Option<BlockOp> {
+    if !row.is_overridden {
+        return None;
+    }
+    let (block_path, block_index) = match row.edit.as_ref().map(|edit| &edit.kind) {
+        Some(
+            ShaderRowEditKind::FunctionScalar { block_path, block_index }
+            | ShaderRowEditKind::FunctionColor { block_path, block_index },
+        ) => (block_path.clone(), *block_index),
+        _ => [row.function.as_ref(), row.constant_function_view.as_ref()]
+            .into_iter()
+            .flatten()
+            .find_map(|view| view.edit.as_ref().map(|edit| (edit.block_path.clone(), edit.block_index)))?,
+    };
+    if block_path.is_empty() {
+        return None;
+    }
+    if whole {
+        // `parameters[i]/animated parameters`: its owner is element `i`.
+        return shader_parameter_delete_op_from_field_path(&block_path);
+    }
+    Some(BlockOp { path: block_path, kind: BlockOpKind::Delete(block_index) })
 }
 
 /// The context a child's rows for one parameter are merged in.
@@ -370,7 +401,8 @@ pub(super) fn merge_template_rows(
         }
         row.template = Some(RowTemplate { supplies, ..RowTemplate::default() });
         if locked(&row.label) {
-            lock_row(&mut row);
+            let whole = locked_part(name, &row.label) == Some(None);
+            lock_row(&mut row, whole);
         }
         rows.push(row);
     }
@@ -425,7 +457,8 @@ pub(super) fn merge_template_rows(
         }
         row.template = Some(RowTemplate { supplies: true, ..RowTemplate::default() });
         if locked(&row.label) {
-            lock_row(&mut row);
+            let whole = locked_part(name, &row.label) == Some(None);
+            lock_row(&mut row, whole);
         }
         rows.push(row);
     }
@@ -589,6 +622,40 @@ mod tests {
         let mark = RowTemplate { supplies: true, ..RowTemplate::default() };
         assert!(template_mark_hover(&mark, false).contains("leaves it unset"));
         assert!(template_mark_hover(&mark, true).contains("overrides"));
+    }
+
+    /// A lock on a row the shader backs with a function keeps a Clear: a
+    /// part's deletes that function, the parameter's own row its element.
+    /// Their paths end in `function/data`, which names no element, so they
+    /// had none and drew read-only for good.
+    #[test]
+    fn a_locked_row_backed_by_a_function_keeps_its_clear() {
+        let backed = |label: &str| {
+            let mut row = grid_row(label, "value: 2", true);
+            row.edit = Some(ShaderRowEdit {
+                path: "parameters[3]/animated parameters[1]/function/data".to_owned(),
+                current: "2".to_owned(),
+                kind: ShaderRowEditKind::FunctionScalar {
+                    block_path: "parameters[3]/animated parameters".to_owned(),
+                    block_index: 1,
+                },
+            });
+            row.template = Some(RowTemplate::default());
+            row
+        };
+        let mut part = backed("base_map_scale_x");
+        lock_row(&mut part, false);
+        let Some(BlockOp { path, kind: BlockOpKind::Delete(index) }) = part.template.and_then(|t| t.revert) else {
+            panic!("the part kept no Clear");
+        };
+        assert_eq!((path.as_str(), index), ("parameters[3]/animated parameters", 1));
+
+        let mut whole = backed("albedo_color");
+        lock_row(&mut whole, true);
+        let Some(BlockOp { path, kind: BlockOpKind::Delete(index) }) = whole.template.and_then(|t| t.revert) else {
+            panic!("the parameter's own row kept no Clear");
+        };
+        assert_eq!((path.as_str(), index), ("parameters", 3));
     }
 
     fn grid_row(label: &str, value: &str, overridden: bool) -> ShaderGridRow {
@@ -893,6 +960,8 @@ mod tests {
         assert_eq!(locked_part("base_map", "base_map"), Some(None));
         assert_eq!(locked_part("base_map", "base_map_filter_mode"), Some(Some(LockedPart::FilterMode)));
         assert_eq!(locked_part("base_map", "base_map_wrap_mode_x"), Some(Some(LockedPart::AddressModeX)));
+        assert_eq!(locked_part("base_map", "base_map_sharpen_mode"), Some(Some(LockedPart::SharpenMode)));
+        assert!(bitmap_sampler_override(LockedPart::SharpenMode).is_some(), "a shader can take the template's sharpen mode");
         assert_eq!(locked_part("base_map", "base_map_scale_y"), Some(Some(LockedPart::Animated(Animated::ScaleY))));
         assert_eq!(locked_part("albedo_color", "albedo_color_alpha"), Some(Some(LockedPart::Animated(Animated::Alpha))));
         assert_eq!(locked_part("base_map", "detail_map"), None, "another parameter");

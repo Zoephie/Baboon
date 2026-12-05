@@ -183,6 +183,7 @@ fn h2_push_section(sections: &mut Vec<ShaderEditorSection>, title: &str, rows: V
         title: title.to_owned(),
         option_name: String::new(),
         rows,
+        expert_only: Vec::new(),
     });
 }
 
@@ -295,13 +296,13 @@ fn h2_standard_parameter_rows(
 /// The Halo 2 shader definition's documentation, which keeps the field
 /// markup a tag's layout drops. The definitions don't change while the app
 /// runs, so it is built once per thread.
-fn h2_shader_docs() -> std::rc::Rc<crate::app::help::DefDocs> {
+fn h2_shader_docs() -> std::sync::Arc<crate::app::help::DefDocs> {
     thread_local! {
-        static DOCS: std::cell::OnceCell<std::rc::Rc<crate::app::help::DefDocs>> = const { std::cell::OnceCell::new() };
+        static DOCS: std::cell::OnceCell<std::sync::Arc<crate::app::help::DefDocs>> = const { std::cell::OnceCell::new() };
     }
     DOCS.with(|cell| {
         cell.get_or_init(|| {
-            std::rc::Rc::new(crate::app::help::build_def_docs(&locate_definitions_root(), GameId::Halo2, "shader"))
+            std::sync::Arc::new(crate::app::help::build_def_docs(&locate_definitions_root(), GameId::Halo2, "shader"))
         })
         .clone()
     })
@@ -1578,7 +1579,7 @@ fn h2_missing_function_row(
         function: None,
         edit: Some(ShaderRowEdit {
             path: edit_path,
-            current: format_shader_float(default_value),
+            current: exact_shader_float(default_value),
             kind: ShaderRowEditKind::H2CreateFunctionScalar {
                 create_op: op.clone(),
             },

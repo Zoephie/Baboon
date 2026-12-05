@@ -211,8 +211,14 @@ pub(super) fn draw_clip_player(
     // Listed, stepped through and defaulted in display order: groups as the
     // tag has them, names numerically within each (1, 2 … 10, not 1, 10, 2).
     let order = display_order(clips);
-    let mut selected = stored
-        .and_then(|id| clips.iter().position(|clip| clip.id == id))
+    let found = stored.as_deref().and_then(|id| stored_clip_index(clips, id));
+    // Found across a language change: keep the clip's id for this language,
+    // which the mini player and the deck look the selection up by.
+    if let Some((index, false)) = found {
+        ui.data_mut(|data| data.insert_temp(selection_id, clips[index].id.clone()));
+    }
+    let mut selected = found
+        .map(|(index, _)| index)
         .or_else(|| order.first().copied())
         .unwrap_or(0);
     let Some(clip) = clips.get(selected) else {
@@ -418,7 +424,9 @@ pub(super) fn draw_clip_player(
     };
     let (position, duration) = match loaded {
         Some(playback) => (playback.position, Some(playback.duration)),
-        None => (0.0, clip.duration.or(preview_length)),
+        // A decoded preview is the length itself; the clip's is worked out
+        // from its byte count, and may not have one at all (Ogg).
+        None => (0.0, preview_length.or(clip.duration)),
     };
     let waveform = loaded.map(|playback| playback.waveform.clone()).or(
         match preview.as_ref().map(|preview| &preview.state) {
@@ -938,6 +946,21 @@ pub(super) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// The clip a stored selection names, and whether by its exact id. Every
+/// player ends a clip's id with the language it plays in (`pr:perm:lang`,
+/// `event:i:name:lang`, `ref:…:lang`), so a language change gives the same
+/// clip a new id; without a match by id, the clip whose id differs only in
+/// that last part is the one. The selection used to fall back to the first
+/// clip, and Play then queued that one rather than pausing the one playing.
+fn stored_clip_index(clips: &[PlayerClip], stored: &str) -> Option<(usize, bool)> {
+    let stem = |id: &str| id.rsplit_once(':').map_or(id, |(stem, _)| stem).to_owned();
+    if let Some(index) = clips.iter().position(|clip| clip.id == stored) {
+        return Some((index, true));
+    }
+    let stored = stem(stored);
+    clips.iter().position(|clip| stem(&clip.id) == stored).map(|index| (index, false))
+}
+
 /// `group ▸ name`, or the name alone.
 fn clip_title(clip: &PlayerClip) -> String {
     match &clip.group {
@@ -1080,8 +1103,8 @@ fn draw_timeline(
     };
     let duration = loaded
         .map(|playback| playback.duration)
-        .or(clips[selected].duration)
         .or(previewed.map(|waveform| waveform.duration_secs()))
+        .or(clips[selected].duration)
         .unwrap_or(0.0);
     let position = loaded.map_or(0.0, |playback| playback.position);
     // The loaded sound's, else the preview's: unplayed, the playhead at 0.
@@ -1477,13 +1500,30 @@ impl View {
     }
 }
 
-/// The clips of a tab's player that have nothing to preview.
 /// The clips of a tab found to have nothing to preview, with the document
 /// revision they were found in.
 type NothingToPreview = ((u64, u64), HashSet<String>);
 
 fn nothing_to_preview_id(tag_key: &str) -> egui::Id {
     egui::Id::unique(("clip_player_nothing_to_preview", tag_key))
+}
+
+/// Forget, for every open player, which clips had nothing to preview. The
+/// set holds for one document revision, but a looping or dialogue clip reads
+/// another `.sound`, which can appear or change on disk while this document
+/// stays as it was; the index refresh that sees the files change calls this,
+/// so those clips ask again instead of waiting for the tab to reopen.
+pub(in crate::app) fn forget_unplayable_previews(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        let tag_keys: Vec<String> = data
+            .get_temp_mut_or_default::<HashSet<(String, String)>>(players_id())
+            .iter()
+            .map(|(_, tag_key)| tag_key.clone())
+            .collect();
+        for tag_key in &tag_keys {
+            data.remove::<NothingToPreview>(nothing_to_preview_id(tag_key));
+        }
+    });
 }
 
 fn was_playing_id(tag_key: &str) -> egui::Id {
@@ -1880,6 +1920,36 @@ fn format_ruler_time(seconds: f64, step: f64) -> String {
 mod tests {
     use super::*;
 
+    /// A language change gives every clip a new id; the clip picked stays
+    /// picked rather than jumping back to the first.
+    #[test]
+    fn a_language_change_keeps_the_picked_clip() {
+        let clip = |id: &str| PlayerClip { id: id.to_owned(), name: id.to_owned(), group: None, duration: None };
+        let clips = [clip("0:0:english"), clip("0:1:english"), clip("0:2:english")];
+        assert_eq!(stored_clip_index(&clips, "0:1:english"), Some((1, true)));
+        assert_eq!(stored_clip_index(&clips, "0:2:"), Some((2, false)), "from no language");
+        assert_eq!(stored_clip_index(&clips, "0:1:french"), Some((1, false)));
+        assert_eq!(stored_clip_index(&clips, "0:7:english"), None);
+    }
+
+    /// A disk change forgets which clips had nothing to preview, for every
+    /// open player, so a clip whose referenced sound has since appeared is
+    /// asked for again without its document changing.
+    #[test]
+    fn a_disk_change_forgets_the_clips_with_nothing_to_preview() {
+        let ctx = egui::Context::default();
+        register_player(&ctx, "salt", r"sound\a");
+        ctx.data_mut(|data| {
+            let (_, clips) = data.get_temp_mut_or_default::<NothingToPreview>(nothing_to_preview_id(r"sound\a"));
+            clips.insert(r"ref:0:sound\b:english".to_owned());
+        });
+        forget_unplayable_previews(&ctx);
+        let left = ctx.data_mut(|data| {
+            data.get_temp_mut_or_default::<NothingToPreview>(nothing_to_preview_id(r"sound\a")).1.len()
+        });
+        assert_eq!(left, 0);
+    }
+
     /// Past a minute a ruler label keeps the decimals its step needs.
     #[test]
     fn ruler_labels_past_a_minute_keep_the_steps_decimals() {
@@ -2094,7 +2164,6 @@ mod tests {
                         edit.sound_preview = preview.clone();
                         edit.sound_speed = speed;
                         edit.sound_has_focus = focused;
-                        let top = ui.cursor().top();
                         draw_clip_player(ui, None, &mut edit, "test", &clips, &[], &mut |index| {
                             if reference_plays {
                                 return Some(ClipPlay::CeRef(CeSoundRefRequest {
@@ -2114,8 +2183,6 @@ mod tests {
                             }))
                         });
                         reference = edit.ce_sound_ref_request.take();
-                        // The timeline is the second row, under the clip row.
-                        let _ = top;
                     });
                 },
             );

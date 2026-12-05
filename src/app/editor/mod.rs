@@ -110,10 +110,12 @@ pub(super) fn draw_tag(
     if is_model && model_preview.active_tab == ModelTagPanelTab::ModelPreview {
         draw_model_preview_panel(
             ui,
-            tag,
-            entry,
-            names,
-            source_game,
+            crate::app::model_preview::PreviewedTag {
+                tag,
+                entry,
+                names,
+                source_game,
+            },
             model_preview,
             model_setup_width,
             edit,

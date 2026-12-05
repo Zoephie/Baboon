@@ -92,12 +92,15 @@ fn is_unused_override(declared: &[Parameter], overrides: &[Parameter], position:
         || overrides[..position].iter().any(|earlier| &earlier.parsed.name == name)
 }
 
-/// A material's grid, or `None` when `tag` isn't a material.
+/// A material's grid, or `None` when `tag` isn't a material. `docs` are the
+/// group's definition documentation, which holds the field markup (`*`, `!`)
+/// the tag's own layout has lost.
 pub(in crate::app) fn build_material_tag_editor_model(
     tag: &TagFile,
     group_tag: u32,
     source: Option<&TagSource>,
     templates: &mut H2TemplateCache,
+    docs: Option<&crate::app::help::DefDocs>,
 ) -> Option<ShaderEditorModel> {
     if group_tag != u32::from_be_bytes(*b"mat ") {
         return None;
@@ -144,7 +147,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
         let rows = parameter_rows(parameter, own);
         match sections.iter_mut().find(|section| section.title == title) {
             Some(section) => section.rows.extend(rows),
-            None => sections.push(ShaderEditorSection { title, option_name: String::new(), rows }),
+            None => sections.push(ShaderEditorSection { title, option_name: String::new(), rows, expert_only: Vec::new() }),
         }
     }
 
@@ -166,7 +169,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
                 )
             })
             .collect();
-        sections.push(ShaderEditorSection { title: "SAVED PARAMETERS".to_owned(), option_name: String::new(), rows });
+        sections.push(ShaderEditorSection { title: "SAVED PARAMETERS".to_owned(), option_name: String::new(), rows, expert_only: Vec::new() });
     }
     // A second override of a declared name is never the one its row shows
     // (the first is), so it is listed with the unused ones, where it can be
@@ -196,10 +199,12 @@ pub(in crate::app) fn build_material_tag_editor_model(
         })
         .collect();
 
+    let (rows, expert_only) = property_rows(&root, docs);
     sections.push(ShaderEditorSection {
         title: "MATERIAL PROPERTIES".to_owned(),
         option_name: String::new(),
-        rows: property_rows(&root),
+        rows,
+        expert_only,
     });
 
     Some(ShaderEditorModel {
@@ -303,6 +308,11 @@ fn describe_value(parameter: &blam_tags::material::MaterialParameter) -> String 
 }
 
 /// The path of `field` of override `index`.
+/// Whether `path` is a field of a material's parameters block.
+pub(super) fn is_material_parameter_path(path: &str) -> bool {
+    path.strip_prefix(PARAMETERS).is_some_and(|rest| rest.starts_with('['))
+}
+
 fn field_path(index: usize, field: &str) -> String {
     format!("{PARAMETERS}[{index}]/{}", escape_field_path_segment(field))
 }
@@ -353,6 +363,15 @@ fn function_target(
             parameter_name: parameter.parsed.name.clone(),
             parameter_type_index: parameter_type_index(parameter.parsed.kind),
             output_type_index: function_type_index(kind),
+            // The bake takes a colour's alpha from `color` alone (a colour
+            // function fills red, green and blue): a new override keeps the
+            // shader's rather than baking alpha 0.
+            seed: if parameter.parsed.kind == MaterialParameterType::Color {
+                let [alpha, red, green, blue] = parameter.parsed.color.map(exact_shader_float);
+                vec![ShaderParamInitialField { field: "color".to_owned(), input: format!("{alpha}, {red}, {green}, {blue}") }]
+            } else {
+                Vec::new()
+            },
         },
     }
 }
@@ -440,8 +459,11 @@ fn transform_vector_text([i, j, k]: [f32; 3]) -> String {
 /// The shader's transform, as fields a new override starts with.
 fn transform_seed(parameter: &Parameter) -> Vec<ShaderParamInitialField> {
     vec![
-        ShaderParamInitialField { field: "real".to_owned(), input: format_shader_float(parameter.parsed.real) },
-        ShaderParamInitialField { field: "vector".to_owned(), input: transform_vector_text(parameter.parsed.vector) },
+        ShaderParamInitialField { field: "real".to_owned(), input: exact_shader_float(parameter.parsed.real) },
+        ShaderParamInitialField {
+            field: "vector".to_owned(),
+            input: parameter.parsed.vector.map(exact_shader_float).join(", "),
+        },
     ]
 }
 
@@ -518,12 +540,18 @@ fn value_row(
                 },
                 None => ShaderRowEdit {
                     path: String::new(),
-                    current: format_shader_float(default.real),
+                    current: exact_shader_float(default.real),
                     kind: ShaderRowEditKind::CreateScalarParam {
                         parameters_block_path: PARAMETERS.to_owned(),
                         parameter_name: default.name.clone(),
                         parameter_type_index: parameter_type_index(default.kind),
                         field: "real",
+                        // The bake fills a real's later registers from
+                        // `vector`: a new override keeps the shader's.
+                        seed: vec![ShaderParamInitialField {
+                            field: "vector".to_owned(),
+                            input: default.vector.map(exact_shader_float).join(", "),
+                        }],
                     },
                 },
             });
@@ -556,6 +584,7 @@ fn value_row(
                         parameter_name: default.name.clone(),
                         parameter_type_index: parameter_type_index(default.kind),
                         field: "int/bool",
+                        seed: Vec::new(),
                     },
                 },
             });
@@ -754,11 +783,33 @@ fn without_default(mut row: ShaderGridRow) -> ShaderGridRow {
     row
 }
 
-/// The material's own fields, under its parameters.
-fn property_rows(root: &TagStruct<'_>) -> Vec<ShaderGridRow> {
-    let mut rows = Vec::new();
+/// The material's own top-level settings, under its parameters, one row
+/// each, with the labels of those shown only in expert mode. The schema's
+/// markup holds as in the field panel: a hidden (`!`) field is expert-only,
+/// a read-only (`*`) one is drawn without an edit. A tag's layout stores bare
+/// names, so the markup comes from `docs`, matched by clean name in field
+/// order as the field panel matches them; the name's own markup still counts.
+fn property_rows(root: &TagStruct<'_>, docs: Option<&crate::app::help::DefDocs>) -> (Vec<ShaderGridRow>, Vec<String>) {
+    use crate::app::help::DefEntry;
+    let entries = docs.map(|docs| docs.entries_for_struct(root)).unwrap_or(&[]);
+    let mut cursor = 0;
+    let mut rows: Vec<ShaderGridRow> = Vec::new();
+    let mut expert_only = Vec::new();
     for field in root.fields() {
         let name = field.name();
+        let parsed = blam_tags::parse_field_name(name);
+        let (mut read_only, mut hidden) = (parsed.read_only, parsed.hidden);
+        let clean = parsed.clean_name;
+        if let Some(index) = (cursor..entries.len()).find(|&index| {
+            matches!(&entries[index], DefEntry::Field { clean_name, .. } if *clean_name == clean)
+        }) {
+            if let DefEntry::Field { read_only: entry_read_only, hidden: entry_hidden, .. } = &entries[index] {
+                read_only |= *entry_read_only;
+                hidden |= *entry_hidden;
+            }
+            cursor = index + 1;
+        }
+        let before = rows.len();
         let path = append_field_path_for("", &field);
         match field.options() {
             Some(blam_tags::TagOptions::Enum { names, current }) => {
@@ -817,8 +868,16 @@ fn property_rows(root: &TagStruct<'_>) -> Vec<ShaderGridRow> {
                 _ => {}
             },
         }
+        if let Some(row) = rows.get_mut(before) {
+            if read_only {
+                row.edit = None;
+            }
+            if hidden {
+                expert_only.push(row.label.clone());
+            }
+        }
     }
-    rows
+    (rows, expert_only)
 }
 
 #[cfg(test)]
@@ -860,6 +919,18 @@ mod tests {
         }
     }
 
+    /// A bitmap's scale u has no function of its own to range: the Range
+    /// checkbox would add a `value` function the bake reads as something
+    /// else, and the row would show it unticked again.
+    #[test]
+    fn a_bitmap_transform_row_offers_no_range() {
+        let shader = bitmap_parameter(0, 1.0, [1.0, 0.25, 0.5]);
+        let own = bitmap_parameter(3, 2.0, [3.0, 0.0, 0.0]);
+        let [scale, _] = transform_rows("base", &shader, &own);
+        assert!(scale.edit.is_some(), "the scale is still editable");
+        assert!(super::super::editing::shader_range_control(&scale).is_none());
+    }
+
     /// An override with a zero scale draws with the shader's transform, so
     /// that is what its rows show; with functions, the rows are read-only.
     #[test]
@@ -892,13 +963,45 @@ mod tests {
         assert!(scale.edit.is_none() && rest.edit.is_none());
     }
 
+    /// A colour override created with a colour function keeps the shader's
+    /// `color`, whose alpha the bake reads (the function carries none); it
+    /// was left 0,0,0,0, so a four-register colour baked alpha 0.
+    #[test]
+    fn a_new_colour_override_keeps_the_shaders_alpha() {
+        let mut tint = bitmap_parameter(0, 0.0, [0.0; 3]);
+        tint.parsed.kind = MaterialParameterType::Color;
+        tint.parsed.color = [0.75, 1.0, 0.5, 0.25];
+        let ShaderFunctionCreateTarget::NewParameter { seed, .. } = function_target(&tint, None, MaterialFunctionType::Color) else {
+            panic!("no override yet: a new parameter");
+        };
+        let seeded: Vec<(&str, &str)> = seed.iter().map(|f| (f.field.as_str(), f.input.as_str())).collect();
+        assert_eq!(seeded, vec![("color", "0.75, 1.0, 0.5, 0.25")]);
+    }
+
+    /// A real override created from the grid keeps the shader's `vector`,
+    /// which the bake reads into the real's later registers; created with
+    /// only `real`, those lanes went to 0.
+    #[test]
+    fn a_new_real_override_keeps_the_shaders_later_registers() {
+        let mut tint = bitmap_parameter(0, 0.5, [0.25, 0.75, 1.0]);
+        tint.parsed.kind = MaterialParameterType::Real;
+        let row = value_row("tint", &tint, None, None);
+        let Some(ShaderRowEdit { kind: ShaderRowEditKind::CreateScalarParam { field, seed, .. }, .. }) = row.edit else {
+            panic!("an inherited real creates its override");
+        };
+        assert_eq!(field, "real");
+        let seeded: Vec<(&str, &str)> = seed.iter().map(|f| (f.field.as_str(), f.input.as_str())).collect();
+        assert_eq!(seeded, vec![("vector", "0.25, 0.75, 1.0")]);
+    }
+
     /// A bitmap override made from the grid starts with the shader's
     /// transform, so the game draws what it did before.
     #[test]
     fn a_new_bitmap_override_starts_from_the_shaders_transform() {
         let seed = transform_seed(&bitmap_parameter(0, 1.5, [1.0, 0.25, 0.5]));
         let inputs: Vec<(&str, &str)> = seed.iter().map(|field| (field.field.as_str(), field.input.as_str())).collect();
-        assert_eq!(inputs, vec![("real", format_shader_float(1.5).as_str()), ("vector", transform_vector_text([1.0, 0.25, 0.5]).as_str())]);
+        // Every digit of the shader's, not the four decimals it is shown with.
+        assert_eq!(inputs, vec![("real", "1.5"), ("vector", "1.0, 0.25, 0.5")]);
     }
 
     /// The grid's reference edits carry the extension the reference parser
@@ -938,7 +1041,7 @@ mod tests {
         )
         .unwrap();
         crate::core::document::apply::add_block_element(&mut tag, PARAMETERS).unwrap();
-        let model = build_material_tag_editor_model(&tag, u32::from_be_bytes(*b"mat "), None, &mut H2TemplateCache::default())
+        let model = build_material_tag_editor_model(&tag, u32::from_be_bytes(*b"mat "), None, &mut H2TemplateCache::default(), None)
             .unwrap();
         assert!(model.unused_parameters.is_empty());
         assert!(model.sections.iter().any(|section| section.title == "SAVED PARAMETERS"));
@@ -960,13 +1063,33 @@ mod tests {
         assert!(is_unused_override(&declared, &[other], 0), "an undeclared name is unused");
     }
 
+    /// The material's settings keep their schema markup: `sort layer*` is
+    /// read-only, `flags!` and `render flags!` are for expert mode. The tag's
+    /// layout has bare names, so without the definition's docs none of it
+    /// is known.
+    #[test]
+    fn material_properties_keep_their_markup() {
+        let tag = blam_tags::TagFile::new(crate::app::loose_fixture::definition("halo4_mcc", "material")).unwrap();
+        let (bare, nothing_hidden) = property_rows(&tag.root(), None);
+        assert!(bare.iter().any(|row| row.label == "sort layer" && row.edit.is_some()));
+        assert!(nothing_hidden.is_empty());
+        let docs = crate::app::help::build_def_docs(&locate_definitions_root(), GameId::Halo4, "material");
+        let (rows, expert_only) = property_rows(&tag.root(), Some(&docs));
+        let row = |label: &str| rows.iter().find(|row| row.label == label).unwrap_or_else(|| panic!("no {label} row"));
+        assert!(row("sort layer").edit.is_none(), "read-only");
+        assert!(row("flags").edit.is_some());
+        assert!(expert_only.iter().any(|label| label == "flags"), "{expert_only:?}");
+        assert!(expert_only.iter().any(|label| label == "render flags"), "{expert_only:?}");
+        assert!(!expert_only.iter().any(|label| label == "sort layer"));
+    }
+
     /// A material flags row carries the stored mask, unnamed bits included,
     /// so clicking a named flag keeps them.
     #[test]
     fn a_material_flags_row_keeps_bits_the_schema_does_not_name() {
         let mut tag = blam_tags::TagFile::new(crate::app::loose_fixture::definition("halo4_mcc", "material")).unwrap();
         crate::core::document::apply::apply_field_edit(&mut tag, "flags", "129").unwrap();
-        let rows = property_rows(&tag.root());
+        let (rows, _) = property_rows(&tag.root(), None);
         let edit = rows
             .iter()
             .filter_map(|row| row.edit.as_ref())

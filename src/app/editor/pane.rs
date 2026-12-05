@@ -26,7 +26,7 @@ pub(in crate::app) struct PaneInputs<'a> {
     pub(in crate::app) find: &'a FindDialogState,
     pub(in crate::app) field_nav: Option<&'a FieldNav>,
     pub(in crate::app) audio: &'a audio::AudioState,
-    pub(in crate::app) def_docs: Option<Rc<DefDocs>>,
+    pub(in crate::app) def_docs: Option<std::sync::Arc<DefDocs>>,
     pub(in crate::app) ce_sound: Option<Arc<crate::core::source::ce_audio::CeSoundBinding>>,
     /// Drawn by a Model Preview's Material Editor, for the preview of this
     /// tag: the colour and function pickers it opens show live there.
@@ -666,7 +666,7 @@ pub(in crate::app) fn draw_tag_body(
         let open_render_methods = cx.model.kits[kit_index]
             .parsed_tags
             .values()
-            .filter(|open| crate::app::kits::is_render_method_group(open.tag.header.group_tag, game))
+            .filter(|open| crate::app::kits::is_shader_grid_template_group(open.tag.header.group_tag, game))
             .fold(0u64, |sum, open| {
                 sum.wrapping_add(open.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ open.dirty.revision())
             });
@@ -883,7 +883,7 @@ pub(in crate::app) fn draw_tag_body(
     })));
     // Last, with the view free again: a model's Material Editor, in the room
     // its sidebar left, which draws its shader with this same function.
-    draw_material_editor_section(cx, ui, kit_index, entry, scope, window_inputs, view, editor);
+    draw_material_editor_section(cx, ui, kit_index, entry, scope, &window_inputs, view, editor);
 }
 
 /// Whether the focused widget is one of this pane's own (a field being

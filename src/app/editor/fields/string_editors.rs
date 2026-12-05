@@ -571,6 +571,7 @@ mod tests {
         let entry = source.entry_for_key(&key).expect("the tag's entry").clone();
         let definitions_root = locate_definitions_root();
         let mut menu = None;
+        let mut caption = String::new();
         let output = crate::app::run_ui_test(&egui::Context::default(), egui::RawInput::default(), |ui| {
             let mut sinks = EditSinks::default();
             let mut edit = FieldEditContext::read_only(&mut sinks, "test", &key);
@@ -587,15 +588,20 @@ mod tests {
             let meta = field_display_meta(path.rsplit('/').next().unwrap());
             draw_string_editor_row(ui, &meta, &value, "string id", 0, path, &mut edit, &editors, &editor);
             menu = Some(menu_for(&edit, &editors, &editor, path, false));
+            caption = string_picker::caption(&editor, editors.caption(&editor));
         });
         // Type labels follow picker controls, like tag-reference rows.
         let rendered: Vec<_> = output.shapes.iter().filter_map(|clipped| {
             if let egui::Shape::Text(text) = &clipped.shape { Some((text.galley.text(), text.pos.x, text.galley.size().x)) } else { None }
         }).collect();
         let type_x = rendered.iter().find(|(text, _, _)| *text == "string id").unwrap().1;
-        if let Some((_, x, width)) = rendered.iter().find(|(text, _, _)| *text == "Materials") {
-            assert!(*x + *width <= type_x, "picker must precede type label");
-        }
+        // Every field's picker, by the caption its row gives it: checked only
+        // for "Materials", the variant and location fields went unchecked.
+        let (_, x, width) = rendered
+            .iter()
+            .find(|(text, _, _)| *text == caption)
+            .unwrap_or_else(|| panic!("no {caption:?} picker in {rendered:?}"));
+        assert!(*x + *width <= type_x, "picker must precede type label");
         let mut texts = Vec::new();
         let mut pink = false;
         for clipped in &output.shapes {

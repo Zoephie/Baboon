@@ -171,7 +171,7 @@ impl ColorPopupWindow {
         match draft {
             // A function editor's own colour: its draft, not the tag's.
             Some((ColorPopupResult::FunctionDraftColor { target, argb }, _)) => {
-                cx.send(EditorCommand::FunctionDraftColorPreview { target, argb: Some(argb) });
+                cx.send(EditorCommand::FunctionDraftColorPreview { target, argb: Some(argb), draft_id: live.draft_id });
             }
             Some((result, _)) => {
                 let Some((tag_key, _, ops)) = color_result_ops(result) else { return };
@@ -188,7 +188,11 @@ impl ColorPopupWindow {
             // one colour picker is open at a time, so a function editor's
             // tentative colour can only have been this one's.
             None => {
-                cx.send(EditorCommand::FunctionDraftColorPreview { target: FunctionDraftColorTarget::Logical(0), argb: None });
+                cx.send(EditorCommand::FunctionDraftColorPreview {
+                    target: FunctionDraftColorTarget::Logical(0),
+                    argb: None,
+                    draft_id: live.draft_id,
+                });
                 cx.send(EditorCommand::DraftPreview {
                     kit: self.kit,
                     preview: live.preview.clone(),
@@ -379,6 +383,8 @@ pub(in crate::app) enum EditorCommand {
     FunctionDraftColorPreview {
         target: FunctionDraftColorTarget,
         argb: Option<u32>,
+        /// The live picker's own id ([`LivePreviewTarget::draft_id`]).
+        draft_id: u64,
     },
     /// What a picker the Material Editor opened would write now, for its
     /// preview to draw (`None`: nothing, as it closed or matches the tag).
@@ -526,13 +532,13 @@ impl Baboon {
                     self.dialogs.close::<ColorPopupWindow>();
                 }
             }
-            EditorCommand::FunctionDraftColorPreview { target, argb } => {
+            EditorCommand::FunctionDraftColorPreview { target, argb, draft_id } => {
                 if let Some(popup) = self
                     .dialogs
                     .get_mut::<FunctionPopupWindow>()
                     .and_then(|window| window.popup.as_mut())
                 {
-                    popup.set_tentative_color(argb.map(|argb| (target, argb)));
+                    popup.set_tentative_color_from(draft_id, argb.map(|argb| (target, argb)));
                 }
             }
             EditorCommand::DraftPreview { kit, preview, draft_id, tag_key, opened_at, ops } => {

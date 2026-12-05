@@ -512,7 +512,6 @@ fn foundation_value_text_box(
         };
         // A frame of our own, so egui doesn't draw a different one for a buffer
         // it can't change; egui ignores `.margin()` once a frame is given.
-        let showing_placeholder = string_id_placeholder && text.as_str().is_empty();
         let mut edit = crate::app::ui_kit::singleline_text_edit(text)
             .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                 left: left_padding as i8,
@@ -525,14 +524,9 @@ fn foundation_value_text_box(
             .vertical_align(egui::Align::Center)
             .clip_text(true)
             .layouter(&mut layouter);
-        if string_id_placeholder { edit = edit.hint_text(placeholder_text("NONE")); }
         if let Some(id) = id {
             edit = edit.id(id);
         }
-        // egui forces hint text to the UI's weak-text colour, so scope that colour
-        // to this input to keep NONE at exactly half the normal text opacity.
-        let previous_weak = ui.visuals().weak_text_color;
-        if showing_placeholder { ui.visuals_mut().weak_text_color = Some(text_dark().gamma_multiply(0.5)); }
         let response = match show {
             // Laid out as `put` lays out a widget.
             Some(show) => {
@@ -542,7 +536,20 @@ fn foundation_value_text_box(
             }
             None => ui.put(rect, edit),
         };
-        if showing_placeholder { ui.visuals_mut().weak_text_color = previous_weak; }
+        // NONE is painted here rather than as egui's hint: egui draws a hint in
+        // the UI's weak-text colour, and setting that for one box copied the
+        // whole style, every frame, for every unset string id on screen.
+        // Read again: a box typed into this frame is no longer empty.
+        if string_id_placeholder && text.as_str().is_empty() {
+            let hint = placeholder_text("NONE");
+            ui.painter().with_clip_rect(rect.shrink(1.0)).text(
+                egui::pos2(rect.left() + left_padding, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                hint.text(),
+                font_id.clone(),
+                text_dark().gamma_multiply(0.5),
+            );
+        }
         let appearance = input_appearance(ui, state, read_only, response.has_focus());
         ui.painter().rect_stroke(rect, corners, appearance.stroke, egui::StrokeKind::Inside);
         if let Some(status) = status {

@@ -12,7 +12,7 @@ use player::{PlayerDeck, deck_id, random_other};
 pub(in crate::app) use mini_player::{draw_sound_mini_player, sound_player_drawing, sound_player_drawn};
 #[cfg(test)]
 pub(super) use player::clip_selection_id;
-pub(in crate::app) use player::forget_closed_players;
+pub(in crate::app) use player::{forget_closed_players, forget_unplayable_previews};
 use player::*;
 use std::fmt::Write as _;
 
@@ -194,7 +194,8 @@ pub(super) struct SoundPermRow {
     pub(super) kind: RowKind,
     pub(super) gain_db: Option<f32>,
     pub(super) skip_fraction: Option<f32>,
-    /// Length of the permutation's own samples (`InlinePermutation` only).
+    /// Length of the permutation's samples (`InlinePermutation` only), with
+    /// the Halo CE pieces chained after it, which play as part of it.
     pub(super) inline_bytes: usize,
 }
 
@@ -224,17 +225,10 @@ pub(super) fn inline_permutation_chain(
     };
     let mut bytes = samples(perm_index)?;
     let mut offsets = vec![0];
-    if actual_permutation_count(&pitch_range) > 0 {
-        let mut seen = std::collections::HashSet::from([perm_index]);
-        let mut current = perm_index;
-        while let Some(next) = next_permutation(&permutations, current)
-            && seen.insert(next)
-        {
-            let Some(piece) = samples(next) else { break };
-            offsets.push(bytes.len());
-            bytes.extend_from_slice(&piece);
-            current = next;
-        }
+    for next in chained_pieces(&pitch_range, &permutations, perm_index) {
+        let Some(piece) = samples(next) else { break };
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(&piece);
     }
     if offsets.len() == 1 {
         offsets.clear();
@@ -248,6 +242,32 @@ fn actual_permutation_count(pitch_range: &TagStruct) -> usize {
     find_full_field_name(pitch_range, "actual permutation count")
         .and_then(|full| pitch_range.read_int_any(full))
         .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(0)
+}
+
+/// The pieces chained after permutation `perm_index`, in order, each once;
+/// none where the pitch range chains nothing. A piece with no samples ends
+/// the chain where it is read.
+fn chained_pieces(pitch_range: &TagStruct, permutations: &TagBlock, perm_index: usize) -> Vec<usize> {
+    let mut pieces = Vec::new();
+    if actual_permutation_count(pitch_range) > 0 {
+        let mut seen = std::collections::HashSet::from([perm_index]);
+        let mut current = perm_index;
+        while let Some(next) = next_permutation(permutations, current)
+            && seen.insert(next)
+        {
+            pieces.push(next);
+            current = next;
+        }
+    }
+    pieces
+}
+
+/// The length of a permutation's own samples; 0 without any.
+fn permutation_samples_len(permutations: &TagBlock, index: usize) -> usize {
+    permutations
+        .element(index)
+        .and_then(|perm| perm.field(find_full_field_name(&perm, "samples")?)?.as_data().map(<[u8]>::len))
         .unwrap_or(0)
 }
 
@@ -963,6 +983,18 @@ pub(super) fn sound_permutation_rows_for_game(
             if never_bank && inline_bytes == 0 && h2.is_none() {
                 continue;
             }
+            // The length the row shows is the whole chain's, as play,
+            // preview and extraction join it, not the head piece's alone.
+            let inline_bytes = if !bank_backed && h2.is_none() && inline_bytes > 0 {
+                inline_bytes
+                    + chained_pieces(&pitch_range, &permutations, perm_index)
+                        .into_iter()
+                        .map(|piece| permutation_samples_len(&permutations, piece))
+                        .take_while(|&len| len > 0)
+                        .sum::<usize>()
+            } else {
+                inline_bytes
+            };
             let kind = if bank_backed {
                 RowKind::Bank
             } else if inline_bytes > 0 {
@@ -1256,10 +1288,10 @@ pub(super) fn is_default_pitch_range(name: &str) -> bool {
 
 /// Whether the tag has more than one distinct pitch range (drives subfoldering).
 pub(super) fn rows_span_multiple_pitch_ranges(rows: &[SoundPermRow]) -> bool {
-    let mut names: Vec<&str> = rows.iter().map(|row| row.pitch_range.as_str()).collect();
-    names.sort_unstable();
-    names.dedup();
-    names.len() > 1
+    // Counted by range, not by name: the FMOD subsound id takes the folder
+    // when the tag has more than one pitch range, and two ranges may share a
+    // name (or both be unnamed).
+    rows.first().is_some_and(|first| rows.iter().any(|row| row.pr_index != first.pr_index))
 }
 
 /// The `[<pitch range>/]<permutation>.<ext>` path (relative to the tag's data
@@ -4632,6 +4664,25 @@ mod tests {
         assert_eq!(rows.len(), 401);
     }
 
+    /// Two pitch ranges are two, whatever their names: the subsound id's
+    /// folder follows the range count, and same-named ranges hid it.
+    #[test]
+    fn pitch_ranges_are_counted_by_range_not_by_name() {
+        let row = |pr_index: usize| SoundPermRow {
+            pitch_range: "default".to_owned(),
+            name: format!("perm_{pr_index}"),
+            pr_index,
+            perm_index: 0,
+            kind: RowKind::Bank,
+            gain_db: None,
+            skip_fraction: None,
+            inline_bytes: 0,
+        };
+        assert!(rows_span_multiple_pitch_ranges(&[row(0), row(1)]));
+        assert!(!rows_span_multiple_pitch_ranges(&[row(0), row(0)]));
+        assert!(!rows_span_multiple_pitch_ranges(&[]));
+    }
+
     /// Every permutation of an inline CE sound is a row that plays its own
     /// samples, in tag order, at the tag's format.
     #[test]
@@ -5218,6 +5269,11 @@ mod tests {
         };
         let pcm = super::audio::decode_inline_chunked(codec, &bytes, &offsets, channels, sample_rate).unwrap();
         assert_eq!(pcm.frame_count(), 3 * SAMPLE_RATE, "all three pieces play");
+        // The length shown is the whole chain's, not the head piece's.
+        assert_eq!(rows[0].inline_bytes, 3 * piece);
+        let source = RowSource { h2: None, language: None, sound_rel: None, multi_pr: false };
+        let (duration, _) = row_duration(&rows[0], source);
+        assert!(duration.is_some_and(|secs| (secs - 3.0).abs() < 1e-6), "{duration:?}");
     }
 
     /// Halo CE's own chained music: `anfast.sound` is one track in 18 pieces,

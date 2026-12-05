@@ -906,10 +906,14 @@ fn draw_foundation_data_row(
     let (shown, crlf) = decoded_data_text(ui, id, edit.document_revision, bytes, definition);
     let draft = edit.buffers.draft_mut(&buffer_key, &shown);
     // The bytes the box's text is stored as, with the line ends it was read
-    // with.
-    let stored_bytes = move |text: &str| {
+    // with. A character the field's code page has no byte for is refused, as
+    // too long a text is: written, it would turn into `?` without a word.
+    let stored_bytes = move |text: &str| -> Result<Vec<u8>, String> {
+        if let Some(c) = blam_tags::data_text::first_unstorable_char(text) {
+            return Err(format!("\u{201C}{c}\u{201D} cannot be stored in this field"));
+        }
         let text = if crlf { text.replace('\n', "\r\n") } else { text.to_owned() };
-        blam_tags::data_text::data_from_text(&text, definition)
+        blam_tags::data_text::data_from_text(&text, definition).map_err(|too_long| too_long.to_string())
     };
     let data_edit = |path: &str, bytes: Vec<u8>| {
         field_edit_ops(path, &crate::core::document::value::encode_hex(&bytes))
@@ -1029,14 +1033,14 @@ fn draw_foundation_data_row(
     let owned_path = path.to_owned();
     draft.keep_commit(|| {
         DraftCommit::new(tag_key, vec![buffer_key.clone()], move |texts| {
-            let bytes = stored_bytes(texts[0]).map_err(|too_long| too_long.to_string())?;
+            let bytes = stored_bytes(texts[0])?;
             Ok(data_edit(&owned_path, bytes))
         })
     });
-    if let Err(too_long) = &encoded {
+    if let Err(error) = &encoded {
         ui.horizontal(|ui| {
             ui.add_space(if stacked_field_row(ui) { FOUNDATION_LABEL_INSET } else { FOUNDATION_LABEL_WIDTH + ui.spacing().item_spacing.x });
-            ui.label(RichText::new(too_long.to_string()).color(invalid_value_text()).small());
+            ui.label(RichText::new(error.as_str()).color(invalid_value_text()).small());
         });
     }
 }
@@ -2200,6 +2204,20 @@ mod tests {
         let (edits, texts) = data_row_frames(b"\0", true, &frames);
         assert!(edits.iter().all(Vec::is_empty), "an oversized edit committed");
         assert!(texts.iter().any(|t| t.contains("at most 262140")), "{texts:?}");
+    }
+
+    /// A character the field's code page cannot hold is refused with a word,
+    /// not written as `?`.
+    #[test]
+    fn text_data_with_a_character_it_cannot_store_is_refused() {
+        let frames = [
+            (true, vec![]),
+            (true, vec![egui::Event::Paste("a \u{2192} b".to_owned())]),
+            (false, vec![]),
+        ];
+        let (edits, texts) = data_row_frames(b"\0", true, &frames);
+        assert!(edits.iter().all(Vec::is_empty), "an unstorable character committed");
+        assert!(texts.iter().any(|t| t.contains("cannot be stored")), "{texts:?}");
     }
 
     /// How the field typed into is marked, and whether expert mode is on.

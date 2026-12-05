@@ -528,7 +528,13 @@ impl InlineEditSession {
         color: Option<MaterialColorPopup>,
         edit: &mut FieldEditContext<'_>,
     ) {
-        let dragging = ui.input(|input| input.pointer.primary_down());
+        // A drag of this editor's: the button held after a press inside it. The
+        // button held anywhere (a scrollbar dragged past the row) kept every row
+        // it passed marked busy, so each was built in full until the release.
+        let area = ui.min_rect();
+        let dragging = ui.input(|input| {
+            input.pointer.primary_down() && input.pointer.press_origin().is_some_and(|origin| area.contains(origin))
+        });
         if let Some(row) = ui.data(|data| data.get_temp::<egui::Id>(egui::Id::unique("drawing_function_row"))) {
             ui.data_mut(|data| data.insert_temp(row.with("gesture_active"), dragging));
         }

@@ -324,6 +324,62 @@ mod tests {
         assert!(popup.tentative_color.is_none(), "picking ends the tentative colour");
     }
 
+    /// A live function editor's shown colour goes with the picker that
+    /// showed it: replaced by another picker before it could say so, it
+    /// would leave the preview drawing a colour OK never writes.
+    #[test]
+    fn a_replaced_pickers_tentative_colour_goes() {
+        use crate::app::editor::{ColorPopupWindow, LivePreviewTarget, MaterialColorPopup};
+        let mut function = TagFunction::parse(&decode_hex(&constant_function_hex(0.0)).unwrap())
+            .expect("constant function should parse");
+        let blob = function.as_blob_mut().unwrap();
+        blob.set_color_graph_type(ColorGraphType::TwoColor);
+        blob.set_color(3, 0x0044_5566);
+        let paths = FunctionEditPaths {
+            data: FunctionDataStorage::DataField("parameters[0]/animated parameters[0]/function/data".to_owned()),
+            parameter_type: "parameters[0]/animated parameters[0]/type".to_owned(),
+            input_name: "parameters[0]/animated parameters[0]/input name".to_owned(),
+            range_name: "parameters[0]/animated parameters[0]/range name".to_owned(),
+            time_period: "parameters[0]/animated parameters[0]/time period".to_owned(),
+            block_path: "parameters[0]/animated parameters".to_owned(),
+            block_index: 0,
+        };
+        let popup = FunctionPopup::new(
+            "tag".to_owned(),
+            "function".to_owned(),
+            FunctionView::from_function(function).with_edit(paths),
+            true,
+        );
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        app.dialogs.open(FunctionPopupWindow {
+            popup: Some(popup),
+            kit,
+            opened_at: None,
+            live: Some(LivePreviewTarget::new("preview")),
+        });
+        let ctx = egui::Context::default();
+        let first = LivePreviewTarget::new("preview");
+        app.commands.send(EditorCommand::FunctionDraftColorPreview {
+            target: FunctionDraftColorTarget::Logical(1),
+            argb: Some(0x00AA_BBCC),
+            draft_id: first.draft_id,
+        });
+        app.apply_commands(&ctx);
+        let popup = |app: &Baboon| app.dialogs.get::<FunctionPopupWindow>().and_then(|w| w.popup.as_ref()).map(|p| (p.batch(true).is_some(), p.tentative_from));
+        assert_eq!(popup(&app), Some((true, Some(first.draft_id))), "shown while its picker is open");
+
+        // Another picker takes the first one's place.
+        app.dialogs.open(ColorPopupWindow {
+            popup: Some(MaterialColorPopup::new("Other", 1.0, 1.0, 1.0, 1.0)),
+            kit,
+            opened_at: None,
+            live: Some(LivePreviewTarget::new("preview")),
+        });
+        app.maybe_request_material_resolve(0, "preview", &ctx);
+        assert_eq!(popup(&app), Some((false, None)), "the preview's batch is OK's again");
+    }
+
     /// The picker a function popup opens is a dialog of its own; the color it
     /// chooses comes back as a command, and lands in the open popup's draft.
     #[test]
@@ -489,6 +545,10 @@ pub(in crate::app) struct FunctionPopup {
     /// A colour its own colour picker is showing, not yet picked: drawn by
     /// the Material Editor's live preview, never written.
     pub(super) tentative_color: Option<(FunctionDraftColorTarget, u32)>,
+    /// The live colour picker showing [`Self::tentative_color`], by its
+    /// `draft_id`: a picker another replaced never says it stopped, so the
+    /// colour is dropped once no picker of that id is open.
+    pub(in crate::app) tentative_from: Option<u64>,
 }
 
 impl FunctionPopup {
@@ -532,6 +592,7 @@ impl FunctionPopup {
             selected_point: 0,
             selected_graph: 0,
             tentative_color: None,
+            tentative_from: None,
         }
     }
 
@@ -563,6 +624,13 @@ impl FunctionPopup {
     /// stop showing one.
     pub(in crate::app) fn set_tentative_color(&mut self, color: Option<(FunctionDraftColorTarget, u32)>) {
         self.tentative_color = color;
+        self.tentative_from = None;
+    }
+
+    /// As [`Self::set_tentative_color`], shown by the live picker `draft_id`.
+    pub(in crate::app) fn set_tentative_color_from(&mut self, draft_id: u64, color: Option<(FunctionDraftColorTarget, u32)>) {
+        self.tentative_from = color.is_some().then_some(draft_id);
+        self.tentative_color = color;
     }
 
     pub(in crate::app) fn apply_draft_color(
@@ -578,6 +646,7 @@ impl FunctionPopup {
             self.history.observe(&self.view, false);
         }
         self.tentative_color = None;
+        self.tentative_from = None;
     }
 }
 

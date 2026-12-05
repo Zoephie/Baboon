@@ -255,6 +255,7 @@ pub(in crate::app) fn new_shader_function_target(
         parameter_name: parameter_name.to_owned(),
         parameter_type_index,
         output_type_index,
+        seed: Vec::new(),
     }
 }
 
@@ -297,10 +298,13 @@ pub(in crate::app) fn shader_function_action(
             parameter_name,
             parameter_type_index,
             output_type_index,
+            seed,
         } => ShaderContextAction::ParameterOp(ShaderParamOp {
             parameters_block_path: parameters_block_path.clone(),
             parameter_name: parameter_name.clone(),
-            initial_fields: vec![shader_parameter_type_initial_field(*parameter_type_index)],
+            initial_fields: std::iter::once(shader_parameter_type_initial_field(*parameter_type_index))
+                .chain(seed.iter().cloned())
+                .collect(),
             animated_parameters: vec![ShaderParamInitialAnimated {
                 output_type_index: *output_type_index,
                 initial_function_hex,
@@ -479,16 +483,16 @@ mod tests {
     /// Ignored by default — it needs a loose Halo 3 tag tree.
     ///
     /// Run with:
-    ///   H3_TAGS=~/Halo/halo3_mcc/tags \
+    ///   BLAM_TEST_H3EK=~/Halo/halo3_mcc/tags \
     ///     cargo test structural_shader_references -- --ignored --nocapture
     #[test]
-    #[ignore = "requires a loose Halo 3 tag tree; set H3_TAGS"]
+    #[ignore = "requires a loose Halo 3 tag tree; set BLAM_TEST_H3EK"]
     fn structural_shader_references_resolve_to_editable_reference_fields() {
-        let Ok(root) = std::env::var("H3_TAGS") else {
-            eprintln!("skipping: set H3_TAGS to a loose Halo 3 tags directory");
+        let root = crate::core::test_kits::h3ek_tags();
+        if !root.is_dir() {
+            eprintln!("skipping: set BLAM_TEST_H3EK to a Halo 3 kit's tags ({})", root.display());
             return;
-        };
-        let root = std::path::PathBuf::from(root);
+        }
         let source = crate::core::source::TagSource::LooseFolder {
             root: root.clone(),
             game: Some(GameId::Halo3),
@@ -500,7 +504,7 @@ mod tests {
         let mut rmdf_cache = std::collections::HashMap::new();
         let mut rmop_cache = std::collections::HashMap::new();
         let mut checked = 0usize;
-        for entry in walkdir_shaders(&root).into_iter().take(400) {
+        for entry in walkdir_shaders(&root) {
             let Ok(tag) = blam_tags::TagFile::read(&entry) else {
                 continue;
             };
@@ -573,6 +577,8 @@ mod tests {
         println!("checked {checked} shader(s)");
     }
 
+    /// Up to 401 `.shader` files under `root`: enough to cover the kit's
+    /// kinds without reading every one.
     fn walkdir_shaders(root: &std::path::Path) -> Vec<std::path::PathBuf> {
         let mut out = Vec::new();
         let mut stack = vec![root.to_path_buf()];
@@ -602,16 +608,16 @@ mod tests {
     /// Ignored by default — it needs a loose Halo 3 tag tree.
     ///
     /// Run with:
-    ///   H3_TAGS=~/Halo/halo3_mcc/tags \
+    ///   BLAM_TEST_H3EK=~/Halo/halo3_mcc/tags \
     ///     cargo test committing_a_structural_reference -- --ignored --nocapture
     #[test]
-    #[ignore = "requires a loose Halo 3 tag tree; set H3_TAGS"]
+    #[ignore = "requires a loose Halo 3 tag tree; set BLAM_TEST_H3EK"]
     fn committing_a_structural_reference_rewrites_the_tag() {
-        let Ok(root) = std::env::var("H3_TAGS") else {
-            eprintln!("skipping: set H3_TAGS to a loose Halo 3 tags directory");
+        let root = crate::core::test_kits::h3ek_tags();
+        if !root.is_dir() {
+            eprintln!("skipping: set BLAM_TEST_H3EK to a Halo 3 kit's tags ({})", root.display());
             return;
-        };
-        let root = std::path::PathBuf::from(root);
+        }
         let source = crate::core::source::TagSource::LooseFolder {
             root: root.clone(),
             game: Some(GameId::Halo3),
@@ -620,7 +626,7 @@ mod tests {
         let mut rmdf_cache = std::collections::HashMap::new();
         let mut rmop_cache = std::collections::HashMap::new();
 
-        for entry in walkdir_shaders(&root).into_iter().take(400) {
+        for entry in walkdir_shaders(&root) {
             let Ok(mut tag) = blam_tags::TagFile::read(&entry) else {
                 continue;
             };

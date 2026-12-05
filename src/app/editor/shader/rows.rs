@@ -382,6 +382,34 @@ const BITMAP_FLAG_ADDRESS_Y: i16 = 0x08;
 /// apply (blam-tags `render_method::bake`, bit 4). Without it the field is
 /// written and ignored.
 const BITMAP_FLAG_EXTERN: i16 = 0x10;
+/// The bit of `bitmap flags` that lets the parameter's own `bitmap sharpen
+/// mode` apply (blam-tags `render_method::reference`, `FLAG_SHARPEN`). The
+/// field exists from ODST on, and has no enum: its value is shown as an index.
+const BITMAP_FLAG_SHARPEN: i16 = 0x20;
+/// The same bit in Halo 3, which has no sharpen mode: there it lets the
+/// parameter's own `bitmap comparison function` apply (blam-tags
+/// `render_method::bake`, `FLAG_COMPARISON`). Which one a tag has is told by
+/// its layout.
+const BITMAP_FLAG_COMPARISON: i16 = 0x20;
+
+/// The comparison functions by stored index, named as the engine names them.
+fn bitmap_comparison_option_labels() -> Vec<String> {
+    use blam_tags::render_method::BitmapComparisonFunction;
+    (0..)
+        .map_while(BitmapComparisonFunction::from_index)
+        .map(|function| <&'static str>::from(function).to_owned())
+        .collect()
+}
+
+/// Whether the shader's `parameters` elements have a field named `field`.
+/// Not every game's has every sampler field (Halo 3 has no sharpen mode), and
+/// the block's definition says so even while it has no elements.
+fn shader_parameters_have_field(tag: &TagFile, edit_prefix: &str, field: &str) -> bool {
+    tag.root()
+        .field_path(&append_field_path(edit_prefix, "parameters"))
+        .and_then(|parameters| parameters.as_block())
+        .is_some_and(|block| block.definition().struct_definition().fields().any(|def| def.name() == field))
+}
 
 /// The "extern mode" menu item of the bitmap parameter at `pidx`, whose
 /// `bitmap flags` hold `current_flags`. Turning it on or off sets or clears
@@ -430,6 +458,16 @@ pub(in crate::app) const BITMAP_SAMPLER_OVERRIDES: &[BitmapSamplerOverride] = &[
         field: "bitmap filter mode",
         flag_bit: BITMAP_FLAG_FILTER,
     },
+    BitmapSamplerOverride {
+        menu_label: "sharpen mode",
+        field: "bitmap sharpen mode",
+        flag_bit: BITMAP_FLAG_SHARPEN,
+    },
+    BitmapSamplerOverride {
+        menu_label: "comparison function",
+        field: "bitmap comparison function",
+        flag_bit: BITMAP_FLAG_COMPARISON,
+    },
 ];
 
 /// The edit that gives a bitmap parameter its own `sampler` field at `value`:
@@ -476,14 +514,16 @@ pub(in crate::app) fn sampler_override_action(
 /// override through `bitmap flags`.
 pub(in crate::app) fn bitmap_sampler_override(part: blam_tags::render_method::LockedPart) -> Option<&'static BitmapSamplerOverride> {
     use blam_tags::render_method::LockedPart;
-    let flag = match part {
-        LockedPart::FilterMode => BITMAP_FLAG_FILTER,
-        LockedPart::AddressMode => BITMAP_FLAG_ADDRESS,
-        LockedPart::AddressModeX => BITMAP_FLAG_ADDRESS_X,
-        LockedPart::AddressModeY => BITMAP_FLAG_ADDRESS_Y,
+    // By field: sharpen mode and Halo 3's comparison function share a bit.
+    let field = match part {
+        LockedPart::FilterMode => "bitmap filter mode",
+        LockedPart::AddressMode => "bitmap address mode",
+        LockedPart::AddressModeX => "bitmap address mode x",
+        LockedPart::AddressModeY => "bitmap address mode y",
+        LockedPart::SharpenMode => "bitmap sharpen mode",
         _ => return None,
     };
-    BITMAP_SAMPLER_OVERRIDES.iter().find(|sampler| sampler.flag_bit == flag)
+    BITMAP_SAMPLER_OVERRIDES.iter().find(|sampler| sampler.field == field)
 }
 
 pub(in crate::app) fn shader_bitmap_row(
@@ -564,13 +604,22 @@ pub(in crate::app) fn shader_bitmap_row(
         }
         let current_flags = instance.map(|inst| inst.bitmap_flags).unwrap_or(0);
         for sampler in BITMAP_SAMPLER_OVERRIDES {
+            // Bit 0x20 is sharpen mode or comparison function by game:
+            // offer the one this layout has.
+            if sampler.flag_bit == BITMAP_FLAG_SHARPEN && !shader_parameters_have_field(tag, edit_prefix, sampler.field) {
+                continue;
+            }
             // The field is a plain short: it takes the mode's index. Its name
             // ("trilinear") does not parse as one.
             // An inactive short may be untouched zero backing, not an authored
-            // mode. Start an enabled override from the template's own index.
-            let initial_index = if sampler.flag_bit == BITMAP_FLAG_FILTER {
-                parameter.default_filter_mode_index
-            } else { parameter.default_address_mode_index };
+            // mode. Start an enabled override from the template's own index;
+            // an option has no default sharpen mode, so that one starts at 0.
+            let initial_index = match sampler.field {
+                "bitmap filter mode" => parameter.default_filter_mode_index,
+                "bitmap comparison function" => parameter.default_comparison_function.get() as i16,
+                "bitmap sharpen mode" => 0,
+                _ => parameter.default_address_mode_index,
+            };
             let initial_value = initial_index.to_string();
             if let Some(pidx) = param_index {
                 let flag_path =
@@ -759,6 +808,44 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
                 "bitmap address mode y",
             ));
         }
+        // The element's `real` is the bitmap's image index (tool's bake takes
+        // it as the bitmap index unless a frame index function replaces it).
+        // Shown where the shader sets one; 0 is the first image.
+        if instance.real_parameter != 0.0 {
+            let current = format_shader_float(instance.real_parameter);
+            let mut row = shader_plain_value_row(format!("{name}_image_index"), "0".to_owned(), current.clone(), None);
+            row.is_overridden = param_index.is_some();
+            row.edit = shader_param_field_path(edit_prefix, param_index, "real").map(|path| ShaderRowEdit {
+                path,
+                current,
+                kind: ShaderRowEditKind::Int,
+            });
+            rows.push(row);
+        }
+        if flags & BITMAP_FLAG_COMPARISON != 0 && shader_parameters_have_field(tag, edit_prefix, "bitmap comparison function") {
+            rows.push(shader_sampler_enum_row(
+                format!("{name}_comparison_function"),
+                parameter.default_comparison_function.get() as i16,
+                shader_sampler_raw_index(tag, edit_prefix, param_index, "bitmap comparison function")
+                    .unwrap_or(instance.bitmap_comparison_function as i16),
+                bitmap_comparison_option_labels(),
+                edit_prefix,
+                param_index,
+                "bitmap comparison function",
+            ));
+        }
+        if flags & BITMAP_FLAG_SHARPEN != 0 && shader_parameters_have_field(tag, edit_prefix, "bitmap sharpen mode") {
+            let current = shader_sampler_raw_index(tag, edit_prefix, param_index, "bitmap sharpen mode")
+                .unwrap_or(instance.bitmap_sharpen_mode);
+            let mut row = shader_plain_value_row(format!("{name}_sharpen_mode"), "0".to_owned(), current.to_string(), None);
+            row.is_overridden = param_index.is_some();
+            row.edit = shader_param_field_path(edit_prefix, param_index, "bitmap sharpen mode").map(|path| ShaderRowEdit {
+                path,
+                current: current.to_string(),
+                kind: ShaderRowEditKind::Int,
+            });
+            rows.push(row);
+        }
         // The authored short, for two reasons. `RenderMethodBitmapExternMode` has
         // no discriminants, so `TextureCamera as i16` is 0 where the tag says 1: a
         // shader asking for the texture camera read back as the first label. And
@@ -818,7 +905,7 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
                 };
                 rows.push(ShaderGridRow {
                     label,
-                    default_cell: Some(shader_default_value_cell(bitmap_transform_default(kind))),
+                    default_cell: Some(shader_default_value_cell(bitmap_transform_default(kind, instance.real_parameter))),
                     value_cell: shader_value_cell(format!(
                         "value: {}",
                         format_shader_float(const_val)
@@ -851,7 +938,7 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
                 }
             } else {
                 let mut row = shader_function_grid_row(format!("{name}_{suffix}"), view);
-                row.default_cell = Some(shader_default_value_cell(bitmap_transform_default(kind)));
+                row.default_cell = Some(shader_default_value_cell(bitmap_transform_default(kind, instance.real_parameter)));
                 rows.push(row);
             }
         }
@@ -861,13 +948,17 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
 
 /// The default a bitmap transform row shows: a scale is 1, a translation or
 /// a frame index 0. Constant and curve rows share it, so both read alike.
-fn bitmap_transform_default(kind: Option<RenderMethodAnimatedParameterType>) -> String {
+/// What a bitmap transform draws with when the shader has no function for
+/// it: 1 for a scale, the element's image index (`real`, which tool's bake
+/// uses as the bitmap index) for the frame index, else 0.
+fn bitmap_transform_default(kind: Option<RenderMethodAnimatedParameterType>, image_index: f32) -> String {
     let value = match kind {
         Some(
             RenderMethodAnimatedParameterType::ScaleUniform
             | RenderMethodAnimatedParameterType::ScaleX
             | RenderMethodAnimatedParameterType::ScaleY,
         ) => 1.0,
+        Some(RenderMethodAnimatedParameterType::FrameIndex) => image_index,
         _ => 0.0,
     };
     format!("value: {}", format_shader_float(value))
@@ -981,12 +1072,13 @@ pub(in crate::app) fn shader_scalar_row(
     let edit = if !parameters_block_path.is_empty() {
         Some(ShaderRowEdit {
             path: String::new(), // sentinel — not a direct field path
-            current: format_shader_float(parameter.default_real_value),
+            current: exact_shader_float(parameter.default_real_value),
             kind: ShaderRowEditKind::CreateScalarParam {
                 parameters_block_path,
                 parameter_name: parameter.parameter_name.clone(),
                 parameter_type_index: shader_parameter_type_index(parameter),
                 field: "real",
+                seed: Vec::new(),
             },
         })
     } else {
@@ -1023,11 +1115,28 @@ pub(in crate::app) fn shader_int_row(
         Some("integer".to_owned()),
     );
     row.is_overridden = instance.is_some();
-    row.edit =
-        shader_param_field_path(edit_prefix, param_index, "int/bool").map(|path| ShaderRowEdit {
+    // With no element yet, Override Default makes one, as the real and bool
+    // rows do; without this the int was the one inherited row the grid, the
+    // only place a shader's parameters are edited, could never override.
+    row.edit = shader_param_field_path(edit_prefix, param_index, "int/bool")
+        .map(|path| ShaderRowEdit {
             path,
             current: value.to_string(),
             kind: ShaderRowEditKind::Int,
+        })
+        .or_else(|| {
+            let parameters_block_path = append_field_path(edit_prefix, "parameters");
+            (!parameters_block_path.is_empty()).then(|| ShaderRowEdit {
+                path: String::new(),
+                current: value.to_string(),
+                kind: ShaderRowEditKind::CreateScalarParam {
+                    parameters_block_path,
+                    parameter_name: parameter.parameter_name.clone(),
+                    parameter_type_index: shader_parameter_type_index(parameter),
+                    field: "int/bool",
+                    seed: Vec::new(),
+                },
+            })
         });
     row
 }
@@ -1345,20 +1454,19 @@ pub(in crate::app) fn shader_alpha_row(
                 RenderMethodAnimatedParameterType::Alpha as i32,
             )
         });
-    let current = format_shader_float(current_alpha);
     ShaderGridRow {
         label: format!("{}_alpha", parameter.parameter_name),
         default_cell: Some(shader_default_value_cell(format!(
             "value: {}",
             format_shader_float(default_alpha)
         ))),
-        value_cell: shader_value_cell(format!("value: {current}")),
+        value_cell: shader_value_cell(format!("value: {}", format_shader_float(current_alpha))),
         parameter_type: Some("alpha".to_owned()),
         is_overridden: instance.is_some(),
         function: None,
         edit: Some(ShaderRowEdit {
             path: format!("create:{}_alpha", parameter.parameter_name),
-            current,
+            current: exact_shader_float(current_alpha),
             kind: ShaderRowEditKind::CreateFunctionScalar {
                 target: create_target,
             },
@@ -1633,6 +1741,19 @@ pub(in crate::app) fn none_if_empty(value: &str) -> String {
     }
 }
 
+/// `value` as the text an override is created from: every digit it needs to
+/// read back as the same `f32`. [`format_shader_float`]'s four decimals are
+/// for showing; written back, they turned a default of 0.00004 into 0 and an
+/// alpha of 128/255 into 0.502. A whole number keeps its `.0`, as
+/// [`format_shader_float`] shows it, so the box reads the same either way.
+pub(in crate::app) fn exact_shader_float(value: f32) -> String {
+    let mut text = format!("{value}");
+    if value.is_finite() && !text.contains('.') {
+        text.push_str(".0");
+    }
+    text
+}
+
 pub(in crate::app) fn format_shader_float(value: f32) -> String {
     let mut text = format!("{value:.4}");
     while text.contains('.') && text.ends_with('0') {
@@ -1779,6 +1900,31 @@ pub(in crate::app) fn function_points_summary(points: &[(f32, f32); 4]) -> Strin
 mod tests {
     use super::*;
 
+    /// Bit 0x20 of `bitmap flags` is Halo 3's comparison function and later
+    /// games' sharpen mode: a template's sharpen lock finds the sharpen
+    /// field, and Halo 3's function is offered by the engine's names.
+    #[test]
+    fn the_shared_sampler_bit_is_told_apart_by_field() {
+        use blam_tags::render_method::LockedPart;
+        let sharpen = bitmap_sampler_override(LockedPart::SharpenMode).expect("sharpen mode is a sampler override");
+        assert_eq!(sharpen.field, "bitmap sharpen mode");
+        assert!(BITMAP_SAMPLER_OVERRIDES.iter().any(|sampler| sampler.field == "bitmap comparison function"));
+        let labels = bitmap_comparison_option_labels();
+        assert_eq!(labels.len(), 8);
+        assert_eq!((labels[0].as_str(), labels[3].as_str(), labels[7].as_str()), ("never", "less equal", "always"));
+    }
+
+    /// An override created from a row's default starts from the default
+    /// itself, not from its four-decimal display.
+    #[test]
+    fn an_override_starts_from_the_exact_default() {
+        for value in [0.00004_f32, 1_234.567_9, 128.0 / 255.0] {
+            assert_eq!(exact_shader_float(value).parse::<f32>().unwrap(), value);
+        }
+        assert_ne!(format_shader_float(128.0 / 255.0).parse::<f32>().unwrap(), 128.0 / 255.0);
+        assert_eq!((exact_shader_float(1.0), exact_shader_float(-2.0)), ("1.0".to_owned(), "-2.0".to_owned()));
+    }
+
     #[test]
     fn a_bitmap_rows_default_and_value_name_the_reference_alike() {
         assert_eq!(bitmap_reference_text(r"shaders\default_bitmaps\gray_50"), r"shaders\default_bitmaps\gray_50.bitmap");
@@ -1857,11 +2003,13 @@ mod tests {
     fn bitmap_transform_defaults_are_one_for_scales_and_zero_otherwise() {
         use RenderMethodAnimatedParameterType as Kind;
         for kind in [Kind::ScaleUniform, Kind::ScaleX, Kind::ScaleY] {
-            assert_eq!(bitmap_transform_default(Some(kind)), format!("value: {}", format_shader_float(1.0)));
+            assert_eq!(bitmap_transform_default(Some(kind), 3.0), format!("value: {}", format_shader_float(1.0)));
         }
         for kind in [Kind::TranslationX, Kind::TranslationY, Kind::FrameIndex] {
-            assert_eq!(bitmap_transform_default(Some(kind)), format!("value: {}", format_shader_float(0.0)));
+            assert_eq!(bitmap_transform_default(Some(kind), 0.0), format!("value: {}", format_shader_float(0.0)));
         }
+        // Without its function the frame index is the element's image index.
+        assert_eq!(bitmap_transform_default(Some(Kind::FrameIndex), 3.0), format!("value: {}", format_shader_float(3.0)));
     }
 
     /// The extern mode only applies with its `bitmap flags` bit: turning it

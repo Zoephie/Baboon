@@ -97,13 +97,16 @@ pub(super) fn row_reset_op(row: &ShaderGridRow) -> Option<BlockOp> {
 }
 
 /// The sampler fields of a bitmap parameter element, which each row edits on
-/// its own.
-const SAMPLER_FIELDS: [&str; 5] = [
+/// its own, and its image index (`real`, edited as an Int row only there).
+const SAMPLER_FIELDS: [&str; 8] = [
     "bitmap filter mode",
     "bitmap address mode",
     "bitmap address mode x",
     "bitmap address mode y",
     "bitmap extern RTT mode",
+    "bitmap sharpen mode",
+    "bitmap comparison function",
+    "real",
 ];
 
 /// For a sampler row, writing its default option back into that one field.
@@ -112,8 +115,12 @@ fn sampler_field_reset(row: &ShaderGridRow) -> Option<PendingFieldEdit> {
         return None;
     }
     let edit = row.edit.as_ref()?;
-    let ShaderRowEditKind::Enum(options) = &edit.kind else {
-        return None;
+    // The sharpen mode and the image index have no labels: their rows edit
+    // the number itself.
+    let options: &[String] = match &edit.kind {
+        ShaderRowEditKind::Enum(options) => options,
+        ShaderRowEditKind::Int => &[],
+        _ => return None,
     };
     let leaf = edit.path.rsplit('/').next()?;
     let leaf = leaf.split_once('#').map_or(leaf, |(name, _)| name);
@@ -126,6 +133,24 @@ fn sampler_field_reset(row: &ShaderGridRow) -> Option<PendingFieldEdit> {
         .position(|option| option == default)
         .or_else(|| default.parse::<usize>().ok())?;
     Some(PendingFieldEdit { path: edit.path.clone(), input: index.to_string() })
+}
+
+/// For a MATERIAL row the shader sets, emptying its `material name`: unset,
+/// the shader takes its template's material, or else `default_material`.
+/// The field is on the shader's root, not in a parameter element, so there
+/// is nothing to delete; without this the only way back was typing nothing.
+fn material_name_reset(row: &ShaderGridRow) -> Option<PendingFieldEdit> {
+    if !row.is_overridden {
+        return None;
+    }
+    let edit = row.edit.as_ref()?;
+    if !matches!(edit.kind, ShaderRowEditKind::StringId) {
+        return None;
+    }
+    let leaf = edit.path.rsplit('/').next()?;
+    let leaf = leaf.split_once('#').map_or(leaf, |(name, _)| name);
+    leaf.starts_with("material name")
+        .then(|| PendingFieldEdit { path: edit.path.clone(), input: String::new() })
 }
 
 pub(in crate::app) enum ShaderFunctionReset {
@@ -162,6 +187,9 @@ pub(in crate::app) fn shader_function_default_edit(
     row: &ShaderGridRow,
 ) -> Option<ShaderFunctionReset> {
     if let Some(reset) = sampler_field_reset(row) {
+        return Some(ShaderFunctionReset::Field(reset));
+    }
+    if let Some(reset) = material_name_reset(row) {
         return Some(ShaderFunctionReset::Field(reset));
     }
     if let Some(ShaderRowEdit {
@@ -294,7 +322,7 @@ fn shader_reference_group(row: &ShaderGridRow) -> Option<u32> {
     }
 }
 
-fn shader_parameter_delete_op_from_field_path(path: &str) -> Option<BlockOp> {
+pub(super) fn shader_parameter_delete_op_from_field_path(path: &str) -> Option<BlockOp> {
     // A postprocess slot is not a parameter: Halo 2's slots carry no parameter
     // index, so they are matched to template parameters by position, and
     // deleting one would shift every later slot onto its neighbour.
@@ -356,17 +384,20 @@ fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_edit: &Shade
             parameter_name,
             parameter_type_index,
             field,
+            seed,
         } => {
+            let mut initial_fields = vec![
+                shader_parameter_type_initial_field(*parameter_type_index),
+                ShaderParamInitialField {
+                    field: (*field).to_owned(),
+                    input: row_edit.current.clone(),
+                },
+            ];
+            initial_fields.extend(seed.iter().cloned());
             edit.shader_param_ops.push(ShaderParamOp {
                 parameters_block_path: parameters_block_path.clone(),
                 parameter_name: parameter_name.clone(),
-                initial_fields: vec![
-                    shader_parameter_type_initial_field(*parameter_type_index),
-                    ShaderParamInitialField {
-                        field: (*field).to_owned(),
-                        input: row_edit.current.clone(),
-                    },
-                ],
+                initial_fields,
                 animated_parameters: Vec::new(),
             });
             true
@@ -1770,7 +1801,7 @@ enum ShaderRangeOwner {
 }
 
 #[derive(Clone)]
-struct ShaderRangeControl {
+pub(super) struct ShaderRangeControl {
     owner: ShaderRangeOwner,
     function: TagFunction,
 }
@@ -1811,7 +1842,7 @@ fn shader_function_create_action(
     }
 }
 
-fn shader_range_control(row: &ShaderGridRow) -> Option<ShaderRangeControl> {
+pub(super) fn shader_range_control(row: &ShaderGridRow) -> Option<ShaderRangeControl> {
     if let Some(control) = h2_range_control_candidate(row) {
         let (H2RangeControl::Existing { data, .. } | H2RangeControl::Create { data, .. }) =
             &control;
@@ -1845,18 +1876,29 @@ fn shader_range_control(row: &ShaderGridRow) -> Option<ShaderRangeControl> {
     let target = match &row_edit.kind {
         ShaderRowEditKind::CreateFunctionScalar { target }
         | ShaderRowEditKind::CreateFunctionColor { target } => target.clone(),
+        // Only a value (`real`) takes a function: an int or bool created
+        // through `int/bool` has no animated parameter the game reads.
         ShaderRowEditKind::CreateScalarParam {
             parameters_block_path,
             parameter_name,
             parameter_type_index,
+            field: "real",
             ..
         } => ShaderFunctionCreateTarget::NewParameter {
             parameters_block_path: parameters_block_path.clone(),
             parameter_name: parameter_name.clone(),
             parameter_type_index: *parameter_type_index,
             output_type_index: RenderMethodAnimatedParameterType::Value as i32,
+            seed: Vec::new(),
         },
-        ShaderRowEditKind::Scalar if row_edit.path.ends_with("/real") => {
+        // A render method's `real` stands for its value. A material's does
+        // only on a bitmap, where it is the transform's scale u; a material
+        // value row carries its own target in `create_anim_op` above, so
+        // inferring one here gave the transform a Range checkbox that added
+        // a `value` function the row never showed.
+        ShaderRowEditKind::Scalar
+            if row_edit.path.ends_with("/real") && !super::material_tag::is_material_parameter_path(&row_edit.path) =>
+        {
             ShaderFunctionCreateTarget::ExistingParameter {
                 animated_block_path: format!(
                     "{}/animated parameters",
@@ -2985,6 +3027,7 @@ fn draw_shader_editable_value_with_color_preview(
             parameter_name,
             parameter_type_index,
             field,
+            seed,
         } => {
             let field = *field;
             let current = row_edit.current.clone();
@@ -3008,21 +3051,34 @@ fn draw_shader_editable_value_with_color_preview(
                 draft.note_response(&resp);
                 if shader_should_commit(ui, draft, &resp) {
                     commit = Some(create_scalar_param_ops(
-                        parameters_block_path,
-                        parameter_name,
-                        *parameter_type_index,
-                        field,
+                        CreateScalarParamTarget {
+                            parameters_block_path,
+                            parameter_name,
+                            parameter_type_index: *parameter_type_index,
+                            field,
+                            seed,
+                        },
                         &draft.text,
                     ));
                 }
                 draft.keep_commit(|| {
-                    let (block, name, type_index) = (
+                    let (block, name, type_index, seed) = (
                         parameters_block_path.clone(),
                         parameter_name.clone(),
                         *parameter_type_index,
+                        seed.clone(),
                     );
                     shader_draft_commit(edit.tag_key, &create_buf_key, move |text| {
-                        create_scalar_param_ops(&block, &name, type_index, field, text)
+                        create_scalar_param_ops(
+                            CreateScalarParamTarget {
+                                parameters_block_path: &block,
+                                parameter_name: &name,
+                                parameter_type_index: type_index,
+                                field,
+                                seed: &seed,
+                            },
+                            text,
+                        )
                     })
                 });
             });
@@ -3546,25 +3602,32 @@ fn h2_create_function_scalar_ops(
 }
 
 /// The edit a not-yet-created scalar parameter box commits.
-pub(super) fn create_scalar_param_ops(
-    parameters_block_path: &str,
-    parameter_name: &str,
-    parameter_type_index: i32,
-    field: &str,
-    text: &str,
-) -> Result<DeferredOps, String> {
+/// Where a typed value creates its parameter element: the parts of a
+/// [`ShaderRowEditKind::CreateScalarParam`].
+#[derive(Clone, Copy)]
+pub(super) struct CreateScalarParamTarget<'a> {
+    pub(super) parameters_block_path: &'a str,
+    pub(super) parameter_name: &'a str,
+    pub(super) parameter_type_index: i32,
+    pub(super) field: &'a str,
+    pub(super) seed: &'a [ShaderParamInitialField],
+}
+
+pub(super) fn create_scalar_param_ops(target: CreateScalarParamTarget<'_>, text: &str) -> Result<DeferredOps, String> {
     let value = parse_shader_number(text)?;
+    let mut initial_fields = vec![
+        shader_parameter_type_initial_field(target.parameter_type_index),
+        ShaderParamInitialField {
+            field: target.field.to_owned(),
+            input: value.to_string(),
+        },
+    ];
+    initial_fields.extend(target.seed.iter().cloned());
     Ok(DeferredOps {
         shader_param_ops: vec![ShaderParamOp {
-            parameters_block_path: parameters_block_path.to_owned(),
-            parameter_name: parameter_name.to_owned(),
-            initial_fields: vec![
-                shader_parameter_type_initial_field(parameter_type_index),
-                ShaderParamInitialField {
-                    field: field.to_owned(),
-                    input: value.to_string(),
-                },
-            ],
+            parameters_block_path: target.parameters_block_path.to_owned(),
+            parameter_name: target.parameter_name.to_owned(),
+            initial_fields,
             animated_parameters: Vec::new(),
         }],
         ..DeferredOps::default()
@@ -3785,12 +3848,15 @@ pub(in crate::app) fn shader_color_create_popup(
             parameter_name,
             parameter_type_index,
             output_type_index,
+            seed,
         } => popup.with_shader_param_op(
             tag_key,
             ShaderParamOp {
                 parameters_block_path: parameters_block_path.clone(),
                 parameter_name: parameter_name.clone(),
-                initial_fields: vec![shader_parameter_type_initial_field(*parameter_type_index)],
+                initial_fields: std::iter::once(shader_parameter_type_initial_field(*parameter_type_index))
+                    .chain(seed.iter().cloned())
+                    .collect(),
                 animated_parameters: vec![ShaderParamInitialAnimated {
                     output_type_index: *output_type_index,
                     initial_function_hex: constant_color_function_hex(r, g, b, a),
@@ -4180,6 +4246,7 @@ mod tests {
                     parameter_name: "roughness".to_owned(),
                     parameter_type_index: 1,
                     field: "real",
+                    seed: Vec::new(),
                 }
             },
         });
@@ -5107,6 +5174,26 @@ mod tests {
         assert_eq!(&out[4..8], &blue);
         // malformed input yields an empty image.
         assert_eq!(downscale_rgba(&[], 4, 2, 2).1, 0);
+    }
+
+    /// A MATERIAL row the shader sets clears by emptying its material name,
+    /// handing it back to the template; one it leaves unset has nothing to
+    /// clear.
+    #[test]
+    fn a_set_material_name_clears_to_empty() {
+        let mut row = empty_shader_grid_row();
+        row.is_overridden = true;
+        row.edit = Some(ShaderRowEdit {
+            path: "material name".to_owned(),
+            current: "hard_metal_thin".to_owned(),
+            kind: ShaderRowEditKind::StringId,
+        });
+        let Some(ShaderFunctionReset::Field(edit)) = shader_function_default_edit(&row) else {
+            panic!("a set material resets its own field");
+        };
+        assert_eq!((edit.path.as_str(), edit.input.as_str()), ("material name", ""));
+        row.is_overridden = false;
+        assert!(shader_function_default_edit(&row).is_none());
     }
 
     /// Resetting one sampler field writes that field's default; it does not

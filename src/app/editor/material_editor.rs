@@ -68,6 +68,12 @@ impl Baboon {
                     self.model.kits[index].hold_document(key, &preview);
                     self.load_tag_in(index, key.clone(), &ctx.clone(), false);
                 }
+                // The card draws the shader with its own group's docs; the
+                // pane's are the previewed model's.
+                let docs = result.as_ref().ok().and_then(|key| {
+                    let entry = self.model.entry_for_key_in(index, key)?.clone();
+                    Some((key.clone(), self.def_docs_for_entry(index, &entry)?))
+                });
                 let file = result.as_ref().ok().and_then(|key| match &self.model.entry_for_key_in(index, key)?.location {
                     TagEntryLocation::LooseFile(path) => Some(path.clone()),
                     _ => None,
@@ -77,6 +83,9 @@ impl Baboon {
                     // saving it, or editing it, needs no load.
                     if let Some(file) = &file {
                         state.reads.mark_live(file);
+                    }
+                    if let Some((key, docs)) = docs {
+                        state.material_live.docs.insert(key, docs);
                     }
                     state.material_live.documents.insert(material, result);
                 }
@@ -290,7 +299,7 @@ pub(in crate::app) fn draw_material_editor_section(
     kit_index: usize,
     model: &TagEntry,
     scope: &str,
-    inputs: PaneInputs,
+    inputs: &PaneInputs,
     view: &mut KitView,
     editor: &mut EditorFeature,
 ) {
@@ -302,6 +311,7 @@ pub(in crate::app) fn draw_material_editor_section(
     };
     let slot = state.material_slot.take();
     let documents = state.material_live.documents.clone();
+    let shader_docs = state.material_live.docs.clone();
     let Some(mut editor_state) = state.material_editor.clone() else {
         // Closed: what it held and left clean goes.
         if kit.holds_clean_document_for(&model.key) {
@@ -353,7 +363,7 @@ pub(in crate::app) fn draw_material_editor_section(
         child.visuals_mut().disabled_alpha = 1.0;
         child.disable();
     }
-    let contents = |ui: &mut Ui| {
+    let mut contents = |ui: &mut Ui| {
         let modified = modified_materials(cx, kit_index, &materials, &documents);
         let picked = draw_material_header(ui, section_id, &materials, &modified, &mut editor_state, |ui, state, picked| {
             draw_material_actions(cx, ui, kit_id, picked, &modified, state);
@@ -381,7 +391,7 @@ pub(in crate::app) fn draw_material_editor_section(
             );
         }
         ui.separator();
-        draw_material_body(cx, ui, kit_index, model, scope, inputs, view, editor, &documents, &material);
+        draw_material_body(cx, ui, kit_index, model, scope, inputs, view, editor, MaterialDocuments { keys: &documents, docs: &shader_docs }, &material);
     };
     // At the card's width, never scrolling sideways: the sidebar widens for
     // a shader's grid while one is picked, as far as the page allows.
@@ -548,6 +558,14 @@ fn draw_material_header(
     Some(picked)
 }
 
+/// The held shaders of a preview's materials: each material's shader key,
+/// and each shader's definition docs.
+#[derive(Clone, Copy)]
+struct MaterialDocuments<'a> {
+    keys: &'a std::collections::BTreeMap<MaterialKey, Result<String, String>>,
+    docs: &'a std::collections::HashMap<String, std::sync::Arc<crate::app::help::DefDocs>>,
+}
+
 /// The picked material's shader: its notices, then its editor, once its
 /// document is open.
 #[allow(clippy::too_many_arguments)]
@@ -557,12 +575,13 @@ fn draw_material_body(
     kit_index: usize,
     model: &TagEntry,
     scope: &str,
-    inputs: PaneInputs,
+    inputs: &PaneInputs,
     view: &mut KitView,
     editor: &mut EditorFeature,
-    documents: &std::collections::BTreeMap<MaterialKey, Result<String, String>>,
+    documents: MaterialDocuments<'_>,
     material: &EditorMaterial,
 ) {
+    let MaterialDocuments { keys: documents, docs: shader_docs } = documents;
     let kit = &cx.model.kits[kit_index];
     let hold = || {
         cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::Hold {
@@ -611,7 +630,16 @@ fn draw_material_body(
         ui.label(RichText::new(format!("Cannot be saved: {reason}")).small().color(subtle_dark()));
     }
     disk_banner::draw_disk_banner(cx, ui, kit_index, &entry);
-    draw_tag_body(cx, ui, kit_index, &entry, &editor_scope(scope), PaneInputs { field_nav: None, live_preview: Some(model.key.clone()), ..inputs }, view, editor);
+    // The shader's own docs, not the model's the pane resolved; and no
+    // Campaign Evolved sound binding, which belongs to the model too.
+    let inputs = PaneInputs {
+        field_nav: None,
+        live_preview: Some(model.key.clone()),
+        def_docs: shader_docs.get(&key).cloned(),
+        ce_sound: None,
+        ..inputs.clone()
+    };
+    draw_tag_body(cx, ui, kit_index, &entry, &editor_scope(scope), inputs, view, editor);
 }
 
 /// Why the picked material's shader can't be switched from the card: it is
@@ -774,6 +802,11 @@ fn draw_shader_reference_row(
                     );
                     // Unlabelled, the row sizes its box to what it has.
                     draw_foundation_tag_reference_row(ui, &meta, &value, reference.as_ref(), None, 0, &target.paths[0], &mut edit, 0.0);
+                    // The row leaves a commit for its first slot alone; this
+                    // box's own commit switches every slot naming the shader.
+                    // Swept (the material changed while it had focus, or the
+                    // card closed), it switched only the first.
+                    edit.buffers.forget_commit(&format!("{key}|{}", target.paths[0]));
                     #[cfg(test)]
                     {
                         let right = ui.min_rect().right();

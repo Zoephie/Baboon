@@ -91,6 +91,14 @@ pub(in crate::app) fn draw_shader_editor_model(
     if model.has_material_row && !model.materials.is_empty() {
         draw_shader_section(ui, "MATERIAL", "material", edit, |ui, edit| {
             for material in &model.materials {
+                // Unset, the value is what builds: the template's material,
+                // or the placeholder the read gave. It used to show the
+                // placeholder even where the template's applies.
+                let value = if material.set {
+                    material.value.clone()
+                } else {
+                    material.inherited.clone().unwrap_or_else(|| material.value.clone())
+                };
                 let material_row = ShaderGridRow {
                     label: material.label.clone(),
                     default_cell: Some(ShaderGridCell {
@@ -98,7 +106,7 @@ pub(in crate::app) fn draw_shader_editor_model(
                         color: None,
                     }),
                     value_cell: ShaderGridCell {
-                        text: material.value.clone(),
+                        text: value.clone(),
                         color: None,
                     },
                     parameter_type: Some("string id".to_owned()),
@@ -108,7 +116,7 @@ pub(in crate::app) fn draw_shader_editor_model(
                     function: None,
                     edit: Some(ShaderRowEdit {
                         path: material.edit_path.clone(),
-                        current: material.value.clone(),
+                        current: value,
                         kind: ShaderRowEditKind::StringId,
                     }),
                     context_menu: None,
@@ -238,6 +246,9 @@ pub(in crate::app) fn draw_shader_editor_model(
                         draw_shader_grid_row(ui, &option_row, 0, color_popup, function_popup, edit);
                     }
                     for row in &section.rows {
+                        if !expert_mode && section.expert_only.contains(&row.label) {
+                            continue;
+                        }
                         draw_shader_grid_row(ui, row, 0, color_popup, function_popup, edit);
                     }
                     for (parameter_index, parameter) in model

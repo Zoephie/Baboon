@@ -2007,7 +2007,7 @@ fn id_cell(ui: &mut Ui, list: &StringList, index: usize, editable: bool, interac
     let wrap = edit.string_list_wrap_text;
     let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, width: f32| {
         let mut job = egui::text::LayoutJob::default();
-        let color = if id_problem(list, index, buffer.as_str()).is_some() { invalid_value_text() } else { text_dark() };
+        let color = if id_has_problem(list, index, buffer.as_str()) { invalid_value_text() } else { text_dark() };
         job.append(buffer.as_str(), 0.0, egui::TextFormat::simple(ui.style().text_styles[&TextStyle::Monospace].clone(), color));
         let mut job = string_find_job(ui, buffer.as_str(), job, &scope, &tag_key, FindTargetKind::StringId(index), syntax);
         if wrap { job.wrap.max_width = width; }
@@ -2074,6 +2074,15 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// What is wrong with `id` as string `index`'s id, if anything.
+/// Whether [`id_problem`] has something to say, without counting every
+/// duplicate or building the message: the layouter asks it for each visible
+/// id cell every frame, only to pick the text's colour.
+fn id_has_problem(list: &StringList, index: usize, id: &str) -> bool {
+    (list.storage == Storage::HudMessages && strings::validate_hud_name(id).is_err())
+        || !valid_id(id)
+        || list.entries.iter().enumerate().any(|(other, entry)| other != index && entry.id.as_deref() == Some(id))
+}
+
 fn id_problem(list: &StringList, index: usize, id: &str) -> Option<String> {
     if list.storage == Storage::HudMessages && let Err(error) = strings::validate_hud_name(id) { return Some(error); }
     if !valid_id(id) {
@@ -5653,6 +5662,29 @@ mod tests {
         });
     }
 
+    /// A global HUD message list's slots are fixed outside expert mode:
+    /// removing is refused there, and goes through in expert mode. The case
+    /// above uses a list no lock applies to, so expert mode changes nothing.
+    #[test]
+    fn a_global_hud_lists_slots_change_only_in_expert_mode() {
+        let mut list = list_of(&[("a", "A"), ("b", "B")]);
+        list.storage = Storage::HudMessages;
+        let syntax = text_syntax(None, Some(GameId::Halo3));
+        let ctx = egui::Context::default();
+        crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            crate::app::editor::fields::with_test_edit_context(|edit| {
+                edit.hud_message_usage = super::super::hud_messages::HudMessageUsage::Global;
+                let remove = || ToolbarActions { remove: true, ..ToolbarActions::default() };
+                let mut view = StringListView { selected: BTreeSet::from([1]), ..StringListView::default() };
+                apply_actions(ui, &list, &syntax, false, edit, &mut view, remove());
+                assert!(edit.string_list_ops.is_empty(), "locked outside expert mode");
+                let mut view = StringListView { selected: BTreeSet::from([1]), ..StringListView::default() };
+                apply_actions(ui, &list, &syntax, true, edit, &mut view, remove());
+                assert_eq!(edit.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![1] }]);
+            });
+        });
+    }
+
     #[test]
     fn a_structural_action_waits_for_a_held_string_draft() {
         let list = list_of(&[("a", "A"), ("b", "B"), ("c", "C")]);
@@ -5728,5 +5760,9 @@ mod tests {
         assert!(id_problem(&list, 0, "a").is_none());
         assert!(id_problem(&list, 0, "").is_some());
         assert!(id_problem(&list, 0, " a").is_some());
+        // The colour's quick answer agrees with the message's.
+        for (index, id) in [(1, "a"), (0, "a"), (0, ""), (0, " a")] {
+            assert_eq!(id_has_problem(&list, index, id), id_problem(&list, index, id).is_some(), "{index} {id:?}");
+        }
     }
 }

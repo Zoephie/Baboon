@@ -444,7 +444,7 @@ impl Baboon {
         &mut self,
         kit_index: usize,
         entry: &TagEntry,
-    ) -> Option<Rc<DefDocs>> {
+    ) -> Option<std::sync::Arc<DefDocs>> {
         let source = self.model.kits[kit_index].source.as_ref()?;
         let root = match &source.source {
             TagSource::LooseFolder {
@@ -465,7 +465,7 @@ impl Baboon {
         if let Some(docs) = self.help.def_docs_cache.get(&path) {
             return Some(docs.clone());
         }
-        let docs = Rc::new(build_def_docs(&root, game, &group));
+        let docs = std::sync::Arc::new(build_def_docs(&root, game, &group));
         self.help.def_docs_cache.insert(path, docs.clone());
         Some(docs)
     }

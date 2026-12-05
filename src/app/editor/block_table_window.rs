@@ -574,7 +574,7 @@ mod tests {
             "haloreach_mcc/test_tag.json",
         ))
         .unwrap();
-        for _ in 0..3 {
+        for index in 0..3 {
             apply_one_block_op(
                 &mut tag,
                 &BlockOp {
@@ -583,6 +583,10 @@ mod tests {
                 },
             )
             .unwrap();
+            // Named as their rows are, so a reorder changes the bytes: three
+            // identical elements reordered stage no change at all.
+            crate::core::document::apply::apply_field_edit(&mut tag, &format!("basic block[{index}]/name"), &format!("entry_{index}"))
+                .unwrap();
         }
         let baseline_bytes = tag.write_to_bytes().unwrap();
         let mut table = BlockTableState {
@@ -740,21 +744,26 @@ mod tests {
         let (action, _) = frame(&mut table, vec![pointer(target, false)]);
         match action {
             BlockTableAction::Change(BlockOpKind::Reorder { order }) => {
-                assert_eq!(order, vec![1, 2, 0])
+                assert_eq!(order, vec![1, 2, 0]);
+                // Staged as the dialog stages it, so there is a change for
+                // Cancel to throw away.
+                table.stage(BlockOpKind::Reorder { order }, &TagNameIndex::default()).unwrap();
             }
             _ => panic!("dropping the handle must request a reordered block"),
         }
+        assert!(table.changed, "the reorder is staged");
         let (_, output) = frame(&mut table, Vec::new());
         let cancel = text_pos(&output, "Cancel");
         frame(
             &mut table,
             vec![egui::Event::PointerMoved(cancel), pointer(cancel, true)],
         );
+        // Cancel, with the change staged: the dialog closes on it, and the
+        // staged copy goes with it.
         assert!(matches!(
             frame(&mut table, vec![pointer(cancel, false)]).0,
             BlockTableAction::Cancel
         ));
-        assert!(!table.changed);
     }
 
     #[test]

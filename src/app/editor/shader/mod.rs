@@ -208,6 +208,10 @@ pub(in crate::app) enum ShaderRowEditKind {
         /// The value field the new element's number goes in: `real` for a
         /// render method's, `real` or `int/bool` for a Halo 4 material's.
         field: &'static str,
+        /// Other fields the new element starts with, copied from the shader
+        /// default so creating it changes nothing else the game reads (a
+        /// material real's `vector`, which fills its later registers).
+        seed: Vec<ShaderParamInitialField>,
     },
     /// No backing exists yet: Override Default makes it with this edit,
     /// which carries its initial value (a template's sampler field).
@@ -250,6 +254,10 @@ pub(in crate::app) enum ShaderFunctionCreateTarget {
         parameter_name: String,
         parameter_type_index: i32,
         output_type_index: i32,
+        /// Other fields the new element starts with, copied from the shader
+        /// default: a material colour's `color`, whose alpha the bake reads
+        /// where the colour function carries none.
+        seed: Vec<ShaderParamInitialField>,
     },
 }
 
@@ -355,6 +363,9 @@ pub(in crate::app) struct ShaderEditorSection {
     title: String,
     option_name: String,
     rows: Vec<ShaderGridRow>,
+    /// The labels of rows shown only in expert mode: fields whose schema
+    /// name is marked hidden (`!`), as the field panel hides them.
+    expert_only: Vec<String>,
 }
 
 pub(in crate::app) struct UnusedShaderParameter {
@@ -497,6 +508,7 @@ pub(in crate::app) fn build_shader_editor_model(
             title: category.category_name.to_ascii_uppercase(),
             option_name: selected_option.option_name.clone(),
             rows,
+            expert_only: Vec::new(),
         });
     }
 
@@ -633,7 +645,7 @@ pub(in crate::app) fn build_shader_editor_model(
         let title = category.category_name.to_ascii_uppercase();
         if unused_parameters.iter().any(|parameter| parameter.category.as_ref() == Some(&title)) && !sections.iter().any(|section| section.title == title) {
             let selected = categories[index].selected_option();
-            sections.push(ShaderEditorSection { title, option_name: category.options.get(selected).map(|option| option.option_name.clone()).unwrap_or_default(), rows: Vec::new() });
+            sections.push(ShaderEditorSection { title, option_name: category.options.get(selected).map(|option| option.option_name.clone()).unwrap_or_default(), rows: Vec::new(), expert_only: Vec::new() });
         }
     }
     sections.sort_by_key(|section| definition.categories.iter().position(|category| category.category_name.to_ascii_uppercase() == section.title).unwrap_or(usize::MAX));
@@ -1208,17 +1220,16 @@ mod tests {
         // shows the shader's choice (slot 0 → option_0) beside its default.
         assert_eq!(grid.count("selected option"), 2);
         assert_eq!(grid.count("option_0"), 2 + 2 + 2);
-        // Every inherited row but the int offers "Override Default": bitmap,
-        // both colors and their alpha rows, real and bool — seven a section.
-        // The colors also offer "f()+" to create function data.
-        assert_eq!(grid.count("Override Default"), 7 * 2, "{:?}", grid.texts());
+        // Every inherited row offers "Override Default": bitmap, both colors
+        // and their alpha rows, real, int and bool — eight a section. The
+        // colors also offer "f()+" to create function data.
+        assert_eq!(grid.count("Override Default"), 8 * 2, "{:?}", grid.texts());
         assert_eq!(grid.count("Add Function"), 0, "function actions use icons");
         assert_eq!(grid.count("value: 2.0"), 2, "the real default, per section");
         for alpha in ["p0_1_alpha", "p0_5_alpha", "p1_1_alpha", "p1_5_alpha"] {
             assert_eq!(grid.count(alpha), 1, "{alpha}");
         }
-        // The int row has no instance to write to, so it is a read-only "0"
-        // beside its default; the bool reads "false"; the bitmap "NONE".
+        // The bool reads "false"; the bitmap "NONE".
         assert_eq!(grid.count("false"), 2);
         assert_eq!(grid.count("NONE"), 2);
         // The grid's fixed sections follow the categories.
@@ -1281,7 +1292,7 @@ mod tests {
         assert_eq!(parameters.len(), 1);
         assert_eq!(parameters[0].0, "p0_2");
         assert_eq!(parameters[0].1.read_real("real"), Some(2.0));
-        assert_eq!(grid.count("Override Default"), 6, "the real is overridden");
+        assert_eq!(grid.count("Override Default"), 7, "the real is overridden");
 
         // The row is a text box over `parameters[0]/real` now.
         let value = grid.find("2.0", 0);
@@ -1300,7 +1311,7 @@ mod tests {
         assert!(matches!(grid.ops.block_ops[0].kind, BlockOpKind::Delete(0)));
         grid.apply();
         assert!(grid.parameters().is_empty());
-        assert_eq!(grid.count("Override Default"), 7);
+        assert_eq!(grid.count("Override Default"), 8);
     }
 
     /// A shader value typed and not yet committed leaves behind the edit its
@@ -1503,7 +1514,7 @@ mod tests {
         // Its value cell is a swatch now; the "color: RGB" it paints sits just
         // right of it.
         // Both the colour and its alpha row are backed by the new parameter.
-        assert_eq!(grid.count("Override Default"), 5);
+        assert_eq!(grid.count("Override Default"), 6);
         let label = rightmost_on_row(&grid, "p0_1", "color: RGB");
         grid.click_at(egui::pos2(label.left() - 20.0, label.center().y));
         let popup = grid.color_popup.take().expect("the swatch opened the picker");
@@ -2156,8 +2167,8 @@ mod tests {
     fn a_bool_parameter_is_overridden_then_toggled() {
         let mut grid = Grid::new(1);
         grid.idle(2);
-        // bitmap, color, color alpha, real, bool: the fifth button.
-        grid.click("Override Default", 4);
+        // bitmap, color, color alpha, real, int, bool: the sixth button.
+        grid.click("Override Default", 5);
         assert_eq!(grid.ops.shader_param_ops.len(), 1);
         let op = &grid.ops.shader_param_ops[0];
         assert_eq!(op.parameter_name, "p0_4");
@@ -2256,7 +2267,7 @@ mod tests {
         assert_eq!(fields, [("parameter type", "0"), ("bitmap", "NONE")]);
         grid.apply();
         assert_eq!(grid.parameters()[0].0, "p0_0");
-        assert_eq!(grid.count("Override Default"), 6);
+        assert_eq!(grid.count("Override Default"), 7);
         // The row is a reference cell now: the path box (still "NONE"), a
         // browse and clear. An empty reference isn't a missing target.
         for control in ["Browse", "\u{d7}"] {
@@ -2419,6 +2430,7 @@ mod tests {
                 parameter_name: "albedo_tint_two".to_owned(),
                 parameter_type_index: 4,
                 output_type_index: 1,
+                seed: Vec::new(),
             },
             constant_color_function_hex(1.0, 0.5, 0.25, 1.0),
         );
@@ -2463,7 +2475,7 @@ mod tests {
                     unread += 1;
                     continue;
                 };
-                let Some(model) = build_material_tag_editor_model(&tag, tag.header.group_tag, Some(&source), &mut templates) else {
+                let Some(model) = build_material_tag_editor_model(&tag, tag.header.group_tag, Some(&source), &mut templates, None) else {
                     failures.push(format!("{}: no grid", path.display()));
                     continue;
                 };
@@ -2525,7 +2537,7 @@ mod tests {
             });
             let source = TagSource::LooseFolder { root: root.clone(), game: game_id, definitions_root: locate_definitions_root() };
             let tag = TagFile::read(&material).unwrap();
-            let model = build_material_tag_editor_model(&tag, u32::from_be_bytes(*b"mat "), Some(&source), &mut H2TemplateCache::default())
+            let model = build_material_tag_editor_model(&tag, u32::from_be_bytes(*b"mat "), Some(&source), &mut H2TemplateCache::default(), None)
                 .unwrap_or_else(|| panic!("{game}: a grid"));
             let row = model
                 .sections

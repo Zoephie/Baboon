@@ -53,7 +53,7 @@ pub(in crate::app) struct HelpFeature {
     pub(in crate::app) tutorials: Rc<TutorialsState>,
     /// Parsed-once documentation overlay (help/units + explanations) per group
     /// JSON, keyed by definition file path. Built lazily during render.
-    pub(in crate::app) def_docs_cache: HashMap<PathBuf, Rc<DefDocs>>,
+    pub(in crate::app) def_docs_cache: HashMap<PathBuf, std::sync::Arc<DefDocs>>,
 }
 
 /// What Help can be asked to do.

@@ -238,6 +238,16 @@ impl EditDrafts {
         self.entries.insert(key, draft);
     }
 
+    /// Take away the commit the draft at `key`'s row left behind, so nothing
+    /// but the row itself commits its change: for a row whose own commit is
+    /// more than the commit it leaves (the Materials card's shader box writes
+    /// every slot naming the shader, its row only the first).
+    pub(in crate::app) fn forget_commit(&mut self, key: &str) {
+        if let Some(draft) = self.entries.get_mut(key) {
+            draft.commit = None;
+        }
+    }
+
     pub(in crate::app) fn insert_clean(&mut self, key: String, value: String) {
         self.entries.insert(key, EditDraft::new(value));
     }
@@ -1479,6 +1489,20 @@ pub(in crate::app) struct SliderRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A draft whose left-behind commit was taken away is not committed by a
+    /// sweep: only its row commits it.
+    #[test]
+    fn a_draft_whose_commit_was_forgotten_is_not_swept() {
+        let mut drafts = EditDrafts::default();
+        let draft = drafts.draft_mut("tag|path", "old");
+        draft.text = "new".to_owned();
+        draft.changed = true;
+        draft.keep_commit(|| DraftCommit::new("tag", vec!["tag|path".to_owned()], |_| Ok(DeferredOps::default())));
+        drafts.forget_commit("tag|path");
+        assert!(drafts.take_uncommitted(DraftFlush::All).is_empty());
+        assert!(drafts.draft_mut("tag|path", "old").changed, "the change waits for its row");
+    }
 
     /// Rows keep their places below the content's top through scrolling and
     /// through blocks skipped whole; a field in a closed block is found at

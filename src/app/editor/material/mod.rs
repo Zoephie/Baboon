@@ -53,7 +53,7 @@ pub(in crate::app) fn draw_material_tag(
                     Some((revision, model, failure)) if revision == document_revision => (model, failure),
                     _ => {
                         let model =
-                            build_material_tag_editor_model(tag, entry.group_tag, source, h2_templates)
+                            build_material_tag_editor_model(tag, entry.group_tag, source, h2_templates, edit.docs)
                                 .or_else(|| build_h2ek_shader_editor_model(tag, entry, names, source, h2_templates))
                                 .or_else(|| {
                                     build_shader_editor_model(

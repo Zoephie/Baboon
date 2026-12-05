@@ -1,34 +1,45 @@
 //! Draft history for the function popup and release-time inline commits.
 use super::*;
+use std::collections::VecDeque;
+
+/// How many steps back the popup's undo reaches.
+const HISTORY_LIMIT: usize = 100;
 
 #[derive(Clone)]
 pub(super) struct FunctionHistory {
     settled: FunctionView,
-    undo: Vec<FunctionView>,
-    redo: Vec<FunctionView>,
+    /// `settled` as compared: kept beside it, as `observe` runs every frame
+    /// the popup is open and serialising both sides each time was the cost.
+    settled_snapshot: FunctionSnapshot,
+    undo: VecDeque<FunctionView>,
+    redo: VecDeque<FunctionView>,
 }
 
 impl FunctionHistory {
     pub(super) fn new(view: &FunctionView) -> Self {
         Self {
             settled: view.clone(),
-            undo: Vec::new(),
-            redo: Vec::new(),
+            settled_snapshot: FunctionSnapshot::from_view(view),
+            undo: VecDeque::new(),
+            redo: VecDeque::new(),
         }
     }
 
+    fn settle(&mut self, view: &FunctionView) {
+        self.settled = view.clone();
+        self.settled_snapshot = FunctionSnapshot::from_view(view);
+    }
+
     pub(super) fn observe(&mut self, view: &FunctionView, dragging: bool) {
-        if dragging
-            || FunctionSnapshot::from_view(&self.settled) == FunctionSnapshot::from_view(view)
-        {
+        if dragging || self.settled_snapshot == FunctionSnapshot::from_view(view) {
             return;
         }
-        self.undo.push(self.settled.clone());
-        if self.undo.len() > 100 {
-            self.undo.remove(0);
+        self.undo.push_back(self.settled.clone());
+        if self.undo.len() > HISTORY_LIMIT {
+            self.undo.pop_front();
         }
         self.redo.clear();
-        self.settled = view.clone();
+        self.settle(view);
     }
 
     pub(super) fn can_step(&self, redo: bool) -> bool {
@@ -46,12 +57,13 @@ impl FunctionHistory {
         } else {
             (&mut self.undo, &mut self.redo)
         };
-        let Some(restored) = source.pop() else {
+        let Some(restored) = source.pop_back() else {
             return false;
         };
-        target.push(view.clone());
+        target.push_back(view.clone());
         *view = restored;
-        self.settled = view.clone();
+        let settled = view.clone();
+        self.settle(&settled);
         true
     }
 }
