@@ -470,9 +470,52 @@ fn draw_material_header(
         let buttons = 5.0 * (ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x);
         let width = (ui.available_width() - buttons - 2.0).max(120.0);
         let popup_id = section_id.with("material_picker");
-        let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         let label = step(current).map_or_else(|| "None".to_owned(), |_| marked(&materials[current - 1]));
-        let response = picker_button(ui, popup_id, &label, Some(materials.len()), width, text_dark(), true);
+        let picked = searchable_picker(
+            ui,
+            PickerButton { popup_id, label: &label, count: Some(materials.len()), width, foreground: text_dark(), enabled: true },
+            PickerSearch {
+                salt: "search",
+                hint: "search materials…",
+                max_height: 360.0,
+                empty: "No materials match.",
+                clear_on_open: false,
+            },
+            |ui, rows| {
+                let mut choice = None;
+                // The None row counts as shown, so an unfiltered list says
+                // nothing even with no materials.
+                let mut shown = 0;
+                if rows.query.is_empty() {
+                    shown += 1;
+                    let row = ui.selectable_label(current == 0, "None");
+                    if rows.pick(ui, &row, current == 0) {
+                        choice = Some(None);
+                    }
+                }
+                for (at, material) in materials.iter().enumerate() {
+                    if !rows.matches(&material.display_name()) && !rows.matches(&material.path) {
+                        continue;
+                    }
+                    shown += 1;
+                    let row = ui.selectable_label(at + 1 == current, marked(material)).on_hover_text(&material.path);
+                    if is_modified(&material.key) {
+                        paint_modified_tint(ui, row.rect);
+                    }
+                    if row.hovered() {
+                        state.hovered = Some(material.key.clone());
+                    }
+                    if rows.pick(ui, &row, at + 1 == current) {
+                        choice = Some(Some(material.key.clone()));
+                    }
+                }
+                (choice, shown)
+            },
+        );
+        let (response, popup_open) = (picked.response, picked.popup_open);
+        if let Some(choice) = picked.choice {
+            state.selected = choice;
+        }
         if current > 0 && is_modified(&materials[current - 1].key) {
             paint_modified_tint(ui, response.rect);
         }
@@ -481,64 +524,6 @@ fn draw_material_header(
         if response.hovered() && current > 0 {
             state.hovered = Some(materials[current - 1].key.clone());
         }
-        let just_opened = response.clicked() && !open;
-        if response.clicked() {
-            egui::Popup::toggle_id(ui.ctx(), popup_id);
-        }
-        let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-        egui::Popup::from_response(&response)
-            .id(popup_id)
-            .open_memory(None)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                picker_popup_width(ui, &response);
-                let filter_id = popup_id.with("search");
-                let mut filter = ui.data(|data| data.get_temp::<String>(filter_id)).unwrap_or_default();
-                let changed = picker_search_field(ui, &mut filter, "search materials…", just_opened);
-                ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-                ui.separator();
-                let query = filter.trim().to_lowercase();
-                picker_results(ui, 360.0, changed, |ui| {
-                    if query.is_empty() {
-                        let row = ui.selectable_label(current == 0, "None");
-                        if just_opened && current == 0 {
-                            row.scroll_to_me(Some(egui::Align::Center));
-                        }
-                        if row.clicked() {
-                            state.selected = None;
-                            egui::Popup::close_id(ui.ctx(), popup_id);
-                        }
-                    }
-                    let mut shown = 0;
-                    for (at, material) in materials.iter().enumerate() {
-                        let name = material.display_name();
-                        if !query.is_empty()
-                            && !name.to_lowercase().contains(&query)
-                            && !material.path.to_lowercase().contains(&query)
-                        {
-                            continue;
-                        }
-                        shown += 1;
-                        let row = ui.selectable_label(at + 1 == current, marked(material)).on_hover_text(&material.path);
-                        if is_modified(&material.key) {
-                            paint_modified_tint(ui, row.rect);
-                        }
-                        if just_opened && query.is_empty() && at + 1 == current {
-                            row.scroll_to_me(Some(egui::Align::Center));
-                        }
-                        if row.hovered() {
-                            state.hovered = Some(material.key.clone());
-                        }
-                        if row.clicked() {
-                            state.selected = Some(material.key.clone());
-                            egui::Popup::close_id(ui.ctx(), popup_id);
-                        }
-                    }
-                    if shown == 0 && !query.is_empty() {
-                        ui.label(RichText::new("No materials match.").color(subtle_dark()));
-                    }
-                });
-            });
         if let Some(delta) = dropdown_wheel_delta(ui, &response, popup_open)
             && let Some(next) = combo_scroll_next_index(current, count, delta)
         {

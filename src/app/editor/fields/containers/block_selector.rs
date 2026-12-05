@@ -89,79 +89,52 @@ pub(super) fn searchable_block_selector_with_none(
     element_label: &impl Fn(usize) -> String,
     none_label: Option<&str>,
 ) -> (egui::Response, Option<usize>, bool) {
-    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    let response = picker_button(
+    let picked = searchable_picker(
         ui,
-        popup_id,
-        selected_label,
-        Some(count),
-        width,
-        foundation_block_text(),
-        count > 0 || none_label.is_some(),
-    );
-    let just_opened = response.clicked() && !open;
-    if response.clicked() {
-        egui::Popup::toggle_id(ui.ctx(), popup_id);
-    }
-    let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    let mut selection = None;
-    // Open while its id is open in memory, as the button above toggles it;
-    // left alone, a popup built from a response is always open.
-    egui::Popup::from_response(&response)
-        .id(popup_id)
-        .open_memory(None)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            picker_popup_width(ui, &response);
-            let filter_id = popup_id.with("entry_search");
+        PickerButton {
+            popup_id,
+            label: selected_label,
+            count: Some(count),
+            width,
+            foreground: foundation_block_text(),
+            enabled: count > 0 || none_label.is_some(),
+        },
+        PickerSearch {
+            salt: "entry_search",
+            hint: "Search Entries",
+            max_height: COMBO_POPUP_MAX_HEIGHT,
+            empty: "No entries match.",
             // Each opening starts unfiltered, as the string pickers do: the
             // search last typed would otherwise still hide entries, and the
             // selected one would not be scrolled to.
-            let mut filter = if just_opened {
-                String::new()
-            } else {
-                ui.data(|data| data.get_temp::<String>(filter_id)).unwrap_or_default()
-            };
-            let filter_changed =
-                picker_search_field(ui, &mut filter, "Search Entries", just_opened);
-            ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-            ui.separator();
-            let query = filter.trim().to_lowercase();
+            clear_on_open: true,
+        },
+        |ui, rows| {
             let labels =
                 popup_element_labels(ui, popup_id.with("element_labels"), count, selected_index, element_label);
-            picker_results(ui, COMBO_POPUP_MAX_HEIGHT, filter_changed, |ui| {
-                let mut shown = 0;
-                if let Some(label) = none_label
-                    && (query.is_empty() || label.to_lowercase().contains(&query))
-                {
-                    shown += 1;
-                    let row = ui.selectable_label(selected_index == usize::MAX, label);
-                    if just_opened && query.is_empty() && selected_index == usize::MAX {
-                        row.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if row.clicked() {
-                        selection = Some(usize::MAX);
-                        egui::Popup::close_id(ui.ctx(), popup_id);
-                    }
+            let mut selection = None;
+            let mut shown = 0;
+            if let Some(label) = none_label
+                && rows.matches(label)
+            {
+                shown += 1;
+                let row = ui.selectable_label(selected_index == usize::MAX, label);
+                if rows.pick(ui, &row, selected_index == usize::MAX) {
+                    selection = Some(usize::MAX);
                 }
-                for (index, (label, lower)) in labels.iter().enumerate() {
-                    if !query.is_empty() && !lower.contains(&query) {
-                        continue;
-                    }
-                    shown += 1;
-                    let row = ui.selectable_label(index == selected_index, label.as_str());
-                    if just_opened && query.is_empty() && index == selected_index {
-                        row.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if row.clicked() {
-                        selection = Some(index);
-                        egui::Popup::close_id(ui.ctx(), popup_id);
-                    }
+            }
+            for (index, (label, lower)) in labels.iter().enumerate() {
+                if !rows.matches_lower(lower) {
+                    continue;
                 }
-                if shown == 0 {
-                    ui.label(RichText::new("No entries match.").color(subtle_dark()));
+                shown += 1;
+                let row = ui.selectable_label(index == selected_index, label.as_str());
+                if rows.pick(ui, &row, index == selected_index) {
+                    selection = Some(index);
                 }
-            });
-        });
-    (response, selection, popup_open)
+            }
+            (selection, shown)
+        },
+    );
+    (picked.response, picked.choice, picked.popup_open)
 }

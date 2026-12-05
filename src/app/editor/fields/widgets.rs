@@ -1291,6 +1291,141 @@ pub(in crate::app) fn picker_button(
     response
 }
 
+/// A searchable picker's button: what [`picker_button`] draws.
+pub(in crate::app) struct PickerButton<'a> {
+    /// The popup's id, from a stable salt (never an auto id or the label);
+    /// the button's id and the search text's key are derived from it.
+    pub(in crate::app) popup_id: egui::Id,
+    pub(in crate::app) label: &'a str,
+    pub(in crate::app) count: Option<usize>,
+    pub(in crate::app) width: f32,
+    pub(in crate::app) foreground: Color32,
+    pub(in crate::app) enabled: bool,
+}
+
+/// What a searchable picker's popup shows around its rows.
+pub(in crate::app) struct PickerSearch<'a> {
+    /// The search text is kept in temp data under `popup_id.with(salt)`.
+    pub(in crate::app) salt: &'static str,
+    pub(in crate::app) hint: &'a str,
+    /// The tallest the rows grow before they scroll.
+    pub(in crate::app) max_height: f32,
+    /// Shown when no row is shown.
+    pub(in crate::app) empty: &'a str,
+    /// Whether each opening starts unfiltered rather than with the search
+    /// last typed.
+    pub(in crate::app) clear_on_open: bool,
+}
+
+/// What a searchable picker's rows are drawn against: the search, and
+/// whether the popup opened this frame.
+pub(in crate::app) struct PickerRows {
+    pub(in crate::app) popup_id: egui::Id,
+    /// The search as typed.
+    pub(in crate::app) filter: String,
+    /// The search trimmed and lowercased, once for every row.
+    pub(in crate::app) query: String,
+    pub(in crate::app) just_opened: bool,
+}
+
+impl PickerRows {
+    /// Whether `text` matches the search: everything matches an empty one.
+    pub(in crate::app) fn matches(&self, text: &str) -> bool {
+        self.query.is_empty() || text.to_lowercase().contains(&self.query)
+    }
+
+    /// [`Self::matches`] for text already lowercased.
+    pub(in crate::app) fn matches_lower(&self, lower: &str) -> bool {
+        self.query.is_empty() || lower.contains(&self.query)
+    }
+
+    /// Settle a drawn row: on the opening frame of an unfiltered list the
+    /// selected row scrolls into view, and a click closes the popup. Returns
+    /// whether it was picked.
+    pub(in crate::app) fn pick(&self, ui: &Ui, row: &egui::Response, selected: bool) -> bool {
+        if self.just_opened && self.query.is_empty() && selected {
+            row.scroll_to_me(Some(egui::Align::Center));
+        }
+        if row.clicked() {
+            egui::Popup::close_id(ui.ctx(), self.popup_id);
+            return true;
+        }
+        false
+    }
+}
+
+/// What a searchable picker did this frame.
+pub(in crate::app) struct PickerOutput<T> {
+    /// The button's response.
+    pub(in crate::app) response: egui::Response,
+    /// The row picked, if one was.
+    pub(in crate::app) choice: Option<T>,
+    /// Whether the popup was open as it drew (before a pick closed it), which
+    /// [`dropdown_wheel_delta`] takes so an open list's wheel scrolls it.
+    pub(in crate::app) popup_open: bool,
+}
+
+/// The popup under a picker's `response`, open while `popup_id` is open in
+/// memory: the search field, then `rows` in a scroll area of their own, then
+/// `search.empty` when `rows` reports showing none. `rows` returns the row
+/// picked, if any, and how many rows it showed.
+pub(in crate::app) fn picker_popup<T>(
+    response: &egui::Response,
+    popup_id: egui::Id,
+    just_opened: bool,
+    search: PickerSearch<'_>,
+    rows: impl FnOnce(&mut Ui, &PickerRows) -> (Option<T>, usize),
+) -> Option<T> {
+    let mut choice = None;
+    // Open while its id is open in memory, as the button toggles it; left
+    // alone, a popup built from a response is always open.
+    egui::Popup::from_response(response)
+        .id(popup_id)
+        .open_memory(None)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            picker_popup_width(ui, response);
+            let filter_id = popup_id.with(search.salt);
+            let mut filter = if search.clear_on_open && just_opened {
+                String::new()
+            } else {
+                ui.data(|data| data.get_temp::<String>(filter_id)).unwrap_or_default()
+            };
+            let changed = picker_search_field(ui, &mut filter, search.hint, just_opened);
+            ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
+            ui.separator();
+            let query = filter.trim().to_lowercase();
+            let context = PickerRows { popup_id, filter, query, just_opened };
+            picker_results(ui, search.max_height, changed, |ui| {
+                let (picked, shown) = rows(ui, &context);
+                if shown == 0 {
+                    ui.label(RichText::new(search.empty).color(subtle_dark()));
+                }
+                choice = picked;
+            });
+        });
+    choice
+}
+
+/// A picker: [`picker_button`], which toggles a [`picker_popup`] under it.
+pub(in crate::app) fn searchable_picker<T>(
+    ui: &mut Ui,
+    button: PickerButton<'_>,
+    search: PickerSearch<'_>,
+    rows: impl FnOnce(&mut Ui, &PickerRows) -> (Option<T>, usize),
+) -> PickerOutput<T> {
+    let PickerButton { popup_id, label, count, width, foreground, enabled } = button;
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let response = picker_button(ui, popup_id, label, count, width, foreground, enabled);
+    let just_opened = response.clicked() && !open;
+    if response.clicked() {
+        egui::Popup::toggle_id(ui.ctx(), popup_id);
+    }
+    let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let choice = picker_popup(&response, popup_id, just_opened, search, rows);
+    PickerOutput { response, choice, popup_open }
+}
+
 /// The same edge-aligned, muted clear control for custom search pills and pickers.
 pub(in crate::app) fn search_clear_control(
     ui: &mut Ui,
@@ -1415,6 +1550,48 @@ mod tests {
         }
         assert_eq!(ids[0], ids[1], "the buttons' ids moved");
         assert_ne!(ids[0].0, ids[0].1);
+    }
+
+    /// A searchable picker drawn in a nested row keeps its button's id when
+    /// a widget before it comes or goes, and matches its rows on the
+    /// trimmed, lowercased search.
+    #[test]
+    fn a_searchable_pickers_id_holds_in_a_nested_row() {
+        let ctx = egui::Context::default();
+        ctx.set_global_style(foundation_style());
+        let mut ids = Vec::new();
+        for extra in [true, false] {
+            let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+                ui.horizontal(|ui| {
+                    if extra {
+                        let _ = ui.button("extra");
+                    }
+                    let picked = searchable_picker(
+                        ui,
+                        PickerButton {
+                            popup_id: egui::Id::unique("nested picker"),
+                            label: "a",
+                            count: Some(1),
+                            width: 120.0,
+                            foreground: text_dark(),
+                            enabled: true,
+                        },
+                        PickerSearch { salt: "search", hint: "search", max_height: 100.0, empty: "none", clear_on_open: false },
+                        |_, _| (None::<usize>, 0),
+                    );
+                    ids.push(picked.response.id);
+                });
+            });
+        }
+        assert_eq!(ids[0], ids[1], "the picker's id moved");
+        let rows = PickerRows {
+            popup_id: egui::Id::unique("rows"),
+            filter: " Mat ".to_owned(),
+            query: "mat".to_owned(),
+            just_opened: false,
+        };
+        assert!(rows.matches("Material") && !rows.matches("shader"));
+        assert!(rows.matches_lower("material"));
     }
 
     #[test]

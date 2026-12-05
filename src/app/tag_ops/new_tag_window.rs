@@ -4,8 +4,7 @@
 
 use super::*;
 use crate::app::editor::{
-    COMBO_POPUP_MAX_HEIGHT, TagPathCompletion, add_completing, dropdown_wheel_delta, picker_popup_width,
-    picker_results, picker_search_field,
+    COMBO_POPUP_MAX_HEIGHT, PickerSearch, TagPathCompletion, add_completing, dropdown_wheel_delta, picker_popup,
 };
 use crate::core::tag_path_completion::Wanted;
 
@@ -92,45 +91,38 @@ fn group_picker(ui: &mut Ui, dialog: &mut NewTagDialog, width: f32) {
         egui::Popup::toggle_id(ui.ctx(), popup_id);
     }
     let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    egui::Popup::from_response(&response)
-        .id(popup_id)
-        .open_memory(None)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            picker_popup_width(ui, &response);
-            let filter_id = popup_id.with("group_search");
-            let mut filter = ui.data(|data| data.get_temp::<String>(filter_id)).unwrap_or_default();
-            let changed = picker_search_field(ui, &mut filter, "Search tag groups…", just_opened);
-            ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-            ui.separator();
-            picker_results(ui, COMBO_POPUP_MAX_HEIGHT, changed, |ui| {
-                let mut shown = 0;
-                for (index, group) in dialog.groups.iter().enumerate() {
-                    if !group_matches(group, &filter) { continue; }
-                    shown += 1;
-                    let label = format!("{} ({})", group.name, format_group_tag(group.group_tag));
-                    let row = ui.add_sized(Vec2::new(ui.available_width(), BUTTON_HEIGHT), egui::Button::image_and_text(
-                        tag_icon_image(ui.ctx(), tag_icon(Some(group.group_tag), game), 16.0)
-                            .fit_to_exact_size(Vec2::splat(16.0)),
-                        label.clone(),
-                    ).selected(index == dialog.selected_group)
-                        .right_text("")
-                        .frame_when_inactive(index == dialog.selected_group)
-                        .frame(true)
-                        .truncate()).on_hover_text(label);
-                    if just_opened && filter.trim().is_empty() && index == dialog.selected_group {
-                        row.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if row.clicked() {
-                        dialog.selected_group = index;
-                        egui::Popup::close_id(ui.ctx(), popup_id);
-                    }
-                }
-                if shown == 0 {
-                    ui.label(RichText::new("No tag groups match.").color(subtle_dark()));
-                }
-            });
-        });
+    let search = PickerSearch {
+        salt: "group_search",
+        hint: "Search tag groups…",
+        max_height: COMBO_POPUP_MAX_HEIGHT,
+        empty: "No tag groups match.",
+        clear_on_open: false,
+    };
+    let picked = picker_popup(&response, popup_id, just_opened, search, |ui, rows| {
+        let mut picked = None;
+        let mut shown = 0;
+        for (index, group) in dialog.groups.iter().enumerate() {
+            if !group_matches(group, &rows.filter) { continue; }
+            shown += 1;
+            let label = format!("{} ({})", group.name, format_group_tag(group.group_tag));
+            let row = ui.add_sized(Vec2::new(ui.available_width(), BUTTON_HEIGHT), egui::Button::image_and_text(
+                tag_icon_image(ui.ctx(), tag_icon(Some(group.group_tag), game), 16.0)
+                    .fit_to_exact_size(Vec2::splat(16.0)),
+                label.clone(),
+            ).selected(index == dialog.selected_group)
+                .right_text("")
+                .frame_when_inactive(index == dialog.selected_group)
+                .frame(true)
+                .truncate()).on_hover_text(label);
+            if rows.pick(ui, &row, index == dialog.selected_group) {
+                picked = Some(index);
+            }
+        }
+        (picked, shown)
+    });
+    if let Some(index) = picked {
+        dialog.selected_group = index;
+    }
     if let Some(delta) = dropdown_wheel_delta(ui, &response, popup_open)
         && let Some(next) = combo_scroll_next_index(dialog.selected_group, dialog.groups.len(), delta)
     {
