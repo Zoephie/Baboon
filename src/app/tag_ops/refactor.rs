@@ -91,14 +91,17 @@ impl Baboon {
         move_folder: bool,
         job_label: String,
     ) {
-        self.forget_import_undo();
-        let merge_context = Some(match new_name {
+        let merge_context = match new_name {
             None => self.new_merge_context(),
             // A rename is never a merge, so it has no review; it still fixes
             // the kit's own scripts.
             Some(_) => super::folder_merge_ops::MergeContext::unreviewed()
                 .with_data(self.active_kit_data_folder()),
-        });
+        };
+        // The last import is forgotten once this job begins changing files,
+        // not now: most of its refusals come before it touches any.
+        self.tag_ops.refactor_apply = Some(merge_context.control.clone());
+        let merge_context = Some(merge_context);
         let names = self.model.names().clone();
         let existing_all_entries = self
             .model.source()
@@ -531,9 +534,12 @@ impl Baboon {
         let stamp = self.model.kit_stamp();
         let tx = self.tx.clone();
         let job_label = job_label.to_owned();
-        let data = self.active_kit_data_folder();
-        // A new file operation: the last import can no longer be undone.
-        self.forget_import_undo();
+        let context = super::folder_merge_ops::MergeContext::unreviewed()
+            .with_data(self.active_kit_data_folder());
+        // A new file operation: the last import can no longer be undone once
+        // it begins changing files, which is after its checks (see
+        // `refactor_apply`).
+        self.tag_ops.refactor_apply = Some(context.control.clone());
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
             label: job_label.clone(),
             phase: "Preparing".to_owned(),
@@ -543,7 +549,7 @@ impl Baboon {
         self.spawn_job(
             move || WorkerMessage::FolderRefactorFinished {
                 stamp,
-                result: run_tag_rename_job_in(
+                result: run_tag_rename_job_with(
                     RefactorSnapshot {
                         root: &root,
                         names: &names,
@@ -551,7 +557,7 @@ impl Baboon {
                         all_entries,
                         reverse_dependencies,
                     },
-                    data,
+                    context,
                     &entry,
                     &new_rel,
                     job_label,
@@ -629,9 +635,25 @@ pub(in crate::app) struct FolderMove<'a> {
 ///
 /// `data` is the kit's data folder (for its scripts), as its layout chooses;
 /// `None` is the one beside the tags folder.
+#[cfg(test)]
 pub(in crate::app) fn run_tag_rename_job_in(
     snapshot: RefactorSnapshot<'_>,
     data: Option<PathBuf>,
+    entry: &TagEntry,
+    new_rel: &str,
+    job_label: String,
+    tx: &Sender<WorkerMessage>,
+) -> Result<FolderRefactorFinished, String> {
+    let context = super::folder_merge_ops::MergeContext::unreviewed().with_data(data);
+    run_tag_rename_job_with(snapshot, context, entry, new_rel, job_label, tx)
+}
+
+/// [`run_tag_rename_job_in`] under `context`, whose control the job marks as
+/// applying just before it changes the first file, so the caller can tell a
+/// refusal that changed nothing from a move that began.
+pub(in crate::app) fn run_tag_rename_job_with(
+    snapshot: RefactorSnapshot<'_>,
+    context: super::folder_merge_ops::MergeContext,
     entry: &TagEntry,
     new_rel: &str,
     job_label: String,
@@ -713,7 +735,7 @@ pub(in crate::app) fn run_tag_rename_job_in(
         old_path,
         new_path,
         &label,
-        &super::folder_merge_ops::MergeContext::unreviewed().with_data(data),
+        &context,
         tx,
     )
 }
@@ -1029,18 +1051,20 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
             tx,
         );
     }
-    // The established no-conflict copy has no review. Applying begins now.
-    if let Some(context) = &merge_context {
-        if context.control.cancelled() {
-            return Err("Folder operation cancelled; no files changed".into());
-        }
-        context.control.begin_apply()?;
-    }
     if crate::core::folder_merge::matching_path(&destination)?.is_some() {
         return Err(format!(
             "Destination already exists: {}",
             destination.display()
         ));
+    }
+    // The established no-conflict copy has no review. Applying begins now,
+    // after the last refusal, so a refused copy reads as having changed
+    // nothing.
+    if let Some(context) = &merge_context {
+        if context.control.cancelled() {
+            return Err("Folder operation cancelled; no files changed".into());
+        }
+        context.control.begin_apply()?;
     }
 
     // A copy leaves the originals alone: a reference left unrewritten in a
@@ -1922,6 +1946,12 @@ impl Baboon {
     ) -> bool {
         self.tag_ops.folder_refactor = None;
         self.tag_ops.folder_merge = None;
+        // Whatever the outcome, a job that began changing files may have
+        // changed some, and undoing the import afterwards could take part of
+        // that back too. One refused before that changed nothing.
+        if self.tag_ops.refactor_apply.take().is_some_and(|control| control.is_applying()) {
+            self.forget_import_undo();
+        }
         let done = match result {
             Ok(done) => done,
             Err(error) => {
@@ -2976,6 +3006,31 @@ mod tests {
             app.begin_rename_tag(&ctx());
             assert_eq!(app.model.status, refusal, "{input:?}");
         }
+    }
+
+    /// A tag move refused by its checks changed nothing, so the last import
+    /// stays undoable; one that goes ahead takes the undo away, since
+    /// undoing the import afterwards could take part of the move back.
+    #[test]
+    fn a_refused_tag_move_keeps_the_last_imports_undo() {
+        let kit = kit("refactor-keeps-import-undo");
+        let mut app = app();
+        kit.install(&mut app);
+        let entry = kit.entries().into_iter().find(|entry| entry.display_path == RENDER).unwrap();
+        app.import.undo_lost = false;
+
+        // The destination is taken by another tag: refused before any write.
+        let destination = kit.path("objects\\props\\taken.render_model");
+        fs::copy(kit.path(RENDER), &destination).unwrap();
+        app.start_tag_rename_job(kit.root.clone(), entry.clone(), "objects\\props\\taken".to_owned(), "Moving tag");
+        settle(&mut app, "the refused move");
+        assert!(!app.import.undo_lost, "a refused move keeps the import's undo");
+        fs::remove_file(&destination).unwrap();
+
+        app.start_tag_rename_job(kit.root.clone(), entry, "objects\\moved\\crate".to_owned(), "Moving tag");
+        settle(&mut app, "the move");
+        assert!(kit.path("objects\\moved\\crate.render_model").is_file());
+        assert!(app.import.undo_lost, "a move that went ahead takes the undo away");
     }
 
     /// Moving a tag is the rename job with a new folder: the file lands there and

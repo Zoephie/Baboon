@@ -493,6 +493,7 @@ impl Baboon {
                 created_tags: CreatedTagLedger::load(),
                 folder_refactor: None,
                 folder_merge: None,
+                refactor_apply: None,
             },
             mods: ModsFeature {
                 container_write_leases: HashMap::new(),
