@@ -391,6 +391,9 @@ pub(in crate::app) struct GuiPrefs {
     pub(in crate::app) recents_handled_session: Option<String>,
     pub(in crate::app) custom_color_swatches: Vec<Option<ColorPaletteSwatch>>,
     pub(in crate::app) palette_last_dir: Option<PathBuf>,
+    /// The games whose kits open with the terminal showing. Ordered, so it
+    /// is written in the same order every time.
+    pub(in crate::app) terminal_open_games: std::collections::BTreeSet<String>,
     /// Editing-kit profiles and folder aliases naming a game this build does
     /// not support (a newer Baboon's, or none at all), kept as they were read
     /// so saving preferences writes them back. They are never offered as kits.
@@ -479,6 +482,7 @@ impl Clone for GuiPrefs {
             recents_handled_session: self.recents_handled_session.clone(),
             custom_color_swatches: self.custom_color_swatches.clone(),
             palette_last_dir: self.palette_last_dir.clone(),
+            terminal_open_games: self.terminal_open_games.clone(),
             unusable_kit_entries: self.unusable_kit_entries.clone(),
             unknown: self.unknown.clone(),
         }
@@ -588,6 +592,7 @@ impl Default for GuiPrefs {
             recents_handled_session: None,
             custom_color_swatches: default_color_swatches(),
             palette_last_dir: None,
+            terminal_open_games: std::collections::BTreeSet::new(),
             unusable_kit_entries: UnusableKitEntries::default(),
             unknown: UnknownPrefs::default(),
         }

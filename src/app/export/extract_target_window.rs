@@ -127,7 +127,6 @@ mod tests {
             &egui::Context::default(),
             crate::app::shell::window_state::WindowStateTracker::for_test(),
             &GuiPrefs::default(),
-            HashSet::new(),
             None,
             TagNameIndex::default(),
             None,

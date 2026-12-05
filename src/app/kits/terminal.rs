@@ -730,9 +730,9 @@ impl Baboon {
             return;
         };
         if self.views[self.model.kits[self.model.active].id].terminal.open {
-            self.kit_tools.terminal_open_games.insert(game.as_str().to_owned());
+            self.model.prefs.terminal_open_games.insert(game.as_str().to_owned());
         } else {
-            self.kit_tools.terminal_open_games.remove(game.as_str());
+            self.model.prefs.terminal_open_games.remove(game.as_str());
         }
     }
 }
