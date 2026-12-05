@@ -655,7 +655,7 @@ fn value_row(
                 MaterialColorPopup::new(&default.name, rgba[0], rgba[1], rgba[2], rgba[3])
                     .with_alpha_available(true)
             };
-            let current_text = format!("{},{},{},{}", current[0], current[1], current[2], current[3]);
+            let current_text = h2_color_edit_current(current);
             let create_action = shader_function_action(
                 &function_target(parameter, own, MaterialFunctionType::Color),
                 constant_color_function_hex(current[0], current[1], current[2], current[3]),
@@ -733,7 +733,7 @@ fn function_value_row(
             function: None,
             edit: Some(ShaderRowEdit {
                 path: data_path,
-                current: format!("{},{},{},{}", rgba[0], rgba[1], rgba[2], rgba[3]),
+                current: h2_color_edit_current(rgba),
                 kind: ShaderRowEditKind::FunctionColor { block_path, block_index: function_index },
             }),
             context_menu: None,

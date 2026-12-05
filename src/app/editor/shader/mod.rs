@@ -28,6 +28,14 @@ pub(in crate::app) struct ShaderGridCell {
     color: Option<MaterialColorPopup>,
 }
 
+impl ShaderGridCell {
+    /// The number a scalar cell shows, read back from its text (`"label: 0.5"`
+    /// or `"0.5"`), as written there.
+    fn number(&self) -> Option<f32> {
+        self.text.rsplit(": ").next()?.trim().parse::<f32>().ok()
+    }
+}
+
 /// One logical shader parameter row with inherited/default and current values.
 /// Creation and edit targets are mutually contextual: absent backing data uses a
 /// create operation, while explicit backing data uses `edit` and can be reset.

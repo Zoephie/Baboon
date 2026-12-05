@@ -211,15 +211,7 @@ pub(in crate::app) fn shader_function_default_edit(
         ..
     }) = row.edit.as_ref()
     {
-        let value = row
-            .default_cell
-            .as_ref()?
-            .text
-            .rsplit(": ")
-            .next()?
-            .trim()
-            .parse::<f32>()
-            .ok()?;
+        let value = row.default_cell.as_ref()?.number()?;
         return Some(ShaderFunctionReset::Create(shader_function_action(
             target,
             constant_function_hex(value),
@@ -260,15 +252,7 @@ pub(in crate::app) fn shader_function_default_edit(
         ]
     });
     let value = if color.is_none() {
-        Some(
-            default
-                .text
-                .rsplit(": ")
-                .next()?
-                .trim()
-                .parse::<f32>()
-                .ok()?,
-        )
+        Some(default.number()?)
     } else {
         None
     };
