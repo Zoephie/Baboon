@@ -402,3 +402,105 @@ fn a_pasted_reference_takes_its_group_from_the_kits_game() {
         Some((u32::from_be_bytes(*b"shdr"), r"effects\glow".to_owned()))
     );
 }
+
+/// Reach's `multiplayer\globals.multiplayer_object_type_list` has four
+/// blocks of one struct (weapons, vehicles, grenades, equipment), each
+/// element with an `object type` block-index dropdown. A click on each
+/// opens that dropdown's popup, beside that button: not the first block's,
+/// and not nothing once the first block's row has scrolled out of view.
+/// The press takes focus, which turns row culling off for a frame, and the
+/// weapons row drawn again took the vehicles row's id when ids came from
+/// the label and its count in the parent.
+#[test]
+fn each_object_type_dropdown_opens_its_own_popup() {
+    let display = "multiplayer\\globals.multiplayer_object_type_list";
+    let path = crate::core::test_kits::hrek_tags().join("multiplayer/globals.multiplayer_object_type_list");
+    if !path.is_file() {
+        eprintln!("skipping: {} not present", path.display());
+        return;
+    }
+    let mut h = Harness::new();
+    let entry = TagEntry {
+        key: fixture::entry_key(display),
+        display_path: display.to_owned(),
+        group_tag: u32::from_be_bytes(*b"motl"),
+        group_name: Some("multiplayer_object_type_list".to_owned()),
+        location: TagEntryLocation::LooseFile(display.into()),
+    };
+    fixture::install_kit_for_game(&mut h.app, vec![entry], "haloreach_mcc");
+    fixture::open_document(&mut h.app, display, blam_tags::TagFile::read(&path).unwrap());
+    settle(&mut h, 20);
+
+    // Each `object type` row in the field area (below the pane's header:
+    // text scrolled under it is still in the shapes, clipped), top to
+    // bottom, and the text its dropdown shows: the first painted text
+    // right of the label.
+    let buttons = |h: &Harness| -> Vec<egui::Rect> {
+        let mut rows: Vec<egui::Rect> = h
+            .painted_rects
+            .iter()
+            .filter(|(text, rect)| text == "object type" && rect.top() > 200.0 && rect.bottom() < SCREEN.y - 20.0)
+            .map(|(_, rect)| *rect)
+            .collect();
+        rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        rows.iter()
+            .map(|label| {
+                h.painted_rects
+                    .iter()
+                    .filter(|(_, rect)| (rect.center().y - label.center().y).abs() < 6.0 && rect.left() > label.right() + 10.0)
+                    .map(|(_, rect)| *rect)
+                    .min_by(|a, b| a.left().total_cmp(&b.left()))
+                    .unwrap_or_else(|| panic!("no dropdown beside the row at {label:?}: {:?}", h.painted))
+            })
+            .collect()
+    };
+    // The open popup's rect: the visible foreground area holding its search.
+    let popup = |h: &Harness| -> Option<egui::Rect> {
+        let search = h.painted_rects.iter().find(|(text, _)| text == "Search Entries")?.1;
+        h.ctx.memory(|memory| {
+            let visible = memory.areas().visible_layer_ids();
+            visible
+                .iter()
+                .filter(|layer| layer.order == egui::Order::Foreground)
+                .filter_map(|layer| memory.area_rect(layer.id))
+                .find(|rect| rect.contains(search.center()))
+        })
+    };
+    let check = |h: &mut Harness, case: &str| {
+        let shown = buttons(h);
+        assert!(shown.len() >= 2, "{case}: object type rows on screen: {shown:?}");
+        for (row, text) in shown.iter().enumerate() {
+            egui::Popup::close_all(&h.ctx);
+            settle(h, 3);
+            click_point(h, text.center());
+            settle(h, 6);
+            let opened = popup(h).unwrap_or_else(|| panic!("{case}: row {row}'s dropdown at {text:?} opened nothing"));
+            // Below the button, or flipped above it near the pane's bottom.
+            let below = (opened.top() - text.bottom()).abs() < 16.0;
+            let above = (opened.bottom() - text.top()).abs() < 16.0;
+            assert!(
+                below || above,
+                "{case}: row {row}'s dropdown at {text:?} opened a popup at {opened:?}, not beside it"
+            );
+        }
+        egui::Popup::close_all(&h.ctx);
+        settle(h, 3);
+    };
+
+    // All four in view, weapons first.
+    assert_eq!(buttons(&h).len(), 4, "the four blocks' rows show at the top: {:?}", h.painted);
+    check(&mut h, "all in view");
+    // Scrolled until the weapons row is out of view.
+    h.frame(vec![pointer_at(PANE_POINT), wheel(-300.0)]);
+    settle(&mut h, 30);
+    assert_eq!(buttons(&h).len(), 3, "the weapons row is out of view: {:?}", h.painted);
+    check(&mut h, "weapons out of view");
+    // At the bottom: vehicles' row under the header, grenades' and
+    // equipment's in view.
+    for _ in 0..3 {
+        h.frame(vec![pointer_at(PANE_POINT), wheel(-300.0)]);
+        settle(&mut h, 30);
+    }
+    assert_eq!(buttons(&h).len(), 2, "grenades and equipment show at the bottom: {:?}", h.painted);
+    check(&mut h, "scrolled to the bottom");
+}

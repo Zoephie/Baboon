@@ -3769,13 +3769,11 @@ pub(in crate::app) fn draw_foundation_block_index_row(
         if editable {
             let mut new_index: Option<i64> = None;
             let block = std::cell::OnceCell::new();
-            let popup_id = ui.make_persistent_id((
-                "block_index",
-                edit.view_scope,
-                edit.tag_key,
-                path,
-                target.len,
-            ));
+            // The field's own id, as the enum dropdown's: an id from the
+            // row's place in the layout moved when culling restored a row
+            // of the same label above it (the trigger takes focus), so the
+            // click went to that row's dropdown, or to none.
+            let popup_id = edit.widget_id(("block_index", path, target.len));
             let (response, selection, popup_open) = searchable_block_selector_with_none(
                 ui,
                 popup_id,

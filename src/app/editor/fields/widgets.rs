@@ -1220,6 +1220,11 @@ pub(in crate::app) fn picker_results<R>(
 
 /// Shared picker button with a muted total beside the dropdown arrow: `…`
 /// while `count` is not yet known.
+///
+/// The button's id comes from `popup_id`, not from the next auto id where
+/// it is drawn: a press is matched to the last frame's widgets, and an auto
+/// id moves when anything before the button comes or goes, which handed
+/// the click to another picker, or to none.
 pub(in crate::app) fn picker_button(
     ui: &mut Ui,
     popup_id: egui::Id,
@@ -1230,7 +1235,7 @@ pub(in crate::app) fn picker_button(
     enabled: bool,
 ) -> egui::Response {
     let response = ui
-        .scope(|ui| {
+        .scope_builder(egui::UiBuilder::new().scope_id(popup_id.with("picker_button")), |ui| {
             if !enabled {
                 ui.disable();
             }
@@ -1387,6 +1392,29 @@ mod tests {
                 });
             });
         }
+    }
+
+    /// Two pickers, a widget before the first coming and going: each
+    /// keeps its button's id, so a press on the last frame's widgets is
+    /// still its own when released. An auto id moved with the widget
+    /// before it, and the second picker took the first's.
+    #[test]
+    fn a_picker_buttons_id_holds_when_a_widget_before_it_comes_or_goes() {
+        let ctx = egui::Context::default();
+        ctx.set_global_style(foundation_style());
+        let mut ids = Vec::new();
+        for extra in [true, false] {
+            let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+                if extra {
+                    let _ = ui.button("extra");
+                }
+                let first = picker_button(ui, egui::Id::unique("first picker"), "a", Some(1), 120.0, text_dark(), true);
+                let second = picker_button(ui, egui::Id::unique("second picker"), "b", Some(1), 120.0, text_dark(), true);
+                ids.push((first.id, second.id));
+            });
+        }
+        assert_eq!(ids[0], ids[1], "the buttons' ids moved");
+        assert_ne!(ids[0].0, ids[0].1);
     }
 
     #[test]
