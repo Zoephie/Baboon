@@ -7,8 +7,8 @@ use super::rules::{ParticleRules, baked_lod, later_baked_lod, near_fade_range};
 use super::sim::{Synchronized, SystemSeeding, location, system_seed_from, system_stream};
 use crate::app::model_preview::common::random::Random;
 use super::{
-    EffectTimes, Gen3StripAt, MarkerFrame, ObjectEffect, ViewFrame, attached, dot, elements,
-    has_flag, has_flag_labelled, object_effects, part_runs_by, read_carried_strips,
+    EffectTimes, Gen3StripAt, MarkerFrame, OpenEffect, ViewFrame, attached, dot, elements,
+    for_each_attached_effect, has_flag, has_flag_labelled, part_runs_by, read_carried_strips,
 };
 use blam_tags::{TagFile, TagStruct};
 use std::sync::Arc;
@@ -265,33 +265,31 @@ pub(in crate::app::model_preview) fn read_particles(
     frame: impl Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 ) -> Vec<ParticleSystem> {
     let mut systems = Vec::new();
-    for object_effect in object_effects(reader, object) {
-        let Ok(effect) = reader.load(&object_effect.path, "effect", *b"effe") else {
-            continue;
-        };
-        let locations = elements(effect.root(), "locations");
-        let baked = reader.rules().particles.bakes_event_durations;
-        let times = Arc::new(object_effect.times_of(effect.root(), baked));
-        let world_oriented = ObjectEffect::world_oriented(effect.root());
+    for_each_attached_effect(reader, object, |open| {
+        let OpenEffect {
+            effect: object_effect,
+            root,
+            world_oriented,
+            ..
+        } = *open;
+        let times = &open.times;
         // The effect's own stream (`effect_seed`): its `fixed random seed`
         // where it sets one, else a value of this play's, here the path's.
         let streams = reader.rules().particles.system_streams;
-        let effect_seed = effect
-            .root()
+        let effect_seed = root
             .read_int_any("fixed random seed")
             .and_then(|seed| u32::try_from(seed).ok())
             .filter(|seed| *seed != 0)
             .unwrap_or_else(|| play_seed(&object_effect.path));
         let mut effect_stream = Random(effect_seed);
-        for (at, event) in elements(effect.root(), "events").into_iter().enumerate() {
+        for (at, event) in open.events() {
             for system in elements(event, "particle systems") {
                 // Each system of the event draws its seed in block order.
                 let system_seed = system_seed_from(&mut effect_stream);
-                let location = usize::try_from(system.read_block_index("location")).ok();
-                let Some(location) = location.and_then(|location| locations.get(location)) else {
+                let Some(location) = open.location(system, "location") else {
                     continue;
                 };
-                let name = object_effect.marker_of(*location);
+                let name = object_effect.marker_of(location);
                 let Some(parts) = read_system_parts(reader, system) else {
                     continue;
                 };
@@ -370,7 +368,7 @@ pub(in crate::app::model_preview) fn read_particles(
                 }
             }
         }
-    }
+    });
     systems
 }
 

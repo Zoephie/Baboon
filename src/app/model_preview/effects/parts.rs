@@ -103,58 +103,95 @@ pub(in crate::app::model_preview) fn part_is_made(part: TagStruct<'_>, group: u3
     part_made(group, part_runs(part), part_disabled(part))
 }
 
+/// One effect an object attaches, held open: its root, its locations, its
+/// events' times and whether it keeps world orientation, as every walk of
+/// its parts and particle systems reads them.
+pub(in crate::app::model_preview) struct OpenEffect<'a> {
+    pub(in crate::app::model_preview) effect: &'a ObjectEffect,
+    pub(in crate::app::model_preview) root: TagStruct<'a>,
+    pub(in crate::app::model_preview) locations: Vec<TagStruct<'a>>,
+    pub(in crate::app::model_preview) times: Arc<EffectTimes>,
+    /// `use parent position but world orientation`.
+    pub(in crate::app::model_preview) world_oriented: bool,
+}
+
+impl<'a> OpenEffect<'a> {
+    /// Its events, each with its index.
+    pub(in crate::app::model_preview) fn events(&self) -> impl Iterator<Item = (usize, TagStruct<'a>)> {
+        elements(self.root, "events").into_iter().enumerate()
+    }
+
+    /// The location an element's `field` names, if it names one.
+    pub(in crate::app::model_preview) fn location(&self, element: TagStruct<'_>, field: &str) -> Option<TagStruct<'a>> {
+        let at = usize::try_from(element.read_block_index(field)).ok()?;
+        self.locations.get(at).copied()
+    }
+}
+
+/// Every effect `object` attaches that loads, held open.
+pub(in crate::app::model_preview) fn for_each_attached_effect(
+    reader: &TagReader,
+    object: &TagFile,
+    mut visit: impl for<'a> FnMut(&OpenEffect<'a>),
+) {
+    for object_effect in object_effects(reader, object) {
+        let Ok(effect) = reader.load(&object_effect.path, "effect", *b"effe") else {
+            continue;
+        };
+        let root = effect.root();
+        let baked = reader.rules().particles.bakes_event_durations;
+        visit(&OpenEffect {
+            effect: &object_effect,
+            root,
+            locations: elements(root, "locations"),
+            times: Arc::new(object_effect.times_of(root, baked)),
+            world_oriented: ObjectEffect::world_oriented(root),
+        });
+    }
+}
+
 /// Every part of every effect `object` attaches, with its effect held open.
 pub(in crate::app::model_preview) fn for_each_attached_part(
     reader: &TagReader,
     object: &TagFile,
     mut visit: impl for<'a> FnMut(EffectPart<'a>),
 ) {
-    for object_effect in object_effects(reader, object) {
-        let Ok(effect) = reader.load(&object_effect.path, "effect", *b"effe") else {
-            continue;
-        };
-        let locations = elements(effect.root(), "locations");
-        let baked = reader.rules().particles.bakes_event_durations;
-        let times = Arc::new(object_effect.times_of(effect.root(), baked));
-        let world_oriented = ObjectEffect::world_oriented(effect.root());
-        for (at, event) in elements(effect.root(), "events").into_iter().enumerate() {
+    for_each_attached_effect(reader, object, |open| {
+        let object_effect = open.effect;
+        for (at, event) in open.events() {
             for part in elements(event, "parts") {
                 let Some((group, path)) = part.read_tag_ref_with_group("type") else {
                     continue;
                 };
-                let location = usize::try_from(part.read_block_index("location")).ok();
-                let location = location.and_then(|location| locations.get(location));
+                let location = open.location(part, "location");
                 let made = part_is_made(part, group);
                 let (false, Some(location), true) = (path.is_empty(), location, made) else {
                     continue;
                 };
-                let marker = object_effect.marker_of(*location);
-                let secondary =
-                    usize::try_from(part.read_block_index("secondary location (beams)")).ok();
-                let secondary_marker = secondary
-                    .and_then(|at| locations.get(at))
-                    .map(|at| object_effect.marker_of(*at));
+                let marker = object_effect.marker_of(location);
+                let secondary_marker = open
+                    .location(part, "secondary location (beams)")
+                    .map(|at| object_effect.marker_of(at));
                 let unattached = has_flag(part, "flags", "never attached to object");
                 let scaled = has_flag(part, "A scales values", PART_SCALE);
                 let b_scaled = has_flag(part, "B scales values", PART_SCALE);
-                let times = Arc::clone(&times);
                 visit(EffectPart {
-                    effect: &object_effect,
+                    effect: object_effect,
                     part,
                     group,
                     path,
                     marker,
                     secondary_marker,
-                    world_oriented,
+                    world_oriented: open.world_oriented,
                     unattached,
                     scaled,
                     b_scaled,
-                    times,
+                    times: Arc::clone(&open.times),
                     event: at,
                 });
             }
         }
-    }
+    });
 }
 
 impl EffectPart<'_> {
