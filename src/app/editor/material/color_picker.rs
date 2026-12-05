@@ -1327,7 +1327,7 @@ pub(in crate::app) fn save_custom_palette(
         .filter(|stem| !stem.trim().is_empty())
         .unwrap_or("Untitled");
     let text = encode_baboon_palette(name, custom_swatches);
-    std::fs::write(&path, text).map_err(|error| format!("Could not save palette: {error}"))?;
+    crate::core::fs_atomic::write_atomic(&path, text.as_bytes()).map_err(|error| format!("Could not save palette: {error}"))?;
     if let Some(parent) = path.parent() {
         *palette_last_dir = Some(parent.to_path_buf());
     }
@@ -1363,7 +1363,7 @@ pub(in crate::app) fn save_halo3_palette(
         return Ok(None);
     };
     let path = with_extension_appended(path, "txt");
-    std::fs::write(&path, encode_halo3_color_preferences(custom_swatches))
+    crate::core::fs_atomic::write_atomic(&path, encode_halo3_color_preferences(custom_swatches).as_bytes())
         .map_err(|error| format!("Could not save Halo 3 palette: {error}"))?;
     if let Some(parent) = path.parent() {
         *palette_last_dir = Some(parent.to_path_buf());

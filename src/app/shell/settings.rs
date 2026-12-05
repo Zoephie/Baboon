@@ -2718,7 +2718,7 @@ fn export_current_theme(folder: &std::path::Path) -> String {
             .map_err(|report| report.to_string())?;
         themes::export::write_schema(folder).map_err(|error| error.to_string())?;
         let path = themes::export::export_path(folder, &id);
-        std::fs::write(&path, text).map_err(|error| error.to_string())?;
+        crate::core::fs_atomic::write_atomic(&path, text.as_bytes()).map_err(|error| error.to_string())?;
         Ok::<_, String>(path)
     });
     match written {
