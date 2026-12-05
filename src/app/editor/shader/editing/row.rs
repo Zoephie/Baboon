@@ -61,7 +61,6 @@ struct ShaderRowPlan<'r> {
     range_control: Option<ShaderRangeControl>,
     create_function: Option<ShaderContextAction>,
     function_capable: bool,
-    paste_create: Option<ShaderContextAction>,
     has_range_input: bool,
     function_reset: Option<ShaderFunctionReset>,
     reset: Option<BlockOp>,
@@ -138,7 +137,6 @@ impl<'r> ShaderRowPlan<'r> {
             || range_control.is_some()
             || row.create_anim_op.is_some()
             || row.edit.as_ref().is_some_and(|edit| edit.kind.creates_function());
-        let paste_create = shader_function_create_action(row, range_control.as_ref(), create_function.as_ref());
         let has_range_input = !show_override && function_capable;
         let ranged = !show_override
             && range_control.as_ref().is_some_and(|control| {
@@ -237,7 +235,6 @@ impl<'r> ShaderRowPlan<'r> {
             range_control,
             create_function,
             function_capable,
-            paste_create,
             has_range_input,
             function_reset,
             reset,
@@ -337,7 +334,12 @@ pub(super) fn draw_shader_grid_row_body(
 ) {
     let plan = ShaderRowPlan::new(ui, row, depth, edit, unused_delete);
     let function_clipboard =
-        RowFunctionClipboard::for_row(row, plan.paste_create.as_ref(), plan.editable, plan.restructurable);
+        RowFunctionClipboard::for_row(
+            row,
+            ShaderFunctionCreate::for_row(row, plan.range_control.as_ref(), plan.create_function.as_ref()),
+            plan.editable,
+            plan.restructurable,
+        );
     let has_function_menu = plan.has_clear || function_clipboard.has_items();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(plan.available, plan.height), Sense::click());
     let label_rect = draw_shader_row_label(ui, row, rect, &plan);

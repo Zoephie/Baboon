@@ -177,15 +177,17 @@ enum PasteTarget<'a> {
     /// The row takes no function, or can't be changed: no Paste.
     None,
     Function(&'a FunctionView),
-    Create(&'a ShaderContextAction),
+    /// The row's way of creating a function, built into an action only when
+    /// a paste is asked for.
+    Create(ShaderFunctionCreate<'a>),
 }
 
 impl<'a> RowFunctionClipboard<'a> {
-    /// `create` is the row's "add function" action, when it has no function
-    /// yet; `restructurable` whether adding one is allowed.
-    pub(in crate::app) fn for_row(
+    /// `create` is how the row gains a function, when it has none yet;
+    /// `restructurable` whether adding one is allowed.
+    pub(in crate::app::editor::shader) fn for_row(
         row: &'a ShaderGridRow,
-        create: Option<&'a ShaderContextAction>,
+        create: Option<ShaderFunctionCreate<'a>>,
         editable: bool,
         restructurable: bool,
     ) -> Self {
@@ -211,7 +213,7 @@ impl<'a> RowFunctionClipboard<'a> {
         match self.target {
             PasteTarget::None => Err("This function is read-only"),
             PasteTarget::Function(view) => paste_onto_function(copied, view),
-            PasteTarget::Create(create) => paste_into_new_function(copied, create)
+            PasteTarget::Create(create) => paste_into_new_function(copied, &create.action())
                 .map(|(action, keeps)| (shader_context_action_ops(&action), keeps)),
         }
     }

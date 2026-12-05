@@ -162,28 +162,49 @@ impl ShaderRangeControl {
 
 /// How a row with no function yet gains one, starting from its default
 /// value: the way its range checkbox creates one, or its "f()+" button.
-/// Paste Function creates it so, from the copied function instead. `None`
-/// for a row that has a function, or takes none.
-pub(super) fn shader_function_create_action(
-    row: &ShaderGridRow,
-    range_control: Option<&ShaderRangeControl>,
-    create_function: Option<&ShaderContextAction>,
-) -> Option<ShaderContextAction> {
-    if row.function.is_some() || row.constant_function_view.is_some() {
-        return None;
+/// Paste Function creates it so, from the copied function instead. Borrowed
+/// from the row's controls; the action is built only when a paste needs it.
+#[derive(Clone, Copy)]
+pub(in crate::app::editor::shader) enum ShaderFunctionCreate<'a> {
+    /// The range checkbox's create target, with the function it starts from.
+    Range(&'a ShaderFunctionCreateTarget, &'a TagFunction),
+    /// A Halo 2 row's range create, with the function bytes it starts from.
+    Halo2(&'a H2ShaderParamOp, &'a [u8]),
+    /// The row's "f()+" action.
+    Action(&'a ShaderContextAction),
+}
+
+impl<'a> ShaderFunctionCreate<'a> {
+    /// The create a row offers. `None` for a row that has a function, or
+    /// takes none.
+    pub(in crate::app::editor::shader) fn for_row(
+        row: &ShaderGridRow,
+        range_control: Option<&'a ShaderRangeControl>,
+        create_function: Option<&'a ShaderContextAction>,
+    ) -> Option<Self> {
+        if row.function.is_some() || row.constant_function_view.is_some() {
+            return None;
+        }
+        match range_control.map(|control| (&control.owner, &control.function)) {
+            Some((ShaderRangeOwner::Create(target), function)) => Some(Self::Range(target, function)),
+            Some((ShaderRangeOwner::Halo2(H2RangeControl::Create { op, data }), _)) => Some(Self::Halo2(op, data)),
+            _ => create_function.map(Self::Action),
+        }
     }
-    match range_control.map(|control| (&control.owner, &control.function)) {
-        Some((ShaderRangeOwner::Create(target), function)) => {
-            Some(shader_function_action(target, encode_hex(&function.to_bytes())))
-        }
-        Some((ShaderRangeOwner::Halo2(H2RangeControl::Create { op, data }), _)) => {
-            let mut op = op.clone();
-            if let H2ShaderParamOp::EnsureAnimationProperty { initial_function_data, .. } = &mut op {
-                initial_function_data.clone_from(data);
+
+    /// The action that creates the function.
+    pub(in crate::app::editor::shader) fn action(self) -> ShaderContextAction {
+        match self {
+            Self::Range(target, function) => shader_function_action(target, encode_hex(&function.to_bytes())),
+            Self::Halo2(op, data) => {
+                let mut op = op.clone();
+                if let H2ShaderParamOp::EnsureAnimationProperty { initial_function_data, .. } = &mut op {
+                    *initial_function_data = data.to_vec();
+                }
+                ShaderContextAction::H2ParameterOp(op)
             }
-            Some(ShaderContextAction::H2ParameterOp(op))
+            Self::Action(action) => action.clone(),
         }
-        _ => create_function.cloned(),
     }
 }
 
