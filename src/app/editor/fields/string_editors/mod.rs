@@ -89,7 +89,12 @@ thread_local! {
 
 struct MenuEntry {
     editor: String,
+    /// The edited tag's [`EditedTag::stamp`] when the menu was built.
     stamp: (u64, u64),
+    /// Whether the editor's builder reads the edited tag
+    /// ([`StringEditors::reads_edited_tag`]): only then does an edit to it
+    /// make the menu stale. Other menus follow `reads`.
+    reads_edited: bool,
     /// Whether the kit's reference index was there: a resource tag's
     /// scenario is found through it once the index is built.
     indexed: bool,
@@ -107,6 +112,13 @@ struct MenuEntry {
 const MENU_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl MenuEntry {
+    /// Whether the menu still holds for the edited tag at `stamp`: the same
+    /// document, and, for a menu built from the tag's own blocks, the same
+    /// revision.
+    fn stamp_current(&self, stamp: (u64, u64)) -> bool {
+        if self.reads_edited { self.stamp == stamp } else { self.stamp.0 == stamp.0 }
+    }
+
     /// Whether every tag the menu read is still as it was, looking at the
     /// files no more than once per [`MENU_RECHECK`].
     fn reads_current(&mut self, now: std::time::Instant) -> bool {
@@ -234,9 +246,10 @@ fn scenario_for_resource<'a>(stem: &str, scenarios: &'a [PathBuf]) -> Option<&'a
         .map(|(_, path)| path)
 }
 
-/// The menu of `editor` for the field at `path`, built when the tag or the
-/// field's editor has changed since, or when `refresh` asks (the button was
-/// pressed: Foundation rebuilds the menu on every click).
+/// The menu of `editor` for the field at `path`, built when the field's
+/// editor, the tag (when the editor reads it) or a tag it read has changed
+/// since, or when `refresh` asks (the button was pressed: Foundation rebuilds
+/// the menu on every click).
 fn menu_for(edit: &FieldEditContext<'_>, editors: &StringEditors, editor: &str, path: &str, refresh: bool) -> Arc<Menu> {
     let Some(tag) = edit.string_editor_tag else { return Arc::new(Menu::default()) };
     let key = (edit.tag_key.to_owned(), path.to_owned());
@@ -246,7 +259,7 @@ fn menu_for(edit: &FieldEditContext<'_>, editors: &StringEditors, editor: &str, 
         let mut menus = menus.borrow_mut();
         let entry = menus.get_or_build(
             &key,
-            |entry| !refresh && entry.stamp == tag.stamp && entry.editor == editor && entry.indexed == indexed && entry.reads_current(now),
+            |entry| !refresh && entry.editor == editor && entry.stamp_current(tag.stamp) && entry.indexed == indexed && entry.reads_current(now),
             || {
                 let tag_path = kit_relative_path(tag.source, tag.entry).unwrap_or_default();
                 let ctx = EditorContext { tag: tag.tag, tag_path: &tag_path, field_path: path };
@@ -255,6 +268,7 @@ fn menu_for(edit: &FieldEditContext<'_>, editors: &StringEditors, editor: &str, 
                 MenuEntry {
                     editor: editor.to_owned(),
                     stamp: tag.stamp,
+                    reads_edited: editors.reads_edited_tag(editor),
                     indexed,
                     reads: tags.reads.into_inner(),
                     checked: std::time::Instant::now(),
@@ -402,6 +416,7 @@ mod tests {
         let mut entry = MenuEntry {
             editor: "material".to_owned(),
             stamp: (0, 0),
+            reads_edited: false,
             indexed: false,
             reads: vec![(file.clone(), then)],
             checked: start,
@@ -414,6 +429,31 @@ mod tests {
         assert!(entry.reads_current(later), "within a second the files are not looked at");
         assert!(!entry.reads_current(later + MENU_RECHECK), "a changed file makes the menu stale");
         let _ = std::fs::remove_file(&file);
+    }
+
+    /// A menu whose builder never reads the edited tag (a material list from
+    /// the globals) outlives the tag's edits, and goes stale only when the
+    /// pane shows another document; one built from the tag's own blocks goes
+    /// stale with every edit.
+    #[test]
+    fn only_a_menu_that_reads_the_edited_tag_goes_stale_with_its_edits() {
+        let entry = |reads_edited| MenuEntry {
+            editor: "material".to_owned(),
+            stamp: (7, 3),
+            reads_edited,
+            indexed: false,
+            reads: Vec::new(),
+            checked: std::time::Instant::now(),
+            menu: Arc::new(Menu::default()),
+        };
+        let fixed = entry(false);
+        assert!(fixed.stamp_current((7, 3)));
+        assert!(fixed.stamp_current((7, 4)), "an edit leaves a fixed-source menu alone");
+        assert!(!fixed.stamp_current((8, 3)), "another document rebuilds it");
+        let own = entry(true);
+        assert!(own.stamp_current((7, 3)));
+        assert!(!own.stamp_current((7, 4)), "an edit rebuilds a menu of the tag's own blocks");
+        assert!(!own.stamp_current((8, 3)));
     }
 
     /// A resource tag belongs to the scenario with the longest name that
