@@ -121,29 +121,52 @@ pub(in crate::app) fn popup_footer<R>(
     footer
 }
 
-pub(in crate::app) fn paint_alpha_checkerboard(painter: &egui::Painter, rect: egui::Rect) {
-    let tile = ALPHA_CHECKER_TILE_SIZE as f32;
-    painter.rect_filled(rect, 0.0, editor_bg());
-    let clipped = painter.with_clip_rect(rect);
-    let columns = (rect.width() / tile).ceil() as usize;
-    let rows = (rect.height() / tile).ceil() as usize;
-    for row in 0..rows {
-        for column in 0..columns {
-            let rgba = if (column + row) % 2 == 0 {
-                ALPHA_CHECKER_LIGHT_RGBA
+/// The alpha checker's two-by-two tile texture, uploaded once per context
+/// and drawn repeating: one textured rect where a swatch used to paint one
+/// rect per 4-point tile.
+fn alpha_checker_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("alpha_checker_texture");
+    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return texture;
+    }
+    let size = ALPHA_CHECKER_TILE_SIZE * 2;
+    let mut rgba = Vec::with_capacity(size * size * 4);
+    for y in 0..size {
+        for x in 0..size {
+            let light = (x / ALPHA_CHECKER_TILE_SIZE + y / ALPHA_CHECKER_TILE_SIZE).is_multiple_of(2);
+            rgba.extend_from_slice(if light {
+                &ALPHA_CHECKER_LIGHT_RGBA
             } else {
-                ALPHA_CHECKER_DARK_RGBA
-            };
-            clipped.rect_filled(
-                egui::Rect::from_min_size(
-                    rect.min + Vec2::new(column as f32 * tile, row as f32 * tile),
-                    Vec2::splat(tile),
-                ),
-                0.0,
-                Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]),
-            );
+                &ALPHA_CHECKER_DARK_RGBA
+            });
         }
     }
+    let texture = ctx.load_texture(
+        "alpha_checker",
+        egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba),
+        egui::TextureOptions::NEAREST_REPEAT,
+    );
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    texture
+}
+
+/// The alpha checker over `rect`, its tiles counted from `anchor`: a swatch
+/// anchors them at its own corner, the bitmap canvas at the screen's origin
+/// so they never zoom or pan with the image.
+pub(in crate::app) fn paint_alpha_checker_tiles(painter: &egui::Painter, rect: egui::Rect, anchor: egui::Pos2) {
+    let period = (ALPHA_CHECKER_TILE_SIZE * 2) as f32;
+    let uv = egui::Rect::from_min_max(
+        ((rect.min - anchor) / period).to_pos2(),
+        ((rect.max - anchor) / period).to_pos2(),
+    );
+    painter.image(alpha_checker_texture(painter.ctx()).id(), rect, uv, Color32::WHITE);
+}
+
+/// A swatch's alpha checker: the editor background with the checker's tiles
+/// over it, counted from the swatch's corner.
+pub(in crate::app) fn paint_alpha_checkerboard(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_filled(rect, 0.0, editor_bg());
+    paint_alpha_checker_tiles(painter, rect, rect.min);
 }
 
 /// egui's visuals for the installed theme, built once per theme change.
@@ -1605,6 +1628,32 @@ pub(in crate::app) fn keyword_pill_colours(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A swatch's checker is the background and one repeating textured
+    /// rect, however large the swatch, with its tiles counted from the
+    /// swatch's corner; the texture is uploaded once.
+    #[test]
+    fn the_alpha_checker_is_one_textured_rect_over_the_background() {
+        let ctx = egui::Context::default();
+        let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(84.0, 268.0));
+            paint_alpha_checkerboard(ui.painter(), rect);
+            paint_alpha_checkerboard(ui.painter(), rect);
+        });
+        let meshes: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(meshes.len(), 2, "one textured rect per swatch");
+        assert_eq!(meshes[0].texture_id, meshes[1].texture_id, "one texture, uploaded once");
+        let uvs: Vec<_> = meshes[0].vertices.iter().map(|vertex| vertex.uv).collect();
+        assert!(uvs.contains(&egui::pos2(0.0, 0.0)), "tiles start at the swatch's corner: {uvs:?}");
+        assert!(uvs.contains(&egui::pos2(84.0 / 8.0, 268.0 / 8.0)), "{uvs:?}");
+    }
 
     /// Rename and Import pass a right-aligned row directly to the footer;
     /// its height must follow the buttons, even in a tall popup.

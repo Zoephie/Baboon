@@ -359,26 +359,6 @@ pub(in crate::app) fn draw_bitmap_preview_data(
         .as_ref()
         .expect("a valid bitmap preview always uploads a texture")
         .clone();
-    if preview.show_checkerboard && preview.checker_texture.is_none() {
-        let texture_size = ALPHA_CHECKER_TILE_SIZE * 2;
-        let mut rgba = Vec::with_capacity(texture_size * texture_size * 4);
-        for y in 0..texture_size {
-            for x in 0..texture_size {
-                let white = (x / ALPHA_CHECKER_TILE_SIZE + y / ALPHA_CHECKER_TILE_SIZE).is_multiple_of(2);
-                rgba.extend_from_slice(if white {
-                    &ALPHA_CHECKER_LIGHT_RGBA
-                } else {
-                    &ALPHA_CHECKER_DARK_RGBA
-                });
-            }
-        }
-        preview.checker_texture = Some(ctx.load_texture(
-            format!("bitmap_checkerboard_{texture_key}"),
-            egui::ColorImage::from_rgba_unmultiplied([texture_size, texture_size], &rgba),
-            egui::TextureOptions::NEAREST_REPEAT,
-        ));
-    }
-    let checker_texture = preview.checker_texture.clone();
     let image_size = texture.size_vec2();
     // A pick in the sidebar or on the canvas, which stops playback; and the
     // frame playback is on, which does not.
@@ -446,7 +426,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
                 ModelPreviewSectionPart::Body => {
                     draw_bitmap_canvas_and_footer(
                         ui,
-                        CanvasImage { texture: &texture, checker_texture: checker_texture.as_ref(), image_size },
+                        CanvasImage { texture: &texture, image_size },
                         &data,
                         preview,
                         canvas.as_ref(),
@@ -906,7 +886,6 @@ fn draw_bitmap_camera_menu(ui: &mut Ui, preview: &mut BitmapPreviewState, has_se
 #[derive(Clone, Copy)]
 struct CanvasImage<'a> {
     texture: &'a egui::TextureHandle,
-    checker_texture: Option<&'a egui::TextureHandle>,
     image_size: Vec2,
 }
 
@@ -919,7 +898,7 @@ fn draw_bitmap_canvas_and_footer(
     picked: &mut SpritePick,
 ) {
     const FOOTER_HEIGHT: f32 = 32.0;
-    let CanvasImage { texture, checker_texture, image_size } = image;
+    let CanvasImage { texture, image_size } = image;
 
     // Allocate the whole remaining area as a fixed canvas and handle pan/zoom
     // manually. Using a ScrollArea here causes the scroll wheel to both zoom
@@ -1028,21 +1007,8 @@ fn draw_bitmap_canvas_and_footer(
     let img_tl = canvas_rect.center() + preview.pan - draw_size * 0.5;
     let img_rect = egui::Rect::from_min_size(img_tl, draw_size);
     let clipped_img_rect = img_rect.intersect(canvas_rect);
-    if preview.show_checkerboard
-        && clipped_img_rect.is_positive()
-        && let Some(checker_texture) = checker_texture
-    {
-        let uv = egui::Rect::from_min_max(
-            egui::pos2(
-                clipped_img_rect.left() / (ALPHA_CHECKER_TILE_SIZE * 2) as f32,
-                clipped_img_rect.top() / (ALPHA_CHECKER_TILE_SIZE * 2) as f32,
-            ),
-            egui::pos2(
-                clipped_img_rect.right() / (ALPHA_CHECKER_TILE_SIZE * 2) as f32,
-                clipped_img_rect.bottom() / (ALPHA_CHECKER_TILE_SIZE * 2) as f32,
-            ),
-        );
-        painter.image(checker_texture.id(), clipped_img_rect, uv, Color32::WHITE);
+    if preview.show_checkerboard && clipped_img_rect.is_positive() {
+        paint_alpha_checker_tiles(painter, clipped_img_rect, egui::Pos2::ZERO);
     }
     painter.with_clip_rect(canvas_rect).image(
         texture.id(),
