@@ -4,6 +4,12 @@ use crate::core::source::LoadedSourceData;
 use blam_tags::string_list::{self as strings, StringEntry, StringListEdit};
 use std::collections::BTreeSet;
 
+/// Whether `path` (without field ordinals) names one of a HUD message
+/// list's blocks, the ones a locked list refuses to reorder or resize.
+pub(in crate::app) fn is_hud_message_block_path(path: &str) -> bool {
+    matches!(path, "messages" | "message elements")
+}
+
 pub(in crate::app) const EXPERT_REQUIRED: &str = "Global HUD prompts use fixed indexes. Operations that change message slots require Expert Mode.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -273,8 +279,7 @@ impl Baboon {
         // `messages#N`, so the ordinal is dropped before comparing: matching
         // the bare name alone let Tag Fields reorder the prompts unchecked.
         if ops.block_ops.iter().any(|op| {
-            let path = crate::core::document::apply::path_without_field_ordinals(&op.path);
-            path == "messages" || path == "message elements"
+            is_hud_message_block_path(&crate::core::document::apply::path_without_field_ordinals(&op.path))
         }) {
             return Err(EXPERT_REQUIRED.to_owned());
         }
