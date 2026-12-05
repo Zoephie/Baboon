@@ -11,7 +11,7 @@ use blam_tags::bitmap::BitmapDefinition;
 
 use super::common::fields::{elements, object_block};
 use super::common::image::{Image, Sampler};
-use super::common::math::{cross, dot, rotate_about_axis_first};
+use super::common::math::{cross, length as vector_length, rotate_about_axis_first};
 use super::common::view::{ViewFrame, posed_on};
 use super::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
 use super::materials::decode_image;
@@ -161,13 +161,13 @@ pub(crate) struct Antenna {
 /// `offset`, with its +Z swung onto `direction`, as `antenna_update_points`
 /// lays out a link.
 fn aimed(offset: [f32; 3], direction: [f32; 3]) -> [f32; 3] {
-    let length = dot(direction, direction).sqrt();
+    let length = vector_length(direction);
     if length < UNSET {
         return offset;
     }
     let [x, y, z] = direction.map(|axis| axis / length);
     let axis = [-y, x, 0.0];
-    let width = dot(axis, axis).sqrt();
+    let width = vector_length(axis);
     let axis = if width < UNSET {
         [0.0, 1.0, 0.0]
     } else {
@@ -244,7 +244,7 @@ impl Antenna {
         let quad = |(index, vertex): (usize, &AntennaVertex)| {
             let (start, end) = (points[index], points[index + 1]);
             let link: [f32; 3] = std::array::from_fn(|axis| end[axis] - start[axis]);
-            let length = dot(link, link).sqrt().max(UNSET);
+            let length = vector_length(link).max(UNSET);
             let link = link.map(|axis| axis / length);
             // `get_vertex_scale_by_distance`: a short link is a thin one too.
             let scale = if self.curve.is_some() {
@@ -253,7 +253,7 @@ impl Antenna {
                 vertex.scale
             };
             let across = cross(view.forward, link);
-            let width = dot(across, across).sqrt().max(UNSET);
+            let width = vector_length(across).max(UNSET);
             let across = across.map(|axis| axis / width);
             let [left, right, top, bottom] = vertex.rect;
             let [x, y] = vertex.registration;
@@ -302,7 +302,7 @@ impl Antenna {
         for (index, vertex) in self.vertices.iter().enumerate() {
             let (start, next) = (points[index], points[index + 1]);
             let link: [f32; 3] = std::array::from_fn(|axis| next[axis] - start[axis]);
-            let length = dot(link, link).sqrt();
+            let length = vector_length(link);
             let (along_scale, width) = (length / vertex.covered, vertex.width.unwrap_or(0.0));
             if !(along_scale > 0.0 && width > 0.0) {
                 continue;
@@ -314,7 +314,7 @@ impl Antenna {
             // [inferred]
             let from_eye: [f32; 3] = std::array::from_fn(|axis| start[axis] - view.eye[axis]);
             let across = cross(from_eye, link);
-            let breadth = dot(across, across).sqrt().max(UNSET);
+            let breadth = vector_length(across).max(UNSET);
             let across = across.map(|axis| axis / breadth);
             let [left, right, top, bottom] = vertex.rect;
             let [x, y] = vertex.registration;
