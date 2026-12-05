@@ -224,6 +224,16 @@ pub(super) struct ChildInstance {
     lifetime: Option<f32>,
 }
 
+impl ChildInstance {
+    /// What the run reads in place of its system's effect A and age.
+    pub(super) fn terms(&self) -> RunTerms {
+        RunTerms {
+            effect_a: self.effect_a,
+            lifetime: self.lifetime,
+        }
+    }
+}
+
 /// `particle_block.h`'s limit on systems.
 const MOST_INSTANCES: usize = 320;
 
@@ -262,11 +272,10 @@ pub(super) fn axes_along(forward: [f32; 3]) -> [[f32; 3]; 3] {
 /// A particle's birth, death or hit: its id, place and velocity.
 type ParticleEvent = (u64, [f32; 3], [f32; 3]);
 
-/// One step of a location: when it ends (`now`), how long it is (`dt`), and
-/// the height of the ground its particles land on.
+/// One step of a location: how long it is (`dt`), and the height of the
+/// ground its particles land on.
 #[derive(Clone, Copy)]
 struct LocationStep {
-    now: f32,
     dt: f32,
     ground: f32,
 }
@@ -276,7 +285,7 @@ struct LocationStep {
 fn step_location(
     system: &ParticleSystem,
     emitters: &mut [RunningEmitter],
-    state: Option<ParticleState>,
+    (state, rest): (Option<ParticleState>, ParticleState),
     (origin, axes): ([f32; 3], [[f32; 3]; 3]),
     step: LocationStep,
     (births, deaths, hits): (
@@ -286,15 +295,9 @@ fn step_location(
     ),
     tracks: &mut Vec<ParticleTrack>,
 ) {
-    let LocationStep { now, dt, ground } = step;
+    let LocationStep { dt, ground } = step;
     tracks.clear();
     for (at, (emitter, running)) in system.emitters.iter().zip(emitters).enumerate() {
-        // What was made outlives its event, and goes on falling and landing.
-        let rest = ParticleState {
-            system_age: 1.0,
-            game_time: particle_game_time(system.look.later_look, now),
-            ..Default::default()
-        };
         // The system's seeds are known before its frame is placed, so a
         // `relative direction` or `translational offset` that reads them
         // sees them, as the births and steps below do.
@@ -302,6 +305,12 @@ fn step_location(
             system_seeds: running.system_seeds,
             ..state
         });
+        // What was made outlives its event, and goes on falling and landing,
+        // by the location's `rest` (`resting_state`), with the same seeds.
+        let rest = ParticleState {
+            system_seeds: running.system_seeds,
+            ..rest
+        };
         let frame = emitter_frame(emitter, origin, axes, state.as_ref().unwrap_or(&rest));
         let home = if system.world { origin } else { [0.0; 3] };
         // Deaths and hits are reported where the particle lived: for a local
@@ -415,6 +424,54 @@ pub(super) fn system_state(
         location_seed: system.location_seed,
         ..Default::default()
     })
+}
+
+/// What a child run reads in place of its system's own effect A and age: the
+/// effect A it was made with (a death's or hit's `(speed - 0.5)` under
+/// `death_scaled_by_speed`, or the parent's for a carried run), and for a
+/// carried run the lifespan of the particle that made it, over which its age
+/// runs to 1. Halo 2's one evaluator (`sub_5DE890`) reads these off the run's
+/// own effect for the update and the draw alike.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct RunTerms {
+    pub(super) effect_a: f32,
+    pub(super) lifetime: Option<f32>,
+}
+
+impl RunTerms {
+    /// The run's age `since` it began: by its lifetime where it has one,
+    /// held at 1 once that is over, or `otherwise` (its event's).
+    fn system_age(self, since: f32, otherwise: f32) -> f32 {
+        self.lifetime
+            .map_or(otherwise, |lifetime| (since / lifetime).min(1.0))
+    }
+}
+
+/// The state a location reads whether or not it emits, the one the update
+/// steps live particles by once emission stops and the draw reads: Halo 2's
+/// evaluator (`sub_5DE890`) reads `location random` and `system lod` off the
+/// location and the effect scales off the owning effect whatever the
+/// emission does, so nothing here drops to 0 when the event ends. `since` is
+/// the time since the location's onset; `run` is a child run's own terms.
+pub(super) fn resting_state(
+    system: &ParticleSystem,
+    values: Option<&FunctionValues>,
+    run: Option<RunTerms>,
+    (origin, eye): ([f32; 3], [f32; 3]),
+    time: f32,
+    since: f32,
+) -> ParticleState {
+    let event_age = system.times.age(system.event, since).unwrap_or(1.0);
+    let away = minus(origin, eye);
+    ParticleState {
+        system_age: run.map_or(event_age, |run| run.system_age(since, event_age)),
+        game_time: particle_game_time(system.look.later_look, time),
+        effect_a: run.map_or_else(|| object_value(values, &system.scale_by), |run| run.effect_a),
+        effect_b: object_value(values, &system.secondary_by),
+        location_seed: system.location_seed,
+        lod: lod_amount(system.lod, dot(away, away).sqrt()),
+        ..Default::default()
+    }
 }
 
 /// `calc_lod_amount` from the camera. Nothing pulses at none.
@@ -943,14 +1000,15 @@ impl ParticleField {
                         let state = alive
                             .then(|| system_state_stepped(system, None, now, dt, run.start))
                             .flatten();
+                        let terms = run.terms();
                         let state = state.map(|state| ParticleState {
-                            effect_a: run.effect_a,
-                            system_age: run
-                                .lifetime
-                                .map_or(state.system_age, |lifetime| age / lifetime),
+                            effect_a: terms.effect_a,
+                            system_age: terms.system_age(age, state.system_age),
                             ..state
                         });
                         let state = with_lod(system, state, run.origin, eye);
+                        let rest =
+                            resting_state(system, None, Some(terms), (run.origin, eye), now, age);
                         let (place, events) = (
                             (run.origin, run.axes),
                             (&mut births, &mut deaths, &mut hits),
@@ -958,9 +1016,9 @@ impl ParticleField {
                         step_location(
                             system,
                             &mut run.running,
-                            state,
+                            (state, rest),
                             place,
-                            LocationStep { now, dt, ground },
+                            LocationStep { dt, ground },
                             events,
                             &mut no_tracks,
                         );
@@ -978,14 +1036,15 @@ impl ParticleField {
                 let state = system_state_stepped(system, scope, now, dt, onset);
                 let (origin, axes) = location(system, bones);
                 let state = with_lod(system, state, origin, eye);
+                let rest = resting_state(system, scope, None, (origin, eye), now, now - onset);
                 let (running, tracks) = (&mut self.running[index], &mut self.tracks[index]);
                 let events = (&mut births, &mut deaths, &mut hits);
                 step_location(
                     system,
                     running,
-                    state,
+                    (state, rest),
                     (origin, axes),
-                    LocationStep { now, dt, ground },
+                    LocationStep { dt, ground },
                     events,
                     tracks,
                 );
@@ -1082,7 +1141,12 @@ impl ParticleField {
         if system.child {
             for run in self.instances.get(index).into_iter().flatten() {
                 let draw = ParticleDraw { onset: run.start, ..draw };
-                system.vertices_at(&run.running, (run.origin, run.axes), draw, &mut vertices);
+                system.vertices_at(
+                    &run.running,
+                    (run.origin, run.axes, Some(run.terms())),
+                    draw,
+                    &mut vertices,
+                );
             }
             return vertices;
         }
@@ -1090,7 +1154,7 @@ impl ParticleField {
             return vertices;
         };
         let (origin, axes) = location(system, draw.bones);
-        system.vertices_at(running, (origin, axes), draw, &mut vertices);
+        system.vertices_at(running, (origin, axes, None), draw, &mut vertices);
         vertices
     }
 

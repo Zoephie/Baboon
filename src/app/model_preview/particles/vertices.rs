@@ -2,10 +2,9 @@
 
 use super::emitter::Emitter;
 use super::look::{Billboard, ParticleLighting, ravi};
-use super::property::{ParticleState, lod_amount};
-use super::rules::particle_game_time;
+use super::property::ParticleState;
 use super::shader::{ParticleCorner, ParticleDraw, frame_variant, particle_exposure};
-use super::sim::{RunningEmitter, emitter_frame, system_state};
+use super::sim::{RunTerms, RunningEmitter, emitter_frame, resting_state};
 use super::system::ParticleSystem;
 use super::{
     FunctionValues, ViewFrame, clamped_unit, cross, dot, minus, probe_lightmap_tint,
@@ -15,27 +14,17 @@ use super::{
 impl ParticleSystem {
     /// What every emitter of a location at `origin` shares this frame, with
     /// the eye at `eye`: only the system seeds are each running emitter's.
+    /// `run` is a child run's own effect A and lifetime, which the update
+    /// reads too: the same [`resting_state`] the update steps by.
     pub(super) fn location_state(
         &self,
-        origin: [f32; 3],
+        (origin, run): ([f32; 3], Option<RunTerms>),
         values: Option<&FunctionValues>,
         eye: [f32; 3],
         time: f32,
         onset: f32,
     ) -> ParticleState {
-        let shared = system_state(self, values, time, time - onset);
-        ParticleState {
-            system_age: self.times.age(self.event, time - onset).unwrap_or(1.0),
-            game_time: particle_game_time(self.look.later_look, time),
-            effect_a: shared.map_or(0.0, |state| state.effect_a),
-            effect_b: shared.map_or(1.0, |state| state.effect_b),
-            location_seed: self.location_seed,
-            lod: {
-                let away = minus(origin, eye);
-                lod_amount(self.lod, dot(away, away).sqrt())
-            },
-            ..Default::default()
-        }
+        resting_state(self, values, run, (origin, eye), time, time - onset)
     }
 
     /// `running`'s state over `location`, and its emitter's frame at
@@ -207,7 +196,7 @@ impl ParticleSystem {
     pub(super) fn vertices_at(
         &self,
         running: &[RunningEmitter],
-        (origin, axes): ([f32; 3], [[f32; 3]; 3]),
+        (origin, axes, run): ([f32; 3], [[f32; 3]; 3], Option<RunTerms>),
         draw: ParticleDraw<'_>,
         vertices: &mut Vec<ParticleCorner>,
     ) {
@@ -239,7 +228,7 @@ impl ParticleSystem {
         } else {
             look.billboard
         };
-        let location = system.location_state(origin, values, view.eye, time, onset);
+        let location = system.location_state((origin, run), values, view.eye, time, onset);
         for (emitter, running) in system.emitters.iter().zip(running) {
             let (base, offset, turned) = system.emitter_space(emitter, running, (origin, axes), location);
             for particle in &running.particles {

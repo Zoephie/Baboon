@@ -1496,3 +1496,51 @@ fn a_killed_particle_of_a_persistent_emitter_stays_dead() {
     assert!(particles[0].age < 0.1, "the living one wraps: {}", particles[0].age);
     assert_eq!(ended.len(), 1);
 }
+
+/// WP19-b-S3-02: once a system stops emitting, the state its live particles
+/// step by and are drawn by is one and the same, and keeps the location's
+/// seed, its LOD and the effect's B scale (none of them drop to 0).
+#[test]
+fn a_resting_location_keeps_its_seed_lod_and_effect_b() {
+    let mut system = ParticleSystem::for_test(0, "power", vec![]);
+    system.location_seed = 0.75;
+    system.secondary_by = "heat".to_owned();
+    let values = FunctionValues::from([("power".to_owned(), 0.0), ("heat".to_owned(), 0.5)]);
+    let origin = [3.0, 0.0, 0.0];
+    // Effect A is off, so the system does not emit at all.
+    assert!(system_state(&system, Some(&values), 1.0, 1.0).is_none());
+    let rest = resting_state(&system, Some(&values), None, (origin, [0.0; 3]), 1.0, 1.0);
+    assert_eq!(rest.location_seed, 0.75);
+    assert_eq!(rest.effect_b, 0.5);
+    assert_eq!(rest.effect_a, 0.0);
+    assert_eq!(rest.lod, 1.0, "no LOD block reads whole");
+    assert_eq!(
+        format!("{:?}", system.location_state((origin, None), Some(&values), [0.0; 3], 1.0, 0.0)),
+        format!("{rest:?}"),
+        "the draw reads what the update steps by"
+    );
+}
+
+/// WP19b-S1-03: a child run is drawn by the effect A it was made with and,
+/// carried, by its age over the particle's lifespan, as it is stepped.
+#[test]
+fn a_child_run_is_drawn_by_its_own_effect_a_and_age() {
+    let mut system = ParticleSystem::for_test(0, "", vec![]);
+    system.child = true;
+    let slow = RunTerms {
+        effect_a: 0.25,
+        lifetime: None,
+    };
+    let drawn = system.location_state(([0.0; 3], Some(slow)), None, [0.0; 3], 3.0, 1.0);
+    assert_eq!(drawn.effect_a, 0.25, "a slow death's spark, not full");
+    let own = system.location_state(([0.0; 3], None), None, [0.0; 3], 3.0, 1.0);
+    assert_eq!(own.effect_a, 1.0);
+    let carried = RunTerms {
+        effect_a: 0.5,
+        lifetime: Some(4.0),
+    };
+    let drawn = system.location_state(([0.0; 3], Some(carried)), None, [0.0; 3], 3.0, 1.0);
+    assert_eq!((drawn.effect_a, drawn.system_age), (0.5, 0.5));
+    let late = system.location_state(([0.0; 3], Some(carried)), None, [0.0; 3], 9.0, 1.0);
+    assert_eq!(late.system_age, 1.0, "held at the end of its lifespan");
+}
