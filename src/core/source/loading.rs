@@ -408,34 +408,13 @@ pub fn mount_additional_container(
         archive.recover_entries(&bases, None);
     }
     let chunk_label = container_chunk_label(utoc);
-    let mut fresh: Vec<TagEntry> = Vec::new();
-    let mut pending_packages: Vec<(String, String)> = Vec::new();
-    let mut pending_index: Vec<(String, String)> = Vec::new();
-    for entry in archive.entries() {
-        if let Some(package) = container_package_name(&entry.path) {
-            pending_packages.push((package, entry.path.clone()));
-        }
-    }
-    for e in archive.ublock_entries() {
-        let Some((tag_name, group_longname)) = parse_ublock_stem(&e.path) else {
-            continue;
-        };
-        let Some(group_tag) = names.group_tag_for(group_longname) else {
-            continue;
-        };
-        let logical = container_tag_path(&e.path, tag_name);
-        let display_path = display_str_with_friendly_extension(&logical, group_tag, &names);
-        pending_index.push((format!("{group_tag:08x}:{logical}"), e.path.clone()));
-        fresh.push(TagEntry {
-            key: container_entry_key(&chunk_label, &e.path),
-            display_path,
-            group_tag,
-            group_name: names.name_for(group_tag).map(str::to_owned),
-            location: TagEntryLocation::Container {
-                container: container_index,
-                rel_path: e.path.clone(),
-            },
-        });
+    let ArchiveContents { packages: pending_packages, tags } =
+        index_archive(&archive, &chunk_label, container_index, &names);
+    let mut fresh: Vec<TagEntry> = Vec::with_capacity(tags.len());
+    let mut pending_index: Vec<(String, String)> = Vec::with_capacity(tags.len());
+    for tag in tags {
+        pending_index.push((tag.layer_key, tag.rel_path));
+        fresh.push(tag.entry);
     }
     // A container with cooked packages but no tags (audio or other assets, or
     // a mod overriding only those) is still kept, exactly as the full mount
@@ -543,6 +522,70 @@ fn layer_entry(entries: &mut Vec<TagEntry>, entry: &TagEntry, outranks: impl Fn(
     }
 }
 
+/// One container's tags and cooked packages, named as the mount names them.
+struct ArchiveContents {
+    /// Each cooked package's name and its path in the container.
+    packages: Vec<(String, String)>,
+    tags: Vec<ArchiveTag>,
+}
+
+/// One tag a container carries.
+struct ArchiveTag {
+    /// `{group:08x}:{logical path}`: the key containers layer the tag by.
+    layer_key: String,
+    /// The payload's path in the container, in its original case.
+    rel_path: String,
+    entry: TagEntry,
+}
+
+/// What `archive`, mounted as container `container_index`, carries. The full
+/// mount and mounting one more container both read a container through
+/// here, so the two always list a container's tags alike.
+fn index_archive(
+    archive: &IoStoreArchive,
+    chunk_label: &str,
+    container_index: usize,
+    names: &TagNameIndex,
+) -> ArchiveContents {
+    let packages = archive
+        .entries()
+        .iter()
+        .filter_map(|e| container_package_name(&e.path).map(|package| (package, e.path.clone())))
+        .collect();
+    let mut tags = Vec::new();
+    for e in archive.ublock_entries() {
+        let Some((tag_name, group_longname)) = parse_ublock_stem(&e.path) else {
+            continue;
+        };
+        // A known group long-name yields the FOURCC and also filters out
+        // non-tag `.ubulk` bulk data whose fake "group" isn't a real group.
+        let Some(group_tag) = names.group_tag_for(group_longname) else {
+            continue;
+        };
+        // Strip the `Tags/` root (that folder IS the Halo tags root, so the
+        // remainder is tag-reference-relative), then lowercase folders/name
+        // for consistency with lowercase tag references. `rel_path` keeps
+        // ORIGINAL case for the case-sensitive container read.
+        let logical = container_tag_path(&e.path, tag_name);
+        let display_path = display_str_with_friendly_extension(&logical, group_tag, names);
+        tags.push(ArchiveTag {
+            layer_key: format!("{group_tag:08x}:{logical}"),
+            rel_path: e.path.clone(),
+            entry: TagEntry {
+                key: container_entry_key(chunk_label, &e.path),
+                display_path,
+                group_tag,
+                group_name: names.name_for(group_tag).map(str::to_owned),
+                location: TagEntryLocation::Container {
+                    container: container_index,
+                    rel_path: e.path.clone(),
+                },
+            },
+        });
+    }
+    ArchiveContents { packages, tags }
+}
+
 fn build_container_set(
     root: PathBuf,
     utocs: Vec<PathBuf>,
@@ -617,54 +660,21 @@ fn build_container_set(
         let chunk_label = container_chunk_label(&utoc);
         let container_index = containers.len();
         let archive = Arc::new(archive);
-        let mut contributed = false;
         // Packages are only committed once we know the container is kept —
         // `container_index` is provisional until then, because packs that
         // contribute neither tags nor packages are dropped and the next pack
         // reuses the slot.
-        let mut pending_packages: Vec<(String, String)> = Vec::new();
-        for e in archive.entries() {
-            if let Some(pkg) = container_package_name(&e.path) {
-                pending_packages.push((pkg, e.path.clone()));
-            }
-        }
+        let ArchiveContents { packages: pending_packages, tags } =
+            index_archive(&archive, &chunk_label, container_index, &names);
+        let contributed = !tags.is_empty();
 
-        for e in archive.ublock_entries() {
-            let Some((tag_name, group_longname)) = parse_ublock_stem(&e.path) else {
-                continue;
-            };
-            // A known group long-name yields the FOURCC and also filters out
-            // non-tag `.ubulk` bulk data whose fake "group" isn't a real group.
-            let Some(group_tag) = names.group_tag_for(group_longname) else {
-                continue;
-            };
-
-            // Strip the `Tags/` root (that folder IS the Halo tags root, so the
-            // remainder is tag-reference-relative), then lowercase folders/name
-            // for consistency with lowercase tag references. `rel_path` keeps
-            // ORIGINAL case for the case-sensitive container read.
-            let logical = container_tag_path(&e.path, tag_name);
-            let display_path = display_str_with_friendly_extension(&logical, group_tag, &names);
-
-            let entry = TagEntry {
-                key: container_entry_key(&chunk_label, &e.path),
-                display_path,
-                group_tag,
-                group_name: names.name_for(group_tag).map(str::to_owned),
-                location: TagEntryLocation::Container {
-                    container: container_index,
-                    rel_path: e.path.clone(),
-                },
-            };
-            contributed = true;
-
-            let dedup_key = format!("{group_tag:08x}:{logical}");
+        for ArchiveTag { layer_key: dedup_key, rel_path, entry } in tags {
             // Later packs win, matching the `entries[existing] = entry` override.
-            index.insert(dedup_key.clone(), container_index, e.path.clone());
+            index.insert(dedup_key.clone(), container_index, rel_path.clone());
             // The shipped layer records only the game's own packs, so a mod
             // taking over a tag leaves the base copy reachable.
             if !is_mod {
-                shipped.insert(&e.path, container_index);
+                shipped.insert(&rel_path, container_index);
             }
             match seen.get(&dedup_key) {
                 // A later container overriding a tag is what a mod does. The
