@@ -164,6 +164,7 @@ impl Baboon {
             controls_height: 0.0,
             existing_cache: None,
             export_error: None,
+            writing: false,
         });
     }
 

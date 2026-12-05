@@ -987,10 +987,12 @@ impl Dialog for ModExportDialog {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let overwrite_ok = existing.is_empty() || dialog.overwrite_acknowledged;
-                    let ready = name_ok && included > 0 && overwrite_ok;
+                    let ready = name_ok && included > 0 && overwrite_ok && !dialog.writing;
                     if ui
-                        .add_enabled(ready, egui::Button::new("Export"))
-                        .on_disabled_hover_text(if !name_ok {
+                        .add_enabled(ready, egui::Button::new(if dialog.writing { "Exporting…" } else { "Export" }))
+                        .on_disabled_hover_text(if dialog.writing {
+                            "The mod is being written"
+                        } else if !name_ok {
                             "Enter a name for the mod, in letters A to Z, digits, hyphens or underscores"
                         } else if included == 0 {
                             "Nothing is selected to export"
@@ -1325,6 +1327,7 @@ mod tests {
             controls_height: 0.0,
             existing_cache: None,
             export_error: None,
+            writing: false,
         }
     }
 

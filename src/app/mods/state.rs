@@ -113,6 +113,10 @@ pub(in crate::app) struct ModExportDialog {
     /// through a failed export, so the selection and the diffs already worked
     /// out are still there to retry with.
     pub(in crate::app) export_error: Option<String>,
+    /// An Export from this review is building its container on a worker.
+    /// Export is disabled until it answers: the review then closes, or shows
+    /// why the mod was not written.
+    pub(in crate::app) writing: bool,
 }
 
 /// Fold a mod name into a file-safe stem, keeping its capitalisation.
@@ -296,6 +300,7 @@ mod tests {
             controls_height: 0.0,
             existing_cache: None,
             export_error: None,
+            writing: false,
         }
     }
 

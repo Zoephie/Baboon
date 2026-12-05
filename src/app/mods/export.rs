@@ -16,10 +16,13 @@ impl Baboon {
         self.open_mod_review(false);
     }
 
-    /// Write the reviewed mod: the ticked tags as one portable `_P` overlay,
-    /// with its `.baboon` sidecar beside the triplet. `included` are the
-    /// identities the user kept. Returns whether the mod was written; why not
-    /// is on the status line.
+    /// Start writing the reviewed mod: the ticked tags as one portable `_P`
+    /// overlay, with its `.baboon` sidecar beside the triplet. `included` are
+    /// the identities the user kept.
+    ///
+    /// The container is built on a worker (a batch of animation graphs runs
+    /// to gigabytes) and installed by [`Self::handle_mod_export_built`].
+    /// Returns whether the build started; why not is on the status line.
     pub(in crate::app) fn write_reviewed_mod(
         &mut self,
         snapshot: &CampaignProjectSnapshot,
@@ -28,6 +31,10 @@ impl Baboon {
         ctx: &egui::Context,
     ) -> bool {
         let exporting = self.model.active;
+        if self.mods.mod_export_in_flight.is_some() {
+            self.model.status = "An Export Mod is already being written".to_owned();
+            return false;
+        }
         if let Err(error) = ensure_export_directory(output) {
             self.model.status = error;
             return false;
@@ -175,39 +182,141 @@ impl Baboon {
         // writer reads each override's base container *while* it writes, and
         // for a tag only a mod carries that base is the container being
         // replaced, so "unmap, then write" cannot work here. The lease, taken
-        // first, refuses a second export to the same files rather than
-        // interleaving it, and lets go of the Unreal package workspace's own
-        // mappings before the swap.
-        //
-        // The bytes are moved into the build, so every borrow of a mounted
-        // archive is gone when it returns, before the unmap: one surviving
-        // clone is the difference between replacing the mod and being told
-        // the workspace is reading it.
-        let replaced = self.write_replacing_container(output, move |staging| {
-            let override_refs: Vec<(&blam_tags::iostore::IoStoreArchive, &str, &[u8])> = overrides
-                .iter()
-                .map(|(a, p, b)| (a.as_ref(), p.as_str(), b.as_slice()))
-                .collect();
-            let new_refs: Vec<blam_tags::iostore::writer::NewPackage> = new_pkgs
-                .iter()
-                .map(
-                    |(template, bytes, package, origin)| blam_tags::iostore::writer::NewPackage {
-                        template_uasset: template.as_slice(),
-                        tag_bytes: bytes.as_slice(),
-                        new_package_path: package.as_str(),
-                        redirect_from: None,
-                        // Only ever set deliberately, and nothing here chooses
-                        // one: an authored tag gets none, and a copy keeps
-                        // whatever its original had rather than being handed a
-                        // new one.
-                        asset_reference: None,
-                        origin: *origin,
-                    },
-                )
-                .collect();
-            blam_tags::iostore::writer::write_mod_container_ex(&override_refs, &new_refs, staging)
-                .map_err(|error| error.to_string())
+        // first and held until the build answers, refuses a second export to
+        // the same files rather than interleaving it, and lets go of the
+        // Unreal package workspace's own mappings before the swap.
+        let (lease, staging) = match self.begin_replacing_container(output) {
+            Ok(begun) => begun,
+            Err(error) => {
+                // Whatever the acquire idled is restarted now rather than on
+                // the next frame's sweep.
+                self.drain_pending_chimp_remounts(ctx);
+                self.model.status = format!("Export Mod failed: {error}");
+                return false;
+            }
+        };
+        let lease = self.park_container_write_lease(lease);
+        let kit = self.model.kits[exporting].id;
+        let request = self.mods.next_mod_export_request;
+        self.mods.next_mod_export_request = request.wrapping_add(1);
+        self.mods.mod_export_in_flight = Some(ModExportInFlight {
+            request,
+            kit,
+            lease,
+            staging: staging.clone(),
+            output: output.to_path_buf(),
+            snapshot: snapshot.clone(),
+            included: included.clone(),
+            count,
+            skipped,
         });
+        self.model.status = format!("Exporting {count} tag(s)…");
+        // The bytes and archives are moved into the build, so every borrow of
+        // a mounted archive is gone when the worker returns, before the
+        // unmap: one surviving clone is the difference between replacing the
+        // mod and being told the workspace is reading it.
+        spawn_worker(
+            &self.tx,
+            ctx,
+            move || {
+                let override_refs: Vec<(&blam_tags::iostore::IoStoreArchive, &str, &[u8])> = overrides
+                    .iter()
+                    .map(|(a, p, b)| (a.as_ref(), p.as_str(), b.as_slice()))
+                    .collect();
+                let new_refs: Vec<blam_tags::iostore::writer::NewPackage> = new_pkgs
+                    .iter()
+                    .map(
+                        |(template, bytes, package, origin)| blam_tags::iostore::writer::NewPackage {
+                            template_uasset: template.as_slice(),
+                            tag_bytes: bytes.as_slice(),
+                            new_package_path: package.as_str(),
+                            redirect_from: None,
+                            // Only ever set deliberately, and nothing here chooses
+                            // one: an authored tag gets none, and a copy keeps
+                            // whatever its original had rather than being handed a
+                            // new one.
+                            asset_reference: None,
+                            origin: *origin,
+                        },
+                    )
+                    .collect();
+                let result =
+                    blam_tags::iostore::writer::write_mod_container_ex(&override_refs, &new_refs, &staging)
+                        .map_err(|error| error.to_string());
+                WorkerMessage::ModExportBuilt { kit, request, result }
+            },
+            move |error| WorkerMessage::ModExportBuilt { kit, request, result: Err(error) },
+        );
+        true
+    }
+
+    /// Applies `WorkerMessage::ModExportBuilt`: install the built container
+    /// over the export's output, then close the review it was started from,
+    /// or put why it failed there. A build that is not the one in flight is
+    /// dropped.
+    pub(in crate::app) fn handle_mod_export_built(
+        &mut self,
+        kit: KitId,
+        request: u64,
+        result: Result<(), String>,
+        ctx: &egui::Context,
+    ) -> bool {
+        let Some(flight) = self
+            .mods
+            .mod_export_in_flight
+            .take_if(|flight| flight.request == request && flight.kit == kit)
+        else {
+            return true;
+        };
+        let written = self.install_mod_export(flight, result, ctx);
+        if let Some(dialog) = self.dialogs.get_mut::<ModExportDialog>()
+            && dialog.kit == kit
+            && dialog.writing
+        {
+            if written {
+                self.dialogs.close::<ModExportDialog>();
+            } else {
+                dialog.writing = false;
+                dialog.export_error = Some(self.model.status.clone());
+            }
+        }
+        false
+    }
+
+    /// Install what the export's worker built, write the sidecar, checkpoint
+    /// the workspace project and mount the new mod. Returns whether the mod
+    /// was written; why not is on the status line.
+    ///
+    /// Disk changes are settled even when the exporting workspace has closed
+    /// meanwhile; only the steps that need it are skipped.
+    fn install_mod_export(
+        &mut self,
+        flight: ModExportInFlight,
+        result: Result<(), String>,
+        ctx: &egui::Context,
+    ) -> bool {
+        let ModExportInFlight {
+            kit: exporting_id,
+            lease,
+            staging,
+            output,
+            snapshot,
+            included,
+            count,
+            skipped,
+            ..
+        } = flight;
+        let output = output.as_path();
+        // The frame's lease sweep releases a lease whose workspace has gone,
+        // and nothing was swapped then.
+        let Some(lease) = self.take_container_write_lease(lease) else {
+            discard_staging(&staging);
+            self.model.status =
+                "Export Mod stopped: its workspace closed before the mod was written. Nothing was replaced"
+                    .to_owned();
+            return false;
+        };
+        let replaced = self.finish_replacing_container(lease, output, &staging, result);
         // Whatever the write idled is restarted now rather than on the next
         // frame's sweep.
         self.drain_pending_chimp_remounts(ctx);
@@ -218,10 +327,10 @@ impl Baboon {
                 return false;
             }
         };
+        let exporting = self.model.kit_index(exporting_id);
         // The lease unmaps the file in every workspace, so whether this one
         // already served it is a question about this one alone: another
         // workspace's mount must not stop the mod being mounted here.
-        let exporting_id = self.model.kits[exporting].id;
         let replaced_mounts = replaced.replaced_mounts;
         let replaced_a_mount = replaced_mounts.contains(&exporting_id);
         let reopen_failures = replaced.reopen_failures;
@@ -239,7 +348,7 @@ impl Baboon {
                 // older one, and nothing here knows what is in it.
                 if let Err(error) = save_campaign_project(
                     &sidecar,
-                    &sidecar_snapshot(snapshot, included),
+                    &sidecar_snapshot(&snapshot, &included),
                     None,
                     ProjectScope::ModSidecar,
                 ) {
@@ -251,15 +360,19 @@ impl Baboon {
                 }
                 // The sidecar travels with the mod; the workspace keeps its own
                 // project, checkpointed here so it carries what the export did.
-                if let Err(error) = self.checkpoint_campaign_project(exporting, 0.0) {
+                if let Some(exporting) = exporting
+                    && let Err(error) = self.checkpoint_campaign_project(exporting, 0.0)
+                {
                     let _ = write!(afterwards, " — the workspace project could not be saved: {error}");
                 }
                 let directory = output.parent().map(Path::to_path_buf).unwrap_or_default();
                 // Anywhere inside the game's own Paks tree, not just its root:
                 // a mod written to `Paks/~mods/` is already where the game will
-                // find it, so there is nothing to copy there either.
-                let in_place = self
-                    .model.source()
+                // find it, so there is nothing to copy there either. Asked of
+                // the workspace that exported, which need not be the focused
+                // one by the time the build answers.
+                let in_place = exporting
+                    .and_then(|exporting| self.model.kits[exporting].source.as_ref())
                     .map(|source| crate::core::tag_key::path_within(&directory, source.source.root_path()))
                     .unwrap_or(false);
                 self.model.status = if !reopen_failures.is_empty() {
@@ -297,7 +410,7 @@ impl Baboon {
                         let mounted = self.model.kits[kit_index].source.as_mut().map(|source| {
                             crate::core::source::mount_additional_container(source, output, &folder_seeds)
                         });
-                        let here = kit_index == exporting;
+                        let here = Some(kit_index) == exporting;
                         match mounted {
                             Some(Ok(count)) if count > 0 => {
                                 self.model.kits[kit_index].generation =
@@ -341,6 +454,23 @@ impl Baboon {
             }
         true
     }
+}
+
+/// An Export Mod whose container a worker is building: what installing it
+/// needs once the build answers.
+pub(in crate::app) struct ModExportInFlight {
+    pub(in crate::app) request: u64,
+    pub(in crate::app) kit: KitId,
+    /// The write lease on `output`, parked while the build runs.
+    pub(in crate::app) lease: ContainerLeaseId,
+    /// Where the build writes the new triplet.
+    pub(in crate::app) staging: PathBuf,
+    pub(in crate::app) output: PathBuf,
+    pub(in crate::app) snapshot: CampaignProjectSnapshot,
+    pub(in crate::app) included: HashSet<String>,
+    /// The tags going into the mod, and those left out.
+    pub(in crate::app) count: usize,
+    pub(in crate::app) skipped: usize,
 }
 
 /// The status when nothing could go into the mod: either nothing was ticked,

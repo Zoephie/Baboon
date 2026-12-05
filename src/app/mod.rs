@@ -485,6 +485,8 @@ impl Baboon {
                 pending_chimp_remounts: Vec::new(),
                 last_mod_export_name: None,
                 in_place_saves_running: Vec::new(),
+                mod_export_in_flight: None,
+                next_mod_export_request: 0,
             },
             export: ExportFeature {
                 container_dump_job: None,

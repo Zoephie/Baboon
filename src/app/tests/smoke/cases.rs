@@ -1437,6 +1437,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                     controls_height: 0.0,
                     existing_cache: None,
                     export_error: None,
+                    writing: false,
                 });
             },
             &["Export Mod", "Smoke_P.utoc"],

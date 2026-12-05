@@ -640,7 +640,19 @@ impl Baboon {
         output: &Path,
         build: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<ReplacedContainer, String> {
-        let mut lease = self
+        let (lease, staging) = self.begin_replacing_container(output)?;
+        let built = build(&staging);
+        self.finish_replacing_container(lease, output, &staging, built)
+    }
+
+    /// The first half of [`Self::write_replacing_container`], for a build that
+    /// runs on a worker: take the lease on `output` and make the staging
+    /// folder. Returns the lease and the staging `.utoc` the build writes.
+    pub(in crate::app) fn begin_replacing_container(
+        &mut self,
+        output: &Path,
+    ) -> Result<(ContainerWriteLease, PathBuf), String> {
+        let lease = self
             .acquire_container_write_lease(output, ContainerWriteMode::Replace)
             .map_err(|failure| failure.to_string())?;
         if let Some(folder) = output.parent() {
@@ -653,23 +665,38 @@ impl Baboon {
             let _ = self.release_container_write_lease_inner(lease, ContainerWriteOutcome::Unchanged);
             return Err(ContainerWriteFailure::at(LeasePhase::Write, directory, error).to_string());
         }
-        if let Err(error) = build(&staging) {
-            discard_staging(&staging);
+        Ok((lease, staging))
+    }
+
+    /// The second half of [`Self::write_replacing_container`]: given what the
+    /// build at `staging` came to, unmap the old triplet, swap the new one over
+    /// `output` and release the lease. A failed build leaves `output` as it
+    /// was. Every borrow of a mounted archive the build held must be gone by
+    /// now, or the unmap is refused.
+    pub(in crate::app) fn finish_replacing_container(
+        &mut self,
+        mut lease: ContainerWriteLease,
+        output: &Path,
+        staging: &Path,
+        built: Result<(), String>,
+    ) -> Result<ReplacedContainer, String> {
+        if let Err(error) = built {
+            discard_staging(staging);
             let _ = self.release_container_write_lease_inner(lease, ContainerWriteOutcome::Unchanged);
             return Err(format!(
                 "{}. Nothing was replaced",
-                ContainerWriteFailure::at(LeasePhase::Write, &staging, error)
+                ContainerWriteFailure::at(LeasePhase::Write, staging, error)
             ));
         }
         if let Err(failure) = self.unmap_leased_containers(&mut lease) {
-            discard_staging(&staging);
+            discard_staging(staging);
             let _ = self.release_container_write_lease_inner(lease, ContainerWriteOutcome::Unchanged);
             return Err(failure.to_string());
         }
         // `swap_container_triplet` puts back whatever it moved aside, and says
         // so in the phase it reports.
-        let written = swap_container_triplet(&staging, output);
-        discard_staging(&staging);
+        let written = swap_container_triplet(staging, output);
+        discard_staging(staging);
         let replaced_mounts = lease.unmapped_workspaces();
         let report = self.release_container_write_lease_inner(
             lease,

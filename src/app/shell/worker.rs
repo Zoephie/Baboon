@@ -191,6 +191,15 @@ pub(in crate::app) enum WorkerMessage {
         mount: u64,
         index: ChimpTypeIndex,
     },
+    /// An Export Mod container built at the staging path of the export
+    /// `request`, to be installed over its output on the UI thread. Applied
+    /// even when `kit` has closed: the write lease and the staging files are
+    /// settled either way.
+    ModExportBuilt {
+        kit: KitId,
+        request: u64,
+        result: Result<(), String>,
+    },
     /// A Chimp mod container built and checked at `temporary`, to be
     /// installed over `output` on the UI thread.
     ChimpModBuilt {
