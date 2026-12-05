@@ -13,6 +13,16 @@ pub(super) struct SeenAt<'a, P: Fn([f32; 3]) -> f32> {
     pub(super) time: f32,
 }
 
+// By hand: a derive would ask `P` itself to be `Copy`, where only a
+// reference to it is held.
+impl<P: Fn([f32; 3]) -> f32> Clone for SeenAt<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P: Fn([f32; 3]) -> f32> Copy for SeenAt<'_, P> {}
+
 /// `particle_system_render` for one system.
 pub(super) fn system_quads(
     def: &CePctlDef,
