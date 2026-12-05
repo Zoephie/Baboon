@@ -91,7 +91,7 @@ impl Baboon {
         let Some(output) = pick_override_utoc(&format!("{leaf}-{group}_P.utoc")) else {
             return Ok(None);
         };
-        ensure_mod_output_dir(&output)?;
+        crate::app::export::extract::ensure_export_directory(&output)?;
         // Through the replacing write: renaming to the same name again
         // after a reload mounted the first result picks a container
         // that is mapped.
@@ -389,7 +389,7 @@ impl Baboon {
         let Some(output) = pick_override_utoc(&format!("{leaf}_P.utoc")) else {
             return;
         };
-        if let Err(error) = ensure_mod_output_dir(&output) {
+        if let Err(error) = crate::app::export::extract::ensure_export_directory(&output) {
             self.model.status = error;
             return;
         }

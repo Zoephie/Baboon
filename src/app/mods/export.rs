@@ -434,15 +434,6 @@ pub(in crate::app) fn default_mod_export_folder(paks_root: &Path) -> PathBuf {
     paks_root.join(MODS_DIR)
 }
 
-/// Create the folder a mod is about to be written into.
-pub(in crate::app) fn ensure_mod_output_dir(output: &Path) -> Result<(), String> {
-    let Some(directory) = output.parent() else {
-        return Ok(());
-    };
-    fs::create_dir_all(directory)
-        .map_err(|error| format!("Could not create {}: {error}", directory.display()))
-}
-
 /// Force the `_P` suffix onto a mod's file name.
 ///
 /// It is what gives an override container priority over the game's own
