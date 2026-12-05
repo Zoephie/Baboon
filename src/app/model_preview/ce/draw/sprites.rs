@@ -3,6 +3,7 @@
 use super::super::super::common::sprite_gl::SpriteGl;
 use super::super::super::dx9::draw::{gl_blend_equation, gl_blend_factor};
 use super::super::super::gl::buffer::slice_bytes;
+use super::super::super::gl::pass_state::{PassState, TextureUnit};
 use super::super::super::gl::texture::upload_image;
 use super::super::super::{
     ModelGpuCamera, ModelGpuFrame, RenderModelPreview, clip_position, common,
@@ -506,6 +507,21 @@ pub(in crate::app::model_preview) fn ce_groups(
     groups
 }
 
+/// What [`draw_ce_group`] sets for every group: the model's depth tested at
+/// or nearer and not written, no culling, color written but not alpha,
+/// blending by adding, and unit 0 active.
+pub(in crate::app::model_preview) fn ce_group_state() -> PassState {
+    PassState::new()
+        .enable(glow::DEPTH_TEST)
+        .depth_func(glow::LEQUAL)
+        .depth_mask(false)
+        .disable(glow::CULL_FACE)
+        .color_mask([true, true, true, false])
+        .enable(glow::BLEND)
+        .blend_equation(glow::FUNC_ADD)
+        .active_texture(TextureUnit(0))
+}
+
 /// `rasterizer_transparent_geometry_group_draw` for one of Halo CE's groups,
 /// tested against the model's depth and not written.
 pub(in crate::app::model_preview) unsafe fn draw_ce_group(
@@ -518,14 +534,7 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_group(
     group: CeGroup,
 ) {
     unsafe {
-        gl.enable(glow::DEPTH_TEST);
-        gl.depth_func(glow::LEQUAL);
-        gl.depth_mask(false);
-        gl.disable(glow::CULL_FACE);
-        gl.color_mask(true, true, true, false);
-        gl.enable(glow::BLEND);
-        gl.blend_equation(glow::FUNC_ADD);
-        gl.active_texture(glow::TEXTURE0);
+        ce_group_state().apply(gl);
         match group.draw {
             CeGroupDraw::Sprites(sprites) => {
                 if let Some(effect_gl) = effect_gl.get_or_try(|| ce_effect_gl(gl, main)) {
@@ -577,7 +586,8 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_group(
 /// Consecutive sprites that share a map, blend and tint, and have no second
 /// map, go to the GPU together as one upload and one draw: a pool of a
 /// thousand particles was a thousand uploads and draws a frame. The order is
-/// kept, so blending comes out as it did sprite by sprite.
+/// kept, so blending comes out as it did sprite by sprite. The depth,
+/// blend and texture unit are [`ce_group_state`]'s, which the group set.
 unsafe fn draw_ce_sprites(
     gl: &glow::Context,
     effect_gl: &CeEffectGl,
@@ -589,11 +599,6 @@ unsafe fn draw_ce_sprites(
         gl.use_program(Some(effect_gl.program));
         gl.bind_vertex_array(Some(effect_gl.vertex_array));
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(effect_gl.buffer));
-        gl.active_texture(glow::TEXTURE0);
-        gl.enable(glow::DEPTH_TEST);
-        gl.depth_func(glow::LEQUAL);
-        gl.depth_mask(false);
-        gl.enable(glow::BLEND);
         // `C_ZSPRITE_PARAMS`' radius moves a pixel toward the eye; these are
         // how far clip z and w go for each unit of that.
         let zsprite_z = camera.scale * camera.depth_scale * camera.depth_map[0];
