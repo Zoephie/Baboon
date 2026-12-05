@@ -951,10 +951,7 @@ mod tests {
     }
 
     fn new_container_entry(display_path: &str, group_tag: u32, group_name: &str) -> TagEntry {
-        let logical = display_path
-            .rsplit_once('.')
-            .map(|(stem, _)| stem)
-            .unwrap_or(display_path);
+        let logical = crate::core::tag_path::without_extension(display_path);
         let package = new_container_package(logical, group_name);
         TagEntry {
             key: new_tag_entry_key(&package),
