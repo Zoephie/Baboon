@@ -876,6 +876,40 @@ fn decoded_data_text(
     (shown, crlf)
 }
 
+/// Why the text in a text data field's box cannot be stored, by
+/// `stored_bytes`, or `None` when it can. The verdict is kept per text: an
+/// unchanged box holds the text decoded for this document revision, so that
+/// keys it; a changed one is keyed by a hash of its text, which is cheaper
+/// than encoding it again every frame. A context without a revision hashes
+/// either way.
+fn data_text_refusal(
+    ui: &Ui,
+    id: egui::Id,
+    document_revision: (u64, u64),
+    draft: &crate::app::editor::state::EditDraft,
+    stored_bytes: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+) -> Option<std::sync::Arc<str>> {
+    use std::hash::{Hash, Hasher};
+    let text_hash = if draft.changed || document_revision == (0, 0) {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        draft.text.hash(&mut hasher);
+        hasher.finish()
+    } else {
+        0
+    };
+    let key = (document_revision, draft.changed, draft.text.len(), text_hash);
+    type Verdict = (((u64, u64), bool, usize, u64), Option<std::sync::Arc<str>>);
+    let cache = id.with("data_text_refusal");
+    if let Some((cached_key, refused)) = ui.data(|data| data.get_temp::<Verdict>(cache))
+        && cached_key == key
+    {
+        return refused;
+    }
+    let refused = stored_bytes(&draft.text).err().map(std::sync::Arc::<str>::from);
+    ui.data_mut(|data| data.insert_temp::<Verdict>(cache, (key, refused.clone())));
+    refused
+}
+
 /// A data field as Foundation shows one: its size, and, when its definition
 /// marks it as text (HaloScript source, a shader include, an import log),
 /// the text in a box, editable when the field is. Text stored with CRLF line
@@ -918,10 +952,10 @@ fn draw_foundation_data_row(
     let data_edit = |path: &str, bytes: Vec<u8>| {
         field_edit_ops(path, &crate::core::document::value::encode_hex(&bytes))
     };
-    // Encoded once a frame, again only if the box changes it: the result
-    // colors the text, gates the commit and names the error below, and each
-    // encoding copies the whole text.
-    let mut encoded = stored_bytes(&draft.text);
+    // Whether the text can be stored colors it, gates the commit and names
+    // the error below. Each encoding copies the whole text, so its verdict
+    // is kept for the text it judged, and the bytes are made on commit.
+    let mut refused = data_text_refusal(ui, id, edit.document_revision, draft, &stored_bytes);
     ui.horizontal_top(|ui| {
         ui.add_space(if stacked_field_row(ui) { FOUNDATION_LABEL_INSET } else { FOUNDATION_LABEL_WIDTH + ui.spacing().item_spacing.x });
         // Foundation's box is at least 600 wide and grows to 200 tall; Halo 2
@@ -953,7 +987,7 @@ fn draw_foundation_data_row(
                     let frame_rect = ui.max_rect();
                     let background = ui.painter().add(egui::Shape::Noop);
                     // Greyed when it can't be edited, as the value boxes are.
-                    let text_color = if encoded.is_err() {
+                    let text_color = if refused.is_some() {
                         invalid_value_text()
                     } else { text_dark() };
                     let scroll = crate::app::ScrollArea::both()
@@ -985,17 +1019,18 @@ fn draw_foundation_data_row(
                             }
                             draft.note_response(&response);
                             if response.changed() {
-                                encoded = stored_bytes(&draft.text);
+                                refused = data_text_refusal(ui, id, edit.document_revision, draft, &stored_bytes);
                             }
                             if draft.changed
                                 && lost_focus_once(&response)
-                                && let Ok(bytes) = &encoded
+                                && refused.is_none()
+                                && let Ok(bytes) = stored_bytes(&draft.text)
                             {
-                                edit.pending.extend(data_edit(path, bytes.clone()).pending);
+                                edit.pending.extend(data_edit(path, bytes).pending);
                                 draft.mark_committed();
                             }
                         });
-                    let invalid = encoded.is_err();
+                    let invalid = refused.is_some();
                     let appearance = input_appearance(ui,
                         if invalid { InputState::Invalid } else { InputState::Normal },
                         !editable, ui.memory(|memory| memory.has_focus(id)));
@@ -1037,10 +1072,10 @@ fn draw_foundation_data_row(
             Ok(data_edit(&owned_path, bytes))
         })
     });
-    if let Err(error) = &encoded {
+    if let Some(error) = &refused {
         ui.horizontal(|ui| {
             ui.add_space(if stacked_field_row(ui) { FOUNDATION_LABEL_INSET } else { FOUNDATION_LABEL_WIDTH + ui.spacing().item_spacing.x });
-            ui.label(RichText::new(error.as_str()).color(invalid_value_text()).small());
+            ui.label(RichText::new(&**error).color(invalid_value_text()).small());
         });
     }
 }
