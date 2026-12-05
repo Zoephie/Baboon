@@ -187,6 +187,48 @@ pub(crate) fn translate_pass_feeding(
     translate_full(program, &shader.function, stage, &shader.arguments, integer_inputs)
 }
 
+/// Which of an explicit shader's two stages a path names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExplicitStage {
+    Vertex,
+    Pixel,
+}
+
+impl ExplicitStage {
+    /// The explicit shader's field naming this stage's `material_shader`.
+    fn field(self) -> &'static str {
+        match self {
+            Self::Vertex => "explicit vertex shader",
+            Self::Pixel => "explicit pixel shader",
+        }
+    }
+}
+
+/// `rasterizer_globals`' explicit shader `index`: the path its `stage`
+/// names, or why there is none.
+pub(crate) fn h4_explicit_path(
+    reader: &TagReader,
+    index: usize,
+    stage: ExplicitStage,
+) -> Result<String, String> {
+    let globals = reader
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
+        .map_err(|error| error.to_string())?;
+    let explicit = elements(globals.root(), "explicit shaders");
+    let entry = explicit
+        .get(index)
+        .ok_or_else(|| format!("no explicit shader {index}"))?;
+    entry
+        .read_tag_ref_path(stage.field())
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| format!("no {}", stage.field()))
+}
+
+/// The `material_shader` at `path`, parsed with Halo 4's defines.
+pub(crate) fn h4_program(reader: &TagReader, path: &str) -> Result<Program, String> {
+    H4ShaderSource::read(reader, path)?.program(&H4_DEFINES)
+}
+
 /// One stage of the `index`th technique's `pass`, for an explicit shader
 /// whose techniques go unnamed and are picked by their place
 /// (`MAKE_SS_LIGHT_TECHNIQUE`'s sixteen, entry `flags`).

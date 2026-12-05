@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use blam_tags::TagFile;
 
-use super::super::common::fields::elements;
 use super::super::functions::FunctionValues;
 use super::super::gen3::shaders::{Gen3Pass, Gen3Texture};
 use super::super::gen3::shield::{OSCILLATION, PLASMA, ShieldSettings, ShieldValues, shield_impact_path};
@@ -90,17 +89,9 @@ pub(crate) fn read_h4_shield(reader: &TagReader, model: &TagFile) -> Option<Arc<
 /// the preview's depth: `ComputeDepthFade`'s `psDepthConstants` decode is
 /// the game's reversed depth, here the preview's window depth to world units.
 pub(crate) fn h4_shield_pass(reader: &TagReader, technique: usize) -> Result<Gen3Pass, String> {
-    let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
-        .map_err(|error| error.to_string())?;
-    let explicit = elements(globals.root(), "explicit shaders");
-    let entry = explicit.get(SHIELD_IMPACT).ok_or("no explicit shader 61")?;
-    let path = entry
-        .read_tag_ref_path("explicit pixel shader")
-        .filter(|path| !path.is_empty())
-        .ok_or("no pixel shader")?;
-    let program = super::materials::shaders::H4ShaderSource::read(reader, &path)?
-        .program(&super::materials::shaders::H4_DEFINES)?;
+    use super::materials::shaders::{ExplicitStage, h4_explicit_path, h4_program};
+    let path = h4_explicit_path(reader, SHIELD_IMPACT, ExplicitStage::Pixel)?;
+    let program = h4_program(reader, &path)?;
     let vertex = super::materials::shaders::translate_technique(
         &program,
         technique,
