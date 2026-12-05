@@ -343,7 +343,7 @@ pub(super) fn chimp_mesh_material_names(document: &ChimpPackage, kind: ChimpMesh
         })
         .unwrap_or_default();
     if slots.is_empty() {
-        return chimp_material_names(&document.header);
+        return material_import_names(&document.header);
     }
     let imports = read_import_slots(&document.header).unwrap_or_default();
     chimp_slot_material_names(&slots, &imports, &document.exports)
@@ -382,7 +382,9 @@ fn chimp_slot_material_names(
         .collect()
 }
 
-pub(super) fn chimp_material_names(header: &FZenPackageHeader) -> Vec<String> {
+/// The materials a package imports (`MI_`/`M_` packages), by leaf name, in
+/// import order: a mesh's default slot materials when its slots don't say.
+pub(in crate::app) fn material_import_names(header: &FZenPackageHeader) -> Vec<String> {
     header
         .imported_package_names
         .iter()
@@ -411,9 +413,7 @@ fn decode_chimp_mesh_preview(
                     .map(chimp_skeletal_mesh_preview)
             }
             ChimpMeshKind::Static => {
-                let bulk = read_chimp_bulk(world, provider, 0).ok();
-                StaticMesh::from_package_preferring_nanite(bytes, header_size, bulk.as_deref())
-                    .map(chimp_static_mesh_preview)
+                read_chimp_static_mesh(world, provider, bytes, header_size).map(chimp_static_mesh_preview)
             }
         }
         .map_err(|error| format!("Could not decode mesh geometry: {error:#}"))?;
@@ -616,6 +616,20 @@ fn decode_chimp_texture_previews(
 /// bulk data in the base container, as the game expects; looking in the
 /// active container alone lost a texture's pixels and a mesh's Nanite data
 /// the moment its package was saved as a mod.
+/// A static mesh's geometry, from its Nanite data where the package's bulk
+/// data holds it in full, else from the coarse fallback the package itself
+/// keeps. Bulk data that can't be read is read as none: the fallback is what
+/// the mesh offers without it, so the mesh still opens.
+pub(super) fn read_chimp_static_mesh(
+    world: &World,
+    provider: &PackageProvider,
+    bytes: &[u8],
+    header_size: usize,
+) -> anyhow::Result<StaticMesh> {
+    let bulk = read_chimp_bulk(world, provider, 0).ok();
+    StaticMesh::from_package_preferring_nanite(bytes, header_size, bulk.as_deref())
+}
+
 pub(super) fn read_chimp_bulk(
     world: &World,
     provider: &PackageProvider,
