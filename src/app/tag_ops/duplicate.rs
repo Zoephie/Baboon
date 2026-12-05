@@ -554,17 +554,25 @@ fn clear_container_duplicate_running(running: &mut HashSet<KitId>, kit: KitId) {
     running.remove(&kit);
 }
 
+/// Where a container duplicate landed: the container written into, the new
+/// package, its `.uasset` and `.ubulk` paths there, and whether that
+/// container is a mod rather than one the game ships.
+struct DuplicatePlacement<'a> {
+    target_container: usize,
+    package: &'a str,
+    uasset_path: &'a str,
+    ubulk_path: &'a str,
+    is_mod: bool,
+}
+
 fn apply_container_duplicate_source_state(
     source: &mut LoadedSourceData,
-    target_container: usize,
-    group_tag: u32,
-    package: &str,
-    uasset_path: &str,
-    ubulk_path: &str,
-    is_mod: bool,
+    placement: DuplicatePlacement<'_>,
     entry: &TagEntry,
     pending_folders: &[String],
 ) -> Result<(), String> {
+    let DuplicatePlacement { target_container, package, uasset_path, ubulk_path, is_mod } = placement;
+    let group_tag = entry.group_tag;
     {
         let TagSource::IoStoreContainerSet {
             index,
@@ -1212,12 +1220,13 @@ impl Baboon {
             }
             if let Err(error) = apply_container_duplicate_source_state(
                 source,
-                result.target_container,
-                result.entry.group_tag,
-                &result.package,
-                &result.uasset_path,
-                &result.ubulk_path,
-                result.is_mod,
+                DuplicatePlacement {
+                    target_container: result.target_container,
+                    package: &result.package,
+                    uasset_path: &result.uasset_path,
+                    ubulk_path: &result.ubulk_path,
+                    is_mod: result.is_mod,
+                },
                 &result.entry,
                 &folder_seeds,
             ) {
@@ -1978,12 +1987,13 @@ mod tests {
 
         apply_container_duplicate_source_state(
             &mut source,
-            0,
-            group_tag,
-            "/Game/Tags/Objects/new_copy-model",
-            "Meteorite/Content/Tags/Objects/new_copy-model.uasset",
-            "Meteorite/Content/Tags/Objects/new_copy-model.ubulk",
-            false,
+            DuplicatePlacement {
+                target_container: 0,
+                package: "/Game/Tags/Objects/new_copy-model",
+                uasset_path: "Meteorite/Content/Tags/Objects/new_copy-model.uasset",
+                ubulk_path: "Meteorite/Content/Tags/Objects/new_copy-model.ubulk",
+                is_mod: false,
+            },
             &destination_entry,
             &[],
         )
@@ -2031,12 +2041,13 @@ mod tests {
 
         apply_container_duplicate_source_state(
             &mut source,
-            0,
-            group_tag,
-            "/Game/Tags/Objects/source_copy-model",
-            "Meteorite/Content/Tags/Objects/source_copy-model.uasset",
-            "Meteorite/Content/Tags/Objects/source_copy-model.ubulk",
-            false,
+            DuplicatePlacement {
+                target_container: 0,
+                package: "/Game/Tags/Objects/source_copy-model",
+                uasset_path: "Meteorite/Content/Tags/Objects/source_copy-model.uasset",
+                ubulk_path: "Meteorite/Content/Tags/Objects/source_copy-model.ubulk",
+                is_mod: false,
+            },
             &destination_entry,
             &[],
         )
