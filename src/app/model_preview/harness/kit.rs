@@ -131,6 +131,22 @@ pub(in crate::app::model_preview) fn kit_entry(
     }
 }
 
+/// `game`'s kit as a source and the entry of its tag `rel` (`/`-separated,
+/// with its extension) of `group`, as the tag tree would list it; `None` as
+/// [`kit_root`] skips.
+pub(in crate::app::model_preview) fn kit_tag(
+    game: GameId,
+    rel: &str,
+    group: [u8; 4],
+) -> Option<(TagSource, TagEntry)> {
+    let root = kit_root(game)?;
+    let (path, extension) = rel
+        .rsplit_once('.')
+        .unwrap_or_else(|| panic!("{rel} has no extension"));
+    let entry = kit_entry(&root, path, extension, group);
+    Some((kit_source_at(root, game), entry))
+}
+
 /// Every tag under `folder`, inside the kit's `tags` folder `root`, whose
 /// file has `extension`: tag paths relative to `root`, `\`-separated,
 /// without the extension, sorted so a sweep reads them in one order.
