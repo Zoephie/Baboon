@@ -230,23 +230,19 @@ pub(in crate::app::editor::sound) fn play_clip_now(
 /// The order clips are listed in: each group where it first appears, and
 /// within a group by [`natural_cmp`] on the name.
 pub(super) fn display_order(clips: &[PlayerClip]) -> Vec<usize> {
-    let mut groups: Vec<Option<&str>> = Vec::new();
-    for clip in clips {
-        if !groups.contains(&clip.group.as_deref()) {
-            groups.push(clip.group.as_deref());
-        }
-    }
+    // Each clip's group rank (the order groups first appear in), worked out
+    // once: looking it up inside the comparator cost O(groups) per compare,
+    // and a dialogue tag gives nearly every clip its own group.
+    let mut ranks: std::collections::HashMap<Option<&str>, usize> = std::collections::HashMap::new();
+    let rank: Vec<usize> = clips
+        .iter()
+        .map(|clip| {
+            let next = ranks.len();
+            *ranks.entry(clip.group.as_deref()).or_insert(next)
+        })
+        .collect();
     let mut order: Vec<usize> = (0..clips.len()).collect();
-    order.sort_by(|&a, &b| {
-        let group = |index: usize| {
-            groups
-                .iter()
-                .position(|g| *g == clips[index].group.as_deref())
-        };
-        group(a)
-            .cmp(&group(b))
-            .then_with(|| natural_cmp(&clips[a].name, &clips[b].name))
-    });
+    order.sort_by(|&a, &b| rank[a].cmp(&rank[b]).then_with(|| natural_cmp(&clips[a].name, &clips[b].name)));
     order
 }
 
