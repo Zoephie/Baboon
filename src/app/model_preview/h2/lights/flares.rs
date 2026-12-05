@@ -3,7 +3,7 @@
 use super::super::super::TagReader;
 use super::light::H2Light;
 use super::place::{attachment_value, scale_function};
-use crate::app::model_preview::common::flares::occlusion_inner_scale;
+use crate::app::model_preview::common::flares::{CoronaRotation, occlusion_inner_scale};
 use super::{
     FlareSprite, FunctionValues, H2EffectLight, H2EffectPart, Image, OcclusionOffset, ViewFrame,
     cross, dot, elements, has_flag, has_flag_in_any, lcg_step, lerp, posed_on,
@@ -57,7 +57,7 @@ pub(crate) struct H2Flare {
     /// The share of the outer patch a second test takes, if there is one.
     pub(super) inner_scale: Option<f32>,
     pub(super) corona_scale: [f32; 2],
-    pub(super) rotation_function: i128,
+    pub(super) rotation_function: CoronaRotation,
     pub(super) rotation_scale: f32,
     pub(super) reflections: Vec<H2Reflection>,
     pub(super) brightness: Option<Arc<TagFunction>>,
@@ -183,7 +183,7 @@ pub(super) fn read_h2_flare(reader: &TagReader, path: &str) -> Option<H2Flare> {
         occlusion_offset: OcclusionOffset::read(root, OcclusionOffset::None),
         inner_scale: occlusion_inner_scale(root),
         corona_scale: [unset_as_one(corona.i), unset_as_one(corona.j)],
-        rotation_function: root.read_int_any("rotation function").unwrap_or(0),
+        rotation_function: CoronaRotation::read(root),
         rotation_scale: root.read_real("rotation function scale").unwrap_or(0.0),
         reflections,
         brightness: scale_function(root, "brightness"),
@@ -206,8 +206,8 @@ fn from_view(view: &ViewFrame, point: [f32; 3]) -> [f32; 3] {
 /// `sub_92D350`: a corona's turn for how the marker sits against the view, in
 /// units of `atan2 * scale / pi`. The game's third view axis points back at the
 /// viewer's side as `-forward`, as Halo CE's does.
-fn corona_rotation(
-    function: i128,
+pub(super) fn corona_rotation(
+    function: CoronaRotation,
     scale: f32,
     to_light: [f32; 3],
     forward: [f32; 3],
@@ -216,14 +216,14 @@ fn corona_rotation(
     let turned = cross(cross(forward, view.right), forward);
     let back = view.forward.map(|axis| -axis);
     let (across, along) = match function {
-        1 => (dot(turned, view.forward), dot(forward, view.forward)),
-        2 => {
+        CoronaRotation::RotationA => (dot(turned, view.forward), dot(forward, view.forward)),
+        CoronaRotation::RotationB => {
             let behind = forward.map(|axis| -axis);
             (dot(behind, view.right), dot(behind, back))
         }
-        3 => (dot(to_light, turned), dot(to_light, forward)),
-        4 => (dot(to_light, view.right), dot(to_light, back)),
-        _ => return 0.0,
+        CoronaRotation::RotationTranslation => (dot(to_light, turned), dot(to_light, forward)),
+        CoronaRotation::Translation => (dot(to_light, view.right), dot(to_light, back)),
+        CoronaRotation::None => return 0.0,
     };
     if across == 0.0 {
         return 0.0;
