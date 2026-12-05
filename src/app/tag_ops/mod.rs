@@ -148,8 +148,7 @@ pub(in crate::app) fn scope_recovery_to(app: &mut Baboon, kit: usize, root: &Pat
         .source
         .as_ref()
         .and_then(|source| source.game)
-        .map_or("halo3_mcc", |game| game.as_str())
-        .to_owned();
+        .unwrap_or(GameId::Halo3);
     app.model.prefs.custom_editing_kit_profiles.push(CustomEditingKitProfile {
         recovery: crate::core::recovery::RecoveryLocation {
             name: "test_kit".into(),

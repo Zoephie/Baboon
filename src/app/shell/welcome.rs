@@ -213,7 +213,7 @@ pub(in crate::app) fn draw_welcome_screen(
                                                                 &cx.model
                                                                     .prefs
                                                                     .custom_editing_kit_profiles,
-                                                                profile.game_id(),
+                                                                Some(profile.game),
                                                                 Some(&profile.id),
                                                             );
                                                             let image = match texture {
@@ -627,7 +627,7 @@ fn recent_tag_game(
             Some((profile, depth))
         })
         .max_by_key(|(_, depth)| *depth)
-        .and_then(|(profile, _)| profile.game_id())
+        .and_then(|(profile, _)| Some(profile.game))
 }
 
 /// Classify a recent path without touching the filesystem. Welcome rendering
@@ -778,7 +778,7 @@ mod tests {
             git_tracked: false,
             id: root.to_owned(),
             name: game.to_owned(),
-            game: game.to_owned(),
+            game: GameId::from_id(game).expect("a known game"),
             root: PathBuf::from(root),
             icon: None,
             tags_folder: None,
@@ -828,7 +828,7 @@ mod tests {
             git_tracked: false,
             id: root.to_owned(),
             name: game.to_owned(),
-            game: game.to_owned(),
+            game: GameId::from_id(game).expect("a known game"),
             root: PathBuf::from(root),
             icon: None,
             tags_folder: None,
@@ -853,7 +853,7 @@ mod tests {
     fn a_recent_tag_in_a_symlinked_kit_still_finds_its_kit() {
         let Some(game) = GameId::ALL
             .into_iter()
-            .find(|game| crate::app::prefs::kit_folders_are_choosable(game.as_str()))
+            .find(|game| crate::app::prefs::kit_folders_are_choosable(*game))
         else {
             eprintln!("no game takes a chosen tags folder; skipping");
             return;
@@ -869,7 +869,7 @@ mod tests {
             git_tracked: false,
             id: "symlinked".to_owned(),
             name: "Symlinked".to_owned(),
-            game: game.as_str().to_owned(),
+            game: game,
             root: link.clone(),
             icon: None,
             tags_folder: Some(PathBuf::from("tags")),

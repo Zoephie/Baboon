@@ -114,7 +114,7 @@ impl Baboon {
                     let texture = self.shell.artwork.workspace_banner(
                         ctx,
                         &self.model.prefs.custom_editing_kit_profiles,
-                        profile.game_id(),
+                        Some(profile.game),
                         Some(&profile.id),
                     );
                     Some(EditingKitRow {

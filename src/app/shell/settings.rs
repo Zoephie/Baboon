@@ -543,7 +543,7 @@ fn draw_editing_kit_general(ui: &mut Ui, draft: &mut CustomEditingKitDraft) {
 
 fn draw_editing_kit_advanced(ui: &mut Ui, draft: &mut CustomEditingKitDraft,
     profiles: &[CustomEditingKitProfile], loaded_tags_roots: &[PathBuf], recovery_error: Option<&str>) {
-    if kit_folders_are_choosable(&draft.game) {
+    if GameId::from_id(&draft.game).is_some_and(kit_folders_are_choosable) {
         draw_kit_folder_input(ui, draft, KitFolder::Tags);
         draw_kit_folder_input(ui, draft, KitFolder::Data);
         ui.label(
@@ -856,7 +856,7 @@ impl KitFolder {
 /// Fill the folder inputs the user hasn't chosen with the root's own `tags`
 /// and `data` folders, after the root or engine changes.
 fn refill_kit_folders(draft: &mut CustomEditingKitDraft) {
-    if !kit_folders_are_choosable(&draft.game) {
+    if !GameId::from_id(&draft.game).is_some_and(kit_folders_are_choosable) {
         return;
     }
     let root = PathBuf::from(draft.root_input.trim());
@@ -1345,7 +1345,7 @@ impl Baboon {
             git_tracked: draft.git_tracked && !game.is_campaign_evolved(),
             id: id.clone(),
             name: name.clone(),
-            game: game.as_str().to_owned(),
+            game: game,
             root: layout.root,
             icon,
             tags_folder,
@@ -2180,7 +2180,7 @@ fn draw_settings_editing_kits_contents(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDr
         let texture = s.app.shell.artwork.workspace_banner(
             ui.ctx(),
             &cx.model.prefs.custom_editing_kit_profiles,
-            profile.game_id(),
+            Some(profile.game),
             Some(&profile.id),
         );
         let EditingKitCardClicks { load, edit, remove } = ui
@@ -3198,7 +3198,7 @@ mod tests {
             git_tracked: false,
             id: "read-only-kit".to_owned(),
             name: "Protected kit".to_owned(),
-            game: "halo2_mcc".to_owned(),
+            game: GameId::Halo2,
             root: PathBuf::from("C:/Kits/Protected"),
             icon: None,
             tags_folder: None,
@@ -3219,7 +3219,7 @@ mod tests {
         // folder; this kit's read-only setting doesn't reach that one.
         assert!(!profile.is_read_only_for(None, Some(&profile.root.join("tags_moda"))));
         let mut halo3 = profile.clone();
-        halo3.game = "halo3_mcc".to_owned();
+        halo3.game = GameId::Halo3;
         assert!(halo3.is_read_only_for(None, Some(&halo3.root)));
         assert!(halo3.is_read_only_for(None, Some(&halo3.root.join("tags_moda"))));
         assert!(CustomEditingKitDraft::from_profile(&profile).read_only);
@@ -3228,7 +3228,7 @@ mod tests {
         profile.read_only = false;
         assert!(!profile.is_read_only_for(Some(&identity), None));
         profile.read_only = true;
-        profile.game = "haloce_evolved".to_owned();
+        profile.game = GameId::CampaignEvolved;
         assert!(!profile.is_read_only_for(Some(&identity), Some(&profile.root)));
 
         let ctx = egui::Context::default();
@@ -3721,7 +3721,7 @@ mod tests {
                 git_tracked: false,
                 id: id.to_owned(),
                 name: id.to_owned(),
-                game: "halo2_mcc".to_owned(),
+                game: GameId::Halo2,
                 root: PathBuf::from(format!("C:/Kits/{id}")),
                 icon: None,
                 tags_folder: None,
@@ -3986,7 +3986,7 @@ mod tests {
             git_tracked: false,
             id: id.to_owned(),
             name: name.to_owned(),
-            game: GameId::Halo2.as_str().to_owned(),
+            game: GameId::Halo2,
             root: PathBuf::from("/kits/h2"),
             icon: None,
             tags_folder: None,

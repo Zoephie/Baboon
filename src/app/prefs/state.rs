@@ -99,7 +99,9 @@ pub(in crate::app) struct CustomEditingKitProfile {
     pub(in crate::app) git_tracked: bool,
     pub(in crate::app) id: String,
     pub(in crate::app) name: String,
-    pub(in crate::app) game: String,
+    /// Saved as its id ([`GameId::as_str`]); a profile naming a game this
+    /// build does not know is kept aside unread (`unusable_kit_entries`).
+    pub(in crate::app) game: GameId,
     pub(in crate::app) root: PathBuf,
     /// Relative to the active data directory, with legacy executable-relative lookup.
     /// `None` uses the bundled engine artwork.
@@ -119,25 +121,20 @@ pub(in crate::app) struct CustomEditingKitProfile {
 /// in and accept no option to change it (checked in IDA for the Halo 3 and
 /// Reach `tool.exe`), so a kit editing another folder would have its tools
 /// working on a different one.
-pub(in crate::app) fn kit_folders_are_choosable(game: &str) -> bool {
-    GameId::from_id(game).is_some_and(GameFacts::tools_take_folder_arguments)
+pub(in crate::app) fn kit_folders_are_choosable(game: GameId) -> bool {
+    game.tools_take_folder_arguments()
 }
 
 impl CustomEditingKitProfile {
-    /// The profile's game, or `None` for a game id this build does not know.
-    pub(in crate::app) fn game_id(&self) -> Option<GameId> {
-        GameId::from_id(&self.game)
-    }
-
     /// Whether the profile is for Campaign Evolved, whose installs are never
     /// read-only or Git-tracked in Baboon's sense.
     pub(in crate::app) fn is_campaign_evolved(&self) -> bool {
-        self.game_id().is_some_and(GameId::is_campaign_evolved)
+        self.game.is_campaign_evolved()
     }
 
     /// Whether this profile names a tags or data folder of its own.
     pub(in crate::app) fn has_chosen_folders(&self) -> bool {
-        kit_folders_are_choosable(&self.game)
+        kit_folders_are_choosable(self.game)
             && (self.tags_folder.is_some() || self.data_folder.is_some())
     }
 }
@@ -165,7 +162,7 @@ impl CustomEditingKitProfile {
     /// it read-only too. Worked out without touching the disk, since the
     /// banner asks every frame; a default tags folder is taken to be `tags`.
     fn read_only_scope(&self) -> PathBuf {
-        if kit_folders_are_choosable(&self.game) {
+        if kit_folders_are_choosable(self.game) {
             crate::app::kits::editing_kits::profile_tags_folder_unchecked(self)
         } else {
             self.root.clone()

@@ -174,7 +174,7 @@ mod tests {
             git_tracked: false,
             id: "protected".to_owned(),
             name: "Protected".to_owned(),
-            game: "halo3_mcc".to_owned(),
+            game: GameId::Halo3,
             root: PathBuf::from("/nowhere"),
             icon: None,
             tags_folder: None,

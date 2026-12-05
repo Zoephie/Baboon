@@ -1623,7 +1623,7 @@ fn a_projects_install_is_looked_for_in_profiles_and_open_workspaces() {
         git_tracked: false,
         id: "ce".to_owned(),
         name: "CE".to_owned(),
-        game: GameId::CampaignEvolved.as_str().to_owned(),
+        game: GameId::CampaignEvolved,
         root: PathBuf::from("K/CE"),
         icon: None,
         tags_folder: None,

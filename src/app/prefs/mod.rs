@@ -965,7 +965,7 @@ fn load_custom_editing_kit_profiles(value: &Value) -> Vec<CustomEditingKitProfil
                 .unwrap_or(false),
             id: id.to_owned(),
             name: name.to_owned(),
-            game: game.as_str().to_owned(),
+            game: game,
             root,
             icon,
             tags_folder,
@@ -984,7 +984,7 @@ fn custom_editing_kit_profiles_value(profiles: &[CustomEditingKitProfile]) -> Ve
                 "read_only": profile.read_only,
                 "git_tracked": profile.git_tracked,
                 "name": profile.name,
-                "game": profile.game,
+                "game": profile.game.as_str(),
                 "root": profile.root.display().to_string(),
                 "icon": profile.icon.as_ref().map(|path| path.display().to_string()),
                 "recovery": profile.recovery,
@@ -1786,7 +1786,7 @@ mod tests {
             prefs
                 .custom_editing_kit_profiles
                 .iter()
-                .map(|profile| (profile.id.clone(), profile.game.clone()))
+                .map(|profile| (profile.id.clone(), profile.game.as_str().to_owned()))
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids(&prefs), ids(&decoded));
@@ -1840,12 +1840,12 @@ mod tests {
         assert!(
             old.custom_editing_kit_profiles
                 .iter()
-                .any(|profile| profile.game == "halo3_mcc" && profile.name == "Old custom")
+                .any(|profile| profile.game == GameId::Halo3 && profile.name == "Old custom")
         );
         assert!(
             old.custom_editing_kit_profiles
                 .iter()
-                .any(|profile| profile.game == "haloreach_mcc")
+                .any(|profile| profile.game == GameId::HaloReach)
         );
 
         // A file cut short is not a first run.
@@ -2708,7 +2708,7 @@ mod tests {
                 git_tracked: false,
                 id: id.to_owned(),
                 name: id.to_owned(),
-                game: game.to_owned(),
+                game: GameId::from_id(game).expect("a known game"),
                 root: PathBuf::from("/kits/H2EK"),
                 icon: None,
                 tags_folder: tags.map(PathBuf::from),

@@ -40,7 +40,7 @@ pub(in crate::app) fn profile_recovery_folder(profile: &CustomEditingKitProfile)
         Some(folder) => profile.root.join(folder),
         None => recovery::default_folder(
             &crate::core::storage::data_path(""),
-            Some(&profile.game),
+            Some(profile.game.as_str()),
             Some(&name),
         ),
     }
@@ -107,7 +107,7 @@ pub(in crate::app) fn draft_recovery_error(draft: &CustomEditingKitDraft) -> Opt
     if !root.is_dir() {
         return None;
     }
-    let choosable = kit_folders_are_choosable(&draft.game);
+    let choosable = GameId::from_id(&draft.game).is_some_and(kit_folders_are_choosable);
     let tags = (choosable && !draft.tags_folder_input.trim().is_empty())
         .then(|| PathBuf::from(draft.tags_folder_input.trim()));
     let data = (choosable && !draft.data_folder_input.trim().is_empty())
@@ -132,7 +132,7 @@ pub(in crate::app) fn refresh_draft_recovery(
     let mut suffix = 1;
     while profiles.iter().any(|p| {
         Some(p.id.as_str()) != draft.editing_id.as_deref()
-            && p.game == draft.game
+            && p.game.as_str() == draft.game
             && p.recovery.name == name
     }) {
         name = format!("{base}_{suffix}");
@@ -425,7 +425,7 @@ mod tests {
             recovery: Default::default(),
             id: id.into(),
             name: name.into(),
-            game: "halo2_mcc".into(),
+            game: GameId::Halo2,
             root,
             tags_folder: None,
             data_folder: None,
@@ -448,7 +448,7 @@ mod tests {
         assign_recovery_names(&mut profiles);
         assert_eq!(profiles[0].recovery.name, "halo_2_rebalance");
         let before = profile_recovery_folder(&profiles[0]);
-        profiles[0].game = "halo3_mcc".into();
+        profiles[0].game = GameId::Halo3;
         assert_ne!(profile_recovery_folder(&profiles[0]), before);
         assert!(profile_recovery_folder(&profiles[0]).ends_with("halo3_mcc/halo_2_rebalance"));
     }
@@ -492,7 +492,7 @@ mod tests {
         fs::create_dir_all(outer.join("kit/tags_moda")).unwrap();
         let outer = canonical_or_clean(&outer);
         let mut halo3 = profile("Moda", "one", outer.join("kit/../kit"));
-        halo3.game = "halo3_mcc".into();
+        halo3.game = GameId::Halo3;
         halo3.tags_folder = Some("tags_moda".into());
         let roots: Vec<PathBuf> = profile_tags_roots(std::slice::from_ref(&halo3)).collect();
         assert_eq!(roots, [profile_tags_folder_checked(&halo3)]);
