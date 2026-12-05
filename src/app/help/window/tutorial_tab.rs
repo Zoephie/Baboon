@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn draw_tutorials_tab(
     ui: &mut Ui,
     tutorials: &TutorialsState,
-    selected_game: &mut String,
+    selected_game: &mut GameId,
     selected_category: &mut TutorialCategory,
 ) {
     let available = ui.available_size();
@@ -24,12 +24,12 @@ pub(super) fn draw_tutorials_tab(
                         for shortcut in EDITING_KIT_SHORTCUTS {
                             if help_sidebar_button(
                                     ui,
-                                    selected_game.as_str() == shortcut.game.as_str(),
+                                    *selected_game == shortcut.game,
                                     shortcut.game.display_name(),
                                 )
                                 .clicked()
                             {
-                                shortcut.game.as_str().clone_into(selected_game);
+                                *selected_game = shortcut.game;
                             }
                         }
                     });
@@ -42,7 +42,7 @@ pub(super) fn draw_tutorials_tab(
             |ui| {
                 // Clear of the rule under the tabs.
                 ui.add_space(10.0);
-                ui.heading(RichText::new(game_display_name(selected_game)).color(text_dark()));
+                ui.heading(RichText::new(selected_game.display_name()).color(text_dark()));
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Category").color(subtle_dark()).strong());
@@ -59,14 +59,14 @@ pub(super) fn draw_tutorials_tab(
                     .show(ui, |ui| match tutorials {
                         TutorialsState::Loaded(catalog) => {
                             let entries = catalog
-                                .entries_for(selected_game, *selected_category)
+                                .entries_for(*selected_game, *selected_category)
                                 .collect::<Vec<_>>();
                             if entries.is_empty() {
                                 ui.label(
                                     RichText::new(format!(
                                         "No {} tutorials are available for {} yet.",
                                         selected_category.label(),
-                                        game_display_name(selected_game)
+                                        selected_game.display_name()
                                     ))
                                     .color(subtle_dark()),
                                 );

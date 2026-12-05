@@ -26,7 +26,7 @@ pub(in crate::app) struct HelpWindow {
     pub(in crate::app) above_dialogs: bool,
     pub(super) docs: Rc<HelpDocsState>,
     tutorials: Rc<TutorialsState>,
-    tutorials_game: String,
+    tutorials_game: GameId,
     tutorials_category: TutorialCategory,
     script_docs: ScriptDocsUiState,
     pub(in crate::app) tag_compat: TagCompatUiState,
@@ -43,7 +43,7 @@ impl HelpWindow {
             above_dialogs: false,
             docs: help.docs.clone(),
             tutorials: help.tutorials.clone(),
-            tutorials_game: GameId::CampaignEvolved.as_str().to_owned(),
+            tutorials_game: GameId::CampaignEvolved,
             tutorials_category: TutorialCategory::ThreeD,
             script_docs: ScriptDocsUiState::default(),
             tag_compat: TagCompatUiState::default(),
@@ -292,7 +292,7 @@ mod tests {
         for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
             ctx.set_visuals(visuals);
             for category in TUTORIAL_CATEGORIES {
-                let mut selected_game = "haloce_evolved".to_owned();
+                let mut selected_game = GameId::CampaignEvolved;
                 let mut selected_category = category;
                 let output = crate::app::run_ui_test(
                     &ctx,
