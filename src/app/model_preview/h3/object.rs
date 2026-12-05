@@ -54,6 +54,7 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         model_tag.header.group_tag.to_be_bytes(),
         Some(model.root()),
         preview.h3.shield.clone(),
+        super::super::gen3::shaders::Gen3BoundSphere::read(model_tag, &frame),
     )];
     super::super::weapons::attached::read_extension_weapons(&cx, preview);
     // After the extension weapons, whose screen effects join the object's:

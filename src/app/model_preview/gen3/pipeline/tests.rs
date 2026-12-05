@@ -61,7 +61,7 @@ fn a_halo_3_shield_shows_by_its_own_objects_type_and_model() {
     let over = values(OVERSHIELD, 2.5);
     let object = |group: &[u8; 4], impact_effect: bool| Gen3ObjectShield {
         impact_effect,
-        ..Gen3ObjectShield::read(1, *group, None, None)
+        ..Gen3ObjectShield::read(1, *group, None, None, None)
     };
     let biped = object(b"bipd", true);
     assert!(gen3_shield_showing(Some(&damaged), Some(&biped)));
@@ -296,4 +296,29 @@ fn a_failed_make_is_not_retried_until_its_key_changes() {
     assert_eq!(attempt(&mut failed, [64, 64], true), Some(()), "the success did not forget the failure");
     drop(attempt);
     assert_eq!(tries, 3);
+}
+
+/// WP16-a-S4-03: `bound_sphere` was the merged preview's bounds for every
+/// object. Each object takes its own definition's sphere, posed by the node
+/// that carries it, and the opened object's grows to hold what is attached
+/// under it, as `object_compute_bounding_sphere_recursive` grows an ultimate
+/// parent's.
+#[test]
+fn each_object_bounds_its_shield_with_its_own_sphere() {
+    use super::super::shaders::Gen3BoundSphere;
+    let object = |object: u8, center: [f32; 3], node: usize, radius: f32| Gen3ObjectShield {
+        bound: Some(Gen3BoundSphere { center, node, radius }),
+        ..Gen3ObjectShield::read(object, *b"bipd", None, None, None)
+    };
+    let shields = [object(0, [0.0, 0.0, 1.0], 0, 1.0), object(1, [3.0, 0.0, 1.0], 2, 0.5)];
+    assert_eq!(gen3_bound_sphere(&shields, 1, None), Some([3.0, 0.0, 1.0, 0.5]), "an attached object's own");
+    assert_eq!(gen3_bound_sphere(&shields, 0, None), Some([0.0, 0.0, 1.0, 3.5]), "the opened one holds the attached one");
+    assert_eq!(gen3_bound_sphere(&shields, 2, None), None, "an object the load kept no sphere for");
+    // Node 2 moved 4 along y: the attached sphere follows, and the opened
+    // one grows to reach it.
+    let rest = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    let moved = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 4.0], [0.0, 0.0, 1.0, 0.0]];
+    let bones: Vec<[f32; 4]> = [rest, rest, moved].into_iter().flatten().collect();
+    assert_eq!(gen3_bound_sphere(&shields, 1, Some(&bones)), Some([3.0, 4.0, 1.0, 0.5]));
+    assert_eq!(gen3_bound_sphere(&shields, 0, Some(&bones)), Some([0.0, 0.0, 1.0, 5.5]));
 }

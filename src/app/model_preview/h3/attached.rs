@@ -49,6 +49,7 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
             object.header.group_tag.to_be_bytes(),
             model.as_ref().map(|model| model.root()),
             settings,
+            super::super::gen3::shaders::Gen3BoundSphere::read(object, frame),
         ));
 
     let lights = super::super::h3::lights::read_h3_lights(reader, object, owner, markers, frame);
