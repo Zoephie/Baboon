@@ -75,18 +75,23 @@ impl Baboon {
         }
     }
 
-    /// Parse a journal snapshot of `key` the way its document was read.
-    /// Classic (Halo CE / Halo 2) snapshots are serialized in classic format,
-    /// which `read_from_bytes` can't parse, so they go through the layout.
+    /// Parse a journal snapshot of `key` in the active kit.
     fn parse_snapshot(&self, key: &str, bytes: &[u8]) -> anyhow::Result<TagFile> {
-        let group_tag = self.model.kits[self.model.active]
-            .parsed_tags
-            .get(key)
-            .map(|doc| doc.tag.group().tag)
-            .context("no open tag to restore")?;
-        let game = self.model.source_game();
-        let definitions_root = self.model.source_definitions_root().map(Path::to_owned);
-        crate::core::source::read_tag_from_bytes(bytes, game, definitions_root.as_deref(), group_tag)
+        self.reparse_snapshot(self.model.active, key, bytes)
+    }
+
+    /// Parse a journal snapshot of `key` in kit `index` the way its document
+    /// was read: with the kit's game and definitions, as the open document's
+    /// group. Classic (Halo CE / Halo 2) snapshots are serialized in classic
+    /// format, which `read_from_bytes` can't parse, so they go through the
+    /// layout. Undo/Redo, linked string-row moves and Replace All's linked
+    /// steps all restore through it.
+    pub(in crate::app) fn reparse_snapshot(&self, index: usize, key: &str, bytes: &[u8]) -> anyhow::Result<TagFile> {
+        let kit = &self.model.kits[index];
+        let group_tag = kit.parsed_tags.get(key).map(|doc| doc.tag.group().tag).context("no open tag to restore")?;
+        let source = kit.source.as_ref();
+        let definitions_root = source.and_then(|source| source.source.definitions_root());
+        crate::core::source::read_tag_from_bytes(bytes, source.and_then(|source| source.game), definitions_root, group_tag)
     }
 
     /// Put a restored `tag` in `key`'s document and drop what was derived
@@ -102,6 +107,45 @@ impl Baboon {
         let active = self.model.active;
         self.invalidate_tag_caches_in(active, key);
         self.model.info(format!("{verb}: {label}"));
+    }
+
+    /// Where a linked history (a cross-tag string-row move, a Replace All
+    /// across tags) would step from `key` in the active kit: the kit, the
+    /// document's id, and the id of the step on top of the stack Undo
+    /// (`redo` false) or Redo takes from. `None` when there is no such step.
+    pub(in crate::app) fn linked_step_top(&self, key: &str, redo: bool) -> Option<(KitId, u64, u64)> {
+        let kit = &self.model.kits[self.model.active];
+        let doc = kit.parsed_tags.get(key)?;
+        let step = linked_stack(&doc.journal, redo).last()?.id;
+        Some((kit.id, doc.id, step))
+    }
+
+    /// Take one document's part of a linked step: step `key`'s journal in kit
+    /// `index`, install `tag` (parsed from the step's snapshot before any
+    /// document of the link moved, so a failure cannot leave it half-stepped),
+    /// settle the document, end the Strings Editor's selection, forget its
+    /// drafts and drop what was derived from it. Returns the id of the step
+    /// now on the opposite stack, and the document's layout stamp from before.
+    pub(in crate::app) fn install_linked_step(
+        &mut self,
+        index: usize,
+        key: &str,
+        tag: TagFile,
+        redo: bool,
+    ) -> (u64, crate::core::document::LayoutStamp) {
+        let kit = self.model.kits[index].id;
+        let doc = self.model.kits[index].parsed_tags.get_mut(key).expect("a linked step stages only open documents");
+        let previous_layout = doc.layout_stamp();
+        if redo { doc.journal.redo(&doc.tag); } else { doc.journal.undo(&doc.tag); }
+        doc.tag = tag;
+        doc.dirty.touch();
+        doc.note_layout_change();
+        doc.settle_after_step();
+        crate::app::editor::string_list::bump_history_epoch(&self.egui_ctx, doc.id);
+        let opposite = linked_stack(&doc.journal, !redo).last().expect("the step just taken").id;
+        self.views[kit].edit_buffers.forget_tag(key);
+        self.invalidate_tag_caches_in(index, key);
+        (opposite, previous_layout)
     }
 
     /// The document Undo and Redo act on: one a window over the tabs claimed
@@ -286,4 +330,10 @@ mod tests {
         assert!(!journal.can_redo(), "nothing was stepped past");
         assert_eq!(journal.peek_undo().map(|bytes| bytes.as_slice()), Some(&b"not a tag"[..]));
     }
+}
+
+/// The stack Undo (`redo` false) or Redo takes its step from.
+pub(in crate::app) fn linked_stack(journal: &crate::core::document::journal::EditJournal, redo: bool) -> &[crate::core::document::journal::Snapshot] {
+    let (undo, redo_stack) = journal.stacks();
+    if redo { redo_stack } else { undo }
 }

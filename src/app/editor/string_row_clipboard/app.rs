@@ -254,10 +254,7 @@ impl Baboon {
     }
 
     fn row_parse(&self, index: usize, key: &str, bytes: &[u8]) -> Result<TagFile, String> {
-        let kit = &self.model.kits[index];
-        let source = kit.source.as_ref();
-        let definitions = source.and_then(|source| source.source.definitions_root());
-        crate::core::source::read_tag_from_bytes(bytes, source.and_then(|source| source.game), definitions, kit.parsed_tags[key].tag.group().tag).map_err(|error| error.to_string())
+        self.reparse_snapshot(index, key, bytes).map_err(|error| error.to_string())
     }
 
     fn row_candidate(&self, index: usize, key: &str, list: &StringList, rows: Vec<StringEntry>, game: Option<GameId>) -> Result<TagFile, String> {
@@ -279,11 +276,8 @@ impl Baboon {
     /// before the selected tab), so a linked move only steps when it is the
     /// tag the user is stepping.
     pub(in crate::app) fn step_linked_string_rows(&mut self, key: &str, redo: bool) -> bool {
-        let index = self.model.active;
-        let Some(doc) = self.model.kits[index].parsed_tags.get(key) else { return false; };
-        let stack = if redo { doc.journal.stacks().1 } else { doc.journal.stacks().0 };
-        let Some(step) = stack.last().map(|step| step.id) else { return false; };
-        let address = RowDocument { kit: self.model.kits[index].id, key: key.to_owned(), id: doc.id };
+        let Some((kit, id, step)) = self.linked_step_top(key, redo) else { return false; };
+        let address = RowDocument { kit, key: key.to_owned(), id };
         let Some(link_index) = self.editor.string_row_links.iter().position(|link| link.redo == redo && (0..2).any(|i| link.documents[i] == address && link.steps[i] == step)) else { return false; };
         let link = self.editor.string_row_links[link_index].clone();
         let Some(indices) = link.documents.iter().map(|doc| doc.resolve(&self.model)).collect::<Option<Vec<_>>>() else {
@@ -293,7 +287,7 @@ impl Baboon {
         let mut tags = Vec::new();
         for i in 0..2 {
             let doc = &self.model.kits[indices[i]].parsed_tags[&link.documents[i].key];
-            let stack = if redo { doc.journal.stacks().1 } else { doc.journal.stacks().0 };
+            let stack = crate::app::documents::undo::linked_stack(&doc.journal, redo);
             if !stack.iter().any(|snapshot| snapshot.id == link.steps[i]) {
                 self.model.error("The other tag's history changed. This linked move cannot be stepped while both tags are open.");
                 return true;
@@ -330,18 +324,7 @@ impl Baboon {
         }
         let mut steps = [0; 2];
         for (i, tag) in tags.into_iter().enumerate() {
-            let address = &link.documents[i];
-            let doc = self.model.kits[indices[i]].parsed_tags.get_mut(&address.key).unwrap();
-            if redo { doc.journal.redo(&doc.tag); } else { doc.journal.undo(&doc.tag); }
-            doc.tag = tag;
-            doc.dirty.touch();
-            doc.note_layout_change();
-            doc.settle_after_step();
-            super::string_list::bump_history_epoch(&self.egui_ctx,doc.id);
-            let opposite = if redo { doc.journal.stacks().0 } else { doc.journal.stacks().1 };
-            steps[i] = opposite.last().unwrap().id;
-            self.views[address.kit].edit_buffers.forget_tag(&address.key);
-            self.invalidate_tag_caches_in(indices[i], &address.key);
+            steps[i] = self.install_linked_step(indices[i], &link.documents[i].key, tag, redo).0;
         }
         self.editor.string_row_links[link_index].steps = steps;
         self.editor.string_row_links[link_index].redo = !redo;
