@@ -450,14 +450,6 @@ pub(crate) fn hologram_rows(
 }
 
 impl Gen3MaterialExtension for H4Submit {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-
     /// The sampler's frame-index function, on the object's values.
     fn frame(
         &self,

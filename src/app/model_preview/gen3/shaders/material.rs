@@ -4,6 +4,7 @@ use super::animation::Gen3Animation;
 use super::dialect::{Gen3Dialect, RenderMethodDialect};
 use super::pass::{Gen3Blend, Gen3Pass};
 use super::{Image, ImageTexels, Sampler};
+use crate::app::model_preview::common::extension::Extension;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,12 +106,9 @@ pub(crate) enum Gen3MaterialDialect {
 }
 
 /// What a game's materials carry past the shared ones, as the shared
-/// pipeline reads it.
-pub(crate) trait Gen3MaterialExtension:
-    std::fmt::Debug + Send + Sync + std::any::Any
-{
-    fn as_any(&self) -> &dyn std::any::Any;
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+/// pipeline reads it. [`Extension`] reads it back as the game's own type, on
+/// the `dyn` value rather than the `Arc` that holds it.
+pub(crate) trait Gen3MaterialExtension: Extension {
     /// Which of `uniform`'s images draws for an object at `values` and
     /// `time`, owned by its object `owner`, if the extension picks it.
     fn frame(

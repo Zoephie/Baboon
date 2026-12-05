@@ -255,14 +255,6 @@ fn decode_rgbk(pass: &mut Gen3Pass) -> Result<(), String> {
 struct DecoratorExtension;
 
 impl Gen3MaterialExtension for DecoratorExtension {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-
     fn frame(&self, _: &str, _: Option<&FunctionValues>, _: f32, _: u8) -> Option<usize> {
         None
     }
