@@ -702,15 +702,11 @@ fn h2ek_shader_keeps_template_categories_and_leaves_lightmap_properties_alone() 
 #[test]
 fn a_second_h2_parameter_of_a_template_name_is_listed_as_unused() {
     let mut shader = h2_classic_shader_tag();
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
     for index in 0..2 {
         apply_one_block_op(&mut shader, &BlockOp { path: "parameters".to_owned(), kind: BlockOpKind::Add }).unwrap();
         apply_field_edit(&mut shader, &format!("parameters[{index}]/name"), "keep_me").unwrap();
     }
-    apply_one_block_op(&mut template, &BlockOp { path: "categories".to_owned(), kind: BlockOpKind::Add }).unwrap();
-    apply_one_block_op(&mut template, &BlockOp { path: "categories[0]/parameters".to_owned(), kind: BlockOpKind::Add }).unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/name", "keep_me").unwrap();
+    let template = h2_template("", &[("keep_me", &[])]);
     let unused = h2_unused_parameters(shader.root(), template.root(), &TagNameIndex::default());
     assert_eq!(unused.len(), 1);
     assert!(matches!(unused[0].delete.kind, BlockOpKind::Delete(1)));
@@ -1066,25 +1062,12 @@ fn popup_rgb(red: f32, green: f32, blue: f32) -> (u8, u8, u8, u8) {
 #[test]
 fn an_uninstanced_h2_template_colour_overrides_with_its_own_default() {
     let shader = h2_classic_shader_tag();
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    for (path, kind) in [
-        ("categories".to_owned(), BlockOpKind::Add),
-        ("categories[0]/parameters".to_owned(), BlockOpKind::Add),
-    ] {
-        apply_one_block_op(&mut template, &BlockOp { path, kind }).unwrap();
-    }
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/name", "tint_test").unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "2").unwrap();
     // No animation flag: the shader has no instance and no function for this
     // parameter, so the row is the template default and nothing else.
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/flags", "0").unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/default const color",
-        "0.25, 0.5, 0.75",
-    )
-    .unwrap();
+    let template = h2_template(
+        "",
+        &[("tint_test", &[("type", "2"), ("flags", "0"), ("default const color", "0.25, 0.5, 0.75")])],
+    );
 
     assert_eq!(
         h2_template_row_edit_kind_for_test(&shader, &template, "tint_test"),
@@ -1112,39 +1095,10 @@ fn an_uninstanced_h2_template_colour_overrides_with_its_own_default() {
 #[test]
 fn h2ek_shader_color_parameters_use_one_row_with_color_animation_type() {
     let shader = h2_classic_shader_tag();
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/name", "transparent").unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories[0]/parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/name",
-        "color_wide",
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "2").unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/flags", "1").unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/default const color",
-        "1, 1, 1",
-    )
-    .unwrap();
+    let template = h2_template(
+        "transparent",
+        &[("color_wide", &[("type", "2"), ("flags", "1"), ("default const color", "1, 1, 1")])],
+    );
 
     assert_eq!(
         h2_template_row_edit_kind_for_test(&shader, &template, "color_wide"),
@@ -1190,13 +1144,8 @@ fn h2ek_shader_scalar_parameters_use_one_row_with_the_effective_value() {
             parameter_type_index: parameter_type,
             field: "const value".to_owned(), input: "7".to_owned(),
         }, Some(crate::core::game::GameId::Halo2)).unwrap();
-        let mut template = TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-        for path in ["categories", "categories[0]/parameters"] {
-            apply_one_block_op(&mut template, &BlockOp { path: path.to_owned(), kind: BlockOpKind::Add }).unwrap();
-        }
-        for (field, value) in [("name", "example"), ("type", if parameter_type == 1 { "1" } else { "3" }), ("flags", "1"), ("default const value", "0.35")] {
-            apply_field_edit(&mut template, &format!("categories[0]/parameters[0]/{field}"), value).unwrap();
-        }
+        let kind = if parameter_type == 1 { "1" } else { "3" };
+        let template = h2_template("", &[("example", &[("type", kind), ("flags", "1"), ("default const value", "0.35")])]);
         let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
         assert_eq!(rows.iter().filter(|row| row.label == "example").count(), 1);
         assert!(!rows.iter().any(|row| row.label == "example_value"));
@@ -1219,13 +1168,8 @@ fn h2_animated_scalar_with_only_a_const_value_shows_the_instance_value() {
             parameter_type_index: parameter_type,
             field: "const value".to_owned(), input: "7".to_owned(),
         }, Some(crate::core::game::GameId::Halo2)).unwrap();
-        let mut template = TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-        for path in ["categories", "categories[0]/parameters"] {
-            apply_one_block_op(&mut template, &BlockOp { path: path.to_owned(), kind: BlockOpKind::Add }).unwrap();
-        }
-        for (field, value) in [("name", "example"), ("type", if parameter_type == 1 { "1" } else { "3" }), ("flags", "1"), ("default const value", "0.35")] {
-            apply_field_edit(&mut template, &format!("categories[0]/parameters[0]/{field}"), value).unwrap();
-        }
+        let kind = if parameter_type == 1 { "1" } else { "3" };
+        let template = h2_template("", &[("example", &[("type", kind), ("flags", "1"), ("default const value", "0.35")])]);
         let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
         let row = rows.iter().find(|row| row.label == "example").unwrap();
         assert_eq!(row.edit.as_ref().unwrap().current.trim().parse::<f32>(), Ok(7.0), "the instance's own value, not the template's 0.35");
@@ -1249,33 +1193,7 @@ fn h2ek_shader_existing_constant_color_functions_render_swatch() {
         },
     Some(crate::core::game::GameId::Halo2))
     .unwrap();
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/name", "transparent").unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories[0]/parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/name",
-        "color_sharp",
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "2").unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/flags", "1").unwrap();
+    let template = h2_template("transparent", &[("color_sharp", &[("type", "2"), ("flags", "1")])]);
 
     assert_eq!(
         h2_template_row_edit_kind_for_test(&shader, &template, "color_sharp"),
