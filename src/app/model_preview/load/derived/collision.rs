@@ -13,6 +13,7 @@ use super::{
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
 use blam_tags::JmsFile;
 use blam_tags::jms_split::MaterialLabel;
+use std::collections::HashMap;
 
 /// Preserve a collision JMS's actual region/permutation cells and bone
 /// influences. The generic derived-mesh path intentionally flattens both,
@@ -32,33 +33,11 @@ pub(super) fn append_collision_jms(
     // Each region and permutation's faces, by collision material: a batch
     // each, so every material takes its own colour and Inspect names it.
     let mut cells: Vec<(String, String, String, Vec<RenderModelPreviewVertex>)> = Vec::new();
+    // Each (material, region) pair's cell, found once: the names below are
+    // parsed and compared only the first time a pair turns up.
+    let mut cell_of: HashMap<(Option<usize>, i32), usize> = HashMap::new();
 
     for triangle in &jms.triangles {
-        // A negative material is a face with none: it keeps the plain
-        // collision colour rather than taking material 0's name and colour.
-        let material = usize::try_from(triangle.material)
-            .ok()
-            .and_then(|index| jms.materials.get(index));
-        let label = material.map(|material| MaterialLabel::parse(&material.material_name));
-        let (region_name, permutation_name) = if let Some(label) = label
-            .as_ref()
-            .filter(|label| label.region != "default" || label.permutation != "default")
-        {
-            (label.region.clone(), label.permutation.clone())
-        } else if !jms.regions.is_empty() {
-            (
-                jms.regions
-                    .get(triangle.region.max(0) as usize)
-                    .cloned()
-                    .unwrap_or_else(|| "default".to_owned()),
-                "default".to_owned(),
-            )
-        } else {
-            let label = label.unwrap_or_else(|| MaterialLabel::parse("default default"));
-            (label.region, label.permutation)
-        };
-        // Borrowed to find the face's cell; owned only by a new cell.
-        let surface = material.map_or("", |material| material.name.as_str());
         let corners = triangle.v.map(|index| jms.vertices.get(index as usize));
         let [Some(a), Some(b), Some(c)] = corners else {
             continue;
@@ -69,14 +48,45 @@ pub(super) fn append_collision_jms(
             [p[0] / JMS_SCALE, p[1] / JMS_SCALE, p[2] / JMS_SCALE]
         });
         let normal = face_normal(positions[0], positions[1], positions[2]);
-        let cell = if let Some(index) = cells.iter().position(|(region, permutation, material, _)| {
-            region == &region_name && permutation == &permutation_name && material == surface
-        }) {
-            &mut cells[index].3
-        } else {
-            cells.push((region_name, permutation_name, surface.to_owned(), Vec::new()));
-            &mut cells.last_mut().expect("just pushed collision cell").3
-        };
+        // A negative material is a face with none: it keeps the plain
+        // collision colour rather than taking material 0's name and colour.
+        let material_index = usize::try_from(triangle.material)
+            .ok()
+            .filter(|&index| index < jms.materials.len());
+        let key = (material_index, triangle.region.max(0));
+        let index = *cell_of.entry(key).or_insert_with(|| {
+            let material = material_index.and_then(|index| jms.materials.get(index));
+            let label = material.map(|material| MaterialLabel::parse(&material.material_name));
+            let (region_name, permutation_name) = if let Some(label) = label
+                .as_ref()
+                .filter(|label| label.region != "default" || label.permutation != "default")
+            {
+                (label.region.clone(), label.permutation.clone())
+            } else if !jms.regions.is_empty() {
+                (
+                    jms.regions
+                        .get(triangle.region.max(0) as usize)
+                        .cloned()
+                        .unwrap_or_else(|| "default".to_owned()),
+                    "default".to_owned(),
+                )
+            } else {
+                let label = label.unwrap_or_else(|| MaterialLabel::parse("default default"));
+                (label.region, label.permutation)
+            };
+            // Borrowed to find the face's cell; owned only by a new cell.
+            let surface = material.map_or("", |material| material.name.as_str());
+            cells
+                .iter()
+                .position(|(region, permutation, material, _)| {
+                    region == &region_name && permutation == &permutation_name && material == surface
+                })
+                .unwrap_or_else(|| {
+                    cells.push((region_name, permutation_name, surface.to_owned(), Vec::new()));
+                    cells.len() - 1
+                })
+        });
+        let cell = &mut cells[index].3;
         for (source, position) in source_vertices.into_iter().zip(positions) {
             let mut indices = [0.0; 4];
             let mut weights = [0.0; 4];
