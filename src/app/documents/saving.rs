@@ -302,7 +302,7 @@ fn clean_file_name(display_path: &str) -> String {
     let mut name = tag_path::name(display_path)
         .trim()
         .to_owned();
-    name.retain(|ch| !matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'));
+    name.retain(|ch| !crate::app::kits::is_windows_invalid_file_char(ch));
     if name.is_empty() {
         "tag".to_owned()
     } else {

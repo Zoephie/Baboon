@@ -2,8 +2,7 @@
 //! It owns export transformation and file-output preparation; interactive UI and document lifecycle management belong elsewhere.
 
 use super::*;
-use flate2::read::ZlibDecoder;
-use std::io::Read;
+use blam_tags::import_info;
 
 pub(in crate::app) fn extract_import_info_for_entry(
     source: &TagSource,
@@ -104,15 +103,12 @@ struct ImportInfoWritten {
 
 /// Write `tag`'s import-info files under `output`.
 fn write_import_info_files(tag: &TagFile, output: &Path) -> anyhow::Result<ImportInfoWritten> {
-    let root = tag.root();
-    let import_info = resolve_import_info_struct(tag, root).ok_or_else(|| {
+    let info = import_info::import_info_struct(tag).ok_or_else(|| {
         anyhow::anyhow!(
             "tag has no import info stream or root `import info` block; there is no baked import source to extract"
         )
     })?;
-    let files = import_info
-        .field("files")
-        .and_then(|field| field.as_block())
+    let files = import_info::files(&info)
         .ok_or_else(|| anyhow::anyhow!("`info` stream is missing the `files` block"))?;
     if files.is_empty() {
         anyhow::bail!("import-info `files` block is empty");
@@ -126,17 +122,11 @@ fn write_import_info_files(tag: &TagFile, output: &Path) -> anyhow::Result<Impor
     let mut used = std::collections::HashSet::new();
     let mut renamed = Vec::new();
 
-    for (index, file) in files.iter().enumerate() {
-        let source_path = read_import_info_string(&file, "path")
-            .filter(|path| !path.trim().is_empty())
-            .unwrap_or_else(|| format!("file_{index}"));
-        let zipped = file
-            .field("zipped data")
-            .and_then(|field| field.as_data())
-            .unwrap_or(&[]);
-        total_compressed += zipped.len() as u64;
+    for file in &files {
+        let source_path = &file.path;
+        total_compressed += file.zipped.len() as u64;
 
-        let relative_path = match contained_path(&source_path) {
+        let relative_path = match file.relative_path() {
             Ok(relative) => relative,
             // The tag asked to write outside the folder the user chose. Report
             // it and keep going: silently rewriting a `..` would land this
@@ -146,7 +136,7 @@ fn write_import_info_files(tag: &TagFile, output: &Path) -> anyhow::Result<Impor
                 continue;
             }
         };
-        let (relative_path, clashed) = unique_relative_path(relative_path, index, &mut used);
+        let (relative_path, clashed) = unique_relative_path(relative_path, file.index, &mut used);
         if clashed {
             renamed.push(format!("{source_path} as {}", relative_path.display()));
         }
@@ -160,7 +150,10 @@ fn write_import_info_files(tag: &TagFile, output: &Path) -> anyhow::Result<Impor
                 continue;
             }
 
-        match decompress_import_info_file(zipped, &target) {
+        // Streamed into a temp file that replaces `target` only once the
+        // whole stream has decoded: a corrupt stream found part-way through
+        // leaves no truncated file that looks like a source file.
+        match file.write_to(&target) {
             Ok(size) => {
                 total_decompressed += size;
                 written += 1;
@@ -229,39 +222,6 @@ pub(super) fn unique_relative_path(
     }
 }
 
-pub(in crate::app) fn resolve_import_info_struct<'a>(
-    tag: &'a TagFile,
-    root: TagStruct<'a>,
-) -> Option<TagStruct<'a>> {
-    tag.import_info().or_else(|| {
-        root.field("import info")
-            .and_then(|field| field.as_block())
-            .and_then(|block| block.element(0))
-    })
-}
-
-fn read_import_info_string(tag_struct: &TagStruct<'_>, name: &str) -> Option<String> {
-    tag_struct
-        .field(name)
-        .and_then(|field| field.value())
-        .and_then(|value| match value {
-            TagFieldData::String(text) | TagFieldData::LongString(text) => Some(text),
-            _ => None,
-        })
-}
-
-/// Decompress one recorded source file to `target`.
-///
-/// Decompressed in full before anything is written: a corrupt stream found
-/// part-way through used to leave a truncated file behind, which looks like a
-/// source file but is not one.
-fn decompress_import_info_file(zipped: &[u8], target: &Path) -> anyhow::Result<u64> {
-    let mut bytes = Vec::new();
-    ZlibDecoder::new(zipped).read_to_end(&mut bytes)?;
-    crate::core::fs_atomic::write_atomic(target, &bytes)?;
-    Ok(bytes.len() as u64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,8 +242,7 @@ mod tests {
             import_info.add_element();
         }
 
-        let root = tag.root();
-        let import_info = resolve_import_info_struct(&tag, root).expect("root import info block");
+        let import_info = import_info::import_info_struct(&tag).expect("root import info block");
 
         assert!(import_info.field("files").is_some());
     }
@@ -303,7 +262,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("baboon-import-info-corrupt-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join("source.ass");
-        assert!(decompress_import_info_file(b"not a zlib stream at all", &target).is_err());
+        let file = import_info::ImportFile {
+            index: 0,
+            path: "source.ass".to_owned(),
+            size: 0,
+            checksum: 0,
+            zipped: b"not a zlib stream at all",
+        };
+        assert!(file.write_to(&target).is_err());
         assert!(!target.exists());
         let _ = fs::remove_dir_all(&dir);
     }
