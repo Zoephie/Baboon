@@ -272,22 +272,21 @@ pub(super) fn draw_simplified_value(
     if shown.path.is_empty() {
         shown.path = format!("new:{}", row.label);
     }
-    ui.data_mut(|data| {
-        data.insert_temp(
-            shader_value_hint_id(),
-            ShaderValueHint { text: hinted.then(|| row_edit.current.clone()), resets, cleared: false },
-        )
-    });
+    let hint = ShaderValueHint {
+        text: hinted.then(|| row_edit.current.clone()),
+        resets,
+        cleared: std::cell::Cell::new(false),
+    };
     draw_shader_editable_value_with_color_preview(
-        &mut cell_ui, rect, &row.label, &shown, edit, color_popup, color_preview,
+        &mut cell_ui, rect, &row.label, &shown, edit, color_popup, color_preview, Some(&hint),
     );
-    let hint = ui.data_mut(|data| data.remove_temp::<ShaderValueHint>(shader_value_hint_id()));
-    hint.is_some_and(|hint| hint.cleared)
+    hint.cleared.get()
 }
 
 /// A Simplified grid's value cell, while it draws: what its boxes show when
-/// empty, and whether emptying one asked for the row's reset.
-#[derive(Clone, Default)]
+/// empty, and whether emptying one asked for the row's reset. Passed down to
+/// the cell's boxes; a Classic cell has none.
+#[derive(Default)]
 pub(super) struct ShaderValueHint {
     /// The default, shown as hint text in a box at its default; `None` when
     /// the row holds a value of its own.
@@ -296,22 +295,37 @@ pub(super) struct ShaderValueHint {
     resets: bool,
     /// A box holding the row's own value was emptied and left: the row goes
     /// back to its default.
-    cleared: bool,
+    cleared: std::cell::Cell<bool>,
 }
 
-pub(super) fn shader_value_hint_id() -> egui::Id {
-    egui::Id::unique("shader_value_hint")
-}
-
-pub(super) fn shader_value_hint(ui: &Ui) -> Option<ShaderValueHint> {
-    ui.data(|data| data.get_temp::<ShaderValueHint>(shader_value_hint_id()))
+impl ShaderValueHint {
+    /// Whether `text`, emptied, asks for the default: the box is at its
+    /// default, or the row has one to go back to.
+    fn empties(&self, text: &str) -> bool {
+        (self.text.is_some() || self.resets) && text.trim().is_empty()
+    }
 }
 
 /// The hint text of a value box: the row's default in a Simplified grid's
 /// box at its default, otherwise none.
-pub(super) fn shader_value_hint_text(ui: &Ui) -> RichText {
-    let text = shader_value_hint(ui).and_then(|hint| hint.text).unwrap_or_default();
-    placeholder_text(text)
+pub(super) fn shader_value_hint_text(hint: Option<&ShaderValueHint>) -> RichText {
+    placeholder_text(hint.and_then(|hint| hint.text.clone()).unwrap_or_default())
+}
+
+/// Keep `draft`'s commit for a flush without its row (save, close, scroll
+/// off), except for a Simplified box emptied to ask for its default: that
+/// commits nothing, as Enter or leaving the box would not
+/// ([`shader_should_commit`]); committing the empty text wrote `""`.
+pub(super) fn keep_shader_commit(
+    draft: &mut EditDraft,
+    hint: Option<&ShaderValueHint>,
+    commit: impl FnOnce() -> DraftCommit,
+) {
+    if hint.is_some_and(|hint| hint.empties(&draft.text)) {
+        draft.forget_commit();
+    } else {
+        draft.keep_commit(commit);
+    }
 }
 
 /// [`EditDraft::should_commit`] for a shader value box. In a Simplified
@@ -320,12 +334,13 @@ pub(super) fn shader_value_hint_text(ui: &Ui) -> RichText {
 /// when there is a default to go back to. A row the shader always has (its
 /// definition, its template, Halo 2's standard parameters) has none, so its
 /// emptied box commits as Classic's does: an empty reference is none.
-pub(super) fn shader_should_commit(ui: &Ui, draft: &mut EditDraft, response: &egui::Response) -> bool {
-    let hint = shader_value_hint(ui);
-    let emptied = hint
-        .as_ref()
-        .is_some_and(|hint| hint.text.is_some() || hint.resets)
-        && draft.text.trim().is_empty();
+pub(super) fn shader_should_commit(
+    ui: &Ui,
+    draft: &mut EditDraft,
+    response: &egui::Response,
+    hint: Option<&ShaderValueHint>,
+) -> bool {
+    let emptied = hint.is_some_and(|hint| hint.empties(&draft.text));
     if !draft.should_commit(ui, response) {
         return false;
     }
@@ -336,7 +351,7 @@ pub(super) fn shader_should_commit(ui: &Ui, draft: &mut EditDraft, response: &eg
     if let Some(hint) = hint
         && hint.text.is_none()
     {
-        ui.data_mut(|data| data.insert_temp(shader_value_hint_id(), ShaderValueHint { cleared: true, ..hint }));
+        hint.cleared.set(true);
     }
     false
 }
@@ -353,7 +368,7 @@ pub(in crate::app) fn draw_shader_editable_value(
     color_popup: &mut Option<MaterialColorPopup>,
 ) {
     draw_shader_editable_value_with_color_preview(
-        ui, rect, label, row_edit, edit, color_popup, false,
+        ui, rect, label, row_edit, edit, color_popup, false, None,
     );
 }
 
@@ -366,6 +381,8 @@ struct ShaderValueCell<'a> {
     buffer_key: &'a str,
     /// Paint a colour as the preview swatch rather than the labelled cell.
     color_preview: bool,
+    /// A Simplified cell's default hint and reset request; `None` in Classic.
+    hint: Option<&'a ShaderValueHint>,
 }
 
 pub(super) fn draw_shader_editable_value_with_color_preview(
@@ -376,9 +393,10 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
     edit: &mut FieldEditContext<'_>,
     color_popup: &mut Option<MaterialColorPopup>,
     color_preview: bool,
+    hint: Option<&ShaderValueHint>,
 ) {
     let buffer_key = format!("{}|{}", edit.tag_key, row_edit.path);
-    let cell = ShaderValueCell { rect, label, row_edit, buffer_key: &buffer_key, color_preview };
+    let cell = ShaderValueCell { rect, label, row_edit, buffer_key: &buffer_key, color_preview, hint };
     match &row_edit.kind {
         // Nothing to edit in place: Override Default creates the backing.
         ShaderRowEditKind::CreateFromAction(_) => {
@@ -481,11 +499,17 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
 }
 
 /// The plain single-line value text box the scalar cells share.
-fn shader_value_text_edit(ui: &mut Ui, id: egui::Id, text: &mut String, width: f32) -> egui::Response {
+fn shader_value_text_edit(
+    ui: &mut Ui,
+    id: egui::Id,
+    text: &mut String,
+    width: f32,
+    hint: Option<&ShaderValueHint>,
+) -> egui::Response {
     ui.add(
         crate::app::ui_kit::singleline_text_edit(text)
             .id(id)
-            .hint_text(shader_value_hint_text(ui))
+            .hint_text(shader_value_hint_text(hint))
             .desired_width(width)
             .text_color(material_text())
             .font(egui::TextStyle::Body)
@@ -516,16 +540,16 @@ fn draw_shader_commit_box<F>(
     shader_cell_scope(ui, rect, |ui| {
         ui.visuals_mut().extreme_bg_color = foundation_input();
         let resp = if h2_prefixed {
-            draw_h2_value_prefixed_text_edit(ui, id, &mut draft.text, rect.width())
+            draw_h2_value_prefixed_text_edit(ui, id, &mut draft.text, rect.width(), cell.hint)
         } else {
-            shader_value_text_edit(ui, id, &mut draft.text, rect.width())
+            shader_value_text_edit(ui, id, &mut draft.text, rect.width(), cell.hint)
         };
         select_all_on_double_click(ui, &resp, &draft.text);
         draft.note_response(&resp);
-        if shader_should_commit(ui, draft, &resp) {
+        if shader_should_commit(ui, draft, &resp, cell.hint) {
             commit = Some(make_ops()(&draft.text));
         }
-        draft.keep_commit(|| shader_draft_commit(edit.tag_key, buffer_key, make_ops()));
+        keep_shader_commit(draft, cell.hint, || shader_draft_commit(edit.tag_key, buffer_key, make_ops()));
     });
     if let Some(commit) = commit {
         push_shader_commit(edit, commit);
@@ -690,6 +714,7 @@ fn draw_shader_bitmap_ref_value(
         row_edit,
         &reference,
         &commit_ops,
+        cell.hint,
     ) {
         push_shader_value_edit(edit, row_edit, create, input);
     }
@@ -718,6 +743,7 @@ fn draw_shader_template_ref_value(ui: &mut Ui, cell: &ShaderValueCell<'_>, edit:
         row_edit,
         &reference,
         &commit_ops,
+        cell.hint,
     ) {
         push_h2_template_reference_edit(edit, row_edit, &input);
     }
@@ -755,6 +781,7 @@ fn draw_shader_structural_ref_value(
         row_edit,
         &reference,
         &commit_ops,
+        cell.hint,
     ) {
         edit.push_ops(field_edit_ops(&row_edit.path, &input));
     }
@@ -1062,14 +1089,13 @@ fn draw_shader_text_value(ui: &mut Ui, cell: &ShaderValueCell<'_>, edit: &mut Fi
     let mut commit = None;
     shader_cell_scope(ui, rect, |ui| {
         ui.visuals_mut().extreme_bg_color = foundation_input();
-        let resp = shader_value_text_edit(ui, id, &mut draft.text, rect.width());
+        let resp = shader_value_text_edit(ui, id, &mut draft.text, rect.width(), cell.hint);
         select_all_on_double_click(ui, &resp, &draft.text);
         draft.note_response(&resp);
-        if shader_should_commit(ui, draft, &resp) {
+        if shader_should_commit(ui, draft, &resp, cell.hint) {
             commit = Some(field_edit_ops(&row_edit.path, &draft.text));
         }
-        draft
-            .keep_commit(|| single_field_commit(edit.tag_key, buffer_key, &row_edit.path));
+        keep_shader_commit(draft, cell.hint, || single_field_commit(edit.tag_key, buffer_key, &row_edit.path));
     });
     if let Some(ops) = commit {
         edit.push_ops(ops);

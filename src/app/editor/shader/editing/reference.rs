@@ -40,6 +40,7 @@ pub(super) fn draw_shader_reference_cell(
     row_edit: &ShaderRowEdit,
     cell: &ShaderReferenceCell<'_>,
     commit_ops: &dyn Fn(&FieldEditContext<'_>) -> ReferenceCommitOps,
+    hint: Option<&ShaderValueHint>,
 ) -> Option<String> {
     let current = row_edit.current.clone();
     let extension = cell.extension;
@@ -70,7 +71,7 @@ pub(super) fn draw_shader_reference_cell(
     // In the Simplified grid a reference at its default has an empty box,
     // the default's name as its hint; its thumbnail and Open show the default.
     let default_ref = (current.is_empty())
-        .then(|| shader_value_hint(ui).and_then(|hint| hint.text))
+        .then(|| hint.and_then(|hint| hint.text.clone()))
         .flatten();
     let cleaned = sanitize_ref_path(default_ref.as_deref().unwrap_or(&current));
     let open_ref = cleaned
@@ -226,11 +227,11 @@ pub(super) fn draw_shader_reference_cell(
             None => {}
         }
         draft.note_response(&resp);
-        if shader_should_commit(ui, &mut draft, &resp) {
+        if shader_should_commit(ui, &mut draft, &resp, hint) {
             commit = Some(draft.text.trim().to_owned());
         }
     });
-    draft.keep_commit(|| {
+    keep_shader_commit(&mut draft, hint, || {
         let ops = commit_ops(edit);
         DraftCommit::new(edit.tag_key, vec![buffer_key.to_owned()], move |texts| {
             ops(texts[0])

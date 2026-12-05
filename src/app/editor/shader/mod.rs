@@ -26,13 +26,16 @@ pub(in crate::app) use template::*;
 pub(in crate::app) struct ShaderGridCell {
     text: String,
     color: Option<MaterialColorPopup>,
+    /// The exact stored number a scalar cell shows rounded in `text`; `None`
+    /// where the builder had no single number to keep.
+    value: Option<f32>,
 }
 
 impl ShaderGridCell {
-    /// The number a scalar cell shows, read back from its text (`"label: 0.5"`
-    /// or `"0.5"`), as written there.
+    /// The number a scalar cell holds: the stored value its builder kept, else
+    /// the number read back from its text (`"label: 0.5"` or `"0.5"`).
     fn number(&self) -> Option<f32> {
-        self.text.rsplit(": ").next()?.trim().parse::<f32>().ok()
+        self.value.or_else(|| self.text.rsplit(": ").next()?.trim().parse::<f32>().ok())
     }
 }
 
@@ -43,7 +46,7 @@ pub(in crate::app) struct ShaderGridRow {
     label: String,
     default_cell: Option<ShaderGridCell>,
     value_cell: ShaderGridCell,
-    parameter_type: Option<String>,
+    parameter_type: Option<std::borrow::Cow<'static, str>>,
     /// True when this row is backed by an explicit shader parameter/template
     /// instance. False means the visible value is inherited from the
     /// render-method option or H2 shader-template default.
@@ -67,6 +70,25 @@ pub(in crate::app) struct ShaderGridRow {
     /// The row's place in Reach's shader templates; `None` where none is
     /// involved.
     template: Option<RowTemplate>,
+    /// For a row that edits one field of an element that holds more (a
+    /// material bitmap override's transform), the edit its Clear writes in
+    /// place: the shader's declared value, never a delete of the element.
+    field_reset: Option<PendingFieldEdit>,
+    /// The row's range control, worked out the first time the row is drawn
+    /// and kept while the model is (a create row's starts by parsing its
+    /// default function). Rows are not changed once drawn.
+    range_control: std::sync::OnceLock<Option<ShaderRangeControl>>,
+    /// The part of its parameter the row shows, as a template locks it, set
+    /// by the builder that knows it; `None` for the parameter's own row and
+    /// for rows no lock covers.
+    part: Option<blam_tags::render_method::LockedPart>,
+}
+
+impl ShaderGridRow {
+    /// The row's range control ([`shader_range_control`]), computed once.
+    fn range_control(&self) -> Option<&ShaderRangeControl> {
+        self.range_control.get_or_init(|| shader_range_control(self)).as_ref()
+    }
 }
 
 /// What a shader's template does to one row, or a template's own lock on it.
@@ -442,7 +464,7 @@ pub(in crate::app) struct UnusedShaderParameter {
 
 fn mark_unused_shader_rows(rows: &mut [ShaderGridRow]) {
     for row in rows {
-        row.default_cell = Some(ShaderGridCell { text: "Unused".to_owned(), color: None });
+        row.default_cell = Some(ShaderGridCell { text: "Unused".to_owned(), color: None, value: None });
         row.is_overridden = true;
     }
 }
@@ -659,7 +681,7 @@ pub(in crate::app) fn build_shader_editor_model(
             label: "is template".to_owned(),
             default_cell: None,
             value_cell: shader_value_cell(render_method.is_template.to_string()),
-            parameter_type: Some("long integer".to_owned()),
+            parameter_type: Some("long integer".into()),
             is_overridden: true,
             function: None,
             edit: Some(ShaderRowEdit {
@@ -671,6 +693,9 @@ pub(in crate::app) fn build_shader_editor_model(
             create_anim_op: None,
             constant_function_view: None,
             template: None,
+            field_reset: None,
+            range_control: Default::default(),
+            part: None,
         });
         let reference_path = append_field_path(&edit_prefix, "reference");
         if let Some(extension) = blam_tags::paths::group_tag_to_extension(group_tag)
@@ -688,7 +713,7 @@ pub(in crate::app) fn build_shader_editor_model(
                 label: "reference".to_owned(),
                 default_cell: None,
                 value_cell: shader_value_cell(current.clone()),
-                parameter_type: Some("tag reference".to_owned()),
+                parameter_type: Some("tag reference".into()),
                 is_overridden: true,
                 function: None,
                 edit: Some(ShaderRowEdit {
@@ -700,6 +725,9 @@ pub(in crate::app) fn build_shader_editor_model(
                 create_anim_op: None,
                 constant_function_view: None,
                 template: None,
+                field_reset: None,
+                range_control: Default::default(),
+                part: None,
             });
         }
     }

@@ -231,6 +231,7 @@ pub(super) fn h2_template_base_parameter_row(
             Some(ShaderGridCell {
                 text: h2_parameter_type_label(parameter_type).to_owned(),
                 color: None,
+                value: None,
             })
         });
     if parameter_type == 2
@@ -247,7 +248,7 @@ pub(super) fn h2_template_base_parameter_row(
         }) {
             let mut row = h2_function_template_row(label, function, template_param, 12);
             row.default_cell = default_cell;
-            row.parameter_type = Some(parameter_type_label.to_owned());
+            row.parameter_type = Some(parameter_type_label.to_owned().into());
             return Some(row);
         }
     let parameter_value = instance.and_then(|instance| {
@@ -348,8 +349,9 @@ pub(super) fn h2_template_base_parameter_row(
         value_cell: ShaderGridCell {
             text: value_text,
             color,
+            value: None,
         },
-        parameter_type: Some(parameter_type_label.to_owned()),
+        parameter_type: Some(parameter_type_label.to_owned().into()),
         is_overridden: instance.is_some(),
         function: None,
         edit,
@@ -365,6 +367,9 @@ pub(super) fn h2_template_base_parameter_row(
             }),
             ..RowTemplate::default()
         }),
+        field_reset: None,
+        range_control: Default::default(),
+        part: None,
     })
 }
 
@@ -504,19 +509,16 @@ pub(super) fn h2_template_animation_row(
     };
     let default_color = h2_template_animation_default_color(template_param, animation_type_index)
         .map(|rgba| MaterialColorPopup::new(&row.label, rgba[0], rgba[1], rgba[2], rgba[3]));
-    row.default_cell = Some(ShaderGridCell {
-        text: if default_color.is_some() {
-            "color: RGB".to_owned()
-        } else {
-            format!(
-                "value: {}",
-                format_shader_float(h2_template_animation_default_value(
-                    template_param,
-                    animation_type_index
-                ))
-            )
+    row.default_cell = Some(match default_color {
+        Some(color) => ShaderGridCell {
+            text: "color: RGB".to_owned(),
+            color: Some(color),
+            value: None,
         },
-        color: default_color,
+        None => shader_default_number_cell(h2_template_animation_default_value(
+            template_param,
+            animation_type_index,
+        )),
     });
     row
 }
@@ -556,12 +558,14 @@ pub(super) fn h2_function_template_row(
                     color: h2_template_animation_default_color(template_param, animation_type).map(
                         |rgba| MaterialColorPopup::new("", rgba[0], rgba[1], rgba[2], rgba[3]),
                     ),
+                    value: None,
                 }),
                 value_cell: ShaderGridCell {
                     text: "color: RGB".to_owned(),
                     color: Some(color),
+                    value: None,
                 },
-                parameter_type: Some("color".to_owned()),
+                parameter_type: Some("color".into()),
                 is_overridden: true,
                 function: None,
                 edit: (!block_path.is_empty()).then(|| ShaderRowEdit {
@@ -576,6 +580,9 @@ pub(super) fn h2_function_template_row(
                 create_anim_op: None,
                 constant_function_view: None,
                 template: None,
+                field_reset: None,
+                range_control: Default::default(),
+                part: None,
             };
             row.constant_function_view = Some(function);
             return row;
@@ -588,6 +595,7 @@ pub(super) fn h2_function_template_row(
                     color: Some(MaterialColorPopup::new(
                         "", rgba[0], rgba[1], rgba[2], rgba[3],
                     )),
+                    value: None,
                 }
             });
         return row;
@@ -610,9 +618,10 @@ pub(super) fn h2_function_template_row(
             default_cell: Some(ShaderGridCell {
                 text: String::new(),
                 color: None,
+                value: None,
             }),
             value_cell: shader_value_cell(format!("value: {current}")),
-            parameter_type: Some("animated scalar".to_owned()),
+            parameter_type: Some("animated scalar".into()),
             is_overridden: true,
             function: None,
             edit: (!block_path.is_empty()).then(|| ShaderRowEdit {
@@ -627,6 +636,9 @@ pub(super) fn h2_function_template_row(
             create_anim_op: None,
             constant_function_view: None,
             template: None,
+            field_reset: None,
+            range_control: Default::default(),
+            part: None,
         };
         row.constant_function_view = Some(function);
         return row;
@@ -640,8 +652,9 @@ pub(super) fn h2_function_template_row(
             value_cell: ShaderGridCell {
                 text: "<function data goes here>".to_owned(),
                 color: None,
+                value: None,
             },
-            parameter_type: Some("function".to_owned()),
+            parameter_type: Some("function".into()),
             is_overridden: true,
             function: None,
             edit: None,
@@ -649,20 +662,17 @@ pub(super) fn h2_function_template_row(
             create_anim_op: None,
             constant_function_view: Some(function),
             template: None,
+            field_reset: None,
+            range_control: Default::default(),
+            part: None,
         }
     } else {
         shader_function_grid_row(label, function)
     };
-    row.default_cell = Some(ShaderGridCell {
-        text: format!(
-            "value: {}",
-            format_shader_float(h2_template_animation_default_value(
-                template_param,
-                animation_type
-            ))
-        ),
-        color: None,
-    });
+    row.default_cell = Some(shader_default_number_cell(h2_template_animation_default_value(
+        template_param,
+        animation_type,
+    )));
     row
 }
 
@@ -686,8 +696,9 @@ pub(super) fn h2_missing_function_row(
                 color: Some(MaterialColorPopup::new(
                     "", rgba[0], rgba[1], rgba[2], rgba[3],
                 )),
+                value: None,
             },
-            parameter_type: Some("function".to_owned()),
+            parameter_type: Some("function".into()),
             is_overridden: false,
             function: None,
             edit: Some(ShaderRowEdit {
@@ -701,6 +712,9 @@ pub(super) fn h2_missing_function_row(
             create_anim_op: Some(ShaderContextAction::H2ParameterOp(op)),
             constant_function_view: None,
             template: None,
+            field_reset: None,
+            range_control: Default::default(),
+            part: None,
         };
     }
     ShaderGridRow {
@@ -709,8 +723,9 @@ pub(super) fn h2_missing_function_row(
         value_cell: ShaderGridCell {
             text: format!("value: {}", format_shader_float(default_value)),
             color: None,
+            value: None,
         },
-        parameter_type: Some("function".to_owned()),
+        parameter_type: Some("function".into()),
         is_overridden: false,
         function: None,
         edit: Some(ShaderRowEdit {
@@ -724,6 +739,9 @@ pub(super) fn h2_missing_function_row(
         create_anim_op: Some(ShaderContextAction::H2ParameterOp(op)),
         constant_function_view: None,
         template: None,
+        field_reset: None,
+        range_control: Default::default(),
+        part: None,
     }
 }
 
@@ -840,6 +858,10 @@ pub(super) fn h2_template_default_cell(
             formatted
         },
         color,
+        value: match value {
+            TagFieldData::Real(number) => Some(number),
+            _ => None,
+        },
     })
 }
 

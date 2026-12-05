@@ -294,6 +294,7 @@ pub(in crate::app) fn draw_shader_category_row(
     let default_cell = ShaderGridCell {
         text: default_text.clone(),
         color: None,
+        value: None,
     };
     let simplified = shader_grid_simplified(ui);
     let unset = category.can_unset && category.selected == -1;
@@ -454,12 +455,13 @@ pub(in crate::app) fn draw_material_template_summary(
         let cell = ShaderGridCell {
             text: value,
             color: None,
+            value: None,
         };
         let row = ShaderGridRow {
             label,
             default_cell: None,
             value_cell: cell,
-            parameter_type: Some("tag reference".to_owned()),
+            parameter_type: Some("tag reference".into()),
             is_overridden: true,
             function: None,
             edit: None,
@@ -467,6 +469,9 @@ pub(in crate::app) fn draw_material_template_summary(
             create_anim_op: None,
             constant_function_view: None,
             template: None,
+            field_reset: None,
+            range_control: Default::default(),
+            part: None,
         };
         draw_shader_grid_row_readonly(ui, &row, 0, color_popup, &mut no_function_popup);
     }
@@ -526,12 +531,14 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                 default_cell: Some(ShaderGridCell {
                     text: material.inherited.clone().unwrap_or_else(|| "default_material".to_owned()),
                     color: None,
+                    value: None,
                 }),
                 value_cell: ShaderGridCell {
                     text: value.clone(),
                     color: None,
+                    value: None,
                 },
-                parameter_type: Some("string id".to_owned()),
+                parameter_type: Some("string id".into()),
                 // Its own only when the shader names a material; unset,
                 // it shows the default (or the template's) as inherited.
                 is_overridden: material.set,
@@ -548,14 +555,17 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                 // which it does only while the shader names none.
                 template: (material.inherited.is_some() && !material.set)
                     .then(|| RowTemplate { supplies: true, ..RowTemplate::default() }),
+                    field_reset: None,
+                    range_control: Default::default(),
+                    part: None,
             }
         })
         .collect();
     let reference_row = |label: &str, text: String, edit: Option<ShaderRowEdit>| ShaderGridRow {
         label: label.to_owned(),
         default_cell: None,
-        value_cell: ShaderGridCell { text, color: None },
-        parameter_type: Some("tag reference".to_owned()),
+        value_cell: ShaderGridCell { text, color: None, value: None },
+        parameter_type: Some("tag reference".into()),
         is_overridden: true,
         function: None,
         edit,
@@ -563,6 +573,9 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        field_reset: None,
+        range_control: Default::default(),
+        part: None,
     };
     let definition = [false, true].map(|expert_mode| {
         (!model.definition_path.is_empty()).then(|| {
@@ -604,8 +617,9 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                 value_cell: ShaderGridCell {
                     text: section.option_name.clone(),
                     color: None,
+                    value: None,
                 },
-                parameter_type: Some("option".to_owned()),
+                parameter_type: Some("option".into()),
                 is_overridden: true,
                 function: None,
                 edit: None,
@@ -613,6 +627,9 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                 create_anim_op: None,
                 constant_function_view: None,
                 template: None,
+                field_reset: None,
+                range_control: Default::default(),
+                part: None,
             })
         })
         .collect();

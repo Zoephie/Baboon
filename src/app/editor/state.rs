@@ -162,6 +162,12 @@ impl EditDraft {
         }
     }
 
+    /// Drop any commit left behind for this draft: its change is not to be
+    /// written without its row.
+    pub(in crate::app) fn forget_commit(&mut self) {
+        self.commit = None;
+    }
+
     /// Show the value the draft started from again, as after an Escape.
     pub(in crate::app) fn restore_baseline(&mut self) {
         self.text = self.baseline.clone();

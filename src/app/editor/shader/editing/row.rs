@@ -58,10 +58,9 @@ struct ShaderRowPlan<'r> {
     restored_default_id: egui::Id,
     at_default: bool,
     show_override: bool,
-    range_control: Option<ShaderRangeControl>,
+    range_control: Option<&'r ShaderRangeControl>,
     create_function: Option<ShaderContextAction>,
     function_capable: bool,
-    paste_create: Option<ShaderContextAction>,
     has_range_input: bool,
     function_reset: Option<ShaderFunctionReset>,
     reset: Option<BlockOp>,
@@ -115,7 +114,7 @@ impl<'r> ShaderRowPlan<'r> {
         // Classic asks for Override Default first; Simplified edits straight away.
         let show_override = !simplified && editable && (restored_default || (!row.is_overridden
             && row.edit.as_ref().is_some_and(|row_edit| row_edit.kind.creates_value())));
-        let range_control = shader_range_control(row);
+        let range_control = row.range_control();
         let create_function = row.create_anim_op.clone().or_else(|| {
             let row_edit = row.edit.as_ref()?;
             match &row_edit.kind {
@@ -138,10 +137,9 @@ impl<'r> ShaderRowPlan<'r> {
             || range_control.is_some()
             || row.create_anim_op.is_some()
             || row.edit.as_ref().is_some_and(|edit| edit.kind.creates_function());
-        let paste_create = shader_function_create_action(row, range_control.as_ref(), create_function.as_ref());
         let has_range_input = !show_override && function_capable;
         let ranged = !show_override
-            && range_control.as_ref().is_some_and(|control| {
+            && range_control.is_some_and(|control| {
                 control.function.color_graph_type() == ColorGraphType::Scalar
                     && control.function.is_ranged()
             });
@@ -237,7 +235,6 @@ impl<'r> ShaderRowPlan<'r> {
             range_control,
             create_function,
             function_capable,
-            paste_create,
             has_range_input,
             function_reset,
             reset,
@@ -337,7 +334,12 @@ pub(super) fn draw_shader_grid_row_body(
 ) {
     let plan = ShaderRowPlan::new(ui, row, depth, edit, unused_delete);
     let function_clipboard =
-        RowFunctionClipboard::for_row(row, plan.paste_create.as_ref(), plan.editable, plan.restructurable);
+        RowFunctionClipboard::for_row(
+            row,
+            ShaderFunctionCreate::for_row(row, plan.range_control, plan.create_function.as_ref()),
+            plan.editable,
+            plan.restructurable,
+        );
     let has_function_menu = plan.has_clear || function_clipboard.has_items();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(plan.available, plan.height), Sense::click());
     let label_rect = draw_shader_row_label(ui, row, rect, &plan);
@@ -584,7 +586,7 @@ fn draw_shader_row_value(
         draw_shader_function_name(ui, value_rect, row, edit, false);
     } else if plan.color_preview && plan.has_preview {
         paint_shader_row_value_text(ui, row, value_rect);
-    } else if plan.show_range_values && let Some(control) = plan.range_control.as_ref() {
+    } else if plan.show_range_values && let Some(control) = plan.range_control {
         draw_shader_range_values(ui, value_rect, row, control, edit);
     } else if plan.show_override && let Some(row_edit) = row.edit.as_ref() {
         draw_shader_override_button(ui, row, row_edit, value_rect, plan, edit);
@@ -602,7 +604,7 @@ fn draw_shader_row_value(
         }
     } else if let (true, Some(row_edit)) = (plan.editable, row.edit.as_ref()) {
         if plan.color_preview && !plan.has_preview {
-            draw_shader_editable_value_with_color_preview(ui, value_rect, &row.label, row_edit, edit, color_popup, true);
+            draw_shader_editable_value_with_color_preview(ui, value_rect, &row.label, row_edit, edit, color_popup, true, None);
         } else {
             draw_shader_editable_value(ui, value_rect, &row.label, row_edit, edit, color_popup);
         }
@@ -707,7 +709,7 @@ fn draw_shader_row_range_group(
         range_input_rect.min,
         Vec2::new(H2_RANGE_CONTROL_WIDTH, BUTTON_HEIGHT),
     );
-    if let Some(control) = plan.range_control.as_ref() {
+    if let Some(control) = plan.range_control {
         draw_shader_range_checkbox(ui, range_rect, control, edit);
     } else {
         ui.painter().text(
@@ -778,7 +780,7 @@ fn draw_shader_row_preview(
         if plan.editable {
             ui.push_id(("shader_color_preview", &row.label), |ui| {
                 draw_shader_editable_value_with_color_preview(
-                    ui, preview_rect, &row.label, row_edit, edit, color_popup, true,
+                    ui, preview_rect, &row.label, row_edit, edit, color_popup, true, None,
                 );
             });
         } else if ui.interact(preview_rect, edit.widget_id(("shader_color_preview", &row.label)), Sense::click())

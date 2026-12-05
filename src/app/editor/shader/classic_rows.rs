@@ -170,6 +170,7 @@ pub(super) fn empty_shader_grid_row() -> ShaderGridRow {
         value_cell: ShaderGridCell {
             text: String::new(),
             color: None,
+            value: None,
         },
         parameter_type: None,
         is_overridden: false,
@@ -179,5 +180,8 @@ pub(super) fn empty_shader_grid_row() -> ShaderGridRow {
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+        field_reset: None,
+        range_control: Default::default(),
+        part: None,
     }
 }

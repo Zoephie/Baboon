@@ -83,6 +83,7 @@ pub(super) fn h2_standard_parameter_rows(
                 row.default_cell = Some(ShaderGridCell {
                     text,
                     color: None,
+                    value: None,
                 });
             }
         }
@@ -181,7 +182,7 @@ pub(super) fn h2_apply_standard_field_widget(field: &TagField<'_>, row: &mut Sha
         Some(blam_tags::TagOptions::Flags(options)) => {
             edit.kind = ShaderRowEditKind::Flags(schema_flag_labels(&options));
             row.value_cell.text = edit.current.clone();
-            row.parameter_type = Some("flags".to_owned());
+            row.parameter_type = Some("flags".into());
         }
         None => {}
     }
