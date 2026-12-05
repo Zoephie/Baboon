@@ -124,7 +124,7 @@ pub(in crate::app) fn draw_chimp_workspace(
                     ChimpBrowser::Groups => draw_chimp_tiles(ui, cx, view, kit_index, writing),
                     ChimpBrowser::Packages => draw_chimp_tiles(ui, cx, view, kit_index, writing),
                     ChimpBrowser::Archives => {
-                        crate::app::shell::frame::centered_empty_state(
+                        crate::app::shell::frame::pane_header::centered_empty_state(
                             ui,
                             "Select an archive to browse its folder hierarchy.",
                         );
@@ -613,7 +613,7 @@ fn draw_chimp_pak_files(ui: &mut Ui, view: &mut ChimpView, world: &World, kit: K
 fn draw_chimp_file(ui: &mut Ui, cx: &Ctx, view: &ChimpView, kit_index: usize) {
     let kit = cx.model.kits[kit_index].id;
     let Some(path) = view.selected_file.clone() else {
-        crate::app::shell::frame::centered_empty_state(
+        crate::app::shell::frame::pane_header::centered_empty_state(
             ui,
             "Select a file from a legacy .pak container.",
         );

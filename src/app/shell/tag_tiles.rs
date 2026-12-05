@@ -2,7 +2,7 @@
 //! It owns the editor area's layout; one pane's contents belong to `tag_pane`.
 
 use super::*;
-use crate::app::shell::frame::centered_empty_state;
+use crate::app::shell::frame::pane_header::centered_empty_state;
 use crate::app::shell::frame::wheel_scroll_tab_bar;
 
 /// A tab-strip control with the same silhouette and hover as the tabs.

@@ -105,7 +105,7 @@ impl Baboon {
                         && let Some(parent) = pane.rel_path.parent().map(Path::to_path_buf) {
                             let child = folder_pane_key(&pane.rel_path);
                             let label = folder_pane_label(&parent);
-                            crate::app::shell::frame::navigate_folder_browser(pane, parent, label);
+                            crate::app::shell::frame::pane_header::navigate_folder_browser(pane, parent, label);
                             // Asset and Groups views have no folder rows to select.
                             pane.assets_view = false;
                             if pane.mode == BrowserMode::Groups {

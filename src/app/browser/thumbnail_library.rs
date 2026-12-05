@@ -1527,7 +1527,7 @@ mod tests {
     fn navigating_a_pane_forgets_what_its_group_tree_was_built_for() {
         let mut pane = folder_pane();
         pane.group_tree_for = Some((7, 120));
-        crate::app::shell::frame::navigate_folder_browser(
+        crate::app::shell::frame::pane_header::navigate_folder_browser(
             &mut pane,
             tag_path::to_relative(r"objects\elite"),
             "elite".into(),
@@ -1542,7 +1542,7 @@ mod tests {
     fn navigating_a_pane_away_forgets_the_tags_waiting_to_be_selected() {
         let mut pane = folder_pane();
         pane.select_when_listed = Some(HashSet::from(["file:objects/brute/brute.biped".to_owned()]));
-        crate::app::shell::frame::navigate_folder_browser(
+        crate::app::shell::frame::pane_header::navigate_folder_browser(
             &mut pane,
             tag_path::to_relative(r"objects\elite"),
             "elite".into(),

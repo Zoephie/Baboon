@@ -1025,7 +1025,7 @@ mod tests {
         let mut h = Harness::new(&kit);
         assert!(h.source.tree.children[0].children.is_empty());
         let id = h.app.model.active_kit_id();
-        crate::app::shell::frame::navigate_folder_browser(
+        crate::app::shell::frame::pane_header::navigate_folder_browser(
             h.app.views[id]
                 .browser
                 .folder_browsers
@@ -1213,7 +1213,7 @@ mod tests {
         std::fs::create_dir_all(kit.path("z_child/empty")).unwrap();
         let mut h = Harness::new(&kit);
         let id = h.app.model.active_kit_id();
-        crate::app::shell::frame::navigate_folder_browser(
+        crate::app::shell::frame::pane_header::navigate_folder_browser(
             h.app.views[id]
                 .browser
                 .folder_browsers

@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::shell::frame::pane_header::navigate_folder_browser;
 use crate::app::tests::typed_edits::CTRL;
 use crate::app::tests::typed_edits::click_point;
 use crate::app::tests::typed_edits::press_key;

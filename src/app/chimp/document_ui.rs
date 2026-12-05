@@ -196,12 +196,12 @@ pub(super) fn draw_chimp_tiles(
     writing: bool,
 ) {
     let Some(mut tree) = view.document_tree.take() else {
-        crate::app::shell::frame::centered_empty_state(ui, "Select a package to inspect it.");
+        crate::app::shell::frame::pane_header::centered_empty_state(ui, "Select a package to inspect it.");
         return;
     };
     if tree.is_empty() {
         view.document_tree = Some(tree);
-        crate::app::shell::frame::centered_empty_state(ui, "Select a package to inspect it.");
+        crate::app::shell::frame::pane_header::centered_empty_state(ui, "Select a package to inspect it.");
         return;
     }
 

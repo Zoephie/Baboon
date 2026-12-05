@@ -227,7 +227,7 @@ impl Baboon {
                             .folder_browsers
                             .get_mut(&request.pane)
                         {
-                            crate::app::shell::frame::navigate_folder_browser(pane, path, label);
+                            crate::app::shell::frame::pane_header::navigate_folder_browser(pane, path, label);
                         }
                     } else {
                         self.handle_browser_action(

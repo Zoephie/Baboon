@@ -2,19 +2,19 @@
 //! It owns browser presentation and request collection for a single kit; layout of the panels belongs to the shell.
 
 use super::*;
-use crate::app::shell::frame::pane_header_breadcrumbs;
-use crate::app::shell::frame::PANE_HEADER_ICON_TEXT_GAP;
-use crate::app::shell::frame::PANE_HEADER_ICON_SIZE;
-use crate::app::shell::frame::pane_header_inline_left_width;
-use crate::app::shell::frame::PANE_HEADER_SECTION_GAP;
-use crate::app::shell::frame::PANE_HEADER_COMMON_ACTIONS_WIDTH;
-use crate::app::shell::frame::pane_header_path_parts;
+use crate::app::shell::frame::pane_header::pane_header_breadcrumbs;
+use crate::app::shell::frame::pane_header::PANE_HEADER_ICON_TEXT_GAP;
+use crate::app::shell::frame::pane_header::PANE_HEADER_ICON_SIZE;
+use crate::app::shell::frame::pane_header::pane_header_inline_left_width;
+use crate::app::shell::frame::pane_header::PANE_HEADER_SECTION_GAP;
+use crate::app::shell::frame::pane_header::PANE_HEADER_COMMON_ACTIONS_WIDTH;
+use crate::app::shell::frame::pane_header::pane_header_path_parts;
 use crate::app::editor::view_tab_button;
 use crate::app::shell::AppAction;
-use crate::app::shell::frame::{PANE_HEADER_ACTION_GAP, PANE_HEADER_BOTTOM_SPACE};
+use crate::app::shell::frame::pane_header::{PANE_HEADER_ACTION_GAP, PANE_HEADER_BOTTOM_SPACE};
 use crate::app::shell::frame::browser_favorites_divider;
 use crate::app::shell::frame::draw_game_banner_header;
-use crate::app::shell::frame::navigate_folder_browser;
+use crate::app::shell::frame::pane_header::navigate_folder_browser;
 use crate::app::shell::frame::browser_search_field_with_keywords;
 use crate::app::shell::frame::is_file_cached;
 
