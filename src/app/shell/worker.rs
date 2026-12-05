@@ -318,13 +318,11 @@ pub(in crate::app) enum WorkerMessage {
         /// The base preview the overlays were built against; a reload in the
         /// meantime orphans the build.
         geometry_id: u64,
-        collision: Option<Box<RenderModelPreview>>,
-        physics: Option<Box<RenderModelPreview>>,
         /// What would not build, for the preview to say.
         notes: Vec<String>,
         /// The preview with the overlays already merged, by the worker, and
         /// the preview it merged them into: the UI swaps it in only while
-        /// that is still the one it shows. `None` leaves the merge to the UI.
+        /// that is still the one it shows. `None` when nothing built.
         merged: Option<Box<crate::app::model_preview::MergedOverlays>>,
     },
     /// A unit's weapons, listed once its picker asked; `None` when the

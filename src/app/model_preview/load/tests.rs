@@ -814,14 +814,16 @@ fn overlays_landing_keep_the_variant_chosen() {
         ..Default::default()
     };
     let key = fixture.key.clone();
+    let shown = match &fixture.state().data {
+        Some(Ok(data)) => std::sync::Arc::clone(&data.preview),
+        _ => panic!("the warthog loads"),
+    };
     fixture.app.handle_model_overlays_built(
         stamp,
         &key,
         geometry_id,
-        Some(&collision),
-        None,
         Vec::new(),
-        None,
+        Some(MergedOverlays::for_test(&shown, Some(&collision), None)),
     );
     let state = fixture.state();
     let Some(Ok(data)) = &state.data else {
