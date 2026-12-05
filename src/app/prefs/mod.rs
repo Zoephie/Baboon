@@ -2101,7 +2101,7 @@ mod tests {
         prefs.recent_folders = vec![PathBuf::from("C:/Kits/H3EK/tags"), PathBuf::from("C:/Kits/H2EK/tags")];
         prefs.recents_handled_session = Some("session".to_owned());
         prefs.palette_last_dir = Some(PathBuf::from("C:/Palettes"));
-        prefs.terminal_open_games = ["halo3_mcc".to_owned()].into();
+        prefs.terminal_open_games = [GameId::Halo3].into();
 
         let read = stored(&prefs);
         assert_eq!(read, prefs);
