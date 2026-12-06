@@ -5,6 +5,7 @@
 use super::super::{BatchOutline, ModelPreviewData, ModelPreviewLayer, PreviewCamera, RenderModelPreview};
 use crate::app::ui_kit::style::{foundation_group_bg, foundation_group_edge, text_dark};
 use super::super::load::derived::{COLLISION_COLOR, PHYSICS_COLOR};
+use super::super::animation::skin_point;
 use crate::app::ui_kit::tag_icons::{MATERIAL_EFFECTS_ICON, tag_icon, tag_icon_image};
 use crate::core::game::GameId;
 use eframe::egui;
@@ -19,34 +20,6 @@ const RENDER_FACE_COLOR: [u8; 3] = [80, 230, 90];
 pub(in crate::app::model_preview) struct InspectedFace {
     pub(in crate::app::model_preview) batch: usize,
     pub(in crate::app::model_preview) corners: [Pos2; 3],
-}
-
-/// A vertex as the vertex shader places it: skinned by `rows` (three rows
-/// of an affine matrix per node) by its weights over their sum, or where
-/// the tag put it while nothing animates.
-fn skinned_position(position: [f32; 3], indices: [f32; 4], weights: [f32; 4], rows: Option<&[[f32; 4]]>) -> [f32; 3] {
-    let Some(rows) = rows else {
-        return position;
-    };
-    let total: f32 = weights.iter().sum();
-    if total <= 0.0001 {
-        return position;
-    }
-    let mut result = [0.0; 3];
-    for (&index, &weight) in indices.iter().zip(&weights) {
-        if weight <= 0.0 {
-            continue;
-        }
-        let start = (index + 0.5) as usize * 3;
-        let Some(matrix) = rows.get(start..start + 3) else {
-            continue;
-        };
-        let placed = crate::app::model_preview::common::math::transform_point(matrix, position);
-        for axis in 0..3 {
-            result[axis] += weight * placed[axis];
-        }
-    }
-    result.map(|axis| axis / total)
 }
 
 /// The nearest face of `batches` under `pointer`, or `None` where the
@@ -93,7 +66,7 @@ impl PlacedMesh {
         let positions: Vec<[f32; 3]> = preview
             .vertices
             .iter()
-            .map(|vertex| view.apply(skinned_position(vertex.position, vertex.node_indices, vertex.node_weights, rows)))
+            .map(|vertex| view.apply(skin_point(vertex.position, vertex.node_indices, vertex.node_weights, rows)))
             .collect();
         let mut bounds = vec![None; preview.batches.len()];
         for &batch_index in batches {
@@ -202,7 +175,7 @@ fn projected_face(
 ) -> Option<InspectedFace> {
     let corner = |index: u32| {
         let vertex = preview.vertices.get(index as usize)?;
-        Some(camera.project(skinned_position(vertex.position, vertex.node_indices, vertex.node_weights, rows)).pos)
+        Some(camera.project(skin_point(vertex.position, vertex.node_indices, vertex.node_weights, rows)).pos)
     };
     Some(InspectedFace { batch, corners: [corner(face[0])?, corner(face[1])?, corner(face[2])?] })
 }
@@ -498,24 +471,6 @@ mod tests {
         pointer: Pos2,
     ) -> FacePick<'a> {
         FacePick { preview, batches: &[0, 1], camera, rows, pointer, cull_backs: false, two_sided: &[] }
-    }
-
-    #[test]
-    fn skinning_follows_the_shader() {
-        // Node 1 moves everything one unit along x; node 0 stays put.
-        let rows = [
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [1.0, 0.0, 0.0, 1.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-        ];
-        let half = skinned_position([0.0; 3], [0.0, 1.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0], Some(&rows));
-        assert_eq!(half, [0.5, 0.0, 0.0]);
-        let unweighted = skinned_position([2.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0; 4], Some(&rows));
-        assert_eq!(unweighted, [2.0, 0.0, 0.0]);
-        assert_eq!(skinned_position([3.0; 3], [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], None), [3.0; 3]);
     }
 
     /// Two squares facing the camera, one behind the other, each its own

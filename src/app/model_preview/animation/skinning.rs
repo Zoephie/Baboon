@@ -254,3 +254,93 @@ pub(in crate::app::model_preview) fn armature_node_matrices(
     }
     posed_node_matrices(data, state).unwrap_or_else(|| bind_node_matrices(nodes))
 }
+
+/// Node `index`'s three rows in `rows` (an affine matrix per node, three
+/// rows each, as `model.vert`'s `u_bones` holds them), or `None` past the
+/// end.
+pub(in crate::app::model_preview) fn node_rows(rows: &[[f32; 4]], index: usize) -> Option<&[[f32; 4]; 3]> {
+    let start = index.checked_mul(3)?;
+    rows.get(start..start.checked_add(3)?)?.try_into().ok()
+}
+
+/// A vertex where `model.vert`'s `skinned_pose` puts it: each influence with
+/// a positive weight placed by its node's rows, the node index read as the
+/// shader reads it (`int(index + 0.5)`, so a NONE `-1` reads node 0), and the
+/// sum divided by the total weight, applied or not. Where nothing animates
+/// (`rows` is `None`) or the weights sum to nothing, the tag's position.
+///
+/// An influence whose node is past the rows adds nothing; the shader reads
+/// past `u_bones` there, which no tag the preview draws does.
+pub(in crate::app::model_preview) fn skin_point(
+    position: [f32; 3],
+    indices: [f32; 4],
+    weights: [f32; 4],
+    rows: Option<&[[f32; 4]]>,
+) -> [f32; 3] {
+    let Some(rows) = rows else {
+        return position;
+    };
+    let total: f32 = weights.iter().sum();
+    if total <= 0.0001 {
+        return position;
+    }
+    let mut result = [0.0; 3];
+    for (&index, &weight) in indices.iter().zip(&weights) {
+        if weight <= 0.0 {
+            continue;
+        }
+        // `as usize` saturates below zero as GLSL's `int()` truncates
+        // toward it: -1 + 0.5 reads node 0 in both.
+        let Some(matrix) = node_rows(rows, (index + 0.5) as usize) else {
+            continue;
+        };
+        let placed = crate::app::model_preview::common::math::transform_point(matrix, position);
+        for axis in 0..3 {
+            result[axis] += weight * placed[axis];
+        }
+    }
+    result.map(|axis| axis / total)
+}
+
+#[cfg(test)]
+mod skin_point_tests {
+    use super::{node_rows, skin_point};
+
+    /// Node 0 stays put; node 1 moves everything one unit along x.
+    const ROWS: [[f32; 4]; 6] = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+
+    #[test]
+    fn skinning_follows_the_shader() {
+        let half = skin_point([0.0; 3], [0.0, 1.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0], Some(&ROWS));
+        assert_eq!(half, [0.5, 0.0, 0.0]);
+        let unweighted = skin_point([2.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0; 4], Some(&ROWS));
+        assert_eq!(unweighted, [2.0, 0.0, 0.0]);
+        assert_eq!(skin_point([3.0; 3], [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], None), [3.0; 3]);
+    }
+
+    /// A NONE index with a weight reads node 0, as `int(-1.0 + 0.5)` does in
+    /// the shader, and the sum is over every weight, so a dangling influence
+    /// still counts in the divisor.
+    #[test]
+    fn a_dangling_influence_reads_node_zero_and_counts_in_the_divisor() {
+        let point = skin_point([0.0; 3], [1.0, -1.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0], Some(&ROWS));
+        assert_eq!(point, [0.5, 0.0, 0.0]);
+        // A node past the rows adds nothing but still divides.
+        let past = skin_point([0.0; 3], [1.0, 9.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0], Some(&ROWS));
+        assert_eq!(past, [0.5, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn node_rows_are_three_a_node() {
+        assert_eq!(node_rows(&ROWS, 1).map(|rows| rows[0][3]), Some(1.0));
+        assert_eq!(node_rows(&ROWS, 2), None);
+        assert_eq!(node_rows(&ROWS, usize::MAX), None);
+    }
+}
