@@ -174,7 +174,12 @@ pub(in crate::app) fn extract_geometry_for_entry(
         b"scnr" => extract_scenario_geometry(source, entry, output, target),
         b"sbsp" => {
             let tag = read_entry(source, entry)?;
-            extract_bsp_geometry(&tag, &tag_file_stem(entry), output, target)
+            let shaders = kit_shader_collections(source);
+            let shaders: &dyn blam_tags::shader_collections::ShaderResolver = match &shaders {
+                Some(shaders) => shaders,
+                None => &blam_tags::shader_collections::NoShaders,
+            };
+            extract_bsp_geometry(&tag, &tag_file_stem(entry), output, target, shaders)
         }
         b"mode" | b"mod2" => {
             let tag = read_entry(source, entry)?;
@@ -1085,6 +1090,15 @@ pub(in crate::app) fn render_model_prefers_ass(tag: &TagFile) -> bool {
 /// cache- and classic-aware loader.
 struct SourceResolver<'a> {
     source: &'a TagSource,
+    /// The kit's shader collections, when the export writes structure BSPs
+    /// (see [`kit_shader_collections`]).
+    shaders: Option<blam_tags::shader_collections::ShaderCollections>,
+}
+
+impl<'a> SourceResolver<'a> {
+    fn new(source: &'a TagSource) -> Self {
+        Self { source, shaders: None }
+    }
 }
 
 impl blam_tags::extract::TagResolver for SourceResolver<'_> {
@@ -1097,6 +1111,25 @@ impl blam_tags::extract::TagResolver for SourceResolver<'_> {
         load_referenced_tag_from_source(self.source, reference, group_ext, group_tag.to_be_bytes())
             .map_err(|error| blam_tags::extract::ExtractError::resolve(error.to_string()))
     }
+
+    fn shaders(&self) -> &dyn blam_tags::shader_collections::ShaderResolver {
+        match &self.shaders {
+            Some(shaders) => shaders,
+            None => &blam_tags::shader_collections::NoShaders,
+        }
+    }
+}
+
+/// A loose kit's shader collections (`tags\levels\shader_collections.txt`
+/// and the shader tags under each), so an exported structure BSP names each
+/// material as tool will resolve it on re-import: `<collection> <name>` for
+/// a shader only a named collection reaches. `None` for a source with no
+/// tags folder or game, whose materials keep their shaders' own names.
+fn kit_shader_collections(source: &TagSource) -> Option<blam_tags::shader_collections::ShaderCollections> {
+    let (tags, game, definitions) = (source.loose_root()?, source.game()?, source.definitions_root()?);
+    let groups = crate::app::import::blam_workflow::render_method_groups(definitions, game);
+    let groups: Vec<(&str, u32)> = groups.iter().map(|(name, group)| (name.as_str(), *group)).collect();
+    Some(blam_tags::shader_collections::ShaderCollections::read(tags, &groups))
 }
 
 /// The `.model` that owns a selected `model_animation_graph`, when swapping it
@@ -1174,7 +1207,7 @@ pub(in crate::app) fn extract_animations_for_entry(
     target: Game,
 ) -> anyhow::Result<String> {
     let tag = read_entry(source, entry)?;
-    let resolver = SourceResolver { source };
+    let resolver = SourceResolver::new(source);
     let stem = tag_file_stem(entry);
     // A graph extracted on its own names no render_model, so its rest pose can
     // only come from `additional node data` — the denormalised copy inside the
@@ -1205,11 +1238,15 @@ pub(in crate::app) fn extract_animations_for_entry(
 /// export does for each of a level's BSPs: Halo CE as render and collision JMS,
 /// Halo 2 as a version 2 ASS, Halo 3 on as an ASS at `target`'s version. Reading
 /// every game's BSP with the Halo 3 reader failed on Halo CE and Halo 2 ones.
+///
+/// `shaders` names each Halo 3-on material as tool will resolve it on
+/// re-import ([`kit_shader_collections`]).
 fn extract_bsp_geometry(
     tag: &TagFile,
     stem: &str,
     output: &Path,
     target: Game,
+    shaders: &dyn blam_tags::shader_collections::ShaderResolver,
 ) -> anyhow::Result<String> {
     let source = Game::of(tag);
     let mut notes = Vec::new();
@@ -1234,7 +1271,7 @@ fn extract_bsp_geometry(
         _ => {
             let version = ass_version_for(source, target, &mut notes);
             let path = output.join(format!("{stem}.ASS"));
-            let ass = AssFile::from_scenario_structure_bsp(tag)?;
+            let ass = AssFile::from_scenario_structure_bsp_naming(tag, shaders)?;
             write_buffered(&path, |file| {
                 ass.write_version(file, version)?;
                 Ok(())
@@ -1258,7 +1295,7 @@ pub(in crate::app) fn extract_scenario_geometry(
     target: Game,
 ) -> anyhow::Result<String> {
     let tag = read_entry(source, entry)?;
-    let resolver = SourceResolver { source };
+    let resolver = SourceResolver { shaders: kit_shader_collections(source), ..SourceResolver::new(source) };
     let stem = tag_file_stem(entry);
     let summary =
         blam_tags::extract::geometry::scenario_geometry_to_dir(&tag, &resolver, output, &stem)?;
@@ -1285,6 +1322,40 @@ mod tests {
     use crate::app::export::{extract_animations_for_entry, extract_geometry_for_entry};
     use crate::core::document::apply::{add_block_element, apply_field_edit};
     use crate::core::game::GameId;
+
+    /// A loose kit's export names a shader only a named collection reaches
+    /// `<collection> <name>`, which is what tool re-imports to that shader;
+    /// a source without a tags folder names it by itself.
+    #[test]
+    fn a_loose_kits_bsp_export_names_shaders_through_its_collections() {
+        use blam_tags::extract::TagResolver as _;
+        use blam_tags::shader_collections::ShaderTag;
+        let tags = std::env::temp_dir().join(format!("baboon-kit-shader-collections-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tags);
+        for file in ["levels/shared/shaders/rock.shader", "levels/solo/jungle/shaders/moss.shader"] {
+            let path = tags.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        std::fs::write(
+            tags.join("levels/shader_collections.txt"),
+            "*\tlevels\\shared\\shaders\njun\tlevels\\solo\\jungle\n",
+        )
+        .unwrap();
+        let source = TagSource::LooseFolder {
+            root: tags.clone(),
+            game: Some(GameId::Halo3),
+            definitions_root: crate::core::game_cache::bundled_definitions_root().to_path_buf(),
+        };
+        let resolver = SourceResolver { shaders: kit_shader_collections(&source), ..SourceResolver::new(&source) };
+        let rmsh = u32::from_be_bytes(*b"rmsh");
+        let name = |path: &str| resolver.shaders().ass_name(&ShaderTag { group_tag: rmsh, path: path.to_owned() });
+        assert_eq!(name(r"levels\solo\jungle\shaders\moss"), "jun moss");
+        assert_eq!(name(r"levels\shared\shaders\rock"), "rock");
+        let bare = SourceResolver::new(&source);
+        assert_eq!(bare.shaders().ass_name(&ShaderTag { group_tag: rmsh, path: r"levels\solo\jungle\shaders\moss".into() }), "moss");
+        let _ = std::fs::remove_dir_all(&tags);
+    }
     use crate::core::source::{TagEntry, TagEntryLocation, TagSource};
     use crate::core::tag_key::file_entry_key;
     use std::path::{Path, PathBuf};
@@ -1324,13 +1395,13 @@ mod tests {
         };
 
         let ce = bsp("haloce_mcc/scenario_structure_bsp.json", ClassicEngine::HaloCe);
-        let message = extract_bsp_geometry(&ce, "level", &output.join("ce"), Game::Halo1)
+        let message = extract_bsp_geometry(&ce, "level", &output.join("ce"), Game::Halo1, &blam_tags::shader_collections::NoShaders)
             .unwrap_or_else(|error| panic!("Halo CE: {error:#}"));
         assert!(output.join("ce/level.render.jms").is_file(), "{message}");
         assert!(output.join("ce/level.collision.jms").is_file(), "{message}");
 
         let h2 = bsp("halo2_mcc/scenario_structure_bsp.json", ClassicEngine::Halo2V4);
-        let message = extract_bsp_geometry(&h2, "level", &output.join("h2"), Game::Halo2)
+        let message = extract_bsp_geometry(&h2, "level", &output.join("h2"), Game::Halo2, &blam_tags::shader_collections::NoShaders)
             .unwrap_or_else(|error| panic!("Halo 2: {error:#}"));
         assert!(output.join("h2/level.ASS").is_file(), "{message}");
         let _ = std::fs::remove_dir_all(&output);
@@ -1733,7 +1804,7 @@ mod tests {
             .expect("the magnum's .model should be found and should name this graph");
         let resolved = blam_tags::extract::animation::resolve_animation_inputs(
             &owner,
-            &SourceResolver { source: &source },
+            &SourceResolver::new(&source),
         )
         .expect("resolve through the owning model");
         let render = resolved

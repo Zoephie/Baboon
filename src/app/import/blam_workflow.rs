@@ -639,7 +639,9 @@ fn push_material_notes(summary: &mut String, report: &blam_tags::sbsp_import::Sb
 
 /// Every group descended from `render_method` in `game`, with the name its
 /// tag files take as their extension.
-fn render_method_groups(definitions_root: &Path, game: GameId) -> Vec<(String, u32)> {
+/// Every `rm  ` child group (`shader`, `shader_terrain`, ...) of `game`, as
+/// its name and tag: the groups a shader collection search looks for.
+pub(in crate::app) fn render_method_groups(definitions_root: &Path, game: GameId) -> Vec<(String, u32)> {
     let render_method = u32::from_be_bytes(*b"rm  ");
     let hierarchy = crate::core::group_hierarchy::group_hierarchy(Some(definitions_root), Some(game));
     hierarchy
