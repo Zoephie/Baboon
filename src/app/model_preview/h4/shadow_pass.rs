@@ -173,7 +173,7 @@ impl H4Game {
             gl.uniform_3_f32_slice(at("vsm").as_ref(), &VSM);
             // No level puts the object in no sun.
             gl.uniform_1_f32(at("knockout").as_ref(), 0.0);
-            gl.uniform_1_i32(at("normal_test").as_ref(), i32::from(!caster.hires));
+            gl.uniform_1_i32(at("normal_test").as_ref(), i32::from(!caster.blob));
             // Green and blue alone.
             state.draw_shadow_apply(core, gl, slot, [false, true, true, false]);
             Some(mask)

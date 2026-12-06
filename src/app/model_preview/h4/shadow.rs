@@ -28,11 +28,13 @@ pub(crate) const DIRECT_FLOOR: f32 = 0.3;
 
 /// `RenderObjectGetShadowTypeFromObjectDefinition` (X360 0x83ABF928, MCC
 /// 0x1408A64A0) for the third-person path: a lightmap shadow (types 2, 3, 4).
-/// `hires` is type 4, which `CalculateShadowMode` gives its own map and the
-/// apply without its normal test (explicit 87).
+/// `blob` is type 4, the game's blob shadow (`render_object_has_blob_shadow`):
+/// its own resolution-throttled pass (`render_third_person_shadows`
+/// 0x83A98D18, `compute_object_shadow_resolution`) and the apply without its
+/// normal test (explicit 87).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct H4ShadowCaster {
-    pub(crate) hires: bool,
+    pub(crate) blob: bool,
 }
 
 pub(crate) fn h4_shadow_caster(object: &TagFile) -> Option<H4ShadowCaster> {
@@ -45,14 +47,17 @@ pub(crate) fn h4_shadow_caster(object: &TagFile) -> Option<H4ShadowCaster> {
         .unwrap_or_default();
     let kind = shadow_type(&mode, object.group().tag.to_be_bytes());
     kind.has_lightmap().then_some(H4ShadowCaster {
-        hires: kind == ShadowType::LightmapBlob,
+        blob: kind == ShadowType::LightmapBlob,
     })
 }
 
-/// `RenderObjectGetShadowTypeFromObjectDefinition`'s result (H4 X360 debug
-/// 0x8361d9a8): which of the dynamic and lightmap shadows an object casts.
-/// [`Self::LightmapBlob`] (type 4) is the one `CalculateShadowMode` gives
-/// its own high-resolution map.
+/// `RenderObjectGetShadowTypeFromObjectDefinition`'s result, the game's
+/// `ObjectShadowType` (H4 X360 debug 0x83ABF928): which of the dynamic and
+/// lightmap shadows an object casts — `render_object_has_dynamic_shadow` is
+/// types 1 and 2, `render_object_has_lightmap_shadow` types 2, 3 and 4.
+/// [`Self::LightmapBlob`] (type 4) is the blob shadow
+/// (`render_object_has_blob_shadow`), drawn in its own resolution-throttled
+/// pass; a BSP flagged "make all shadows blob" treats every object so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShadowType {
     None = 0,
@@ -71,14 +76,14 @@ impl ShadowType {
     }
 
     /// Types 1 and 2: the dynamic shadow.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the preview draws no dynamic shadow; kept beside has_lightmap as 0x8361d9a8's callers read it"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "the preview draws no dynamic shadow; kept beside has_lightmap as 0x83ABF928's callers read it"))]
     fn has_dynamic(self) -> bool {
         matches!(self, Self::Dynamic | Self::DynamicAndLightmap)
     }
 }
 
 /// The shadow type by `lightmap shadow mode` and object group, with no
-/// cinematic and no object flags (the mapping 0x8361d9a8 makes). No mode
+/// cinematic and no object flags (the mapping 0x83ABF928 makes, by object type index: weapon 2 and crate 11 give 4, machine 7 gives 1; equipment 3, projectile 5 and sound_scenery 10 never cast). No mode
 /// gives type 3.
 fn shadow_type(mode: &str, group: [u8; 4]) -> ShadowType {
     match mode {
@@ -189,7 +194,7 @@ mod tests {
         assert_eq!(
             shadow_type("default", *b"weap"),
             ShadowType::LightmapBlob,
-            "weapons and crates take the high resolution map"
+            "weapons and crates take the blob shadow"
         );
         assert_eq!(
             shadow_type("default", *b"mach"),
@@ -250,7 +255,7 @@ mod tests {
     }
 
     /// The Chief casts as a biped; the assault rifle, a weapon left at
-    /// `default`, casts on the high resolution map.
+    /// `default`, casts the blob shadow.
     #[test]
     fn the_kits_chief_and_rifle_cast() {
         use crate::app::export::geometry::load_referenced_tag_from_source;
@@ -267,7 +272,7 @@ mod tests {
         );
         assert_eq!(
             h4_shadow_caster(&chief),
-            Some(H4ShadowCaster { hires: false })
+            Some(H4ShadowCaster { blob: false })
         );
         let rifle = load(
             "objects\\weapons\\rifle\\storm_assault_rifle\\storm_assault_rifle",
@@ -276,7 +281,7 @@ mod tests {
         );
         assert_eq!(
             h4_shadow_caster(&rifle),
-            Some(H4ShadowCaster { hires: true })
+            Some(H4ShadowCaster { blob: true })
         );
     }
 }
