@@ -204,7 +204,7 @@ fn fit_function_span(
         let h1 = t * t * (t - 1.0);
         let base =
             (2.0 * t * t * t - 3.0 * t * t + 1.0) * a.1 + (-2.0 * t * t * t + 3.0 * t * t) * b.1;
-        let residual = source.evaluate_shape(a.0 + width * t, graph as f32) - base;
+        let residual = source.evaluate_legacy(a.0 + width * t, graph as f32) - base;
         aa += h0 * h0;
         ab += h0 * h1;
         bb += h1 * h1;
@@ -844,7 +844,7 @@ pub(super) fn insert_function_point(
         *editor = draft;
         return Some(start + 1);
     }
-    let middle = (x, source.evaluate_shape(x, graph as f32));
+    let middle = (x, source.evaluate_legacy(x, graph as f32));
     // A graph point cannot be placed beyond the unit grid, even if its
     // unclamped spline overshoots between endpoints.
     if !(0.0..=1.0).contains(&middle.1) {
@@ -964,7 +964,7 @@ mod tests {
             }
             let saved = TagFunction::parse(&editor.to_bytes()).unwrap();
             for sample in 0..=100 {
-                assert!(saved.evaluate_shape(sample as f32 / 100.0, 0.0).is_finite());
+                assert!(saved.evaluate_legacy(sample as f32 / 100.0, 0.0).is_finite());
             }
         }
     }
@@ -1135,8 +1135,8 @@ mod tests {
         for step in 0..=100 {
             let x = step as f32 / 100.0;
             assert!(
-                (editor.function().evaluate_shape(x, 0.0)
-                    - before.function().evaluate_shape(x, 0.0))
+                (editor.function().evaluate_legacy(x, 0.0)
+                    - before.function().evaluate_legacy(x, 0.0))
                 .abs()
                     < 0.000001
             );
@@ -1450,12 +1450,12 @@ mod tests {
             for step in 0..=100 {
                 let x = step as f32 / 100.0;
                 assert!(
-                    (before.evaluate_shape(x, 0.0) - reparsed.function().evaluate_shape(x, 0.0))
+                    (before.evaluate_legacy(x, 0.0) - reparsed.function().evaluate_legacy(x, 0.0))
                         .abs()
                         < 0.025
                 );
                 assert!(
-                    (before.evaluate_shape(x, 1.0) - reparsed.function().evaluate_shape(x, 1.0))
+                    (before.evaluate_legacy(x, 1.0) - reparsed.function().evaluate_legacy(x, 1.0))
                         .abs()
                         < 0.000001
                 );
@@ -1597,12 +1597,12 @@ mod tests {
             );
             for sample in 0..=100 {
                 let x = sample as f32 / 100.0;
-                let error = (before.evaluate_shape(x, 0.0)
-                    - reparsed.function().evaluate_shape(x, 0.0))
+                let error = (before.evaluate_legacy(x, 0.0)
+                    - reparsed.function().evaluate_legacy(x, 0.0))
                 .abs();
                 assert!(error < 0.025, "{kind:?}: error {error} at {x}");
                 assert!(
-                    (before.evaluate_shape(x, 1.0) - reparsed.function().evaluate_shape(x, 1.0))
+                    (before.evaluate_legacy(x, 1.0) - reparsed.function().evaluate_legacy(x, 1.0))
                         .abs()
                         < 0.000001
                 );
