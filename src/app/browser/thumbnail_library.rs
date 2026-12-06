@@ -1220,6 +1220,7 @@ pub(in crate::app) fn queue_thumbnails<S: ThumbnailSource>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::kits::{KitMut, tag_tree_id};
 
     /// A thumbnail decoded for a smaller cell does not cover a larger one, so
     /// it is decoded again; one that could not be made covers every size.
@@ -1753,9 +1754,10 @@ mod tests {
             folders: false,
             keywords: true,
         };
-        pane.filter_cache.refresh_scoped(
+        crate::app::browser::filter::tests::search_until_published(
+            &mut pane.filter_cache,
             1,
-            &entries,
+            &Arc::new(entries.clone()),
             ScopedSearch {
                 query: "wip",
                 groups: false,
@@ -1763,9 +1765,259 @@ mod tests {
                 root: None,
                 scope: pane.search_scope,
             },
-            &keywords,
+            &Arc::new(keywords),
         );
         assert_eq!(pane.filter_cache.entries.len(), 1);
         assert_eq!(pane.filter_cache.entries[0].key, entries[0].key);
+    }
+
+    /// Without eviction this cache is the tag editor's unbounded one with extra
+    /// steps, and a scroll through a big kit ends in GPU memory exhaustion.
+    #[test]
+    fn the_thumbnail_cache_evicts_a_batch_once_it_passes_its_cap() {
+        let mut cache = ThumbnailCache::default();
+        for index in 0..THUMBNAIL_CACHE_CAP {
+            cache.insert(format!("key{index}"), None);
+        }
+        assert_eq!(cache.entries.len(), THUMBNAIL_CACHE_CAP);
+
+        cache.insert("one-too-many".to_owned(), None);
+        assert_eq!(
+            cache.entries.len(),
+            THUMBNAIL_CACHE_CAP + 1 - THUMBNAIL_EVICT_BATCH,
+            "passing the cap should drop a batch, not a single entry"
+        );
+        assert!(
+            cache.contains("one-too-many"),
+            "the entry that triggered eviction is the newest and must survive"
+        );
+    }
+
+    /// Recency is what the eviction reads, and drawing a cell is what refreshes it.
+    /// An entry the user is still looking at must outlive one they scrolled past.
+    #[test]
+    fn a_thumbnail_drawn_recently_outlives_one_that_was_not() {
+        let mut cache = ThumbnailCache::default();
+        cache.insert("old".to_owned(), None);
+        for index in 0..THUMBNAIL_CACHE_CAP - 1 {
+            cache.insert(format!("key{index}"), None);
+        }
+        // Touch it, as drawing its cell would.
+        assert!(cache.get("old").is_some());
+        cache.insert("newest".to_owned(), None);
+
+        assert!(
+            cache.contains("old"),
+            "a thumbnail touched after insertion must not be evicted as the oldest"
+        );
+    }
+
+    /// A failed decode is cached as `None` rather than dropped. Retrying an empty
+    /// or unsupported bitmap on every frame it stays on screen is the one way this
+    /// grid could still stall.
+    #[test]
+    fn a_failed_decode_is_remembered_so_it_is_not_retried_every_frame() {
+        let mut cache = ThumbnailCache::default();
+        cache.insert("broken".to_owned(), None);
+        assert!(cache.contains("broken"));
+        assert!(matches!(cache.get("broken"), Some(CachedThumbnail::Failed)));
+    }
+
+    /// The width every column actually occupies, laid out end to end.
+    ///
+    /// `n` cells and the `n - 1` gaps between them — no trailing gap, because the
+    /// row's `item_spacing` puts the gap *between* cells only.
+    fn row_width(columns: usize, cell: f32) -> f32 {
+        columns as f32 * cell + (columns.saturating_sub(1)) as f32 * CELL_GAP
+    }
+
+    /// The rightmost thumbnail was drawn half off the edge of the pane.
+    ///
+    /// Two errors compounded: the trailing gap after the last cell was counted as
+    /// usable space, and egui's own `item_spacing` was added between cells on top
+    /// of the gap. Both round the column count up, and on a wide window — 2560px at
+    /// default scale, where a dozen columns fit — the accumulated overflow is most
+    /// of a cell.
+    ///
+    /// The invariant is simply that what is drawn fits in what was measured, so
+    /// that is what this asserts, across the whole slider range and a spread of
+    /// realistic pane widths.
+    #[test]
+    fn the_rightmost_column_always_fits_inside_the_pane() {
+        for usable in [
+            320.0, 640.0, 800.0, 1024.0, 1280.0, 1600.0, 1920.0, 2304.0, 2560.0, 3440.0,
+        ] {
+            for cell in [MIN_CELL, 64.0, DEFAULT_CELL, 128.0, 192.0, MAX_CELL] {
+                let columns = grid_columns(usable, cell);
+                assert!(
+                    row_width(columns, cell) <= usable,
+                    "{columns} cells of {cell}px overflow a {usable}px pane by {}px",
+                    row_width(columns, cell) - usable
+                );
+                // And it must not be needlessly conservative either — one more
+                // column has to genuinely not fit, or the grid wastes a column.
+                assert!(
+                    row_width(columns + 1, cell) > usable,
+                    "another {cell}px cell would still have fitted in {usable}px"
+                );
+            }
+        }
+    }
+
+    /// A pane narrower than one thumbnail still shows one, clipped, rather than
+    /// dividing by zero into an empty grid.
+    #[test]
+    fn a_pane_too_narrow_for_one_thumbnail_still_shows_one() {
+        assert_eq!(grid_columns(10.0, MAX_CELL), 1);
+        assert_eq!(grid_columns(0.0, DEFAULT_CELL), 1);
+    }
+
+    /// Exactly-fitting widths are where an off-by-one hides: `n` cells plus their
+    /// gaps landing precisely on the pane edge must count as fitting.
+    #[test]
+    fn a_row_that_fits_exactly_counts_as_fitting() {
+        for columns in [1usize, 2, 5, 12] {
+            let exact = row_width(columns, DEFAULT_CELL);
+            assert_eq!(
+                grid_columns(exact, DEFAULT_CELL),
+                columns,
+                "{columns} cells filling {exact}px exactly"
+            );
+            // One point short, and the last one has to be given up.
+            assert_eq!(
+                grid_columns(exact - 1.0, DEFAULT_CELL),
+                columns.saturating_sub(1).max(1)
+            );
+        }
+    }
+
+    /// Double-clicking a thumbnail loaded the tag and never showed a tab.
+    ///
+    /// The grid draws inside `tree.ui`, and `draw_tag_tiles` has moved the kit's
+    /// `tag_tree` out for the duration — so opening a pane from in there writes it
+    /// into the placeholder that is thrown away when the real tree goes back. The
+    /// tag loaded, which is why the status line said so, and the tab never
+    /// appeared. A cell's open is therefore a command, which runs once drawing is
+    /// over and the tree is back.
+    #[test]
+    fn opening_a_bitmap_must_wait_until_the_tag_tree_is_back() {
+        const KEY: &str = "file:bitmaps/field_grass";
+
+        // What the draw does: take the tree, walk it, put it back.
+        let mut kit = Kit::empty(KitId(1), TagNameIndex::default());
+        let mut view = KitView::for_test(&kit);
+        let taken = std::mem::replace(
+            &mut view.tag_tree,
+            egui_tiles::Tree::empty(tag_tree_id(kit.id)),
+        );
+
+        // The bug: opening during the walk lands in the placeholder.
+        KitMut::new(&mut kit, &mut view).open_tag_pane(KEY);
+        view.tag_tree = taken;
+        KitMut::new(&mut kit, &mut view).sync_open_tabs();
+        assert!(
+            kit.open_tabs.is_empty(),
+            "a pane opened during the walk cannot survive the tree being restored"
+        );
+
+        // The fix: the cell sends its open during the walk, and the frame applies
+        // it once the tree is back.
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        let taken = std::mem::replace(
+            &mut app.views[kit].tag_tree,
+            egui_tiles::Tree::empty(tag_tree_id(kit)),
+        );
+        app.commands.send(BrowserCommand::LibraryCell {
+            kit,
+            library: Library::Bitmaps,
+            action: CellAction::Open(KEY.to_owned()),
+        });
+        app.views[kit].tag_tree = taken;
+        app.apply_commands(&egui::Context::default());
+
+        assert_eq!(app.model.kits[0].open_tabs, vec![KEY.to_owned()]);
+        assert_eq!(app.model.kits[0].selected_key.as_deref(), Some(KEY));
+    }
+
+    /// A thumbnail that lands after a generation bump is dropped, but its key
+    /// must leave `pending`: it used to stay, and four such keys stopped every
+    /// further decode for the kit.
+    #[test]
+    fn a_stale_thumbnail_still_frees_its_decode_slot() {
+        let mut app = Baboon::for_test();
+        let stamp = app.model.kit_stamp();
+        app.views[app.model.kits[0].id]
+            .bitmap_browser
+            .pending
+            .insert("file:a.bitmap".to_owned());
+        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+
+        app.handle_thumbnail_ready::<Bitmaps>(
+            stamp,
+            "file:a.bitmap".to_owned(),
+            Err("stale".to_owned()),
+            None,
+            &egui::Context::default(),
+        );
+
+        assert!(app.views[app.model.kits[0].id].bitmap_browser.pending.is_empty());
+        let cached = app.views[app.model.kits[0].id]
+            .bitmap_browser
+            .thumbnails
+            .lock()
+            .unwrap()
+            .contains("file:a.bitmap");
+        assert!(!cached, "the stale result itself is not kept");
+    }
+
+    /// A generation bump keeps the thumbnails that are still right: listed
+    /// and unmodified. Everything used to be thrown away and decoded again.
+    #[test]
+    fn a_generation_bump_keeps_thumbnails_that_are_still_right() {
+        let guard = crate::core::test_kits::guarded_temp_dir("thumb-revalidate");
+        let root = guard.path().to_path_buf();
+        let set_time = |path: &Path, seconds: u64| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+                .unwrap();
+        };
+        let (same, changed, gone) = (
+            root.join("same.bitmap"),
+            root.join("changed.bitmap"),
+            root.join("gone.bitmap"),
+        );
+        for path in [&same, &changed, &gone] {
+            std::fs::write(path, b"bitmap").unwrap();
+            set_time(path, 1_000_000);
+        }
+        let key = |path: &Path| file_entry_key(path);
+        let mut cache = ThumbnailCache::default();
+        for listed in [
+            key(&same),
+            key(&changed),
+            key(&gone),
+            "ublock:0:pak.bitmap".to_owned(),
+        ] {
+            cache.insert(listed, None);
+        }
+        set_time(&changed, 2_000_000);
+
+        let listed = [key(&same), key(&changed), "ublock:0:pak.bitmap".to_owned()];
+        cache.revalidate(|candidate| listed.iter().any(|key| key == candidate));
+
+        assert!(cache.contains(&key(&same)), "unchanged: kept");
+        assert!(
+            !cache.contains(&key(&changed)),
+            "modified since it was decoded: dropped"
+        );
+        assert!(!cache.contains(&key(&gone)), "no longer listed: dropped");
+        assert!(
+            cache.contains("ublock:0:pak.bitmap"),
+            "a pak tag cannot change: kept"
+        );
     }
 }

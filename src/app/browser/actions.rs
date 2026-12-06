@@ -1239,7 +1239,29 @@ mod tests {
     ) -> (egui::FullOutput, egui::Rect, egui::Rect) {
         let mut row = egui::Rect::NOTHING;
         let mut field = egui::Rect::NOTHING;
-        let output = crate::app::run_ui_test(ctx, screen(events, time), |ui| {
+        let (output, _) = browser_frame(app, ctx, screen(events, time), pane, "test_browser", |ui| {
+            row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ui.spacing().interact_size.y));
+            assert!(draw_entry_row(ui, entry, EntryRow { double_click_to_open: true, ..EntryRow::default() }).is_none());
+        }, |ui| field = ui.text_edit_singleline(text).rect);
+        (output, row, field)
+    }
+
+    /// One frame of browser keyboard selection, laid out as a pane draws it:
+    /// the app reads its shortcuts, then `rows` draws between the pane's
+    /// navigation begin and finish, and `after` below them. `pane` is a
+    /// folder tab's key, or `None` for the docked browser; `salt` names the
+    /// navigation. Returns the frame and the pane's selected key after it.
+    fn browser_frame(
+        app: &mut Baboon,
+        ctx: &egui::Context,
+        input: egui::RawInput,
+        pane: Option<&str>,
+        salt: &str,
+        mut rows: impl FnMut(&mut egui::Ui),
+        mut after: impl FnMut(&mut egui::Ui),
+    ) -> (egui::FullOutput, Option<String>) {
+        let mut current = None;
+        let output = crate::app::run_ui_test(ctx, input, |ui| {
             app.handle_browser_selection_input(ctx);
             egui::CentralPanel::default().show(ui, |ui| {
                 let id = app.model.kits[0].id;
@@ -1251,15 +1273,15 @@ mod tests {
                 set_browser_is_folder_pane(ui,pane.is_some());
                 if let Some(key)=pane {ui.data_mut(|data|data.insert_temp(browser_selection_owner_id().with("drawing"),(id,key.to_owned())));}
                 set_browser_selected_tag(ui, selected.clone());
-                begin_browser_navigation(ui, egui::Id::unique(("test_browser", pane)));
-                row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ui.spacing().interact_size.y));
-                assert!(draw_entry_row(ui, entry, EntryRow { double_click_to_open: true, ..EntryRow::default() }).is_none());
+                begin_browser_navigation(ui, egui::Id::unique((salt, pane)));
+                rows(ui);
                 finish_browser_navigation(ui);
                 *selected = browser_selected_tag(ui);
-                field = ui.text_edit_singleline(text).rect;
+                current = selected.clone();
+                after(ui);
             });
         });
-        (output, row, field)
+        (output, current)
     }
 
     #[test]
@@ -1351,28 +1373,12 @@ mod tests {
             let mut frame = |app: &mut Baboon, events| {
                 time += 0.1;
                 let mut top = 0.0;
-                let mut current = None;
-                let output = crate::app::run_ui_test(&context, screen(events, time), |ui| {
-                    app.handle_browser_selection_input(&context);
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        let browser = &mut app.views[id].browser;
-                        let selected = match pane_key.as_deref() {
-                            Some(key) => {let pane=browser.folder_browsers.get_mut(key).unwrap();pane.mode=BrowserMode::Folders;&mut pane.selected_tag},
-                            None => &mut browser.selected_tag,
-                        };
-                        set_browser_selected_tag(ui, selected.clone());
-                        set_browser_is_folder_pane(ui,pane_key.is_some());
-                        if let Some(key)=&pane_key {ui.data_mut(|data|data.insert_temp(browser_selection_owner_id().with("drawing"),(id,key.clone())));}
-                        begin_browser_navigation(ui, egui::Id::unique(("folder_keyboard_test", pane_key.as_deref())));
-                        ScrollArea::vertical().show(ui, |ui| {
-                            top = ui.cursor().top();
-                            draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: true, sort: BrowserSort::Name, folders_before_tags: false, favorite_keys: None, game: Some(GameId::Halo3), is_container: false, groups_mode: false }, FolderOpening::Remembered { collapse_all: false }, None);
-                        });
-                        finish_browser_navigation(ui);
-                        *selected = browser_selected_tag(ui);
-                        current = selected.clone();
+                let (output, current) = browser_frame(app, &context, screen(events, time), pane_key.as_deref(), "folder_keyboard_test", |ui| {
+                    ScrollArea::vertical().show(ui, |ui| {
+                        top = ui.cursor().top();
+                        draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: true, sort: BrowserSort::Name, folders_before_tags: false, favorite_keys: None, game: Some(GameId::Halo3), is_container: false, groups_mode: false }, FolderOpening::Remembered { collapse_all: false }, None);
                     });
-                });
+                }, |_| {});
                 (output, top, current)
             };
             let (_, top, _) = frame(&mut app, Vec::new());
@@ -1448,35 +1454,20 @@ mod tests {
                 time += 0.1;
                 let mut row = egui::Rect::NOTHING;
                 let mut visible = Vec::new();
-                let mut selected_key = None;
-                let output = crate::app::run_ui_test(&context, egui::RawInput {
+                let input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 65.0))),
                     events, time: Some(time), ..Default::default()
-                }, |ui| {
-                    app.handle_browser_selection_input(&context);
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        let browser = &mut app.views[id].browser;
-                        let selected = match pane.as_deref() {
-                            Some(key) => {let pane=browser.folder_browsers.get_mut(key).unwrap();pane.mode=BrowserMode::Folders;&mut pane.selected_tag},
-                            None => &mut browser.selected_tag,
-                        };
-                        set_browser_selected_tag(ui, selected.clone());
-                        set_browser_is_folder_pane(ui,pane.is_some());
-                        if let Some(key)=&pane {ui.data_mut(|data|data.insert_temp(browser_selection_owner_id().with("drawing"),(id,key.clone())));}
-                        begin_browser_navigation(ui, egui::Id::unique(("navigation_test", pane.as_deref())));
-                        TREE_ROW_TOPS.with(|tops| tops.borrow_mut().clear());
-                        ScrollArea::vertical().id_salt("navigation_test_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                            row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ui.spacing().interact_size.y));
-                            draw_entry_list(ui, &indices, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: true, sort: BrowserSort::Name, folders_before_tags: false, favorite_keys: None, game: None, is_container: false, groups_mode: false }, None);
-                            visible = TREE_ROW_TOPS.with(|tops| tops.borrow().iter()
-                                .filter(|(_, y)| *y >= ui.clip_rect().top() && *y < ui.clip_rect().bottom())
-                                .map(|(key, _)| key.clone()).collect());
-                        });
-                        finish_browser_navigation(ui);
-                        *selected = browser_selected_tag(ui);
-                        selected_key = selected.clone();
+                };
+                let (output, selected_key) = browser_frame(app, &context, input, pane.as_deref(), "navigation_test", |ui| {
+                    TREE_ROW_TOPS.with(|tops| tops.borrow_mut().clear());
+                    ScrollArea::vertical().id_salt("navigation_test_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                        row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ui.spacing().interact_size.y));
+                        draw_entry_list(ui, &indices, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: true, sort: BrowserSort::Name, folders_before_tags: false, favorite_keys: None, game: None, is_container: false, groups_mode: false }, None);
+                        visible = TREE_ROW_TOPS.with(|tops| tops.borrow().iter()
+                            .filter(|(_, y)| *y >= ui.clip_rect().top() && *y < ui.clip_rect().bottom())
+                            .map(|(key, _)| key.clone()).collect());
                     });
-                });
+                }, |_| {});
                 (output, row, visible, selected_key)
             };
             let (_, row, _, _) = frame(&mut app, Vec::new());

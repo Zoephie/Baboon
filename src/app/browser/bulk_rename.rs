@@ -1630,15 +1630,10 @@ mod tests {
         app.handle_entry_index_refreshed(
             stamp,
             Ok(crate::core::source::EntryIndexRefresh {
-                entries,
-                changed: true,
-                added: 0,
                 updated: 2,
-                removed: 0,
                 touched,
-                removed_keys: Vec::new(),
                 touched_dependencies: dependencies,
-                errors: Vec::new(),
+                ..crate::core::source::EntryIndexRefresh::changed(entries)
             }),
             &ctx,
         );

@@ -573,59 +573,9 @@ impl FilterCache {
         });
     }
 
-    #[cfg(test)]
-    pub(in crate::app) fn refresh_scoped(
-        &mut self,
-        generation: u64,
-        entries: &[TagEntry],
-        search: ScopedSearch<'_>,
-        keywords: &std::collections::BTreeMap<String, Vec<String>>,
-    ) {
-        let ScopedSearch { query, groups, folder, root, scope } = search;
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (
-            generation,
-            query,
-            entries.len(),
-            groups,
-            folder,
-            root,
-            scope,
-            keywords,
-        )
-            .hash(&mut hasher);
-        let signature = hasher.finish();
-        if self.scoped_signature == Some(signature) {
-            return;
-        }
-        let request = SearchRequest {
-            signature,
-            query: query.to_owned(),
-            groups,
-            folder: folder.to_owned(),
-            root: root.map(Path::to_owned),
-            scope,
-        };
-        let known = root.and_then(|root| {
-            (self.folder_paths_for.as_ref() == Some(&(generation, root.join(folder))))
-                .then(|| Arc::clone(&self.folder_paths))
-        });
-        let result = run_browser_search(
-            &request,
-            entries,
-            keywords,
-            known,
-            &std::sync::atomic::AtomicBool::new(false),
-        )
-        .unwrap();
-        self.scoped_signature = Some(signature);
-        self.publish(result, generation, folder, root);
-    }
-
     /// Put a finished search's results on screen, and keep the folder walk it
     /// made for the next search of the same folder. The one way results are
-    /// published, so the synchronous test form shows what users see.
+    /// published.
     fn publish(&mut self, result: SearchResults, generation: u64, folder: &Path, root: Option<&Path>) {
         self.entries = result.entries;
         self.tree = result.tree;
@@ -801,10 +751,36 @@ fn run_browser_search(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::app) mod tests {
     use super::*;
     use crate::core::source::{TagEntry, TagEntryLocation};
-    use std::path::PathBuf;
+
+    /// Run `search` the way users do, through `refresh_scoped_async`, and
+    /// wait until its results land: the typing debounce is backdated past,
+    /// and the worker's answer waited for.
+    pub(in crate::app) fn search_until_published(
+        cache: &mut FilterCache,
+        generation: u64,
+        entries: &Arc<Vec<TagEntry>>,
+        search: ScopedSearch<'_>,
+        keywords: &Arc<std::collections::BTreeMap<String, Vec<String>>>,
+    ) {
+        let ctx = egui::Context::default();
+        cache.refresh_scoped_async(generation, entries, search, keywords, &ctx);
+        if cache.pending_since.is_some() {
+            cache.pending_since =
+                Some(std::time::Instant::now() - std::time::Duration::from_millis(200));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cache.refresh_scoped_async(generation, entries, search, keywords, &ctx);
+            if !cache.is_searching() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "Search did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
 
     /// The indices of the tags the browser's filter keeps, in order.
     fn compute_filter_matches(entries: &[TagEntry], filter: &str) -> Vec<usize> {
@@ -843,7 +819,8 @@ mod tests {
         }
     }
 
-    fn entry(display_path: &str, group: [u8; 4]) -> TagEntry {
+    /// A loose tag keyed by its own `display_path`, in group `group`.
+    pub(in crate::app) fn entry(display_path: &str, group: [u8; 4]) -> TagEntry {
         TagEntry {
             key: display_path.to_owned(),
             display_path: display_path.to_owned(),
@@ -909,10 +886,12 @@ mod tests {
         std::fs::create_dir_all(root.join("empty_brute/nested")).unwrap();
         let mut cache = FilterCache::default();
         let e = entry("objects\\armor.bitmap", *b"bitm");
+        let entries = Arc::new(vec![e.clone()]);
         let mut keywords = std::collections::BTreeMap::new();
-        cache.refresh_scoped(
+        search_until_published(
+            &mut cache,
             1,
-            std::slice::from_ref(&e),
+            &entries,
             ScopedSearch {
                 query: "brute",
                 groups: false,
@@ -924,7 +903,7 @@ mod tests {
                 keywords: false,
             },
             },
-            &keywords,
+            &Arc::new(keywords.clone()),
         );
         assert!(cache.entries.is_empty());
         assert_eq!(cache.tree.children[0].label, "empty_brute");
@@ -934,9 +913,10 @@ mod tests {
             folders: false,
             keywords: true,
         };
-        cache.refresh_scoped(
+        search_until_published(
+            &mut cache,
             1,
-            std::slice::from_ref(&e),
+            &entries,
             ScopedSearch {
                 query: "wip",
                 groups: false,
@@ -944,13 +924,14 @@ mod tests {
                 root: None,
                 scope: keyword_scope,
             },
-            &keywords,
+            &Arc::new(keywords.clone()),
         );
         assert!(cache.entries.is_empty());
         keywords.insert(e.key.clone(), vec!["wip".into()]);
-        cache.refresh_scoped(
+        search_until_published(
+            &mut cache,
             1,
-            std::slice::from_ref(&e),
+            &entries,
             ScopedSearch {
                 query: "wip",
                 groups: false,
@@ -958,7 +939,7 @@ mod tests {
                 root: None,
                 scope: keyword_scope,
             },
-            &keywords,
+            &Arc::new(keywords.clone()),
         );
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(cache.tree.entries, vec![0]);
@@ -978,9 +959,10 @@ mod tests {
             vec!["brute".to_owned()],
         );
         let mut cache = FilterCache::default();
-        cache.refresh_scoped(
+        search_until_published(
+            &mut cache,
             1,
-            &[entry("objects\\armor.bitmap", *b"bitm")],
+            &Arc::new(vec![entry("objects\\armor.bitmap", *b"bitm")]),
             ScopedSearch {
                 query: "brute",
                 groups: false,
@@ -992,7 +974,7 @@ mod tests {
                 keywords: true,
             },
             },
-            &keywords,
+            &Arc::new(keywords.clone()),
         );
         assert!(cache.entries.is_empty());
         let objects = &cache.tree.children[0];
@@ -1095,9 +1077,10 @@ mod tests {
         );
         keywords.insert(wip.key.clone(), vec!["wip".to_owned()]);
         let mut cache = FilterCache::default();
-        cache.refresh_scoped(
+        search_until_published(
+            &mut cache,
             1,
-            &[wip.clone(), old],
+            &Arc::new(vec![wip.clone(), old]),
             ScopedSearch {
                 query: &pill,
                 groups: false,
@@ -1105,7 +1088,7 @@ mod tests {
                 root: Some(&root),
                 scope: BrowserSearchScope { tags: true, folders: false, keywords: true },
             },
-            &keywords,
+            &Arc::new(keywords.clone()),
         );
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(cache.entries[0].key, wip.key);
@@ -1133,16 +1116,6 @@ mod tests {
         ];
         // Group four-CC match, regardless of query case.
         assert_eq!(compute_filter_matches(&entries, "WEAP"), vec![1]);
-    }
-
-    #[test]
-    fn reference_input_uses_fourcc_and_backslash_path_without_extension() {
-        let e = entry("objects\\weapons\\rifle\\rifle.weapon", *b"weap");
-        // "weap" four-CC, backslash path, extension stripped.
-        assert_eq!(
-            entry_reference_input(&e),
-            "weap:objects\\weapons\\rifle\\rifle"
-        );
     }
 
     #[test]
@@ -1189,146 +1162,6 @@ mod tests {
         assert_eq!(compute_filter_matches(&entries, "weapon$"), vec![2]);
         // Exact filename anchor.
         assert_eq!(compute_filter_matches(&entries, "^elite.model$"), vec![1]);
-    }
-
-    #[test]
-    fn folder_hlsl_include_collector_finds_nested_include_entries() {
-        let entries = vec![
-            entry("rasterizer\\hlsl\\ssao.hlsl_include", *b"hlsl"),
-            entry("rasterizer\\hlsl\\post\\tonemap.hlsl_include", *b"hlsl"),
-            entry("rasterizer\\bitmaps\\noise.bitmap", *b"bitm"),
-        ];
-        let tree = crate::core::source::build_tree(&entries);
-        let rasterizer = tree
-            .children
-            .iter()
-            .find(|node| node.label == "rasterizer")
-            .expect("rasterizer folder");
-
-        assert_eq!(
-            collect_hlsl_include_keys(rasterizer, &entries),
-            vec![
-                "rasterizer\\hlsl\\ssao.hlsl_include".to_owned(),
-                "rasterizer\\hlsl\\post\\tonemap.hlsl_include".to_owned(),
-            ]
-        );
-    }
-
-    #[test]
-    fn folder_material_shader_collector_finds_nested_material_shader_entries() {
-        let entries = vec![
-            entry(
-                "shaders\\material_shaders\\decals\\base.material_shader",
-                *b"mats",
-            ),
-            entry(
-                "shaders\\material_shaders\\decals\\palette\\palette.material_shader",
-                *b"mats",
-            ),
-            entry("shaders\\material_shaders\\decals\\noise.bitmap", *b"bitm"),
-        ];
-        let tree = crate::core::source::build_tree(&entries);
-        let shaders = tree
-            .children
-            .iter()
-            .find(|node| node.label == "shaders")
-            .expect("shaders folder");
-
-        assert_eq!(
-            collect_material_shader_keys(shaders, &entries),
-            vec![
-                "shaders\\material_shaders\\decals\\base.material_shader".to_owned(),
-                "shaders\\material_shaders\\decals\\palette\\palette.material_shader".to_owned(),
-            ]
-        );
-    }
-
-    /// An entry of `group` in `game`, named as that game names it.
-    fn game_entry(game: GameId, group: [u8; 4]) -> TagEntry {
-        let group_tag = u32::from_be_bytes(group);
-        let name = crate::app::help::bundled_group_hierarchy(Some(game))
-            .name(group_tag)
-            .map(str::to_owned);
-        assert!(
-            name.is_some(),
-            "{game:?} has no {}",
-            String::from_utf8_lossy(&group)
-        );
-        TagEntry {
-            key: format!("file:a.{group_tag:08x}"),
-            display_path: "a".to_owned(),
-            group_tag,
-            group_name: name,
-            location: TagEntryLocation::LooseFile(PathBuf::from("a")),
-        }
-    }
-
-    #[test]
-    fn tag_extract_menu_covers_every_group_with_an_asset_extractor() {
-        for (game, group) in [
-            (GameId::HaloReach, b"hlmt"),
-            (GameId::HaloReach, b"mode"),
-            (GameId::HaloCe, b"mode"),
-            (GameId::HaloCe, b"mod2"),
-            (GameId::HaloReach, b"coll"),
-            (GameId::HaloCe, b"coll"),
-            (GameId::HaloReach, b"phmo"),
-            (GameId::HaloReach, b"jmad"),
-            (GameId::HaloCe, b"antr"),
-        ] {
-            assert!(
-                supports_tag_extract_menu(&game_entry(game, *group), Some(game)),
-                "{game:?} {}",
-                String::from_utf8_lossy(group)
-            );
-        }
-        // Per-asset extraction moved into this menu, so the button has to enable
-        // for these groups too — otherwise the items are unreachable.
-        for (game, group) in [
-            (GameId::HaloReach, b"bitm"),
-            (GameId::Halo4, b"mats"),
-            (GameId::HaloReach, b"hlsl"),
-        ] {
-            assert!(
-                supports_tag_extract_menu(&game_entry(game, *group), Some(game)),
-                "{} should enable the Extract menu",
-                String::from_utf8_lossy(group)
-            );
-        }
-        // Level geometry: a BSP exports one ASS, and a scenario exports one per
-        // BSP it references. The scenario's *script* items still sit inline
-        // rather than in this menu, but its geometry item lives here, so the
-        // menu must enable for both groups.
-        for group in [b"sbsp", b"scnr"] {
-            assert!(
-                supports_tag_extract_menu(&game_entry(GameId::HaloReach, *group), Some(GameId::HaloReach)),
-                "{} should enable the Extract menu",
-                String::from_utf8_lossy(group)
-            );
-        }
-        // A particle_model exports its source JMI plus one JMS per object.
-        // `pmdf` is Halo 3 / Reach / Halo 4; `PRTM` is Halo 2's unrelated
-        // tag of the same name, which routes through the same menu item.
-        for (game, group) in [(GameId::HaloReach, b"pmdf"), (GameId::Halo2, b"PRTM")] {
-            assert!(
-                supports_tag_extract_menu(&game_entry(game, *group), Some(game)),
-                "{} should enable the Extract menu",
-                String::from_utf8_lossy(group)
-            );
-        }
-        // A tag no extractor reads must leave it disabled. (A weapon used to
-        // stand in here, but Extract animations follows an object's model.)
-        assert!(!supports_tag_extract_menu(
-            &game_entry(GameId::HaloReach, *b"effe"),
-            Some(GameId::HaloReach),
-        ));
-        // A model FOURCC its game doesn't name as one, or doesn't name at all,
-        // is not a model: the FOURCC alone says nothing.
-        let mut renamed = game_entry(GameId::HaloReach, *b"mode");
-        renamed.group_name = Some("structure_meta".to_owned());
-        assert!(!supports_tag_geometry_extraction(&renamed));
-        renamed.group_name = None;
-        assert!(!supports_tag_geometry_extraction(&renamed));
     }
 
     #[test]
@@ -1420,32 +1253,19 @@ mod tests {
             cache.entries.is_empty(),
             "A superseded query cannot publish its rows"
         );
-        cache.pending_since =
-            Some(std::time::Instant::now() - std::time::Duration::from_millis(200));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            cache.refresh_scoped_async(
-                1,
-                &entries,
-                ScopedSearch {
-                    query: "^tag9999.bitmap$",
-                    groups: false,
-                    folder: Path::new(""),
-                    root: None,
-                    scope: BrowserSearchScope::default(),
-                },
-                &keywords,
-                &ctx,
-            );
-            if !cache.is_searching() {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "Search did not finish"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        search_until_published(
+            &mut cache,
+            1,
+            &entries,
+            ScopedSearch {
+                query: "^tag9999.bitmap$",
+                groups: false,
+                folder: Path::new(""),
+                root: None,
+                scope: BrowserSearchScope::default(),
+            },
+            &keywords,
+        );
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(cache.entries[0].key, "tag9999");
         assert!(

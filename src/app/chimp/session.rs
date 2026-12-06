@@ -19,7 +19,7 @@ struct ChimpRecoveryManifest {
 /// The folder a Paks root's Chimp checkpoints live in, named by a hash of the
 /// root's spelling. Spell the root differently and the checkpoints are not
 /// found, so this name is part of the saved format.
-fn chimp_recovery_dir_name(root: &Path) -> String {
+pub(super) fn chimp_recovery_dir_name(root: &Path) -> String {
     let digest = Sha256::digest(root.to_string_lossy().as_bytes());
     let key: String = digest[..12]
         .iter()
@@ -1029,6 +1029,18 @@ impl Model {
 mod tests {
     use super::*;
     use crate::app::shell::apply_next_worker_message;
+
+    /// The recovery folder's name is part of the saved format: the first 12
+    /// bytes of the SHA-256 of the root's spelling, in lowercase hex. Pinned to
+    /// a hash worked out outside the app, so the fixture that calls this cannot
+    /// agree with a changed derivation unnoticed.
+    #[test]
+    fn a_chimp_recovery_folder_is_named_by_the_roots_hash() {
+        assert_eq!(
+            chimp_recovery_dir_name(Path::new(r"C:\Games\Halo\Content\Paks")),
+            "chimp-recovery-1a758e34c4eada8da00b1461"
+        );
+    }
 
     /// Edits schedule one recovery checkpoint for when they pause, instead of
     /// a full rebuild and write per keystroke.

@@ -1047,7 +1047,7 @@ impl Model {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::app) mod tests {
     use super::*;
     use blam_tags::convert::CAMPAIGN_EVOLVED_GENERATION;
 
@@ -1800,5 +1800,123 @@ mod tests {
             location,
             TagEntryLocation::NewContainer { template: NewContainerTemplate::Copy { .. }, .. }
         ));
+    }
+
+    /// The capability matrix for a brand-new container tag, in one place: what
+    /// it can do, and the two things it deliberately cannot. Every one of these
+    /// gates gets its answer from a `match` on `TagEntryLocation`, and each one
+    /// that forgot the `NewContainer` arm broke the tag in a different way —
+    /// the editability gate made every field and block button inert.
+    #[test]
+    fn a_new_container_tag_has_the_expected_capabilities() {
+        let camera_track = parse_group_tag("trak").unwrap();
+        let entry = new_container_entry("test\\example.camera_track", camera_track, "camera_track");
+
+        assert!(
+            crate::core::document::value::is_editable_tag(&entry),
+            "fields and block controls must be live for a new tag"
+        );
+        assert!(
+            crate::app::browser::supports_rename_menu(&entry),
+            "rename/move is the only way to correct a mistyped new-tag path"
+        );
+        // No `.ubulk` behind it, so there is nothing to pull out.
+        assert!(
+            !crate::app::browser::is_embedded_tag_entry(&entry),
+            "a new tag has no embedded payload to extract"
+        );
+    }
+
+    /// A tag created this session at `display_path` in `group_name`, cloned
+    /// from a donor in container 0, as New Tag lists it.
+    pub(in crate::app) fn new_container_entry(display_path: &str, group_tag: u32, group_name: &str) -> TagEntry {
+        let logical = crate::core::tag_path::without_extension(display_path);
+        let package = new_container_package(logical, group_name);
+        TagEntry {
+            key: new_tag_entry_key(&package),
+            display_path: display_path.to_owned(),
+            group_tag,
+            group_name: Some(group_name.to_owned()),
+            location: TagEntryLocation::NewContainer {
+                template: NewContainerTemplate::Donor {
+                    container: 0,
+                    rel_path: "Tags/other-camera_track.uasset".to_owned(),
+                },
+                package,
+                group_tag,
+            },
+        }
+    }
+
+    /// A group the game ships no tag of is authorable when its wrapper can be
+    /// derived, and refused when it cannot.
+    ///
+    /// Both halves matter. Only checking that `cinematic_scene` is allowed
+    /// would pass just as well if the gate had been deleted outright, and the
+    /// refusal is what keeps a tag from being created that could never be
+    /// saved — the group's Unreal class names other packages, and no import map
+    /// for those can be derived from the group alone.
+    #[test]
+    fn a_group_with_no_shipped_tag_is_authorable_only_when_its_wrapper_derives() {
+        // Nothing to clone: the decision falls to whether the group is bare.
+        let derived = new_container_template_for(None, "cinematic_scene")
+            .expect("cinematic_scene ships no tag but its wrapper derives");
+        assert!(matches!(
+            derived,
+            NewContainerTemplate::Derived { ref group } if group == "cinematic_scene"
+        ));
+        for group in ["scenario_hs_source_file", "flock", "point_physics"] {
+            assert!(
+                matches!(
+                    new_container_template_for(None, group),
+                    Ok(NewContainerTemplate::Derived { .. })
+                ),
+                "{group} is bare and should derive"
+            );
+        }
+
+        // `object` and `unit` carry `AssetReference`, so there is nothing to
+        // derive and nothing to clone.
+        for group in ["object", "unit", "item", "device"] {
+            let error = new_container_template_for(None, group)
+                .err()
+                .unwrap_or_else(|| panic!("{group} must not be authorable without a donor"));
+            assert!(
+                error.contains(group),
+                "the refusal should name the group, got: {error}"
+            );
+        }
+
+        // A donor always wins, bare or not: cloning is the path with the most
+        // mileage on it and is right for every group the game actually ships.
+        let donor =
+            new_container_template_for(Some((3, "Tags/x-biped.uasset".to_owned())), "biped")
+                .expect("a donor is always usable");
+        assert!(matches!(
+            donor,
+            NewContainerTemplate::Donor { container: 3, .. }
+        ));
+    }
+
+    /// Renaming a new tag must land on exactly the key and package that
+    /// creating it at that path would have produced — the save and project-
+    /// overlay paths identify the tag by them, so a second derivation that
+    /// drifted would strand the renamed tag.
+    #[test]
+    fn renaming_a_new_tag_derives_the_same_identity_as_creating_it_there() {
+        let created = new_container_package("objects\\foo\\bar", "camera_track");
+        assert_eq!(created, "/Game/Tags/objects/foo/bar-camera_track");
+        assert_eq!(
+            new_tag_entry_key(&created),
+            "newtag:/Game/Tags/objects/foo/bar-camera_track"
+        );
+
+        // The rename path normalizes its input first — backslashes, case, and
+        // stray separators must not fork the identity.
+        let renamed = new_container_package(
+            &normalize_container_tag_rel("/Objects\\Foo//Bar/"),
+            "camera_track",
+        );
+        assert_eq!(renamed, created);
     }
 }

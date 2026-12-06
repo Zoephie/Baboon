@@ -700,11 +700,9 @@ mod tests {
     #[test]
     #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn resolves_and_decodes_real_sound_tags() {
-        use std::path::PathBuf;
-
-        let root = PathBuf::from(
-            std::env::var("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS to the game's Content/Paks"),
-        );
+        let Some(root) = crate::core::test_kits::ce_paks_var() else {
+            return;
+        };
         let (containers, packages) = crate::core::test_kits::mount_ce_utocs(&root);
         assert!(!packages.is_empty(), "no cooked packages indexed");
         println!(
@@ -837,11 +835,9 @@ mod tests {
     #[test]
     #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn most_sound_tags_resolve_to_media() {
-        use std::path::PathBuf;
-
-        let root = PathBuf::from(
-            std::env::var("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS to the game's Content/Paks"),
-        );
+        let Some(root) = crate::core::test_kits::ce_paks_var() else {
+            return;
+        };
         let (containers, packages) = crate::core::test_kits::mount_ce_utocs(&root);
         let mut tag_packages: Vec<String> = containers
             .iter()

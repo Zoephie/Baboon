@@ -1673,17 +1673,7 @@ mod tests {
         let entries = crate::core::source::scan_folder_subtree_entries(&fixture.root, Path::new(""), &fixture.names()).unwrap();
         app.apply_entry_index_refresh(
             0,
-            EntryIndexRefresh {
-                entries,
-                changed: true,
-                added: 0,
-                updated: 0,
-                removed: 1,
-                touched: Vec::new(),
-                removed_keys: Vec::new(),
-                touched_dependencies: Vec::new(),
-                errors: Default::default(),
-            },
+            EntryIndexRefresh { removed: 1, ..EntryIndexRefresh::changed(entries) },
             &ctx(),
         );
         assert!(app.model.kits[0].disk.missing_entry(&key).is_some(), "the held tag is marked missing");
@@ -2687,5 +2677,52 @@ mod tests {
             loaded_source_status(&source),
             "Found 2 tag(s) in H3EK/tags (halo3_mcc)"
         );
+    }
+
+    /// A refresh patches the reference index with what changed. It used to
+    /// drop it, so "References to" said the index was unavailable until a
+    /// manual rebuild after any change the refresh noticed.
+    #[test]
+    fn a_refresh_patches_the_reference_index_instead_of_dropping_it() {
+        let target = DependencyRef {
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            rel_path: "shared\\texture".to_owned(),
+        };
+        let mut index = ReverseDependencyIndex::default();
+        index.set_tag_dependencies("file:kept".to_owned(), vec![target.clone()]);
+        index.set_tag_dependencies("file:gone".to_owned(), vec![target.clone()]);
+        let root = std::env::temp_dir();
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(LoadedSourceData {
+            label: "test".to_owned(),
+            reverse_dependencies: Some(index),
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::SingleFile {
+                path: root.join("x"),
+            }, Vec::new())
+        });
+
+        app.apply_entry_index_refresh(
+            0,
+            EntryIndexRefresh {
+                added: 1,
+                removed: 1,
+                removed_keys: vec!["file:gone".to_owned()],
+                touched_dependencies: vec![("file:new".to_owned(), vec![target.clone()])],
+                ..EntryIndexRefresh::changed(Vec::new())
+            },
+            &egui::Context::default(),
+        );
+
+        let index = app.model.kits[0]
+            .source
+            .as_ref()
+            .and_then(|source| source.reverse_dependencies.as_ref())
+            .expect("the reference index survives a refresh");
+        let mut referrers = index
+            .dependents_for(target.group_tag, &target.rel_path)
+            .to_vec();
+        referrers.sort();
+        assert_eq!(referrers, ["file:kept", "file:new"]);
     }
 }

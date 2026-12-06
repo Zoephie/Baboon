@@ -473,12 +473,7 @@ impl SyntheticInstall {
     /// Where a workspace over this install keeps its recovery checkpoints:
     /// the app's data folder, keyed by a hash of the Paks root.
     pub(super) fn recovery_dir(&self) -> PathBuf {
-        let digest = Sha256::digest(self.root.to_string_lossy().as_bytes());
-        let key: String = digest[..12]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        crate::core::storage::data_path(&format!("chimp-recovery-{key}"))
+        crate::core::storage::data_path(&chimp_recovery_dir_name(&self.root))
     }
 
     /// `package`, decoded as opening it does.

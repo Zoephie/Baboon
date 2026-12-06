@@ -757,9 +757,7 @@ impl Model {
 pub(in crate::app) mod tests {
     use crate::core::format::TagNameIndexExt as _;
     use super::*;
-    use crate::app::tag_ops::new_tag::new_container_package;
-    use crate::app::tag_ops::new_tag::new_container_template_for;
-    use crate::app::tag_ops::new_tag::normalize_container_tag_rel;
+    use crate::app::tag_ops::new_tag::tests::new_container_entry;
 
     /// The shipped index build counts a tag it could not read as missing
     /// rather than dropping it, and reports progress once all are done.
@@ -886,122 +884,6 @@ pub(in crate::app) mod tests {
         assert_eq!(found.key, "newtag:/Game/Tags/test/example-camera_track");
     }
 
-    /// The capability matrix for a brand-new container tag, in one place: what
-    /// it can do, and the two things it deliberately cannot. Every one of these
-    /// gates gets its answer from a `match` on `TagEntryLocation`, and each one
-    /// that forgot the `NewContainer` arm broke the tag in a different way —
-    /// the editability gate made every field and block button inert.
-    #[test]
-    fn a_new_container_tag_has_the_expected_capabilities() {
-        let camera_track = parse_group_tag("trak").unwrap();
-        let entry = new_container_entry("test\\example.camera_track", camera_track, "camera_track");
-
-        assert!(
-            crate::core::document::value::is_editable_tag(&entry),
-            "fields and block controls must be live for a new tag"
-        );
-        assert!(
-            crate::app::browser::supports_rename_menu(&entry),
-            "rename/move is the only way to correct a mistyped new-tag path"
-        );
-        // No `.ubulk` behind it, so there is nothing to pull out.
-        assert!(
-            !crate::app::browser::is_embedded_tag_entry(&entry),
-            "a new tag has no embedded payload to extract"
-        );
-    }
-
-    fn new_container_entry(display_path: &str, group_tag: u32, group_name: &str) -> TagEntry {
-        let logical = crate::core::tag_path::without_extension(display_path);
-        let package = new_container_package(logical, group_name);
-        TagEntry {
-            key: new_tag_entry_key(&package),
-            display_path: display_path.to_owned(),
-            group_tag,
-            group_name: Some(group_name.to_owned()),
-            location: TagEntryLocation::NewContainer {
-                template: NewContainerTemplate::Donor {
-                    container: 0,
-                    rel_path: "Tags/other-camera_track.uasset".to_owned(),
-                },
-                package,
-                group_tag,
-            },
-        }
-    }
-
-    /// A group the game ships no tag of is authorable when its wrapper can be
-    /// derived, and refused when it cannot.
-    ///
-    /// Both halves matter. Only checking that `cinematic_scene` is allowed
-    /// would pass just as well if the gate had been deleted outright, and the
-    /// refusal is what keeps a tag from being created that could never be
-    /// saved — the group's Unreal class names other packages, and no import map
-    /// for those can be derived from the group alone.
-    #[test]
-    fn a_group_with_no_shipped_tag_is_authorable_only_when_its_wrapper_derives() {
-        // Nothing to clone: the decision falls to whether the group is bare.
-        let derived = new_container_template_for(None, "cinematic_scene")
-            .expect("cinematic_scene ships no tag but its wrapper derives");
-        assert!(matches!(
-            derived,
-            NewContainerTemplate::Derived { ref group } if group == "cinematic_scene"
-        ));
-        for group in ["scenario_hs_source_file", "flock", "point_physics"] {
-            assert!(
-                matches!(
-                    new_container_template_for(None, group),
-                    Ok(NewContainerTemplate::Derived { .. })
-                ),
-                "{group} is bare and should derive"
-            );
-        }
-
-        // `object` and `unit` carry `AssetReference`, so there is nothing to
-        // derive and nothing to clone.
-        for group in ["object", "unit", "item", "device"] {
-            let error = new_container_template_for(None, group)
-                .err()
-                .unwrap_or_else(|| panic!("{group} must not be authorable without a donor"));
-            assert!(
-                error.contains(group),
-                "the refusal should name the group, got: {error}"
-            );
-        }
-
-        // A donor always wins, bare or not: cloning is the path with the most
-        // mileage on it and is right for every group the game actually ships.
-        let donor =
-            new_container_template_for(Some((3, "Tags/x-biped.uasset".to_owned())), "biped")
-                .expect("a donor is always usable");
-        assert!(matches!(
-            donor,
-            NewContainerTemplate::Donor { container: 3, .. }
-        ));
-    }
-
-    /// Renaming a new tag must land on exactly the key and package that
-    /// creating it at that path would have produced — the save and project-
-    /// overlay paths identify the tag by them, so a second derivation that
-    /// drifted would strand the renamed tag.
-    #[test]
-    fn renaming_a_new_tag_derives_the_same_identity_as_creating_it_there() {
-        let created = new_container_package("objects\\foo\\bar", "camera_track");
-        assert_eq!(created, "/Game/Tags/objects/foo/bar-camera_track");
-        assert_eq!(
-            new_tag_entry_key(&created),
-            "newtag:/Game/Tags/objects/foo/bar-camera_track"
-        );
-
-        // The rename path normalizes its input first — backslashes, case, and
-        // stray separators must not fork the identity.
-        let renamed = new_container_package(
-            &normalize_container_tag_rel("/Objects\\Foo//Bar/"),
-            "camera_track",
-        );
-        assert_eq!(renamed, created);
-    }
-
     #[test]
     fn dependency_candidate_index_matches_by_group_and_leaf_name() {
         let names = TagNameIndex::default();
@@ -1076,53 +958,6 @@ pub(in crate::app) mod tests {
             waiting,
             "no scan yet: say so rather than scan on the UI thread"
         );
-    }
-
-    /// A refresh patches the reference index with what changed. It used to
-    /// drop it, so "References to" said the index was unavailable until a
-    /// manual rebuild after any change the refresh noticed.
-    #[test]
-    fn a_refresh_patches_the_reference_index_instead_of_dropping_it() {
-        let target = DependencyRef {
-            group_tag: u32::from_be_bytes(*b"bitm"),
-            rel_path: "shared\\texture".to_owned(),
-        };
-        let mut index = ReverseDependencyIndex::default();
-        index.set_tag_dependencies("file:kept".to_owned(), vec![target.clone()]);
-        index.set_tag_dependencies("file:gone".to_owned(), vec![target.clone()]);
-        let root = std::env::temp_dir();
-        let mut app = Baboon::for_test();
-        app.install_loaded_source(LoadedSourceData {
-            label: "test".to_owned(),
-            reverse_dependencies: Some(index),
-            complete_scan: false,
-            ..LoadedSourceData::for_test(TagSource::SingleFile {
-                path: root.join("x"),
-            }, Vec::new())
-        });
-
-        app.apply_entry_index_refresh(
-            0,
-            EntryIndexRefresh {
-                added: 1,
-                removed: 1,
-                removed_keys: vec!["file:gone".to_owned()],
-                touched_dependencies: vec![("file:new".to_owned(), vec![target.clone()])],
-                ..EntryIndexRefresh::changed(Vec::new())
-            },
-            &egui::Context::default(),
-        );
-
-        let index = app.model.kits[0]
-            .source
-            .as_ref()
-            .and_then(|source| source.reverse_dependencies.as_ref())
-            .expect("the reference index survives a refresh");
-        let mut referrers = index
-            .dependents_for(target.group_tag, &target.rel_path)
-            .to_vec();
-        referrers.sort();
-        assert_eq!(referrers, ["file:kept", "file:new"]);
     }
 
     /// The fix is an undo step of its own, named for what it did, and an

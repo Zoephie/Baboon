@@ -298,3 +298,107 @@ pub(in crate::app) fn supports_tag_import_info_extraction(entry: &TagEntry) -> b
         ],
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::browser::filter::tests::entry;
+
+    #[test]
+    fn reference_input_uses_fourcc_and_backslash_path_without_extension() {
+        let e = entry("objects\\weapons\\rifle\\rifle.weapon", *b"weap");
+        // "weap" four-CC, backslash path, extension stripped.
+        assert_eq!(
+            entry_reference_input(&e),
+            "weap:objects\\weapons\\rifle\\rifle"
+        );
+    }
+
+    /// An entry of `group` in `game`, named as that game names it.
+    fn game_entry(game: GameId, group: [u8; 4]) -> TagEntry {
+        let group_tag = u32::from_be_bytes(group);
+        let name = crate::app::help::bundled_group_hierarchy(Some(game))
+            .name(group_tag)
+            .map(str::to_owned);
+        assert!(
+            name.is_some(),
+            "{game:?} has no {}",
+            String::from_utf8_lossy(&group)
+        );
+        TagEntry {
+            key: format!("file:a.{group_tag:08x}"),
+            display_path: "a".to_owned(),
+            group_tag,
+            group_name: name,
+            location: TagEntryLocation::LooseFile(PathBuf::from("a")),
+        }
+    }
+
+    #[test]
+    fn tag_extract_menu_covers_every_group_with_an_asset_extractor() {
+        for (game, group) in [
+            (GameId::HaloReach, b"hlmt"),
+            (GameId::HaloReach, b"mode"),
+            (GameId::HaloCe, b"mode"),
+            (GameId::HaloCe, b"mod2"),
+            (GameId::HaloReach, b"coll"),
+            (GameId::HaloCe, b"coll"),
+            (GameId::HaloReach, b"phmo"),
+            (GameId::HaloReach, b"jmad"),
+            (GameId::HaloCe, b"antr"),
+        ] {
+            assert!(
+                supports_tag_extract_menu(&game_entry(game, *group), Some(game)),
+                "{game:?} {}",
+                String::from_utf8_lossy(group)
+            );
+        }
+        // Per-asset extraction moved into this menu, so the button has to enable
+        // for these groups too — otherwise the items are unreachable.
+        for (game, group) in [
+            (GameId::HaloReach, b"bitm"),
+            (GameId::Halo4, b"mats"),
+            (GameId::HaloReach, b"hlsl"),
+        ] {
+            assert!(
+                supports_tag_extract_menu(&game_entry(game, *group), Some(game)),
+                "{} should enable the Extract menu",
+                String::from_utf8_lossy(group)
+            );
+        }
+        // Level geometry: a BSP exports one ASS, and a scenario exports one per
+        // BSP it references. The scenario's *script* items still sit inline
+        // rather than in this menu, but its geometry item lives here, so the
+        // menu must enable for both groups.
+        for group in [b"sbsp", b"scnr"] {
+            assert!(
+                supports_tag_extract_menu(&game_entry(GameId::HaloReach, *group), Some(GameId::HaloReach)),
+                "{} should enable the Extract menu",
+                String::from_utf8_lossy(group)
+            );
+        }
+        // A particle_model exports its source JMI plus one JMS per object.
+        // `pmdf` is Halo 3 / Reach / Halo 4; `PRTM` is Halo 2's unrelated
+        // tag of the same name, which routes through the same menu item.
+        for (game, group) in [(GameId::HaloReach, b"pmdf"), (GameId::Halo2, b"PRTM")] {
+            assert!(
+                supports_tag_extract_menu(&game_entry(game, *group), Some(game)),
+                "{} should enable the Extract menu",
+                String::from_utf8_lossy(group)
+            );
+        }
+        // A tag no extractor reads must leave it disabled. (A weapon used to
+        // stand in here, but Extract animations follows an object's model.)
+        assert!(!supports_tag_extract_menu(
+            &game_entry(GameId::HaloReach, *b"effe"),
+            Some(GameId::HaloReach),
+        ));
+        // A model FOURCC its game doesn't name as one, or doesn't name at all,
+        // is not a model: the FOURCC alone says nothing.
+        let mut renamed = game_entry(GameId::HaloReach, *b"mode");
+        renamed.group_name = Some("structure_meta".to_owned());
+        assert!(!supports_tag_geometry_extraction(&renamed));
+        renamed.group_name = None;
+        assert!(!supports_tag_geometry_extraction(&renamed));
+    }
+}
