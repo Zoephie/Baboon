@@ -737,10 +737,10 @@ impl crate::app::model_preview::common::attached::Attached for H2LightVolume {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{TagSource, load_referenced_tag_from_source};
+    use super::super::super::load_referenced_tag_from_source;
     use super::*;
     use crate::app::model_preview::common::attached::Attached;
-    use crate::app::model_preview::harness::kit::kit_root;
+    use crate::app::model_preview::harness::kit::{kit_root, kit_source_at, tags_under};
     use crate::core::game::GameId;
 
     /// With one pass the samples stay where they start, even, and those are
@@ -815,27 +815,9 @@ mod tests {
         let Some(tags) = kit_root(GameId::Halo2) else {
             return;
         };
-        let source = TagSource::LooseFolder {
-            root: tags.clone(),
-            game: Some(GameId::Halo2),
-            definitions_root: crate::core::test_kits::definitions().to_path_buf(),
-        };
-        let mut paths = Vec::new();
-        let mut stack = vec![tags.clone()];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "light_volume") {
-                    paths.push(path);
-                }
-            }
-        }
+        let source = kit_source_at(&tags, GameId::Halo2);
         let (mut kinds, mut tables) = ([0usize; 4], 0);
-        for path in paths {
-            let relative = path.strip_prefix(&tags).unwrap().with_extension("");
-            let name = relative.to_string_lossy().replace('/', "\\");
+        for name in tags_under(&tags, &tags, "light_volume") {
             let tag =
                 load_referenced_tag_from_source(&source, &name, "light_volume", *b"MGS2").unwrap();
             for volume in elements(tag.root(), "volumes") {

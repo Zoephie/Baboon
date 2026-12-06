@@ -54,6 +54,26 @@ pub(in crate::app::model_preview) fn kit_source_at(root: impl Into<PathBuf>, gam
     }
 }
 
+/// A reader of `game`'s kit tags by path, extension and group, as the
+/// shader resolvers ask for them, read with the bundled definitions; `None`
+/// as [`kit_root`] skips.
+pub(in crate::app::model_preview) fn kit_read(
+    game: GameId,
+) -> Option<impl Fn(&str, &str, &[u8; 4]) -> Option<blam_tags::TagFile>> {
+    let root = kit_root(game)?;
+    let definitions = crate::core::bundled::locate_definitions_root();
+    Some(move |path: &str, extension: &str, group: &[u8; 4]| {
+        let file = root.join(format!("{}.{extension}", path.replace('\\', "/")));
+        crate::core::source::read_tag_at_path(
+            &file,
+            Some(game),
+            Some(&definitions),
+            u32::from_be_bytes(*group),
+        )
+        .ok()
+    })
+}
+
 /// The preview of the kit tag at `path`, as the panel loads it.
 pub(in crate::app::model_preview) fn kit_preview(
     root: impl AsRef<Path>,

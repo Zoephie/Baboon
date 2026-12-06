@@ -8,7 +8,7 @@ use super::template::{
     ParameterKind, RegisterBank,
 };
 use super::*;
-use crate::app::model_preview::harness::kit::kit_root;
+use crate::app::model_preview::harness::kit::{kit_read, kit_root};
 use crate::core::game::GameId;
 use std::collections::HashMap;
 
@@ -92,18 +92,8 @@ fn named_blends_match_the_games_tables() {
 #[test]
 fn rows_and_constants_come_from_the_pass() {
     let pass = Dx9Pass {
-        path: String::new(),
-        implementation: 0,
         vertex_shader: "rasterizer\\vertex_shaders_dx9\\transparent_generic_default".to_owned(),
-        blend: None,
-        depth: Dx9Depth {
-            compare: None,
-            write: false,
-        },
         channels: ChannelMask::named("color only"),
-        custom_channels: None,
-        alpha_test: None,
-        textures: Vec::new(),
         parameters: vec![
             (
                 "tint".to_owned(),
@@ -135,7 +125,7 @@ fn rows_and_constants_come_from_the_pass() {
                 components: ComponentMask::named("xyzw"),
             },
         ],
-        animations: Default::default(),
+        ..Default::default()
     };
     let psh = "#const C1.rgb= $tint\n#const C1.a= $glow\n#const C2.rgb= $primary\n\
                    float4 c1 : register(C1);\nfloat4 c2 : register(C2);\n\
@@ -159,18 +149,8 @@ fn rows_and_constants_come_from_the_pass() {
 #[test]
 fn tint_color_and_brightness_share_a_register() {
     let pass = Dx9Pass {
-        path: String::new(),
-        implementation: 0,
         vertex_shader: "rasterizer\\vertex_shaders_dx9\\transparent_generic_default".to_owned(),
-        blend: None,
-        depth: Dx9Depth {
-            compare: None,
-            write: false,
-        },
         channels: ChannelMask::named("color only"),
-        custom_channels: None,
-        alpha_test: None,
-        textures: Vec::new(),
         parameters: vec![
             (
                 "color".to_owned(),
@@ -192,7 +172,7 @@ fn tint_color_and_brightness_share_a_register() {
                 components: ComponentMask::named("w (value)"),
             },
         ],
-        animations: Default::default(),
+        ..Default::default()
     };
     let drawn = prepare_draw_pass(
         &pass,
@@ -210,25 +190,13 @@ fn tint_color_and_brightness_share_a_register() {
 #[test]
 fn frame_textures_other_than_normalization_are_refused() {
     let pass = |name: &str| Dx9Pass {
-        path: String::new(),
         implementation: 3,
-        vertex_shader: String::new(),
-        blend: None,
-        depth: Dx9Depth {
-            compare: None,
-            write: false,
-        },
-        channels: ChannelMask::All,
-        custom_channels: None,
-        alpha_test: None,
         textures: vec![Dx9PassTexture {
             parameter: String::new(),
             mode: String::new(),
             value: Dx9ParameterValue::Extern(name.to_owned()),
         }],
-        parameters: Vec::new(),
-        vertex_constants: Vec::new(),
-        animations: Default::default(),
+        ..Default::default()
     };
     assert!(h2_pass_needs_frame_texture(&pass(TEXACCUM_TARGET), false));
     assert!(!h2_pass_needs_frame_texture(&pass(TEXACCUM_TARGET), true));
@@ -261,19 +229,8 @@ fn frame_textures_other_than_normalization_are_refused() {
 /// light albedo layer, the only thing its diffuse pass has to read.
 #[test]
 fn jackal_legs_diffuse_reads_its_light_albedo() {
-    let Some(root) = kit_root(GameId::Halo2) else {
+    let Some(read) = kit_read(GameId::Halo2) else {
         return;
-    };
-    let definitions = crate::core::bundled::locate_definitions_root();
-    let read = |path: &str, extension: &str, group: &[u8; 4]| {
-        let file = root.join(format!("{}.{extension}", path.replace('\\', "/")));
-        crate::core::source::read_tag_at_path(
-            &file,
-            Some(crate::core::game::GameId::Halo2),
-            Some(&definitions),
-            u32::from_be_bytes(*group),
-        )
-        .ok()
     };
     let shader = read(
         "objects\\characters\\jackal\\shaders\\jackal_legs",
@@ -282,7 +239,7 @@ fn jackal_legs_diffuse_reads_its_light_albedo() {
     )
     .unwrap();
     let layer = |layer: Dx9Layer| {
-        resolve_h2_layer_passes(&shader, read, layer.tag_name(), layer.implementation()).unwrap()
+        resolve_h2_layer_passes(&shader, &read, layer.tag_name(), layer.implementation()).unwrap()
     };
     assert!(layer(Dx9Layer::Texaccum).is_empty());
     let albedo = layer(Dx9Layer::LightAlbedo);
@@ -301,19 +258,8 @@ fn jackal_legs_diffuse_reads_its_light_albedo() {
 /// ignores the shader's input would leave the emblem on.
 #[test]
 fn a_player_emblem_is_off_without_a_player() {
-    let Some(root) = kit_root(GameId::Halo2) else {
+    let Some(read) = kit_read(GameId::Halo2) else {
         return;
-    };
-    let definitions = crate::core::bundled::locate_definitions_root();
-    let read = |path: &str, extension: &str, group: &[u8; 4]| {
-        let file = root.join(format!("{}.{extension}", path.replace('\\', "/")));
-        crate::core::source::read_tag_at_path(
-            &file,
-            Some(crate::core::game::GameId::Halo2),
-            Some(&definitions),
-            u32::from_be_bytes(*group),
-        )
-        .ok()
     };
     for path in [
         "objects\\characters\\masterchief\\shaders\\mc_emblem",
@@ -321,7 +267,7 @@ fn a_player_emblem_is_off_without_a_player() {
     ] {
         let shader = read(path, "shader", b"shad").unwrap();
         let passes =
-            resolve_h2_layer_passes(&shader, read, Dx9Layer::Overlay.tag_name(), 0).unwrap();
+            resolve_h2_layer_passes(&shader, &read, Dx9Layer::Overlay.tag_name(), 0).unwrap();
         let value = passes[0]
             .parameters
             .iter()
@@ -383,19 +329,8 @@ fn an_idle_ghost_is_not_boosting() {
 /// With `BLAM_TEST_H2EK`: the brute hair that drew untextured.
 #[test]
 fn brute_hair_resolves_from_the_kit() {
-    let Some(root) = kit_root(GameId::Halo2) else {
+    let (Some(root), Some(read)) = (kit_root(GameId::Halo2), kit_read(GameId::Halo2)) else {
         return;
-    };
-    let definitions = crate::core::bundled::locate_definitions_root();
-    let read = |path: &str, extension: &str, group: &[u8; 4]| {
-        let file = root.join(format!("{}.{extension}", path.replace('\\', "/")));
-        crate::core::source::read_tag_at_path(
-            &file,
-            Some(crate::core::game::GameId::Halo2),
-            Some(&definitions),
-            u32::from_be_bytes(*group),
-        )
-        .ok()
     };
     let shader = read(
         "objects\\characters\\brute\\shaders\\brute_hair",
@@ -404,7 +339,7 @@ fn brute_hair_resolves_from_the_kit() {
     )
     .unwrap();
     let passes =
-        resolve_h2_layer_passes(&shader, read, Dx9Layer::Transparent.tag_name(), 0).unwrap();
+        resolve_h2_layer_passes(&shader, &read, Dx9Layer::Transparent.tag_name(), 0).unwrap();
     assert_eq!(passes.len(), 1);
     let pass = &passes[0];
     let blend = pass.blend.unwrap();
