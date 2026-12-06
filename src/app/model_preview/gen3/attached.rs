@@ -1,5 +1,8 @@
 //! What the gen3 games' attached-feature readers share: the skeleton every
-//! one opens with, and the effect reads Halo 3, ODST and Reach make alike.
+//! one opens with, the effect reads Halo 3, ODST and Reach make alike, and
+//! the ones Halo 4 makes with them (light volumes) or with Reach (cheap
+//! emitters, antennas). What only one game reads, and the order each reads
+//! in, stays in that game's own `attached` reader.
 
 use crate::app::model_preview::cloth::ClothGame;
 use crate::app::model_preview::load::LoadCx;
@@ -58,6 +61,50 @@ pub(in crate::app::model_preview) fn read_gen3_particles_and_strips<
         .strips
         .extend(named(strips, name).map(Arc::new));
     preview.gen3.strips.extend(carried);
+}
+
+/// An object's light volumes, read alike by Halo 3, ODST, Reach and Halo 4.
+pub(in crate::app::model_preview) fn read_gen3_light_volumes<
+    F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
+>(
+    cx: &LoadCx<'_, F>,
+    preview: &mut RenderModelPreview,
+) {
+    let LoadCx { reader, object, owner, markers, frame, .. } = *cx;
+    let volumes =
+        super::effects::light_volumes::read_h3_light_volumes(reader, object, owner, markers, frame);
+    preview.gen3.light_volumes.extend(cx.named(volumes));
+}
+
+/// An object's cheap particle emitters, by Reach's definitions, which
+/// Halo 4 shares.
+pub(in crate::app::model_preview) fn read_reach_cheap_emitters<
+    F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
+>(
+    cx: &LoadCx<'_, F>,
+    preview: &mut RenderModelPreview,
+) {
+    let LoadCx { reader, object, owner, markers, frame, .. } = *cx;
+    let cheap = crate::app::model_preview::particles::cheap::read_reach_cheap_emitters(
+        reader, object, owner, markers, frame,
+    );
+    preview.gen3.cheap_emitters.extend(cx.named(cheap));
+}
+
+/// An object's antennas, by Reach's definitions, which Halo 4 shares
+/// (`docs/h4-preview-research/objects.md` §3.10).
+pub(in crate::app::model_preview) fn read_reach_antennas<
+    F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
+>(
+    cx: &LoadCx<'_, F>,
+    preview: &mut RenderModelPreview,
+) {
+    let LoadCx { reader, object, markers, frame, name, .. } = *cx;
+    preview
+        .antennas
+        .extend(crate::app::model_preview::reach::antennas::read_reach_antennas(
+            reader, object, markers, frame, name,
+        ));
 }
 
 /// An attached object's screen effects, and the materials their shaders

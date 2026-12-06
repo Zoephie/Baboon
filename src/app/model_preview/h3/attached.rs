@@ -3,11 +3,10 @@
 
 use crate::app::model_preview::cloth::ClothGame;
 use crate::app::model_preview::gen3::attached::{
-    cloth_alone, read_gen3_particles_and_strips, read_gen3_screen_effects,
+    cloth_alone, read_gen3_light_volumes, read_gen3_particles_and_strips, read_gen3_screen_effects,
 };
 use crate::app::model_preview::load::LoadCx;
 use crate::app::model_preview::data::{RenderModelPreview, RenderModelPreviewMarker};
-use crate::app::model_preview::common::attached::named;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use std::sync::Arc;
 
@@ -55,10 +54,7 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
     let lights = crate::app::model_preview::h3::lights::read_h3_lights(reader, object, owner, markers, frame);
     let flares =
         crate::app::model_preview::gen3::effects::flares::read_h3_flares(reader, object, owner, markers, frame);
-    let volumes = crate::app::model_preview::gen3::effects::light_volumes::read_h3_light_volumes(
-        reader, object, owner, markers, frame,
-    );
-    preview.gen3.light_volumes.extend(named(volumes, name));
+    read_gen3_light_volumes(cx, preview);
     read_gen3_particles_and_strips(cx, preview);
     crate::app::model_preview::cloth::read_cloth(cx, preview, ClothGame::Halo3, [0.0; 3]);
     // `object_create_attachments` makes every object but a projectile its
@@ -88,8 +84,8 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
         preview.h3.vision =
             crate::app::model_preview::h3::vision::read_h3_vision_for_class(reader, class).map(Arc::new);
     }
-    let lights: Vec<_> = named(lights, name).collect();
-    preview.gen3.flares.extend(named(flares, name));
+    let lights: Vec<_> = cx.named(lights).collect();
+    preview.gen3.flares.extend(cx.named(flares));
     preview
         .gen3
         .flares

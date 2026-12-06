@@ -18,14 +18,7 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
 ) {
     let frame = own_marker_frame;
     let markers = preview.markers.clone();
-    let cx = crate::app::model_preview::load::LoadCx {
-        reader,
-        object: model_tag,
-        owner: 0,
-        markers: &markers,
-        frame: &frame,
-        name: None,
-    };
+    let cx = crate::app::model_preview::load::LoadCx::own(reader, model_tag, &markers, &frame);
     // Kept first: the shared reader turns VISR on with it, as do the
     // extension weapons and any later attachment, whose screen effects read
     // VISR with the object's class.
