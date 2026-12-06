@@ -354,6 +354,61 @@ fn rows_out_of_view_are_skipped_and_nothing_in_view_changes() {
     }
 }
 
+/// While Find filters the fields, rows out of view are still skipped, and
+/// what shows is what drawing every row shows, scrolled anywhere: the
+/// heights are measured under the filter applied.
+#[test]
+fn rows_out_of_view_are_skipped_while_find_filters() {
+    use crate::app::editor::{FIELD_ROWS_BUILT, ROW_CULLING_OFF};
+    let kit = LooseKit::new("row-culling-filter", "haloce_mcc");
+    kit.write_classic_ce("weapons\\b", "weapon");
+    let run = |culling: bool| {
+        ROW_CULLING_OFF.with(|off| off.set(!culling));
+        let mut h = Harness::new();
+        kit.install(&mut h.app);
+        kit.open(&mut h.app, "weapons\\b.weapon");
+        h.idle(8);
+        h.app.open_find();
+        h.idle(2);
+        // A letter most field names hold, so the filter leaves many rows.
+        h.frame(vec![egui::Event::Text("e".to_owned())]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while h.app.search.find.busy() || h.app.search.find.occurrences.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "Find never settled");
+            h.frame(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.app.search.find.filter_results = true;
+        h.idle(8);
+        let mut views = Vec::new();
+        let mut built = Vec::new();
+        for _ in 0..6 {
+            FIELD_ROWS_BUILT.with(|rows| rows.set(0));
+            h.frame(vec![pointer_at(PANE_POINT), wheel(-600.0)]);
+            h.idle(2);
+            FIELD_ROWS_BUILT.with(|rows| rows.set(0));
+            h.frame(Vec::new());
+            built.push(FIELD_ROWS_BUILT.with(std::cell::Cell::get));
+            let mut shown: Vec<String> = h
+                .painted_rects
+                .iter()
+                .filter(|(_, rect)| rect.top() > 200.0 && rect.bottom() < SCREEN.y * 0.8)
+                .map(|(text, rect)| format!("{text}@{:.0},{:.0}", rect.left(), rect.top()))
+                .collect();
+            shown.sort();
+            views.push(shown);
+        }
+        ROW_CULLING_OFF.with(|off| off.set(false));
+        (views, built)
+    };
+    let (culled, culled_built) = run(true);
+    let (all, all_built) = run(false);
+    assert_eq!(culled, all, "the same rows show at every scroll position");
+    for (culled, all) in culled_built.iter().zip(&all_built) {
+        assert!(culled * 2 < *all, "built {culled} rows of {all}");
+    }
+}
+
 /// A pasted reference is written `path.extension`, and in a Halo CE kit
 /// `.shader` is `shdr`: the paste must not take another game's `shader`.
 #[test]

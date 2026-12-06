@@ -913,6 +913,10 @@ pub(in crate::app) struct RowHeights {
     rows: HashMap<String, RowSpot>,
     /// Whether rows may be skipped on this pass.
     cull: bool,
+    /// Whether a row drawn on the pass before is drawn again whatever its
+    /// place: set while one of the pane's widgets holds focus (see
+    /// [`Self::keep_drawn_rows`]).
+    keep_drawn: bool,
     /// Counts passes, to tell rows visited this pass from older ones.
     pass: u64,
     /// Where the pane's content starts on screen this pass, once its scroll
@@ -979,6 +983,9 @@ pub(in crate::app) struct RowHeightsBasis {
     pub(in crate::app) pixels_per_point: f32,
     pub(in crate::app) expert_mode: bool,
     pub(in crate::app) filtering: bool,
+    /// Which Find filter is applied (its address while it lives), 0 for
+    /// none: a new query shows other rows, so the heights start over.
+    pub(in crate::app) filter: usize,
 }
 
 #[cfg(test)]
@@ -1004,6 +1011,7 @@ impl RowHeights {
             self.revision += 1;
         }
         self.cull = cull;
+        self.keep_drawn = false;
         self.pass += 1;
         self.origin = None;
         self.spare_paths.extend(self.enclosing.drain(..).map(|(path, _, _)| path));
@@ -1011,6 +1019,18 @@ impl RowHeights {
         if ROW_CULLING_OFF.with(std::cell::Cell::get) {
             self.cull = false;
         }
+    }
+
+    /// For this pass, draw again every row drawn on the pass before, while
+    /// still skipping the rows out of view that were skipped then.
+    ///
+    /// For a pane whose field or popup holds focus: the row holding it was
+    /// drawn when the focus began and so stays drawn however far it is
+    /// scrolled, and the edit survives, as when every row was drawn. Drawing
+    /// every row for it drew a whole weapon tag under the HUD message picker
+    /// (16,000 allocations a frame), though only a screenful shows.
+    pub(in crate::app) fn keep_drawn_rows(&mut self) {
+        self.keep_drawn = true;
     }
 
     /// Where the pane's scrolled content starts on screen this pass: row
@@ -1027,6 +1047,9 @@ impl RowHeights {
             return None;
         }
         let spot = self.rows.get(path)?;
+        if self.keep_drawn && spot.drawn + 1 >= self.pass {
+            return None;
+        }
         let (height, trailing_gap) = (spot.height, spot.trailing_gap);
         // A row that took no more than the spacing after it drew nothing
         // worth skipping, and can't be stood in for by an allocation.
@@ -1770,6 +1793,7 @@ mod tests {
             pixels_per_point: 1.0,
             expert_mode: false,
             filtering: false,
+            filter: 0,
         };
         let mut rows = RowHeights::default();
         // `a` open, holding `a/b`; `c` after it. The content starts at 100.
@@ -1810,6 +1834,63 @@ mod tests {
         rows.record("c", 20.0, 0.0);
         assert_eq!(rows.locate("a/b"), Some((10.0, 5.0)));
         assert_eq!(rows.revision, revision, "scrolling moves no row");
+    }
+
+    /// While the pane holds focus, a row drawn the pass before is drawn
+    /// again once it is out of view (the edit in it survives), and one
+    /// skipped the pass before stays skipped; without focus both are skipped.
+    #[test]
+    fn rows_drawn_before_stay_drawn_while_the_pane_holds_focus() {
+        let basis = RowHeightsBasis {
+            layout: crate::core::document::LayoutStamp { document: 1, revision: 1 },
+            width: 500.0,
+            pixels_per_point: 1.0,
+            expert_mode: false,
+            filtering: false,
+            filter: 0,
+        };
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+        // `near` in view at the top, `far` well below the 300-point view.
+        let measure = |rows: &mut RowHeights| {
+            rows.begin(basis, false);
+            rows.set_origin(0.0);
+            rows.enter("near", 0.0);
+            rows.record("near", 40.0, 0.0);
+            rows.enter("far", 2000.0);
+            rows.record("far", 40.0, 0.0);
+        };
+        // Asks whether each row is skipped with the content scrolled up by
+        // `scrolled`, so its rows start that far above the view's top.
+        let skipped = |rows: &mut RowHeights, keep: bool, scrolled: f32| -> (bool, bool) {
+            let mut answer = (false, false);
+            let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                rows.begin(basis, true);
+                if keep {
+                    rows.keep_drawn_rows();
+                }
+                ui.add_space(-scrolled);
+                answer.0 = rows.skip(ui, "near").is_some();
+                if !answer.0 {
+                    rows.enter("near", ui.cursor().min.y);
+                    rows.record("near", 40.0, 0.0);
+                }
+                ui.add_space(2000.0 - 40.0);
+                answer.1 = rows.skip(ui, "far").is_some();
+            });
+            answer
+        };
+        let mut rows = RowHeights::default();
+        measure(&mut rows);
+        // Every row was drawn by the measuring pass. Next, `near` in view is
+        // drawn and `far` skipped, focus or not.
+        assert_eq!(skipped(&mut rows, false, 0.0), (false, true));
+        // `far` was skipped, so it stays skipped with focus too.
+        assert_eq!(skipped(&mut rows, true, 0.0), (false, true));
+        // Scrolled `near` out of view: kept with focus, as drawn before...
+        assert_eq!(skipped(&mut rows, true, 500.0).0, false, "the focused row was culled");
+        // ...and skipped without it: the disagreeing case.
+        assert_eq!(skipped(&mut rows, false, 500.0).0, true);
     }
 
     #[test]

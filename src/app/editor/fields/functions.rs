@@ -1211,10 +1211,16 @@ mod tests {
             let mut frame = |events| {
                 time += 0.1;
                 let editing = ctx.memory(|memory| memory.focused().is_some());
-                edit.row_heights.as_deref_mut().unwrap().begin(RowHeightsBasis {
+                // As the pane does: rows already drawn stay drawn while a
+                // widget of its holds focus.
+                let heights = edit.row_heights.as_deref_mut().unwrap();
+                heights.begin(RowHeightsBasis {
                     layout: crate::core::document::LayoutStamp { document: 0, revision: 0 }, width: 1200.0, pixels_per_point: 1.0,
-                    expert_mode: false, filtering: false,
-                }, !editing);
+                    expert_mode: false, filtering: false, filter: 0,
+                }, true);
+                if editing {
+                    heights.keep_drawn_rows();
+                }
                 crate::app::run_ui_test(&ctx, egui::RawInput {
                     events, time: Some(time), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 600.0))),
                     ..Default::default()
