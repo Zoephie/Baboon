@@ -264,8 +264,7 @@ impl SimplifiedRow {
             driver: crate::app::test_support::HeadlessDriver::new()
                 .with_context(ctx)
                 .with_screen(Vec2::new(900.0, 300.0))
-                .with_time_step(1.0 / 60.0)
-                .focused(),
+                .with_time_step(1.0 / 60.0),
             classic: false,
             sinks: EditSinks::default(),
             text_box: egui::Rect::NOTHING,

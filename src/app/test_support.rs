@@ -27,13 +27,12 @@ pub(in crate::app) struct HeadlessDriver {
     screen: egui::Vec2,
     /// How far the clock moves a frame.
     time_step: f64,
-    /// Whether the window has focus, which a text box needs to take keys.
-    focused: bool,
 }
 
 impl HeadlessDriver {
     /// The default screen, a tenth of a second a frame (so two clicks a press
-    /// apart are not a double click), unfocused.
+    /// apart are not a double click), and the window focused, as egui's own
+    /// `RawInput` default has it: a text box takes no keys without focus.
     pub(in crate::app) fn new() -> Self {
         Self {
             ctx: egui::Context::default(),
@@ -43,7 +42,6 @@ impl HeadlessDriver {
             value_x: VALUE_X,
             screen: DEFAULT_SCREEN,
             time_step: 0.1,
-            focused: false,
         }
     }
 
@@ -66,13 +64,6 @@ impl HeadlessDriver {
         self
     }
 
-    /// Draw with the window focused.
-    pub(in crate::app) fn focused(mut self) -> Self {
-        self.focused = true;
-        self
-    }
-
-
     /// The clock the next frame will run at.
     pub(in crate::app) fn time(&self) -> f64 {
         self.time
@@ -90,7 +81,6 @@ impl HeadlessDriver {
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
                 time: Some(self.time),
-                focused: self.focused,
                 events,
                 ..Default::default()
             },
