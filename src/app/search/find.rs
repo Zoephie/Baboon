@@ -610,10 +610,10 @@ impl FindWalk<'_> {
             &field_plan.segment
         });
         // TODO(find-phantom-results): these schema entries can inflate the counter
-        // with matches that have no corresponding rendered widget. Audit inherited
-        // parent wrapper labels skipped by Foundation, advanced/internal fields
-        // hidden by the editor, and inline function structures rendered as one
-        // consolidated row.
+        // with matches that have no corresponding rendered widget. Audit
+        // advanced/internal fields hidden by the editor, and inline function
+        // structures rendered as one consolidated row (inherited parent wrapper
+        // labels are skipped below).
         // Plans come from `TagStruct::fields`, which skips explanation
         // fields: the only documentation Find sees is the injected docs.
         let label_kind = if field_plan.is_block {
@@ -626,7 +626,10 @@ impl FindWalk<'_> {
         } else {
             self.look_in.includes_field_names()
         };
-        if include_label && !resuming
+        // An inherited wrapper (`item`, `unit`...) draws no row of its own,
+        // only its fields inline: a match on its name had nowhere to land,
+        // and the jump to it never landed, keeping the pane's rows unculled.
+        if include_label && !resuming && !inherited_wrapper
             && field_plan.label_matches {
                 self.append(label_kind, &field_plan.label);
             }
@@ -2321,6 +2324,28 @@ mod tests {
             .expect("inherited nested label should be collected");
         assert_eq!(hit.field_path, expected);
         assert!(expected.starts_with("unit/object/ai properties#"));
+    }
+
+    /// An inheritance wrapper draws no row of its own, so its name is no
+    /// match: Find for "object" in a biped lists no `unit/object` label,
+    /// while the fields inside it whose names hold "object" still match (the
+    /// disagreeing case).
+    #[test]
+    fn an_inherited_wrapper_is_not_a_name_match() {
+        let tag = biped_with_one_inherited_ai_properties_element();
+        let occurrences = collect_find_occurrences(
+            FindSource { tag: &tag, tag_key: "test.biped", names: &TagNameIndex::default(), docs: None, labels: None },
+            &FindSearch { query: "object", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
+        );
+        assert!(
+            occurrences.iter().all(|hit| hit.field_path != "unit" && hit.field_path != "unit/object"),
+            "{:?}",
+            occurrences.iter().map(|hit| &hit.field_path).collect::<Vec<_>>()
+        );
+        assert!(
+            occurrences.iter().any(|hit| hit.field_path.starts_with("unit/object/")),
+            "a field inside the wrapper still matches"
+        );
     }
 
     #[test]
