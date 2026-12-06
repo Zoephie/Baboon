@@ -48,6 +48,9 @@ impl Baboon {
                     processed,
                     total,
                 } => self.handle_find_all_progress(stamp, request_id, processed, total),
+                WorkerMessage::FindRunFinished { kit, id, key, occurrences, capped } => {
+                    self.handle_find_run_finished(kit, id, &key, occurrences, capped)
+                }
                 WorkerMessage::FindAllFinished {
                     stamp,
                     request_id,

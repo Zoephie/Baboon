@@ -660,6 +660,15 @@ pub(in crate::app) enum WorkerMessage {
         total: usize,
     },
     /// Exact closed-document occurrences from an all-tag Find scan.
+    /// The worker half of a Find run over open documents, by the run's
+    /// hand-off id and results key.
+    FindRunFinished {
+        kit: KitId,
+        id: u64,
+        key: crate::app::search::FindResultsKey,
+        occurrences: Vec<FindOccurrence>,
+        capped: bool,
+    },
     FindAllFinished {
         stamp: KitStamp,
         request_id: u64,

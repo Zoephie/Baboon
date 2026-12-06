@@ -1796,10 +1796,15 @@ mod tests {
         app.run_replace_find(&ctx);
         assert!(app.search.find.replace_run.is_none(), "nothing captured in the press's frame");
         assert!(app.search.find.busy(), "the search goes on over the next frames");
+        // The walk outgrew its first slice, so the rest runs on a worker
+        // whose answer arrives through the worker channel.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut frames = 0;
         while app.search.find.replace_pending.is_some() {
             frames += 1;
-            assert!(frames < 5_000, "the search moves forward");
+            assert!(std::time::Instant::now() < deadline, "the search moves forward");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.process_worker_messages(&ctx);
             app.refresh_find(&ctx);
         }
 

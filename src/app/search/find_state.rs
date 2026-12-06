@@ -368,8 +368,10 @@ pub(in crate::app) struct FindRecent {
 }
 
 /// A search over open documents (Current Tag, Open Tags, the open half of
-/// All Tags, or a Replace pass), walked a slice each frame so that a large tag
-/// never holds up a frame for the whole of it.
+/// All Tags, or a Replace pass). Its first slice is walked in the frame that
+/// starts it, so a small tag answers at once; a walk that outgrows it goes on
+/// on a worker over the documents shared (see [`FindRunWorker`]), so a large
+/// tag never holds up a frame.
 pub(in crate::app) struct FindRun {
     /// The results key it is for: a different one starts a new search.
     pub(in crate::app) key: FindResultsKey,
@@ -387,6 +389,28 @@ pub(in crate::app) struct FindRun {
     /// Frames it has walked in.
     pub(in crate::app) slices: usize,
     pub(in crate::app) occurrences: Vec<FindOccurrence>,
+    /// Set once the walk outgrew its first frame's slice: the rest runs on
+    /// a worker over the documents shared, and this waits for its answer.
+    pub(in crate::app) worker: Option<FindRunWorker>,
+}
+
+/// The worker half of a [`FindRun`]: which hand-off it is (an answer from
+/// an earlier run with the same key is not this one's), its answer once in,
+/// and the flag that stops it when the run is dropped, so the worker lets go
+/// of the documents it shares instead of walking on for nobody.
+pub(in crate::app) struct FindRunWorker {
+    pub(in crate::app) id: u64,
+    pub(in crate::app) done: Option<(Vec<FindOccurrence>, bool)>,
+    pub(in crate::app) _cancel: FindRunCancel,
+}
+
+/// Raised when dropped; see [`FindRunWorker`].
+pub(in crate::app) struct FindRunCancel(pub(in crate::app) std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for FindRunCancel {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// The fields Find has matches in: tag key, then field path, then the
@@ -657,6 +681,7 @@ mod tests {
                 plans: Default::default(),
                 slices: 0,
                 occurrences: Vec::new(),
+                worker: None,
             }),
             slow_search: true,
             jump_on_results: true,

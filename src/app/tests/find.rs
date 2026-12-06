@@ -19,15 +19,18 @@ fn find_searches_a_large_tag_over_frames_and_reveals_the_first_match() {
     h.frame(vec![egui::Event::Text("0".to_owned())]);
     assert_eq!(h.app.search.find.query.text, "0");
     assert!(h.app.search.find.progress.run.is_some(), "still searching after the keystroke's frame");
+    assert!(
+        h.app.search.find.progress.run.as_ref().is_some_and(|run| run.worker.is_some()),
+        "the rest of the walk went to a worker"
+    );
     h.frame(Vec::new());
     assert!(h.painted.iter().any(|text| text == "Searching\u{2026}"), "{:?}", h.painted);
-    let mut frames = 0;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while h.app.search.find.busy() {
-        frames += 1;
-        assert!(frames < 5_000, "the search moves forward");
+        assert!(std::time::Instant::now() < deadline, "the search moves forward");
+        std::thread::sleep(Duration::from_millis(5));
         h.frame(Vec::new());
     }
-    assert!(frames > 10, "searched over many frames ({frames})");
     let first = h.app.search.find.occurrences.first().expect("matches").clone();
     assert_eq!(h.app.search.find.active, Some(0));
     let nav = h.app.references.field_nav.as_ref().expect("the first match is revealed");

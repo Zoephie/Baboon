@@ -1192,6 +1192,7 @@ impl Baboon {
                 plans: FindPlanCache::new(),
                 slices: 0,
                 occurrences: Vec::new(),
+                worker: None,
             });
         }
         let Some(mut run) = self.search.find.progress.run.take() else {
@@ -1201,6 +1202,16 @@ impl Baboon {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(run.start_at - now));
             self.search.find.progress.run = Some(run);
             return false;
+        }
+        if let Some(worker) = run.worker.as_mut() {
+            // Its answer wakes the UI when it comes.
+            let Some((occurrences, capped)) = worker.done.take() else {
+                self.search.find.progress.run = Some(run);
+                return false;
+            };
+            run.occurrences = occurrences;
+            self.finish_find_run(run, capped);
+            return true;
         }
         let deadline = std::time::Instant::now() + self.search.find.slice();
         run.slices += 1;
@@ -1246,8 +1257,9 @@ impl Baboon {
                 break;
             }
             if !finished {
-                self.search.find.progress.run = Some(run);
-                ctx.request_repaint();
+                // Too large for a frame: the rest goes to a worker, over the
+                // documents shared, and this frame goes on.
+                self.hand_find_run_to_worker(ctx, run, &groups, labels.definitions_root.map(std::path::Path::to_path_buf), labels.game);
                 return false;
             }
             run.tag += 1;
@@ -1255,12 +1267,134 @@ impl Baboon {
             // A plan is for one tag's definitions.
             run.plans.clear();
         }
-        self.search.find.progress.slow_search = run.slices > 1;
+        self.finish_find_run(run, capped);
+        true
+    }
+
+    /// Put a finished run's matches up as Find's results and remember them.
+    fn finish_find_run(&mut self, run: FindRun, capped: bool) {
+        // A search that needed more than one frame's slice, here or on a
+        // worker, waits for a pause in typing next time.
+        self.search.find.progress.slow_search = run.slices > 1 || run.worker.is_some();
         let occurrences = std::sync::Arc::new(run.occurrences);
         remember_find_results(&mut self.search.find, &run.key, &occurrences, !capped);
         self.search.find.occurrences.set(Some(self.model.active_kit_id()), occurrences);
         self.search.find.progress.capped = capped;
-        true
+    }
+
+    /// Walk the rest of `run` on a worker: each tag still to search goes as
+    /// its document shared with the stamp it had (part of the run's key, so
+    /// an edit meanwhile makes a new run and drops this one's answer), its
+    /// documentation, and where the walk stood. The worker stops when the run
+    /// is dropped, letting go of the documents.
+    fn hand_find_run_to_worker(
+        &mut self,
+        ctx: &egui::Context,
+        mut run: FindRun,
+        groups: &GroupHierarchy,
+        label_root: Option<std::path::PathBuf>,
+        label_game: Option<crate::core::game::GameId>,
+    ) {
+        let mut tags = Vec::new();
+        for tag_key in run.tags.iter().skip(run.tag) {
+            let entry = self
+                .model
+                .entry_for_key(tag_key)
+                .cloned()
+                .filter(|entry| supports_field_search(entry, groups));
+            let shared = match entry {
+                Some(entry) => {
+                    let docs = self.def_docs_for_entry(self.model.active, &entry);
+                    self.model.kits[self.model.active].parsed_tags.get(tag_key).map(|doc| (doc.share().0, docs))
+                }
+                None => None,
+            };
+            tags.push((tag_key.clone(), shared));
+        }
+        static NEXT_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT_RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = std::sync::Arc::clone(&cancel);
+        let names = self.model.names().clone();
+        let query = self.search.find.query.text.clone();
+        let look_in = self.search.find.query.look_in;
+        let match_case = self.search.find.query.match_case;
+        let whole_word = self.search.find.query.whole_word;
+        let expert_mode = self.model.prefs.expert_mode;
+        let limit = run.limit;
+        let mut cursor = std::mem::take(&mut run.cursor);
+        let mut occurrences = std::mem::take(&mut run.occurrences);
+        let kit = self.model.active_kit_id();
+        let (key, panic_key) = (run.key.clone(), run.key.clone());
+        run.tags = Vec::new();
+        run.plans.clear();
+        run.worker = Some(FindRunWorker { id, done: None, _cancel: FindRunCancel(cancel) });
+        self.search.find.progress.run = Some(run);
+        spawn_worker(
+            &self.tx,
+            ctx,
+            move || {
+                let search = FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit };
+                let labels = FindLabels { definitions_root: label_root.as_deref(), game: label_game };
+                let mut plans = FindPlanCache::new();
+                let mut capped = false;
+                'tags: for (tag_key, shared) in tags {
+                    if let Some((tag, docs)) = shared {
+                        loop {
+                            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                break 'tags;
+                            }
+                            // In slices, so a dropped run stops within one.
+                            let finished = collect_find_occurrences_slice(
+                                FindSource { tag: &tag, tag_key: &tag_key, names: &names, docs: docs.as_deref(), labels: Some(labels) },
+                                &search,
+                                &mut cursor,
+                                &mut plans,
+                                Some(std::time::Instant::now() + FIND_SLICE),
+                                &mut occurrences,
+                            );
+                            if let Some(limit) = limit.filter(|&limit| occurrences.len() > limit) {
+                                capped = true;
+                                occurrences.truncate(limit);
+                                break 'tags;
+                            }
+                            if finished {
+                                break;
+                            }
+                        }
+                    }
+                    cursor = FindCursor::default();
+                    plans.clear();
+                }
+                WorkerMessage::FindRunFinished { kit, id, key, occurrences, capped }
+            },
+            move |_| WorkerMessage::FindRunFinished { kit, id, key: panic_key, occurrences: Vec::new(), capped: false },
+        );
+    }
+
+    /// Applies `WorkerMessage::FindRunFinished`: the worker half of a run
+    /// over open documents answered. Kept only by the run it was handed off
+    /// from, still waiting in the same kit.
+    pub(in crate::app) fn handle_find_run_finished(
+        &mut self,
+        kit: KitId,
+        id: u64,
+        key: &FindResultsKey,
+        occurrences: Vec<FindOccurrence>,
+        capped: bool,
+    ) -> bool {
+        if kit != self.model.active_kit_id() {
+            return true;
+        }
+        let Some(worker) = self.search.find.progress.run.as_mut()
+            .filter(|run| run.key == *key)
+            .and_then(|run| run.worker.as_mut())
+            .filter(|worker| worker.id == id)
+        else {
+            return true;
+        };
+        worker.done = Some((occurrences, capped));
+        false
     }
 
     /// Everything Find's results depend on, or `None` while they cannot be
