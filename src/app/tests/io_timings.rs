@@ -164,6 +164,10 @@ fn io_timings_halo3() {
         rows.time("find_paks_dir (WP11-a-S3-01)", label, &path.display().to_string(), |found: &Option<PathBuf>| Some(found.is_some() as usize), || {
             crate::core::source::find_paks_dir(path)
         });
+        // What Load Folder asks now: a folder in a kit is not searched.
+        rows.time("paks_dir_for_folder (Load Folder's probe; WP11-a-S3-01)", label, &path.display().to_string(), |found: &Option<PathBuf>| Some(found.is_some() as usize), || {
+            crate::app::kits::loading::paks_dir_for_folder(path, &[])
+        });
     }
 
     // WP11a-05: the first open of the kit's FMOD banks, as `ensure_banks` does

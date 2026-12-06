@@ -567,7 +567,7 @@ impl Baboon {
     pub(in crate::app) fn begin_load_folder_path(&mut self, path: PathBuf, ctx: egui::Context) {
         // A UE5 `Paks` directory (Halo: Campaign Evolved) is mounted as a
         // container set rather than walked as loose files.
-        if let Some(paks) = crate::core::source::find_paks_dir(&path) {
+        if let Some(paks) = paks_dir_for_folder(&path, &self.model.prefs.ek_folder_aliases) {
             // Remember the folder the user picked, not the container directory
             // found inside it — the same way a loose kit remembers its root
             // rather than the `tags/` subfolder it actually scans.
@@ -1331,6 +1331,18 @@ impl Baboon {
     }
 }
 
+/// The container directory a picked folder opens as, if it is one. A folder
+/// in an editing kit (told by the kit folder's name, as the loader tells its
+/// game) is a loose kit and holds no containers, so it is not searched: the
+/// search lists every directory four levels down, which took 31 ms on the
+/// H3EK root and 85 ms on its tags folder, on the UI thread, to find nothing.
+pub(in crate::app) fn paks_dir_for_folder(path: &Path, aliases: &[EkFolderAlias]) -> Option<PathBuf> {
+    if crate::core::source::editing_kit_named_in(path, aliases).is_some() {
+        return None;
+    }
+    crate::core::source::find_paks_dir(path)
+}
+
 /// Rebuild loaded folders from the worker's index snapshot, without re-reading
 /// tag headers on the UI thread. Folder listings still include empty directories.
 ///
@@ -1677,6 +1689,27 @@ mod tests {
             &ctx(),
         );
         assert!(app.model.kits[0].disk.missing_entry(&key).is_some(), "the held tag is marked missing");
+    }
+
+    /// A folder in an editing kit is never searched for containers, even
+    /// one holding a `Paks` folder of them; the same folder anywhere else
+    /// still opens as the container set it holds.
+    #[test]
+    fn a_folder_in_an_editing_kit_is_not_searched_for_containers() {
+        let root = std::env::temp_dir().join(format!("baboon-paks-in-kit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for parent in ["H3EK", "Elsewhere"] {
+            let paks = root.join(parent).join("mods").join("Paks");
+            std::fs::create_dir_all(&paks).unwrap();
+            std::fs::write(paks.join("pakchunk0-WinGDK.utoc"), b"").unwrap();
+        }
+        assert_eq!(paks_dir_for_folder(&root.join("H3EK"), &[]), None);
+        assert_eq!(paks_dir_for_folder(&root.join("H3EK").join("mods"), &[]), None, "a folder inside the kit");
+        assert_eq!(
+            paks_dir_for_folder(&root.join("Elsewhere"), &[]),
+            Some(root.join("Elsewhere").join("mods").join("Paks")),
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// On a case-sensitive volume, two folders differing only in letter case
