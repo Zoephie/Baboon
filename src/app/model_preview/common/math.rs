@@ -303,6 +303,17 @@ pub(in crate::app::model_preview) fn basis_apply(axes: &[[f32; 3]; 3], [x, y, z]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::model_preview::common::marker::MarkerFrame;
+
+    #[test]
+    fn the_inverse_of_a_rigid_transform_undoes_it() {
+        let matrix = matrix_of(MarkerFrame::TURNED_FOR_TEST.axes, [1.0, 2.0, 3.0]);
+        let round = matrix * rigid_inverse(&matrix);
+        let gap = minus(place_of(&round), place_of(&IDENTITY));
+        assert!(dot(gap, gap).sqrt() < 1e-6);
+        assert!((axis_of(&round, 0)[0] - 1.0).abs() < 1e-6);
+    }
+
 
     fn bits(a: [f32; 3]) -> [u32; 3] {
         a.map(f32::to_bits)

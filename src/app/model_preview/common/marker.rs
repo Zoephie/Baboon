@@ -18,6 +18,15 @@ impl MarkerFrame {
         node: 0,
     };
 
+    /// A quarter turn about up, set off along x, on node 3: a frame the
+    /// attaching tests can tell from the origin.
+    #[cfg(test)]
+    pub(in crate::app::model_preview) const TURNED_FOR_TEST: Self = Self {
+        axes: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        position: [2.0, 0.0, 0.0],
+        node: 3,
+    };
+
     /// `object_get_marker_by_name`: no name, or none found, is the origin.
     pub(in crate::app::model_preview) fn find(preview: &RenderModelPreview, name: &str) -> Self {
         preview
@@ -94,4 +103,47 @@ pub(in crate::app::model_preview) fn own_marker_frame(
         node: marker.node_index,
     };
     (place, marker.node_index.max(0) as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{RenderModelPreview, RenderModelPreviewMarker};
+    use super::{MarkerFrame, attach_point, attach_vector};
+
+    #[test]
+    fn a_grip_lands_on_the_hand_with_its_axes() {
+        let child = MarkerFrame {
+            position: [0.0, 0.0, 1.0],
+            ..MarkerFrame::ORIGIN
+        };
+        assert_eq!(
+            attach_point(&MarkerFrame::TURNED_FOR_TEST, &child, [0.0, 0.0, 1.0]),
+            [2.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            attach_point(&MarkerFrame::TURNED_FOR_TEST, &child, [1.0, 0.0, 1.0]),
+            [2.0, 1.0, 0.0]
+        );
+        assert_eq!(
+            attach_vector(&MarkerFrame::TURNED_FOR_TEST, &child, [1.0, 0.0, 0.0]),
+            [0.0, 1.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn no_marker_name_is_the_origin() {
+        let mut preview = RenderModelPreview::default();
+        preview.markers.push(RenderModelPreviewMarker {
+            name: "Gun".to_owned(),
+            node_index: 2,
+            position: [1.0, 2.0, 3.0],
+            scale: 1.0,
+            axes: MarkerFrame::ORIGIN.axes,
+            only_under: None,
+        });
+        assert_eq!(MarkerFrame::find(&preview, ""), MarkerFrame::ORIGIN);
+        assert_eq!(MarkerFrame::find(&preview, "missing"), MarkerFrame::ORIGIN);
+        assert_eq!(MarkerFrame::find(&preview, "gun").node, 2);
+    }
+
 }

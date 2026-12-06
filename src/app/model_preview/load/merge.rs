@@ -245,3 +245,46 @@ pub(in crate::app::model_preview) fn merge_attached(
         preview.regions.push(region);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{
+        RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex,
+    };
+    use super::*;
+
+    #[test]
+    fn a_merged_model_keeps_its_own_indices_materials_and_owner() {
+        let mut preview = RenderModelPreview {
+            vertices: vec![RenderModelPreviewVertex::default(); 3],
+            indices: vec![0, 1, 2],
+            materials: vec![RenderModelPreviewMaterial::default()],
+            ..Default::default()
+        };
+        let other = RenderModelPreview {
+            vertices: vec![RenderModelPreviewVertex::default(); 3],
+            indices: vec![0, 2, 1],
+            materials: vec![RenderModelPreviewMaterial::default()],
+            regions: vec![RenderModelPreviewRegion {
+                name: "body".to_owned(),
+                permutations: Vec::new(),
+            }],
+            batches: vec![RenderModelPreviewBatch {
+                region_name: "body".to_owned(),
+                index_count: 3,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        merge_attached(&mut preview, other, MarkerFrame::TURNED_FOR_TEST, MarkerFrame::ORIGIN, 1, "gun", None);
+        assert_eq!(preview.indices, [0, 1, 2, 3, 5, 4]);
+        let batch = &preview.batches[0];
+        assert_eq!((batch.index_start, batch.material_index), (3, 1));
+        assert_eq!(batch.region_name, "gun: body");
+        assert_eq!(preview.regions[0].name, "gun: body");
+        assert_eq!(preview.materials[1].object, 1);
+        assert_eq!(preview.vertices[3].node_indices[0], 3.0);
+        assert_eq!(preview.vertices[3].node_weights, [1.0, 0.0, 0.0, 0.0]);
+    }
+
+}
