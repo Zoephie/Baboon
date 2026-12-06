@@ -103,7 +103,8 @@ pub(in crate::app) fn combo_popup_just_opened(ui: &Ui) -> bool {
 }
 
 /// [`combo_box_with_wheel_step`] stepping every notch: see [`dropdown_wheel_delta`]
-/// for why callers move to the step form.
+/// for why callers move to the step form. Only tests still call it.
+#[cfg_attr(not(test), allow(dead_code, reason = "only tests call it; N07 removes it with dropdown_wheel_delta"))]
 pub(in crate::app) fn combo_box_with_scroll<R>(
     ui: &mut Ui,
     combo: ValueComboBox,
