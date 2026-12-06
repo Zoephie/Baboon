@@ -81,7 +81,7 @@ pub(in crate::app::model_preview) fn read_h4_tracers(
         // the world's where the part asks, on the location's node.
         let placed = |location: &RenderModelPreviewMarker| {
             let (place, node) = frame(location);
-            let (place, _) = part.placed(place, node);
+            let (place, _, _) = part.placed(place, node);
             (part_frame(&place, offset, yaw, pitch), node)
         };
         for (start, end) in starts.iter().zip(ends) {
@@ -100,7 +100,9 @@ pub(in crate::app::model_preview) fn read_h4_tracers(
                 }
                 None => {
                     let (place, node) = frame(start);
-                    let (place, node) = part.placed(place, node);
+                    // Halo 4's markers carry no node bind (`own_marker_frame`),
+                    // so a world-oriented tracer's follow is the flag alone.
+                    let (place, node, _) = part.placed(place, node);
                     let place = part_frame(&place, offset, yaw, pitch);
                     let path = TracerPath::Trailing {
                         forward: place.axes[0],

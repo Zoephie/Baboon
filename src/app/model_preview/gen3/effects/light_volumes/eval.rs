@@ -5,7 +5,7 @@ use super::lod::lod_amount;
 use super::property::{Gen3VolumeInput, Gen3VolumeState};
 use super::{
     AntennaQuad, FunctionValues, Gen3Bitmap, Gen3Blend, Sampler, ViewFrame, attached, clamped_unit,
-    cross, length, posed_on,
+    cross, length,
 };
 
 /// What a volume's frame lays out before its profiles.
@@ -84,7 +84,7 @@ impl Gen3LightVolumeAt {
 
     /// Its sort position: `submit` hands the transparents its location.
     pub(crate) fn origin(&self, bones: Option<&[[f32; 4]]>) -> [f32; 3] {
-        posed_on(self.node, self.position, self.forward, bones).0
+        self.follow.place(self.node, self.position, bones)
     }
 
     pub(crate) fn sampler(&self) -> Option<Sampler> {
@@ -157,7 +157,7 @@ impl Gen3LightVolumeAt {
     ) -> Option<VolumeLayout> {
         let mut state = self.state(values, time, onset)?;
         let volume = &*self.definition;
-        let (origin, turned) = posed_on(self.node, self.position, self.forward, bones);
+        let (origin, direction) = self.follow.pose(self.node, self.position, self.forward, bones);
         if volume.own_terms {
             // `c_light_volume_gpu::render` (Reach: the 360's 0x826B80B8, MCC
             // sub_140887B70; Halo 4: MCC 0x1408ECFD0): by the eye's whole
@@ -173,11 +173,6 @@ impl Gen3LightVolumeAt {
         let length = volume.length.scalar(&state);
         let density = volume.density.scalar(&state);
         let (count, profiles, distance) = profile_layout(length, density);
-        let direction = if self.world_oriented {
-            self.forward
-        } else {
-            turned
-        };
         Some(VolumeLayout {
             state,
             origin,

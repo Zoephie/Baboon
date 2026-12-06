@@ -17,6 +17,7 @@ use super::{
 use crate::app::model_preview::common::random::{Random, lcg_step};
 use crate::app::model_preview::common::time::TICKS_PER_SECOND;
 use crate::app::model_preview::functions::object_value;
+use crate::app::model_preview::common::view::posed_on;
 use std::sync::Arc;
 
 /// The generators `initialize_particle` draws from: the system's stream
@@ -1463,20 +1464,12 @@ pub(super) fn location(
     system: &ParticleSystem,
     bones: Option<&[[f32; 4]]>,
 ) -> ([f32; 3], [[f32; 3]; 3]) {
-    let Some(rows) = bones.and_then(|bones| bones.get(system.node * 3..system.node * 3 + 3)) else {
-        return (system.position, system.axes);
-    };
-    let [x, y, z] = system.position;
-    let place = |row: &[f32; 4]| row[0] * x + row[1] * y + row[2] * z + row[3];
-    let turn = |[i, j, k]: [f32; 3]| -> [f32; 3] {
-        std::array::from_fn(|row| rows[row][0] * i + rows[row][1] * j + rows[row][2] * k)
-    };
-    let axes = if system.world_oriented {
-        system.axes
+    let axes = if system.follow.turns() {
+        system.axes.map(|axis| posed_on(system.node, [0.0; 3], axis, bones).1)
     } else {
-        system.axes.map(turn)
+        system.axes
     };
-    ([place(&rows[0]), place(&rows[1]), place(&rows[2])], axes)
+    (system.follow.place(system.node, system.position, bones), axes)
 }
 
 /// `c_particle_emitter::calc_matrix`: its direction turns the location, and its

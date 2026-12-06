@@ -10,7 +10,7 @@ use blam_tags::{TagFile, TagFunction, TagStruct};
 
 use super::super::super::common::fields::{elements, has_flag, has_flag_labelled};
 use super::super::super::common::named_function::tag_function_at;
-use super::super::super::common::view::{ViewFrame, posed_on};
+use super::super::super::common::view::{PartFollow, ViewFrame};
 use super::super::super::effects::{
     EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
 };
@@ -606,6 +606,8 @@ pub(crate) struct Gen3ScreenEffectAt {
     pub(crate) object: u8,
     node: usize,
     position: [f32; 3],
+    /// How its place follows the node ([`PartFollow`]).
+    follow: PartFollow,
     scale_by: String,
     times: Arc<EffectTimes>,
     event: usize,
@@ -684,12 +686,13 @@ pub(in crate::app::model_preview) fn read_h3_screen_effects(
         let (offset, yaw, pitch) = read_part_placement(part.part);
         for marker in &part.effect.locations(markers, &part.marker, &frame) {
             let (place, node) = frame(marker);
-            let (place, node) = part.placed(place, node);
+            let (place, node, follow) = part.placed(place, node);
             let place = part_frame(&place, offset, yaw, pitch);
             effects.push(Gen3ScreenEffectAt {
                 object: owner,
                 node,
                 position: place.position,
+                follow,
                 scale_by: part.effect.scale_by.clone(),
                 times: Arc::clone(&part.times),
                 event: part.event,
@@ -772,7 +775,7 @@ pub(crate) fn gen3_screen_settings<'a>(
         else {
             continue;
         };
-        let (place, _) = posed_on(effect.node, effect.position, [1.0, 0.0, 0.0], bones);
+        let place = effect.follow.place(effect.node, effect.position, bones);
         let to_effect: [f32; 3] = std::array::from_fn(|axis| place[axis] - view.eye[axis]);
         let distance = (0..3)
             .map(|axis| to_effect[axis] * to_effect[axis])
@@ -1229,6 +1232,7 @@ mod tests {
             object: 0,
             node: 0,
             position: [0.0; 3],
+            follow: PartFollow::Turned,
             scale_by: String::new(),
             times: Arc::new(EffectTimes::of_events(&[([0.0; 2], [10.0; 2])], true)),
             event: 0,

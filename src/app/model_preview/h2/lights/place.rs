@@ -222,7 +222,7 @@ pub(in crate::app::model_preview) fn read_h2_flares(
             let change_color = part.effect.change_color;
             for marker in part_markers(markers, &part.marker, part.effect.once) {
                 let (place, node) = frame(&marker);
-                let (place, node) = part.placed(place, node);
+                let (place, node, _) = part.placed(place, node);
                 found.flares.push(H2FlareAt {
                     object: owner,
                     node,
@@ -250,7 +250,7 @@ pub(in crate::app::model_preview) fn read_h2_flares(
             return;
         };
         let (place, node) = frame(&marker);
-        let (place, node) = part.placed(place, node);
+        let (place, node, _) = part.placed(place, node);
         let at = H2LightPlace {
             place,
             node,

@@ -6,6 +6,7 @@ use super::look::{ParticleLook, read_look};
 use super::rules::{ParticleRules, baked_lod, later_baked_lod, near_fade_range};
 use super::sim::{Synchronized, SystemSeeding, location, system_seed_from, system_stream};
 use crate::app::model_preview::common::random::Random;
+use crate::app::model_preview::common::view::PartFollow;
 use super::{
     EffectTimes, Gen3StripAt, MarkerFrame, OpenEffect, ViewFrame, attached, dot, elements,
     for_each_attached_effect, has_flag, has_flag_labelled, part_runs_by, read_carried_strips,
@@ -37,8 +38,9 @@ pub(crate) struct ParticleSystem {
     pub(super) attached: Vec<(ParticleTrigger, usize)>,
     /// Started by a particle, at the particle: nothing of its own runs it.
     pub(super) child: bool,
-    /// `use parent position but world orientation`: its axes do not turn.
-    pub(super) world_oriented: bool,
+    /// How it follows its node: `use parent position but world orientation`
+    /// keeps its axes still ([`PartFollow`]).
+    pub(super) follow: PartFollow,
     /// Contrails its particles start, each following the particle.
     pub(super) carried: Vec<Arc<Gen3StripAt>>,
     pub(super) hidden: bool,
@@ -229,7 +231,7 @@ impl ParticleSystem {
             emitters: parts.emitters,
             attached: Vec::new(),
             child: true,
-            world_oriented: false,
+            follow: PartFollow::Turned,
             carried: Vec::new(),
             hidden: parts.hidden,
             die_with_effect: parts.die_with_effect,
@@ -244,6 +246,28 @@ impl ParticleSystem {
 
     pub(crate) fn scale_names(&self) -> [&str; 2] {
         [&self.scale_by, &self.secondary_by]
+    }
+}
+
+/// Where a system of an effect that is, or is not, `use parent position but
+/// world orientation` stands at `place`, and how it follows the node. On a
+/// marker that carries its node's bind (a Reach object's own), laid out as
+/// `effect_get_part_to_world` (Reach 0x82ea9258) lays it, about the node's
+/// origin with no turn ([`MarkerFrame::unturned`]); without one (an attached
+/// object's, mapped rigidly onto the parent's node) at the marker, its axes
+/// the marker's, kept still.
+fn world_oriented_place(place: MarkerFrame, world_oriented: bool) -> (MarkerFrame, PartFollow) {
+    if !world_oriented {
+        return (place, PartFollow::Turned);
+    }
+    match place.unturned() {
+        Some((unturned, anchor)) => (
+            unturned,
+            PartFollow::World {
+                anchor: Some(anchor),
+            },
+        ),
+        None => (place, PartFollow::World { anchor: None }),
     }
 }
 
@@ -314,6 +338,7 @@ pub(in crate::app::model_preview) fn read_particles(
                     .then(|| Synchronized::of_effect(effect_seed));
                 for (location, marker) in placed.iter().enumerate() {
                     let (place, node) = frame(marker);
+                    let (own, follow) = world_oriented_place(place, world_oriented);
                     let parts = parts.clone();
                     // Each marker is one of the system's locations.
                     let (location_seed, seeding) = if streams {
@@ -336,11 +361,11 @@ pub(in crate::app::model_preview) fn read_particles(
                         secondary_by: object_effect.secondary_by.clone(),
                         attached: attached.clone(),
                         child: false,
-                        world_oriented,
+                        follow,
                         carried: carried.clone(),
                         ..ParticleSystem::placed(
                             parts,
-                            (&place, node, marker),
+                            (&own, node, marker),
                             owner,
                             (Arc::clone(times), at),
                             location_seed,
@@ -414,7 +439,7 @@ impl ParticleSystem {
             emitters,
             attached: Vec::new(),
             child: false,
-            world_oriented: false,
+            follow: PartFollow::Turned,
             carried: Vec::new(),
             hidden: false,
             die_with_effect: false,

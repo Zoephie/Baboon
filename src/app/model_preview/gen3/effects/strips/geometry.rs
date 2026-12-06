@@ -200,7 +200,7 @@ impl Gen3StripAt {
 
     /// Its sort position, as `submit` hands it over.
     pub(crate) fn origin(&self, bones: Option<&[[f32; 4]]>) -> [f32; 3] {
-        posed_on(self.node, self.position, self.forward, bones).0
+        self.follow.place(self.node, self.position, bones)
     }
 
     /// The states this frame, or none while its event is not running.
@@ -242,12 +242,7 @@ impl Gen3StripAt {
         let Some(mut state) = self.state(values, time, onset) else {
             return Vec::new();
         };
-        let (origin, turned) = posed_on(self.node, self.position, self.forward, bones);
-        let forward = if self.world_oriented {
-            self.forward
-        } else {
-            turned
-        };
+        let (origin, forward) = self.follow.pose(self.node, self.position, self.forward, bones);
         let uncapped = beam.length.scalar(&state);
         let reach = self
             .end

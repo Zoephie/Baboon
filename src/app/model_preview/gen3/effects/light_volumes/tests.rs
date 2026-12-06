@@ -195,7 +195,7 @@ pub(in crate::app::model_preview) fn at(definition: Gen3VolumeDefinition) -> Gen
         node: 0,
         position: [0.0; 3],
         forward: [1.0, 0.0, 0.0],
-        world_oriented: false,
+        follow: crate::app::model_preview::common::view::PartFollow::Turned,
         only_under: None,
         scale_by: String::new(),
         secondary_by: String::new(),

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use blam_tags::{TagFile, TagFunction, TagStruct};
 
 use super::super::super::common::fields::{elements, has_flag};
-use super::super::super::common::view::{ViewFrame, posed_part};
+use super::super::super::common::view::{PartFollow, ViewFrame};
 use super::super::super::effects::{
     EffectTimes, for_each_attached_part, part_frame, part_markers,
     read_part_placement,
@@ -134,9 +134,9 @@ pub(crate) struct Gen3FlareAt {
     flare: Arc<Gen3Flare>,
     /// A light's own flare: the light, whose state colors and scales it.
     light: Option<Arc<dyn FlareLight>>,
-    /// `use parent position but world orientation`: its forward does not
-    /// turn with the node, as its light's does not.
-    world_oriented: bool,
+    /// How it follows its node: `use parent position but world orientation`
+    /// keeps its forward still, as its light's is ([`PartFollow`]).
+    follow: PartFollow,
 }
 
 /// What an attached effect's part gives a flare it draws.
@@ -144,7 +144,6 @@ struct FlarePart {
     scale: Gen3EffectScale,
     times: Arc<EffectTimes>,
     event: usize,
-    world_oriented: bool,
 }
 
 /// A light with a flare of its own (`light_submit_lens_flares`), which its
@@ -301,13 +300,13 @@ pub(in crate::app::model_preview) fn read_h3_flares(
          scale_by: String,
          secondary_by: String,
          part: Option<FlarePart>,
-         placed: &dyn Fn(MarkerFrame, usize) -> (MarkerFrame, usize)| {
+         placed: &dyn Fn(MarkerFrame, usize) -> (MarkerFrame, usize, PartFollow)| {
             let Some(flare) = read_h3_flare(reader, path).map(Arc::new) else {
                 return;
             };
             for marker in &found {
                 let (place, node) = frame(marker);
-                let (place, node) = placed(place, node);
+                let (place, node, follow) = placed(place, node);
                 flares.push(Gen3FlareAt {
                     object: owner,
                     node,
@@ -322,7 +321,7 @@ pub(in crate::app::model_preview) fn read_h3_flares(
                     },
                     by_effect: part.as_ref().map(|part| part.scale),
                     event: part.as_ref().map(|part| (Arc::clone(&part.times), part.event)),
-                    world_oriented: part.as_ref().is_some_and(|part| part.world_oriented),
+                    follow,
                     flare: Arc::clone(&flare),
                     light: None,
                 });
@@ -345,7 +344,7 @@ pub(in crate::app::model_preview) fn read_h3_flares(
             scale_by,
             secondary_by,
             None,
-            &|place, node| (place, node),
+            &|place, node| (place, node, PartFollow::Turned),
         );
     }
     for_each_attached_part(reader, object, |part| {
@@ -356,14 +355,13 @@ pub(in crate::app::model_preview) fn read_h3_flares(
                 },
                 times: Arc::clone(&part.times),
                 event: part.event,
-                world_oriented: part.world_oriented,
             });
             // The part's own offset and turn, as every other part reader
             // places it (`effect_get_part_to_node`).
             let (offset, yaw, pitch) = read_part_placement(part.part);
             let placed = |place, node| {
-                let (place, node) = part.placed(place, node);
-                (part_frame(&place, offset, yaw, pitch), node)
+                let (place, node, follow) = part.placed(place, node);
+                (part_frame(&place, offset, yaw, pitch), node, follow)
             };
             let scale_by = part.effect.scale_by.clone();
             let found = part.effect.locations(markers, &part.marker, &frame);
@@ -423,7 +421,7 @@ pub(in crate::app::model_preview) fn light_flare(
         event: None,
         flare,
         light: Some(light),
-        world_oriented: at.world_oriented,
+        follow: PartFollow::of(at.world_oriented),
     }
 }
 
@@ -466,7 +464,7 @@ impl Gen3FlareAt {
     /// Where it is and which way it faces, posed: a world-oriented flare
     /// keeps its forward as its light does.
     fn posed(&self, bones: Option<&[[f32; 4]]>) -> ([f32; 3], [f32; 3]) {
-        posed_part(self.node, self.position, self.forward, bones, self.world_oriented)
+        self.follow.pose(self.node, self.position, self.forward, bones)
     }
 
     /// Whether it hangs on its object as an attachment of its own
@@ -1016,7 +1014,7 @@ mod tests {
             event: None,
             flare: Arc::new(flare),
             light: None,
-            world_oriented: false,
+            follow: PartFollow::Turned,
         }
     }
 

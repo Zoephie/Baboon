@@ -516,7 +516,7 @@ pub(in crate::app::model_preview) fn read_h3_lights(
         for marker in &part.effect.locations(markers, &part.marker, &frame) {
             let tag = tag.clone();
             let (place, node) = frame(marker);
-            let (place, node) = part.placed(place, node);
+            let (place, node, _) = part.placed(place, node);
             let place = part_frame(&place, offset, yaw, pitch);
             let by_effect = Some(Gen3EffectScale {
                 scaled: part.scaled,

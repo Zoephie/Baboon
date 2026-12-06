@@ -1307,6 +1307,49 @@ fn reach_decorators_cross_fade_between_levels() {
     assert!(differ(&near[0], &level_3) > 1_000, "the shown level swaps the model");
 }
 
+/// WP19-a-S4-03, with `BLAM_TEST_HREK` (owed, not yet run): a Reach
+/// `use parent position but world orientation` effect on the opened object's
+/// own marker draws, laid out about its node's bind origin. The drop shield's
+/// bubble attaches `drop_shield\fx\active` (world-oriented) under
+/// `shield_vitality`; its particles at `up` draw over the bubble once the
+/// event has run a while, and leaving them out changes the picture.
+/// `REACH_WORLD_FX_SHOT_DIR`: both pictures as PNGs, to look at. Of the
+/// kit's 26 world-oriented effects, this and the damage sphere's (a screen
+/// effect alone) are the only ones an object attaches at rest.
+#[test]
+fn a_reach_world_oriented_effect_draws_on_its_own_marker() {
+    let Some(reach) = super::kit::kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let shot = Shot {
+        model: "objects\\equipment\\drop_shield\\drop_shield_shield\\drop_shield_shield".to_owned(),
+        shaders: true,
+        lights: true,
+        yaw: 0.6,
+        pitch: 0.3,
+        kind: Some("equipment".to_owned()),
+    };
+    let on = |dropped: Vec<String>| ShotOptions {
+        time: 2.0,
+        forced: vec![("shield_vitality".to_owned(), 1.0), ("activation".to_owned(), 1.0)],
+        dropped,
+        ..ShotOptions::new(GameId::HaloReach)
+    };
+    let gl = Arc::new(headless_gl());
+    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
+    let with = render(&gl, &mut renderer, &reach, &shot, &on(Vec::new())).pixels;
+    let without = render(&gl, &mut renderer, &reach, &shot, &on(vec!["particles".to_owned()])).pixels;
+    if let Some(dir) = std::env::var_os("REACH_WORLD_FX_SHOT_DIR") {
+        for (name, image) in [("with_particles", &with), ("without_particles", &without)] {
+            save_shot_png(&std::path::Path::new(&dir).join(format!("drop_shield_{name}.png")), image);
+        }
+    }
+    let drawn = drawn_pixels(&with, shot_background(&on(Vec::new())));
+    assert!(drawn > 1_000, "the drop shield drew: {drawn}");
+    let particles = changed_pixels(&with, &without);
+    assert!(particles > 200, "its world-oriented particles drew: {particles}");
+}
+
 /// With `BLAM_TEST_H4EK`: Halo 4's juniper swaps levels with the fade on:
 /// up close its nearest whole either way, stood back another level.
 #[test]

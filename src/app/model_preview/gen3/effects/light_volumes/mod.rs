@@ -6,7 +6,7 @@
 
 use super::super::super::common::extension::Extension;
 use super::super::super::common::fields::{elements, has_flag};
-use super::super::super::common::view::{ViewFrame, posed_on};
+use super::super::super::common::view::{PartFollow, ViewFrame};
 use super::super::super::effects::{
     EffectTimes, for_each_attached_part, part_frame, read_part_placement,
 };

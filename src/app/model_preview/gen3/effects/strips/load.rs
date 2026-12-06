@@ -8,6 +8,7 @@ use super::{
 use crate::app::model_preview::particles::{EditableProperty, PropertyInput};
 use crate::app::model_preview::common::random::indexed_seeds;
 use crate::app::model_preview::effects::part_is_made;
+use crate::app::model_preview::common::view::PartFollow;
 use blam_tags::TagStruct;
 use std::sync::Arc;
 
@@ -443,8 +444,9 @@ pub(crate) struct Gen3StripAt {
     pub(super) node: usize,
     pub(super) position: [f32; 3],
     pub(super) forward: [f32; 3],
-    /// `use parent position but world orientation`: its forward does not turn.
-    pub(super) world_oriented: bool,
+    /// How it follows its node: `use parent position but world orientation`
+    /// keeps its forward still ([`PartFollow`]).
+    pub(super) follow: PartFollow,
     /// Started by a particle: it follows them, not a marker.
     pub(super) carried: bool,
     /// `secondary location (beams)`: where a beam runs to, instead of its length.
@@ -497,7 +499,7 @@ pub(in crate::app::model_preview) fn read_h3_strips(
             let (look, kind) = (Arc::new(look), Arc::new(kind));
             for marker in &part.effect.locations(markers, &part.marker, &frame) {
                 let (place, node) = frame(marker);
-                let (place, node) = part.placed(place, node);
+                let (place, node, follow) = part.placed(place, node);
                 let place = part_frame(&place, offset, yaw, pitch);
                 let end = part.secondary_marker.as_ref().and_then(|name| {
                     let ends = part.effect.locations(markers, name, &frame);
@@ -509,7 +511,7 @@ pub(in crate::app::model_preview) fn read_h3_strips(
                     node,
                     position: place.position,
                     forward: place.axes[0],
-                    world_oriented: part.world_oriented,
+                    follow,
                     carried: false,
                     end,
                     only_under: marker.only_under.clone(),
@@ -585,7 +587,7 @@ pub(in crate::app::model_preview) fn read_carried_strips(
                     node: 0,
                     position: [0.0; 3],
                     forward: [1.0, 0.0, 0.0],
-                    world_oriented: false,
+                    follow: PartFollow::Turned,
                     carried: true,
                     end: None,
                     only_under: None,

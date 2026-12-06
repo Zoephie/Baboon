@@ -1,6 +1,6 @@
 //! A Reach object's own features, read when it opens.
 
-use super::super::common::marker::own_marker_frame;
+use super::super::common::marker::own_marker_frame_on;
 use super::super::{RenderModelPreview, RenderModelPreviewMarker, TagReader};
 use blam_tags::TagFile;
 
@@ -22,7 +22,10 @@ pub(in crate::app::model_preview) fn read_reach_object_features(
             super::shadow::reach_shadow_caster(model_tag, model);
     }
     let (markers, center) = crate::app::model_preview::load::own_load_start(preview);
-    let frame = |marker: &RenderModelPreviewMarker| own_marker_frame(marker);
+    // Its own markers carry their nodes' binds, which a `use parent position
+    // but world orientation` effect part is laid out by (WP19-a-S4-03).
+    let nodes = preview.nodes.clone();
+    let frame = |marker: &RenderModelPreviewMarker| own_marker_frame_on(marker, &nodes);
     let cx = super::super::load::LoadCx {
         reader,
         object: model_tag,

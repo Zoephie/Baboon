@@ -1894,3 +1894,26 @@ fn a_material_system_hands_over_every_live_particle() {
     assert_eq!(emitters[0].to_world[3], [0.0; 3], "at the system's own place");
     assert!(field.live_emitters(0, &drawing_system(None), frame).is_empty());
 }
+
+/// WP19-a-S4-03: on a node turned a quarter about up and moved to x 5, a
+/// system follows the node's place and turn; a world-oriented one on an
+/// attached object's marker keeps its axes; one on a Reach object's own
+/// marker (anchored at its node's bind origin) also keeps its offset from
+/// where that origin goes.
+#[test]
+fn a_world_oriented_system_on_its_own_marker_moves_by_the_node_origin() {
+    use crate::app::model_preview::common::view::PartFollow;
+    let bones: [[f32; 4]; 3] = [[0.0, -1.0, 0.0, 5.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    let mut system = ParticleSystem::for_test(0, "", Vec::new());
+    system.position = [1.0, 2.0, 0.0];
+    let (place, axes) = super::sim::location(&system, Some(&bones));
+    assert_eq!((place, axes[0]), ([3.0, 1.0, 0.0], [0.0, 1.0, 0.0]));
+    system.follow = PartFollow::World { anchor: None };
+    let (place, axes) = super::sim::location(&system, Some(&bones));
+    assert_eq!((place, axes[0]), ([3.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    system.follow = PartFollow::World {
+        anchor: Some([1.0, 0.0, 0.0]),
+    };
+    let (place, axes) = super::sim::location(&system, Some(&bones));
+    assert_eq!((place, axes[0]), ([5.0, 3.0, 0.0], [1.0, 0.0, 0.0]));
+}

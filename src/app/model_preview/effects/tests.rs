@@ -8,6 +8,7 @@ fn location() -> MarkerFrame {
         axes: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
         position: [1.0, 2.0, 3.0],
         node: 4,
+        bind: None,
     }
 }
 
@@ -335,6 +336,7 @@ fn at_rest(marker: &RenderModelPreviewMarker) -> (MarkerFrame, usize) {
             axes: marker.axes,
             position: marker.position,
             node: marker.node_index,
+            bind: None,
         },
         0,
     )
@@ -396,6 +398,7 @@ fn a_vector_faces_the_worlds_way_on_a_turned_object() {
                 axes: marker.axes.map(turn),
                 position: turn(marker.position),
                 node: 0,
+                bind: None,
             },
             0,
         )

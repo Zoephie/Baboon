@@ -328,7 +328,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
         let placed = part_markers(markers, &part.marker, part.effect.once);
         for marker in placed.into_iter().take(if own_light { 1 } else { usize::MAX }) {
             let (place, node) = frame(&marker);
-            let (place, node) = part.placed(place, node);
+            let (place, node, _) = part.placed(place, node);
             found.push(H2LightVolume {
                 object: owner,
                 only_under: marker.only_under,

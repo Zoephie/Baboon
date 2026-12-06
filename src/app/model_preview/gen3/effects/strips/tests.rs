@@ -223,7 +223,7 @@ fn carried_strip() -> Arc<Gen3StripAt> {
         node: 0,
         position: [0.0; 3],
         forward: [1.0, 0.0, 0.0],
-        world_oriented: false,
+        follow: crate::app::model_preview::common::view::PartFollow::Turned,
         carried: true,
         end: None,
         only_under: None,

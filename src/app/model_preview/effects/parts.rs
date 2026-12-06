@@ -7,6 +7,7 @@ use super::times::{
     AIR, ANYWHERE, DISABLED, EffectTimes, ONLY_FIRST_PERSON, ONLY_NONVIOLENT, PART_SCALE,
 };
 use super::{MarkerFrame, elements, has_flag};
+use crate::app::model_preview::common::view::PartFollow;
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 use std::sync::Arc;
 
@@ -195,20 +196,39 @@ pub(in crate::app::model_preview) fn for_each_attached_part(
 }
 
 impl EffectPart<'_> {
-    /// Where a marker puts this part: its frame and the node it follows.
+    /// Where a marker puts this part: its frame, the node it follows and how
+    /// it follows it. A `use parent position but world orientation` part
+    /// whose marker carries its node's bind ([`MarkerFrame::unturned`], a
+    /// Reach object's own) is laid out as `effect_get_part_to_world` (Reach
+    /// 0x82ea9258) lays it: the node's origin with no turn, times the
+    /// location's node-local frame. One without (an attached object's
+    /// markers, mapped rigidly onto the parent's node) keeps the posed marker
+    /// place on world axes.
     pub(in crate::app::model_preview) fn placed(
         &self,
         place: MarkerFrame,
         node: usize,
-    ) -> (MarkerFrame, usize) {
-        let place = if self.world_oriented {
-            MarkerFrame {
-                axes: WORLD_AXES,
-                ..place
-            }
-        } else {
-            place
-        };
-        (place, if self.unattached { NO_NODE } else { node })
+    ) -> (MarkerFrame, usize, PartFollow) {
+        let node = if self.unattached { NO_NODE } else { node };
+        if !self.world_oriented {
+            return (place, node, PartFollow::Turned);
+        }
+        match place.unturned() {
+            Some((unturned, anchor)) => (
+                unturned,
+                node,
+                PartFollow::World {
+                    anchor: Some(anchor),
+                },
+            ),
+            None => (
+                MarkerFrame {
+                    axes: WORLD_AXES,
+                    ..place
+                },
+                node,
+                PartFollow::World { anchor: None },
+            ),
+        }
     }
 }

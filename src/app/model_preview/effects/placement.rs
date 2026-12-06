@@ -36,6 +36,7 @@ pub(in crate::app::model_preview) fn part_frame(
         axes: part_rotation(yaw, pitch).map(of_location),
         position: std::array::from_fn(|axis| location.position[axis] + moved[axis]),
         node: location.node,
+        bind: None,
     }
 }
 

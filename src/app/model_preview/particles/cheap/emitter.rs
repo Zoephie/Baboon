@@ -3,7 +3,7 @@
 use super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::super::rules::particle_game_time;
 use crate::app::model_preview::common::random::Random;
-use crate::app::model_preview::common::view::posed_part;
+use crate::app::model_preview::common::view::PartFollow;
 use super::library::{CheapLibrary, CheapTexels};
 use super::{
     ALPHA, CHEAP_PARTICLE_EMITTER, CORRELATE, DEFAULT_POSITION, DEFAULT_VELOCITY, EffectTimes,
@@ -489,9 +489,10 @@ pub(crate) struct CheapEmitterAt {
     pub(super) times: Arc<EffectTimes>,
     pub(super) event: usize,
     pub(super) definition: Arc<CheapEmitterDefinition>,
-    /// `use parent position but world orientation`: its forward and up do
-    /// not turn with the node, as the particle systems' do not.
-    pub(super) world_oriented: bool,
+    /// How it follows its node: `use parent position but world orientation`
+    /// keeps its forward and up still, as the particle systems' are, and on
+    /// a Reach object's own marker moves it by the node's origin alone.
+    pub(super) follow: PartFollow,
 }
 
 /// The cheap particle emitters an object's attached effects run, one at each
@@ -528,7 +529,7 @@ pub(in crate::app::model_preview) fn read_reach_cheap_emitters(
         let (offset, yaw, pitch) = read_part_placement(part.part);
         for marker in &part.effect.locations(markers, &part.marker, &frame) {
             let (place, node) = frame(marker);
-            let (place, node) = part.placed(place, node);
+            let (place, node, follow) = part.placed(place, node);
             let place = part_frame(&place, offset, yaw, pitch);
             emitters.push(CheapEmitterAt {
                 object: owner,
@@ -544,7 +545,7 @@ pub(in crate::app::model_preview) fn read_reach_cheap_emitters(
                 times: Arc::clone(&part.times),
                 event: part.event,
                 definition: Arc::clone(&definition),
-                world_oriented: part.world_oriented,
+                follow,
             });
         }
     });
@@ -596,9 +597,7 @@ impl CheapEmitterAt {
         let effect_b = object_value(values, &self.secondary_by);
         let scale = (if self.scaled { effect_a } else { 1.0 })
             * (if self.b_scaled { effect_b } else { 1.0 });
-        let posed = |direction| {
-            posed_part(self.node, self.position, direction, bones, self.world_oriented)
-        };
+        let posed = |direction| self.follow.pose(self.node, self.position, direction, bones);
         let (position, forward) = posed(self.forward);
         let (_, up) = posed(self.up);
         let scale = scale * lod_scale(self.definition.lod, manhattan(position, eye));

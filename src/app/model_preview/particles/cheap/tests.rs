@@ -5,6 +5,7 @@ use super::super::SimFrame;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 use std::sync::Arc;
+use crate::app::model_preview::common::view::PartFollow;
 
 fn texels(width: usize, height: usize, texels: Vec<[f32; 4]>) -> CheapTexels {
     CheapTexels {
@@ -92,7 +93,7 @@ fn emitter(definition: CheapEmitterDefinition, times: Arc<EffectTimes>) -> Cheap
         times,
         event: 0,
         definition: Arc::new(definition),
-        world_oriented: false,
+        follow: PartFollow::Turned,
     }
 }
 
@@ -652,13 +653,39 @@ fn a_world_oriented_emitter_does_not_turn_with_its_node() {
         .submission(None, Some(&bones), [0.0; 3], 0.5, 0.0)
         .unwrap();
     assert_eq!(turned.forward, [0.0, 1.0, 0.0]);
-    at.world_oriented = true;
+    at.follow = PartFollow::World { anchor: None };
     let kept = at
         .submission(None, Some(&bones), [0.0; 3], 0.5, 0.0)
         .unwrap();
     assert_eq!((kept.forward, kept.up), ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]));
     assert_eq!(kept.position, turned.position);
     assert_eq!(kept.position, [0.0, 0.0, 2.0]);
+}
+
+/// WP19-a-S4-03: on a Reach object's own marker, a world-oriented emitter
+/// set one along x from its node's bind origin at the object's origin is
+/// one along x from where the node's origin goes, not where the node's turn
+/// would carry the marker (0, 1, 2).
+#[test]
+fn an_anchored_world_oriented_emitter_moves_by_its_node_origin_alone() {
+    let bones: [[f32; 4]; 3] = [
+        [0.0, -1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 2.0],
+    ];
+    let mut at = emitter(
+        definition(library(vec![kind(0.0, 0.0, 0.0)], [0.0; 4])),
+        times(0.0, 1.0),
+    );
+    at.position = [1.0, 0.0, 0.0];
+    at.follow = PartFollow::World {
+        anchor: Some([0.0; 3]),
+    };
+    let anchored = at
+        .submission(None, Some(&bones), [0.0; 3], 0.5, 0.0)
+        .unwrap();
+    assert_eq!(anchored.position, [1.0, 0.0, 2.0]);
+    assert_eq!(anchored.forward, [1.0, 0.0, 0.0]);
 }
 
 /// The preview's steps read a tag's function values through the frame that owns them. They
@@ -1071,6 +1098,7 @@ fn kit_an_electrical_fire_reads_its_postprocessed_sparks() {
                 axes: marker.axes,
                 position: marker.position,
                 node: marker.node_index,
+                bind: None,
             },
             0,
         )
@@ -1150,6 +1178,7 @@ fn kit_space_junk_emits_from_its_up_vector() {
                 axes: marker.axes,
                 position: marker.position,
                 node: marker.node_index,
+                bind: None,
             },
             0,
         )

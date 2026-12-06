@@ -150,6 +150,12 @@ pub(in crate::app::model_preview) fn attached_marker_frame(
         axes: marker.axes.map(|axis| attach_vector(parent, child, axis)),
         position: attach_point(parent, child, marker.position),
         node: parent.node,
+        // In the game an attached object's node is its own, posed by the
+        // parent with its turn; the preview attaches it rigidly to the
+        // parent's node, which has no bind of the child's marker to lay a
+        // world-oriented effect part out by, so such a part keeps the posed
+        // marker place (WP19-a-S4-03, owner 2026-12-05).
+        bind: None,
     }
 }
 
