@@ -4,6 +4,7 @@ use super::super::{
     ModelErrorPoint, ModelErrorPrimitive, ModelErrorShape, ModelPreviewState, PreviewCamera,
     model_layer_visible,
 };
+use super::super::animation::skin_point;
 use super::screen::{
     draw_preview_hover_label, point_in_polygon, point_segment_distance, polygon_area_twice,
     polygon_edges, screen_edge_length,
@@ -282,32 +283,10 @@ fn animated_error_vector_end(
     animated_error_point(&end, skinning_rows)
 }
 
+/// Where `point` sits as posed: skinned as the vertex shader skins the face
+/// it reports ([`skin_point`]), so it stays on the drawn face.
 fn animated_error_point(point: &ModelErrorPoint, skinning_rows: Option<&[[f32; 4]]>) -> [f32; 3] {
-    let Some(rows) = skinning_rows else {
-        return point.position;
-    };
-    // As the vertex shader does: by the weights of the nodes that exist,
-    // over their sum.
-    let mut result = [0.0; 3];
-    let mut applied = 0.0;
-    for (&index, &weight) in point.node_indices.iter().zip(&point.node_weights) {
-        if index < 0 || weight <= 0.0 {
-            continue;
-        }
-        let start = index as usize * 3;
-        let Some(matrix) = rows.get(start..start + 3) else {
-            continue;
-        };
-        applied += weight;
-        let placed = crate::app::model_preview::common::math::transform_point(matrix, point.position);
-        for axis in 0..3 {
-            result[axis] += weight * placed[axis];
-        }
-    }
-    if applied <= f32::EPSILON {
-        return point.position;
-    }
-    result.map(|axis| axis / applied)
+    skin_point(point.position, point.node_indices.map(f32::from), point.node_weights, skinning_rows)
 }
 
 #[cfg(test)]
@@ -335,6 +314,31 @@ mod tests {
         assert!((along[0]).abs() < 1e-6 && (along[1] - 2.0).abs() < 1e-6, "{along:?}");
         let unposed = animated_error_vector_end(&point, [1.0, 0.0, 0.0], 2.0, None);
         assert_eq!(unposed, [3.0, 0.0, 0.0]);
+    }
+
+    /// An error point with a dangling influence (a NONE node index that
+    /// still carries weight) lands where the vertex shader puts a face vertex
+    /// with the same influences: node 0 for the NONE index, over the total
+    /// weight, so the point sits on the drawn face.
+    #[test]
+    fn an_error_point_sits_where_the_shader_puts_its_face() {
+        // Node 0 stays put; node 1 moves everything one unit along x.
+        let rows = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        let point = ModelErrorPoint {
+            position: [0.0; 3],
+            node_indices: [1, -1, -1, -1],
+            node_weights: [0.5, 0.5, 0.0, 0.0],
+        };
+        let face_vertex = skin_point([0.0; 3], [1.0, -1.0, -1.0, -1.0], [0.5, 0.5, 0.0, 0.0], Some(&rows));
+        assert_eq!(animated_error_point(&point, Some(&rows)), face_vertex);
+        assert_eq!(face_vertex, [0.5, 0.0, 0.0]);
     }
 
     #[test]

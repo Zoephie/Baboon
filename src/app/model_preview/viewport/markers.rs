@@ -18,11 +18,11 @@ pub(in crate::app::model_preview) fn animated_marker_transform(
     let Some(rows) = skinning_rows else {
         return (marker.position, marker.axes);
     };
-    if marker.node_index < 0 {
-        return (marker.position, marker.axes);
-    }
-    let start = marker.node_index as usize * 3;
-    let Some(matrix) = rows.get(start..start + 3) else {
+    // A marker with no node (NONE) stays where the tag put it.
+    let Some(matrix) = usize::try_from(marker.node_index)
+        .ok()
+        .and_then(|node| super::super::animation::node_rows(rows, node))
+    else {
         return (marker.position, marker.axes);
     };
     let transform_axis = |axis: [f32; 3]| {

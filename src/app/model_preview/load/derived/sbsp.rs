@@ -7,8 +7,9 @@ use super::super::super::{
 use super::super::errors::append_model_errors;
 use super::ass::ass_to_preview;
 use super::{
-    COLLISION_COLOR, COLLISION_REGION, Overflow, PORTAL_COLOR, append_jms_triangles,
-    empty_preview, ensure_preview_region, face_normal, finish_preview, point, push_derived_batch,
+    Overflow, PORTAL_COLOR, append_jms_collision_by_material, append_jms_triangles, empty_preview,
+    ensure_preview_region, face_normal, finish_preview, point, push_collision_surface_batches,
+    push_derived_batch,
 };
 use crate::app::model_preview::common::geometry::{part_indices, push_vertices, valid_triangles};
 use crate::app::model_preview::load::part_draws;
@@ -37,13 +38,7 @@ pub(in crate::app::model_preview) fn build_sbsp_preview(
             }
             if !render_only {
                 match JmsFile::from_scenario_structure_bsp_ce_collision(tag) {
-                    Ok(jms) => append_jms_triangles(
-                        &mut preview,
-                        &jms,
-                        COLLISION_REGION,
-                        Some(COLLISION_COLOR),
-                        false,
-                    ),
+                    Ok(jms) => append_jms_collision_by_material(&mut preview, &jms),
                     Err(error) => notes.push(format!("the collision BSP: {error}")),
                 }
             }
@@ -384,8 +379,12 @@ fn append_sbsp_portals(root: &TagStruct<'_>, preview: &mut RenderModelPreview) {
 /// The sealed-world collision BSP as a `collision` layer, walked straight off
 /// the winged-edge blocks. H3/ODST keep it in `collision bsp`; Reach-era
 /// tags moved it to `large collision bsp` — read whichever are present.
+/// A batch per collision material, named as the Halo CE path names them
+/// (`JmsFile::from_scenario_structure_bsp_ce_collision`): by the basename of
+/// the `collision materials` entry's render method; a surface whose index
+/// names no entry takes no name.
 fn append_sbsp_collision(root: &TagStruct<'_>, preview: &mut RenderModelPreview) {
-    let mut triples: Vec<([f32; 3], [f32; 3])> = Vec::new();
+    let mut by_material: std::collections::BTreeMap<i128, Vec<([f32; 3], [f32; 3])>> = Default::default();
     for name in ["collision bsp", "large collision bsp"] {
         let Some(block) = root
             .field_path(&format!(
@@ -396,19 +395,38 @@ fn append_sbsp_collision(root: &TagStruct<'_>, preview: &mut RenderModelPreview)
             continue;
         };
         for bsp in block.iter() {
-            append_collision_bsp_triangles(&bsp, &mut triples);
+            append_collision_bsp_triangles(&bsp, &mut by_material);
         }
     }
-    push_derived_batch(preview, COLLISION_REGION, Some(COLLISION_COLOR), &triples);
+    let materials = root.field_path("collision materials").and_then(|field| field.as_block());
+    let name_of = |material: i128| -> String {
+        usize::try_from(material)
+            .ok()
+            .and_then(|index| materials.as_ref()?.element(index))
+            .and_then(|entry| entry.read_tag_ref_path("render method"))
+            .map(|path| crate::core::tag_path::name(&path).to_owned())
+            .unwrap_or_default()
+    };
+    // Two entries can share a render method: one batch per name.
+    let mut by_surface: Vec<(String, Vec<([f32; 3], [f32; 3])>)> = Vec::new();
+    for (material, triples) in by_material {
+        let surface = name_of(material);
+        match by_surface.iter_mut().find(|(name, _)| *name == surface) {
+            Some((_, existing)) => existing.extend(triples),
+            None => by_surface.push((surface, triples)),
+        }
+    }
+    push_collision_surface_batches(preview, by_surface);
 }
 
 /// Walk one collision BSP's surfaces: each surface rings its edges (an edge
 /// belongs to two surfaces; which side it is on decides start-vs-end vertex
-/// and forward-vs-reverse continuation), then fan-triangulates the ring.
+/// and forward-vs-reverse continuation), then fan-triangulates the ring
+/// into the triangles of the surface's `material` (-1 for none).
 /// Returns how many surfaces closed their ring.
 pub(super) fn append_collision_bsp_triangles(
     bsp: &TagStruct<'_>,
-    triples: &mut Vec<([f32; 3], [f32; 3])>,
+    by_material: &mut std::collections::BTreeMap<i128, Vec<([f32; 3], [f32; 3])>>,
 ) -> usize {
     let (Some(surfaces), Some(edges), Some(vertices)) = (
         bsp.field_path("surfaces")
@@ -461,6 +479,7 @@ pub(super) fn append_collision_bsp_triangles(
             continue;
         };
         closed += 1;
+        let triples = by_material.entry(index(&surface, "material")).or_default();
         for k in 1..ring.len().saturating_sub(1) {
             let normal = face_normal(ring[0], ring[k], ring[k + 1]);
             triples.push((ring[0], normal));

@@ -37,9 +37,6 @@ pub(crate) struct PreviewAnimationPlayback {
     pub error: Option<String>,
     /// The one-shot guard on the list request for this load.
     pub requested_list: bool,
-    /// Case-insensitive substring filter for the animation picker; a graph
-    /// can list a thousand animations.
-    pub filter: String,
     /// The egui pass the clock last advanced in. Two panes showing the same
     /// tag share this state, and each advanced the clock, so playback ran at
     /// twice the speed.
@@ -64,7 +61,6 @@ impl Default for PreviewAnimationPlayback {
             decoding: None,
             error: None,
             requested_list: false,
-            filter: String::new(),
             advanced_in_pass: None,
             resume_on_decode: false,
         }
@@ -85,7 +81,6 @@ impl PreviewAnimationPlayback {
             time: self.time,
             pose: self.pose.clone(),
             error: self.error.clone(),
-            filter: self.filter.clone(),
             ..Self::default()
         }
     }

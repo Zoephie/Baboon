@@ -58,5 +58,6 @@ mod icon_cache;
 mod recoloured_icons;
 pub(in crate::app) use recoloured_icons::{forget_icon_images, forget_recoloured_icons};
 pub(in crate::app) mod search_field;
+pub(in crate::app) mod picker;
 pub(in crate::app) mod clipboard;
 pub(in crate::app) mod file_cache;

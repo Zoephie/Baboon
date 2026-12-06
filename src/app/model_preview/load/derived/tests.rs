@@ -81,11 +81,42 @@ fn a_collision_bsp_past_32767_edges_keeps_every_surface() {
         .unwrap()
         .len();
     assert!(edges > 32768, "{edges} edges");
-    let mut triples = Vec::new();
+    let mut by_material = std::collections::BTreeMap::new();
     // Counted ring by ring: a triangle total would let large rings hide
     // surfaces that were dropped.
-    let closed = append_collision_bsp_triangles(&bsp, &mut triples);
+    let closed = append_collision_bsp_triangles(&bsp, &mut by_material);
     assert_eq!(closed, surfaces, "surfaces whose ring closed");
+}
+
+/// With `BLAM_TEST_H3EK`: a native Halo 3 BSP's collision layer is a batch
+/// per collision material, each named by its render method, so Inspect names
+/// the material under the pointer, where one unnamed pink batch named none.
+#[test]
+fn a_bsps_collision_is_batched_by_its_collision_materials() {
+    let Some(root) = kit_root(GameId::Halo3) else {
+        return;
+    };
+    let path = std::path::Path::new(&root).join("levels/dlc/sidewinder/sidewinder.scenario_structure_bsp");
+    if !path.is_file() {
+        eprintln!("skipping: BLAM_TEST_H3EK has no {}", path.display());
+        return;
+    }
+    let tag = blam_tags::TagFile::read(&path).unwrap();
+    let preview = build_sbsp_preview(&tag, false, &mut Vec::new()).unwrap();
+    let collision: Vec<_> = preview.batches.iter().filter(|batch| batch.region_name == COLLISION_REGION).collect();
+    assert!(collision.len() > 1, "{} collision batches", collision.len());
+    let surfaces: std::collections::HashSet<&str> = collision
+        .iter()
+        .map(|batch| preview.materials[usize::from(batch.material_index)].surface.as_str())
+        .collect();
+    assert_eq!(surfaces.len(), collision.len(), "one batch per material name");
+    assert!(surfaces.iter().any(|surface| !surface.is_empty()), "named: {surfaces:?}");
+    for batch in &collision {
+        let surface = &preview.materials[usize::from(batch.material_index)].surface;
+        assert_eq!(batch.layer, ModelPreviewLayer::Collision);
+        assert_eq!(batch.flat_color, Some(collision_material_color(surface)));
+        assert!(!surface.contains('\\'), "a basename, not a path: {surface}");
+    }
 }
 
 /// Surface 0's ring: edge 0 leads to 1, 1 to 2, and 2 back to 1, so the walk
@@ -183,6 +214,43 @@ fn a_jms_collision_mesh_scales_down_and_recomputes_its_normals() {
     assert_eq!(preview.batches[0].region_name, COLLISION_REGION);
     assert_eq!(preview.batches[0].flat_color, Some(COLLISION_COLOR));
     assert_eq!(preview.regions.len(), 1, "the region doubles as the toggle");
+}
+
+/// A Halo CE structure BSP's collision JMS lands as a batch per collision
+/// material, each named and coloured by it, faces of one material together
+/// though they come apart; a face naming no material takes no name and
+/// collision's pink.
+#[test]
+fn a_ce_bsps_collision_is_batched_by_material() {
+    let material = |name: &str| JmsMaterial { name: name.to_owned(), material_name: String::new() };
+    let face = |material: i32, first: u32| JmsTriangle { material, v: [first, first + 1, first + 2], region: 0 };
+    let jms = JmsFile {
+        materials: vec![material("metal"), material("grass")],
+        vertices: (0..12).map(|index| jms_vertex(index as f32 * 100.0, (index % 3) as f32 * 100.0, 0.0)).collect(),
+        triangles: vec![face(0, 0), face(1, 3), face(0, 6), face(-1, 9)],
+        ..Default::default()
+    };
+    let mut preview = empty_preview();
+    append_jms_collision_by_material(&mut preview, &jms);
+    let batches: Vec<(&str, u32, Option<[u8; 3]>)> = preview
+        .batches
+        .iter()
+        .map(|batch| {
+            let surface = preview.materials[usize::from(batch.material_index)].surface.as_str();
+            (surface, batch.index_count, batch.flat_color)
+        })
+        .collect();
+    assert_eq!(
+        batches,
+        [
+            ("metal", 6, Some(collision_material_color("metal"))),
+            ("grass", 3, Some(collision_material_color("grass"))),
+            ("", 3, Some(COLLISION_COLOR)),
+        ]
+    );
+    assert!(preview.batches.iter().all(|batch| batch.region_name == COLLISION_REGION
+        && batch.layer == ModelPreviewLayer::Collision));
+    assert_eq!(preview.regions.len(), 1, "one toggle for the layer");
 }
 
 #[test]
