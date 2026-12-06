@@ -885,7 +885,7 @@ mod tests {
             vec![CacheImportTarget {
                 kit: target,
                 label: "H3EK".to_owned(),
-                game: game.unwrap(),
+                game: GameId::Halo3,
                 tags_root: PathBuf::from("/ek/H3EK/tags"),
             }],
             // The cache is the destination's game, so the same-profile path.

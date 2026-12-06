@@ -1069,7 +1069,15 @@ pub(in crate::app::model_preview) fn read_opened_tag(
     if let Some(OpenedTag { tag, clean }) = opened {
         let current = match (clean, &entry.location) {
             (None, _) => true,
-            (Some(disk), TagEntryLocation::LooseFile(path)) => disk.check(path) == DiskCheck::Same,
+            (Some(disk), TagEntryLocation::LooseFile(path)) => {
+                let same = disk.check(path) == DiskCheck::Same;
+                // A clean document stands in for its file, so the work is
+                // noted as read from it, as reading the file would note it.
+                if same {
+                    crate::core::source::reads::note_read(path);
+                }
+                same
+            }
             (Some(_), _) => false,
         };
         if current {

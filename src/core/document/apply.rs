@@ -1805,7 +1805,8 @@ mod tests {
     #[test]
     fn block_flags_follow_their_elements() {
         let mut tag = test_tag();
-        add_basic_elements(&mut tag, 4);
+        // Three, so the insert stays within the block's limit of 4.
+        add_basic_elements(&mut tag, 3);
         let op = |tag: &mut TagFile, kind| {
             apply_one_block_op(tag, &BlockOp { path: "basic block".to_owned(), kind }).unwrap();
         };
@@ -1820,7 +1821,7 @@ mod tests {
         assert_eq!(test_flags(&tag), [0b0010; 3], "a deleted element's bit is cleared, later bits shift down");
         op(&mut tag, BlockOpKind::Duplicate(0));
         assert_eq!(test_flags(&tag), [0b0100; 3], "a duplicate is not flagged, later bits shift up");
-        op(&mut tag, BlockOpKind::Reorder { order: vec![2, 0, 1, 3] });
+        op(&mut tag, BlockOpKind::Reorder { order: vec![2, 0, 1] });
         assert_eq!(test_flags(&tag), [0b0001; 3], "a reorder carries each bit with its element");
         op(&mut tag, BlockOpKind::DeleteAll);
         assert_eq!(test_flags(&tag), [0; 3], "deleting every element clears every bit");

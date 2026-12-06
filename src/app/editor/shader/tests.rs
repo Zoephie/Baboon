@@ -1588,10 +1588,12 @@ fn a_bitmap_parameter_is_overridden_and_expands() {
     assert_eq!(grid.parameters()[0].0, "p0_0");
     assert_eq!(grid.count("Override Default"), 7);
     // The row is a reference cell now: the path box (still "NONE"), a
-    // browse and clear. An empty reference isn't a missing target.
-    for control in ["Browse", "\u{d7}"] {
-        assert_eq!(grid.count(control), 1, "{control}: {:?}", grid.texts());
-    }
+    // browse and clear. An empty reference isn't a missing target. The
+    // element's image index row below it has a clear of its own.
+    assert_eq!(grid.count("Browse"), 1, "{:?}", grid.texts());
+    let row_y = grid.find("p0_0", 0).center().y;
+    let clears = grid.painted.iter().filter(|(label, rect)| label == "\u{d7}" && (rect.center().y - row_y).abs() < 4.0).count();
+    assert_eq!(clears, 1, "{:?}", grid.painted);
 
     // Typing a path into the box points the parameter at that bitmap.
     let path = rightmost_on_row(&grid, "p0_0", "NONE");

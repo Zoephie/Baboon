@@ -66,11 +66,11 @@ pub(in crate::app) struct TutorialCatalog {
 }
 
 impl TutorialCatalog {
-    pub(in crate::app) fn entries_for<'a>(
-        &'a self,
+    pub(in crate::app) fn entries_for(
+        &self,
         game: GameId,
         category: TutorialCategory,
-    ) -> impl Iterator<Item = &'a TutorialEntry> {
+    ) -> impl Iterator<Item = &TutorialEntry> {
         self.tutorials
             .iter()
             .filter(move |tutorial| tutorial.game == game && tutorial.category == category)

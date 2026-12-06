@@ -632,7 +632,7 @@ mod tests {
 
     /// A paste of the row clipboard into the second kit's string list `key`.
     fn paste_into_second_kit(app: &Baboon, ctx: &egui::Context, kit: KitId, key: &str, scope: &str, mode: PasteMode) -> RowCommand {
-        let target = strings::read_string_list(&app.model.kits[1].parsed_tags[key].tag()).unwrap();
+        let target = strings::read_string_list(app.model.kits[1].parsed_tags[key].tag()).unwrap();
         let data = std::sync::Arc::unwrap_or_clone(clipboard(ctx, &target, 0, &app.row_syntax(1)).unwrap());
         RowCommand { document: RowDocument { kit, key: key.to_owned(), id: app.model.kits[1].parsed_tags[key].id }, revision: None,
             request: RowRequest { selected: BTreeSet::new(), language: 0, scope: scope.to_owned(), action: RowAction::Paste { mode, data } },

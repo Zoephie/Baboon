@@ -10,7 +10,7 @@ pub(in crate::app) fn assign_recovery_names(profiles: &mut [CustomEditingKitProf
             continue;
         }
         if recovery::safe_name(&profile.recovery.name) != profile.recovery.name
-            || !used.insert((profile.game.clone(), profile.recovery.name.clone()))
+            || !used.insert((profile.game, profile.recovery.name.clone()))
         {
             profile.recovery.name.clear();
         }
@@ -22,7 +22,7 @@ pub(in crate::app) fn assign_recovery_names(profiles: &mut [CustomEditingKitProf
         let base = recovery::safe_name(&profile.name);
         let mut name = base.clone();
         let mut suffix = 1;
-        while !used.insert((profile.game.clone(), name.clone())) {
+        while !used.insert((profile.game, name.clone())) {
             name = format!("{base}_{suffix}");
             suffix += 1;
         }

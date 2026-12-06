@@ -984,7 +984,7 @@ fn draw_review(
         complete,
         losses,
         cant_port,
-        &target_name,
+        target_name,
     );
     // The bullets are laid out at the panel's width to know their height,
     // as a long one wraps in a narrow window; the rest of the panel is
@@ -1055,7 +1055,7 @@ fn draw_review(
                 ),
                 (PortTab::CantPort, _) => {
                     if let Some(staged) = copy.staged.as_ref() {
-                        cant_port_box(ui, &mut header, staged, copy.include_missing, &source_game, source_id);
+                        cant_port_box(ui, &mut header, staged, copy.include_missing, source_game, source_id);
                     }
                 }
                 (PortTab::FieldLosses, _) => {
@@ -1066,7 +1066,7 @@ fn draw_review(
                             .as_ref()
                             .map_or(&no_lookups, |review| &review.lookups().ported);
                         let rows = ported_losses(staged, copy.include_missing, ported);
-                        losses_box(ui, &mut header, &rows, &target_game, source_id);
+                        losses_box(ui, &mut header, &rows, target_game, source_id);
                     }
                 }
                 _ => {}

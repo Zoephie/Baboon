@@ -1537,7 +1537,7 @@ mod tests {
         pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
         assert_eq!(distance_on_disk(&kit, MODEL), 12.5, "the file holds what was saved");
         assert!(is_dirty(&app, &key), "the later edit is not in the file");
-        assert!(app.model.kits[0].disk.notices.get(&key).is_none(), "Baboon's own write is no change on disk");
+        assert!(!app.model.kits[0].disk.notices.contains_key(&key), "Baboon's own write is no change on disk");
     }
 
     #[test]
@@ -1898,6 +1898,9 @@ mod tests {
             ctx(),
         );
 
+        let front_pane = app.model.kits[0].current_pane.clone();
+        assert!(front_pane.as_deref().is_some_and(is_folder_pane_key), "the folder is in front");
+        let selected_before = app.model.kits[0].selected_key.clone();
         app.persist_session_on_exit();
         let session = load_last_session().expect("written");
         assert_eq!(session.kits.len(), 1);
@@ -1929,7 +1932,6 @@ mod tests {
         assert!(saved.was_active);
         assert!(!saved.has_project);
 
-        let last_saved = saved.tags.last().unwrap().key.clone();
 
         // A new app, as the next launch builds one, restoring what was written.
         let prompt = LastOpenedWindowsPrompt::from_session(session, &[], &[]).expect("a prompt");
@@ -1951,10 +1953,10 @@ mod tests {
         );
         assert_eq!(restored_view.browser.mode, BrowserMode::Groups);
         assert_eq!(restored_view.browser.sort, BrowserSort::Type);
-        // The session does not record which tab was selected: each restored tag
-        // is selected in turn, so the last one saved ends up selected.
-        // QUIRK: with the saved order unstable, so is the restored selection.
-        assert_eq!(restored.selected_key.as_ref(), Some(&last_saved));
+        // The session records the pane in front, here the folder opened last,
+        // and a folder pane in front selects no tag, as it did before quitting.
+        assert_eq!(restored.current_pane, front_pane);
+        assert_eq!(restored.selected_key, selected_before);
 
         // With nothing loaded there is no session, and exit clears the file.
         Baboon::for_test().persist_session_on_exit();
@@ -2050,7 +2052,7 @@ mod tests {
         fn doc<'a>(app: &'a Baboon, key: &str) -> &'a crate::core::document::TagDocument {
             &app.model.kits[0].parsed_tags[key]
         }
-        let friction = |app: &Baboon| real_of(&doc(app, &key).tag(), "air friction");
+        let friction = |app: &Baboon| real_of(doc(app, &key).tag(), "air friction");
 
         edit_field(&mut app, &key, "air friction", "0");
         assert!(!doc(&app, &key).dirty.is_set(), "the same value is no edit");

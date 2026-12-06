@@ -421,7 +421,7 @@ struct ConversionScan {
 type Landing = Result<(u32, String), String>;
 
 /// Read the tags a run starts from.
-
+///
 /// Returns the seed entries, the files that were not tags, and a row for each
 /// one that could not be identified — those are reported rather than fatal,
 /// because one unreadable file in a kit should not cost the other 96,000.

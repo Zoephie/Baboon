@@ -965,7 +965,7 @@ fn load_custom_editing_kit_profiles(value: &Value) -> Vec<CustomEditingKitProfil
                 .unwrap_or(false),
             id: id.to_owned(),
             name: name.to_owned(),
-            game: game,
+            game,
             root,
             icon,
             tags_folder,

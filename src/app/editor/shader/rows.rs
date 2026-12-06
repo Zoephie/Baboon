@@ -48,9 +48,7 @@ pub(super) fn unused_render_method_parameters(
                 default_bitmap_scale: 1.0,
                 help_text: String::new(),
             };
-            let mut rows = Vec::new();
-            push_shader_parameter_rows(
-                &mut rows,
+            let mut rows = shader_parameter_rows(
                 &option,
                 &parameter,
                 Some(instance),
@@ -94,13 +92,11 @@ pub(in crate::app) fn shader_rows_from_option(
             .iter()
             .position(|value| value.parameter_name == parameter.parameter_name);
         let instance = instance_index.map(|i| &render_method.parameters[i]);
-        let mut own = Vec::new();
         let template_element = match template {
             RowTemplateContext::Child { template, .. } => template.element(&parameter.parameter_name),
             _ => None,
         };
-        push_shader_parameter_rows(
-            &mut own,
+        let mut own = shader_parameter_rows(
             option,
             parameter,
             instance,
@@ -135,8 +131,7 @@ pub(in crate::app) fn shader_rows_from_option(
 /// The rows for one of `option`'s parameters. `template` is the Reach shader
 /// template's own element for it, which new sampler and extern overrides
 /// start from (see [`TemplateElement`]).
-pub(in crate::app) fn push_shader_parameter_rows(
-    rows: &mut Vec<ShaderGridRow>,
+pub(in crate::app) fn shader_parameter_rows(
     option: &RenderMethodOption,
     parameter: &RenderMethodOptionParameter,
     instance: Option<&RenderMethodParameter>,
@@ -144,7 +139,8 @@ pub(in crate::app) fn push_shader_parameter_rows(
     param_index: Option<usize>,
     tag: &TagFile,
     template: Option<TemplateElement<'_>>,
-) {
+) -> Vec<ShaderGridRow> {
+    let mut rows = Vec::new();
     match parameter
         .parameter_type
         .map(|kind| kind.get())
@@ -201,6 +197,7 @@ pub(in crate::app) fn push_shader_parameter_rows(
             param_index,
         )),
     }
+    rows
 }
 
 /// Build the tag field path to a leaf field of `parameters[param_index]`,
@@ -988,7 +985,7 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
 /// it: 1 for a scale, the element's image index (`real`, which tool's bake
 /// uses as the bitmap index) for the frame index, else 0.
 fn bitmap_transform_default(kind: Option<RenderMethodAnimatedParameterType>, image_index: f32) -> f32 {
-    let value = match kind {
+    match kind {
         Some(
             RenderMethodAnimatedParameterType::ScaleUniform
             | RenderMethodAnimatedParameterType::ScaleX
@@ -996,8 +993,7 @@ fn bitmap_transform_default(kind: Option<RenderMethodAnimatedParameterType>, ima
         ) => 1.0,
         Some(RenderMethodAnimatedParameterType::FrameIndex) => image_index,
         _ => 0.0,
-    };
-    value
+    }
 }
 
 pub(in crate::app) fn shader_scalar_row(

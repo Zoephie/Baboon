@@ -46,7 +46,7 @@ pub(super) fn dispatch_import_action(dialog: &mut TagImportDialog, action: &Impo
             dialog.facts = None;
             dialog.copied_from = None;
             dialog.copy = CopyImport::default();
-            dialog.source_game = dialog.target_game.clone();
+            dialog.source_game = dialog.target_game;
             dialog.source_game_note.clear();
             dialog.source_game_origin = SourceGameOrigin::Unknown;
             dialog.error = None;

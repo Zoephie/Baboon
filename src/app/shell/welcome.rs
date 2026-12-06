@@ -650,7 +650,7 @@ fn recent_tag_game(
             Some((profile, depth))
         })
         .max_by_key(|(_, depth)| *depth)
-        .and_then(|(profile, _)| Some(profile.game))
+        .map(|(profile, _)| profile.game)
 }
 
 /// Classify a recent path without touching the filesystem. Welcome rendering
@@ -892,7 +892,7 @@ mod tests {
             git_tracked: false,
             id: "symlinked".to_owned(),
             name: "Symlinked".to_owned(),
-            game: game,
+            game,
             root: link.clone(),
             icon: None,
             tags_folder: Some(PathBuf::from("tags")),

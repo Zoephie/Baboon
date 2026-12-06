@@ -690,14 +690,14 @@ pub(in crate::app) fn draw_field(
             draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
                 if !draw_struct_function_box(ui, &function, &data_path, depth + 1, edit) {
                     // Bytes that are not a function show as the fields they are.
-                    draw_struct_fields_inline(ui, nested, FieldScope { depth: depth + 1, path_prefix: field_path, ..scope }, edit);
+                    draw_struct_fields_inline(ui, nested, FieldScope { depth: depth + 1, path_prefix: field_path }, edit);
                 }
             });
             return;
         }
         if let Some(property) = variable_function_property(nested, field_path) {
             draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
-                draw_variable_function_property(ui, property, FieldScope { depth: depth + 1, path_prefix: field_path, ..scope }, edit);
+                draw_variable_function_property(ui, property, FieldScope { depth: depth + 1, path_prefix: field_path }, edit);
             });
             return;
         }
@@ -714,7 +714,7 @@ pub(in crate::app) fn draw_field(
             return;
         }
         draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
-            draw_struct_fields_inline(ui, nested, FieldScope { depth: depth + 1, path_prefix: field_path, ..scope }, edit);
+            draw_struct_fields_inline(ui, nested, FieldScope { depth: depth + 1, path_prefix: field_path }, edit);
         });
     } else if let Some(block) = field.as_block() {
         draw_foundation_block(

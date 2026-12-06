@@ -103,7 +103,9 @@ fn folder_new_menu_opens_new_tag_and_creates_a_folder_in_the_viewed_directory() 
         rel_path: PathBuf::from("objects"), label: "objects".to_owned(), open_in_new_tab: false,
     }, h.ctx.clone());
     h.idle(3);
-    let view_menu = h.painted.iter().find(|text| text.trim() == "View" && text.as_str() != "View").unwrap().clone();
+    // The folder browser's View is the last one painted, after the menu
+    // bar's and the tag browser's.
+    let view_menu = "View".to_owned();
     let view_index = h.painted.iter().filter(|text| **text == view_menu).count() - 1;
     h.click(&view_menu, view_index);
     h.idle(2);

@@ -3159,7 +3159,7 @@ mod tests {
                 dir: crate::app::shell::session_layout::SessionSplit::Horizontal,
                 children: vec![
                     SessionLayout::Tabs {
-                        children: vec![SessionLayout::Pane(first_key.clone()), SessionLayout::Pane(folder_key)],
+                        children: vec![SessionLayout::Pane(first_key), SessionLayout::Pane(folder_key)],
                         active: Some(0),
                     },
                     SessionLayout::Pane(second_key.clone()),

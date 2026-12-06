@@ -819,9 +819,9 @@ pub(super) fn validate_chimp_property_block(
         };
         let ty = blam_tags::iostore::object::edit::slot_type(class, flat, slot)
             .map_err(|error| error.to_string())?;
-        validate_value_for_type(&ty, &entry.value)
+        validate_value_for_type(ty, &entry.value)
             .map_err(|error| format!("{}: {error}", entry.name))?;
-        validate_nested_chimp_blocks(&ty, &entry.value, usmap, resolver)
+        validate_nested_chimp_blocks(ty, &entry.value, usmap, resolver)
             .map_err(|error| format!("{}: {error}", entry.name))?;
     }
     Ok(())

@@ -734,7 +734,7 @@ fn graph_context_menu(
     let menu_position = ui
         .data(|data| data.get_temp::<egui::Pos2>(menu_position_id))
         .unwrap_or(plot.center());
-    context_menu(&response, |ui| {
+    context_menu(response, |ui| {
         let clipboard_id = function_shape_clipboard_id();
         // "Shape": the whole function, input and range included, is copied
         // from the shader row's own menu (Copy Function).

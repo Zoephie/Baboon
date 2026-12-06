@@ -1640,313 +1640,313 @@ haloreach_mcc,haloce_evolved,vehicle,object_struct_definition#2,flags,long flags
 haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,flags,long flags,flags,long flags,option_loss,schema,no counterpart for: not valid without driver
 haloreach_mcc,haloce_evolved,wave_template,ai_spawn_conditions_struct,difficulty flags,word flags,difficulty flags,byte flags,option_loss,schema,re-encoded from 2 to 1 bytes
 haloreach_mcc,haloce_evolved,weapon,object_struct_definition#2,flags,long flags,object flags,long flags,option_loss,schema_alias,was `flags`; no counterpart for: Damage non-networked children on distributed client on object death
-haloce_evolved,haloreach_mcc,biped,contact_point_block,marker name,string id,marker name,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,biped,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,biped,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,biped,contact_point_block,marker name,string id,marker name,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,biped,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,biped,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,the same string id under another spelling
 haloce_evolved,haloreach_mcc,biped,unit_seat_block,flags,long flags,flags,long flags,type_changed_safe,schema,31 option(s) move ordinal
-haloce_evolved,haloreach_mcc,biped,unit_seat_block,label,string id,label,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,biped,unit_seat_block,marker name,string id,marker name,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_frame,byte integer,allied_ft_leader_frame,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_sequence,byte integer,allied_ft_leader_sequence,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_should_orient,byte integer,allied_ft_leader_should_orient,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_player_frame,byte integer,allied_player_frame,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_player_sequence,byte integer,allied_player_sequence,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_player_should_orient,byte integer,allied_player_should_orient,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ft_leader_player_frame,byte integer,ft_leader_player_frame,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ft_leader_player_sequence,byte integer,ft_leader_player_sequence,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ft_leader_player_should_orient,byte integer,ft_leader_player_should_orient,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ft_mate_player_frame,byte integer,ft_mate_player_frame,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ft_mate_player_sequence,byte integer,ft_mate_player_sequence,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ft_mate_player_should_orient,byte integer,ft_mate_player_should_orient,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,known_enemy_player_frame,byte integer,known_enemy_player_frame,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,known_enemy_player_sequence,byte integer,known_enemy_player_sequence,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,known_enemy_player_should_orient,byte integer,known_enemy_player_should_orient,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ping_frame,byte integer,ping_frame,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ping_sequence,byte integer,ping_sequence,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,viewing_player_frame,byte integer,viewing_player_frame,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,viewing_player_sequence,byte integer,viewing_player_sequence,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,viewing_player_should_orient,byte integer,viewing_player_should_orient,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,player_training_entry_data_block,display count,word integer,display count,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,player_training_entry_data_block,dissapear delay,word integer,dissapear delay,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,player_training_entry_data_block,max display time,word integer,max display time,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,chud_globals_definition,player_training_entry_data_block,redisplay delay,word integer,redisplay delay,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,collision_model,collision_leaf_struct,bsp2d reference count,word integer,bsp2d reference count,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,collision_model,collision_leaf_struct,first bsp2d reference,dword integer,first bsp2d reference,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,collision_model,edges_block,end vertex,word integer,end vertex,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,collision_model,edges_block,forward edge,word integer,forward edge,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,collision_model,edges_block,left surface,word integer,left surface,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,collision_model,edges_block,reverse edge,word integer,reverse edge,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,collision_model,edges_block,right surface,word integer,right surface,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,collision_model,edges_block,start vertex,word integer,start vertex,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,collision_model,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,collision_model,surfaces_block_struct,best plane calculation vertex index,byte integer,best plane calculation vertex index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,collision_model,surfaces_block_struct,first edge,word integer,first edge,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,collision_model,surfaces_block_struct,plane index,word integer,plane index,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,collision_model,vertices_block,first edge,word integer,first edge,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,crate,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,creature,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,biped,unit_seat_block,label,string id,label,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,biped,unit_seat_block,marker name,string id,marker name,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_frame,byte integer,allied_ft_leader_frame,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_sequence,byte integer,allied_ft_leader_sequence,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_should_orient,byte integer,allied_ft_leader_should_orient,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_player_frame,byte integer,allied_player_frame,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_player_sequence,byte integer,allied_player_sequence,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_player_should_orient,byte integer,allied_player_should_orient,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ft_leader_player_frame,byte integer,ft_leader_player_frame,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ft_leader_player_sequence,byte integer,ft_leader_player_sequence,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ft_leader_player_should_orient,byte integer,ft_leader_player_should_orient,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ft_mate_player_frame,byte integer,ft_mate_player_frame,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ft_mate_player_sequence,byte integer,ft_mate_player_sequence,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ft_mate_player_should_orient,byte integer,ft_mate_player_should_orient,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,known_enemy_player_frame,byte integer,known_enemy_player_frame,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,known_enemy_player_sequence,byte integer,known_enemy_player_sequence,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,known_enemy_player_should_orient,byte integer,known_enemy_player_should_orient,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ping_frame,byte integer,ping_frame,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,ping_sequence,byte integer,ping_sequence,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,viewing_player_frame,byte integer,viewing_player_frame,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,viewing_player_sequence,byte integer,viewing_player_sequence,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,viewing_player_should_orient,byte integer,viewing_player_should_orient,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,player_training_entry_data_block,display count,word integer,display count,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,player_training_entry_data_block,dissapear delay,word integer,dissapear delay,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,player_training_entry_data_block,max display time,word integer,max display time,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,chud_globals_definition,player_training_entry_data_block,redisplay delay,word integer,redisplay delay,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,collision_model,collision_leaf_struct,bsp2d reference count,word integer,bsp2d reference count,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,collision_model,collision_leaf_struct,first bsp2d reference,dword integer,first bsp2d reference,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,collision_model,edges_block,end vertex,word integer,end vertex,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,collision_model,edges_block,forward edge,word integer,forward edge,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,collision_model,edges_block,left surface,word integer,left surface,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,collision_model,edges_block,reverse edge,word integer,reverse edge,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,collision_model,edges_block,right surface,word integer,right surface,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,collision_model,edges_block,start vertex,word integer,start vertex,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,collision_model,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,collision_model,surfaces_block_struct,best plane calculation vertex index,byte integer,best plane calculation vertex index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,collision_model,surfaces_block_struct,first edge,word integer,first edge,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,collision_model,surfaces_block_struct,plane index,word integer,plane index,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,collision_model,vertices_block,first edge,word integer,first edge,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,crate,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,creature,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
 haloce_evolved,haloreach_mcc,device,device_struct_definition,device flags,long flags,flags,long flags,type_changed_safe,schema_alias,was `flags`; 2 option(s) move ordinal
-haloce_evolved,haloreach_mcc,device,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,device,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
 haloce_evolved,haloreach_mcc,device_control,device_struct_definition,device flags,long flags,flags,long flags,type_changed_safe,schema_alias,was `flags`; 2 option(s) move ordinal
-haloce_evolved,haloreach_mcc,device_control,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,device_control,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
 haloce_evolved,haloreach_mcc,device_machine,device_struct_definition,device flags,long flags,flags,long flags,type_changed_safe,schema_alias,was `flags`; 2 option(s) move ordinal
-haloce_evolved,haloreach_mcc,device_machine,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,device_machine,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
 haloce_evolved,haloreach_mcc,device_terminal,device_struct_definition,device flags,long flags,flags,long flags,type_changed_safe,schema_alias,was `flags`; 2 option(s) move ordinal
-haloce_evolved,haloreach_mcc,device_terminal,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,effect,effect_block_struct,fixed random seed,dword integer,fixed random seed,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,effect,effect_locations_block,marker name,string id,marker name,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,effect_globals,effect_component_holdback_block,How many available at this priority,dword integer,How many available at this priority,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,effect_globals,effect_component_holdback_block,absolute count,dword integer,absolute count,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,effect_globals,effect_component_holdbacks_block,overall budget,dword integer,overall budget,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,effect_scenery,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,equipment,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,equipment,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,game_engine_settings_definition,game_engine_team_options_team_block,number of fireteams,byte integer,number of fireteams,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,game_medal_globals,game_medal_block_struct,sequence index,byte integer,sequence index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,giant,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,giant,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,device_terminal,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,effect,effect_block_struct,fixed random seed,dword integer,fixed random seed,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,effect,effect_locations_block,marker name,string id,marker name,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,effect_globals,effect_component_holdback_block,How many available at this priority,dword integer,How many available at this priority,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,effect_globals,effect_component_holdback_block,absolute count,dword integer,absolute count,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,effect_globals,effect_component_holdbacks_block,overall budget,dword integer,overall budget,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,effect_scenery,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,equipment,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,equipment,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,game_engine_settings_definition,game_engine_team_options_team_block,number of fireteams,byte integer,number of fireteams,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,game_medal_globals,game_medal_block_struct,sequence index,byte integer,sequence index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,giant,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,giant,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,the same string id under another spelling
 haloce_evolved,haloreach_mcc,giant,unit_seat_block,flags,long flags,flags,long flags,type_changed_safe,schema,31 option(s) move ordinal
-haloce_evolved,haloreach_mcc,giant,unit_seat_block,label,string id,label,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,giant,unit_seat_block,marker name,string id,marker name,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,item,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,giant,unit_seat_block,label,string id,label,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,giant,unit_seat_block,marker name,string id,marker name,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,item,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
 haloce_evolved,haloreach_mcc,model,global_damage_section_block,flags,long flags,flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloce_evolved,haloreach_mcc,model,model_variant_region_block,runtime flags,byte integer,runtime flags,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,model_animation_graph,animation_ik_chain_events_struct,chain index,byte integer,chain index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,model_animation_graph,animation_ik_chain_events_struct,effector transform data index,byte integer,effector transform data index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,model_animation_graph,animation_ik_chain_events_struct,effector weight data index,byte integer,effector weight data index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,model_animation_graph,animation_ik_chain_events_struct,pole point data index,byte integer,pole point data index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,model_animation_graph,animation_ik_chain_proxies_struct,proxy transform data index,byte integer,proxy transform data index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,model_animation_graph,model_animation_tag_resource_member,animation_checksum,dword integer,animation_checksum,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,model_animation_graph,shared_model_animation_block,node count,byte integer,node count,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,link12,byte integer,link12,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,link23,byte integer,link23,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,link31,byte integer,link31,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,vertex1,byte integer,vertex1,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,vertex2,byte integer,vertex2,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,vertex3,byte integer,vertex3,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,object,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,projectile,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,render_method,constant_buffer_indices_block,pixel,word integer,pixel,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,render_method,constant_buffer_indices_block,vertex,word integer,vertex,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,render_method,render_method_locked_parameter_block,animated parameter flags,dword integer,animated parameter flags,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,render_method,render_method_postprocess_pass_block,bitmaps,word integer,bitmaps,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,render_method,render_method_postprocess_pass_block,pixel real,word integer,pixel real,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,render_method,render_method_postprocess_pass_block,vertex real,word integer,vertex real,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,render_method,render_method_routing_info_block,destination index,word integer,destination index,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,render_method,render_method_routing_info_block,source index,byte integer,source index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,render_method,render_method_routing_info_block,type specific,byte integer,type specific,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,render_method,tag_block_index_struct,block index data,word integer,block index data,short integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,model,model_variant_region_block,runtime flags,byte integer,runtime flags,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,model_animation_graph,animation_ik_chain_events_struct,chain index,byte integer,chain index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,model_animation_graph,animation_ik_chain_events_struct,effector transform data index,byte integer,effector transform data index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,model_animation_graph,animation_ik_chain_events_struct,effector weight data index,byte integer,effector weight data index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,model_animation_graph,animation_ik_chain_events_struct,pole point data index,byte integer,pole point data index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,model_animation_graph,animation_ik_chain_proxies_struct,proxy transform data index,byte integer,proxy transform data index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,model_animation_graph,model_animation_tag_resource_member,animation_checksum,dword integer,animation_checksum,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,model_animation_graph,shared_model_animation_block,node count,byte integer,node count,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,link12,byte integer,link12,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,link23,byte integer,link23,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,link31,byte integer,link31,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,vertex1,byte integer,vertex1,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,vertex2,byte integer,vertex2,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,vertex3,byte integer,vertex3,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,object,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,projectile,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,render_method,constant_buffer_indices_block,pixel,word integer,pixel,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,render_method,constant_buffer_indices_block,vertex,word integer,vertex,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,render_method,render_method_locked_parameter_block,animated parameter flags,dword integer,animated parameter flags,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,render_method,render_method_postprocess_pass_block,bitmaps,word integer,bitmaps,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,render_method,render_method_postprocess_pass_block,pixel real,word integer,pixel real,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,render_method,render_method_postprocess_pass_block,vertex real,word integer,vertex real,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,render_method,render_method_routing_info_block,destination index,word integer,destination index,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,render_method,render_method_routing_info_block,source index,byte integer,source index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,render_method,render_method_routing_info_block,type specific,byte integer,type specific,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,render_method,tag_block_index_struct,block index data,word integer,block index data,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario,ai_spawn_conditions_struct,difficulty flags,byte flags,difficulty flags,word flags,type_changed_safe,schema,re-encoded from 1 to 2 bytes
 haloce_evolved,haloreach_mcc,scenario,areas_block_struct,area flags,long flags,area flags,long flags,type_changed_safe,schema,4 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario,environment_object_bsp_refs,bsp reference,dword integer,bsp reference,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario,flock_source_block,cluster index,byte integer,cluster index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario,map_variant_palette_crc_compatibility_block,crc,dword integer,crc,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario,scenario_acoustic_cluster_reference_definition,cluster index,byte integer,cluster index,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario,environment_object_bsp_refs,bsp reference,dword integer,bsp reference,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario,flock_source_block,cluster index,byte integer,cluster index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario,map_variant_palette_crc_compatibility_block,crc,dword integer,crc,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario,scenario_acoustic_cluster_reference_definition,cluster index,byte integer,cluster index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario,scenario_block_struct#0,flags,word flags,flags,word flags,type_changed_safe,schema,11 option(s) move ordinal
 haloce_evolved,haloreach_mcc,scenario,scenario_equipment_datum_struct,equipment flags,long flags,equipment flags,long flags,type_changed_safe,schema,1 option(s) move ordinal
 haloce_evolved,haloreach_mcc,scenario,scenario_object_datum_struct,placement flags,long flags,placement flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario,scenario_requisition_palette_block,additional frag grenades,byte integer,additional frag grenades,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario,scenario_requisition_palette_block,additional plasma grenades,byte integer,additional plasma grenades,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario,scenario_requisition_palette_block,additional frag grenades,byte integer,additional frag grenades,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario,scenario_requisition_palette_block,additional plasma grenades,byte integer,additional plasma grenades,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario,scenario_weapon_datum_struct,flags,long flags,flags,long flags,type_changed_safe,schema,2 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario,scenario_zone_set_bsp_checksum_block,bsp checksum,dword integer,bsp checksum,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario,scenario_zone_set_cluster_pvs_bit_vector_block,dword,dword integer,dword,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario,scenario_zone_set_cluster_reference_block,cluster index,byte integer,cluster index,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario,scenario_zone_set_bsp_checksum_block,bsp checksum,dword integer,bsp checksum,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario,scenario_zone_set_cluster_pvs_bit_vector_block,dword,dword integer,dword,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario,scenario_zone_set_cluster_reference_block,cluster index,byte integer,cluster index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario,squads_block_struct,flags,long flags,flags,long flags,type_changed_safe,schema,8 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario,structure_device_portal_association_block,game portal count,word integer,game portal count,short integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario,structure_device_portal_association_block,game portal count,word integer,game portal count,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_ai_resource,ai_spawn_conditions_struct,difficulty flags,byte flags,difficulty flags,word flags,type_changed_safe,schema,re-encoded from 1 to 2 bytes
 haloce_evolved,haloreach_mcc,scenario_ai_resource,areas_block_struct,area flags,long flags,area flags,long flags,type_changed_safe,schema,4 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario_ai_resource,flock_source_block,cluster index,byte integer,cluster index,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_ai_resource,flock_source_block,cluster index,byte integer,cluster index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_ai_resource,scenario_object_datum_struct,placement flags,long flags,placement flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario_ai_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_ai_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_ai_resource,squads_block_struct,flags,long flags,flags,long flags,type_changed_safe,schema,8 option(s) move ordinal
 haloce_evolved,haloreach_mcc,scenario_bipeds_resource,scenario_object_datum_struct,placement flags,long flags,placement flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario_bipeds_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_bipeds_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_creature_resource,scenario_object_datum_struct,placement flags,long flags,placement flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario_creature_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_creature_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_devices_resource,scenario_object_datum_struct,placement flags,long flags,placement flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario_devices_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_devices_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_effect_scenery_resource,scenario_object_datum_struct,placement flags,long flags,placement flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario_effect_scenery_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_effect_scenery_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_equipment_resource,scenario_equipment_datum_struct,equipment flags,long flags,equipment flags,long flags,type_changed_safe,schema,1 option(s) move ordinal
 haloce_evolved,haloreach_mcc,scenario_equipment_resource,scenario_object_datum_struct,placement flags,long flags,placement flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario_equipment_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_equipment_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_scenery_resource,scenario_object_datum_struct,placement flags,long flags,placement flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario_scenery_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_sound_scenery_resource,scenario_acoustic_cluster_reference_definition,cluster index,byte integer,cluster index,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_scenery_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_sound_scenery_resource,scenario_acoustic_cluster_reference_definition,cluster index,byte integer,cluster index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_sound_scenery_resource,scenario_object_datum_struct,placement flags,long flags,placement flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario_sound_scenery_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,breakable_surface_key_table_block,breakable surface index,byte integer,breakable surface index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,breakable_surface_key_table_block,breakable surface set index,byte integer,breakable surface set index,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_sound_scenery_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,breakable_surface_key_table_block,breakable surface index,byte integer,breakable surface index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,breakable_surface_key_table_block,breakable surface set index,byte integer,breakable surface set index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,collision_kd_hierarchy_static_hash_table_headers_block,cull flags,byte flags,cull flags,word flags,type_changed_safe,schema,re-encoded from 1 to 2 bytes
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,collision_leaf_struct,bsp2d reference count,word integer,bsp2d reference count,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,collision_leaf_struct,first bsp2d reference,dword integer,first bsp2d reference,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,edges_block,end vertex,word integer,end vertex,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,edges_block,forward edge,word integer,forward edge,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,edges_block,left surface,word integer,left surface,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,edges_block,reverse edge,word integer,reverse edge,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,edges_block,right surface,word integer,right surface,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,edges_block,start vertex,word integer,start vertex,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,environment_object_bsp_refs,bsp reference,dword integer,bsp reference,long integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,collision_leaf_struct,bsp2d reference count,word integer,bsp2d reference count,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,collision_leaf_struct,first bsp2d reference,dword integer,first bsp2d reference,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,edges_block,end vertex,word integer,end vertex,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,edges_block,forward edge,word integer,forward edge,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,edges_block,left surface,word integer,left surface,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,edges_block,reverse edge,word integer,reverse edge,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,edges_block,right surface,word integer,right surface,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,edges_block,start vertex,word integer,start vertex,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,environment_object_bsp_refs,bsp reference,dword integer,bsp reference,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,global_mesh_block,mesh flags,byte flags,mesh flags,word flags,type_changed_safe,schema,5 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,index_buffers_block,count,dword integer,count,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,index_buffers_block,declaration type,byte integer,declaration type,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,index_buffers_block,stride,byte integer,stride,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,index_list_block,index,word integer,index,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,indices_dword_block,dword,dword integer,dword,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,indices_word_block,word,word integer,word,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,large_surfaces_block_struct,best plane calculation vertex index,byte integer,best plane calculation vertex index,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,index_buffers_block,count,dword integer,count,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,index_buffers_block,declaration type,byte integer,declaration type,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,index_buffers_block,stride,byte integer,stride,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,index_list_block,index,word integer,index,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,indices_dword_block,dword,dword integer,dword,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,indices_word_block,word,word integer,word,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,large_surfaces_block_struct,best plane calculation vertex index,byte integer,best plane calculation vertex index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,large_vertices_block,sink,short integer,sink,long integer,type_changed_safe,schema,re-encoded from 2 to 4 bytes
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,node_indices_array,node index,byte integer,node index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,part_block,budget vertex count,word integer,budget vertex count,short integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,node_indices_array,node index,byte integer,node index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,part_block,budget vertex count,word integer,budget vertex count,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,scenario_structure_bsp_block_struct,cluster portals,block,cluster portals,block,type_changed_safe,schema,"holds up to 1024 elements, was 1000"
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,structure_bsp_instanced_geometry_instances_block,flags,word flags,flags,word flags,type_changed_safe,schema,6 option(s) move ordinal
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,structure_bsp_instanced_geometry_instances_without_names_block,flags,word flags,flags,word flags,type_changed_safe,schema,6 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,structure_bsp_leaf_block,cluster,byte integer,cluster,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,structure_bsp_leaf_block,cluster,byte integer,cluster,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,structure_bsp_marker_block,marker type,char enum,marker type,char enum,type_changed_safe,schema,2 option(s) move ordinal
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,structure_bsp_sound_cluster_block,enclosing portal designators,block,enclosing portal designators,block,type_changed_safe,schema,"holds up to 1024 elements, was 1000"
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,structure_instance_group_definition,flags,word flags,flags,word flags,type_changed_safe,schema,2 option(s) move ordinal
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,structure_super_node_traversal_geometry_block,portal_indices,block,portal_indices,block,type_changed_safe,schema,"holds up to 1024 elements, was 1000"
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,structure_super_node_traversal_geometry_block,seam_indices,block,seam_indices,block,type_changed_safe,schema,"holds up to 1024 elements, was 1000"
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,structure_surface_to_triangle_mapping_block_struct,manual byteswarp1,dword integer,manual byteswarp1,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,subpart_block,analytical light index,dword integer,analytical light index,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,subpart_block,budget vertex count,word integer,budget vertex count,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,surfaces_block_struct,best plane calculation vertex index,byte integer,best plane calculation vertex index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,surfaces_block_struct,first edge,word integer,first edge,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,surfaces_block_struct,plane index,word integer,plane index,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,vertex_buffer_indices_word_array,vertex buffer index,word integer,vertex buffer index,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,vertex_buffers_block,count,dword integer,count,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,vertex_buffers_block,declaration type,byte integer,declaration type,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,vertex_buffers_block,stride,byte integer,stride,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,vertices_block,first edge,word integer,first edge,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,scenario_trigger_volumes_resource,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,structure_surface_to_triangle_mapping_block_struct,manual byteswarp1,dword integer,manual byteswarp1,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,subpart_block,analytical light index,dword integer,analytical light index,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,subpart_block,budget vertex count,word integer,budget vertex count,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,surfaces_block_struct,best plane calculation vertex index,byte integer,best plane calculation vertex index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,surfaces_block_struct,first edge,word integer,first edge,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,surfaces_block_struct,plane index,word integer,plane index,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,vertex_buffer_indices_word_array,vertex buffer index,word integer,vertex buffer index,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,vertex_buffers_block,count,dword integer,count,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,vertex_buffers_block,declaration type,byte integer,declaration type,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,vertex_buffers_block,stride,byte integer,stride,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,vertices_block,first edge,word integer,first edge,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,scenario_trigger_volumes_resource,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_vehicles_resource,scenario_object_datum_struct,placement flags,long flags,placement flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario_vehicles_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_vehicles_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_object_datum_struct,placement flags,long flags,placement flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_weapon_datum_struct,flags,long flags,flags,long flags,type_changed_safe,schema,2 option(s) move ordinal
-haloce_evolved,haloreach_mcc,scenery,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,shader,constant_buffer_indices_block,pixel,word integer,pixel,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader,constant_buffer_indices_block,vertex,word integer,vertex,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader,render_method_locked_parameter_block,animated parameter flags,dword integer,animated parameter flags,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader,render_method_postprocess_pass_block,bitmaps,word integer,bitmaps,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader,render_method_postprocess_pass_block,pixel real,word integer,pixel real,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader,render_method_postprocess_pass_block,vertex real,word integer,vertex real,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader,render_method_routing_info_block,destination index,word integer,destination index,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader,render_method_routing_info_block,source index,byte integer,source index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader,render_method_routing_info_block,type specific,byte integer,type specific,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader,tag_block_index_struct,block index data,word integer,block index data,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader_terrain,constant_buffer_indices_block,pixel,word integer,pixel,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader_terrain,constant_buffer_indices_block,vertex,word integer,vertex,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader_terrain,render_method_locked_parameter_block,animated parameter flags,dword integer,animated parameter flags,long integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader_terrain,render_method_postprocess_pass_block,bitmaps,word integer,bitmaps,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader_terrain,render_method_postprocess_pass_block,pixel real,word integer,pixel real,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader_terrain,render_method_postprocess_pass_block,vertex real,word integer,vertex real,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader_terrain,render_method_routing_info_block,destination index,word integer,destination index,short integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader_terrain,render_method_routing_info_block,source index,byte integer,source index,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader_terrain,render_method_routing_info_block,type specific,byte integer,type specific,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,shader_terrain,tag_block_index_struct,block index data,word integer,block index data,short integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,scenery,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,shader,constant_buffer_indices_block,pixel,word integer,pixel,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader,constant_buffer_indices_block,vertex,word integer,vertex,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader,render_method_locked_parameter_block,animated parameter flags,dword integer,animated parameter flags,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader,render_method_postprocess_pass_block,bitmaps,word integer,bitmaps,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader,render_method_postprocess_pass_block,pixel real,word integer,pixel real,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader,render_method_postprocess_pass_block,vertex real,word integer,vertex real,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader,render_method_routing_info_block,destination index,word integer,destination index,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader,render_method_routing_info_block,source index,byte integer,source index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader,render_method_routing_info_block,type specific,byte integer,type specific,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader,tag_block_index_struct,block index data,word integer,block index data,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader_terrain,constant_buffer_indices_block,pixel,word integer,pixel,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader_terrain,constant_buffer_indices_block,vertex,word integer,vertex,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader_terrain,render_method_locked_parameter_block,animated parameter flags,dword integer,animated parameter flags,long integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader_terrain,render_method_postprocess_pass_block,bitmaps,word integer,bitmaps,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader_terrain,render_method_postprocess_pass_block,pixel real,word integer,pixel real,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader_terrain,render_method_postprocess_pass_block,vertex real,word integer,vertex real,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader_terrain,render_method_routing_info_block,destination index,word integer,destination index,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader_terrain,render_method_routing_info_block,source index,byte integer,source index,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader_terrain,render_method_routing_info_block,type specific,byte integer,type specific,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,shader_terrain,tag_block_index_struct,block index data,word integer,block index data,short integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloce_evolved,haloreach_mcc,sound_classes,sound_class_block_struct,flags,byte flags,flags,word flags,type_changed_safe,schema,2 option(s) move ordinal
 haloce_evolved,haloreach_mcc,sound_classes,sound_class_block_struct,internal flags,byte flags,internal flags,word flags,type_changed_safe,schema,3 option(s) move ordinal
-haloce_evolved,haloreach_mcc,sound_scenery,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,sound_scenery,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
 haloce_evolved,haloreach_mcc,squad_template,ai_spawn_conditions_struct,difficulty flags,byte flags,difficulty flags,word flags,type_changed_safe,schema,re-encoded from 1 to 2 bytes
-haloce_evolved,haloreach_mcc,structure_design,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,structure_seams,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,SameWidthInteger
-haloce_evolved,haloreach_mcc,unit,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,unit,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,structure_design,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,structure_seams,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloce_evolved,haloreach_mcc,unit,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,unit,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,the same string id under another spelling
 haloce_evolved,haloreach_mcc,unit,unit_seat_block,flags,long flags,flags,long flags,type_changed_safe,schema,31 option(s) move ordinal
-haloce_evolved,haloreach_mcc,unit,unit_seat_block,label,string id,label,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,unit,unit_seat_block,marker name,string id,marker name,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,vehicle,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,vehicle,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,unit,unit_seat_block,label,string id,label,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,unit,unit_seat_block,marker name,string id,marker name,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,vehicle,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,vehicle,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,the same string id under another spelling
 haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,flags,long flags,flags,long flags,type_changed_safe,schema,31 option(s) move ordinal
-haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,label,string id,label,old string id,type_changed_safe,schema,SameStringId
-haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,marker name,string id,marker name,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,label,string id,label,old string id,type_changed_safe,schema,the same string id under another spelling
+haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,marker name,string id,marker name,old string id,type_changed_safe,schema,the same string id under another spelling
 haloce_evolved,haloreach_mcc,wave_template,ai_spawn_conditions_struct,difficulty flags,byte flags,difficulty flags,word flags,type_changed_safe,schema,re-encoded from 1 to 2 bytes
-haloce_evolved,haloreach_mcc,weapon,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,weapon,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,the same string id under another spelling
 haloreach_mcc,haloce_evolved,ai_dialogue_globals,vocalization_patterns_block,cause actor type,short enum,cause actor type,short enum,type_changed_safe,schema,17 option(s) move ordinal
 haloreach_mcc,haloce_evolved,ai_dialogue_globals,vocalization_patterns_block,subject actor type,short enum,subject actor type,short enum,type_changed_safe,schema,17 option(s) move ordinal
 haloreach_mcc,haloce_evolved,big_battle_creature,character_physics_struct,flags,long flags,flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
 haloreach_mcc,haloce_evolved,biped,character_physics_struct,flags,long flags,flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloreach_mcc,haloce_evolved,biped,contact_point_block,marker name,old string id,marker name,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,biped,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,biped,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,biped,unit_seat_block,label,old string id,label,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,biped,unit_seat_block,marker name,old string id,marker name,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,biped,contact_point_block,marker name,old string id,marker name,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,biped,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,biped,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,biped,unit_seat_block,label,old string id,label,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,biped,unit_seat_block,marker name,old string id,marker name,string id,type_changed_safe,schema,the same string id under another spelling
 haloreach_mcc,haloce_evolved,character,character_general_block,type,short enum,type,short enum,type_changed_safe,schema,17 option(s) move ordinal
 haloreach_mcc,haloce_evolved,character,character_voice_block,region filters,block,region filters,block,type_changed_safe,schema,"holds up to 64 elements, was 16"
 haloreach_mcc,haloce_evolved,character,character_voice_region_filter_block_struct,permutation filters,block,permutation filters,block,type_changed_safe,schema,"holds up to 96 elements, was 32"
 haloreach_mcc,haloce_evolved,chud_definition,chud_widget_base_struct,scripting class,char enum,scripting class,char enum,type_changed_safe,schema,9 option(s) move ordinal
 haloreach_mcc,haloce_evolved,chud_definition,chud_widget_update_cache_block,scripting class,char enum,scripting class,char enum,type_changed_safe,schema,9 option(s) move ordinal
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_frame,char integer,allied_ft_leader_frame,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_sequence,char integer,allied_ft_leader_sequence,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_should_orient,char integer,allied_ft_leader_should_orient,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,allied_player_frame,char integer,allied_player_frame,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,allied_player_sequence,char integer,allied_player_sequence,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,allied_player_should_orient,char integer,allied_player_should_orient,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ft_leader_player_frame,char integer,ft_leader_player_frame,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ft_leader_player_sequence,char integer,ft_leader_player_sequence,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ft_leader_player_should_orient,char integer,ft_leader_player_should_orient,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ft_mate_player_frame,char integer,ft_mate_player_frame,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ft_mate_player_sequence,char integer,ft_mate_player_sequence,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ft_mate_player_should_orient,char integer,ft_mate_player_should_orient,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,known_enemy_player_frame,char integer,known_enemy_player_frame,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,known_enemy_player_sequence,char integer,known_enemy_player_sequence,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,known_enemy_player_should_orient,char integer,known_enemy_player_should_orient,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ping_frame,char integer,ping_frame,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ping_sequence,char integer,ping_sequence,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_frame,char integer,allied_ft_leader_frame,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_sequence,char integer,allied_ft_leader_sequence,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_should_orient,char integer,allied_ft_leader_should_orient,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,allied_player_frame,char integer,allied_player_frame,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,allied_player_sequence,char integer,allied_player_sequence,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,allied_player_should_orient,char integer,allied_player_should_orient,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ft_leader_player_frame,char integer,ft_leader_player_frame,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ft_leader_player_sequence,char integer,ft_leader_player_sequence,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ft_leader_player_should_orient,char integer,ft_leader_player_should_orient,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ft_mate_player_frame,char integer,ft_mate_player_frame,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ft_mate_player_sequence,char integer,ft_mate_player_sequence,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ft_mate_player_should_orient,char integer,ft_mate_player_should_orient,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,known_enemy_player_frame,char integer,known_enemy_player_frame,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,known_enemy_player_sequence,char integer,known_enemy_player_sequence,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,known_enemy_player_should_orient,char integer,known_enemy_player_should_orient,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ping_frame,char integer,ping_frame,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,ping_sequence,char integer,ping_sequence,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,player training data,block,player training data,block,type_changed_safe,schema,"holds up to 47 elements, was 35"
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,viewing_player_frame,char integer,viewing_player_frame,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,viewing_player_sequence,char integer,viewing_player_sequence,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,viewing_player_should_orient,char integer,viewing_player_should_orient,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,player_training_entry_data_block,display count,short integer,display count,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,player_training_entry_data_block,dissapear delay,short integer,dissapear delay,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,player_training_entry_data_block,max display time,short integer,max display time,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,chud_globals_definition,player_training_entry_data_block,redisplay delay,short integer,redisplay delay,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,collision_model,collision_leaf_struct,bsp2d reference count,short integer,bsp2d reference count,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,collision_model,collision_leaf_struct,first bsp2d reference,long integer,first bsp2d reference,dword integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,viewing_player_frame,char integer,viewing_player_frame,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,viewing_player_sequence,char integer,viewing_player_sequence,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,chud_globals_definition_struct_definition,viewing_player_should_orient,char integer,viewing_player_should_orient,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,player_training_entry_data_block,display count,short integer,display count,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,player_training_entry_data_block,dissapear delay,short integer,dissapear delay,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,player_training_entry_data_block,max display time,short integer,max display time,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,chud_globals_definition,player_training_entry_data_block,redisplay delay,short integer,redisplay delay,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,collision_model,collision_leaf_struct,bsp2d reference count,short integer,bsp2d reference count,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,collision_model,collision_leaf_struct,first bsp2d reference,long integer,first bsp2d reference,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,collision_model,collision_model_region_block,permutations,block,permutations,block,type_changed_safe,schema,"holds up to 96 elements, was 32"
 haloreach_mcc,haloce_evolved,collision_model,collision_model_struct_definition#0,cookie cutters,block,cookie cutters,block,type_changed_safe,schema,"holds up to 64 elements, was 16"
 haloreach_mcc,haloce_evolved,collision_model,collision_model_struct_definition#0,materials,block,materials,block,type_changed_safe,schema,"holds up to 64 elements, was 32"
 haloreach_mcc,haloce_evolved,collision_model,collision_model_struct_definition#0,regions,block,regions,block,type_changed_safe,schema,"holds up to 64 elements, was 16"
-haloreach_mcc,haloce_evolved,collision_model,edges_block,end vertex,short integer,end vertex,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,collision_model,edges_block,forward edge,short integer,forward edge,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,collision_model,edges_block,left surface,short integer,left surface,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,collision_model,edges_block,reverse edge,short integer,reverse edge,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,collision_model,edges_block,right surface,short integer,right surface,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,collision_model,edges_block,start vertex,short integer,start vertex,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,collision_model,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,collision_model,surfaces_block_struct,best plane calculation vertex index,char integer,best plane calculation vertex index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,collision_model,surfaces_block_struct,first edge,short integer,first edge,word integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,collision_model,edges_block,end vertex,short integer,end vertex,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,collision_model,edges_block,forward edge,short integer,forward edge,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,collision_model,edges_block,left surface,short integer,left surface,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,collision_model,edges_block,reverse edge,short integer,reverse edge,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,collision_model,edges_block,right surface,short integer,right surface,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,collision_model,edges_block,start vertex,short integer,start vertex,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,collision_model,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,collision_model,surfaces_block_struct,best plane calculation vertex index,char integer,best plane calculation vertex index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,collision_model,surfaces_block_struct,first edge,short integer,first edge,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,collision_model,surfaces_block_struct,flags,byte flags,flags,word flags,type_changed_safe,schema,re-encoded from 1 to 2 bytes
-haloreach_mcc,haloce_evolved,collision_model,surfaces_block_struct,plane index,short integer,plane index,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,collision_model,vertices_block,first edge,short integer,first edge,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,crate,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,collision_model,surfaces_block_struct,plane index,short integer,plane index,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,collision_model,vertices_block,first edge,short integer,first edge,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,crate,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
 haloreach_mcc,haloce_evolved,creature,character_physics_struct,flags,long flags,flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
-haloreach_mcc,haloce_evolved,creature,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,device,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,device_control,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,device_machine,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,device_terminal,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,effect,effect_block_struct,fixed random seed,long integer,fixed random seed,dword integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,effect,effect_locations_block,marker name,old string id,marker name,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,effect_globals,effect_component_holdback_block,How many available at this priority,long integer,How many available at this priority,dword integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,effect_globals,effect_component_holdback_block,absolute count,long integer,absolute count,dword integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,effect_globals,effect_component_holdbacks_block,overall budget,long integer,overall budget,dword integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,effect_scenery,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,creature,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,device,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,device_control,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,device_machine,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,device_terminal,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,effect,effect_block_struct,fixed random seed,long integer,fixed random seed,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,effect,effect_locations_block,marker name,old string id,marker name,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,effect_globals,effect_component_holdback_block,How many available at this priority,long integer,How many available at this priority,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,effect_globals,effect_component_holdback_block,absolute count,long integer,absolute count,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,effect_globals,effect_component_holdbacks_block,overall budget,long integer,overall budget,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,effect_scenery,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
 haloreach_mcc,haloce_evolved,equipment,equipment_group#0,flags,long flags,flags,long flags,type_changed_safe,schema,24 option(s) move ordinal
-haloreach_mcc,haloce_evolved,equipment,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,equipment,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,game_engine_settings_definition,game_engine_team_options_team_block,number of fireteams,char integer,number of fireteams,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,game_medal_globals,game_medal_block_struct,sequence index,char integer,sequence index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,giant,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,giant,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,giant,unit_seat_block,label,old string id,label,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,giant,unit_seat_block,marker name,old string id,marker name,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,equipment,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,equipment,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,game_engine_settings_definition,game_engine_team_options_team_block,number of fireteams,char integer,number of fireteams,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,game_medal_globals,game_medal_block_struct,sequence index,char integer,sequence index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,giant,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,giant,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,giant,unit_seat_block,label,old string id,label,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,giant,unit_seat_block,marker name,old string id,marker name,string id,type_changed_safe,schema,the same string id under another spelling
 haloreach_mcc,haloce_evolved,globals,campaign_metagame_globals_block,skulls,block,skulls,block,type_changed_safe,schema,"holds up to 56 elements, was 41"
-haloreach_mcc,haloce_evolved,item,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,item,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
 haloreach_mcc,haloce_evolved,model,global_damage_info_block,damage sections,block,damage sections,block,type_changed_safe,schema,"holds up to 64 elements, was 16"
 haloreach_mcc,haloce_evolved,model,model_block_struct,materials old,block,materials old,block,type_changed_safe,schema,"holds up to 64 elements, was 32"
 haloreach_mcc,haloce_evolved,model,model_block_struct,model materials,block,model materials,block,type_changed_safe,schema,"holds up to 64 elements, was 32"
@@ -1955,56 +1955,56 @@ haloreach_mcc,haloce_evolved,model,model_damage_info_struct,damage sections,bloc
 haloreach_mcc,haloce_evolved,model,model_region_block,permutations,block,permutations,block,type_changed_safe,schema,"holds up to 96 elements, was 32"
 haloreach_mcc,haloce_evolved,model,model_variant_block,regions,block,regions,block,type_changed_safe,schema,"holds up to 64 elements, was 16"
 haloreach_mcc,haloce_evolved,model,model_variant_region_block,permutations,block,permutations,block,type_changed_safe,schema,"holds up to 96 elements, was 32"
-haloreach_mcc,haloce_evolved,model,model_variant_region_block,runtime flags,char integer,runtime flags,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,model,model_variant_region_block,runtime flags,char integer,runtime flags,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,model_animation_graph,animation_graph_definitions_struct,NEW function overlays,block,NEW function overlays,block,type_changed_safe,schema,"holds up to 48 elements, was 32"
 haloreach_mcc,haloce_evolved,model_animation_graph,animation_graph_definitions_struct,overlay groups,block,overlay groups,block,type_changed_safe,schema,"holds up to 1072 elements, was 1056"
-haloreach_mcc,haloce_evolved,model_animation_graph,animation_ik_chain_events_struct,chain index,char integer,chain index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,model_animation_graph,animation_ik_chain_events_struct,effector transform data index,char integer,effector transform data index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,model_animation_graph,animation_ik_chain_events_struct,effector weight data index,char integer,effector weight data index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,model_animation_graph,animation_ik_chain_events_struct,pole point data index,char integer,pole point data index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,model_animation_graph,animation_ik_chain_proxies_struct,proxy transform data index,char integer,proxy transform data index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,model_animation_graph,model_animation_tag_resource_member,animation_checksum,long integer,animation_checksum,dword integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,model_animation_graph,animation_ik_chain_events_struct,chain index,char integer,chain index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,model_animation_graph,animation_ik_chain_events_struct,effector transform data index,char integer,effector transform data index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,model_animation_graph,animation_ik_chain_events_struct,effector weight data index,char integer,effector weight data index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,model_animation_graph,animation_ik_chain_events_struct,pole point data index,char integer,pole point data index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,model_animation_graph,animation_ik_chain_proxies_struct,proxy transform data index,char integer,proxy transform data index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,model_animation_graph,model_animation_tag_resource_member,animation_checksum,long integer,animation_checksum,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,model_animation_graph,new_animation_blend_screen_block_struct,pitch source,short enum,pitch source,short enum,type_changed_safe,schema,43 option(s) move ordinal
 haloreach_mcc,haloce_evolved,model_animation_graph,new_animation_blend_screen_block_struct,yaw source,short enum,yaw source,short enum,type_changed_safe,schema,43 option(s) move ordinal
 haloreach_mcc,haloce_evolved,model_animation_graph,overlay_group_definition_block,function overlays,block,function overlays,block,type_changed_safe,schema,"holds up to 48 elements, was 32"
-haloreach_mcc,haloce_evolved,model_animation_graph,shared_model_animation_block,node count,char integer,node count,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,link12,char integer,link12,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,link23,char integer,link23,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,link31,char integer,link31,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,vertex1,char integer,vertex1,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,vertex2,char integer,vertex2,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,vertex3,char integer,vertex3,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,object,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,model_animation_graph,shared_model_animation_block,node count,char integer,node count,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,link12,char integer,link12,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,link23,char integer,link23,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,link31,char integer,link31,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,vertex1,char integer,vertex1,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,vertex2,char integer,vertex2,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,vertex3,char integer,vertex3,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,object,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
 haloreach_mcc,haloce_evolved,physics_model,physics_model_struct_definition#0,regions,block,regions,block,type_changed_safe,schema,"holds up to 64 elements, was 16"
 haloreach_mcc,haloce_evolved,physics_model,regions_block,permutations,block,permutations,block,type_changed_safe,schema,"holds up to 96 elements, was 32"
-haloreach_mcc,haloce_evolved,projectile,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,render_method,constant_buffer_indices_block,pixel,short integer,pixel,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,render_method,constant_buffer_indices_block,vertex,short integer,vertex,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,render_method,render_method_locked_parameter_block,animated parameter flags,long integer,animated parameter flags,dword integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,render_method,render_method_postprocess_pass_block,bitmaps,short integer,bitmaps,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,render_method,render_method_postprocess_pass_block,pixel real,short integer,pixel real,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,render_method,render_method_postprocess_pass_block,vertex real,short integer,vertex real,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,render_method,render_method_routing_info_block,destination index,short integer,destination index,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,render_method,render_method_routing_info_block,source index,char integer,source index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,render_method,render_method_routing_info_block,type specific,char integer,type specific,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,render_method,tag_block_index_struct,block index data,short integer,block index data,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario,environment_object_bsp_refs,bsp reference,long integer,bsp reference,dword integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,projectile,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,render_method,constant_buffer_indices_block,pixel,short integer,pixel,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,render_method,constant_buffer_indices_block,vertex,short integer,vertex,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,render_method,render_method_locked_parameter_block,animated parameter flags,long integer,animated parameter flags,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,render_method,render_method_postprocess_pass_block,bitmaps,short integer,bitmaps,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,render_method,render_method_postprocess_pass_block,pixel real,short integer,pixel real,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,render_method,render_method_postprocess_pass_block,vertex real,short integer,vertex real,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,render_method,render_method_routing_info_block,destination index,short integer,destination index,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,render_method,render_method_routing_info_block,source index,char integer,source index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,render_method,render_method_routing_info_block,type specific,char integer,type specific,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,render_method,tag_block_index_struct,block index data,short integer,block index data,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario,environment_object_bsp_refs,bsp reference,long integer,bsp reference,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario,environment_object_refs,bsps,block,bsps,block,type_changed_safe,schema,"holds up to 4096 elements, was 1024"
-haloreach_mcc,haloce_evolved,scenario,flock_source_block,cluster index,char integer,cluster index,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario,flock_source_block,cluster index,char integer,cluster index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario,game_audibility_block,bsp cluster to room bounds,block,bsp cluster to room bounds,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario,game_audibility_block,game portal to door occluder mapping,block,game portal to door occluder mapping,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
-haloreach_mcc,haloce_evolved,scenario,map_variant_palette_crc_compatibility_block,crc,long integer,crc,dword integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario,map_variant_palette_crc_compatibility_block,crc,long integer,crc,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario,pathfinding_data_block,instanced geometry refs,block,instanced geometry refs,block,type_changed_safe,schema,"holds up to 16384 elements, was 8192"
-haloreach_mcc,haloce_evolved,scenario,scenario_acoustic_cluster_reference_definition,cluster index,char integer,cluster index,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario,scenario_acoustic_cluster_reference_definition,cluster index,char integer,cluster index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario,scenario_crate_datum_struct,pathfinding references,block,pathfinding references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario,scenario_giant_datum_struct,pathfinding references,block,pathfinding references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario,scenario_machine_struct_v3,pathfinding references,block,pathfinding references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario,scenario_object_datum_struct,can attach to bsp flags,word block flags,can attach to bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario,scenario_object_datum_struct,manual bsp flags,word block flags,manual bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
-haloreach_mcc,haloce_evolved,scenario,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario,scenario_requisition_palette_block,additional frag grenades,char integer,additional frag grenades,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario,scenario_requisition_palette_block,additional plasma grenades,char integer,additional plasma grenades,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario,scenario_requisition_palette_block,additional frag grenades,char integer,additional frag grenades,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario,scenario_requisition_palette_block,additional plasma grenades,char integer,additional plasma grenades,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario,scenario_scenery_datum_struct_v4,pathfinding references,block,pathfinding references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario,scenario_struct_definition#0,ai pathfinding data,block,ai pathfinding data,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario,scenario_struct_definition#0,scenario cluster data,block,scenario cluster data,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
@@ -2013,89 +2013,89 @@ haloreach_mcc,haloce_evolved,scenario,scenario_struct_definition#0,structure bsp
 haloreach_mcc,haloce_evolved,scenario,scenario_struct_definition#0,zone set audibility,block,zone set audibility,block,type_changed_safe,schema,"holds up to 64 elements, was 48"
 haloreach_mcc,haloce_evolved,scenario,scenario_struct_definition#0,zone set pvs,block,zone set pvs,block,type_changed_safe,schema,"holds up to 65 elements, was 49"
 haloreach_mcc,haloce_evolved,scenario,scenario_struct_definition#0,zone sets,block,zone sets,block,type_changed_safe,schema,"holds up to 64 elements, was 48"
-haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_bsp_checksum_block,bsp checksum,long integer,bsp checksum,dword integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_bsp_checksum_block,bsp checksum,long integer,bsp checksum,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_bsp_seam_cluster_mappings_block,attached clusters,block,attached clusters,block,type_changed_safe,schema,"holds up to 8160 elements, was 4080"
 haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_bsp_seam_cluster_mappings_block,connected clusters,block,connected clusters,block,type_changed_safe,schema,"holds up to 8160 elements, was 4080"
 haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_bsp_seam_cluster_mappings_block,root clusters,block,root clusters,block,type_changed_safe,schema,"holds up to 8160 elements, was 4080"
-haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_cluster_pvs_bit_vector_block,dword,long integer,dword,dword integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_cluster_pvs_bit_vector_block,dword,long integer,dword,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_cluster_pvs_block,cluster pvs bit vectors,block,cluster pvs bit vectors,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
-haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_cluster_reference_block,cluster index,char integer,cluster index,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_cluster_reference_block,cluster index,char integer,cluster index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_pvs_block,bsp checksums,block,bsp checksums,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_pvs_block,portal=>device mapping,block,portal=>device mapping,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_pvs_block,structure bsp pvs,block,structure bsp pvs,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
-haloreach_mcc,haloce_evolved,scenario,structure_device_portal_association_block,game portal count,short integer,game portal count,word integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario,structure_device_portal_association_block,game portal count,short integer,game portal count,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario,tasks_block_struct,filter,short enum,filter,short enum,type_changed_safe,schema,49 option(s) move ordinal
 haloreach_mcc,haloce_evolved,scenario,tasks_block_struct,inhibit groups,word flags,inhibit groups,word flags,type_changed_safe,schema,7 option(s) move ordinal
 haloreach_mcc,haloce_evolved,scenario,zone_block,runtime bsp flags,word block flags,runtime bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
-haloreach_mcc,haloce_evolved,scenario_ai_resource,flock_source_block,cluster index,char integer,cluster index,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_ai_resource,flock_source_block,cluster index,char integer,cluster index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_ai_resource,scenario_ai_resource_struct_definition,bsp references,block,bsp references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario_ai_resource,scenario_ai_resource_struct_definition,squads,block,squads,block,type_changed_safe,schema,"holds up to 512 elements, was 256"
 haloreach_mcc,haloce_evolved,scenario_ai_resource,scenario_object_datum_struct,can attach to bsp flags,word block flags,can attach to bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario_ai_resource,scenario_object_datum_struct,manual bsp flags,word block flags,manual bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
-haloreach_mcc,haloce_evolved,scenario_ai_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_ai_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_ai_resource,tasks_block_struct,filter,short enum,filter,short enum,type_changed_safe,schema,49 option(s) move ordinal
 haloreach_mcc,haloce_evolved,scenario_ai_resource,tasks_block_struct,inhibit groups,word flags,inhibit groups,word flags,type_changed_safe,schema,7 option(s) move ordinal
 haloreach_mcc,haloce_evolved,scenario_ai_resource,zone_block,runtime bsp flags,word block flags,runtime bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario_bipeds_resource,scenario_bipeds_resource_struct_definition,structure references,block,structure references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario_bipeds_resource,scenario_object_datum_struct,can attach to bsp flags,word block flags,can attach to bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario_bipeds_resource,scenario_object_datum_struct,manual bsp flags,word block flags,manual bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
-haloreach_mcc,haloce_evolved,scenario_bipeds_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_bipeds_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_cluster_data_resource,scenario_cluster_data_resource_struct_definition,cluster data,block,cluster data,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario_creature_resource,scenario_creature_resource_struct_definition,structure references,block,structure references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario_creature_resource,scenario_object_datum_struct,can attach to bsp flags,word block flags,can attach to bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario_creature_resource,scenario_object_datum_struct,manual bsp flags,word block flags,manual bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
-haloreach_mcc,haloce_evolved,scenario_creature_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_creature_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_devices_resource,scenario_devices_resource_struct_definition,structure references,block,structure references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario_devices_resource,scenario_machine_struct_v3,pathfinding references,block,pathfinding references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario_devices_resource,scenario_object_datum_struct,can attach to bsp flags,word block flags,can attach to bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario_devices_resource,scenario_object_datum_struct,manual bsp flags,word block flags,manual bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
-haloreach_mcc,haloce_evolved,scenario_devices_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_devices_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_effect_scenery_resource,scenario_effect_scenery_resource_struct_definition,structure references,block,structure references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario_effect_scenery_resource,scenario_object_datum_struct,can attach to bsp flags,word block flags,can attach to bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario_effect_scenery_resource,scenario_object_datum_struct,manual bsp flags,word block flags,manual bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
-haloreach_mcc,haloce_evolved,scenario_effect_scenery_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_effect_scenery_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_equipment_resource,scenario_equipment_resource_struct_definition,structure references,block,structure references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario_equipment_resource,scenario_object_datum_struct,can attach to bsp flags,word block flags,can attach to bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario_equipment_resource,scenario_object_datum_struct,manual bsp flags,word block flags,manual bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
-haloreach_mcc,haloce_evolved,scenario_equipment_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_equipment_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_scenery_resource,scenario_crate_datum_struct,pathfinding references,block,pathfinding references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario_scenery_resource,scenario_object_datum_struct,can attach to bsp flags,word block flags,can attach to bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario_scenery_resource,scenario_object_datum_struct,manual bsp flags,word block flags,manual bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
-haloreach_mcc,haloce_evolved,scenario_scenery_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_scenery_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_scenery_resource,scenario_scenery_datum_struct_v4,pathfinding references,block,pathfinding references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario_scenery_resource,scenario_scenery_resource_struct_definition,structure references,block,structure references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
-haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,scenario_acoustic_cluster_reference_definition,cluster index,char integer,cluster index,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,scenario_acoustic_cluster_reference_definition,cluster index,char integer,cluster index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,scenario_object_datum_struct,can attach to bsp flags,word block flags,can attach to bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,scenario_object_datum_struct,manual bsp flags,word block flags,manual bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
-haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,scenario_sound_scenery_resource_struct_definition,cluster data,block,cluster data,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,scenario_sound_scenery_resource_struct_definition,structure references,block,structure references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,breakable_surface_key_table_block,breakable surface index,char integer,breakable surface index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,breakable_surface_key_table_block,breakable surface set index,char integer,breakable surface set index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,collision_leaf_struct,bsp2d reference count,short integer,bsp2d reference count,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,collision_leaf_struct,first bsp2d reference,long integer,first bsp2d reference,dword integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,edges_block,end vertex,short integer,end vertex,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,edges_block,forward edge,short integer,forward edge,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,edges_block,left surface,short integer,left surface,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,edges_block,reverse edge,short integer,reverse edge,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,edges_block,right surface,short integer,right surface,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,edges_block,start vertex,short integer,start vertex,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,environment_object_bsp_refs,bsp reference,long integer,bsp reference,dword integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,breakable_surface_key_table_block,breakable surface index,char integer,breakable surface index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,breakable_surface_key_table_block,breakable surface set index,char integer,breakable surface set index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,collision_leaf_struct,bsp2d reference count,short integer,bsp2d reference count,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,collision_leaf_struct,first bsp2d reference,long integer,first bsp2d reference,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,edges_block,end vertex,short integer,end vertex,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,edges_block,forward edge,short integer,forward edge,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,edges_block,left surface,short integer,left surface,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,edges_block,reverse edge,short integer,reverse edge,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,edges_block,right surface,short integer,right surface,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,edges_block,start vertex,short integer,start vertex,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,environment_object_bsp_refs,bsp reference,long integer,bsp reference,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,environment_object_refs,bsps,block,bsps,block,type_changed_safe,schema,"holds up to 4096 elements, was 1024"
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,global_mesh_block,instance buckets,block,instance buckets,block,type_changed_safe,schema,"holds up to 3072 elements, was 2048"
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,index_buffers_block,count,long integer,count,dword integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,index_buffers_block,count,long integer,count,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,index_buffers_block,d3d buffer data,long integer,d3d buffer data,int64 integer,type_changed_safe,schema,re-encoded from 4 to 8 bytes
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,index_buffers_block,d3d hardware format,long integer,d3d hardware format,int64 integer,type_changed_safe,schema,re-encoded from 4 to 8 bytes
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,index_buffers_block,declaration type,char integer,declaration type,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,index_buffers_block,stride,char integer,stride,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,index_list_block,index,short integer,index,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,indices_dword_block,dword,long integer,dword,dword integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,indices_word_block,word,short integer,word,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,large_surfaces_block_struct,best plane calculation vertex index,char integer,best plane calculation vertex index,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,index_buffers_block,declaration type,char integer,declaration type,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,index_buffers_block,stride,char integer,stride,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,index_list_block,index,short integer,index,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,indices_dword_block,dword,long integer,dword,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,indices_word_block,word,short integer,word,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,large_surfaces_block_struct,best plane calculation vertex index,char integer,best plane calculation vertex index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,large_surfaces_block_struct,flags,byte flags,flags,word flags,type_changed_safe,schema,re-encoded from 1 to 2 bytes
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,node_indices_array,node index,char integer,node index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,part_block,budget vertex count,short integer,budget vertex count,word integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,node_indices_array,node index,char integer,node index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,part_block,budget vertex count,short integer,budget vertex count,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,pathfinding_data_block,instanced geometry refs,block,instanced geometry refs,block,type_changed_safe,schema,"holds up to 16384 elements, was 8192"
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,scenario_structure_bsp_block_struct,cookie cutters,block,cookie cutters,block,type_changed_safe,schema,"holds up to 2048 elements, was 1024"
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,scenario_structure_bsp_block_struct,instanced geometry instance names,block,instanced geometry instance names,block,type_changed_safe,schema,"holds up to 16384 elements, was 8192"
@@ -2103,64 +2103,64 @@ haloreach_mcc,haloce_evolved,scenario_structure_bsp,scenario_structure_bsp_block
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,scenario_structure_bsp_block_struct,pathfinding data,block,pathfinding data,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,structure_bsp_cache_file_tag_resources_struct,instanced geometry instances without names,block,instanced geometry instances without names,block,type_changed_safe,schema,"holds up to 16384 elements, was 8192"
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,structure_bsp_cache_file_tag_resources_struct,pathfinding data,block,pathfinding data,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,structure_bsp_leaf_block,cluster,char integer,cluster,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,structure_bsp_leaf_block,cluster,char integer,cluster,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,structure_bsp_resource_struct,instanced geometries definitions,block,instanced geometries definitions,block,type_changed_safe,schema,"holds up to 3072 elements, was 1024"
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,structure_surface_to_triangle_mapping_block_struct,manual byteswarp1,long integer,manual byteswarp1,dword integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,subpart_block,analytical light index,long integer,analytical light index,dword integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,subpart_block,budget vertex count,short integer,budget vertex count,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,surfaces_block_struct,best plane calculation vertex index,char integer,best plane calculation vertex index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,surfaces_block_struct,first edge,short integer,first edge,word integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,structure_surface_to_triangle_mapping_block_struct,manual byteswarp1,long integer,manual byteswarp1,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,subpart_block,analytical light index,long integer,analytical light index,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,subpart_block,budget vertex count,short integer,budget vertex count,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,surfaces_block_struct,best plane calculation vertex index,char integer,best plane calculation vertex index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,surfaces_block_struct,first edge,short integer,first edge,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,surfaces_block_struct,flags,byte flags,flags,word flags,type_changed_safe,schema,re-encoded from 1 to 2 bytes
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,surfaces_block_struct,plane index,short integer,plane index,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,vertex_buffer_indices_word_array,vertex buffer index,short integer,vertex buffer index,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,vertex_buffers_block,count,long integer,count,dword integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,surfaces_block_struct,plane index,short integer,plane index,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,vertex_buffer_indices_word_array,vertex buffer index,short integer,vertex buffer index,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,vertex_buffers_block,count,long integer,count,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,vertex_buffers_block,d3d buffer data,long integer,d3d buffer data,int64 integer,type_changed_safe,schema,re-encoded from 4 to 8 bytes
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,vertex_buffers_block,d3d hardware format,long integer,d3d hardware format,int64 integer,type_changed_safe,schema,re-encoded from 4 to 8 bytes
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,vertex_buffers_block,declaration type,char integer,declaration type,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,vertex_buffers_block,stride,char integer,stride,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,vertices_block,first edge,short integer,first edge,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,scenario_trigger_volumes_resource,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,vertex_buffers_block,declaration type,char integer,declaration type,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,vertex_buffers_block,stride,char integer,stride,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,vertices_block,first edge,short integer,first edge,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,scenario_trigger_volumes_resource,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_vehicles_resource,scenario_object_datum_struct,can attach to bsp flags,word block flags,can attach to bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario_vehicles_resource,scenario_object_datum_struct,manual bsp flags,word block flags,manual bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
-haloreach_mcc,haloce_evolved,scenario_vehicles_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_vehicles_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_vehicles_resource,scenario_vehicles_resource_struct_definition,structure references,block,structure references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
 haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_object_datum_struct,can attach to bsp flags,word block flags,can attach to bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_object_datum_struct,manual bsp flags,word block flags,manual bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
-haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
 haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_weapons_resource_struct_definition,structure references,block,structure references,block,type_changed_safe,schema,"holds up to 32 elements, was 16"
-haloreach_mcc,haloce_evolved,scenery,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,shader,constant_buffer_indices_block,pixel,short integer,pixel,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader,constant_buffer_indices_block,vertex,short integer,vertex,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader,render_method_locked_parameter_block,animated parameter flags,long integer,animated parameter flags,dword integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader,render_method_postprocess_pass_block,bitmaps,short integer,bitmaps,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader,render_method_postprocess_pass_block,pixel real,short integer,pixel real,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader,render_method_postprocess_pass_block,vertex real,short integer,vertex real,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader,render_method_routing_info_block,destination index,short integer,destination index,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader,render_method_routing_info_block,source index,char integer,source index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader,render_method_routing_info_block,type specific,char integer,type specific,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader,tag_block_index_struct,block index data,short integer,block index data,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader_terrain,constant_buffer_indices_block,pixel,short integer,pixel,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader_terrain,constant_buffer_indices_block,vertex,short integer,vertex,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader_terrain,render_method_locked_parameter_block,animated parameter flags,long integer,animated parameter flags,dword integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader_terrain,render_method_postprocess_pass_block,bitmaps,short integer,bitmaps,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader_terrain,render_method_postprocess_pass_block,pixel real,short integer,pixel real,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader_terrain,render_method_postprocess_pass_block,vertex real,short integer,vertex real,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader_terrain,render_method_routing_info_block,destination index,short integer,destination index,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader_terrain,render_method_routing_info_block,source index,char integer,source index,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader_terrain,render_method_routing_info_block,type specific,char integer,type specific,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,shader_terrain,tag_block_index_struct,block index data,short integer,block index data,word integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,sound_scenery,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,structure_design,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,structure_seams,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,SameWidthInteger
-haloreach_mcc,haloce_evolved,unit,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,unit,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,unit,unit_seat_block,label,old string id,label,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,unit,unit_seat_block,marker name,old string id,marker name,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,vehicle,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,vehicle,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,label,old string id,label,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,marker name,old string id,marker name,string id,type_changed_safe,schema,SameStringId
-haloreach_mcc,haloce_evolved,weapon,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,scenery,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,shader,constant_buffer_indices_block,pixel,short integer,pixel,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader,constant_buffer_indices_block,vertex,short integer,vertex,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader,render_method_locked_parameter_block,animated parameter flags,long integer,animated parameter flags,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader,render_method_postprocess_pass_block,bitmaps,short integer,bitmaps,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader,render_method_postprocess_pass_block,pixel real,short integer,pixel real,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader,render_method_postprocess_pass_block,vertex real,short integer,vertex real,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader,render_method_routing_info_block,destination index,short integer,destination index,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader,render_method_routing_info_block,source index,char integer,source index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader,render_method_routing_info_block,type specific,char integer,type specific,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader,tag_block_index_struct,block index data,short integer,block index data,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader_terrain,constant_buffer_indices_block,pixel,short integer,pixel,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader_terrain,constant_buffer_indices_block,vertex,short integer,vertex,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader_terrain,render_method_locked_parameter_block,animated parameter flags,long integer,animated parameter flags,dword integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader_terrain,render_method_postprocess_pass_block,bitmaps,short integer,bitmaps,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader_terrain,render_method_postprocess_pass_block,pixel real,short integer,pixel real,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader_terrain,render_method_postprocess_pass_block,vertex real,short integer,vertex real,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader_terrain,render_method_routing_info_block,destination index,short integer,destination index,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader_terrain,render_method_routing_info_block,source index,char integer,source index,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader_terrain,render_method_routing_info_block,type specific,char integer,type specific,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,shader_terrain,tag_block_index_struct,block index data,short integer,block index data,word integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,sound_scenery,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,structure_design,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,structure_seams,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,"same-width integer, signedness differs"
+haloreach_mcc,haloce_evolved,unit,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,unit,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,unit,unit_seat_block,label,old string id,label,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,unit,unit_seat_block,marker name,old string id,marker name,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,vehicle,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,vehicle,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,label,old string id,label,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,marker name,old string id,marker name,string id,type_changed_safe,schema,the same string id under another spelling
+haloreach_mcc,haloce_evolved,weapon,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,the same string id under another spelling
 haloce_evolved,haloreach_mcc,biped,object_block_struct#2,object flags,long flags,flags,long flags,renamed_provable,schema_alias,was `flags`
 haloce_evolved,haloreach_mcc,biped,object_block_struct#2,object secondary flags,word flags,secondary flags,word flags,renamed_provable,schema_alias,was `secondary flags`
 haloce_evolved,haloreach_mcc,biped,unit_struct_definition,assassination start damage response,tag reference,assasination start damage response,tag reference,renamed_provable,schema_alias,was `assasination start damage response`

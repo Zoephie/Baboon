@@ -278,7 +278,7 @@ pub(super) fn draw_simplified_value(
         cleared: std::cell::Cell::new(false),
     };
     draw_shader_editable_value_with_color_preview(
-        &mut cell_ui, rect, &row.label, &shown, edit, color_popup, color_preview, Some(&hint),
+        &mut cell_ui, rect, &row.label, &shown, edit, color_popup, (color_preview, Some(&hint)),
     );
     hint.cleared.get()
 }
@@ -368,21 +368,21 @@ pub(in crate::app) fn draw_shader_editable_value(
     color_popup: &mut Option<MaterialColorPopup>,
 ) {
     draw_shader_editable_value_with_color_preview(
-        ui, rect, label, row_edit, edit, color_popup, false, None,
+        ui, rect, label, row_edit, edit, color_popup, (false, None),
     );
 }
 
 /// One value cell being drawn: where, for which row, and the draft buffer
 /// its text edits keep.
-struct ShaderValueCell<'a> {
-    rect: egui::Rect,
+pub(super) struct ShaderValueCell<'a> {
+    pub(super) rect: egui::Rect,
     label: &'a str,
-    row_edit: &'a ShaderRowEdit,
-    buffer_key: &'a str,
+    pub(super) row_edit: &'a ShaderRowEdit,
+    pub(super) buffer_key: &'a str,
     /// Paint a colour as the preview swatch rather than the labelled cell.
     color_preview: bool,
     /// A Simplified cell's default hint and reset request; `None` in Classic.
-    hint: Option<&'a ShaderValueHint>,
+    pub(super) hint: Option<&'a ShaderValueHint>,
 }
 
 pub(super) fn draw_shader_editable_value_with_color_preview(
@@ -392,8 +392,7 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
     row_edit: &ShaderRowEdit,
     edit: &mut FieldEditContext<'_>,
     color_popup: &mut Option<MaterialColorPopup>,
-    color_preview: bool,
-    hint: Option<&ShaderValueHint>,
+    (color_preview, hint): (bool, Option<&ShaderValueHint>),
 ) {
     let buffer_key = format!("{}|{}", edit.tag_key, row_edit.path);
     let cell = ShaderValueCell { rect, label, row_edit, buffer_key: &buffer_key, color_preview, hint };
@@ -706,16 +705,7 @@ fn draw_shader_bitmap_ref_value(
             ))
         })
     };
-    if let Some(input) = draw_shader_reference_cell(
-        ui,
-        edit,
-        cell.rect,
-        cell.buffer_key,
-        row_edit,
-        &reference,
-        &commit_ops,
-        cell.hint,
-    ) {
+    if let Some(input) = draw_shader_reference_cell(ui, edit, cell, &reference, &commit_ops) {
         push_shader_value_edit(edit, row_edit, create, input);
     }
 }
@@ -735,16 +725,7 @@ fn draw_shader_template_ref_value(ui: &mut Ui, cell: &ShaderValueCell<'_>, edit:
         let path = row_edit.path.clone();
         Box::new(move |text| Ok(h2_template_reference_ops(&path, text)))
     };
-    if let Some(input) = draw_shader_reference_cell(
-        ui,
-        edit,
-        cell.rect,
-        cell.buffer_key,
-        row_edit,
-        &reference,
-        &commit_ops,
-        cell.hint,
-    ) {
+    if let Some(input) = draw_shader_reference_cell(ui, edit, cell, &reference, &commit_ops) {
         push_h2_template_reference_edit(edit, row_edit, &input);
     }
 }
@@ -773,16 +754,7 @@ fn draw_shader_structural_ref_value(
         let path = row_edit.path.clone();
         Box::new(move |text| Ok(field_edit_ops(&path, text)))
     };
-    if let Some(input) = draw_shader_reference_cell(
-        ui,
-        edit,
-        cell.rect,
-        cell.buffer_key,
-        row_edit,
-        &reference,
-        &commit_ops,
-        cell.hint,
-    ) {
+    if let Some(input) = draw_shader_reference_cell(ui, edit, cell, &reference, &commit_ops) {
         edit.push_ops(field_edit_ops(&row_edit.path, &input));
     }
 }

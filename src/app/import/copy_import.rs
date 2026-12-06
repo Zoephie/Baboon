@@ -2590,7 +2590,7 @@ mod tests {
         pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
         {
             let dialog = dialog_mut(&mut app);
-            dialog.source_game = dialog.target_game.clone();
+            dialog.source_game = dialog.target_game;
             dialog.destination_rel = "mods\\crate".to_owned();
             dialog.destination_touched = true;
         }

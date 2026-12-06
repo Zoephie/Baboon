@@ -11,12 +11,14 @@ pub(super) fn string_list_tag(texts: &[&str]) -> TagFile {
 }
 
 /// A Halo 3 string list holding each `(id, text)` with `text` as English;
-/// each entry has as many languages as the list does.
+/// each entry has as many languages as the list does. Written whole, as a
+/// tag on disk is, so ids may repeat: an edit refuses a duplicate id, but a
+/// shipped or hand-made tag can hold one.
 pub(super) fn string_list_tag_with_ids(texts: &[(&str, &str)]) -> TagFile {
     let path = locate_definitions_root().join("halo3_mcc/multilingual_unicode_string_list.json");
     let mut tag = TagFile::new(path).unwrap();
-    let list = strings::read_string_list(&tag).unwrap();
-    let entries = texts
+    let mut list = strings::read_string_list(&tag).unwrap();
+    list.entries = texts
         .iter()
         .map(|(id, text)| {
             let mut entry = list.new_entry();
@@ -25,7 +27,7 @@ pub(super) fn string_list_tag_with_ids(texts: &[(&str, &str)]) -> TagFile {
             entry
         })
         .collect();
-    strings::apply_string_list_edits(&mut tag, None, &[StringListEdit::Insert { at: 0, entries }]).unwrap();
+    strings::write_string_list(&mut tag, &list).unwrap();
     tag
 }
 

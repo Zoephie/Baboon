@@ -510,7 +510,7 @@ fn an_autosave_that_panics_is_no_longer_in_flight() {
     let mut app = Baboon::for_test();
     let recovery = temp_project("panicking-autosave");
     let _recovery_cleanup = crate::core::test_kits::TempDirGuard::adopt(recovery.clone());
-    let mut project = ActiveCampaignProject::adopted(recovery.clone(), &snapshot_of(Vec::new()), 0.0);
+    let mut project = ActiveCampaignProject::adopted(recovery, &snapshot_of(Vec::new()), 0.0);
     project.save_in_flight = Some(3);
     project.latest_write_revision.store(3, Ordering::SeqCst);
     let write = autosave_of(&project, 3);
@@ -1542,7 +1542,8 @@ fn a_legacy_identity_overlay_is_filed_under_the_current_identity() {
     let path = "levels/v1.2/bitmaps/rock";
     let mut app = kit.app(&[path]);
     app.capture_campaign_project(0, 1.0).unwrap();
-    let legacy = format!("{:08x}:levels/v1", group_tag("haloce_evolved", GROUP));
+    // As a project holds it once loaded: version 1's `/` upgraded to `\`.
+    let legacy = format!("{:08x}:levels\\v1", group_tag("haloce_evolved", GROUP));
     app.model.kits[0]
         .project
         .active

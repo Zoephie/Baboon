@@ -311,9 +311,7 @@ pub(super) fn template_parameter_rows(option: &RenderMethodOption, cx: &ChildPar
         .parameters
         .iter()
         .position(|value| value.parameter_name == cx.parameter.parameter_name);
-    let mut rows = Vec::new();
-    push_shader_parameter_rows(
-        &mut rows,
+    shader_parameter_rows(
         option,
         cx.parameter,
         index.map(|index| &template.method().parameters[index]),
@@ -321,8 +319,7 @@ pub(super) fn template_parameter_rows(option: &RenderMethodOption, cx: &ChildPar
         index,
         template.tag(),
         None,
-    );
-    rows
+    )
 }
 
 /// A shader's rows for one parameter with its template's laid in: the

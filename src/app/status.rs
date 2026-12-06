@@ -166,7 +166,7 @@ mod tests {
         assert!(!first.is_same_message(&again));
         let shown = first.clone();
         assert!(shown.is_same_message(&first));
-        let mut grown = first.clone();
+        let mut grown = first;
         grown.push_str(" (and more)");
         assert!(!shown.is_same_message(&grown));
     }

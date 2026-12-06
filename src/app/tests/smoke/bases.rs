@@ -84,7 +84,7 @@ pub(in crate::app::tests) fn seed_port_review(h: &mut Harness) {
     let dialog = h.app.dialogs.get_mut::<TagImportDialog>().unwrap();
     dialog.source_input = source.display().to_string();
     dialog.resolved_input = dialog.source_input.clone();
-    dialog.source_game = dialog.target_game.clone();
+    dialog.source_game = dialog.target_game;
     dialog.destination_rel = "objects".to_owned();
     dialog.facts = Some(ImportSourceFacts {
         path: source.clone(),
