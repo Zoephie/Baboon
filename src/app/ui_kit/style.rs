@@ -1725,17 +1725,24 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_global_style(foundation_style());
         let (mut content, mut button) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
-        let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-            egui::Window::new("Footer")
-                .title_bar(false)
-                .frame(side_margin_window_frame(ui.ctx()))
-                .default_width(300.0)
-                .show(ui.ctx(), |ui| {
-                    ui.spacing_mut().window_margin = WINDOW_SIDE_MARGIN;
-                    content = ui.max_rect();
-                    button = window_footer_band(ui, 40.0, |ui| ui.button("Cancel").rect).inner;
-                });
-        });
+        // A window lays itself out unseen on its first pass and paints from
+        // its second, without fading in, so the band shows in its own colour.
+        let mut pass = || {
+            crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                egui::Window::new("Footer")
+                    .title_bar(false)
+                    .fade_in(false)
+                    .frame(side_margin_window_frame(ui.ctx()))
+                    .default_width(300.0)
+                    .show(ui.ctx(), |ui| {
+                        ui.spacing_mut().window_margin = WINDOW_SIDE_MARGIN;
+                        content = ui.max_rect();
+                        button = window_footer_band(ui, 40.0, |ui| ui.button("Cancel").rect).inner;
+                    });
+            })
+        };
+        pass();
+        let output = pass();
         let band = output
             .shapes
             .iter()
