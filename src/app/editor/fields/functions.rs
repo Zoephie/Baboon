@@ -151,7 +151,7 @@ fn draw_function_surface(
                                 Some("Function is read-only"),
                             );
                             if function_button {
-                                *edit.function_request = Some(FunctionPopup::new(
+                                edit.out.function_request = Some(FunctionPopup::new(
                                     edit.tag_key.to_owned(),
                                     canonical_field_path(path),
                                     view.clone(),
@@ -541,7 +541,7 @@ impl InlineEditSession {
         if let Some(color) = color
             && let Some(paths) = view.edit.as_ref()
         {
-            *edit.color_request = Some(color.with_inline_function_target(
+            edit.out.color_request = Some(color.with_inline_function_target(
                 edit.tag_key,
                 paths.data.clone(),
                 view.function.clone(),
@@ -904,7 +904,7 @@ mod tests {
                 }, |ui| with_test_edit_context(|edit| {
                     edit.game = Some(game);
                     draw_foundation_wrapped_function_row_contents(ui, &field_display_meta("default function"), view.clone(), edit);
-                    assert!(edit.function_request.is_none());
+                    assert!(edit.out.function_request.is_none());
                     assert!(edit.h2_shader_param_ops.is_empty());
                     pending.extend(edit.pending.iter().cloned());
                     if ui.input(|input| input.pointer.primary_down()) {
@@ -981,7 +981,7 @@ mod tests {
                                 edit.docs = Some(docs);
                                 draw_struct_fields_inline(ui, tag.root().descend(&path).unwrap(),
                                     FieldScope { depth: 0, path_prefix: &path }, edit);
-                                assert!(edit.function_request.is_none());
+                                assert!(edit.out.function_request.is_none());
                                 assert!(edit.pending.is_empty() && edit.h2_shader_param_ops.is_empty(),
                                     "drawing a fresh HUD effect must not modify it");
                             });
@@ -1102,7 +1102,7 @@ mod tests {
                 edit.docs = Some(docs);
                 draw_struct_fields_inline(ui, tag.root().descend(&effect_path).unwrap(),
                     FieldScope { depth: 0, path_prefix: &effect_path }, edit);
-                assert!(edit.function_request.is_none());
+                assert!(edit.out.function_request.is_none());
                 pending.extend(edit.h2_shader_param_ops.iter().cloned());
             });
         });
@@ -1976,7 +1976,7 @@ mod tests {
                             draw_foundation_inline_function_row(
                                 ui, "scale", read_only, constant_view(), 0, "scale/function", edit,
                             );
-                            opened = edit.function_request.is_some();
+                            opened = edit.out.function_request.is_some();
                         });
                     });
                 });

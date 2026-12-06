@@ -171,7 +171,7 @@ impl Panel {
             row_request = edit.string_row_request.take();
             let key = format!("{}|strings|0|0", edit.tag_key);
             text_id = Some(edit.widget_id(("string text", &key)));
-            colour_picker = edit.color_request.take();
+            colour_picker = edit.out.color_request.take();
         });
         self.text_id = text_id;
         let mut texts = Vec::new();

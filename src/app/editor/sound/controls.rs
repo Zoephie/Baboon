@@ -44,7 +44,7 @@ pub(in crate::app::editor) fn draw_sound_output_controls(
         .on_hover_text("Playback volume; type a value for more than 100%.")
         .changed()
     {
-        edit.sound_play_request
+        edit.sound.requests
             .push_back(super::audio::SoundAction::SetVolume(volume));
     }
     // A slider's label sits after its value, so each icon would otherwise
@@ -73,21 +73,21 @@ pub(in crate::app::editor) fn draw_sound_output_controls(
         speed = 1.0;
     }
     if response.changed() || reset {
-        edit.sound_play_request
+        edit.sound.requests
             .push_back(super::audio::SoundAction::SetSpeed(speed));
     }
     if !languages.is_empty() {
         ui.separator();
         draw_sound_language_picker(ui, edit, languages);
     }
-    if let Some(status) = edit.sound_status.filter(|_| error_status.is_none()) {
+    if let Some(status) = edit.sound.status.filter(|_| error_status.is_none()) {
         ui.label(RichText::new(status.text()).color(subtle_dark()));
     }
 }
 
 /// The player's status line, when no error stands in for it.
 pub(in crate::app::editor) fn draw_sound_status(ui: &mut Ui, edit: &FieldEditContext<'_>) {
-    if let Some(status) = edit.sound_status.filter(|_| sound_error_status(edit).is_none()) {
+    if let Some(status) = edit.sound.status.filter(|_| sound_error_status(edit).is_none()) {
         ui.label(RichText::new(status.text()).color(subtle_dark()));
     }
 }
@@ -159,7 +159,7 @@ pub(in crate::app::editor) fn draw_sound_speed_stepper(ui: &mut Ui, edit: &mut F
         }
     });
     if speed != before {
-        edit.sound_play_request
+        edit.sound.requests
             .push_back(super::audio::SoundAction::SetSpeed(speed));
     }
 }
@@ -215,7 +215,7 @@ pub(in crate::app::editor) fn draw_sound_volume_control(ui: &mut Ui, edit: &mut 
         volume = typed.clamp(0.0, super::audio::VOLUME_LIMIT);
     }
     if volume != before {
-        edit.sound_play_request
+        edit.sound.requests
             .push_back(super::audio::SoundAction::SetVolume(volume));
     }
 }
@@ -229,7 +229,7 @@ pub(in crate::app::editor) fn draw_sound_language_picker(
     languages: &[LanguageChoice],
 ) {
     {
-        let current = edit.sound_language.map(str::to_owned);
+        let current = edit.sound.language.map(str::to_owned);
         let shown = languages
             .iter()
             .find(|choice| {
@@ -277,7 +277,7 @@ pub(in crate::app::editor) fn draw_sound_language_picker(
             fallback_language_differs(before.as_deref(), selected.as_deref())
         };
         if commit {
-            edit.sound_play_request
+            edit.sound.requests
                 .push_back(super::audio::SoundAction::SetLanguage(selected));
         }
     }
@@ -305,7 +305,7 @@ pub(super) fn fallback_language_differs(before: Option<&str>, fallback: Option<&
 /// the message is written, so rewording a message cannot move it off this
 /// line.
 pub(super) fn sound_error_status<'a>(edit: &FieldEditContext<'a>) -> Option<&'a Status> {
-    edit.sound_status.filter(|status| status.is_error())
+    edit.sound.status.filter(|status| status.is_error())
 }
 
 /// The player's failure line, and the missing-language-bank warning.

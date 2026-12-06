@@ -362,7 +362,7 @@ pub(in crate::app::model_preview) fn draw_variant_header_actions(
         let variant_index = state
             .selected_variant
             .expect("button enabled only when a variant is selected");
-        *edit.block_confirm = Some(BlockConfirm {
+        edit.out.block_confirm = Some(BlockConfirm {
             opened_at: None,
             kit: None,
             tag_key: edit.tag_key.to_owned(),

@@ -673,10 +673,10 @@ pub(in crate::app) fn field_widget_id(
     egui::Id::unique(("field_edit", view_scope, tag_key, salt))
 }
 
-/// What a pane's sound players show of playback, read from the audio layer
-/// once a pane: only the players read it, and none of it is written back.
-#[derive(Clone)]
-pub(in crate::app) struct SoundView {
+/// What a pane's sound players read and ask of the audio layer: playback as
+/// it stands (read once a pane), the language and Campaign Evolved media they
+/// play from, and where their Play/Stop requests go. Only the players read it.
+pub(in crate::app) struct SoundContext<'a> {
     /// Current playback volume (linear: 1.0 is as recorded, up to the audio
     /// layer's limit of 10), for the sound-player slider.
     pub(in crate::app) volume: f32,
@@ -693,13 +693,89 @@ pub(in crate::app) struct SoundView {
     /// Whether this pane is the focused tab, which is where the player's
     /// keyboard shortcuts act.
     pub(in crate::app) has_focus: bool,
+    /// Set when the user clicks a Play/Stop control in the sound-player panel;
+    /// the app drains it after rendering to drive FMOD bank playback.
+    /// Each action is stamped with this pane's tab.
+    pub(in crate::app) requests: super::audio::SoundRequests<'a>,
+    /// Last sound-player status line (bank/resolve/playback result), for display.
+    pub(in crate::app) status: Option<&'a Status>,
+    /// Selected localized sound language (`None` = default), for the player's
+    /// language selector + `data_<lang>\` extraction routing.
+    pub(in crate::app) language: Option<&'a str>,
+    /// Campaign Evolved only: the Wwise media this `sound` tag resolves to,
+    /// already walked out through its package imports. `None` for every other
+    /// game; `Some` but empty for a tag that binds to no event.
+    pub(in crate::app) ce: Option<&'a crate::core::source::ce_audio::CeSoundBinding>,
+    /// The container source's `Paks` directory, where the legacy `.pak`
+    /// containers holding Campaign Evolved's Wwise media live.
+    pub(in crate::app) ce_paks_root: Option<&'a Path>,
+    /// The Sound Player's About was pressed.
+    pub(in crate::app) help_requested: bool,
 }
 
-impl Default for SoundView {
-    /// As recorded, at full speed, nothing loaded, not looping, unfocused.
-    fn default() -> Self {
-        Self { volume: 1.0, speed: 1.0, playback: None, looping: false, preview: None, has_focus: false }
+impl<'a> SoundContext<'a> {
+    /// Nothing loaded or playing, as recorded, at full speed, not looping,
+    /// unfocused, in the default language, with no Campaign Evolved media;
+    /// requests go to `requests`.
+    pub(in crate::app) fn idle(requests: super::audio::SoundRequests<'a>) -> Self {
+        Self {
+            volume: 1.0,
+            speed: 1.0,
+            playback: None,
+            looping: false,
+            preview: None,
+            has_focus: false,
+            requests,
+            status: None,
+            language: None,
+            ce: None,
+            ce_paks_root: None,
+            help_requested: false,
+        }
     }
+}
+
+/// Where a [`FieldEditContext`]'s rows put what they ask of the pane: popups
+/// and windows to open, confirmations, imports and sound extractions. The
+/// pane owns one per draw and acts on what it holds afterwards; a read-only
+/// view's is dropped. A new request is a field here and nowhere else.
+///
+/// The deferred edit ops (`pending`, `block_ops`, the shader, model-variant
+/// and string-list ops) and `open_request` are still fields of the context
+/// of their own: the shader editor writes them by those names.
+#[derive(Default)]
+pub(in crate::app) struct EditOutputs {
+    /// Set when a block action needs confirming first.
+    pub(in crate::app) block_confirm: Option<BlockConfirm>,
+    /// The movable Campaign Evolved reference-picker window, when a row opened
+    /// it.
+    pub(in crate::app) tag_reference_picker: Option<TagReferencePickerState>,
+    /// Set when the user extracts sound audio to disk (per-perm or whole-tag);
+    /// the app drains it to decode + write the files.
+    pub(in crate::app) sound_extract_request: Option<crate::app::export::sound_extract::ExtractRequest>,
+    /// Set when a player that only holds a `.sound` *reference* (sound_looping,
+    /// dialogue) is asked to play or extract one on a container source. The
+    /// referenced tag carries no audio itself, so the app resolves the
+    /// reference's own Wwise binding after rendering rather than here.
+    pub(in crate::app) ce_sound_ref_request: Option<CeSoundRefRequest>,
+    /// Set when the user clicks "Import" on a geometry tag-reference row.
+    pub(in crate::app) tool_import: Option<ToolImportRequest>,
+    /// Set when the user clicks a color swatch on a value row; the caller hoists
+    /// it into `self.color_popup` after rendering so the shared popup handler
+    /// can show the picker and apply the edit.
+    pub(in crate::app) color_request: Option<MaterialColorPopup>,
+    /// Set when the user clicks a function row; the caller hoists it into
+    /// `self.function_popup` after rendering so the shared popup handler can
+    /// show the graph editor and apply function-data edits.
+    pub(in crate::app) function_request: Option<FunctionPopup>,
+    /// Set when the user picks "Update Entries from TSV…" on a block; the caller hoists it
+    /// into `self.tsv_paste` to open the import window.
+    pub(in crate::app) tsv_paste_request: Option<TsvPasteRequest>,
+    /// Set when the user opens a block as a table.
+    pub(in crate::app) block_table_request: Option<BlockTableRequest>,
+    /// Set when the user clicks "Copy element"; the caller hoists it into
+    /// `self.block_clipboard` after rendering.
+    pub(in crate::app) block_clip_request: Option<BlockClipboard>,
 }
 
 /// Per-frame capability bundle passed through schema-driven field rendering.
@@ -738,8 +814,6 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// Populated only for Campaign Evolved container sources. Loose editing
     /// kits continue to use `tags_root` and the native file picker.
     pub(in crate::app) tag_reference_catalog: Option<TagReferenceCatalog<'a>>,
-    /// Shared state for the movable Campaign Evolved reference-picker window.
-    pub(in crate::app) tag_reference_picker: &'a mut Option<TagReferencePickerState>,
     pub(in crate::app) status: Option<&'a mut Status>,
     pub(in crate::app) editable: bool,
     /// The kit's open tags, by reference: the shader grid reads a template
@@ -763,47 +837,18 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// rather than the Simplified one. The tabs over a shader page set it.
     pub(in crate::app) shader_grid_classic: bool,
     pub(in crate::app) string_list_help_requested: bool,
-    /// The Sound Player's About was pressed.
-    pub(in crate::app) sound_help_requested: bool,
     pub(in crate::app) string_row_document: Option<super::string_row_clipboard::RowDocument>,
     pub(in crate::app) string_row_request: Option<super::string_row_clipboard::RowRequest>,
     pub(in crate::app) buffers: &'a mut EditDrafts,
     pub(in crate::app) pending: &'a mut Vec<PendingFieldEdit>,
     pub(in crate::app) block_ops: &'a mut Vec<BlockOp>,
-    pub(in crate::app) block_confirm: &'a mut Option<BlockConfirm>,
+    /// What the rows ask of the pane (see [`EditOutputs`]).
+    pub(in crate::app) out: &'a mut EditOutputs,
     /// Set when the user clicks "Open" on a tag-reference row.
     pub(in crate::app) open_request: &'a mut Option<OpenTagRequest>,
-    /// Set when the user clicks a Play/Stop control in the sound-player panel;
-    /// the app drains it after rendering to drive FMOD bank playback.
-    /// Each action is stamped with this pane's tab.
-    pub(in crate::app) sound_play_request: super::audio::SoundRequests<'a>,
-    /// Last sound-player status line (bank/resolve/playback result), for display.
-    pub(in crate::app) sound_status: Option<&'a Status>,
-    /// What the sound players show of playback: volume, speed, the loaded
-    /// sound, looping, the preview and keyboard focus.
-    pub(in crate::app) sound: SoundView,
+    /// What the sound players read and ask of the audio layer.
+    pub(in crate::app) sound: SoundContext<'a>,
     pub(in crate::app) string_list_has_focus: bool,
-    /// Set when the user extracts sound audio to disk (per-perm or whole-tag);
-    /// the app drains it to decode + write the files.
-    pub(in crate::app) sound_extract_request:
-        &'a mut Option<crate::app::export::sound_extract::ExtractRequest>,
-    /// Selected localized sound language (`None` = default), for the player's
-    /// language selector + `data_<lang>\` extraction routing.
-    pub(in crate::app) sound_language: Option<&'a str>,
-    /// Campaign Evolved only: the Wwise media this `sound` tag resolves to,
-    /// already walked out through its package imports. `None` for every other
-    /// game; `Some` but empty for a tag that binds to no event.
-    pub(in crate::app) ce_sound: Option<&'a crate::core::source::ce_audio::CeSoundBinding>,
-    /// The container source's `Paks` directory, where the legacy `.pak`
-    /// containers holding Campaign Evolved's Wwise media live.
-    pub(in crate::app) ce_paks_root: Option<&'a Path>,
-    /// Set when a player that only holds a `.sound` *reference* (sound_looping,
-    /// dialogue) is asked to play or extract one on a container source. The
-    /// referenced tag carries no audio itself, so the app resolves the
-    /// reference's own Wwise binding after rendering rather than here.
-    pub(in crate::app) ce_sound_ref_request: &'a mut Option<CeSoundRefRequest>,
-    /// Set when the user clicks "Import" on a geometry tag-reference row.
-    pub(in crate::app) tool_import: &'a mut Option<ToolImportRequest>,
     /// Shader-specific deferred ops (add animated parameter + init).
     pub(in crate::app) shader_ops: &'a mut Vec<ShaderOp>,
     /// Shader-specific deferred ops (create parameter entry + set real value).
@@ -814,27 +859,12 @@ pub(in crate::app) struct FieldEditContext<'a> {
     pub(in crate::app) model_variant_ops: &'a mut Vec<ModelVariantOp>,
     /// Edits queued from a string list tag's Strings tab.
     pub(in crate::app) string_list_ops: &'a mut Vec<StringListOp>,
-    /// Set when the user clicks a color swatch on a value row; the caller hoists
-    /// it into `self.color_popup` after rendering so the shared popup handler
-    /// can show the picker and apply the edit.
-    pub(in crate::app) color_request: &'a mut Option<MaterialColorPopup>,
-    /// Set when the user clicks a function row; the caller hoists it into
-    /// `self.function_popup` after rendering so the shared popup handler can
-    /// show the graph editor and apply function-data edits.
-    pub(in crate::app) function_request: &'a mut Option<FunctionPopup>,
     /// Documentation overlay (help/units + explanation blocks) for this tag's
     /// group, parsed from the JSON definition. Used to restore field tooltips
     /// and explanation rows that shipped tags strip from their layout.
     pub(in crate::app) docs: Option<&'a DefDocs>,
-    /// Set when the user picks "Update Entries from TSV…" on a block; the caller hoists it
-    /// into `self.tsv_paste` to open the import window.
-    pub(in crate::app) tsv_paste_request: &'a mut Option<TsvPasteRequest>,
-    pub(in crate::app) block_table_request: &'a mut Option<BlockTableRequest>,
     /// The current block clipboard (read), for gating "Paste" in block menus.
     pub(in crate::app) block_clipboard: Option<&'a BlockClipboard>,
-    /// Set when the user clicks "Copy element"; the caller hoists it into
-    /// `self.block_clipboard` after rendering.
-    pub(in crate::app) block_clip_request: &'a mut Option<BlockClipboard>,
     /// Find's current visual filter action. While filtering, it keeps matching
     /// paths visible and their containers open; disabling the filter emits one
     /// restore-defaults pass.
@@ -1237,23 +1267,14 @@ pub(in crate::app) struct EditSinks {
     buffers: EditDrafts,
     pending: Vec<PendingFieldEdit>,
     block_ops: Vec<BlockOp>,
-    block_confirm: Option<BlockConfirm>,
+    out: EditOutputs,
     open_request: Option<OpenTagRequest>,
     sound_play_request: std::collections::VecDeque<super::audio::SoundRequest>,
-    sound_extract_request: Option<crate::app::export::sound_extract::ExtractRequest>,
-    ce_sound_ref_request: Option<CeSoundRefRequest>,
-    tool_import: Option<ToolImportRequest>,
     shader_ops: Vec<ShaderOp>,
     shader_param_ops: Vec<ShaderParamOp>,
     h2_shader_param_ops: Vec<H2ShaderParamOp>,
     model_variant_ops: Vec<ModelVariantOp>,
     string_list_ops: Vec<StringListOp>,
-    color_request: Option<MaterialColorPopup>,
-    function_request: Option<FunctionPopup>,
-    tsv_paste_request: Option<TsvPasteRequest>,
-    block_table_request: Option<BlockTableRequest>,
-    block_clip_request: Option<BlockClipboard>,
-    tag_reference_picker: Option<TagReferencePickerState>,
 }
 
 impl<'a> FieldEditContext<'a> {
@@ -1279,7 +1300,6 @@ impl<'a> FieldEditContext<'a> {
             kit_layout: None,
             bitmap_hover_entries: None,
             tag_reference_catalog: None,
-            tag_reference_picker: &mut sinks.tag_reference_picker,
             status: None,
             editable: false,
             open_tags: None,
@@ -1292,40 +1312,23 @@ impl<'a> FieldEditContext<'a> {
             string_list_wrap_text: false,
             shader_grid_classic: false,
             string_list_help_requested: false,
-            sound_help_requested: false,
             string_row_document: None,
             string_row_request: None,
             document_revision: (0, 0),
             buffers: &mut sinks.buffers,
             pending: &mut sinks.pending,
             block_ops: &mut sinks.block_ops,
-            block_confirm: &mut sinks.block_confirm,
+            out: &mut sinks.out,
             open_request: &mut sinks.open_request,
-            sound_play_request: super::audio::SoundRequests::new(
-                &mut sinks.sound_play_request,
-                None,
-            ),
-            sound_status: None,
-            sound: SoundView::default(),
+            sound: SoundContext::idle(super::audio::SoundRequests::new(&mut sinks.sound_play_request, None)),
             string_list_has_focus: false,
-            sound_extract_request: &mut sinks.sound_extract_request,
-            sound_language: None,
-            ce_sound: None,
-            ce_paks_root: None,
-            ce_sound_ref_request: &mut sinks.ce_sound_ref_request,
-            tool_import: &mut sinks.tool_import,
             shader_ops: &mut sinks.shader_ops,
             shader_param_ops: &mut sinks.shader_param_ops,
             h2_shader_param_ops: &mut sinks.h2_shader_param_ops,
             model_variant_ops: &mut sinks.model_variant_ops,
             string_list_ops: &mut sinks.string_list_ops,
-            color_request: &mut sinks.color_request,
-            function_request: &mut sinks.function_request,
             docs: None,
-            tsv_paste_request: &mut sinks.tsv_paste_request,
-            block_table_request: &mut sinks.block_table_request,
             block_clipboard: None,
-            block_clip_request: &mut sinks.block_clip_request,
             field_filter: None,
             field_nav: None,
             expand_all: None,
@@ -1640,6 +1643,24 @@ pub(in crate::app) struct SliderRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read-only context starts its sound players idle and puts what its
+    /// rows ask for in its sinks' one [`EditOutputs`], where it is dropped.
+    #[test]
+    fn a_read_only_context_starts_idle_and_asks_into_its_outputs() {
+        let mut sinks = EditSinks::default();
+        let edit = FieldEditContext::read_only(&mut sinks, "scope", "tag");
+        assert_eq!((edit.sound.volume, edit.sound.speed), (1.0, 1.0));
+        assert!(edit.sound.status.is_none() && edit.sound.language.is_none() && edit.sound.ce.is_none());
+        assert!(!edit.sound.help_requested && !edit.sound.has_focus);
+        edit.out.tsv_paste_request = Some(TsvPasteRequest {
+            block_path: "blocks".to_owned(),
+            block_label: "block".to_owned(),
+            element_count: 2,
+        });
+        drop(edit);
+        assert_eq!(sinks.out.tsv_paste_request.map(|request| request.element_count), Some(2));
+    }
 
     /// The drawn-path ancestor test agrees with stripping both paths and
     /// comparing the strings, and still refuses a sibling sharing a prefix.

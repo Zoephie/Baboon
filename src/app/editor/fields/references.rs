@@ -483,7 +483,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
             let browse_clicked = if let Some(catalog) = edit.tag_reference_catalog {
                 if editable && !catalog.entries.is_empty() {
                     if foundation_header_button_clicked(ui, ButtonIcon::Browse, "Browse", true) {
-                        *edit.tag_reference_picker = Some(TagReferencePickerState {
+                        edit.out.tag_reference_picker = Some(TagReferencePickerState {
                             tag_key: edit.tag_key.to_owned(),
                             field_path: path.to_owned(),
                             allowed_groups: hierarchy.expand(&meta.tag_reference_allowed),
@@ -515,7 +515,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
             // animation graph). Runs the matching `tool` command in the background.
             if let (Some(verb), Some((_, rel_path))) = (import_verb, target.as_ref()) {
                 if foundation_header_button_clicked(ui, ButtonIcon::Import, "Import", edit.tags_root.is_some()) {
-                    *edit.tool_import = Some(ToolImportRequest {
+                    edit.out.tool_import = Some(ToolImportRequest {
                         verb,
                         source_dir: model_source_dir(rel_path),
                     });

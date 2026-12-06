@@ -391,7 +391,7 @@ pub(super) fn draw_clip_player(
         // A region belongs to the clip it was drawn on.
         if stored_region(ui, edit.tag_key, &clips[selected].id).is_some() {
             ui.data_mut(|data| data.remove::<(String, f64, f64)>(clip_region_id(edit.tag_key)));
-            edit.sound_play_request
+            edit.sound.requests
                 .push_for_clip(SoundAction::SetRegion(None), clips[selected].id.clone());
         }
         if playing && !queued_play_for(edit, clips, index) {
@@ -475,7 +475,7 @@ pub(super) fn draw_clip_player(
     // The region and the status; without a header, the transport, time,
     // zoom, volume and speed too.
     let has_region = stored_region(ui, edit.tag_key, &clip.id).is_some();
-    if !in_header || has_region || edit.sound_status.is_some() {
+    if !in_header || has_region || edit.sound.status.is_some() {
         ui.horizontal(|ui| {
             if !in_header {
                 ui.scope(|ui| {
@@ -622,7 +622,7 @@ fn publish_deck(
         .data(|data| data.get_temp::<std::sync::Arc<PlayerDeck>>(id))
         .is_some_and(|deck| {
             deck.belongs_to(edit.kit)
-                && deck.language.as_deref() == edit.sound_language
+                && deck.language.as_deref() == edit.sound.language
                 && deck.document_revision == edit.document_revision
                 && deck.clips.len() == clips.len()
                 && deck.clips.iter().zip(clips).all(|((id, _), clip)| *id == clip.id)
@@ -646,7 +646,7 @@ fn publish_deck(
                 (clip.id.clone(), action)
             })
             .collect(),
-        language: edit.sound_language.map(str::to_owned),
+        language: edit.sound.language.map(str::to_owned),
         document_revision: edit.document_revision,
         kit: edit.kit,
     };

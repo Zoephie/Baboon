@@ -194,7 +194,7 @@ pub(super) fn draw_timeline(
             }
             None => ui.data_mut(|data| data.remove::<(String, f64, f64)>(region_id)),
         }
-        edit.sound_play_request
+        edit.sound.requests
             .push_for_clip(SoundAction::SetRegion(region), clip_id.clone());
     };
 
@@ -222,7 +222,7 @@ pub(super) fn draw_timeline(
         && response.is_pointer_button_down_on()
         && (pressed || moved)
     {
-        edit.sound_play_request
+        edit.sound.requests
             .push_back(SoundAction::Seek(time_at(pointer.x)));
     }
 
@@ -300,7 +300,7 @@ pub(super) fn draw_timeline(
             set_region(edit, None);
         }
         if loaded.is_some() {
-            edit.sound_play_request
+            edit.sound.requests
                 .push_back(SoundAction::Seek(seconds));
         } else {
             queue_play(edit, clips, selected, play);
@@ -309,9 +309,9 @@ pub(super) fn draw_timeline(
             // drawn, so it carries the start itself: a seek queued now
             // would reach the audio before the play and be lost.
             if previewed.is_some() {
-                match edit.ce_sound_ref_request.as_mut().filter(|request| !request.preview) {
+                match edit.out.ce_sound_ref_request.as_mut().filter(|request| !request.preview) {
                     Some(request) => request.start = Some(seconds),
-                    None => edit.sound_play_request.push_back(SoundAction::Seek(seconds)),
+                    None => edit.sound.requests.push_back(SoundAction::Seek(seconds)),
                 }
             }
         }

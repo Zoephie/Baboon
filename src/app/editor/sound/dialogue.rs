@@ -264,10 +264,10 @@ impl ReferencedSoundClick {
             play_clip_now(ctx, edit, id_salt, clips, index, play);
         }
         if self.extract.is_some() {
-            *edit.sound_extract_request = self.extract;
+            edit.out.sound_extract_request = self.extract;
         }
         if self.ce_ref.is_some() {
-            *edit.ce_sound_ref_request = self.ce_ref;
+            edit.out.ce_sound_ref_request = self.ce_ref;
         }
         if let Some(status) = self.status
             && let Some(line) = edit.status.as_deref_mut()
@@ -395,13 +395,13 @@ pub(super) fn dialogue_model(ui: &Ui, tag: &TagFile, edit: &FieldEditContext<'_>
     if cacheable
         && let Some((revision, language, model)) = ui.data(|data| data.get_temp::<Cached>(id))
         && revision == edit.document_revision
-        && language.as_deref() == edit.sound_language
+        && language.as_deref() == edit.sound.language
     {
         return model;
     }
-    let model = build_dialogue_model(tag, edit.sound_language).map(std::sync::Arc::new);
+    let model = build_dialogue_model(tag, edit.sound.language).map(std::sync::Arc::new);
     if cacheable {
-        let language = edit.sound_language.map(str::to_owned);
+        let language = edit.sound.language.map(str::to_owned);
         ui.data_mut(|data| data.insert_temp::<Cached>(id, (edit.document_revision, language, model.clone())));
     }
     model
@@ -502,8 +502,8 @@ pub(in crate::app) fn draw_dialogue_summary(
     let tags_root = edit.tags_root;
     let kit_layout = edit.kit_layout;
     let defs = edit.definitions_root;
-    let language = edit.sound_language;
-    let container_source = edit.ce_paks_root.is_some();
+    let language = edit.sound.language;
+    let container_source = edit.sound.ce_paks_root.is_some();
     let sounds = ReferencedSounds { game, tags_root, kit_layout, definitions_root: defs, language, container_source };
     let languages = language_choices(ui.ctx(), edit, None);
     let mut play = |index: usize| {

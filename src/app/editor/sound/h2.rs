@@ -591,7 +591,7 @@ mod tests {
                         let mut sinks = EditSinks::default();
                         let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
                         edit.game = Some(GameId::Halo2);
-                        edit.sound_language = language;
+                        edit.sound.language = language;
                         draw_sound_player(ui, tag, &mut edit);
                     });
                 },

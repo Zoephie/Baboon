@@ -82,7 +82,7 @@ pub(in crate::app::editor::sound) fn click_and_capture(
                     let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
                     edit.game = game;
                     edit.tags_root = tags_root;
-                    edit.sound_play_request = SoundRequests::new(
+                    edit.sound.requests = SoundRequests::new(
                         queued,
                         Some(SoundOwner {
                             kit: crate::app::kits::kit::KitId(1),

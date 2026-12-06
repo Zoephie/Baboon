@@ -100,8 +100,8 @@ pub(in crate::app) fn draw_sound_looping_player(
     let tags_root = edit.tags_root;
     let kit_layout = edit.kit_layout;
     let defs = edit.definitions_root;
-    let language = edit.sound_language;
-    let container_source = edit.ce_paks_root.is_some();
+    let language = edit.sound.language;
+    let container_source = edit.sound.ce_paks_root.is_some();
     let languages = language_choices(ui.ctx(), edit, None);
     // One clip per component sound, listed under its track (or "detail
     // sounds") as the part it plays.
@@ -159,7 +159,7 @@ pub(in crate::app) fn draw_sound_looping_player(
             if icon_button(ui, ButtonIcon::About, "About the Sound Player", true, text_dark())
                 .clicked()
             {
-                edit.sound_help_requested = true;
+                edit.sound.help_requested = true;
             }
             let unique: Vec<&LoopingRef> = refs
                 .iter()
