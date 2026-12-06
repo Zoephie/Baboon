@@ -148,8 +148,10 @@ mod tests {
             .unwrap_or_else(|error| panic!("read {}: {error}", root.display()))
             .flatten()
             .filter(|entry| entry.path().join("scenario.json").is_file())
-            // Definitions can include formats without a supported editing kit.
+            // Definitions can include formats without a supported editing kit
+            // (Halo 5 reads as a GameId but is outside the kit list ALL).
             .filter_map(|entry| GameId::from_id(&entry.file_name().to_string_lossy()))
+            .filter(|game| GameId::ALL.contains(game))
             .collect::<Vec<_>>();
         games.sort();
         let mut expected = GameId::ALL.to_vec();
