@@ -1104,24 +1104,17 @@ mod tests {
     /// A loose folder of `entries` under `root`, as a scan with no trees
     /// leaves it; tests change the fields they are about.
     fn loose_source(root: &Path, game: Option<GameId>, names: TagNameIndex, entries: Vec<TagEntry>) -> LoadedSourceData {
+        let source = TagSource::LooseFolder {
+            root: root.to_path_buf(),
+            game,
+            definitions_root: PathBuf::new(),
+        };
         LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
-                root: root.to_path_buf(),
-                game,
-                definitions_root: PathBuf::new(),
-            },
             names,
             game,
-            entries: entries.clone().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: entries.into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(source, entries)
         }
     }
 
@@ -1382,15 +1375,9 @@ mod tests {
             location: TagEntryLocation::LooseFile(path.to_path_buf()),
         };
         let refresh = EntryIndexRefresh {
-            entries: Vec::new(),
-            changed: true,
             added: 2,
-            updated: 0,
-            removed: 0,
             touched: vec![entry(&good), entry(&bad)],
-            removed_keys: Vec::new(),
-            touched_dependencies: Vec::new(),
-            errors: Vec::new(),
+            ..EntryIndexRefresh::changed(Vec::new())
         };
         let source = TagSource::LooseFolder {
             root: root.clone(),
@@ -1489,23 +1476,9 @@ mod tests {
             .expect("old CE tag should probe");
         let entries = vec![old_entry];
         let mut source = LoadedSourceData {
-            label: "test".to_owned(),
-            source: TagSource::LooseFolder {
-                root: root.clone(),
-                game: None,
-                definitions_root: PathBuf::new(),
-            },
-            names,
-            game: None,
-            entries: entries.clone().into(),
             tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
             group_tree: crate::core::source::build_group_tree(&entries),
-            all_entries: entries.into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            ..loose_source(&root, None, names, entries)
         };
 
         let saved_path = root.join("saved").join("cyborg.gbxmodel");

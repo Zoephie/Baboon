@@ -1451,36 +1451,10 @@ mod tests {
         assert!(replace_ranges(text, &[hit(text, 1..2)], "x").is_err());
     }
 
-    #[test]
-    fn index_refresh_preserves_captured_replace_matches_and_filter() {
-        let (mut app, fixture, ctx, key) = strings_fixture("replace-index-refresh");
-        app.run_replace_find(&ctx);
-        app.search.find.active = Some(1);
-        app.search.find.filter_results = true;
-        let hits = app.search.find.occurrences.clone();
-        assert_eq!(hits.len(), 3);
-        let document_id = app.model.kits[0].parsed_tags[&key].id;
-        fixture.write_mcc("unrelated", "damage_effect", |_| {});
-        let entries = crate::core::source::scan_folder_subtree_entries(&fixture.root, std::path::Path::new(""), &fixture.names()).unwrap();
-        app.apply_entry_index_refresh(0, crate::core::source::EntryIndexRefresh {
-            entries, changed: true, added: 1, updated: 0, removed: 0,
-            touched: Vec::new(), removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new(),
-        }, &ctx.clone());
-        assert_eq!(app.model.kits[0].parsed_tags[&key].id, document_id, "the searched document is unchanged");
-        app.refresh_find(&ctx);
-        assert_eq!(*app.search.find.occurrences, hits, "index refresh must not clear captured matches");
-        assert_eq!(app.search.find.active, Some(1));
-        assert!(app.search.find.filter_results);
-        assert!(!app.search.find.replace_needs_refresh());
-        app.search.find.replacement = "fixed".into();
-        app.replace_find_matches(false, &ctx);
-        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
-        assert_eq!(list.entries[0].texts[0].as_deref(), Some("a fixed"));
-    }
-
-    #[test]
-    fn index_refresh_preserves_open_tag_field_replace_results() {
-        let fixture = LooseKit::new("replace-fields-index-refresh", "halo3_mcc");
+    /// Two damage effects, `a` and `b`, whose stun time is 17, both open,
+    /// with Find in Replace mode searching the open tags for 17.
+    fn open_tags_replace_fixture(name: &str) -> (Baboon, LooseKit, egui::Context) {
+        let fixture = LooseKit::new(name, "halo3_mcc");
         for path in ["a", "b"] {
             fixture.write_mcc(path, "damage_effect", |tag| {
                 crate::core::document::apply::apply_field_edit(tag, "stun time", "17").unwrap();
@@ -1495,17 +1469,52 @@ mod tests {
         app.search.find.query.within = FindWithin::OpenTags;
         app.search.find.query.text = "17".into();
         app.set_find_mode(true, &ctx);
+        (app, fixture, ctx)
+    }
+
+    /// Write a tag nothing searched into `fixture`'s folder and apply the
+    /// index refresh that finds it.
+    fn refresh_index_with_an_unrelated_tag(app: &mut Baboon, fixture: &LooseKit, ctx: &egui::Context) {
+        fixture.write_mcc("unrelated", "damage_effect", |_| {});
+        let entries = crate::core::source::scan_folder_subtree_entries(&fixture.root, std::path::Path::new(""), &fixture.names()).unwrap();
+        app.apply_entry_index_refresh(
+            0,
+            crate::core::source::EntryIndexRefresh { added: 1, ..crate::core::source::EntryIndexRefresh::changed(entries) },
+            ctx,
+        );
+    }
+
+    #[test]
+    fn index_refresh_preserves_captured_replace_matches_and_filter() {
+        let (mut app, fixture, ctx, key) = strings_fixture("replace-index-refresh");
+        app.run_replace_find(&ctx);
+        app.search.find.active = Some(1);
+        app.search.find.filter_results = true;
+        let hits = app.search.find.occurrences.clone();
+        assert_eq!(hits.len(), 3);
+        let document_id = app.model.kits[0].parsed_tags[&key].id;
+        refresh_index_with_an_unrelated_tag(&mut app, &fixture, &ctx);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].id, document_id, "the searched document is unchanged");
+        app.refresh_find(&ctx);
+        assert_eq!(*app.search.find.occurrences, hits, "index refresh must not clear captured matches");
+        assert_eq!(app.search.find.active, Some(1));
+        assert!(app.search.find.filter_results);
+        assert!(!app.search.find.replace_needs_refresh());
+        app.search.find.replacement = "fixed".into();
+        app.replace_find_matches(false, &ctx);
+        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
+        assert_eq!(list.entries[0].texts[0].as_deref(), Some("a fixed"));
+    }
+
+    #[test]
+    fn index_refresh_preserves_open_tag_field_replace_results() {
+        let (mut app, fixture, ctx) = open_tags_replace_fixture("replace-fields-index-refresh");
         app.run_replace_find(&ctx);
         app.search.find.active = Some(1);
         app.search.find.filter_results = true;
         let hits = app.search.find.occurrences.clone();
         assert_eq!(hits.len(), 2);
-        fixture.write_mcc("unrelated", "damage_effect", |_| {});
-        let entries = crate::core::source::scan_folder_subtree_entries(&fixture.root, std::path::Path::new(""), &fixture.names()).unwrap();
-        app.apply_entry_index_refresh(0, crate::core::source::EntryIndexRefresh {
-            entries, changed: true, added: 1, updated: 0, removed: 0,
-            touched: Vec::new(), removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new(),
-        }, &ctx.clone());
+        refresh_index_with_an_unrelated_tag(&mut app, &fixture, &ctx);
         app.refresh_find(&ctx);
         assert_eq!(*app.search.find.occurrences, hits);
         assert_eq!(app.search.find.active, Some(1));
@@ -1919,21 +1928,7 @@ mod tests {
 
     #[test]
     fn undo_and_redo_move_the_row_highlight_with_the_restored_active_match() {
-        let fixture = LooseKit::new("replace-history-row-highlight", "halo3_mcc");
-        for path in ["a", "b"] {
-            fixture.write_mcc(path, "damage_effect", |tag| {
-                crate::core::document::apply::apply_field_edit(tag, "stun time", "17").unwrap();
-            });
-        }
-        let mut app = Baboon::for_test();
-        fixture.install(&mut app);
-        fixture.open(&mut app, "a.damage_effect");
-        fixture.open(&mut app, "b.damage_effect");
-        let ctx = egui::Context::default();
-        app.open_find();
-        app.search.find.query.within = FindWithin::OpenTags;
-        app.search.find.query.text = "17".into();
-        app.set_find_mode(true, &ctx);
+        let (mut app, _fixture, ctx) = open_tags_replace_fixture("replace-history-row-highlight");
         app.search.find.replacement = "18".into();
         app.run_replace_find(&ctx);
         let first = app.search.find.active_occurrence().unwrap().clone();
@@ -1959,21 +1954,7 @@ mod tests {
 
     #[test]
     fn undoing_an_older_replacement_in_another_tag_does_not_restore_stale_matches() {
-        let fixture = LooseKit::new("replace-history-out-of-order", "halo3_mcc");
-        for path in ["a", "b"] {
-            fixture.write_mcc(path, "damage_effect", |tag| {
-                crate::core::document::apply::apply_field_edit(tag, "stun time", "17").unwrap();
-            });
-        }
-        let mut app = Baboon::for_test();
-        fixture.install(&mut app);
-        fixture.open(&mut app, "a.damage_effect");
-        fixture.open(&mut app, "b.damage_effect");
-        let ctx = egui::Context::default();
-        app.open_find();
-        app.search.find.query.within = FindWithin::OpenTags;
-        app.search.find.query.text = "17".into();
-        app.set_find_mode(true, &ctx);
+        let (mut app, _fixture, ctx) = open_tags_replace_fixture("replace-history-out-of-order");
         app.search.find.replacement = "18".into();
         app.run_replace_find(&ctx);
         let first_key = app.search.find.active_occurrence().unwrap().tag_key.clone();
