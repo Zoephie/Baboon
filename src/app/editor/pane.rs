@@ -405,10 +405,12 @@ pub(in crate::app) fn draw_tag_body(
         });
         Some(FieldFilterAction::Apply(filter))
     } else {
-        view
-            .find_filter_applied
-            .remove(&key)
-            .map(|_| FieldFilterAction::RestoreDefaults)
+        // Every pane of this tag drawn this frame restores its defaults, not
+        // only the first: each remembers the collapse states the filter forced
+        // under its own scope.
+        let taken = view.find_filter_applied.remove(&key).map(|_| ());
+        let id = egui::Id::unique(("find_filter_restore_taken", cx.model.kits[kit_index].id, &key));
+        share_one_shot(ctx, id, taken).map(|()| FieldFilterAction::RestoreDefaults)
     };
 
     // Where the sound player's keyboard shortcuts act: the focused tab.
@@ -446,8 +448,13 @@ pub(in crate::app) fn draw_tag_body(
 
     // Taken rather than read: it is a one-shot, and egui remembers the
     // state each container lands in, so forcing it for a single frame is
-    // what makes it stick.
-    let expand_all = view.pending_expand.remove(&key);
+    // what makes it stick. Every pane of this tag drawn this frame gets it,
+    // not only the first, as each pane's containers live under its own scope.
+    let expand_all = share_one_shot(
+        ctx,
+        egui::Id::unique(("pending_expand_taken", kit_id, &key)),
+        view.pending_expand.remove(&key),
+    );
     let sound_volume = audio.volume();
     let sound_speed = audio.speed();
     let sound_owner = crate::app::audio::SoundOwner {
@@ -894,6 +901,29 @@ pub(in crate::app) fn draw_tag_body(
 /// survives being scrolled away. A text box anywhere else (Find's query,
 /// another window, the browser's search) leaves rows out of view skipped:
 /// with Find open on a scenario, drawing all of them cost 30 ms a frame.
+/// A per-tag one-shot, `taken` by the first pane of the tag drawn this
+/// frame, handed to every later pane of the tag drawn in the same frame too
+/// (split tiles, or a nested draw in the Material Editor), and to none after.
+/// Each pane forces its own containers, under its own scope, so a one-shot
+/// only the first pane saw left the others as they were.
+fn share_one_shot<T: Clone + Send + Sync + 'static>(
+    ctx: &egui::Context,
+    id: egui::Id,
+    taken: Option<T>,
+) -> Option<T> {
+    let frame = ctx.cumulative_frame_nr();
+    if let Some(value) = taken {
+        ctx.data_mut(|data| data.insert_temp(id, (frame, value.clone())));
+        return Some(value);
+    }
+    let held = ctx.data(|data| data.get_temp::<(u64, T)>(id))?;
+    if held.0 == frame {
+        return Some(held.1);
+    }
+    ctx.data_mut(|data| data.remove::<(u64, T)>(id));
+    None
+}
+
 fn pane_has_focus(ui: &Ui) -> bool {
     let Some(id) = ui.ctx().memory(|memory| memory.focused()) else {
         return false;
@@ -1286,6 +1316,27 @@ fn queue_ce_sound_ref(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A one-shot the first pane takes reaches every pane of the tag drawn in
+    /// that frame, no pane of another tag, and nothing in the next frame.
+    #[test]
+    fn a_one_shot_reaches_every_pane_of_the_tag_in_the_frame_it_was_taken() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique(("pending_expand_taken", "tag"));
+        let other = egui::Id::unique(("pending_expand_taken", "other"));
+        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+            assert_eq!(share_one_shot(ui.ctx(), id, Some(true)), Some(true), "the first pane takes it");
+            assert_eq!(share_one_shot::<bool>(ui.ctx(), id, None), Some(true), "a second pane of the tag gets it too");
+            assert_eq!(share_one_shot::<bool>(ui.ctx(), other, None), None, "another tag's pane does not");
+        });
+        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+            assert_eq!(share_one_shot::<bool>(ui.ctx(), id, None), None, "a later frame does not");
+        });
+        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+            assert_eq!(share_one_shot(ui.ctx(), id, Some(false)), Some(false));
+            assert_eq!(share_one_shot::<bool>(ui.ctx(), id, None), Some(false), "a new one-shot replaces the old");
+        });
+    }
 
     /// One pane's play and a later pane's preview in the same frame: the
     /// play is the one processed, and a play replaces a preview.
