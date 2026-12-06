@@ -94,6 +94,32 @@ fn push_derived_batch(
     color: Option<[u8; 3]>,
     triples: &[([f32; 3], [f32; 3])],
 ) {
+    push_derived_surface_batch(preview, region_name, color, "", triples);
+}
+
+/// A collision layer's faces as one batch per collision material, each named
+/// by its material (`surface`) and coloured by it, as a `coll` tag's are
+/// ([`append_collision_jms`]): the Inspect box names the material under the
+/// pointer. All in the one `collision` region, whose toggle shows them all.
+fn push_collision_surface_batches(
+    preview: &mut RenderModelPreview,
+    by_surface: Vec<(String, Vec<([f32; 3], [f32; 3])>)>,
+) {
+    for (surface, triples) in by_surface {
+        let color = collision_material_color(&surface);
+        push_derived_surface_batch(preview, COLLISION_REGION, Some(color), &surface, &triples);
+    }
+}
+
+/// [`push_derived_batch`] with its material named `surface` (a collision
+/// material; empty for none).
+fn push_derived_surface_batch(
+    preview: &mut RenderModelPreview,
+    region_name: &str,
+    color: Option<[u8; 3]>,
+    surface: &str,
+    triples: &[([f32; 3], [f32; 3])],
+) {
     if triples.is_empty() {
         return;
     }
@@ -117,9 +143,10 @@ fn push_derived_batch(
         .indices
         .extend((0..triples.len() as u32).map(|offset| vertex_base.offset(offset)));
     let material_index = preview.materials.len().min(u16::MAX as usize) as u16;
-    preview
-        .materials
-        .push(RenderModelPreviewMaterial::default());
+    preview.materials.push(RenderModelPreviewMaterial {
+        surface: surface.to_owned(),
+        ..Default::default()
+    });
     preview.batches.push(RenderModelPreviewBatch {
         region_name: region_name.to_owned(),
         permutation_name: "default".to_owned(),
@@ -215,6 +242,36 @@ fn append_jms_triangles(
         }
     }
     push_derived_batch(preview, region_name, color, &triples);
+}
+
+/// A Halo CE structure BSP's collision JMS as the `collision` layer, a batch
+/// per collision material ([`push_collision_surface_batches`]), in the
+/// order each material is first met. A face whose material index names none
+/// takes no surface. Normals are the faces' own: the collision JMS writes a
+/// constant one.
+fn append_jms_collision_by_material(preview: &mut RenderModelPreview, jms: &JmsFile) {
+    let mut by_surface: Vec<(String, Vec<([f32; 3], [f32; 3])>)> = Vec::new();
+    for triangle in &jms.triangles {
+        let corners = triangle.v.map(|index| jms.vertices.get(index as usize));
+        let [Some(a), Some(b), Some(c)] = corners else {
+            continue;
+        };
+        let positions = [a, b, c].map(|vertex| to_world(point(&vertex.position)));
+        let normal = face_normal(positions[0], positions[1], positions[2]);
+        let surface = usize::try_from(triangle.material)
+            .ok()
+            .and_then(|index| jms.materials.get(index))
+            .map_or("", |material| material.name.as_str());
+        let slot = match by_surface.iter().position(|(name, _)| name == surface) {
+            Some(slot) => slot,
+            None => {
+                by_surface.push((surface.to_owned(), Vec::new()));
+                by_surface.len() - 1
+            }
+        };
+        by_surface[slot].1.extend(positions.map(|position| (position, normal)));
+    }
+    push_collision_surface_batches(preview, by_surface);
 }
 
 /// Collision and physics tags carry no render geometry of their own —
