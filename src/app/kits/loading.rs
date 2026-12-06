@@ -1681,17 +1681,7 @@ mod tests {
         let entries = crate::core::source::scan_folder_subtree_entries(&fixture.root, Path::new(""), &fixture.names()).unwrap();
         app.apply_entry_index_refresh(
             0,
-            EntryIndexRefresh {
-                entries,
-                changed: true,
-                added: 0,
-                updated: 0,
-                removed: 1,
-                touched: Vec::new(),
-                removed_keys: Vec::new(),
-                touched_dependencies: Vec::new(),
-                errors: Default::default(),
-            },
+            EntryIndexRefresh { removed: 1, ..EntryIndexRefresh::changed(entries) },
             &ctx(),
         );
         assert!(app.model.kits[0].disk.missing_entry(&key).is_some(), "the held tag is marked missing");

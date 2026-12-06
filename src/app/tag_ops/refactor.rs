@@ -2511,15 +2511,11 @@ mod tests {
             WorkerMessage::EntryIndexRefreshed {
                 stamp,
                 result: Ok(EntryIndexRefresh {
-                    entries: done.all_entries.clone(),
-                    changed: true,
                     added: 1,
-                    updated: 0,
                     removed: 1,
                     touched: done.all_entries.clone(),
                     removed_keys: vec![old_key.clone()],
-                    touched_dependencies: Vec::new(),
-                    errors: Vec::new(),
+                    ..EntryIndexRefresh::changed(done.all_entries.clone())
                 }),
             },
             &ctx(),

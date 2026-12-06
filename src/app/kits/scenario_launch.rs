@@ -475,7 +475,7 @@ mod tests {
 
     #[test]
     fn launch_context_builds_an_extensionless_engine_path() {
-        let kit_root = std::env::temp_dir().join("baboon-scenario-context");
+        let kit_root = crate::core::test_kits::unique_temp_path("scenario-context");
         let tags_root = kit_root.join("tags");
         let scenario_file = tags_root
             .join("levels")
@@ -495,7 +495,7 @@ mod tests {
     /// within a second the answer comes from memory, not from another stat.
     #[test]
     fn scenario_header_readiness_is_not_restatted_every_frame() {
-        let kit_root = crate::core::test_kits::unique_temp_path("scenario-ready");
+        let kit_root = crate::core::test_kits::guarded_temp_dir("scenario-ready");
         let tags_root = kit_root.join("tags");
         std::fs::create_dir_all(&tags_root).unwrap();
         let tag_test = kit_root.join(tag_test_executable_for_game(Some(GameId::Halo3)));
@@ -507,7 +507,6 @@ mod tests {
         assert!(app.model.can_launch_scenario_in_tag_test(&ctx, 0, &entry));
         std::fs::remove_file(&tag_test).unwrap();
         let cached = app.model.can_launch_scenario_in_tag_test(&ctx, 0, &entry);
-        let _ = std::fs::remove_dir_all(&kit_root);
         assert!(cached, "a second ask in the same second stats nothing");
     }
 
@@ -517,9 +516,7 @@ mod tests {
     /// takes no scenario must offer only tag_test.
     #[test]
     fn availability_refuses_unsupported_kits_and_hides_halo_ce_sapien() {
-        let tags_root = std::env::temp_dir()
-            .join("baboon-availability")
-            .join("tags");
+        let tags_root = crate::core::test_kits::unique_temp_path("availability").join("tags");
 
         let unsupported =
             scenario_launch_availability(&loaded_source(tags_root.clone(), "haloce_evolved"));
@@ -553,7 +550,7 @@ mod tests {
 
     #[test]
     fn launch_context_rejects_unsupported_sources_and_escaping_paths() {
-        let kit_root = std::env::temp_dir().join("baboon-scenario-context-errors");
+        let kit_root = crate::core::test_kits::unique_temp_path("scenario-context-errors");
         let tags_root = kit_root.join("tags");
         let outside = scenario_entry(kit_root.join("outside.scenario"));
         assert!(
@@ -703,8 +700,7 @@ mod tests {
 
     #[test]
     fn startup_file_is_created_and_atomically_replaced() {
-        let root = crate::core::test_kits::unique_temp_path("scenario-init");
-        fs::create_dir_all(&root).unwrap();
+        let root = crate::core::test_kits::guarded_temp_dir("scenario-init");
         let path = root.join("init.txt");
         update_scenario_startup_file(&path, "game_start levels\\first").unwrap();
         update_scenario_startup_file(&path, "game_start levels\\second").unwrap();
@@ -712,6 +708,5 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             "game_start levels\\second\n"
         );
-        fs::remove_dir_all(root).unwrap();
     }
 }
