@@ -1374,11 +1374,7 @@ mod tests {
             group_name: None,
             location: TagEntryLocation::LooseFile(path.to_path_buf()),
         };
-        let refresh = EntryIndexRefresh {
-            added: 2,
-            touched: vec![entry(&good), entry(&bad)],
-            ..EntryIndexRefresh::changed(Vec::new())
-        };
+        let refresh = EntryIndexRefresh { added: 2, ..EntryIndexRefresh::all_touched(vec![entry(&good), entry(&bad)]) };
         let source = TagSource::LooseFolder {
             root: root.clone(),
             game: None,

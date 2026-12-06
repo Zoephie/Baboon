@@ -1707,15 +1707,17 @@ mod tests {
         });
         let refreshed = kit.index();
         let entries = kit.entries();
-        let touched: Vec<_> = entries
+        let touched: Vec<usize> = entries
             .iter()
-            .filter(|entry| {
+            .enumerate()
+            .filter(|(_, entry)| {
                 entry.display_path == "a_user.model" || entry.display_path == "b_user.model"
             })
-            .cloned()
+            .map(|(index, _)| index)
             .collect();
         let dependencies = touched
             .iter()
+            .map(|&index| &entries[index])
             .map(|entry| {
                 (
                     entry.key.clone(),

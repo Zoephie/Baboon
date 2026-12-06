@@ -808,7 +808,7 @@ pub(in crate::app) fn prepare_refactor_index(
         .map_err(|error| format!("Could not verify the tag index: {error}"))?;
         changes
             .touched
-            .extend(refresh.touched.iter().map(|entry| entry.key.clone()));
+            .extend(refresh.touched_entries().map(|entry| entry.key.clone()));
         changes.removed = refresh.removed_keys;
         refresh.entries
     } else {
@@ -2524,9 +2524,8 @@ mod tests {
                 result: Ok(EntryIndexRefresh {
                     added: 1,
                     removed: 1,
-                    touched: done.all_entries.clone(),
                     removed_keys: vec![old_key.clone()],
-                    ..EntryIndexRefresh::changed(done.all_entries.clone())
+                    ..EntryIndexRefresh::all_touched(done.all_entries.clone())
                 }),
             },
             &ctx(),

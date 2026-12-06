@@ -1098,8 +1098,9 @@ fn refresh_entry_index_remembering_non_tags(
     progress(EntryIndexScanProgress { processed: total, total, matched: 0 })?;
 
     let mut seen = HashSet::with_capacity(paths.len());
-    let mut entries = Vec::with_capacity(paths.len());
-    let mut touched = Vec::new();
+    // Each entry with whether it changed; split once sorted, so `touched`
+    // can name positions in the final list instead of copying entries.
+    let mut entries: Vec<(TagEntry, bool)> = Vec::with_capacity(paths.len());
     let mut removed_keys = Vec::new();
     let mut non_tags = HashMap::new();
     for chunk in chunks {
@@ -1118,9 +1119,8 @@ fn refresh_entry_index_remembering_non_tags(
                         {
                             removed_keys.push(cached.key.clone());
                         }
-                        touched.push(entry.clone());
                     }
-                    entries.push(entry);
+                    entries.push((entry, changed));
                 }
                 // Was a tag, is not one now.
                 None if changed => {
@@ -1158,7 +1158,13 @@ fn refresh_entry_index_remembering_non_tags(
             .filter(|entry| entry_file_path(entry).is_some() && entry_relative_path(root, entry).is_none())
             .map(|entry| entry.key.clone()),
     );
-    entries.sort_by_cached_key(|entry| natural_key(&entry.display_path));
+    entries.sort_by_cached_key(|(entry, _)| natural_key(&entry.display_path));
+    let touched: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (_, changed))| changed.then_some(index))
+        .collect();
+    let entries: Vec<TagEntry> = entries.into_iter().map(|(entry, _)| entry).collect();
     // Compared as sets: the database returns its rows in SQLite's NOCASE
     // order, which disagrees with `natural_key` wherever a `\` meets a lower
     // byte, so a positional comparison reported a change on every refresh of
@@ -2095,8 +2101,7 @@ mod tests {
         );
         assert_eq!(
             refreshed
-                .touched
-                .iter()
+                .touched_entries()
                 .map(|entry| entry.key.clone())
                 .collect::<Vec<_>>(),
             [right]
@@ -2786,7 +2791,7 @@ mod tests {
         assert_eq!(upserted.len(), 2);
         assert_eq!(paths(&upserted), paths(&rewritten));
         assert_eq!((refresh.added, refresh.updated, refresh.removed), (0, 2, 0));
-        let mut touched: Vec<String> = refresh.touched.iter().map(|entry| entry.key.clone()).collect();
+        let mut touched: Vec<String> = refresh.touched_entries().map(|entry| entry.key.clone()).collect();
         touched.sort();
         let mut keys: Vec<String> = after.iter().map(|entry| entry.key.clone()).collect();
         keys.sort();
@@ -2822,8 +2827,7 @@ mod tests {
         write_fake_tag(&root.join("objects/d.model"), *b"hlmt");
         let refresh = refresh_entry_index(&game, &root, &names).unwrap();
         let mut touched: Vec<String> = refresh
-            .touched
-            .iter()
+            .touched_entries()
             .map(|e| e.display_path.clone())
             .collect();
         touched.sort();
@@ -2832,7 +2836,7 @@ mod tests {
         for gone in &refresh.removed_keys {
             delete_entry_index_row(&game, &root, gone).unwrap();
         }
-        for entry in &refresh.touched {
+        for entry in refresh.touched_entries() {
             upsert_entry_index_row(&game, &root, entry).unwrap();
         }
         let after = scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
