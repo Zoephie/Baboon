@@ -3,7 +3,7 @@
 use super::super::load::{ObjectControls, SectionControls};
 use super::super::panel::{
     CardRows, carry_through_reload, draw_held_regions, name_cell, name_column_width, play_row,
-    value_slider, weapon_dropdown,
+    value_slider, weapon_dropdown, HandPick,
 };
 use crate::app::ui_kit::button_icons::ButtonIcon;
 use super::super::{ModelPreviewData, ModelPreviewState, frame};
@@ -401,7 +401,7 @@ pub(in crate::app::model_preview) fn draw_ce_weapon_picker(
     if pick.opened && options.is_none() {
         state.list_weapons = true;
     }
-    if let Some(choice) = pick.chosen.filter(|choice| *choice != state.weapon) {
+    if let Some(choice) = pick.chosen.map(HandPick::into_path).filter(|choice| *choice != state.weapon) {
         carry_through_reload(data, state);
         state.weapon = choice;
     }

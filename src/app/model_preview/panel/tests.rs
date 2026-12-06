@@ -14,7 +14,7 @@ use super::super::{
     model_preview_data, reset_model_preview_selection, selected_variant_regions,
 };
 use super::animation::{
-    advance_playback_clock, animation_header_group, draw_animation_combo, frame_tick_xs,
+    ANIMATION_SEARCH_SALT, advance_playback_clock, animation_header_group, draw_animation_combo, frame_tick_xs,
 };
 use super::model_preview_supports_textures;
 use super::variants::{draw_variant_controls, draw_variant_selector};
@@ -884,60 +884,101 @@ fn animation_picker_expands_after_clearing_search() {
     let ctx = egui::Context::default();
     ctx.set_fonts(foundation_fonts());
     ctx.set_global_style(foundation_style());
-    let animations = (0..40)
+    let animations = test_clips(40);
+    let mut playback = PreviewAnimationPlayback::default();
+    let popup_id = std::cell::Cell::new(None);
+    let frame = |playback: &mut PreviewAnimationPlayback| {
+        draw_open_clip_picker(&ctx, &animations, playback, &popup_id);
+        ctx.memory(|memory| memory.area_rect(popup_id.get().unwrap()).unwrap().height())
+    };
+    for _ in 0..5 {
+        frame(&mut playback);
+    }
+    let full_height = frame(&mut playback);
+    let search = |text: &str| {
+        let id = popup_id.get().unwrap().with(ANIMATION_SEARCH_SALT);
+        ctx.data_mut(|data| data.insert_temp(id, text.to_owned()));
+    };
+    search("animation 39");
+    for _ in 0..5 {
+        frame(&mut playback);
+    }
+    let filtered_height = frame(&mut playback);
+    assert!(full_height - filtered_height > 150.0);
+    search("");
+    for _ in 0..5 {
+        frame(&mut playback);
+    }
+    assert!((frame(&mut playback) - full_height).abs() < 1.0);
+}
+
+/// `count` playable clips named `animation 0`, `animation 1`, ….
+fn test_clips(count: usize) -> Vec<PreviewAnimationEntry> {
+    (0..count)
         .map(|index| PreviewAnimationEntry {
             name: format!("animation {index}"),
             frame_count: 30,
             kind: "jma",
             playable: true,
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+/// One pass of the clip picker, held open, noting its popup's id.
+fn draw_open_clip_picker(
+    ctx: &egui::Context,
+    animations: &[PreviewAnimationEntry],
+    playback: &mut PreviewAnimationPlayback,
+    popup_id: &std::cell::Cell<Option<egui::Id>>,
+) -> egui::FullOutput {
+    crate::app::run_ui_test(
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+            ..Default::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let id = ui.make_persistent_id(("model_animation_popup", "test_animation_picker"));
+                egui::Popup::open_id(ui.ctx(), id);
+                popup_id.set(Some(id));
+                draw_animation_combo(ui, "test_animation_picker", animations, &Default::default(), playback, 240.0);
+            });
+        },
+    )
+}
+
+/// An open clip list of thousands builds only the rows in view once it
+/// knows a row's height, and a search narrows it by name whatever the case.
+#[test]
+fn the_clip_picker_builds_only_the_rows_in_view() {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(foundation_fonts());
+    ctx.set_global_style(foundation_style());
+    let animations = test_clips(3000);
     let mut playback = PreviewAnimationPlayback::default();
-    let frame = |playback: &mut PreviewAnimationPlayback| {
-        let mut popup_id = None;
-        let _ = crate::app::run_ui_test(
-            &ctx,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    Vec2::new(1000.0, 800.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    let id =
-                        ui.make_persistent_id(("model_animation_popup", "test_animation_picker"));
-                    egui::Popup::open_id(ui.ctx(), id);
-                    popup_id = Some(id);
-                    draw_animation_combo(
-                        ui,
-                        "test_animation_picker",
-                        &animations,
-                        &Default::default(),
-                        playback,
-                        240.0,
-                    );
-                });
-            },
-        );
-        ctx.memory(|memory| memory.area_rect(popup_id.unwrap()).unwrap().height())
+    let popup_id = std::cell::Cell::new(None);
+    let built = |playback: &mut PreviewAnimationPlayback| {
+        super::animation::CLIP_ROWS_BUILT.with(|built| built.set(0));
+        let output = draw_open_clip_picker(&ctx, &animations, playback, &popup_id);
+        (super::animation::CLIP_ROWS_BUILT.with(std::cell::Cell::get), output)
     };
-    for _ in 0..5 {
-        frame(&mut playback);
+    for _ in 0..3 {
+        built(&mut playback);
     }
-    let full_height = frame(&mut playback);
-    playback.filter = "animation 39".to_owned();
-    for _ in 0..5 {
-        frame(&mut playback);
+    let (rows, output) = built(&mut playback);
+    assert!(rows > 0 && rows < 100, "{rows} of 3000 rows built");
+    let texts = crate::app::painted_texts(&output);
+    assert!(texts.iter().any(|(text, _)| text.starts_with("animation 0  ")));
+    // The list keeps its full height: the last row's space is still there.
+    let id = popup_id.get().unwrap().with(ANIMATION_SEARCH_SALT);
+    ctx.data_mut(|data| data.insert_temp(id, "ANIMATION 2999".to_owned()));
+    for _ in 0..3 {
+        built(&mut playback);
     }
-    let filtered_height = frame(&mut playback);
-    assert!(full_height - filtered_height > 150.0);
-    playback.filter.clear();
-    for _ in 0..5 {
-        frame(&mut playback);
-    }
-    assert!((frame(&mut playback) - full_height).abs() < 1.0);
+    let (rows, output) = built(&mut playback);
+    assert_eq!(rows, 1, "one clip matches");
+    assert!(crate::app::painted_texts(&output).iter().any(|(text, _)| text.starts_with("animation 2999  ")));
 }
 
 /// Two panes on the same tag draw the same playback state in one pass; the

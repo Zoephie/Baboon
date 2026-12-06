@@ -3,10 +3,8 @@
 use crate::app::ui_kit::button_icons::{ButtonIcon, selectable_icon_button};
 use crate::app::ui_kit::railed_slider;
 use crate::app::ui_kit::style::{BUTTON_HEIGHT, subtle_dark, text_dark};
-use super::super::{
-    TICKS_PER_SECOND, ModelPreviewState, PreviewAnimationEntry, PreviewAnimationPlayback,
-    picker_button, picker_popup_width, picker_results, picker_search_field,
-};
+use super::super::{TICKS_PER_SECOND, ModelPreviewState, PreviewAnimationEntry, PreviewAnimationPlayback};
+use crate::app::ui_kit::picker::{PickerButton, PickerSearch, searchable_picker};
 use super::layout::PreviewPanel;
 use super::section::{
     ModelPreviewSectionPart, animation_extra_header_height, draw_model_preview_section,
@@ -78,6 +76,18 @@ pub(in crate::app::model_preview) fn animation_header_group(
     );
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Clip rows built (labelled and laid out) by the picker, for the test
+    /// that an open list builds only the rows in view.
+    pub(in crate::app::model_preview) static CLIP_ROWS_BUILT: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// The clip picker. Its search matches names ASCII-case-insensitively in
+/// place, so a typed search lowercases no clip name; an open list builds only
+/// the rows in view, giving the rest their height alone, as a graph can list
+/// thousands of clips.
 pub(in crate::app::model_preview) fn draw_animation_combo(
     ui: &mut Ui,
     entry_key: &str,
@@ -92,72 +102,84 @@ pub(in crate::app::model_preview) fn draw_animation_combo(
         .map(|entry| entry.name.as_str())
         .unwrap_or("<None>");
     let popup_id = ui.make_persistent_id(("model_animation_popup", entry_key));
-    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     // The hidden set comes from the graph, read apart from this list.
     let shown = animations.len() - hidden.range(..animations.len()).count();
-    let response = picker_button(
+    let picked = searchable_picker(
         ui,
-        popup_id,
-        selected_text,
-        Some(shown),
-        width,
-        text_dark(),
-        shown > 0,
-    );
-    let just_opened = response.clicked() && !open;
-    if response.clicked() {
-        egui::Popup::toggle_id(ui.ctx(), popup_id);
-    }
-    // Open while its id is open in memory, as the button above toggles it;
-    // left alone, a popup built from a response is always open.
-    egui::Popup::from_response(&response)
-        .id(popup_id)
-        .open_memory(None)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            picker_popup_width(ui, &response);
-            let filter_changed =
-                picker_search_field(ui, &mut playback.filter, "search animations…", just_opened);
-            ui.separator();
-            let filter = playback.filter.trim().to_ascii_lowercase();
-            picker_results(ui, 300.0, filter_changed, |ui| {
-                let mut shown = 0;
-                for (index, row) in animations.iter().enumerate() {
-                    if hidden.contains(&index)
-                        || (!filter.is_empty() && !row.name.to_ascii_lowercase().contains(&filter))
-                    {
+        PickerButton {
+            popup_id,
+            label: selected_text,
+            count: Some(shown),
+            width,
+            foreground: text_dark(),
+            enabled: shown > 0,
+        },
+        PickerSearch {
+            salt: ANIMATION_SEARCH_SALT,
+            hint: "search animations…",
+            max_height: 300.0,
+            empty: "No animations match.",
+            clear_on_open: false,
+        },
+        |ui, search| {
+            let row_height_id = popup_id.with("row_height");
+            let row_height: Option<f32> = ui.data(|data| data.get_temp(row_height_id));
+            let visible = ui.clip_rect();
+            let mut choice = None;
+            let mut shown = 0;
+            for (index, row) in animations.iter().enumerate() {
+                if hidden.contains(&index)
+                    || !crate::app::browser::contains_ignore_ascii_case(&row.name, &search.query)
+                {
+                    continue;
+                }
+                shown += 1;
+                let selected = playback.selected == Some(index);
+                // A row out of view takes its height and nothing else; the
+                // selected one is built as the list opens, to scroll to it.
+                if let Some(height) = row_height
+                    && !(search.just_opened && selected)
+                {
+                    let top = ui.cursor().top();
+                    if top > visible.bottom() || top + height < visible.top() {
+                        ui.allocate_space(Vec2::new(ui.available_width(), height));
                         continue;
                     }
-                    shown += 1;
-                    let label = if row.playable {
-                        format!("{}  ({} · {} frames)", row.name, row.kind, row.frame_count)
-                    } else {
-                        format!("{}  (no data)", row.name)
-                    };
-                    if ui
-                        .add_enabled(
-                            row.playable,
-                            egui::Button::selectable(playback.selected == Some(index), label),
-                        )
-                        .clicked()
-                    {
-                        playback.selected = Some(index);
-                        playback.pose = None;
-                        playback.time = 0.0;
-                        playback.playing = false;
-                        playback.stopped = false;
-                        // Picked, not carried: it plays from the top.
-                        playback.resume_on_decode = false;
-                        playback.error = None;
-                        egui::Popup::close_id(ui.ctx(), popup_id);
-                    }
                 }
-                if shown == 0 {
-                    ui.label(RichText::new("No animations match.").color(subtle_dark()));
+                #[cfg(test)]
+                CLIP_ROWS_BUILT.with(|built| built.set(built.get() + 1));
+                let label = if row.playable {
+                    format!("{}  ({} · {} frames)", row.name, row.kind, row.frame_count)
+                } else {
+                    format!("{}  (no data)", row.name)
+                };
+                let response = ui.add_enabled(row.playable, egui::Button::selectable(selected, label));
+                // Measured from the rows built, so a new style or zoom
+                // corrects it the next frame.
+                if row_height != Some(response.rect.height()) {
+                    ui.data_mut(|data| data.insert_temp(row_height_id, response.rect.height()));
                 }
-            });
-        });
+                if search.pick(ui, &response, selected) {
+                    choice = Some(index);
+                }
+            }
+            (choice, shown)
+        },
+    );
+    if let Some(index) = picked.choice {
+        playback.selected = Some(index);
+        playback.pose = None;
+        playback.time = 0.0;
+        playback.playing = false;
+        playback.stopped = false;
+        // Picked, not carried: it plays from the top.
+        playback.resume_on_decode = false;
+        playback.error = None;
+    }
 }
+
+/// Where the clip picker keeps its search, under its popup's id.
+pub(in crate::app::model_preview) const ANIMATION_SEARCH_SALT: &str = "entry_search";
 
 /// How far the selected clip runs, for the player's controls.
 pub(in crate::app::model_preview) struct ClipFrames {

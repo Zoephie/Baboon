@@ -653,7 +653,6 @@ impl Baboon {
             interpolate: kept.interpolate,
             speed: kept.speed,
             time: kept.time,
-            filter: kept.filter,
             // A clip that was picked is picked again by name; its decode
             // then resumes it as it was.
             resume_on_decode: kept.selected.is_some() || kept.resume_on_decode,

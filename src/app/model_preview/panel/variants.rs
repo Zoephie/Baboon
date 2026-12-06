@@ -192,7 +192,10 @@ pub(in crate::app::model_preview) fn draw_permutation_picker(
     (choice, wheeled)
 }
 
-/// Search variants without losing the `<None>` reset or wheel navigation.
+/// Search variants without losing the `<None>` reset or wheel navigation:
+/// the variant picked, if one was, and the one a wheel turn over the closed
+/// button steps to. Either is [`ActiveVariant::Base`] or
+/// [`ActiveVariant::Variant`], never custom.
 fn draw_variant_picker(
     ui: &mut Ui,
     source_key: &str,
@@ -200,7 +203,7 @@ fn draw_variant_picker(
     variants: &[ModelVariantPreview],
     selected: Option<usize>,
     width: f32,
-) -> (Option<Option<usize>>, Option<Option<usize>>) {
+) -> (Option<ActiveVariant>, Option<ActiveVariant>) {
     let popup_id = ui.make_persistent_id(("model_preview_variant", source_key));
     let picked = searchable_picker(
         ui,
@@ -227,7 +230,7 @@ fn draw_variant_picker(
                 // The reset row sits at the top, so it never needs scrolling to.
                 let row = ui.selectable_label(selected.is_none(), "<None>");
                 if rows.pick(ui, &row, false) {
-                    choice = Some(None);
+                    choice = Some(ActiveVariant::Base);
                 }
             }
             for (index, variant) in variants.iter().enumerate() {
@@ -238,7 +241,7 @@ fn draw_variant_picker(
                 shown += 1;
                 let row = ui.selectable_label(selected == Some(index), label);
                 if rows.pick(ui, &row, selected == Some(index)) {
-                    choice = Some(Some(index));
+                    choice = Some(ActiveVariant::Variant(index));
                 }
             }
             (choice, shown)
@@ -248,7 +251,7 @@ fn draw_variant_picker(
     // Entry 0 is "no variant", so variant i sits at i + 1.
     let current = selected.map_or(0, |index| index + 1);
     let wheeled = dropdown_wheel_step(ui, &response, popup_open, |delta| {
-        combo_scroll_next_index(current, variants.len() + 1, delta).map(|next| next.checked_sub(1))
+        combo_scroll_next_index(current, variants.len() + 1, delta).map(|next| ActiveVariant::of(next.checked_sub(1)))
     });
     (choice, wheeled)
 }
@@ -324,7 +327,7 @@ fn draw_variant_stepper(
             state.selected_variant,
             width,
         );
-        if let Some(choice) = choice.or(wheeled) {
+        if let Some(choice) = choice.or(wheeled).and_then(ActiveVariant::choice) {
             reset_model_preview_selection(state, data, choice);
         }
         let next = match state.selected_variant {
@@ -508,13 +511,13 @@ mod tests {
         };
         let pos = row_pos(&output, "2. special veteran");
         frame(vec![egui::Event::PointerMoved(pos), pointer(pos, true)]);
-        assert_eq!(frame(vec![pointer(pos, false)]).0, Some(Some(2)));
+        assert_eq!(frame(vec![pointer(pos, false)]).0, Some(ActiveVariant::Variant(2)));
         ctx.data_mut(|data| data.insert_temp(popup_id.with("entry_search"), String::new()));
         egui::Popup::open_id(&ctx, popup_id);
         frame(Vec::new());
         let (_, output, _) = frame(Vec::new());
         let pos = row_pos(&output, "<None>");
         frame(vec![egui::Event::PointerMoved(pos), pointer(pos, true)]);
-        assert_eq!(frame(vec![pointer(pos, false)]).0, Some(None));
+        assert_eq!(frame(vec![pointer(pos, false)]).0, Some(ActiveVariant::Base));
     }
 }

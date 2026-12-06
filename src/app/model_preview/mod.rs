@@ -10,7 +10,7 @@ use crate::app::browser::decode_thumbnail;
 use crate::app::editor::{
     BlockConfirm, FieldEditContext, cached_render_method_definition, cached_render_method_option,
     is_object_family_group, is_previewable_geometry_group_for_game, object_default_variant,
-    object_reference, picker_button, picker_popup_width, picker_results, picker_search_field,
+    object_reference,
 };
 use crate::app::ui_kit::wheel::{combo_scroll_next_index, viewport_wheel_zoom};
 use crate::app::export::{
