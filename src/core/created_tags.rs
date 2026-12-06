@@ -21,8 +21,6 @@ const LEDGER_VERSION: u32 = 1;
 /// [`next_free_backup_slot`] allocates its slots from this same constant, so the
 /// scan here finds exactly what that writes.
 pub(crate) const DUPLICATE_BACKUP_SUFFIX: &str = ".baboon-duplicate-backup";
-/// `-==--==--==--==-`, the IoStore TOC magic.
-const TOC_MAGIC: &[u8; 16] = b"-==--==--==--==-";
 
 /// Why a container tag is in this ledger — which decides whether deleting it
 /// would destroy something the game shipped.
@@ -384,24 +382,22 @@ pub(crate) fn container_original_entry_counts(utocs: &[&Path]) -> Vec<Option<u32
 fn original_entry_count_in(utoc: &Path, listing: &[(String, PathBuf)]) -> Option<u32> {
     let stem = utoc.file_name()?.to_string_lossy().into_owned();
     let prefix = format!("{stem}{DUPLICATE_BACKUP_SUFFIX}");
-    let mut live: Option<Option<Vec<u8>>> = None;
+    let mut live: Option<Option<Vec<[u8; 12]>>> = None;
     let mut lowest = None;
     for (name, path) in listing {
         if !name.starts_with(&prefix) || name.ends_with(DUPLICATE_BACKUP_MANIFEST_TAIL) {
             continue;
         }
-        let Some(count) = toc_entry_count(path) else {
+        let Ok(count) = blam_tags::iostore::toc_entry_count(path) else {
             continue;
         };
         // The live container's ids, read once and only when there is a backup.
-        let live_ids = live.get_or_insert_with(|| {
-            toc_entry_count(utoc).and_then(|live_count| toc_chunk_ids(utoc, live_count))
-        });
+        let live_ids = live.get_or_insert_with(|| blam_tags::iostore::toc_chunk_ids(utoc).ok());
         let Some(live_ids) = live_ids.as_deref() else {
             // The live container cannot be read: no line can be vouched for.
             return None;
         };
-        let Some(backup_ids) = toc_chunk_ids(path, count) else {
+        let Ok(backup_ids) = blam_tags::iostore::toc_chunk_ids(path) else {
             continue;
         };
         if !chunk_ids_are_prefix(&backup_ids, live_ids) {
@@ -412,55 +408,26 @@ fn original_entry_count_in(utoc: &Path, listing: &[(String, PathBuf)]) -> Option
     lowest
 }
 
-/// Size of one `FIoChunkId` in a TOC's chunk-id array.
-const TOC_CHUNK_ID_SIZE: usize = 12;
-/// Size of the fixed TOC header; the chunk-id array follows it.
-const TOC_HEADER_SIZE: usize = 144;
 /// `EIoChunkType::Invalid`, the type byte a retired chunk id carries. The
 /// engine retires an id by moving its type into the pad byte (index 10) and
 /// writing this in its place (index 11).
 const RETIRED_CHUNK_TYPE: u8 = 0;
 
-/// The first `count` chunk ids of the TOC at `path`, as raw bytes.
-fn toc_chunk_ids(path: &Path, count: u32) -> Option<Vec<u8>> {
-    let length = (count as usize).checked_mul(TOC_CHUNK_ID_SIZE)?;
-    let mut file = fs::File::open(path).ok()?;
-    let mut header = [0u8; TOC_HEADER_SIZE];
-    std::io::Read::read_exact(&mut file, &mut header).ok()?;
-    if &header[..16] != TOC_MAGIC {
-        return None;
-    }
-    let mut ids = vec![0u8; length];
-    std::io::Read::read_exact(&mut file, &mut ids).ok()?;
-    Some(ids)
-}
-
 /// Whether the live container starts with every chunk id of the backup, each
 /// either unchanged or retired in place since.
-fn chunk_ids_are_prefix(backup: &[u8], live: &[u8]) -> bool {
+fn chunk_ids_are_prefix(backup: &[[u8; 12]], live: &[[u8; 12]]) -> bool {
     if backup.len() > live.len() {
         return false;
     }
     backup
-        .as_chunks::<TOC_CHUNK_ID_SIZE>().0.iter()
-        .zip(live.as_chunks::<TOC_CHUNK_ID_SIZE>().0.iter())
+        .iter()
+        .zip(live)
         .all(|(then, now)| {
             then == now
                 || (now[11] == RETIRED_CHUNK_TYPE
                     && now[..10] == then[..10]
                     && now[10] == then[11])
         })
-}
-
-/// `entry_count` from a `.utoc` header, or `None` if this is not one.
-fn toc_entry_count(path: &Path) -> Option<u32> {
-    let mut file = fs::File::open(path).ok()?;
-    let mut header = [0u8; 28];
-    std::io::Read::read_exact(&mut file, &mut header).ok()?;
-    if &header[..16] != TOC_MAGIC {
-        return None;
-    }
-    Some(u32::from_le_bytes(header[24..28].try_into().ok()?))
 }
 
 /// Suffix of the list, beside a container, of the shipped tags renamed inside
@@ -888,6 +855,12 @@ mod tests {
         assert!(!ledger.forget(Path::new(utoc), ubulk));
         assert!(ledger.is_empty());
     }
+
+    /// The few TOC facts the hand-written test TOCs below need; the code
+    /// under test reads TOCs through the engine.
+    const TOC_MAGIC: &[u8; 16] = b"-==--==--==--==-";
+    const TOC_HEADER_SIZE: usize = 144;
+    const TOC_CHUNK_ID_SIZE: usize = 12;
 
     /// A TOC whose chunk `i` has an id made from `i`, so TOCs of one
     /// container share their ids as a prefix.
