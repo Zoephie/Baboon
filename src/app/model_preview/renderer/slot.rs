@@ -856,7 +856,8 @@ mod tests {
         let previews = [Arc::new(RenderModelPreview::default()), Arc::new(RenderModelPreview::default())];
         let mut uploads = 0;
         let mut slots = std::collections::HashSet::new();
-        for frame in 0..100 {
+        // UI frames count from 1: frame 0 is the harness's, on screen for none.
+        for frame in 1..100 {
             for (geometry, preview) in [10, 20].into_iter().zip(&previews) {
                 let (slot, upload) = table.acquire(geometry, frame, preview);
                 uploads += usize::from(upload);
@@ -875,7 +876,8 @@ mod tests {
         let mut table = ModelSlotTable::default();
         let previews: Vec<_> = (0..6).map(|_| Arc::new(RenderModelPreview::default())).collect();
         let mut uploads = 0;
-        for frame in 0..10 {
+        // UI frames count from 1: frame 0 is the harness's, on screen for none.
+        for frame in 1..10 {
             for (geometry, preview) in previews.iter().enumerate() {
                 uploads += usize::from(table.acquire(geometry as u64, frame, preview).1);
             }
@@ -892,7 +894,9 @@ mod tests {
         let previews: Vec<_> = (0..4).map(|_| Arc::new(RenderModelPreview::default())).collect();
         table.acquire(1, 1, &previews[1]);
         table.acquire(2, 2, &previews[2]);
-        table.acquire(3, 10, &previews[3]);
+        // 3 joins while 1 and 2 are on screen, so takes a slot of its own.
+        assert_eq!(table.acquire(3, 2, &previews[3]), (2, true));
+        assert_eq!(table.acquire(3, 10, &previews[3]), (2, false));
         // At frame 10, 1 and 2 are off screen and 1 was drawn longest ago.
         assert_eq!(table.acquire(4, 10, &previews[0]), (0, true), "model 1's slot");
         assert!(!table.holds(1) && table.holds(2));
