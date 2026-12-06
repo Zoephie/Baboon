@@ -241,8 +241,9 @@ impl Gen3Sources {
     }
 
     /// [`Self::translate_entry`]'s two stages as translated, before
-    /// [`pass_of`] patches them: what the patch-anchor sweep reads.
-    #[cfg(test)]
+    /// [`pass_of`] patches them: what the patch-anchor sweep reads, which
+    /// runs on macOS only.
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn translate_entry_unpatched(
         &mut self,
         definition: &Gen3Definition,

@@ -16,7 +16,7 @@ pub(in crate::app::model_preview) mod kit;
 
 /// Why [`gl::link::link`](super::gl::link::link) refused a vertex and pixel
 /// pair, split for a sweep's report.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 pub(in crate::app::model_preview) enum BuildFailure<'a> {
     /// A stage did not compile: `vs` or `ps`, its log's first line, and the
     /// source line that names (empty where it names none).
@@ -30,7 +30,7 @@ pub(in crate::app::model_preview) enum BuildFailure<'a> {
 }
 
 /// What `link`'s `error` says, for the pair it built from `vertex` and `pixel`.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 pub(in crate::app::model_preview) fn build_failure<'a>(
     error: &str,
     vertex: &'a str,
