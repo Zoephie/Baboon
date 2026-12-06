@@ -28,6 +28,35 @@ pub(super) fn blended_material_state(
         .bind_vertex_array(vertex_array)
 }
 
+/// What the camo pass draws under, as `render_active_camo_object_context`
+/// (halo3.dll 0x1806E4150) draws it: one blended element among the
+/// transparents, depth tested against the object's own depth, its colour
+/// laid over what it hides with `SRC_ALPHA, ONE_MINUS_SRC_ALPHA`. Fully
+/// transparent camo (`opaque`) has no base to blend over and draws opaque in
+/// its place, writing depth (`render_object_callback`). Nothing in it
+/// zeroes what is already drawn.
+pub(super) fn camo_state(
+    opaque: bool,
+    show_backfaces: bool,
+    vertex_array: glow::NativeVertexArray,
+) -> PassState {
+    let state = blended_material_state(show_backfaces, vertex_array)
+        .enable(glow::DEPTH_TEST)
+        .blend_equation(glow::FUNC_ADD)
+        .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+    if opaque {
+        state.disable(glow::BLEND).depth_mask(true)
+    } else {
+        state
+    }
+}
+
+/// What the camo pass hands the blended parts after it: blended, depth not
+/// written.
+pub(super) fn after_camo_state() -> PassState {
+    PassState::new().enable(glow::BLEND).depth_mask(false)
+}
+
 /// `c_object_renderer::render_albedo` and its like: `_cull_mode_cw` throughout.
 /// Tags lean on it, storing some faces twice with opposite winding, and with
 /// both drawn the back one takes the depth tie and its lighting with it.
