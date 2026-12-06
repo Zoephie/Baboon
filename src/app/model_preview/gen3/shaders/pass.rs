@@ -69,6 +69,64 @@ fn widen_varyings(vertex: &str, pixel: &str) -> String {
     source
 }
 
+/// Which stage's source a text patch looks in.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app::model_preview) enum PatchStage {
+    Vertex,
+    Pixel,
+}
+
+/// Halo 3's and Reach's node rows, flat in the source.
+const NODES_ROWS: &str = "Nodes[210]";
+/// Halo 4's node rows, the same shape.
+const H4_NODES_ROWS: &str = "vs_model_skinning_matrices[210]";
+/// A skinned vertex's weights, which the spare node takes over when there
+/// are none.
+const NODE_WEIGHTS: &str = "hlsl_p0.node_weights = a_BLENDWEIGHT0;";
+/// The vertex's occlusion ratio, clamped after.
+const PRT_RAVI: &str = "v_TEXCOORD7 = hlsl_result.prt_ravi_diff;";
+/// Reach's binormal handedness from the position's w.
+const AUTHORED_BINORMAL_SCALE: &str = "float l_binormal_scale = ((l_vertex.position.w * 2.) - 1.);";
+/// Halo 4's tangent, whose w would carry the handedness.
+const TANGENT_WITHOUT_HANDEDNESS: &str = "hlsl_p0.tangent = a_TANGENT0;";
+/// Halo 4's shadow mask read at the pixel.
+const SHADOW_MASK_FETCH: &str = "texelFetch(l_shadowMask, l_screen_texcoord.xy, l_screen_texcoord.z)";
+/// The camo's frame read, ahead of the tone curve.
+const TRUE_SCENE_COLOR: &str = "vec3 l_true_scene_color = l_ldr_color.xyz;";
+
+/// Every exact emitter text [`pass_of`] patches, with the stage it looks
+/// in. A miss is silent, so a sweep checks each still occurs in some kit
+/// pass's source before the patches (WP16b-03).
+#[cfg(test)]
+pub(in crate::app::model_preview) const PATCH_ANCHORS: [(PatchStage, &str); 8] = [
+    (PatchStage::Vertex, NODES_ROWS),
+    (PatchStage::Vertex, H4_NODES_ROWS),
+    (PatchStage::Vertex, NODE_WEIGHTS),
+    (PatchStage::Vertex, PRT_RAVI),
+    (PatchStage::Vertex, AUTHORED_BINORMAL_SCALE),
+    (PatchStage::Vertex, TANGENT_WITHOUT_HANDEDNESS),
+    (PatchStage::Pixel, SHADOW_MASK_FETCH),
+    (PatchStage::Pixel, TRUE_SCENE_COLOR),
+];
+
+/// Which of [`PATCH_ANCHORS`], by index, occur in a pass's `vertex` and
+/// `pixel` sources as translated, before [`pass_of`] patches them.
+#[cfg(test)]
+pub(in crate::app::model_preview) fn anchors_in<'a>(
+    vertex: &'a str,
+    pixel: &'a str,
+) -> impl Iterator<Item = usize> + 'a {
+    PATCH_ANCHORS
+        .iter()
+        .enumerate()
+        .filter(move |(_, (stage, anchor))| match stage {
+            PatchStage::Vertex => vertex.contains(anchor),
+            PatchStage::Pixel => pixel.contains(anchor),
+        })
+        .map(|(index, _)| index)
+}
+
 pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
     let mut uniforms = vertex.uniforms;
     // Halo 4 calls them `vs_model_skinning_matrices`, the same shape.
@@ -100,14 +158,11 @@ pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
         .replacen('\n', "\ninvariant gl_Position;\n", 1);
     // Flat in the source, three rows to a node.
     let source = widen_varyings(&invariant, &pixel.source)
-        .replace("Nodes[210]", &format!("Nodes[{}]", NODE_SLOTS * 3))
-        .replace(
-            "vs_model_skinning_matrices[210]",
-            &format!("vs_model_skinning_matrices[{}]", NODE_SLOTS * 3),
-        );
+        .replace(NODES_ROWS, &format!("Nodes[{}]", NODE_SLOTS * 3))
+        .replace(H4_NODES_ROWS, &format!("vs_model_skinning_matrices[{}]", NODE_SLOTS * 3));
     // A skinned vertex without weights rides the spare node, which holds still.
     let source = source.replace(
-        "hlsl_p0.node_weights = a_BLENDWEIGHT0;",
+        NODE_WEIGHTS,
         "hlsl_p0.node_weights = a_BLENDWEIGHT0;
     if (dot(a_BLENDWEIGHT0, vec4(1.0)) <= 0.0) {
         hlsl_p0.node_weights = vec4(1.0, 0.0, 0.0, 0.0);
@@ -120,15 +175,13 @@ pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
     // probe is lit nearly from one side, so on knobbly geometry a ratio of 100
     // interpolates across pixels that are properly lit. Occlusion only dims.
     let source = source.replace(
-        "v_TEXCOORD7 = hlsl_result.prt_ravi_diff;",
+        PRT_RAVI,
         "v_TEXCOORD7 = hlsl_result.prt_ravi_diff;\n    v_TEXCOORD7.x = min(v_TEXCOORD7.x, 1.0);",
     );
     // Reach keeps the binormal's handedness in the position's w, which the
     // preview's three-component positions leave at 1: every mirrored half
     // lit with the wrong binormal. The preview carries the authored
     // binormal, so its side of the normal and tangent gives the sign.
-    const AUTHORED_BINORMAL_SCALE: &str =
-        "float l_binormal_scale = ((l_vertex.position.w * 2.) - 1.);";
     let source = if source.contains(AUTHORED_BINORMAL_SCALE) {
         // Functions come before the inputs they would read, so `main` works
         // the sign out into a global first.
@@ -153,7 +206,6 @@ pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
     // (`generate_binormal(normal, tangent, vertex.tangent.w)`), which the
     // preview's three-component tangents leave at 1. As for Reach, the
     // authored binormal's side of the normal and tangent gives it.
-    const TANGENT_WITHOUT_HANDEDNESS: &str = "hlsl_p0.tangent = a_TANGENT0;";
     let source = if source.contains(TANGENT_WITHOUT_HANDEDNESS)
         && source.contains("in vec4 a_NORMAL0;")
     {
@@ -177,14 +229,14 @@ pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
     // it is white everywhere, which a texel bound smaller than the picture
     // stands for once the read stays inside it.
     let pixel_source = pixel.source.replace(
-        "texelFetch(l_shadowMask, l_screen_texcoord.xy, l_screen_texcoord.z)",
+        SHADOW_MASK_FETCH,
         "texelFetch(l_shadowMask, min(l_screen_texcoord.xy, textureSize(l_shadowMask, 0) - 1), 0)",
     );
     // The game's camo reads the frame ahead of its tone curve; the preview's
     // copy of what lies behind has been through it. This is that curve undone,
     // the root of `1.5x - 0.5x^3`.
     let pixel_source = pixel_source.replace(
-        "vec3 l_true_scene_color = l_ldr_color.xyz;",
+        TRUE_SCENE_COLOR,
         "vec3 l_true_scene_color = 2.0 * sin(asin(clamp(l_ldr_color.xyz, 0.0, 1.0)) / 3.0);",
     );
     Gen3Pass {
@@ -277,6 +329,23 @@ mod varying_tests {
 /// change to what the emitter writes there shows here, not as a silent miss.
 #[cfg(test)]
 mod patch_tests {
+    use super::{PATCH_ANCHORS, PatchStage, anchors_in};
+
+    /// Each anchor is found in its own stage's source and not in the
+    /// other's, so the sweep's finding is about the stage `pass_of` patches.
+    #[test]
+    fn each_anchor_is_found_only_in_the_stage_it_patches() {
+        for (index, (stage, anchor)) in PATCH_ANCHORS.iter().enumerate() {
+            let (vertex, pixel) = match stage {
+                PatchStage::Vertex => (*anchor, ""),
+                PatchStage::Pixel => ("", *anchor),
+            };
+            assert!(anchors_in(vertex, pixel).any(|found| found == index), "{anchor}");
+            let (vertex, pixel) = (pixel, vertex);
+            assert!(!anchors_in(vertex, pixel).any(|found| found == index), "{anchor} in the other stage");
+        }
+    }
+
     use super::{NODE_SLOTS, pass_of};
     use crate::core::hlsl::emit::Translated;
     use crate::core::hlsl::parse::{Scalar, Type};
