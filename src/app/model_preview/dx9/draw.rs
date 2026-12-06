@@ -498,7 +498,7 @@ impl RenderCore {
                 if let Some(old) = self.dx9.texaccum_target.take() {
                     old.delete(gl);
                 }
-                self.dx9.texaccum_target = SceneTarget::new(gl, size[0], size[1], self.frame_texels)
+                self.dx9.texaccum_target = SceneTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl), size[0], size[1], self.frame_texels)
                     .map_err(|error| {
                         self.note(format!("the texaccum target was not made: {error}"))
                     })
@@ -577,7 +577,7 @@ impl RenderCore {
                 if let Some(old) = self.dx9.frame_copy.take() {
                     old.delete(gl);
                 }
-                self.dx9.frame_copy = SceneTarget::new(gl, width, height, scene_texels)
+                self.dx9.frame_copy = SceneTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl), width, height, scene_texels)
                     .map_err(|error| self.note(format!("the frame copy was not made: {error}")))
                     .ok();
                 self.dx9.target_failures.frame_copy = self

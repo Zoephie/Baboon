@@ -141,10 +141,32 @@ impl<'a> CurrentGl<'a> {
         }
     }
 
+    /// `renderbuffer` at `attachment` of the bound draw framebuffer.
+    pub(in crate::app::model_preview) fn attach_renderbuffer(
+        self,
+        attachment: u32,
+        renderbuffer: glow::NativeRenderbuffer,
+    ) {
+        // SAFETY: as above.
+        unsafe {
+            self.0.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                attachment,
+                glow::RENDERBUFFER,
+                Some(renderbuffer),
+            );
+        }
+    }
+
+    /// The bound framebuffer's completeness status.
+    pub(in crate::app::model_preview) fn framebuffer_status(self) -> u32 {
+        // SAFETY: as above.
+        unsafe { self.0.check_framebuffer_status(glow::FRAMEBUFFER) }
+    }
+
     /// Whether the bound framebuffer is complete.
     pub(in crate::app::model_preview) fn framebuffer_complete(self) -> bool {
-        // SAFETY: as above.
-        unsafe { self.0.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE }
+        self.framebuffer_status() == glow::FRAMEBUFFER_COMPLETE
     }
 
     pub(in crate::app::model_preview) fn draw_buffers(self, buffers: &[u32]) {

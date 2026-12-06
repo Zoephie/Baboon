@@ -55,7 +55,7 @@ impl H4Game {
                 // deleted rather than dropped, so a failing allocation does
                 // not leak a program every frame.
                 let Some(target) =
-                    ColorTarget::new(gl, size, Texels::RGBA16F, Sampling::LINEAR_CLAMPED)
+                    ColorTarget::new(crate::app::model_preview::gl::current::CurrentGl::assume_current(gl), size, Texels::RGBA16F, Sampling::LINEAR_CLAMPED)
                 else {
                     gl.delete_program(program.program);
                     return None;
