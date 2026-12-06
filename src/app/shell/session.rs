@@ -526,9 +526,11 @@ impl Baboon {
                 SessionPaneRef::Folder(folders.len() - 1)
             } else if let Some(entry) = source.entry_for_key(&key) {
                 let path = match &entry.location {
-                    TagEntryLocation::LooseFile(path) => {
-                        Some(fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
-                    }
+                    // Canonical, but saved in the plain spelling prefs use:
+                    // on Windows canonicalizing gives the verbatim `\\?\` one.
+                    TagEntryLocation::LooseFile(path) => Some(crate::core::tag_key::without_verbatim_prefix(
+                        &fs::canonicalize(path).unwrap_or_else(|_| path.clone()),
+                    )),
                     TagEntryLocation::Monolithic { .. }
                     | TagEntryLocation::Container { .. }
                     | TagEntryLocation::NewContainer { .. } => None,
@@ -1906,10 +1908,9 @@ mod tests {
         let mut app = app();
         kit.install(&mut app);
         let current = kit.key("objects/characters/brute.model");
-        // The other separator within the tag path, whichever the platform
-        // writes: on Windows the path already uses backslashes.
-        let shown = format!("file:{}", path.display());
-        let (head, tail) = shown.split_at(shown.rfind("objects").expect("the tag path"));
+        // The current key with the other separator within its tag path, so
+        // the two differ whichever way the platform spells it.
+        let (head, tail) = current.split_at(current.rfind("objects").expect("the tag path"));
         let flipped: String = tail.chars().map(|c| match c { '/' => '\\', '\\' => '/', c => c }).collect();
         let stale = format!("{head}{flipped}");
         assert_ne!(stale, current, "the saved key must differ for this to test anything");

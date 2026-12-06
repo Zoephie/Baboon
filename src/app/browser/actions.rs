@@ -1095,7 +1095,9 @@ pub(in crate::app) fn remap_favorite_paths(
 ) {
     // Keyed once in the form `same_entry_key` compares in, so each favourite
     // is a lookup rather than a scan of every tag a large move renamed.
-    let fold = |key: &str| if cfg!(windows) { key.to_ascii_lowercase() } else { key.to_owned() };
+    // On Windows a key's separators can be spelled either way as well as its
+    // letter case (`/` is a separator there); elsewhere a backslash is part of a file name.
+    let fold = |key: &str| if cfg!(windows) { crate::core::tag_key::key_identity(key) } else { key.to_owned() };
     let renamed: HashMap<String, &String> =
         old_to_new_keys.iter().map(|(old, new)| (fold(old), new)).collect();
     for relative_path in relative_paths {
