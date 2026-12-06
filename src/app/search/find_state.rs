@@ -556,10 +556,13 @@ pub(in crate::app) struct ReplaceRun {
 impl FindDialogState {
     /// How long a frame spends on a search that takes more than one.
     pub(in crate::app) fn slice(&self) -> std::time::Duration {
+        // A test's search finishes in its first slice unless the test asks
+        // for the worker (a zero slice): the 8 ms a frame gives sent small
+        // tags to a worker whenever tests ran beside other work, and results
+        // a test read straight after were not there yet.
         #[cfg(test)]
-        if let Some(slice) = self.tuning.slice {
-            return slice;
-        }
+        return self.tuning.slice.unwrap_or(std::time::Duration::from_secs(60));
+        #[cfg(not(test))]
         super::find::FIND_SLICE
     }
 
