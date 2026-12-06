@@ -135,6 +135,10 @@ fn ctrl_s_while_typing_saves_the_typed_value() {
     let mut edit = TypedEdit::new("edit-ctrl-s");
     press_key(&mut edit.h, egui::Key::S, CTRL);
     edit.h.idle(4);
+    // The save writes on a worker; its result arrives as a message.
+    crate::app::loose_fixture::pump_until(&mut edit.h.app, "the save", |app| {
+        app.model.kits[0].disk.saving.is_empty()
+    });
     assert_eq!(edit.saved_radius(), Some(5.0), "the file holds the typed value");
     assert!(!edit.dirty(), "and the tag is saved");
 }
