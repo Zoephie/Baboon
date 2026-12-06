@@ -1822,3 +1822,45 @@ fn opening_a_sound_previews_its_waveform_from_the_banks() {
         "previewing played the sound"
     );
 }
+
+/// Two language pickers drawn together at rest -- a Halo 2 sound, whose
+/// choices spell English `None`, beside an FMOD sound, whose choices spell
+/// it `"english"`, as in a split view -- commit nothing, whichever way the
+/// shared choice spells English: one committing its spelling every frame
+/// made the other commit its own back, and each commit reset the audio
+/// layer's banks (the audit's WP07c-04). A language one of them lacks is
+/// committed, so the other half of the test disagrees.
+#[test]
+fn two_language_pickers_at_rest_commit_nothing() {
+    let choice = |value: Option<&str>, label: &str| LanguageChoice {
+        value: value.map(str::to_owned),
+        label: label.to_owned(),
+        available: true,
+        unavailable_reason: None,
+    };
+    let halo2 = [choice(None, "English"), choice(Some("french"), "French")];
+    let fmod = [choice(Some("english"), "english"), choice(Some("german"), "german")];
+    let commits = |shared: Option<&'static str>| {
+        let (_, queued, _) = run(std::path::Path::new("/no/kit/tags"), &[], &|ui, edit| {
+            edit.sound_language = shared;
+            ui.push_id("halo2", |ui| draw_sound_language_picker(ui, edit, &halo2));
+            ui.push_id("fmod", |ui| draw_sound_language_picker(ui, edit, &fmod));
+        });
+        queued
+            .iter()
+            .filter_map(|request| match &request.action {
+                SoundAction::SetLanguage(language) => Some(language.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for shared in [None, Some("english"), Some("English")] {
+        assert_eq!(commits(shared), Vec::<Option<String>>::new(), "shared choice {shared:?}");
+    }
+    // French is only Halo 2's: the FMOD picker shows its default instead,
+    // and commits it so the missing bank is not opened.
+    assert!(
+        commits(Some("french")).contains(&Some("english".to_owned())),
+        "a fallback to another language must still be committed"
+    );
+}
