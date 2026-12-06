@@ -465,10 +465,13 @@ pub(in crate::app) fn draw_tag_body(
     // Drafts the rows below touch are stamped as drawn this pass; the sweep
     // after the UI commits the changed ones that weren't.
     view.edit_buffers.begin_pass(ui.ctx().cumulative_pass_nr());
-    // Rows out of view are skipped, except while a text box has focus (a row
-    // scrolled away mid-edit would end the edit), while a jump is heading
-    // for a field (it has to be drawn to be scrolled to), on the frame that
-    // expands or collapses everything, and while Find filters the fields.
+    // Rows out of view are skipped. While a text box or popup of the pane has
+    // focus, the rows drawn the frame before are drawn again (a row scrolled
+    // away mid-edit would end the edit). None are skipped while a jump is heading
+    // for a field (it has to be drawn to be scrolled to), or on the frame that
+    // expands or collapses everything. While Find filters, rows are skipped
+    // too, by heights measured under that filter: drawing every match of
+    // "name" in a scenario took 30,000 allocations a frame.
     let filtering = matches!(field_filter, Some(FieldFilterAction::Apply(_)));
     // A jump needs every row only until it has scrolled to its field, which
     // takes the target; the glow that follows (2.5 s, renewed by each Find
@@ -490,9 +493,16 @@ pub(in crate::app) fn draw_tag_body(
             pixels_per_point: ui.ctx().pixels_per_point(),
             expert_mode,
             filtering,
+            filter: match &field_filter {
+                Some(FieldFilterAction::Apply(filter)) => std::sync::Arc::as_ptr(filter) as usize,
+                _ => 0,
+            },
         },
-        !(editing || navigating || filtering || expand_all.is_some()),
+        !(navigating || expand_all.is_some()),
     );
+    if editing {
+        row_heights.keep_drawn_rows();
+    }
     let open_documents = source.and_then(|source| match &source.source {
         TagSource::LooseFolder { root, .. } => Some(OpenDocuments {
             documents: &cx.model.kits[kit_index].parsed_tags,
@@ -913,8 +923,8 @@ fn take_find_filter_restore(
 }
 
 /// Whether the focused widget is one of this pane's own (a field being
-/// edited, or a popup it opened), which keeps every row drawn so the edit
-/// survives being scrolled away. A text box anywhere else (Find's query,
+/// edited, or a popup it opened), which keeps the rows already drawn drawn,
+/// so the edit survives being scrolled away. A text box anywhere else (Find's query,
 /// another window, the browser's search) leaves rows out of view skipped:
 /// with Find open on a scenario, drawing all of them cost 30 ms a frame.
 fn pane_has_focus(ui: &Ui) -> bool {

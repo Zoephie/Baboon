@@ -128,6 +128,15 @@ pub(super) fn detect_ek_root_with_aliases(
 }
 
 
+/// The game of the editing kit `path` is in or is, told by the kit folder's
+/// name alone (no disk access): one of the kits with tools, never Campaign
+/// Evolved, which is opened from its install's containers.
+pub(crate) fn editing_kit_named_in(path: &Path, aliases: &[EkFolderAlias]) -> Option<GameId> {
+    detect_ek_root_with_aliases(path, aliases)
+        .map(|(_, game)| game)
+        .filter(|game| *game != GameId::CampaignEvolved)
+}
+
 fn alias_folder_game(name: &str, aliases: &[EkFolderAlias]) -> Option<GameId> {
     aliases.iter().rev().find_map(|alias| {
         let folder_name = alias.folder_name.trim();

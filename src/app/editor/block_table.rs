@@ -118,7 +118,41 @@ impl BlockTableState {
         // its op: a 500-row delete cloned both 500 times, and a paste cloned
         // its elements once more only to build an op it borrowed.
         let mut path = self.request.path.clone();
-        for kind in kinds {
+        let mut kinds = kinds.into_iter().peekable();
+        while let Some(kind) = kinds.next() {
+            // A run of deletes (a multi-row delete) is one change to the tag
+            // and one remap of its indices, not one per row.
+            if let BlockOpKind::Delete(first) = kind
+                && let Some(BlockOpKind::Delete(_)) = kinds.peek()
+            {
+                let mut deletes = vec![first];
+                while let Some(BlockOpKind::Delete(at)) = kinds.peek() {
+                    deletes.push(*at);
+                    kinds.next();
+                }
+                let in_range = candidate
+                    .root()
+                    .field_path(&self.request.path)
+                    .and_then(|field| field.as_block().map(|block| block.len()))
+                    .and_then(|len| crate::core::document::apply::original_positions_of_deletes(len, &deletes))
+                    .is_some();
+                if in_range {
+                    crate::core::document::apply::apply_block_deletes_with_targets(&mut candidate, &self.request.path, &deletes, &targets)?;
+                    for at in deletes {
+                        rows.remove(at);
+                    }
+                    continue;
+                }
+                // One is out of range, or the block is gone: replay them one
+                // at a time, for that op's own error.
+                for at in deletes {
+                    let op = BlockOp { path, kind: BlockOpKind::Delete(at) };
+                    apply_one_block_op_with_targets(&mut candidate, &op, &targets)?;
+                    path = op.path;
+                    rows.remove(at);
+                }
+                continue;
+            }
             let (len, cap) = {
                 let field = candidate
                     .root()
@@ -1240,5 +1274,49 @@ mod tests {
             table.tag.root().descend("variants[0]/regions[0]").unwrap().read_int_any("parent variant"),
             Some(-1)
         );
+    }
+    /// A run of deletes staged together leaves the tag as the same deletes
+    /// applied one at a time do: references into the block remapped once,
+    /// the deleted entries' referrers unset, whichever order the run names
+    /// them in. A run with an index out of range stages nothing.
+    #[test]
+    fn a_run_of_deletes_is_the_same_tag_as_deleting_one_at_a_time() {
+        let names = TagNameIndex::default();
+        for deletes in [vec![2, 0], vec![0, 1], vec![1, 0, 0]] {
+            let mut table = staged(&fixture());
+            let mut one_at_a_time = table.tag.clone();
+            let targets = crate::core::index_targets::load(table.definitions_root.as_deref(), table.game, false).unwrap();
+            for &at in &deletes {
+                apply_one_block_op_with_targets(
+                    &mut one_at_a_time,
+                    &BlockOp { path: "variants".to_owned(), kind: BlockOpKind::Delete(at) },
+                    &targets,
+                )
+                .unwrap();
+            }
+            let mut expected_names = vec!["variant_0", "variant_1", "variant_2"];
+            for &at in &deletes {
+                expected_names.remove(at);
+            }
+            table.stage_all(deletes.iter().copied().map(BlockOpKind::Delete).collect(), &names).unwrap();
+            assert_eq!(names_of(&table), expected_names, "{deletes:?}");
+            assert_eq!(table.tag.write_to_bytes().unwrap(), one_at_a_time.write_to_bytes().unwrap(), "{deletes:?}");
+        }
+        // Deleting 1 then 0 leaves variant_2, whose region named variant 0:
+        // unset, where remapping by the first delete alone would have left
+        // it naming variant 0's old place, the survivor itself.
+        let mut table = staged(&fixture());
+        table.stage_all(vec![BlockOpKind::Delete(1), BlockOpKind::Delete(0)], &names).unwrap();
+        assert_eq!(names_of(&table), ["variant_2"]);
+        assert_eq!(
+            table.tag.root().descend("variants[0]/regions[0]").unwrap().read_int_any("parent variant"),
+            Some(-1)
+        );
+
+        let mut table = staged(&fixture());
+        let before = table.tag.write_to_bytes().unwrap();
+        assert!(table.stage_all(vec![BlockOpKind::Delete(1), BlockOpKind::Delete(5)], &names).is_err());
+        assert_eq!(names_of(&table), ["variant_0", "variant_1", "variant_2"]);
+        assert_eq!(table.tag.write_to_bytes().unwrap(), before, "a refused run stages nothing");
     }
 }

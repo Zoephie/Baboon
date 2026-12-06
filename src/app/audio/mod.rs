@@ -870,6 +870,14 @@ pub(super) struct AudioState {
     /// one reads each bank's header, names and `.fsb.info`; with one slot, an
     /// H3 tab and a Reach tab played in turn reopened their banks every time.
     bank_sets: HashMap<(PathBuf, Option<String>), Arc<SoundBanks>>,
+    /// The FMOD bank set being opened on a worker: opening reads every bank's
+    /// header and names, 34 ms for H3's on the first play, on the UI thread.
+    fmod_loading: Option<FmodLoad>,
+    /// The last FMOD open that failed, and why, for the play (or preview)
+    /// that waited on it to report; the next play tries again.
+    fmod_failed: Option<((PathBuf, Option<String>), String)>,
+    /// A play waiting on its FMOD banks' open.
+    fmod_deferred: Option<DeferredFmodPlay>,
     cache: PcmCache<(usize, usize)>,
     /// Lazily-opened Wwise packages (Halo 4) + a decoded-event cache. The index
     /// is built on a background thread (`wwise_loading`), since it reads every
@@ -935,6 +943,22 @@ struct WwiseLoad {
     /// Delivers the opened banks, or why they could not be opened (a panic's
     /// text included).
     rx: Receiver<Result<WwiseBanks, String>>,
+}
+
+/// An FMOD bank set being opened on a worker, for a tags root and language.
+struct FmodLoad {
+    key: (PathBuf, Option<String>),
+    rx: Receiver<Result<SoundBanks, String>>,
+}
+
+/// An FMOD play waiting on its banks' open.
+struct DeferredFmodPlay {
+    id: Option<u32>,
+    key: String,
+    label: String,
+    owner: Option<SoundOwner>,
+    clip: Option<String>,
+    root: PathBuf,
 }
 
 /// A Wwise index build that failed, and why.
@@ -1492,6 +1516,49 @@ impl AudioState {
         });
     }
 
+    /// Open the FMOD bank set for `key` (tags root, language) on a worker.
+    fn start_fmod_load(&mut self, key: (PathBuf, Option<String>), ctx: &egui::Context) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (root, language) = key.clone();
+        spawn_worker(&tx, ctx, move || SoundBanks::open_pc_language(&root, language.as_deref()), Err);
+        self.fmod_loading = Some(FmodLoad { key, rx });
+    }
+
+    /// Take a finished FMOD open: keep the banks (or why they failed), and
+    /// play what waited on them. The play goes through the play path again,
+    /// so it opens the banks just kept, or another kit's or language's if
+    /// that is what it now needs.
+    fn poll_fmod_load(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        let result = match self.fmod_loading.as_ref().map(|load| load.rx.try_recv()) {
+            Some(Ok(result)) => result,
+            Some(Err(TryRecvError::Empty)) | None => return,
+            Some(Err(TryRecvError::Disconnected)) => Err("the FMOD bank open ended without an answer".to_owned()),
+        };
+        let Some(load) = self.fmod_loading.take() else {
+            return;
+        };
+        match result {
+            Ok(banks) => {
+                self.bank_sets.insert(load.key, Arc::new(banks));
+            }
+            Err(error) => self.fmod_failed = Some((load.key, error)),
+        }
+        // A preview waiting on the banks asks again by itself; so that it
+        // does, the players are told the banks moved.
+        self.banks_generation += 1;
+        let Some(deferred) = self.fmod_deferred.take() else {
+            return;
+        };
+        self.request_owner.clone_from(&deferred.owner);
+        self.request_clip.clone_from(&deferred.clip);
+        self.request_preview = false;
+        self.handle(
+            SoundAction::Play { id: deferred.id, key: deferred.key, label: deferred.label, tags_root: Some(deferred.root) },
+            ctx,
+        );
+    }
+
     /// Whether the load in flight is for `tags_root` in the selected language.
     fn wwise_loading_for(&self, tags_root: &Path) -> bool {
         self.wwise_loading
@@ -1696,6 +1763,9 @@ impl AudioState {
         {
             self.wwise_deferred = None;
         }
+        if self.fmod_deferred.as_ref().is_some_and(|deferred| closed(&deferred.owner)) {
+            self.fmod_deferred = None;
+        }
         if self
             .voice
             .as_ref()
@@ -1725,6 +1795,11 @@ impl AudioState {
             self.poll_wwise_load(ctx);
             self.claim_status(before.as_ref());
         }
+        if self.fmod_loading.is_some() {
+            let before = self.status.clone();
+            self.poll_fmod_load(ctx);
+            self.claim_status(before.as_ref());
+        }
         if self.is_playing() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -1748,6 +1823,7 @@ impl AudioState {
         // in place, it would start over this one once the load lands.
         if action_label(&action).is_some() {
             self.wwise_deferred = None;
+            self.fmod_deferred = None;
         }
         let before = self.status.clone();
         // A clip its tab has already previewed plays as it is, undecoded.
@@ -2025,6 +2101,10 @@ impl AudioState {
                     self.wwise_deferred = None;
                     stopped = true;
                 }
+                if self.fmod_deferred.as_ref().is_some_and(|deferred| deferred.owner == self.request_owner) {
+                    self.fmod_deferred = None;
+                    stopped = true;
+                }
                 // and a decode still running.
                 if self.decode_owner == self.request_owner {
                     self.play_request += 1;
@@ -2106,6 +2186,46 @@ impl AudioState {
             self.status = Some(Status::warning("no source loaded"));
             return;
         };
+        // Banks not opened yet for this kit and language open on a worker;
+        // the play waits for them, as a Wwise event waits for its index.
+        let bank_key = (tags_root.clone(), self.language.clone());
+        let opened = (self.banks.is_some()
+            && self.banks_root.as_deref() == Some(tags_root.as_path())
+            && self.banks_lang.as_ref() == Some(&self.language))
+            || self.bank_sets.contains_key(&bank_key);
+        if !opened {
+            if let Some((_, error)) = self.fmod_failed.take_if(|(key, _)| *key == bank_key) {
+                // The open this waited on failed; the next play tries again.
+                self.banks = None;
+                self.banks_error = Some(error.clone());
+                self.status = Some(Status::error(format!(
+                    "FMOD audio unavailable: {error}. Add the appropriate .fsb banks under the editing kit's fmod\\pc folder."
+                )));
+                return;
+            }
+            if self.request_preview {
+                // Asked for again once the open lands; never replaces an open
+                // a play is waiting on.
+                self.preview_waits_on_banks = true;
+                if self.fmod_loading.is_none() {
+                    self.start_fmod_load(bank_key, ctx);
+                }
+                return;
+            }
+            if self.fmod_loading.as_ref().is_none_or(|load| load.key != bank_key) {
+                self.start_fmod_load(bank_key, ctx);
+            }
+            self.fmod_deferred = Some(DeferredFmodPlay {
+                id,
+                key,
+                label,
+                owner: self.request_owner.clone(),
+                clip: self.request_clip.clone(),
+                root: tags_root,
+            });
+            self.status = Some(Status::info("loading sound banks\u{2026}"));
+            return;
+        }
 
         let banks = match self.ensure_banks(&tags_root) {
             Ok(banks) => banks,

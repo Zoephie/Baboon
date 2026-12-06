@@ -940,6 +940,63 @@ pub(crate) fn apply_one_block_op_with_targets(
     apply_block_op_reporting(tag, op, targets).0
 }
 
+/// A run of `Delete` ops on the block at `path`, applied as one change: the
+/// elements go and every index into the block is remapped in one walk of the
+/// tag, where deleting them one at a time walked it once per element, which
+/// made a 500-row delete in a 1,000-entry scenario block take over a minute.
+///
+/// `deletes` are the ops' indices in order, each into the block as the ones
+/// before it left it, exactly as the separate ops take them. The tag ends as
+/// those ops would leave it. A run naming an index out of range is refused
+/// with nothing changed, so a caller can replay it op by op for that op's own
+/// error.
+pub(crate) fn apply_block_deletes_with_targets(
+    tag: &mut TagFile,
+    path: &str,
+    deletes: &[usize],
+    targets: &IndexTargets,
+) -> Result<(), String> {
+    let len = tag
+        .root()
+        .field_path(path)
+        .ok_or_else(|| "block path no longer resolves".to_owned())?
+        .as_block()
+        .ok_or_else(|| "field is not a block".to_owned())?
+        .len();
+    let removed = original_positions_of_deletes(len, deletes)
+        .ok_or_else(|| format!("a delete in {path} is out of range"))?;
+    {
+        let mut root = tag.root_mut();
+        let mut field = root
+            .field_path_mut(path)
+            .ok_or_else(|| "block path no longer resolves".to_owned())?;
+        let mut block = field.as_block_mut().ok_or_else(|| "field is not a block".to_owned())?;
+        let mut descending = removed.clone();
+        descending.sort_unstable_by(|a, b| b.cmp(a));
+        for index in descending {
+            block.delete_element(index).map_err(|e| format!("{e:?}"))?;
+        }
+    }
+    remap_block_index_references(tag, path, &BlockElementRemap::deleted_many(len, &removed), targets)?;
+    Ok(())
+}
+
+/// The original positions, in a block of `len`, of the elements a run of
+/// one-at-a-time deletes at `deletes` removes; `None` when one is out of
+/// range for the block as the deletes before it left it.
+pub(crate) fn original_positions_of_deletes(len: usize, deletes: &[usize]) -> Option<Vec<usize>> {
+    // Deleting from the bottom up, as a selection is deleted, leaves every
+    // earlier position where it was.
+    if deletes.windows(2).all(|pair| pair[0] > pair[1]) {
+        return deletes.iter().all(|&at| at < len).then(|| deletes.to_vec());
+    }
+    let mut remaining: Vec<usize> = (0..len).collect();
+    deletes
+        .iter()
+        .map(|&at| (at < remaining.len()).then(|| remaining.remove(at)))
+        .collect()
+}
+
 /// [`apply_one_block_op_with_targets`], and whether it got past validation --
 /// after which a failure may have changed the tag (a structure op of several
 /// steps, or a reference remap after the structure landed).

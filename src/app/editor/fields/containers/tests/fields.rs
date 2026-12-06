@@ -127,7 +127,7 @@ impl TextBoxRows {
             edit.row_heights = Some(heights);
             for (index, (offset, events)) in steps.iter().enumerate() {
                 edit.row_heights.as_deref_mut().unwrap().begin(
-                    RowHeightsBasis { layout: crate::core::document::LayoutStamp { document: 0, revision: 0 }, width: 900.0, pixels_per_point: 1.0, expert_mode: false, filtering: false },
+                    RowHeightsBasis { layout: crate::core::document::LayoutStamp { document: 0, revision: 0 }, width: 900.0, pixels_per_point: 1.0, expert_mode: false, filtering: false, filter: 0 },
                     culling,
                 );
                 let input = egui::RawInput {

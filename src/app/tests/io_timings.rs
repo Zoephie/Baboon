@@ -164,6 +164,10 @@ fn io_timings_halo3() {
         rows.time("find_paks_dir (WP11-a-S3-01)", label, &path.display().to_string(), |found: &Option<PathBuf>| Some(found.is_some() as usize), || {
             crate::core::source::find_paks_dir(path)
         });
+        // What Load Folder asks now: a folder in a kit is not searched.
+        rows.time("paks_dir_for_folder (Load Folder's probe; WP11-a-S3-01)", label, &path.display().to_string(), |found: &Option<PathBuf>| Some(found.is_some() as usize), || {
+            crate::app::kits::loading::paks_dir_for_folder(path, &[])
+        });
     }
 
     // WP11a-05: the first open of the kit's FMOD banks, as `ensure_banks` does
@@ -213,8 +217,20 @@ fn io_timings_halo3() {
     rows.time("recompile_script scenario scan (WP11b-29)", label, "levels/solo/100_citadel (3 scenarios read)", |_| None, || {
         h.app.recompile_script(&script_key, &ctx)
     });
-    let status = format!("{:?}", h.app.model.status);
-    assert!(status.contains("lists this script") || status.contains("No scenario"), "Recompile did not stop at its scan: {status}");
+    // The scan itself now runs on a worker: what was timed above is the UI
+    // thread's part. The worker's answer lands within a few frames.
+    let scanned = Instant::now();
+    let deadline = scanned + Duration::from_secs(60);
+    let stopped = |h: &Harness| {
+        let status = format!("{:?}", h.app.model.status);
+        status.contains("lists this script") || status.contains("No scenario")
+    };
+    while !stopped(&h) {
+        assert!(Instant::now() < deadline, "Recompile did not stop at its scan: {:?}", h.app.model.status);
+        h.frame(Vec::new());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    eprintln!("[io] recompile_script scan answered on its worker after {:.1} ms", scanned.elapsed().as_secs_f64() * 1000.0);
 
     // WP11b-13: a refresh landing, with eight folder tabs open.
     let id = h.app.model.kits[active].id;
@@ -399,10 +415,9 @@ fn io_timings_no_kit() {
     for round in 0..4 {
         rows.time("Baboon assemble with help (for_test; WP02-a-S3-03)", label, &format!("round {round}"), |_| None, Baboon::for_test);
     }
-    let ctx = egui::Context::default();
     for round in 0..3 {
         rows.time("TutorialsState::load (two 1280x720 PNGs; WP02-a-S3-03)", label, &format!("round {round}"), |_| None, || {
-            crate::app::help::TutorialsState::load(&ctx)
+            crate::app::help::TutorialsState::load()
         });
         rows.time("HelpDocsState::load (WP02-a-S3-03)", label, &format!("round {round}"), |_| None, crate::app::help::HelpDocsState::load);
     }

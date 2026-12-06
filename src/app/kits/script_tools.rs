@@ -73,6 +73,11 @@ impl Baboon {
     /// `rebuild-scenario-scripts` in the terminal on Halo 2, or by opening it
     /// in Sapien, which compiles as it loads, on Halo 3, ODST and Reach,
     /// whose tools have no such command.
+    ///
+    /// The scenarios beside the script that are not open are read on a
+    /// worker to find the one listing it (a scenario can be many MB; three
+    /// of 100_citadel's took 16 ms on the UI thread), and the recompile goes
+    /// on in [`Self::handle_script_scenarios_read`].
     pub(in crate::app) fn recompile_script(&mut self, key: &str, ctx: &egui::Context) {
         let (entry, _) = match self.script_tag(key) {
             Ok(found) => found,
@@ -81,7 +86,67 @@ impl Baboon {
                 return;
             }
         };
-        let scenario = match self.scenario_listing(&entry) {
+        let Some(source) = self.model.source() else {
+            self.model.error("No kit is loaded");
+            return;
+        };
+        let (_, unopened) = self.scenarios_beside(&entry);
+        if unopened.is_empty() {
+            self.recompile_from_listing(&entry, Vec::new(), ctx);
+            return;
+        }
+        let tag_source = source.source.clone();
+        let stamp = self.model.kit_stamp();
+        let script_key = key.to_owned();
+        let script_path = entry.display_path.clone();
+        self.model.info(format!("Finding the scenario that lists {}", entry.display_path));
+        self.spawn_job(
+            move || WorkerMessage::ScriptScenariosRead {
+                stamp,
+                script_key,
+                result: Ok(scenarios_listing(&tag_source, unopened, &script_path)),
+            },
+            move |panic| WorkerMessage::ScriptScenariosRead { stamp, script_key: String::new(), result: Err(panic) },
+        );
+    }
+
+    /// The scenarios a worker read for Recompile that list the script at
+    /// `script_key`: the recompile goes on, if its kit is as it was.
+    pub(in crate::app) fn handle_script_scenarios_read(
+        &mut self,
+        stamp: KitStamp,
+        script_key: &str,
+        result: Result<Vec<TagEntry>, String>,
+        ctx: &egui::Context,
+    ) -> bool {
+        if self.model.resolve_stamp(stamp) != Some(self.model.active) {
+            return true;
+        }
+        let read = match result {
+            Ok(read) => read,
+            Err(error) => {
+                self.model.error(format!("Couldn't read the scenarios: {error}"));
+                return false;
+            }
+        };
+        let entry = match self.script_tag(script_key) {
+            Ok((entry, _)) => entry,
+            Err(error) => {
+                self.model.error(error);
+                return false;
+            }
+        };
+        self.recompile_from_listing(&entry, read, ctx);
+        false
+    }
+
+    /// Recompile `entry` from the scenarios `read` found listing it, with the
+    /// open ones beside it asked now, from their documents.
+    fn recompile_from_listing(&mut self, entry: &TagEntry, read: Vec<TagEntry>, ctx: &egui::Context) {
+        let (open, _) = self.scenarios_beside(entry);
+        let mut listing = open;
+        listing.extend(read);
+        let scenario = match pick_scenario(&listing, scenario_folder(&entry.display_path)) {
             Ok(scenario) => scenario,
             Err(error) => {
                 self.model.error(error);
@@ -143,40 +208,71 @@ impl Baboon {
         Ok((entry, data_root))
     }
 
-    /// The one scenario that lists the script tag `script`: among the
-    /// scenarios beside its `scripts` folder, read from their open documents
-    /// or their files. A script several scenarios list (a shared one, such
-    /// as `global_scripts`) has no one scenario to recompile.
-    fn scenario_listing(&self, script: &TagEntry) -> Result<TagEntry, String> {
-        let source = self.model.source().ok_or("No kit is loaded")?;
+    /// The scenarios beside the script tag `script`'s `scripts` folder: the
+    /// open ones that list it, asked from their documents, and the ones not
+    /// open, whose files are still to be read.
+    fn scenarios_beside(&self, script: &TagEntry) -> (Vec<TagEntry>, Vec<TagEntry>) {
+        let Some(source) = self.model.source() else {
+            return (Vec::new(), Vec::new());
+        };
         let folder = scenario_folder(&script.display_path);
         let kit = &self.model.kits[self.model.active];
-        let listing: Vec<TagEntry> = source
-            .full_entry_set()
-            .iter()
-            .filter(|entry| {
-                tag_path::split_extension(&entry.display_path).is_some_and(|(stem, group)| {
-                    group.eq_ignore_ascii_case("scenario")
-                        && tag_path::parent(stem).unwrap_or("").eq_ignore_ascii_case(folder)
-                })
+        let mut open = Vec::new();
+        let mut unopened = Vec::new();
+        for entry in source.full_entry_set().iter().filter(|entry| {
+            tag_path::split_extension(&entry.display_path).is_some_and(|(stem, group)| {
+                group.eq_ignore_ascii_case("scenario")
+                    && tag_path::parent(stem).unwrap_or("").eq_ignore_ascii_case(folder)
             })
-            .filter(|entry| {
-                let listed = match kit.parsed_tags.get(&entry.key) {
-                    Some(document) => listed_scripts(document.tag()),
-                    None => crate::core::source::read_entry_shared(&source.source, entry).map(|tag| listed_scripts(&tag)).unwrap_or_default(),
-                };
-                listed.iter().any(|listed| listed.eq_ignore_ascii_case(&script.display_path))
-            })
-            .cloned()
-            .collect();
-        match listing.as_slice() {
-            [scenario] => Ok(scenario.clone()),
-            [] => Err(format!(
-                "No scenario in {} lists this script, so there's nothing to recompile. Recompile from the scenario instead.",
-                if folder.is_empty() { "the tags folder" } else { folder }
-            )),
-            _ => Err("Several scenarios list this script. Recompile from one of the scenarios instead.".to_owned()),
+        }) {
+            match kit.parsed_tags.get(&entry.key) {
+                Some(document) if lists(&listed_scripts(document.tag()), &script.display_path) => open.push(entry.clone()),
+                Some(_) => {}
+                None => unopened.push(entry.clone()),
+            }
         }
+        (open, unopened)
+    }
+
+    /// The one scenario that lists the script tag `script`, read in place:
+    /// what Recompile finds with its worker.
+    #[cfg(test)]
+    fn scenario_listing(&self, script: &TagEntry) -> Result<TagEntry, String> {
+        let source = self.model.source().ok_or("No kit is loaded")?;
+        let (mut listing, unopened) = self.scenarios_beside(script);
+        listing.extend(scenarios_listing(&source.source, unopened, &script.display_path));
+        pick_scenario(&listing, scenario_folder(&script.display_path))
+    }
+}
+
+/// Whether `listed` names the script at `script_path`.
+fn lists(listed: &[String], script_path: &str) -> bool {
+    listed.iter().any(|listed| listed.eq_ignore_ascii_case(script_path))
+}
+
+/// Of `scenarios`, read from `source`, those that list the script tag at
+/// `script_path`. Run on Recompile's worker.
+fn scenarios_listing(source: &TagSource, scenarios: Vec<TagEntry>, script_path: &str) -> Vec<TagEntry> {
+    scenarios
+        .into_iter()
+        .filter(|entry| {
+            let listed = crate::core::source::read_entry_shared(source, entry).map(|tag| listed_scripts(&tag)).unwrap_or_default();
+            lists(&listed, script_path)
+        })
+        .collect()
+}
+
+/// The one scenario of `listing` (the scenarios in `folder` that list a
+/// script) to recompile. A script several scenarios list (a shared one, such
+/// as `global_scripts`) has none.
+fn pick_scenario(listing: &[TagEntry], folder: &str) -> Result<TagEntry, String> {
+    match listing {
+        [scenario] => Ok(scenario.clone()),
+        [] => Err(format!(
+            "No scenario in {} lists this script, so there's nothing to recompile. Recompile from the scenario instead.",
+            if folder.is_empty() { "the tags folder" } else { folder }
+        )),
+        _ => Err("Several scenarios list this script. Recompile from one of the scenarios instead.".to_owned()),
     }
 }
 
@@ -301,9 +397,13 @@ mod tests {
         let shared = entry_of(&app, r"levels\a\scripts\a_shared.scenario_hs_source_file");
         assert!(app.scenario_listing(&shared).err().is_some_and(|error| error.contains("Several scenarios")));
 
-        // Recompiling a shared script says why it can't, and runs nothing.
+        // Recompiling a shared script reads the scenarios on a worker, then
+        // says why it can't, and runs nothing.
+        let spawned = crate::app::shell::worker::workers_spawned_on_this_thread();
         app.recompile_script(&kit.key(r"levels\a\scripts\a_shared.scenario_hs_source_file"), &ctx());
-        assert!(app.model.status.text().contains("Several scenarios"), "{}", app.model.status);
+        assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1, "the scenarios are read on a worker");
+        crate::app::loose_fixture::pump_until(&mut app, "the scenario scan", |app| app.model.status.text().contains("Several scenarios"));
+        assert!(app.terminal().running_id.is_none(), "nothing was run");
     }
 
     #[test]
