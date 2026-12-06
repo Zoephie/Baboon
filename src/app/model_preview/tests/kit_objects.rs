@@ -585,7 +585,7 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
         );
     }
     if let Some(h4) = kit_root(GameId::Halo4) {
-        let warthog = "objects\\vehicles\\human\\warthog\\warthog";
+        let warthog = "objects\\vehicles\\human\\storm_warthog\\storm_warthog";
         let data = kit_preview(&h4, GameId::Halo4, warthog, "vehicle", *b"vehi");
         assert!(
             data.preview
@@ -1033,13 +1033,13 @@ fn kit_h3_object_lists_its_own_strips_before_the_carried_ones() {
     let Some(root) = kit_root(GameId::Halo3) else {
         return;
     };
-    let objects: [(&str, &str, [u8; 4]); 7] = [
+    // Each references a model: the preview refuses an object without one
+    // (the plasma pistol's charged bolt and the spartan laser's beam have none).
+    let objects: [(&str, &str, [u8; 4]); 5] = [
         ("objects\\weapons\\support_high\\rocket_launcher\\projectiles\\rocket", "projectile", *b"proj"),
         ("objects\\weapons\\turret\\missile_pod\\projectiles\\missile_pod_missile", "projectile", *b"proj"),
         ("objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade", "projectile", *b"proj"),
-        ("objects\\weapons\\pistol\\plasma_pistol\\projectiles\\plasma_pistol_charged_bolt", "projectile", *b"proj"),
         ("objects\\weapons\\grenade\\frag_grenade\\frag_grenade", "projectile", *b"proj"),
-        ("objects\\weapons\\support_high\\spartan_laser\\projectiles\\spartan_laser_beam", "projectile", *b"proj"),
         ("objects\\vehicles\\banshee\\banshee", "vehicle", *b"vehi"),
     ];
     let mut both = Vec::new();
