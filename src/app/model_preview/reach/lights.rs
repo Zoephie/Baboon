@@ -16,7 +16,7 @@ use super::super::gen3::lights::SHADOWS_AND_GELS;
 use super::super::{RenderModelPreviewMarker, TagReader};
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::attached::{
-    MemoByPath, ObjectAttachment, Placement, object_attachments, placed_at_markers,
+    AttachedLightReaders, ObjectAttachment, Placement, read_attached_lights,
 };
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{cross, unit_unless_under_micro};
@@ -455,66 +455,44 @@ pub(crate) fn read_reach_lights(
     markers: &[RenderModelPreviewMarker],
     frame: impl Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 ) -> (Vec<ReachLight>, Vec<CheapLight>) {
-    let (mut lights, mut cheap) = (Vec::new(), Vec::new());
-    let light_group = u32::from_be_bytes(*b"ligh");
-    let cheap_group = u32::from_be_bytes(*b"gldf");
-    let mut light_tags: MemoByPath<Option<Arc<ReachLightTag>>> = MemoByPath::default();
-    let mut cheap_lights: MemoByPath<Option<CheapLight>> = MemoByPath::default();
-    for attachment in object_attachments(object, &[light_group, cheap_group]) {
-        let ObjectAttachment {
-            group,
-            path,
-            marker: name,
-            scale_by,
-            secondary_by,
-            change_color,
-            force_on,
-        } = attachment;
-        if group == light_group {
-            let tag = light_tags.get_or_read(&path, |path| read_light_tag(reader, path).map(Arc::new));
-            let Some(tag) = tag.filter(|tag| !tag.first_person_only) else {
-                continue;
-            };
-            for Placement {
-                place,
-                node,
-                only_under,
-            } in placed_at_markers(markers, &name, &frame)
-            {
-                lights.push(ReachLight {
+    read_attached_lights(
+        object,
+        markers,
+        &frame,
+        AttachedLightReaders {
+            read_light: |path: &str| read_light_tag(reader, path),
+            first_person_only: |tag: &ReachLightTag| tag.first_person_only,
+            read_cheap: |path: &str| read_cheap_light(reader, path),
+            place_light: |attachment: &ObjectAttachment, placement: Placement, tag: &Arc<ReachLightTag>| {
+                let Placement { place, node, only_under } = placement;
+                ReachLight {
                     object: owner,
                     node,
                     position: place.position,
                     forward: place.axes[0],
                     up: place.axes[2],
                     only_under,
-                    scale_by: scale_by.clone(),
-                    force_on,
-                    change_color,
-                    tag: Arc::clone(&tag),
-                });
-            }
-        } else if let Some(read) = cheap_lights.get_or_read(&path, |path| read_cheap_light(reader, path)) {
-            for Placement {
-                place,
-                node,
-                only_under,
-            } in placed_at_markers(markers, &name, &frame)
-            {
-                cheap.push(CheapLight {
+                    scale_by: attachment.scale_by.clone(),
+                    force_on: attachment.force_on,
+                    change_color: attachment.change_color,
+                    tag: Arc::clone(tag),
+                }
+            },
+            place_cheap: |attachment: &ObjectAttachment, placement: Placement, read: &CheapLight| {
+                let Placement { place, node, only_under } = placement;
+                CheapLight {
                     object: owner,
                     node,
                     position: place.position,
                     only_under,
-                    scale_by: scale_by.clone(),
-                    secondary_by: secondary_by.clone(),
-                    change_color,
+                    scale_by: attachment.scale_by.clone(),
+                    secondary_by: attachment.secondary_by.clone(),
+                    change_color: attachment.change_color,
                     ..read.clone()
-                });
-            }
-        }
-    }
-    (lights, cheap)
+                }
+            },
+        },
+    )
 }
 
 fn read_cheap_light(reader: &TagReader, path: &str) -> Option<CheapLight> {

@@ -162,6 +162,66 @@ impl<T: Clone> MemoByPath<T> {
     }
 }
 
+/// How a game reads its attached lights: a `light` tag (none when it cannot
+/// be read), whether that tag is first-person only, a `cheap_light` tag, and
+/// each placed at one marker of its attachment.
+pub(in crate::app::model_preview) struct AttachedLightReaders<ReadLight, FirstPerson, ReadCheap, PlaceLight, PlaceCheap> {
+    pub(in crate::app::model_preview) read_light: ReadLight,
+    pub(in crate::app::model_preview) first_person_only: FirstPerson,
+    pub(in crate::app::model_preview) read_cheap: ReadCheap,
+    pub(in crate::app::model_preview) place_light: PlaceLight,
+    pub(in crate::app::model_preview) place_cheap: PlaceCheap,
+}
+
+/// An object's attached `light`s and `cheap_light`s, as Reach and Halo 4
+/// read them (`light_new_attached`): each tag read once by path, every
+/// marker of its attachment's name given one, and a first-person-only light
+/// left out of a third-person view.
+pub(in crate::app::model_preview) fn read_attached_lights<Tag, Light, Cheap: Clone>(
+    object: &blam_tags::TagFile,
+    markers: &[crate::app::model_preview::RenderModelPreviewMarker],
+    frame: &impl Fn(&crate::app::model_preview::RenderModelPreviewMarker) -> (
+        crate::app::model_preview::common::marker::MarkerFrame,
+        usize,
+    ),
+    readers: AttachedLightReaders<
+        impl Fn(&str) -> Option<Tag>,
+        impl Fn(&Tag) -> bool,
+        impl Fn(&str) -> Option<Cheap>,
+        impl FnMut(&ObjectAttachment, Placement, &std::sync::Arc<Tag>) -> Light,
+        impl FnMut(&ObjectAttachment, Placement, &Cheap) -> Cheap,
+    >,
+) -> (Vec<Light>, Vec<Cheap>) {
+    let AttachedLightReaders {
+        read_light,
+        first_person_only,
+        read_cheap,
+        mut place_light,
+        mut place_cheap,
+    } = readers;
+    let (mut lights, mut cheap) = (Vec::new(), Vec::new());
+    let light_group = u32::from_be_bytes(*b"ligh");
+    let cheap_group = u32::from_be_bytes(*b"gldf");
+    let mut light_tags: MemoByPath<Option<std::sync::Arc<Tag>>> = MemoByPath::default();
+    let mut cheap_lights: MemoByPath<Option<Cheap>> = MemoByPath::default();
+    for attachment in object_attachments(object, &[light_group, cheap_group]) {
+        if attachment.group == light_group {
+            let tag = light_tags.get_or_read(&attachment.path, |path| read_light(path).map(std::sync::Arc::new));
+            let Some(tag) = tag.filter(|tag| !first_person_only(tag)) else {
+                continue;
+            };
+            for placement in placed_at_markers(markers, &attachment.marker, frame) {
+                lights.push(place_light(&attachment, placement, &tag));
+            }
+        } else if let Some(read) = cheap_lights.get_or_read(&attachment.path, &read_cheap) {
+            for placement in placed_at_markers(markers, &attachment.marker, frame) {
+                cheap.push(place_cheap(&attachment, placement, &read));
+            }
+        }
+    }
+    (lights, cheap)
+}
+
 /// What an attached object brings, renamed after it when it has a name, so
 /// its owner's panel can tell its effects apart.
 pub(in crate::app::model_preview) fn named<T: Attached>(
