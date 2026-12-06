@@ -79,17 +79,11 @@ impl Baboon {
             self.settle_restored_kit(kit);
             return true;
         };
-        // `install_loaded_source` and the session restore still act on the
-        // active kit, so it points at the destination for the install; the
-        // rest of the install is addressed to `index`. Completion must not
-        // select a workspace tab or dismiss Home.
-        let focused = self.model.active_kit_id();
-        self.model.active = index;
+        // The install is addressed to `index` throughout and leaves `active`
+        // where the user put it: completion must not select a workspace tab
+        // or dismiss Home.
         let loaded = result.is_ok();
         let repaint = self.install_source_load_result(index, kit, result, recent_path, ctx);
-        if let Some(index) = self.model.kit_index(focused) {
-            self.model.active = index;
-        }
         // Copy to Another Kit opened this kit: its Import Tags follows.
         self.continue_copy_into_kit(kit, loaded, ctx);
         // Session restore is an explicit focus plan, applied only once all
@@ -98,9 +92,7 @@ impl Baboon {
         repaint
     }
 
-    /// Install a finished load into kit `index`. What this does itself is
-    /// addressed to `index`; `install_loaded_source` and the session restore
-    /// still act on the active kit, which the caller points at `index`.
+    /// Install a finished load into kit `index`, which need not have focus.
     fn install_source_load_result(
         &mut self,
         index: usize,
@@ -149,7 +141,7 @@ impl Baboon {
             self.reset_runtime_poke_source_state();
         }
         self.model.info(loaded_source_status(&loaded));
-        self.install_loaded_source(loaded);
+        self.install_loaded_source_in(index, loaded);
         // Every tag of the kit's old source is gone; another kit's popups
         // are not.
         self.close_tag_popups(kit, |_| true);
@@ -200,7 +192,7 @@ impl Baboon {
         } else {
             self.schedule_next_entry_index_refresh(installed, ctx);
         }
-        self.finish_pending_session_restore(&ctx.clone());
+        self.finish_pending_session_restore(installed, &ctx.clone());
         self.finish_pending_command_line_launch(installed, &ctx.clone());
         false
     }

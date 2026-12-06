@@ -288,7 +288,12 @@ impl ThumbnailSource for Bitmaps {
 impl Baboon {
     /// Open (or focus) the Bitmap Library in the active kit.
     pub(in crate::app) fn open_bitmap_library(&mut self) {
-        let kit = self.model.active;
+        self.open_bitmap_library_in(self.model.active);
+    }
+
+    /// Open (or focus) the Bitmap Library in kit `kit`, which need not have
+    /// focus.
+    pub(in crate::app) fn open_bitmap_library_in(&mut self, kit: usize) {
         if self.model.kits[kit].source.is_none() {
             self.model.warning("Load an editing kit before browsing its bitmaps");
             return;

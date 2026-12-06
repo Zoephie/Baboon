@@ -469,16 +469,23 @@ impl Baboon {
         self.model.kits[index].release_source_load();
     }
 
-    /// Install a freshly loaded source into the active kit, replacing whatever
-    /// it held. A worker's load reaches it through `handle_source_loaded`,
-    /// which makes the kit the load was started for active around the call.
+    /// [`Self::install_loaded_source_in`] the active kit: how a test puts a
+    /// source in the kit it is working in.
+    #[cfg(test)]
     pub(in crate::app) fn install_loaded_source(&mut self, source: LoadedSourceData) {
+        self.install_loaded_source_in(self.model.active, source);
+    }
+
+    /// Install a freshly loaded source into kit `index`, replacing whatever
+    /// it held. A worker's load reaches it through `handle_source_loaded`,
+    /// addressed to the kit the load was started for, which need not have
+    /// focus: nothing here reads or moves `active`.
+    pub(in crate::app) fn install_loaded_source_in(&mut self, index: usize, source: LoadedSourceData) {
         // Something opened: what is open from now on is the session.
         self.shell.unrestored_session_kept = false;
         let mut names = source.names.clone();
         names.merge_missing(TagNameIndex::clone(&self.model.default_names));
-        let id = self.model.active_kit_id();
-        let index = self.model.active;
+        let id = self.model.kits[index].id;
         // The requested path outlives the load it started, so a later open of
         // the same folder can find this kit.
         let requested_path = self.model.kits[index].requested_path.clone();

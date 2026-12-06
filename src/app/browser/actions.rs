@@ -651,6 +651,59 @@ impl Baboon {
         self.begin_refresh_entry_index(ctx);
     }
 
+    /// Open a folder pane on `rel_path` in kit `kit_index`, which need not
+    /// have focus, and bring it to the front of its tab group: a new pane
+    /// when `open_in_new_tab`, otherwise the pane already open on that
+    /// folder, if one is.
+    pub(in crate::app) fn open_folder_browser_in(
+        &mut self,
+        kit_index: usize,
+        rel_path: PathBuf,
+        label: String,
+        open_in_new_tab: bool,
+    ) {
+        let kit = self.model.kits[kit_index].id;
+        let browser_sort = self.model.prefs.browser_sort;
+        let search_scope = self.model.prefs.browser_search_scope;
+        let matching_key = if open_in_new_tab {
+            None
+        } else {
+            let base = folder_pane_key(&rel_path);
+            let panes = &self.views[kit].browser.folder_browsers;
+            panes
+                .get(&base)
+                .filter(|pane| paths_match_case_insensitive(&pane.rel_path, &rel_path))
+                .map(|_| base)
+                .or_else(|| {
+                    let mut matches = panes
+                        .iter()
+                        .filter(|(_, pane)| paths_match_case_insensitive(&pane.rel_path, &rel_path))
+                        .map(|(key, _)| key.clone())
+                        .collect::<Vec<_>>();
+                    matches.sort();
+                    matches.into_iter().next()
+                })
+        };
+        let key = matching_key.unwrap_or_else(|| {
+            let base = folder_pane_key(&rel_path);
+            let panes = &self.views[kit].browser.folder_browsers;
+            if !panes.contains_key(&base) {
+                return base;
+            }
+            (2..)
+                .map(|suffix| format!("{base}#{suffix}"))
+                .find(|candidate| !panes.contains_key(candidate))
+                .expect("folder pane suffix space is unbounded")
+        });
+        self.views[kit]
+            .browser.folder_browsers
+            .entry(key.clone())
+            .or_insert_with(|| {
+                FolderBrowserState::new(rel_path, label, browser_sort, search_scope)
+            });
+        self.kit_and_view(kit_index).open_tag_pane(&key);
+    }
+
     pub(in crate::app) fn handle_browser_action(&mut self, action: BrowserAction, ctx: egui::Context) {
         match action {
             BrowserAction::Bulk { pane, keys, action } => self.begin_browser_bulk(pane,keys,action,&ctx),
@@ -659,48 +712,7 @@ impl Baboon {
                 rel_path,
                 label,
                 open_in_new_tab,
-            } => {
-                let kit = self.model.active_kit_id();
-                let browser_sort = self.model.prefs.browser_sort;
-                let search_scope = self.model.prefs.browser_search_scope;
-                let matching_key = if open_in_new_tab {
-                    None
-                } else {
-                    let base = folder_pane_key(&rel_path);
-                    let panes = &self.views[kit].browser.folder_browsers;
-                    panes
-                        .get(&base)
-                        .filter(|pane| paths_match_case_insensitive(&pane.rel_path, &rel_path))
-                        .map(|_| base)
-                        .or_else(|| {
-                            let mut matches = panes
-                                .iter()
-                                .filter(|(_, pane)| paths_match_case_insensitive(&pane.rel_path, &rel_path))
-                                .map(|(key, _)| key.clone())
-                                .collect::<Vec<_>>();
-                            matches.sort();
-                            matches.into_iter().next()
-                        })
-                };
-                let key = matching_key.unwrap_or_else(|| {
-                    let base = folder_pane_key(&rel_path);
-                    let panes = &self.views[kit].browser.folder_browsers;
-                    if !panes.contains_key(&base) {
-                        return base;
-                    }
-                    (2..)
-                        .map(|suffix| format!("{base}#{suffix}"))
-                        .find(|candidate| !panes.contains_key(candidate))
-                        .expect("folder pane suffix space is unbounded")
-                });
-                self.views[kit]
-                    .browser.folder_browsers
-                    .entry(key.clone())
-                    .or_insert_with(|| {
-                        FolderBrowserState::new(rel_path, label, browser_sort, search_scope)
-                    });
-                self.kit_and_view(self.model.active).open_tag_pane(&key);
-            }
+            } => self.open_folder_browser_in(self.model.active, rel_path, label, open_in_new_tab),
             BrowserAction::ToggleFolderFavorite(rel_path) => self.toggle_folder_favorite(&rel_path),
             BrowserAction::OpenTagFolder(key) => self.open_tag_folder(&key, &ctx),
             BrowserAction::Select(key) => self.select_entry(key, &ctx),
