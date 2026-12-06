@@ -2038,12 +2038,7 @@ mod tests {
             initial.height() < 700.0,
             "long lists must be capped and scroll"
         );
-        let pointer = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
+        let pointer = |pos, pressed| crate::app::loose_fixture::primary(pos, pressed);
         for direction in [1.0, -1.0] {
             let before = frame(&mut prompt, Vec::new());
             let edge = egui::pos2(before.right() - 1.0, before.center().y);
