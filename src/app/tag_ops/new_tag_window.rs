@@ -153,14 +153,10 @@ impl Dialog for NewTagDialog {
             .resizable([true, false])
             .min_width(window_width(ctx, 460.0))
             .title_bar(false)
-            .frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin {
-                left: 20, right: 20, top: 0, bottom: 0,
-            }))
+            .frame(side_margin_window_frame(ctx))
             .default_width(window_width(ctx, 620.0))
             .show(ctx, |ui| {
-                ui.spacing_mut().window_margin = egui::Margin {
-                    left: 20, right: 20, top: 0, bottom: 0,
-                };
+                ui.spacing_mut().window_margin = WINDOW_SIDE_MARGIN;
                 crate::app::search::draw_icon_window_header(ui, "New Tag", ButtonIcon::NewTag, &mut open);
                 ui.add_space(10.0);
                 if !is_container && tags_root.is_none() {
@@ -262,15 +258,7 @@ impl Dialog for NewTagDialog {
                 }
 
                 ui.add_space(10.0);
-                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 40.0),
-                    egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let background = ui.max_rect().expand2(Vec2::new(20.0, 0.0));
-                    let mut painter = ui.painter().clone();
-                    painter.set_clip_rect(background.intersect(ctx.content_rect()));
-                    let mut rounding = ui.visuals().window_corner_radius;
-                    rounding.nw = 0;
-                    rounding.ne = 0;
-                    painter.rect_filled(background, rounding, foundation_block_bar());
+                window_footer_band(ui, 40.0, |ui| {
                     if ui.button("Cancel").clicked() {
                         close_requested = true;
                     }
