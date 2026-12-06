@@ -9,7 +9,7 @@ use crate::app::editor::fields::with_test_edit_context;
 fn a_new_colour_function_offers_no_alpha() {
     let target = ShaderFunctionCreateTarget::ExistingParameter {
         animated_block_path: "parameters[0]/animated parameters".to_owned(),
-        output_type_index: RenderMethodAnimatedParameterType::Color as i32,
+        output: FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Color),
     };
     let popup = shader_color_create_popup("tag", "tint", 1.0, 0.5, 0.25, 0.25, &target);
     assert_eq!(popup.color32().a(), 255);
@@ -24,7 +24,7 @@ fn a_range_that_would_create_a_function_is_read_only_on_a_locked_tag() {
     let create = ShaderRangeControl {
         owner: ShaderRangeOwner::Create(ShaderFunctionCreateTarget::ExistingParameter {
             animated_block_path: "material parameters[0]/function parameters".to_owned(),
-            output_type_index: RenderMethodAnimatedParameterType::Value as i32,
+            output: FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Value),
         }),
         function: function.clone(),
     };
@@ -52,7 +52,7 @@ fn an_override_from_an_unreadable_color_is_refused_rather_than_written_black() {
         kind: ShaderRowEditKind::H2CreateTemplateColor {
             parameters_block_path: "parameters".to_owned(),
             parameter_name: "tint".to_owned(),
-            parameter_type_index: 0,
+            parameter_type: Halo2ShaderParameterType::Bitmap,
             field: "color".to_owned(),
         },
     };
@@ -369,7 +369,7 @@ fn simplified_scalar_row(current: &str, overridden: bool) -> ShaderGridRow {
             ShaderRowEditKind::CreateScalarParam {
                 parameters_block_path: "parameters".to_owned(),
                 parameter_name: "roughness".to_owned(),
-                parameter_type_index: 1,
+                parameter_type: ShaderParameterKind::RenderMethod(RenderMethodParameterType::Real),
                 field: "real",
                 seed: Vec::new(),
             }
@@ -519,8 +519,8 @@ fn pending_h2_scalar_row() -> ShaderGridRow {
             create_op: H2ShaderParamOp::EnsureAnimationProperty {
                 parameters_block_path: "parameters".to_owned(),
                 parameter_name: "bitmap".to_owned(),
-                parameter_type_index: 0,
-                animation_type_index: 0,
+                parameter_type: Halo2ShaderParameterType::Bitmap,
+                animation_type: Halo2ShaderAnimationType::BitmapScaleUniform,
                 initial_function_data: h2_constant_scalar_function_data(1.0, None),
                 wrapper_fields: Vec::new(),
             },

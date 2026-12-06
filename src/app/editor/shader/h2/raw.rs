@@ -8,12 +8,11 @@ pub(super) fn h2_compact_parameter_row(
     names: &TagNameIndex,
 ) -> Option<ShaderGridRow> {
     let label = h2_parameter_name(element, index);
-    let parameter_type = h2_parameter_type_index(element);
+    let parameter_type = h2_parameter_type(element);
     let (field_name, parameter_type_label) = match parameter_type {
-        0 => ("bitmap", "bitmap"),
-        2 => ("const color", "color"),
-        1 | 3 => ("const value", "value"),
-        _ => ("const value", "value"),
+        Halo2ShaderParameterType::Bitmap => ("bitmap", "bitmap"),
+        Halo2ShaderParameterType::Color => ("const color", "color"),
+        Halo2ShaderParameterType::Value | Halo2ShaderParameterType::Switch => ("const value", "value"),
     };
     let field = element.field(field_name)?;
     let path = format!(
@@ -27,7 +26,7 @@ pub(super) fn h2_compact_parameter_row(
     Some(ShaderGridRow {
         label,
         default_cell: Some(ShaderGridCell {
-            text: h2_parameter_type_label(parameter_type).to_owned(),
+            text: parameter_type.schema_name().to_owned(),
             color: None,
             value: None,
         }),
@@ -110,44 +109,41 @@ pub(super) fn h2_parameter_name(element: TagStruct<'_>, index: usize) -> String 
         .unwrap_or_else(|| format!("parameter_{index}"))
 }
 
-pub(super) fn h2_parameter_type_index(element: TagStruct<'_>) -> i32 {
+/// A Halo 2 shader (or shader template) parameter's `type`, read by the name
+/// it stores. A value past the tag's option list reads as `value`, which is
+/// how the grid has always shown one.
+pub(super) fn h2_parameter_type(element: TagStruct<'_>) -> Halo2ShaderParameterType {
     element
-        .read_int_any("type")
-        .and_then(|value| i32::try_from(value).ok())
-        .unwrap_or_default()
+        .read_enum_name("type")
+        .and_then(|name| Halo2ShaderParameterType::from_schema_name(&name))
+        .unwrap_or(Halo2ShaderParameterType::Value)
 }
 
-pub(super) fn h2_parameter_type_label(index: i32) -> &'static str {
-    match index {
-        0 => "bitmap",
-        1 => "value",
-        2 => "color",
-        3 => "switch",
-        _ => "value",
-    }
-}
-
+/// What an animation property animates, as its row label says it: the
+/// option's name without the `bitmap ` the transforms share, and `scale` for
+/// the uniform one. A `type` that does not read is `function`.
 pub(super) fn h2_animation_type_label(animation: TagStruct<'_>) -> &'static str {
-    match animation
-        .read_int_any("type")
-        .and_then(|value| i32::try_from(value).ok())
-        .unwrap_or_default()
-    {
-        0 => "scale",
-        1 => "scale x",
-        2 => "scale y",
-        3 => "scale z",
-        4 => "translation x",
-        5 => "translation y",
-        6 => "translation z",
-        7 => "rotation angle",
-        8 => "rotation axis x",
-        9 => "rotation axis y",
-        10 => "rotation axis z",
-        11 => "value",
-        12 => "color",
-        13 => "bitmap index",
-        _ => "function",
+    let Some(kind) = animation
+        .read_enum_name("type")
+        .and_then(|name| Halo2ShaderAnimationType::from_schema_name(&name))
+    else {
+        return "function";
+    };
+    match kind {
+        Halo2ShaderAnimationType::BitmapScaleUniform => "scale",
+        Halo2ShaderAnimationType::BitmapScaleX => "scale x",
+        Halo2ShaderAnimationType::BitmapScaleY => "scale y",
+        Halo2ShaderAnimationType::BitmapScaleZ => "scale z",
+        Halo2ShaderAnimationType::BitmapTranslationX => "translation x",
+        Halo2ShaderAnimationType::BitmapTranslationY => "translation y",
+        Halo2ShaderAnimationType::BitmapTranslationZ => "translation z",
+        Halo2ShaderAnimationType::BitmapRotationAngle => "rotation angle",
+        Halo2ShaderAnimationType::BitmapRotationAxisX => "rotation axis x",
+        Halo2ShaderAnimationType::BitmapRotationAxisY => "rotation axis y",
+        Halo2ShaderAnimationType::BitmapRotationAxisZ => "rotation axis z",
+        Halo2ShaderAnimationType::Value => "value",
+        Halo2ShaderAnimationType::Color => "color",
+        Halo2ShaderAnimationType::BitmapIndex => "bitmap index",
     }
 }
 

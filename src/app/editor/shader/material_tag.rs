@@ -23,22 +23,6 @@ use blam_tags::material::{MaterialFunctionType, MaterialParameterType};
 /// `material parameters`, the block a material's overrides live in.
 const PARAMETERS: &str = "material parameters";
 
-/// `material_shader_parameter_type_enum` index of `kind`, as the tag
-/// stores it: the order of [`MaterialParameterType::ALL`].
-fn parameter_type_index(kind: MaterialParameterType) -> i32 {
-    MaterialParameterType::ALL
-        .iter()
-        .position(|candidate| *candidate == kind)
-        .unwrap_or(0) as i32
-}
-
-/// `material_animated_parameter_type_enum` index of `kind`. Its first nine
-/// names match the render method's `animated parameter type` in order, which
-/// is what the function editor's output list is.
-fn function_type_index(kind: MaterialFunctionType) -> i32 {
-    kind as i32
-}
-
 /// One parameter of a material or its shader, read with its element index.
 struct Parameter {
     /// blam-tags' reading of the element, its block index included.
@@ -354,13 +338,13 @@ fn function_target(
     match own {
         Some(own) => ShaderFunctionCreateTarget::ExistingParameter {
             animated_block_path: format!("{PARAMETERS}[{}]/function parameters", own.parsed.index),
-            output_type_index: function_type_index(kind),
+            output: FunctionOutput::Material(kind),
         },
         None => ShaderFunctionCreateTarget::NewParameter {
             parameters_block_path: PARAMETERS.to_owned(),
             parameter_name: parameter.parsed.name.clone(),
-            parameter_type_index: parameter_type_index(parameter.parsed.kind),
-            output_type_index: function_type_index(kind),
+            parameter_type: ShaderParameterKind::Material(parameter.parsed.kind),
+            output: FunctionOutput::Material(kind),
             // The bake takes a colour's alpha from `color` alone (a colour
             // function fills red, green and blue), and a real's later
             // registers from `vector` (a value function fills only the
@@ -385,7 +369,7 @@ fn create_target(parameter: &Parameter, field: &'static str) -> ShaderParamCreat
     ShaderParamCreateTarget {
         parameters_block_path: PARAMETERS.to_owned(),
         parameter_name: parameter.parsed.name.clone(),
-        parameter_type_index: parameter_type_index(parameter.parsed.kind),
+        parameter_type: ShaderParameterKind::Material(parameter.parsed.kind),
         field,
         seed: Vec::new(),
     }
@@ -560,7 +544,7 @@ fn value_row(
                     kind: ShaderRowEditKind::CreateScalarParam {
                         parameters_block_path: PARAMETERS.to_owned(),
                         parameter_name: default.name.clone(),
-                        parameter_type_index: parameter_type_index(default.kind),
+                        parameter_type: ShaderParameterKind::Material(default.kind),
                         field: "real",
                         // The bake fills a real's later registers from
                         // `vector`: a new override keeps the shader's.
@@ -573,7 +557,7 @@ fn value_row(
             });
             row.create_anim_op = Some(shader_function_action(
                 &function_target(parameter, own, MaterialFunctionType::Value),
-                constant_function_hex(current),
+                constant_function_data(current),
             ));
             row
         }
@@ -598,7 +582,7 @@ fn value_row(
                     kind: ShaderRowEditKind::CreateScalarParam {
                         parameters_block_path: PARAMETERS.to_owned(),
                         parameter_name: default.name.clone(),
-                        parameter_type_index: parameter_type_index(default.kind),
+                        parameter_type: ShaderParameterKind::Material(default.kind),
                         field: "int/bool",
                         seed: Vec::new(),
                     },
@@ -673,7 +657,7 @@ fn value_row(
             let current_text = h2_color_edit_current(current);
             let create_action = shader_function_action(
                 &function_target(parameter, own, MaterialFunctionType::Color),
-                constant_color_function_hex(current[0], current[1], current[2], current[3]),
+                constant_color_function_data(current[0], current[1], current[2], current[3]),
             );
             ShaderGridRow {
                 label: label.to_owned(),

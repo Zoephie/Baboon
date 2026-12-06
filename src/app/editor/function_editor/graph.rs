@@ -1397,16 +1397,7 @@ pub(in crate::app) struct FunctionEditPaths {
     pub(in crate::app) block_index: usize,
 }
 
-/// What a function drives, named by the enum of the block it came from: a
-/// render method's animated parameter, a material's function parameter, or
-/// a Halo 2 shader's animation property. Their indices mean different
-/// things, so they are never compared across sources.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum FunctionOutput {
-    RenderMethod(blam_tags::render_method::RenderMethodAnimatedParameterType),
-    Material(blam_tags::material::MaterialFunctionType),
-    Halo2(blam_tags::render_method::Halo2ShaderAnimationType),
-}
+pub(in crate::app) use crate::core::document::ops::FunctionOutput;
 
 #[derive(Clone)]
 /// Decoded function plus optional exact write-back information.

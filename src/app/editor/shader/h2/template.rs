@@ -140,8 +140,8 @@ pub(super) fn h2_template_parameter_display_rows(
     names: &TagNameIndex,
 ) -> Vec<ShaderGridRow> {
     let mut rows = Vec::new();
-    if matches!(h2_template_parameter_type_index(template_param), 1 | 3)
-        && h2_template_flags(template_param) & 1 != 0
+    if matches!(h2_parameter_type(template_param), Halo2ShaderParameterType::Value | Halo2ShaderParameterType::Switch)
+        && h2_flag(template_param, "flags", "animated")
     {
         // Scalar animation data is the effective parameter value. Keep that
         // row's backing and value, presented under the template parameter name.
@@ -154,12 +154,12 @@ pub(super) fn h2_template_parameter_display_rows(
             && base.edit.as_ref().is_some_and(|edit| !matches!(edit.kind, ShaderRowEditKind::H2CreateTemplateValue { .. }))
         {
             let value = base.edit.as_ref().and_then(|edit| edit.current.trim().parse::<f32>().ok())
-                .unwrap_or_else(|| h2_template_animation_default_value(template_param, 11));
+                .unwrap_or_else(|| h2_template_animation_default_value(template_param, Halo2ShaderAnimationType::Value));
             base.create_anim_op = Some(ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
                 parameters_block_path: "parameters".to_owned(),
                 parameter_name: h2_template_parameter_name(template_param),
-                parameter_type_index: h2_template_parameter_type_index(template_param),
-                animation_type_index: 11,
+                parameter_type: h2_parameter_type(template_param),
+                animation_type: Halo2ShaderAnimationType::Value,
                 initial_function_data: h2_constant_scalar_function_data(value, None),
                 wrapper_fields: Vec::new(),
             }));
@@ -167,8 +167,8 @@ pub(super) fn h2_template_parameter_display_rows(
         }
         return vec![row];
     }
-    if h2_template_parameter_type_index(template_param) == 2
-        && h2_template_flags(template_param) & 1 != 0
+    if h2_parameter_type(template_param) == Halo2ShaderParameterType::Color
+        && h2_flag(template_param, "flags", "animated")
     {
         // A color parameter's tint is its animated value, not an additional
         // parameter. Present one canonical row, keeping live function backing.
@@ -182,8 +182,8 @@ pub(super) fn h2_template_parameter_display_rows(
                 base.create_anim_op = Some(ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
                     parameters_block_path: "parameters".to_owned(),
                     parameter_name: h2_template_parameter_name(template_param),
-                    parameter_type_index: 2,
-                    animation_type_index: 12,
+                    parameter_type: Halo2ShaderParameterType::Color,
+                    animation_type: Halo2ShaderAnimationType::Color,
                     initial_function_data: h2_constant_color_function_data(rgba[0], rgba[1], rgba[2], rgba[3], None),
                     wrapper_fields: Vec::new(),
                 }));
@@ -196,12 +196,12 @@ pub(super) fn h2_template_parameter_display_rows(
     {
         rows.push(row);
     }
-    if h2_template_parameter_type_index(template_param) == 0 {
+    if h2_parameter_type(template_param) == Halo2ShaderParameterType::Bitmap {
         rows.extend(h2_template_bitmap_animation_rows(
             template_param,
             instance,
         ));
-    } else if h2_template_flags(template_param) & 1 != 0 {
+    } else if h2_flag(template_param, "flags", "animated") {
         rows.push(h2_template_value_animation_row(
             template_param,
             instance,
@@ -216,25 +216,24 @@ pub(super) fn h2_template_base_parameter_row(
     names: &TagNameIndex,
 ) -> Option<ShaderGridRow> {
     let label = h2_template_parameter_name(template_param);
-    let parameter_type = h2_template_parameter_type_index(template_param);
+    let parameter_type = h2_parameter_type(template_param);
     let (field_name, default_field, parameter_type_label) = match parameter_type {
-        0 => ("bitmap", "default bitmap", "bitmap"),
-        2 => ("const color", "default const color", "color"),
-        1 | 3 => ("const value", "default const value", "value"),
-        _ => ("const value", "default const value", "value"),
+        Halo2ShaderParameterType::Bitmap => ("bitmap", "default bitmap", "bitmap"),
+        Halo2ShaderParameterType::Color => ("const color", "default const color", "color"),
+        Halo2ShaderParameterType::Value | Halo2ShaderParameterType::Switch => ("const value", "default const value", "value"),
     };
-    if parameter_type == 0 && h2_template_flags(template_param) & 2 != 0 {
+    if parameter_type == Halo2ShaderParameterType::Bitmap && h2_flag(template_param, "flags", "hide bitmap reference") {
         return None;
     }
     let default_cell =
         h2_template_default_cell(template_param, default_field, names).or_else(|| {
             Some(ShaderGridCell {
-                text: h2_parameter_type_label(parameter_type).to_owned(),
+                text: parameter_type.schema_name().to_owned(),
                 color: None,
                 value: None,
             })
         });
-    if parameter_type == 2
+    if parameter_type == Halo2ShaderParameterType::Color
         && let Some(function) = instance.and_then(|instance| {
             h2_find_animation_by_type(instance.element, Halo2ShaderAnimationType::Color).and_then(|(anim_index, anim)| {
                 let path = format!(
@@ -246,7 +245,7 @@ pub(super) fn h2_template_base_parameter_row(
                 h2_function_view_from_animation_property(anim, function_struct, &function_path)
             })
         }) {
-            let mut row = h2_function_template_row(label, function, template_param, 12);
+            let mut row = h2_function_template_row(label, function, template_param, Halo2ShaderAnimationType::Color);
             row.default_cell = default_cell;
             row.parameter_type = Some(parameter_type_label.to_owned().into());
             return Some(row);
@@ -294,17 +293,17 @@ pub(super) fn h2_template_base_parameter_row(
         // Default" -- whose tooltip says it starts from the default -- wrote black
         // whatever the template said (the audit's WP06a-01). The animation rows
         // already build this from the parsed colour; now this one does too.
-        let template_color = if parameter_type == 2 {
+        let template_color = if parameter_type == Halo2ShaderParameterType::Color {
             h2_template_default_color(template_param).unwrap_or([0.0, 0.0, 0.0, 1.0])
         } else {
             [0.0, 0.0, 0.0, 1.0]
         };
-        let current = if parameter_type == 2 {
+        let current = if parameter_type == Halo2ShaderParameterType::Color {
             h2_color_edit_current(template_color)
         } else {
             fallback.clone()
         };
-        let color = (parameter_type == 2).then(|| {
+        let color = (parameter_type == Halo2ShaderParameterType::Color).then(|| {
             MaterialColorPopup::new(
                 &label,
                 template_color[0],
@@ -314,18 +313,18 @@ pub(super) fn h2_template_base_parameter_row(
             )
             .with_alpha_available(false)
         });
-        let kind = if parameter_type == 2 {
+        let kind = if parameter_type == Halo2ShaderParameterType::Color {
             ShaderRowEditKind::H2CreateTemplateColor {
                 parameters_block_path: "parameters".to_owned(),
                 parameter_name: label.clone(),
-                parameter_type_index: parameter_type,
+                parameter_type,
                 field: field_name.to_owned(),
             }
         } else {
             ShaderRowEditKind::H2CreateTemplateValue {
                 parameters_block_path: "parameters".to_owned(),
                 parameter_name: label.clone(),
-                parameter_type_index: parameter_type,
+                parameter_type,
                 field: field_name.to_owned(),
             }
         };
@@ -377,10 +376,10 @@ pub(super) fn h2_template_bitmap_animation_rows(
     template_param: TagStruct<'_>,
     instance: Option<&H2ParameterInstance<'_>>,
 ) -> Vec<ShaderGridRow> {
-    let flags = h2_template_bitmap_animation_flags(template_param);
-    let is_3d = h2_template_bitmap_type_index(template_param) != 0;
+    let flag = |option| h2_flag(template_param, "bitmap animation flags", option);
+    let is_3d = h2_template_bitmap_is_3d(template_param);
     let mut rows = Vec::new();
-    if flags & (1 << 0) != 0 {
+    if flag("scale uniform") {
         rows.push(h2_template_animation_row(
             template_param,
             instance,
@@ -388,7 +387,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
             "scale",
         ));
     }
-    if flags & (1 << 1) != 0 {
+    if flag("scale") {
         rows.push(h2_template_animation_row(
             template_param,
             instance,
@@ -410,7 +409,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
             ));
         }
     }
-    if flags & (1 << 2) != 0 {
+    if flag("translation") {
         rows.push(h2_template_animation_row(
             template_param,
             instance,
@@ -432,7 +431,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
             ));
         }
     }
-    if flags & (1 << 3) != 0 {
+    if flag("rotation") {
         rows.push(h2_template_animation_row(
             template_param,
             instance,
@@ -440,7 +439,7 @@ pub(super) fn h2_template_bitmap_animation_rows(
             "rotation",
         ));
     }
-    if flags & (1 << 4) != 0 {
+    if flag("index") {
         rows.push(h2_template_animation_row(
             template_param,
             instance,
@@ -455,7 +454,7 @@ pub(super) fn h2_template_value_animation_row(
     template_param: TagStruct<'_>,
     instance: Option<&H2ParameterInstance<'_>>,
 ) -> ShaderGridRow {
-    let is_color = h2_template_parameter_type_index(template_param) == 2;
+    let is_color = h2_parameter_type(template_param) == Halo2ShaderParameterType::Color;
     h2_template_animation_row(
         template_param,
         instance,
@@ -474,8 +473,6 @@ pub(super) fn h2_template_animation_row(
     animation_type: Halo2ShaderAnimationType,
     suffix: &str,
 ) -> ShaderGridRow {
-    // The row helpers below still take the stored index.
-    let animation_type_index = animation_type as i32;
     let base = h2_template_parameter_name(template_param);
     let label = if suffix.is_empty() { base.clone() } else { format!("{base}_{suffix}") };
     // The shader's own animation property, never a postprocess overlay
@@ -489,25 +486,25 @@ pub(super) fn h2_template_animation_row(
         })
     });
     let mut row = if let Some(function) = function {
-        h2_function_template_row(label, function, template_param, animation_type_index)
+        h2_function_template_row(label, function, template_param, animation_type)
     } else {
         let initial_function_data =
-            h2_template_initial_function_data(template_param, animation_type_index);
+            h2_template_initial_function_data(template_param, animation_type);
         h2_missing_function_row(
             label,
-            h2_template_animation_default_value(template_param, animation_type_index),
-            h2_template_animation_default_color(template_param, animation_type_index),
+            h2_template_animation_default_value(template_param, animation_type),
+            h2_template_animation_default_color(template_param, animation_type),
             H2ShaderParamOp::EnsureAnimationProperty {
                 parameters_block_path: "parameters".to_owned(),
                 parameter_name: base,
-                parameter_type_index: h2_template_parameter_type_index(template_param),
-                animation_type_index,
+                parameter_type: h2_parameter_type(template_param),
+                animation_type,
                 initial_function_data,
                 wrapper_fields: Vec::new(),
             },
         )
     };
-    let default_color = h2_template_animation_default_color(template_param, animation_type_index)
+    let default_color = h2_template_animation_default_color(template_param, animation_type)
         .map(|rgba| MaterialColorPopup::new(&row.label, rgba[0], rgba[1], rgba[2], rgba[3]));
     row.default_cell = Some(match default_color {
         Some(color) => ShaderGridCell {
@@ -517,7 +514,7 @@ pub(super) fn h2_template_animation_row(
         },
         None => shader_default_number_cell(h2_template_animation_default_value(
             template_param,
-            animation_type_index,
+            animation_type,
         )),
     });
     row
@@ -542,7 +539,7 @@ pub(super) fn h2_function_template_row(
     label: String,
     function: FunctionView,
     template_param: TagStruct<'_>,
-    animation_type: i32,
+    animation_type: Halo2ShaderAnimationType,
 ) -> ShaderGridRow {
     if function.function.color_graph_type() != ColorGraphType::Scalar {
         if let Some(rgba) = extract_constant_color(&function.function) {
@@ -745,10 +742,12 @@ pub(super) fn h2_missing_function_row(
     }
 }
 
-pub(super) fn h2_template_animation_default_value(template_param: TagStruct<'_>, animation_type: i32) -> f32 {
+pub(super) fn h2_template_animation_default_value(template_param: TagStruct<'_>, animation_type: Halo2ShaderAnimationType) -> f32 {
     match animation_type {
-        0..=3 => template_param.read_real("bitmap scale").unwrap_or(1.0),
-        11 => template_param
+        Halo2ShaderAnimationType::BitmapScaleUniform | Halo2ShaderAnimationType::BitmapScaleX | Halo2ShaderAnimationType::BitmapScaleY | Halo2ShaderAnimationType::BitmapScaleZ => {
+            template_param.read_real("bitmap scale").unwrap_or(1.0)
+        }
+        Halo2ShaderAnimationType::Value => template_param
             .read_real("default const value")
             .unwrap_or_default(),
         _ => 0.0,
@@ -757,16 +756,16 @@ pub(super) fn h2_template_animation_default_value(template_param: TagStruct<'_>,
 
 pub(super) fn h2_template_animation_default_color(
     template_param: TagStruct<'_>,
-    animation_type: i32,
+    animation_type: Halo2ShaderAnimationType,
 ) -> Option<[f32; 4]> {
-    (animation_type == 12)
+    (animation_type == Halo2ShaderAnimationType::Color)
         .then(|| h2_template_default_color(template_param))
         .flatten()
 }
 
 pub(super) fn h2_template_initial_function_data(
     template_param: TagStruct<'_>,
-    animation_type: i32,
+    animation_type: Halo2ShaderAnimationType,
 ) -> Vec<u8> {
     if let Some([r, g, b, a]) = h2_template_animation_default_color(template_param, animation_type)
     {
@@ -809,32 +808,21 @@ pub(in crate::app::editor::shader) fn h2_template_parameter_name(template_param:
     template_param.read_string_id("name").unwrap_or_default()
 }
 
-pub(super) fn h2_template_parameter_type_index(template_param: TagStruct<'_>) -> i32 {
-    template_param
-        .read_int_any("type")
-        .and_then(|value| i32::try_from(value).ok())
-        .unwrap_or_default()
+/// Whether the flag named `option` of `element`'s flags field `field` is set,
+/// found by name: false when the field or the option is missing.
+pub(super) fn h2_flag(element: TagStruct<'_>, field: &str, option: &str) -> bool {
+    element
+        .field(field)
+        .and_then(|field| field.flag(option))
+        .is_some_and(|flag| flag.is_set())
 }
 
-pub(super) fn h2_template_flags(template_param: TagStruct<'_>) -> u32 {
+/// Whether a template parameter's bitmap is anything but 2D (3D or a cube
+/// map), which adds the z rows: `bitmap type` read by name.
+pub(super) fn h2_template_bitmap_is_3d(template_param: TagStruct<'_>) -> bool {
     template_param
-        .read_int_any("flags")
-        .and_then(|value| u32::try_from(value).ok())
-        .unwrap_or_default()
-}
-
-pub(super) fn h2_template_bitmap_animation_flags(template_param: TagStruct<'_>) -> u32 {
-    template_param
-        .read_int_any("bitmap animation flags")
-        .and_then(|value| u32::try_from(value).ok())
-        .unwrap_or_default()
-}
-
-pub(super) fn h2_template_bitmap_type_index(template_param: TagStruct<'_>) -> i32 {
-    template_param
-        .read_int_any("bitmap type")
-        .and_then(|value| i32::try_from(value).ok())
-        .unwrap_or_default()
+        .field("bitmap type")
+        .is_some_and(|field| field.enum_option().is_some() && !field.enum_is("2D"))
 }
 
 pub(super) fn h2_template_default_cell(

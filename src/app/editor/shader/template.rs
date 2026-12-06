@@ -212,7 +212,7 @@ fn locked_part(parameter: &str, row: &ShaderGridRow) -> Option<Option<LockedPart
 
 /// The animated parameter type a part's row writes, for the parts a shader
 /// can override by adding a constant function.
-fn animated_output(part: LockedPart) -> Option<i32> {
+fn animated_output(part: LockedPart) -> Option<blam_tags::render_method::RenderMethodAnimatedParameterType> {
     use blam_tags::render_method::RenderMethodAnimatedParameterType as Animated;
     match part {
         LockedPart::Animated(
@@ -223,7 +223,7 @@ fn animated_output(part: LockedPart) -> Option<i32> {
             | Animated::TranslationY
             | Animated::FrameIndex
             | Animated::Alpha),
-        ) => Some(kind as i32),
+        ) => Some(kind),
         _ => None,
     }
 }
@@ -445,7 +445,7 @@ pub(super) fn merge_template_rows(
                 None => new_shader_function_target(
                     cx.edit_prefix,
                     name,
-                    shader_parameter_type_index(cx.parameter),
+                    shader_parameter_kind(cx.parameter),
                     output,
                 ),
             };
@@ -488,8 +488,8 @@ pub(super) fn add_lock_toggles(
         ShaderContextAction::ParameterOp(ShaderParamOp {
             parameters_block_path: block.clone(),
             parameter_name: name.clone(),
+            parameter_type: Some(shader_parameter_kind(parameter)),
             initial_fields: vec![
-                shader_parameter_type_initial_field(shader_parameter_type_index(parameter)),
                 ShaderParamInitialField { field: "animated parameter flags".to_owned(), input: flags.to_string() },
             ],
             animated_parameters: Vec::new(),

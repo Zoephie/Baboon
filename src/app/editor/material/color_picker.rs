@@ -485,7 +485,7 @@ impl MaterialColorPopup {
                 edit: PendingFieldEdit { path, input: hex },
             });
         } else if let Some(mut op) = self.create_shader_op.clone() {
-            op.initial_function_hex = constant_color_function_hex(
+            op.initial_function = constant_color_function_data(
                 self.red,
                 self.green,
                 self.blue,
@@ -497,7 +497,7 @@ impl MaterialColorPopup {
             });
         } else if let Some(mut op) = self.create_shader_param_op.clone() {
             if let Some(animated) = op.animated_parameters.first_mut() {
-                animated.initial_function_hex = constant_color_function_hex(
+                animated.initial_function = constant_color_function_data(
                     self.red,
                     self.green,
                     self.blue,

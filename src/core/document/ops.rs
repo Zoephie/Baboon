@@ -12,6 +12,40 @@ pub(crate) fn block_count_fits(max_count: Option<u32>, current: usize, next: usi
     next <= current || block_capacity(max_count).is_none_or(|limit| next <= limit)
 }
 
+/// A shader parameter's `parameter type`, in the enum of the block it is
+/// written into: a render method's `parameters[]` or a material's
+/// `material parameters[]`. The two enums order their options differently
+/// (a material's `real` is 1, a render method's 2), so an edit carries the
+/// option and is written by its name, never by an index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShaderParameterKind {
+    RenderMethod(blam_tags::render_method::RenderMethodParameterType),
+    Material(blam_tags::material::MaterialParameterType),
+}
+
+/// What a function drives, named by the enum of the block it came from: a
+/// render method's animated parameter, a material's function parameter, or
+/// a Halo 2 shader's animation property. Their indices mean different
+/// things, so they are never compared across sources, and a function's
+/// `type` is written by the option's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FunctionOutput {
+    RenderMethod(blam_tags::render_method::RenderMethodAnimatedParameterType),
+    Material(blam_tags::material::MaterialFunctionType),
+    Halo2(blam_tags::render_method::Halo2ShaderAnimationType),
+}
+
+impl FunctionOutput {
+    /// The option's schema name.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::RenderMethod(kind) => kind.into(),
+            Self::Material(kind) => kind.into(),
+            Self::Halo2(kind) => kind.into(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct PendingFieldEdit {
     pub(crate) path: String,
@@ -34,8 +68,10 @@ pub(crate) enum H2ShaderParamOp {
     EnsureAnimationProperty {
         parameters_block_path: String,
         parameter_name: String,
-        parameter_type_index: i32,
-        animation_type_index: i32,
+        /// The `type` a parameter this creates gets.
+        parameter_type: blam_tags::render_method::Halo2ShaderParameterType,
+        /// The animation property's `type`, found or created by it.
+        animation_type: blam_tags::render_method::Halo2ShaderAnimationType,
         initial_function_data: Vec<u8>,
         /// The function's own fields beside its data: [`ShaderOp::wrapper_fields`].
         wrapper_fields: Vec<ShaderParamInitialField>,
@@ -47,7 +83,7 @@ pub(crate) enum H2ShaderParamOp {
     EditTemplateBackedValue {
         parameters_block_path: String,
         parameter_name: String,
-        parameter_type_index: i32,
+        parameter_type: blam_tags::render_method::Halo2ShaderParameterType,
         field: String,
         input: String,
     },
@@ -120,10 +156,11 @@ pub(crate) struct ShaderOp {
     /// Absolute path to the `animated parameters` block, e.g.
     /// `render_method/parameters[2]/animated parameters`.
     pub(crate) animated_block_path: String,
-    /// Output channel index (`RenderMethodAnimatedParameterType as i32`).
-    pub(crate) output_type_index: i32,
-    /// Hex-encoded initial `mapping_function` blob for `function/data`.
-    pub(crate) initial_function_hex: String,
+    /// What the function drives: its `type`, written by name.
+    pub(crate) output: FunctionOutput,
+    /// The initial `mapping_function` blob, written into `function/data` as
+    /// it is.
+    pub(crate) initial_function: Vec<u8>,
     /// The function's own fields beside its data (`input name`, `range
     /// name`, `time period`), set on the new element: a pasted function
     /// brings them along. A field this tag's layout lacks is skipped.
@@ -139,6 +176,9 @@ pub(crate) struct ShaderParamOp {
     pub(crate) parameters_block_path: String,
     /// The parameter name to write into the new element's `parameter name`.
     pub(crate) parameter_name: String,
+    /// The new element's `parameter type`, written by name before
+    /// `initial_fields`; `None` leaves the block's default.
+    pub(crate) parameter_type: Option<ShaderParameterKind>,
     /// Leaf field edits relative to the newly-created parameter element.
     pub(crate) initial_fields: Vec<ShaderParamInitialField>,
     /// Animated parameter children to append below the newly-created element.
@@ -153,8 +193,10 @@ pub(crate) struct ShaderParamInitialField {
 
 #[derive(Clone)]
 pub(crate) struct ShaderParamInitialAnimated {
-    pub(crate) output_type_index: i32,
-    pub(crate) initial_function_hex: String,
+    /// [`ShaderOp::output`].
+    pub(crate) output: FunctionOutput,
+    /// [`ShaderOp::initial_function`].
+    pub(crate) initial_function: Vec<u8>,
     /// [`ShaderOp::wrapper_fields`].
     pub(crate) wrapper_fields: Vec<ShaderParamInitialField>,
 }

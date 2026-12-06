@@ -1,7 +1,7 @@
 //! The shader value cell: thumbnails, the simplified value and the editable value with its colour preview.
 
 use super::*;
-use crate::app::ui_kit::wheel::{combo_box_with_scroll, combo_scroll_next_i64};
+use crate::app::ui_kit::wheel::{combo_box_with_wheel_step, combo_scroll_next_i64};
 
 /// Decode a referenced bitmap into a small thumbnail texture, cached in egui
 /// memory keyed by ref path (Phase 4.2). `Some(None)` is cached for refs that
@@ -449,7 +449,7 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
         ShaderRowEditKind::CreateScalarParam {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
+            parameter_type,
             field,
             seed,
         } => draw_shader_create_scalar_param_value(
@@ -459,7 +459,7 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
             CreateScalarParamTarget {
                 parameters_block_path,
                 parameter_name,
-                parameter_type_index: *parameter_type_index,
+                parameter_type: *parameter_type,
                 field,
                 seed,
             },
@@ -467,25 +467,25 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
         ShaderRowEditKind::H2CreateTemplateValue {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
+            parameter_type,
             field,
         } => draw_h2_create_template_value(
             ui,
             &cell,
             edit,
-            H2TemplateParameter { parameters_block_path, parameter_name, parameter_type_index: *parameter_type_index, field },
+            H2TemplateParameter { parameters_block_path, parameter_name, parameter_type: *parameter_type, field },
         ),
         ShaderRowEditKind::H2CreateTemplateColor {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
+            parameter_type,
             field,
         } => draw_h2_create_template_color_value(
             ui,
             &cell,
             edit,
             color_popup,
-            H2TemplateParameter { parameters_block_path, parameter_name, parameter_type_index: *parameter_type_index, field },
+            H2TemplateParameter { parameters_block_path, parameter_name, parameter_type: *parameter_type, field },
         ),
         // Scalar / Int / StringId / Text → plain single-line text box.
         ShaderRowEditKind::Scalar
@@ -605,7 +605,11 @@ fn draw_shader_enum_value(
         .unwrap_or_else(|| row_edit.current.clone());
     let mut chosen = None;
     shader_cell_scope(ui, rect, |ui| {
-        let (_, wheel_delta) = combo_box_with_scroll(
+        // From a value naming no option the wheel lands on the nearest end
+        // of the list; it is claimed only when it can move the value, so a
+        // one-option enum, or one at the end the wheel turns towards, leaves
+        // the gesture to the pane.
+        let (_, wheel_next) = combo_box_with_wheel_step(
             ui,
             crate::app::ui_kit::ValueComboBox::from_id_salt((
                 edit.view_scope,
@@ -622,14 +626,12 @@ fn draw_shader_enum_value(
                     }
                 }
             },
-        );
-        // From a value naming no option the wheel lands on the
-        // nearest end of the list.
-        if let Some(delta) = wheel_delta
-            && let Some(next) =
+            |delta| {
                 combo_scroll_next_i64(current.unwrap_or(-1), 0, options.len() as i64 - 1, delta)
-            && let Ok(next) = usize::try_from(next)
-        {
+                    .and_then(|next| usize::try_from(next).ok())
+            },
+        );
+        if let Some(next) = wheel_next {
             chosen = Some(next);
         }
     });
@@ -964,15 +966,15 @@ fn draw_shader_create_scalar_param_value(
     edit: &mut FieldEditContext<'_>,
     target: CreateScalarParamTarget<'_>,
 ) {
-    let CreateScalarParamTarget { parameters_block_path, parameter_name, parameter_type_index, field, seed } = target;
+    let CreateScalarParamTarget { parameters_block_path, parameter_name, parameter_type, field, seed } = target;
     let label = cell.label;
     let create_buf_key = format!("{}|create:{label}", edit.tag_key);
     let id = edit.widget_id(("shader_create_scalar", label));
     draw_shader_commit_box(ui, cell, edit, id, &create_buf_key, false, || {
-        let (block, name, type_index, field, seed) = (
+        let (block, name, kind, field, seed) = (
             parameters_block_path.to_owned(),
             parameter_name.to_owned(),
-            parameter_type_index,
+            parameter_type,
             field.to_owned(),
             seed.to_vec(),
         );
@@ -981,7 +983,7 @@ fn draw_shader_create_scalar_param_value(
                 CreateScalarParamTarget {
                     parameters_block_path: &block,
                     parameter_name: &name,
-                    parameter_type_index: type_index,
+                    parameter_type: kind,
                     field: &field,
                     seed: &seed,
                 },
@@ -992,12 +994,12 @@ fn draw_shader_create_scalar_param_value(
 }
 
 /// Where a typed value creates a Halo 2 template-backed parameter: the
-/// parameters block, the parameter's name and type index, and the field.
+/// parameters block, the parameter's name and type, and the field.
 #[derive(Clone, Copy)]
 struct H2TemplateParameter<'a> {
     parameters_block_path: &'a str,
     parameter_name: &'a str,
-    parameter_type_index: i32,
+    parameter_type: Halo2ShaderParameterType,
     field: &'a str,
 }
 
@@ -1007,18 +1009,18 @@ fn draw_h2_create_template_value(
     edit: &mut FieldEditContext<'_>,
     parameter: H2TemplateParameter<'_>,
 ) {
-    let H2TemplateParameter { parameters_block_path, parameter_name, parameter_type_index, field } = parameter;
+    let H2TemplateParameter { parameters_block_path, parameter_name, parameter_type, field } = parameter;
     let label = cell.label;
     let create_buf_key = format!("{}|h2_create:{label}", edit.tag_key);
     let id = edit.widget_id(("h2_shader_create_value", label));
     draw_shader_commit_box(ui, cell, edit, id, &create_buf_key, true, || {
-        let (block, name, type_index, field) = (
+        let (block, name, kind, field) = (
             parameters_block_path.to_owned(),
             parameter_name.to_owned(),
-            parameter_type_index,
+            parameter_type,
             field.to_owned(),
         );
-        move |text: &str| h2_create_template_value_ops(&block, &name, type_index, &field, text)
+        move |text: &str| h2_create_template_value_ops(&block, &name, kind, &field, text)
     });
 }
 
@@ -1029,7 +1031,7 @@ fn draw_h2_create_template_color_value(
     color_popup: &mut Option<MaterialColorPopup>,
     parameter: H2TemplateParameter<'_>,
 ) {
-    let H2TemplateParameter { parameters_block_path, parameter_name, parameter_type_index, field } = parameter;
+    let H2TemplateParameter { parameters_block_path, parameter_name, parameter_type, field } = parameter;
     let label = cell.label;
     if let Some([r, g, b, a]) = shader_color_cell_clicked(
         ui,
@@ -1044,7 +1046,7 @@ fn draw_h2_create_template_color_value(
                 H2ShaderParamOp::EditTemplateBackedValue {
                     parameters_block_path: parameters_block_path.to_owned(),
                     parameter_name: parameter_name.to_owned(),
-                    parameter_type_index,
+                    parameter_type,
                     field: field.to_owned(),
                     input: format!("{r}, {g}, {b}"),
                 },

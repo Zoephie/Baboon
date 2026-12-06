@@ -192,9 +192,8 @@ pub(in crate::app) fn combo_scroll_next_i64(
 ///
 /// It claims a hovered dropdown's gesture whether or not a step is possible, so a
 /// one-option list or a list at its end still swallows the wheel: callers move to
-/// [`dropdown_wheel_step`] (the audit's WP05a-S2-03). Only tests still call this;
-/// the shader editor's dropdowns and a few tests still use [`combo_box_with_scroll`].
-/// It goes with that wrapper once they move to the step form.
+/// [`dropdown_wheel_step`] (the audit's WP05a-S2-03). Only tests still call this
+/// and [`combo_box_with_scroll`]; both go once those tests move to the step form.
 #[cfg_attr(not(test), allow(dead_code, reason = "only tests call it; it goes with combo_box_with_scroll"))]
 pub(in crate::app) fn dropdown_wheel_delta(
     ui: &Ui,

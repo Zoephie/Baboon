@@ -79,21 +79,19 @@ pub(super) fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_e
         ShaderRowEditKind::CreateScalarParam {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
+            parameter_type,
             field,
             seed,
         } => {
-            let mut initial_fields = vec![
-                shader_parameter_type_initial_field(*parameter_type_index),
-                ShaderParamInitialField {
-                    field: (*field).to_owned(),
-                    input: row_edit.current.clone(),
-                },
-            ];
+            let mut initial_fields = vec![ShaderParamInitialField {
+                field: (*field).to_owned(),
+                input: row_edit.current.clone(),
+            }];
             initial_fields.extend(seed.iter().cloned());
             edit.shader_param_ops.push(ShaderParamOp {
                 parameters_block_path: parameters_block_path.clone(),
                 parameter_name: parameter_name.clone(),
+                parameter_type: Some(*parameter_type),
                 initial_fields,
                 animated_parameters: Vec::new(),
             });
@@ -105,7 +103,7 @@ pub(super) fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_e
                 edit,
                 &shader_function_action(
                     target,
-                    constant_color_function_hex(rgba[0], rgba[1], rgba[2], rgba[3]),
+                    constant_color_function_data(rgba[0], rgba[1], rgba[2], rgba[3]),
                 ),
             );
             true
@@ -114,7 +112,7 @@ pub(super) fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_e
             let Some(value) = shader_create_number(edit, &row_edit.current) else { return false };
             push_shader_context_action(
                 edit,
-                &shader_function_action(target, constant_function_hex(value)),
+                &shader_function_action(target, constant_function_data(value)),
             );
             true
         }
@@ -142,14 +140,14 @@ pub(super) fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_e
         ShaderRowEditKind::H2CreateTemplateValue {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
+            parameter_type,
             field,
         } => {
             edit.h2_shader_param_ops
                 .push(H2ShaderParamOp::EditTemplateBackedValue {
                     parameters_block_path: parameters_block_path.clone(),
                     parameter_name: parameter_name.clone(),
-                    parameter_type_index: *parameter_type_index,
+                    parameter_type: *parameter_type,
                     field: field.clone(),
                     input: h2_template_value_input(field, &row_edit.current),
                 });
@@ -158,7 +156,7 @@ pub(super) fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_e
         ShaderRowEditKind::H2CreateTemplateColor {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
+            parameter_type,
             field,
         } => {
             let Some(rgba) = shader_create_rgba(edit, &row_edit.current) else { return false };
@@ -166,7 +164,7 @@ pub(super) fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_e
                 .push(H2ShaderParamOp::EditTemplateBackedValue {
                     parameters_block_path: parameters_block_path.clone(),
                     parameter_name: parameter_name.clone(),
-                    parameter_type_index: *parameter_type_index,
+                    parameter_type: *parameter_type,
                     field: field.clone(),
                     input: format!("{}, {}, {}", rgba[0], rgba[1], rgba[2]),
                 });
@@ -212,7 +210,7 @@ pub(super) fn create_function_scalar_ops(
     let value = parse_shader_number(text)?;
     Ok(shader_context_action_ops(&shader_function_action(
         target,
-        constant_function_hex(value),
+        constant_function_data(value),
     )))
 }
 
@@ -259,25 +257,23 @@ pub(super) fn h2_create_function_scalar_ops(
 pub(in crate::app::editor::shader) struct CreateScalarParamTarget<'a> {
     pub(in crate::app::editor::shader) parameters_block_path: &'a str,
     pub(in crate::app::editor::shader) parameter_name: &'a str,
-    pub(in crate::app::editor::shader) parameter_type_index: i32,
+    pub(in crate::app::editor::shader) parameter_type: ShaderParameterKind,
     pub(in crate::app::editor::shader) field: &'a str,
     pub(in crate::app::editor::shader) seed: &'a [ShaderParamInitialField],
 }
 
 pub(in crate::app::editor::shader) fn create_scalar_param_ops(target: CreateScalarParamTarget<'_>, text: &str) -> Result<DeferredOps, String> {
     let value = parse_shader_number(text)?;
-    let mut initial_fields = vec![
-        shader_parameter_type_initial_field(target.parameter_type_index),
-        ShaderParamInitialField {
-            field: target.field.to_owned(),
-            input: value.to_string(),
-        },
-    ];
+    let mut initial_fields = vec![ShaderParamInitialField {
+        field: target.field.to_owned(),
+        input: value.to_string(),
+    }];
     initial_fields.extend(target.seed.iter().cloned());
     Ok(DeferredOps {
         shader_param_ops: vec![ShaderParamOp {
             parameters_block_path: target.parameters_block_path.to_owned(),
             parameter_name: target.parameter_name.to_owned(),
+            parameter_type: Some(target.parameter_type),
             initial_fields,
             animated_parameters: Vec::new(),
         }],
@@ -289,7 +285,7 @@ pub(in crate::app::editor::shader) fn create_scalar_param_ops(target: CreateScal
 pub(super) fn h2_create_template_value_ops(
     parameters_block_path: &str,
     parameter_name: &str,
-    parameter_type_index: i32,
+    parameter_type: Halo2ShaderParameterType,
     field: &str,
     text: &str,
 ) -> Result<DeferredOps, String> {
@@ -297,7 +293,7 @@ pub(super) fn h2_create_template_value_ops(
         h2_shader_param_ops: vec![H2ShaderParamOp::EditTemplateBackedValue {
             parameters_block_path: parameters_block_path.to_owned(),
             parameter_name: parameter_name.to_owned(),
-            parameter_type_index,
+            parameter_type,
             field: field.to_owned(),
             input: h2_template_value_input(field, text.trim()),
         }],
@@ -377,8 +373,8 @@ pub(super) fn shader_value_edit_ops(
         ops.shader_param_ops.push(ShaderParamOp {
             parameters_block_path: create.parameters_block_path.clone(),
             parameter_name: create.parameter_name.clone(),
-            initial_fields: std::iter::once(shader_parameter_type_initial_field(create.parameter_type_index))
-                .chain(create.seed.iter().cloned())
+            parameter_type: Some(create.parameter_type),
+            initial_fields: create.seed.iter().cloned()
                 .chain(std::iter::once(ShaderParamInitialField {
                     field: create.field.to_owned(),
                     input,
@@ -468,40 +464,9 @@ pub(in crate::app) fn shader_color_create_popup(
     let popup = MaterialColorPopup::new(label, r, g, b, a);
     // The new colour function's alpha would be read by neither engine (see
     // the `FunctionColor` swatch), so the picker offers none.
-    let popup = match target {
-        ShaderFunctionCreateTarget::ExistingParameter {
-            animated_block_path,
-            output_type_index,
-        } => popup.with_shader_op(
-            tag_key,
-            ShaderOp {
-                animated_block_path: animated_block_path.clone(),
-                output_type_index: *output_type_index,
-                initial_function_hex: constant_color_function_hex(r, g, b, a),
-                wrapper_fields: Vec::new(),
-            },
-        ),
-        ShaderFunctionCreateTarget::NewParameter {
-            parameters_block_path,
-            parameter_name,
-            parameter_type_index,
-            output_type_index,
-            seed,
-        } => popup.with_shader_param_op(
-            tag_key,
-            ShaderParamOp {
-                parameters_block_path: parameters_block_path.clone(),
-                parameter_name: parameter_name.clone(),
-                initial_fields: std::iter::once(shader_parameter_type_initial_field(*parameter_type_index))
-                    .chain(seed.iter().cloned())
-                    .collect(),
-                animated_parameters: vec![ShaderParamInitialAnimated {
-                    output_type_index: *output_type_index,
-                    initial_function_hex: constant_color_function_hex(r, g, b, a),
-                    wrapper_fields: Vec::new(),
-                }],
-            },
-        ),
+    let popup = match shader_function_create_op(target, constant_color_function_data(r, g, b, a)) {
+        ShaderFunctionCreateOp::Existing(op) => popup.with_shader_op(tag_key, op),
+        ShaderFunctionCreateOp::New(op) => popup.with_shader_param_op(tag_key, op),
     };
     popup.with_alpha_available(false)
 }
