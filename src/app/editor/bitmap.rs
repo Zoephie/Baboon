@@ -1,7 +1,7 @@
 //! Bitmap panel, reimport paths, and preview image processing.
 
 use super::*;
-use crate::app::ui_kit::wheel::{combo_box_with_scroll, combo_popup_just_opened, combo_scroll_next_index, viewport_wheel_zoom};
+use crate::app::ui_kit::wheel::{combo_box_with_wheel_step, combo_popup_just_opened, combo_scroll_next_index, viewport_wheel_zoom};
 use super::bitmap_sprites::{
     SpriteCanvas, apply_selection, draw_sequence_sidebar, draw_sprite_view_options, frame_rect,
     paint_image_registration, paint_sprite_overlay, pan_to, playback_selection, selected_sprite,
@@ -652,7 +652,8 @@ fn draw_bitmap_index_control(
             ..Default::default()
         },
     );
-    let (_, wheel_delta) = combo_box_with_scroll(
+    let current = next;
+    let (_, wheeled) = combo_box_with_wheel_step(
         ui,
         crate::app::ui_kit::ValueComboBox::from_id_salt((id_salt, count))
             .selected_text(selected_text)
@@ -666,10 +667,9 @@ fn draw_bitmap_index_control(
                 }
             }
         },
+        |delta| combo_scroll_next_index(current, count, delta),
     );
-    if let Some(delta) = wheel_delta
-        && let Some(index) = combo_scroll_next_index(next, count, delta)
-    {
+    if let Some(index) = wheeled {
         next = index;
     }
     if foundation_header_stepper_clicked(ui, ButtonIcon::Right, "Next element", next + 1 < count) {
@@ -1755,5 +1755,71 @@ mod tests {
         assert_eq!(&out[4..8], &blue);
         // malformed input yields an empty image.
         assert_eq!(downscale_rgba(&[], 4, 2, 2).1, 0);
+    }
+
+    /// One frame of the image-index control over `count` images at `selected`,
+    /// with the pointer at `pointer` and, when `wheel` is set, one notch down
+    /// the list. Returns the index the control gives back, whether the notch
+    /// was left in the input for the panel, and where it painted `0/ {count-1}`.
+    fn index_control_frame(
+        ctx: &egui::Context,
+        pointer: Option<egui::Pos2>,
+        wheel: bool,
+        selected: usize,
+        count: usize,
+    ) -> (usize, bool, Option<egui::Rect>) {
+        let mut events = Vec::new();
+        if let Some(pointer) = pointer {
+            events.push(egui::Event::PointerMoved(pointer));
+        }
+        if wheel {
+            events.push(egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Move,
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::Vec2::new(0.0, -1.0),
+                modifiers: Default::default(),
+            });
+        }
+        let (mut next, mut wheel_left) = (selected, false);
+        let output = crate::app::run_ui_test(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(400.0, 200.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::app::ui_kit::wheel::begin_wheel_gesture(ctx);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        next = draw_bitmap_index_control(ui, "Image", "index_control_wheel", selected, count);
+                    });
+                    wheel_left = ui.input(|input| {
+                        input.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+                    });
+                });
+                crate::app::ui_kit::wheel::end_wheel_gesture(ctx);
+            },
+        );
+        let shown = format!("{selected}/ {}", count.saturating_sub(1));
+        (next, wheel_left, crate::app::text_rect(&output, &shown))
+    }
+
+    /// A bitmap with one image leaves a wheel turned over its index control to
+    /// the panel: the control used to claim and swallow the gesture before it
+    /// knew it had nowhere to step (the audit's WP05a-S2-03). The same notch
+    /// over a three-image control steps it, the disagreeing case.
+    #[test]
+    fn a_single_image_index_control_leaves_the_wheel_to_the_panel() {
+        for (count, stepped, left) in [(1, 0, true), (3, 1, false)] {
+            let ctx = egui::Context::default();
+            let (_, _, shown) = index_control_frame(&ctx, None, false, 0, count);
+            let pointer = shown.expect("the control paints its index").center();
+            index_control_frame(&ctx, Some(pointer), false, 0, count);
+            let (next, wheel_left, _) = index_control_frame(&ctx, Some(pointer), true, 0, count);
+            assert_eq!(next, stepped, "{count} image(s): the notch stepped to the wrong index");
+            assert_eq!(wheel_left, left, "{count} image(s): the notch went to the wrong owner");
+        }
     }
 }

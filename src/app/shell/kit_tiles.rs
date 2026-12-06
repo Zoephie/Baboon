@@ -766,12 +766,7 @@ mod tests {
         };
         let over_left = egui::pos2(200.0, 300.0);
         let over_right = egui::pos2(600.0, 300.0);
-        let press = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
+        let press = |pos, pressed| crate::app::loose_fixture::primary(pos, pressed);
 
         frame(&mut app, Vec::new());
         for _ in 0..3 {
@@ -835,12 +830,7 @@ mod tests {
         };
         // On the first tab's label, in the tab bar above both panes.
         let on_first_tab = egui::pos2(90.0, 20.0);
-        let press = |pressed| egui::Event::PointerButton {
-            pos: on_first_tab,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
+        let press = |pressed| crate::app::loose_fixture::primary(on_first_tab, pressed);
 
         frame(&mut app, Vec::new());
         for _ in 0..3 {

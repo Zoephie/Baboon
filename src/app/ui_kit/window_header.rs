@@ -211,6 +211,11 @@ pub(in crate::app) fn keep_windows_to_header_drags(ctx: &egui::Context) {
     }
 }
 
+/// The height a window header takes from the window's content, before the
+/// item spacing below it. A window that budgets its own height (a list that
+/// fits the screen) counts this rather than a number of its own.
+pub(in crate::app) const WINDOW_HEADER_HEIGHT: f32 = 28.0;
+
 fn draw_icon_window_header_impl(
     ui: &mut Ui,
     title: &str,
@@ -219,12 +224,11 @@ fn draw_icon_window_header_impl(
     help: Option<(&str, egui::Id)>,
     toggle: Option<(&str, ButtonIcon, &mut bool)>,
 ) -> bool {
-    const HEADER_HEIGHT: f32 = 28.0;
     const TITLE_ICON_SIZE: f32 = 18.0;
     const TITLE_GAP: f32 = 7.0;
 
     let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), HEADER_HEIGHT),
+        Vec2::new(ui.available_width(), WINDOW_HEADER_HEIGHT),
         Sense::hover(),
     );
     let margin = ui.spacing().window_margin;
@@ -327,6 +331,23 @@ fn draw_icon_window_header_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window header takes exactly [`WINDOW_HEADER_HEIGHT`] from the window,
+    /// the height windows that budget their own content subtract for it.
+    #[test]
+    fn a_window_header_is_as_tall_as_its_constant() {
+        let ctx = egui::Context::default();
+        Baboon::configure_context(&ctx);
+        let mut taken = 0.0;
+        crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            egui::Window::new("Measured").title_bar(false).show(ui.ctx(), |ui| {
+                let top = ui.cursor().min.y;
+                draw_icon_window_header_without_close(ui, "Measured", ButtonIcon::Recent);
+                taken = ui.cursor().min.y - top - ui.spacing().item_spacing.y;
+            });
+        });
+        assert_eq!(taken, WINDOW_HEADER_HEIGHT);
+    }
 
     /// A pop-out window moves when its header is dragged, and stays put when
     /// a drag starts in its body.

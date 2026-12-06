@@ -459,6 +459,29 @@ pub(in crate::app) fn configured_kit_roots(prefs: &GuiPrefs) -> Vec<(GameId, Pat
     roots
 }
 
+/// Each game's configured **tags** folder, keyed by game id: what a
+/// conversion routed through another game reads that game's templates from.
+/// A path set this session first (a kit root or its `tags` folder), then the
+/// own tags folder of the first profile of that game, as
+/// [`configured_kit_roots`] orders them.
+///
+/// Read from the session map alone, as Port Tags and cache import did, a
+/// routed conversion found no kit for any game once Baboon had restarted.
+pub(in crate::app) fn configured_tags_roots(prefs: &GuiPrefs) -> HashMap<String, PathBuf> {
+    let mut roots: HashMap<String, PathBuf> = prefs
+        .editing_kit_paths
+        .iter()
+        .filter(|(_, root)| !root.as_os_str().is_empty())
+        .map(|(game, root)| (game.as_str().to_owned(), crate::app::import::tags::import_tags_root(root)))
+        .collect();
+    for profile in &prefs.custom_editing_kit_profiles {
+        roots
+            .entry(profile.game.as_str().to_owned())
+            .or_insert_with(|| profile_tags_folder_unchecked(profile));
+    }
+    roots
+}
+
 pub(in crate::app) fn profile_tags_folder_checked(profile: &CustomEditingKitProfile) -> PathBuf {
     validate_profile_layout(profile)
         .map(|layout| layout.tags)
@@ -838,6 +861,30 @@ mod tests {
         // A path set this session wins over the profile for its game.
         prefs.editing_kit_paths.insert(GameId::Halo3, PathBuf::from("K/Typed"));
         assert_eq!(configured_kit_roots(&prefs)[0].1, PathBuf::from("K/Typed"));
+    }
+
+    /// A conversion's per-game tags folders come from the profiles after a
+    /// restart, each its own tags folder, and the first profile of a game is
+    /// the one taken. A path typed this session, the disagreeing case, wins
+    /// for its game and is read as a kit root.
+    #[test]
+    fn configured_tags_roots_come_from_profiles_after_a_restart() {
+        let mut prefs = GuiPrefs::default();
+        prefs.editing_kit_paths.clear();
+        let reach = profile("reach", "haloreach_mcc", Path::new("K/HREK"), None, None);
+        let h3 = profile("h3", "halo3_mcc", Path::new("K/H3EK"), None, None);
+        prefs.custom_editing_kit_profiles = vec![
+            reach.clone(),
+            h3.clone(),
+            profile("h3-other", "halo3_mcc", Path::new("K/H3EK-2"), None, None),
+        ];
+        let roots = configured_tags_roots(&prefs);
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots["haloreach_mcc"], profile_tags_folder_unchecked(&reach));
+        assert_eq!(roots["halo3_mcc"], profile_tags_folder_unchecked(&h3));
+
+        prefs.editing_kit_paths.insert(GameId::Halo3, PathBuf::from("K/Typed"));
+        assert_eq!(configured_tags_roots(&prefs)["halo3_mcc"], PathBuf::from("K/Typed").join("tags"));
     }
 
     fn temp_dir(label: &str) -> PathBuf {

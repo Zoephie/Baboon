@@ -3029,12 +3029,7 @@ mod tests {
         let pointer = |pos, pressed| {
             vec![
                 egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
+                crate::app::loose_fixture::primary(pos, pressed),
             ]
         };
         frame(pointer(apply, true));
@@ -3143,19 +3138,9 @@ mod tests {
         let pos = rect.center();
         frame(vec![
             egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
+            crate::app::loose_fixture::primary(pos, true),
         ]);
-        let (_, value, changed) = frame(vec![egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        }]);
+        let (_, value, changed) = frame(vec![crate::app::loose_fixture::primary(pos, false)]);
         assert!(value && changed);
         let (_, value, changed) = frame(vec![]);
         assert!(value && !changed);
@@ -3392,12 +3377,7 @@ mod tests {
             for pressed in [true, false] {
                 frame(
                     &mut draft,
-                    vec![egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
+                    vec![crate::app::loose_fixture::primary(pos, pressed)],
                 );
             }
             painted = frame(&mut draft, Vec::new());
@@ -3446,8 +3426,7 @@ mod tests {
             frame(&mut draft, vec![egui::Event::PointerMoved(pos)]);
             let mut saved = false;
             for pressed in [true, false] {
-                saved |= frame(&mut draft, vec![egui::Event::PointerButton { pos,
-                    button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]).1;
+                saved |= frame(&mut draft, vec![crate::app::loose_fixture::primary(pos, pressed)]).1;
             }
             assert_eq!(saved, valid, "Save must follow recovery-path validity");
         }
@@ -3618,12 +3597,7 @@ mod tests {
                 settings_frame(
                     &ctx,
                     tab,
-                    vec![egui::Event::PointerButton {
-                        pos: start,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
+                    vec![crate::app::loose_fixture::primary(start, true)],
                 );
                 let mut end = start;
                 for step in 1..=8 {
@@ -3640,12 +3614,7 @@ mod tests {
                 settings_frame(
                     &ctx,
                     tab,
-                    vec![egui::Event::PointerButton {
-                        pos: end,
-                        button: egui::PointerButton::Primary,
-                        pressed: false,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
+                    vec![crate::app::loose_fixture::primary(end, false)],
                 );
                 rect = settings_frame(&ctx, tab, vec![]);
                 assert!(
@@ -3679,24 +3648,14 @@ mod tests {
             settings_frame(
                 &ctx,
                 tab,
-                vec![egui::Event::PointerButton {
-                    pos: start,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                }],
+                vec![crate::app::loose_fixture::primary(start, true)],
             );
             let end = start - Vec2::new(0.0, 100.0);
             settings_frame(&ctx, tab, vec![egui::Event::PointerMoved(end)]);
             settings_frame(
                 &ctx,
                 tab,
-                vec![egui::Event::PointerButton {
-                    pos: end,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                }],
+                vec![crate::app::loose_fixture::primary(end, false)],
             );
             rect = settings_frame(&ctx, tab, vec![]);
             assert!(
@@ -3808,23 +3767,13 @@ mod tests {
         let positions = frame(vec![]);
         let start = positions[0];
         frame(vec![egui::Event::PointerMoved(start)]);
-        frame(vec![egui::Event::PointerButton {
-            pos: start,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::NONE,
-        }]);
+        frame(vec![crate::app::loose_fixture::primary(start, true)]);
         frame(vec![egui::Event::PointerMoved(
             start + Vec2::new(0.0, 10.0),
         )]);
         let end = positions[1] + Vec2::new(80.0, 12.0);
         frame(vec![egui::Event::PointerMoved(end)]);
-        frame(vec![egui::Event::PointerButton {
-            pos: end,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        }]);
+        frame(vec![crate::app::loose_fixture::primary(end, false)]);
         let request = ctx
             .data(|data| {
                 data.get_temp::<EditingKitReorderRequest>(egui::Id::unique(

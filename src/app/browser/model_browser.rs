@@ -217,7 +217,12 @@ pub(in crate::app) fn rasterize_model_thumbnail(
 impl Baboon {
     /// Open (or focus) the Model Library in the active kit.
     pub(in crate::app) fn open_model_library(&mut self) {
-        let kit = self.model.active;
+        self.open_model_library_in(self.model.active);
+    }
+
+    /// Open (or focus) the Model Library in kit `kit`, which need not have
+    /// focus.
+    pub(in crate::app) fn open_model_library_in(&mut self, kit: usize) {
         if self.model.kits[kit].source.is_none() {
             self.model.warning("Load an editing kit before browsing its models");
             return;

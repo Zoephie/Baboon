@@ -2,6 +2,7 @@
 //! start through the Last Opened Windows prompt.
 
 use super::*;
+use crate::app::ui_kit::window_header::WINDOW_HEADER_HEIGHT;
 use crate::app::kits::loading::loose_entry_key_for_canonical_path;
 use crate::app::prefs::{
     browser_mode_from_str, browser_mode_str, browser_sort_from_str, browser_sort_str,
@@ -804,11 +805,11 @@ impl Baboon {
         }
     }
 
-    /// Reopen the panes staged for the kit that just finished loading, in
-    /// the order they were laid out, then put back the splits and the tab
-    /// that was selected.
-    pub(in crate::app) fn finish_pending_session_restore(&mut self, ctx: &egui::Context) {
-        let kit_index = self.model.active;
+    /// Reopen the panes staged for kit `kit_index`, which just finished
+    /// loading, in the order they were laid out, then put back the splits and
+    /// the tab that was selected. The kit need not have focus: everything
+    /// opens in it, and `active` is neither read nor moved.
+    pub(in crate::app) fn finish_pending_session_restore(&mut self, kit_index: usize, ctx: &egui::Context) {
         let kit_id = self.model.kits[kit_index].id;
         let plan = &mut self.model.kits[kit_index].restore;
         let bitmap_library = std::mem::take(&mut plan.pending_restore_bitmap_library);
@@ -827,18 +828,18 @@ impl Baboon {
         // line, say): its layout is then left as it is and the restored tabs
         // only join it, in order.
         let laid_out_before = !self.views[kit_id].tag_tree.is_empty();
-        let tags_root = self.model.loaded_tags_root();
+        let tags_root = self.model.loaded_tags_root_for(kit_index);
         let mut opened_keys: HashMap<SessionPaneRef, String> = HashMap::new();
         let mut opened = 0usize;
         let mut missing = 0usize;
         for pane in layout.leaves().into_iter().copied() {
             let key = match pane {
                 SessionPaneRef::BitmapLibrary => {
-                    self.open_bitmap_library();
+                    self.open_bitmap_library_in(kit_index);
                     Some(BITMAP_LIBRARY_KEY.to_owned())
                 }
                 SessionPaneRef::ModelLibrary => {
-                    self.open_model_library();
+                    self.open_model_library_in(kit_index);
                     Some(MODEL_LIBRARY_KEY.to_owned())
                 }
                 SessionPaneRef::Folder(index) => {
@@ -851,14 +852,7 @@ impl Baboon {
                         continue;
                     }
                     opened += 1;
-                    self.handle_browser_action(
-                        BrowserAction::OpenFolderBrowser {
-                            rel_path: folder.rel_path.clone(),
-                            label: folder.label.clone(),
-                            open_in_new_tab: true,
-                        },
-                        ctx.clone(),
-                    );
+                    self.open_folder_browser_in(kit_index, folder.rel_path.clone(), folder.label.clone(), true);
                     let key = self.model.kits[kit_index].current_pane.clone();
                     if let Some(key) = key.as_ref()
                         && let Some(pane) = self.views[kit_id].browser.folder_browsers.get_mut(key)
@@ -869,9 +863,9 @@ impl Baboon {
                 }
                 SessionPaneRef::Tag(index) => {
                     let Some(tag) = restore_tags.get(index) else { continue };
-                    match self.restored_tag_entry_key(tag) {
+                    match self.restored_tag_entry_key_in(kit_index, tag) {
                         Some(current_key) => {
-                            self.select_entry(current_key.clone(), ctx);
+                            self.select_entry_in(kit_index, current_key.clone(), ctx);
                             opened += 1;
                             Some(current_key)
                         }
@@ -946,15 +940,23 @@ impl Baboon {
     /// newly scanned entry. Rediscovering the file was not enough: restore then
     /// opened the stale saved key and reported that the tag had disappeared.
     /// Return the source's current key so existing sessions recover in place.
+    #[cfg(test)]
     pub(in crate::app) fn restored_tag_entry_key(&mut self, tag: &LastSessionTag) -> Option<String> {
-        if let Some(entry) = self.model.entry_for_key(&tag.key) {
+        self.restored_tag_entry_key_in(self.model.active, tag)
+    }
+
+    /// [`Self::restored_tag_entry_key`] against kit `kit_index`'s source,
+    /// which need not have focus.
+    pub(in crate::app) fn restored_tag_entry_key_in(&mut self, kit_index: usize, tag: &LastSessionTag) -> Option<String> {
+        let kit = &self.model.kits[kit_index];
+        if let Some(entry) = kit.entry_for_key(&tag.key) {
             return Some(entry.key.clone());
         }
         let path = tag.path.as_ref()?;
         if !path.is_file() {
             return None;
         }
-        let source = self.model.source()?;
+        let source = kit.source.as_ref()?;
         let root = fs::canonicalize(source.source.loose_root()?).ok()?;
         let path = fs::canonicalize(path).ok()?;
         if !path.starts_with(&root) {
@@ -968,14 +970,15 @@ impl Baboon {
         }
         let entry = loose_file_entry(&root, &path, &source.names).ok()??;
         let current_key = entry.key.clone();
-        let folder_seeds = self.model.kits[self.model.active].folder_seeds();
-        if let Some(source) = self.source_mut() {
+        let kit = &mut self.model.kits[kit_index];
+        let folder_seeds = kit.folder_seeds();
+        if let Some(source) = kit.source.as_mut() {
             if tag.key != current_key {
                 source.remove_entry(&tag.key, &folder_seeds);
             }
             source.upsert_entry(entry, &folder_seeds);
         }
-        self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
+        kit.generation = kit.generation.wrapping_add(1);
         Some(current_key)
     }
 
@@ -1140,6 +1143,11 @@ fn restore_workspace_row(ui: &mut Ui, kit: &mut LastOpenedWindowsKit) -> (egui::
     (rect, text_rect)
 }
 
+/// What the restore prompt keeps off its list's height beside the window
+/// header: the two lines above the list, the footer band, the window's
+/// margins and room to the screen's edges.
+const RESTORE_PROMPT_CHROME_HEIGHT: f32 = 152.0;
+
 pub(in crate::app) fn render_last_opened_windows_prompt(
     ctx: &egui::Context,
     prompt: Option<&mut LastOpenedWindowsPrompt>,
@@ -1168,7 +1176,10 @@ pub(in crate::app) fn render_last_opened_windows_prompt(
                 });
             // The list's height budget is independent of the window's previous
             // size. Short sessions hug their contents; long sessions scroll.
-            let list_height = (ctx.content_rect().height() - 180.0).clamp(64.0, 560.0);
+            let list_height = (ctx.content_rect().height()
+                - WINDOW_HEADER_HEIGHT
+                - RESTORE_PROMPT_CHROME_HEIGHT)
+                .clamp(64.0, 560.0);
             let list_rect = egui::Rect::from_min_size(
                 ui.cursor().min, Vec2::new(ui.available_width(), list_height),
             );
@@ -2029,12 +2040,7 @@ mod tests {
             initial.height() < 700.0,
             "long lists must be capped and scroll"
         );
-        let pointer = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
+        let pointer = |pos, pressed| crate::app::loose_fixture::primary(pos, pressed);
         for direction in [1.0, -1.0] {
             let before = frame(&mut prompt, Vec::new());
             let edge = egui::pos2(before.right() - 1.0, before.center().y);
@@ -3149,7 +3155,7 @@ mod tests {
         plan.pending_restore_layout = Some(split_layout());
         plan.pending_restore_selected = Some(SessionPaneRef::Tag(1));
 
-        app.finish_pending_session_restore(&ctx());
+        app.finish_pending_session_restore(active, &ctx());
 
         let folder_key = crate::app::browser::folder_pane_key(Path::new("objects"));
         let kit_id = app.model.kits[active].id;
@@ -3174,6 +3180,49 @@ mod tests {
         assert_eq!(saved.selected, Some(SessionPaneRef::Tag(1)));
     }
 
+    /// A restore for a kit that finished loading behind another reopens its
+    /// panes in that kit and leaves the focus where the user put it. The
+    /// restore used to act on the active kit, so a load landing in a
+    /// background workspace was made active around it; the focused kit's
+    /// untouched tree is the disagreeing case.
+    #[test]
+    fn a_background_kits_restore_opens_in_that_kit_and_keeps_the_focus() {
+        use crate::app::loose_fixture::*;
+        let fixture = LooseKit::new("restore-background", "halo3_mcc");
+        let crate_path = fixture.write_mcc("objects/crate", "model", |_| {});
+        let mut app = app();
+        fixture.install(&mut app);
+        let restored = app.model.active;
+        let crate_key = fixture.key("objects/crate.model");
+        app.model.kits[restored].restore.pending_restore_tags = vec![LastSessionTag {
+            key: crate_key.clone(),
+            label: crate_key.clone(),
+            group_tag: u32::from_be_bytes(*b"hlmt"),
+            path: Some(crate_path),
+        }];
+        app.model.kits[restored].restore.pending_restore_folders = vec![LastSessionFolder {
+            mode: BrowserMode::Flat,
+            rel_path: PathBuf::from("objects"),
+            label: "objects".to_owned(),
+        }];
+        app.model.kits[restored].restore.pending_restore_bitmap_library = true;
+        let focused_id = KitId(app.model.kits[restored].id.0 + 1);
+        app.push_kit(Kit::empty(focused_id, TagNameIndex::default()));
+        let focused = app.model.kit_index(focused_id).expect("the second kit");
+        app.model.active = focused;
+
+        app.finish_pending_session_restore(restored, &ctx());
+
+        assert_eq!(app.model.active, focused, "the restore moved the focus");
+        assert!(app.views[focused_id].tag_tree.is_empty(), "the restore opened panes in the focused kit");
+        assert_eq!(app.model.kits[restored].selected_key.as_deref(), Some(crate_key.as_str()));
+        let open = app.views[app.model.kits[restored].id].tabs_from_tree();
+        let folder_key = crate::app::browser::folder_pane_key(Path::new("objects"));
+        for key in [crate_key.as_str(), folder_key.as_str(), BITMAP_LIBRARY_KEY] {
+            assert!(open.iter().any(|open| open == key), "{key} did not reopen in its kit: {open:?}");
+        }
+    }
+
     #[test]
     fn a_restored_folder_that_was_deleted_is_counted_as_missing() {
         use crate::app::loose_fixture::*;
@@ -3191,7 +3240,7 @@ mod tests {
             })
             .collect();
 
-        app.finish_pending_session_restore(&ctx());
+        app.finish_pending_session_restore(active, &ctx());
 
         assert_eq!(app.model.status, "Restored 1 window(s); skipped 1 missing item(s)");
     }

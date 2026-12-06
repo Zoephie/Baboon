@@ -121,6 +121,48 @@ pub(in crate::app) fn popup_footer<R>(
     footer
 }
 
+/// The side margins of a window laid out flush to its header and footer
+/// bands: padded at the sides, none above or below. Both the window's frame
+/// and its `window_margin` take it, so [`window_footer_band`] reaches the
+/// frame's edges.
+pub(in crate::app) const WINDOW_SIDE_MARGIN: egui::Margin =
+    egui::Margin { left: 20, right: 20, top: 0, bottom: 0 };
+
+/// A [`WINDOW_SIDE_MARGIN`] window's frame.
+pub(in crate::app) fn side_margin_window_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::window(&ctx.global_style()).inner_margin(WINDOW_SIDE_MARGIN)
+}
+
+/// A side-margined window's closing action row: `height` tall, laid out right
+/// to left, on a band filled out through the window's side margins to its
+/// frame, its bottom corners rounded as the window's.
+///
+/// Unlike [`popup_footer`], the row is the band: its controls sit centred in
+/// `height` with the window's side margins as their padding.
+pub(in crate::app) fn window_footer_band<R>(
+    ui: &mut Ui,
+    height: f32,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), height),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let margin = ui.spacing().window_margin;
+            let mut background = ui.max_rect();
+            background.min.x -= f32::from(margin.left);
+            background.max.x += f32::from(margin.right);
+            let mut painter = ui.painter().clone();
+            painter.set_clip_rect(background.intersect(ui.ctx().content_rect()));
+            let mut rounding = ui.visuals().window_corner_radius;
+            rounding.nw = 0;
+            rounding.ne = 0;
+            painter.rect_filled(background, rounding, foundation_block_bar());
+            contents(ui)
+        },
+    )
+}
+
 /// The alpha checker's two-by-two tile texture, uploaded once per context
 /// and drawn repeating: one textured rect where a swatch used to paint one
 /// rect per 4-point tile.
@@ -1672,5 +1714,40 @@ mod tests {
         assert_eq!(visuals.widgets.hovered.expansion, 1.0);
         assert_eq!(visuals.widgets.active.expansion, 1.0);
         assert!(matches!(visuals.handle_shape, egui::style::HandleShape::Circle));
+    }
+
+    /// A footer band fills from the window frame's left edge to its right,
+    /// through the side margins, and its controls stay inside the margins.
+    /// A band painted over the row alone (the disagreeing case) would start
+    /// at the content's left edge, `WINDOW_SIDE_MARGIN.left` further in.
+    #[test]
+    fn a_window_footer_band_reaches_the_frame_through_the_side_margins() {
+        let ctx = egui::Context::default();
+        ctx.set_global_style(foundation_style());
+        let (mut content, mut button) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            egui::Window::new("Footer")
+                .title_bar(false)
+                .frame(side_margin_window_frame(ui.ctx()))
+                .default_width(300.0)
+                .show(ui.ctx(), |ui| {
+                    ui.spacing_mut().window_margin = WINDOW_SIDE_MARGIN;
+                    content = ui.max_rect();
+                    button = window_footer_band(ui, 40.0, |ui| ui.button("Cancel").rect).inner;
+                });
+        });
+        let band = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == foundation_block_bar() => Some(rect.rect),
+                _ => None,
+            })
+            .expect("the footer band is painted");
+        let side = f32::from(WINDOW_SIDE_MARGIN.left);
+        assert_eq!(band.left(), content.left() - side);
+        assert_eq!(band.right(), content.right() + side);
+        assert_eq!(band.height(), 40.0);
+        assert!(button.right() <= content.right(), "the band's controls left the margins");
     }
 }

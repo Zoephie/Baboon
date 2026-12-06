@@ -554,13 +554,7 @@ impl Baboon {
             .names_of(dialog.kit)
             .cloned()
             .unwrap_or_else(|| TagNameIndex::load_from_definitions(&definitions_root));
-        let kit_roots: HashMap<String, PathBuf> = self
-            .model
-            .prefs
-            .editing_kit_paths
-            .iter()
-            .map(|(game, root)| (game.as_str().to_owned(), import_tags_root(root)))
-            .collect();
+        let kit_roots = crate::app::kits::configured_tags_roots(&self.model.prefs);
         let cancel = Arc::new(AtomicBool::new(false));
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             // An Include These run for another source is of no use once
@@ -623,13 +617,7 @@ impl Baboon {
             kit_root: dialog.target_tags_root.clone(),
             source_game: dialog.source_game,
             target_game: dialog.target_game,
-            kit_roots: self
-                .model
-                .prefs
-                .editing_kit_paths
-                .iter()
-                .map(|(game, root)| (game.as_str().to_owned(), import_tags_root(root)))
-                .collect(),
+            kit_roots: crate::app::kits::configured_tags_roots(&self.model.prefs),
             names: self
                 .model
                 .names_of(dialog.kit)
