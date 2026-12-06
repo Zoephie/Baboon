@@ -89,6 +89,10 @@ struct ContainerRenameWorkerInput {
     edited: Option<std::sync::Arc<TagFile>>,
     /// The document's content stamp when `edited` was taken.
     carried_stamp: Option<crate::core::document::ContentStamp>,
+    /// The document's tag when it is open with no unsaved edits, shared,
+    /// with its stamp: serialized on the worker for the Export Mod stash the
+    /// finish files (see `stash_renamed_authored_tag`), not on the UI thread.
+    clean_open: Option<(std::sync::Arc<TagFile>, crate::core::document::ContentStamp)>,
 }
 
 /// The ledger row for a tag renamed to `new_uasset`/`new_ubulk`.
@@ -141,7 +145,7 @@ fn predicted_container_paths(
     ))
 }
 
-fn run_container_rename(input: ContainerRenameWorkerInput) -> ContainerRenameOutcome {
+fn run_container_rename(mut input: ContainerRenameWorkerInput) -> ContainerRenameOutcome {
     let target = input
         .containers
         .get(input.target_container)
@@ -260,6 +264,12 @@ fn run_container_rename(input: ContainerRenameWorkerInput) -> ContainerRenameOut
     };
     let record = rename_record(&input, target, &new_uasset, &new_ubulk);
 
+    // The bytes the finish stashes for Export Mod: the carried edits as
+    // written, or the clean open document serialized here.
+    let stash = match (tag_bytes, input.carried_stamp) {
+        (Some(bytes), Some(stamp)) => Some((stamp, bytes)),
+        _ => input.clean_open.take().and_then(|(tag, stamp)| tag.write_to_bytes().ok().map(|bytes| (stamp, bytes))),
+    };
     Ok(Box::new(ContainerRenameResult {
         old_key: input.key,
         target_container: input.target_container,
@@ -278,6 +288,7 @@ fn run_container_rename(input: ContainerRenameWorkerInput) -> ContainerRenameOut
         backup,
         record,
         carried_stamp: input.carried_stamp,
+        stash,
     }))
 }
 
@@ -755,6 +766,10 @@ impl Baboon {
             },
             None => (None, None),
         };
+        let clean_open = match self.model.kits[self.model.active].parsed_tags.get(key) {
+            Some(document) if !document.dirty.is_set() => Some(document.share()),
+            _ => None,
+        };
 
         let lease = match self
             .acquire_container_write_lease(&target_utoc, ContainerWriteMode::AppendInPlace)
@@ -792,6 +807,7 @@ impl Baboon {
             is_mod,
             edited,
             carried_stamp,
+            clean_open,
         };
         // Every refusal above has passed: the dialog that asked for this can
         // close now, keeping what was typed for as long as it might be needed.
@@ -819,13 +835,20 @@ impl Baboon {
     fn stash_renamed_authored_tag(
         &mut self,
         kit_index: usize,
-        result: &ContainerRenameResult,
+        result: &mut ContainerRenameResult,
         now: f64,
     ) {
         let Some(package) = self.authored_package_for_entry(kit_index, &result.entry) else {
             return;
         };
         let bytes = match self.model.kits[kit_index].parsed_tags.get(&result.entry.key) {
+            // Serialized on the worker from this very version of the
+            // document: the same bytes, without the UI thread's time.
+            Some(document)
+                if result.stash.as_ref().is_some_and(|(stamp, _)| *stamp == document.content_stamp()) =>
+            {
+                Ok(result.stash.take().expect("checked above").1)
+            }
             Some(document) => document.tag().write_to_bytes().map_err(|error| error.to_string()),
             None => result
                 .archive
@@ -1077,7 +1100,7 @@ impl Baboon {
         // as a duplicate is: a clean one is otherwise in no overlay, and Export
         // Mod, which lists only overlays, would leave it out.
         let now = ctx.input(|input| input.time);
-        self.stash_renamed_authored_tag(kit_index, &result, now);
+        self.stash_renamed_authored_tag(kit_index, &mut result, now);
         self.refresh_open_mod_review(kit_index);
         true
     }
@@ -1650,6 +1673,7 @@ mod tests {
             backup: DuplicateBackupPaths { utoc: dir.join("backup.utoc"), manifest: dir.join("backup.json") },
             record: moved,
             carried_stamp: None,
+            stash: None,
         };
         app.handle_container_rename_finished(stamp, lease, Ok(Box::new(result)), &crate::app::loose_fixture::ctx());
 

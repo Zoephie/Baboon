@@ -61,6 +61,11 @@ pub(in crate::app) struct ContainerRenameResult {
     /// not locked while the write runs, so the document is marked saved only
     /// if it still has this stamp.
     pub(in crate::app) carried_stamp: Option<crate::core::document::ContentStamp>,
+    /// The tag's bytes for the Export Mod stash, serialized on the worker,
+    /// with the stamp of the document version they came from: the carried
+    /// edits, or the open document when it had none. Taken by the finish
+    /// when the document still has that stamp.
+    pub(in crate::app) stash: Option<(crate::core::document::ContentStamp, Vec<u8>)>,
 }
 
 /// How a container rename ended. Both sides are boxed: each is hundreds of bytes,
