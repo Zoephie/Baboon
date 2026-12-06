@@ -283,14 +283,8 @@ impl Shown<'_> {
         // `fmod` keeps the sign, and `build_sprite` draws no sprite below 0.
         if end_on > 0.05 {
             let (sprite, rotation, mirror) = if sideways {
-                let count = sheet.count(first + 1) as f32;
-                let at = ((count * turns + 0.5) % count + sprite as f32) as i32;
                 (
-                    if off < 0.0 {
-                        count as i32 - sprite as i32
-                    } else {
-                        at
-                    },
+                    sideways_sprite(sheet.count(first + 1), turns, sprite, off),
                     0.0,
                     false,
                 )
@@ -324,6 +318,21 @@ impl Shown<'_> {
                 self.push(pick, view, system, quads);
             }
         }
+    }
+}
+
+/// `build_sprite_rotational`'s end-on sprite when sprites animate sideways
+/// (HCEX 0x837ECBC8): the angle turned through, from the sprite, or `count -
+/// sprite` when seen from behind. The game wraps neither, so this can land
+/// past the sequence (`count` itself for sprite 0 from behind, up to
+/// `2 * count - 1` otherwise), and `build_sprite` then draws nothing; so
+/// does [`CeSpriteSheet::corners`](crate::app::model_preview::ce::sprite_sheet::CeSpriteSheet::corners).
+pub(super) fn sideways_sprite(count: usize, turns: f32, sprite: usize, off: f32) -> i32 {
+    let count = count as f32;
+    if off < 0.0 {
+        count as i32 - sprite as i32
+    } else {
+        ((count * turns + 0.5) % count + sprite as f32) as i32
     }
 }
 

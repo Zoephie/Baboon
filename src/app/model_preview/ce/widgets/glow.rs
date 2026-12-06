@@ -90,6 +90,13 @@ pub(crate) struct CeGlow {
     distance_source: Option<usize>,
     distance: [f32; 2],
     distance_multiplier: [f32; 2],
+    /// When set, `glow_normal_particle_new` (HCEX 0x8380C4C8) skips the
+    /// random size, so a normal particle's size stays 0 (a texel to a pixel):
+    /// no `glow_*` function reads the tag's `size attachment multiplier`.
+    /// Nor does any read `scale color 0`/`scale color 1`;
+    /// `glow_normal_particle_update_color` (0x8380B8A8) lerps the color
+    /// bounds by the output instead. Both are the game's, so neither is read
+    /// here.
     size_source: Option<usize>,
     size: [f32; 2],
     color_source: Option<usize>,
