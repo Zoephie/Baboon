@@ -649,7 +649,7 @@ impl Gen3ScreenEffectAt {
     /// no node at `position` in object 0's space, its one event begun at 0
     /// and running on: the harness's blur scene (`frame_cost_blur_space`),
     /// which no object of the kits plays at rest.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn blurring_at(reader: &TagReader, path: &str, position: [f32; 3]) -> Option<Self> {
         let tag = reader.load(path, "area_screen_effect", *b"sefc").ok()?;
         let mut definitions = read_definitions(reader, tag.root());
