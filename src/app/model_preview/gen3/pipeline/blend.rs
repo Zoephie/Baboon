@@ -57,6 +57,20 @@ pub(super) fn after_camo_state() -> PassState {
     PassState::new().enable(glow::BLEND).depth_mask(false)
 }
 
+/// What the blended transparents hand the shield, the late sprites, the bloom
+/// and the composite: the add equation, every channel written, blended, depth
+/// not written, and the model's own geometry bound. A part's blend can leave
+/// a channel masked (Reach's additive parts keep the alpha), which nothing
+/// after the transparents sets again.
+pub(super) fn after_transparents_state(vertex_array: glow::NativeVertexArray) -> PassState {
+    PassState::new()
+        .blend_equation(glow::FUNC_ADD)
+        .color_mask([true, true, true, true])
+        .enable(glow::BLEND)
+        .depth_mask(false)
+        .bind_vertex_array(vertex_array)
+}
+
 /// `c_object_renderer::render_albedo` and its like: `_cull_mode_cw` throughout.
 /// Tags lean on it, storing some faces twice with opposite winding, and with
 /// both drawn the back one takes the depth tie and its lighting with it.

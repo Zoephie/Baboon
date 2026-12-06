@@ -5,8 +5,8 @@ use super::super::super::{
     DEPTH_UNITS, ModelGpuFrame, RenderCore, RenderModelPreviewBatch, functions,
 };
 use super::blend::{
-    DECAL_DEPTH_BIAS, DECAL_SLOPE_BIAS, after_camo_state, blended_material_state, camo_state,
-    gen3_set_blend, gen3_set_cull,
+    DECAL_DEPTH_BIAS, DECAL_SLOPE_BIAS, after_camo_state, after_transparents_state,
+    blended_material_state, camo_state, gen3_set_blend, gen3_set_cull,
 };
 use super::sort::batch_distance;
 use super::targets::Gen3Targets;
@@ -1141,6 +1141,7 @@ impl Gen3State {
                     gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
                 }
             }
+            after_transparents_state(core.slots[slot].vertex_array).apply(gl);
             camo_light
         }
     }
