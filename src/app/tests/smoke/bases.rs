@@ -204,6 +204,7 @@ pub(in crate::app::tests) fn seed_port_conversion(h: &mut Harness) {
 
 /// A Halo CE character's worth of field losses into Halo 3, for the
 /// Field Losses app shot: many tags, each with a different count.
+#[cfg(all(test, any(target_os = "macos", windows)))]
 pub(in crate::app::tests) fn many_field_losses() -> Vec<crate::app::import::FieldLoss> {
     use crate::app::import::{FieldLoss, LostField};
     let tag = |path: &str, fields: &[(&str, &str)]| FieldLoss {

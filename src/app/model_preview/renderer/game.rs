@@ -45,7 +45,7 @@ pub(in crate::app::model_preview) trait GameRender {
 
     /// Each simulation the game keeps for `slot` while it holds its `uploads`th
     /// model, by name: what the G-sim gate reads.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     fn each_simulation(
         &self,
         _slot: usize,
@@ -68,7 +68,7 @@ pub(super) struct GameRenders {
 
 impl GameRenders {
     /// Each game's own simulations for `slot`.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(super) fn each_simulation(
         &self,
         slot: usize,

@@ -282,7 +282,7 @@ pub(in crate::app::model_preview) trait Gen3Game {
 
     /// Each simulation the game keeps for `slot` while it holds its
     /// `uploads`th model, by name.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     fn each_simulation(
         &self,
         _slot: usize,
@@ -383,7 +383,7 @@ impl<G: Gen3Game> GameRender for Gen3Pipeline<G> {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     fn each_simulation(
         &self,
         slot: usize,

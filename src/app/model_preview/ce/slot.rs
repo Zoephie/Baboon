@@ -28,7 +28,7 @@ pub(in crate::app::model_preview) struct CeSimulations {
 
 impl CeSimulations {
     /// Each simulation by name, for the G-sim gate.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(in crate::app::model_preview) fn each(
         &self,
         visit: &mut dyn FnMut(&str, &dyn std::fmt::Debug),

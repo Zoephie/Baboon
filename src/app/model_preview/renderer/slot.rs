@@ -156,7 +156,7 @@ pub(in crate::app::model_preview) struct SlotSimulations {
 impl SlotSimulations {
     /// Each simulation by name, for the G-sim gate. Taken apart whole, so one
     /// added without a name here does not compile.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(super) fn each(&self, mut visit: impl FnMut(&str, &dyn std::fmt::Debug)) {
         let Self {
             particles,
@@ -764,7 +764,7 @@ impl<K: std::hash::Hash + Eq + Clone, A> TexturePool<K, A> {
     }
 
     /// How many textures it holds.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(in crate::app::model_preview) fn len(&self) -> usize {
         self.entries.len()
     }

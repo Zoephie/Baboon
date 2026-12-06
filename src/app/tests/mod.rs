@@ -3,8 +3,11 @@
 //! [`Baboon::run_frame`] headless.
 
 use super::*;
+#[cfg(any(target_os = "macos", windows))]
 use crate::app::tests::port_tags::converting;
+#[cfg(any(target_os = "macos", windows))]
 use crate::app::tests::git_review::set_git_review_loading;
+#[cfg(any(target_os = "macos", windows))]
 use crate::app::tests::git_review::staged_git_review;
 use crate::app::tests::typed_edits::painted_at;
 use crate::app::tests::tabs::three_tabs;
@@ -56,8 +59,10 @@ mod harness;
 use harness::*;
 mod perf;
 mod smoke;
+#[cfg(any(target_os = "macos", windows))]
+use smoke::bases::many_field_losses;
 use smoke::bases::{
-    SCENARIO, STRING_TAG, active_id, loose_kit, loose_path, many_field_losses, memory_kit,
+    SCENARIO, STRING_TAG, active_id, loose_kit, loose_path, memory_kit,
     pane_kit, seed_port_conversion, seed_port_review, string_kit, temp_dir,
 };
 mod widgets;

@@ -301,7 +301,7 @@ impl ReadFiles {
     }
 
     /// Whether any file read ends in `.extension`.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(crate) fn contains_extension(&self, extension: &str) -> bool {
         let suffix = format!(".{extension}");
         self.read.lock().is_ok_and(|read| read.keys().any(|key| key.ends_with(&suffix)))

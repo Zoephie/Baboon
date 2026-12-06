@@ -60,7 +60,7 @@ impl<G: Dx9Game> GameRender for Dx9Pipeline<G> {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     fn each_simulation(
         &self,
         slot: usize,

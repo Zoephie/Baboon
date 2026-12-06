@@ -225,7 +225,7 @@ pub(super) struct ModelGlRenderer {
 impl ModelGlRenderer {
     /// The core, for a test that sets what the context can do and reads
     /// what a frame noted.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(super) fn core_mut(&mut self) -> &mut RenderCore {
         &mut self.core
     }
@@ -238,7 +238,7 @@ impl ModelGlRenderer {
     }
 
     /// The shared gen3 targets' normal texture, between frames.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(in crate::app::model_preview) fn gen3_targets_normal(&self) -> Option<glow::NativeTexture> {
         self.core
             .gen3_targets
@@ -316,7 +316,7 @@ impl ModelGlRenderer {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(super) fn for_each_simulation(
         &self,
         geometry_id: u64,

@@ -1,5 +1,7 @@
 use super::*;
+#[cfg(any(target_os = "macos", windows))]
 use crate::app::tests::shots::install_kit_subtree;
+#[cfg(any(target_os = "macos", windows))]
 use crate::app::tests::shots::open_model_page;
 use crate::app::tests::typed_edits::press_key;
 

@@ -189,7 +189,7 @@ impl Gen3Game for H3Game {
         unsafe { self.draw_picture_vision(cx, screen, copies) }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     fn each_simulation(
         &self,
         slot: usize,

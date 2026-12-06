@@ -468,7 +468,7 @@ impl Gen3Game for H4Game {
         true
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     fn each_simulation(
         &self,
         slot: usize,

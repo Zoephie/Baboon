@@ -142,7 +142,7 @@ pub(in crate::app::model_preview) fn note_once(notes: &mut Vec<String>, note: im
 impl RenderCore {
     /// Each simulation `geometry_id`'s slot keeps between frames, by name,
     /// for the refactor's G-sim gate.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(in crate::app::model_preview) fn for_each_simulation(
         &self,
         geometry_id: u64,

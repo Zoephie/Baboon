@@ -155,6 +155,7 @@ impl Harness {
 
     /// Draw in the dark theme when `dark`, else the light one, whatever the
     /// system's is: what a shot taken in both themes sets first.
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(super) fn with_theme(mut self, dark: bool) -> Self {
         self.app.model.prefs.follow_system_theme = false;
         self.app.model.prefs.dark_mode = dark;

@@ -1714,7 +1714,7 @@ impl AudioState {
     /// Under test, load a sound for `owner` paused `fraction` of the way
     /// through, with no output: its tab's preview when it has one, else a
     /// tone. For screenshots of the players.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(super) fn load_paused_for_shot(&mut self, owner: SoundOwner, fraction: f64) {
         let waveform = match self.previews.get(&owner).map(|preview| &preview.state) {
             Some(PreviewState::Ready(waveform)) => waveform.clone(),
