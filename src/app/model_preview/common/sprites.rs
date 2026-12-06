@@ -199,6 +199,61 @@ pub(in crate::app::model_preview) unsafe fn draw_sprite_quad(
     }
 }
 
+/// The mean of a quad's four corner colours: what it draws in where the
+/// driver gave no per-corner vertex array.
+pub(in crate::app::model_preview) fn mean_color(colors: &[[f32; 4]; 4]) -> [f32; 4] {
+    std::array::from_fn(|channel| colors.iter().map(|color| color[channel]).sum::<f32>() * 0.25)
+}
+
+/// A quad's corners, each a place and a map coordinate, taken to clip space
+/// by `clip`, each with its own colour: the per-corner sprite stream.
+fn colored_vertices(
+    corners: [[f32; 5]; 4],
+    colors: [[f32; 4]; 4],
+    clip: impl Fn([f32; 3]) -> [f32; 4],
+) -> [[f32; 10]; 4] {
+    std::array::from_fn(|at| {
+        let [x, y, z, u, v] = corners[at];
+        let [a, b, c, d] = clip([x, y, z]);
+        let [red, green, blue, alpha] = colors[at];
+        [a, b, c, d, u, v, red, green, blue, alpha]
+    })
+}
+
+/// [`draw_sprite_quad`] with a colour at each corner, which the quad blends
+/// between: Halo 2's contrails, whose vertex builder writes one per vertex.
+/// The sprite program's other draws keep their one colour; it is put back
+/// to them after.
+///
+/// # Safety
+///
+/// The context must be current on this thread, the sprite program in use
+/// with its buffer bound, as for [`draw_sprite_quad`].
+pub(in crate::app::model_preview) unsafe fn draw_sprite_quad_colored(
+    gl: &glow::Context,
+    flares: &SpriteGl,
+    camera: &ModelGpuCamera,
+    corners: [[f32; 5]; 4],
+    colors: [[f32; 4]; 4],
+) {
+    let Some(colored) = flares.colored_vertex_array else {
+        // SAFETY: as this fn's contract.
+        unsafe { draw_sprite_quad(gl, flares, camera, corners, mean_color(&colors)) };
+        return;
+    };
+    let vertices = colored_vertices(corners, colors, |place| clip_position(camera, place));
+    // SAFETY: as this fn's contract.
+    unsafe {
+        gl.bind_vertex_array(Some(colored));
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, slice_bytes(&vertices), glow::STREAM_DRAW);
+        gl.uniform_4_f32(flares.color.as_ref(), 1.0, 1.0, 1.0, 1.0);
+        gl.uniform_1_i32(flares.vertex_color.as_ref(), 1);
+        gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+        gl.uniform_1_i32(flares.vertex_color.as_ref(), 0);
+        gl.bind_vertex_array(Some(flares.vertex_array));
+    }
+}
+
 /// The sprites' simulations, stepped once a frame by whichever pass draws
 /// first; `advanced` says whether one has.
 pub(in crate::app::model_preview) fn advance_sprite_simulations(
@@ -538,6 +593,22 @@ mod layer_tests {
     /// A baked layer's number names the engine's option of that number;
     /// Halo 4's tracers and volumes hold it within pre-pass to post-pass
     /// (WP19b-18: the layer typed, not carried as 1, 2, 3).
+    /// Each corner of a per-corner quad carries its own colour after its
+    /// clip place and map coordinate, in the corners' order (WP15-a-S5-01).
+    #[test]
+    fn each_corner_carries_its_own_colour() {
+        use super::colored_vertices;
+        let corners = [[0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0, 1.0], [1.0, 1.0, 0.0, 1.0, 1.0]];
+        let colors = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.0]];
+        let vertices = colored_vertices(corners, colors, |[x, y, z]| [x, y, z, 1.0]);
+        for at in 0..4 {
+            assert_eq!(vertices[at][..4], [corners[at][0], corners[at][1], 0.0, 1.0]);
+            assert_eq!(vertices[at][4..6], corners[at][3..]);
+            assert_eq!(vertices[at][6..], colors[at]);
+        }
+        assert_eq!(super::mean_color(&colors), [0.5, 0.5, 0.0, 0.5]);
+    }
+
     #[test]
     fn a_baked_layer_number_names_its_option() {
         assert_eq!(numbered_sort_layer(0), GlobalSortLayer::Invalid);

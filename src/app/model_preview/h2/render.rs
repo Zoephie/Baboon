@@ -6,7 +6,7 @@ use eframe::glow::{self, HasContext as _};
 use super::super::cloth::ClothGame;
 use super::super::common::features::paths;
 use super::super::common::slots::GameSlots;
-use super::super::common::sprites::draw_sprite_quad;
+use super::super::common::sprites::{draw_sprite_quad, draw_sprite_quad_colored};
 use super::super::dx9::binds::Dx9Binds;
 use super::super::dx9::passes::Dx9Layer;
 use super::super::dx9::pipeline::Dx9Game;
@@ -216,10 +216,10 @@ impl Dx9Game for H2Game {
                 gen3_set_blend(gl, at.blend());
                 let colors = frame.change_colors_of_object(at.object);
                 h2.contrails.quads(index, at, view, &colors, quads);
-                // The sprite program takes one colour a quad: each corner's,
-                // as the vertex builder writes them, meet at their mean.
+                // Each corner in its own colour, as the vertex builder writes
+                // one per vertex: the ends fade and the states blend along it.
                 for quad in quads.iter() {
-                    draw_sprite_quad(gl, flares, camera, quad.corners, quad.mean_color());
+                    draw_sprite_quad_colored(gl, flares, camera, quad.corners, quad.colors);
                 }
             }
         }

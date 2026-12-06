@@ -452,12 +452,10 @@ pub(crate) struct H2ContrailQuad {
 }
 
 impl H2ContrailQuad {
-    /// One colour for the whole segment, for a quad drawn in one: the mean
-    /// of its corners'.
+    /// One colour for the whole segment: the mean of its corners'.
+    #[cfg(test)]
     pub(crate) fn mean_color(&self) -> [f32; 4] {
-        std::array::from_fn(|channel| {
-            self.colors.iter().map(|color| color[channel]).sum::<f32>() * 0.25
-        })
+        crate::app::model_preview::common::sprites::mean_color(&self.colors)
     }
 }
 
