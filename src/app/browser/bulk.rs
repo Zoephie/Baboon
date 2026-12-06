@@ -1093,25 +1093,34 @@ mod tests {
         destination: &Path,
         known: KnownEntries,
     ) -> Result<BulkOutcome, String> {
-        let (tx, rx) = mpsc::channel();
-        let responder = std::thread::spawn(move || {
-            while let Ok(message) = rx.recv() {
-                if let WorkerMessage::FolderMergeReview(request) = message {
-                    let choice = matches!(&request.kind, review::ReviewKind::Conflict { .. })
-                        .then_some(disk::Choice::KeepBoth);
-                    let _ = request.answer.send(answer.then_some(review::MergeAnswer {
-                        choice,
-                        apply_remaining: true,
-                    }));
-                }
-            }
+        let destination = (action != BulkAction::Delete).then_some(destination);
+        let (result, ()) = run_with(kit, paths, action, destination, known, move |rx| {
+            reviews(rx, |kind| {
+                let choice = matches!(kind, review::ReviewKind::Conflict { .. })
+                    .then_some(disk::Choice::KeepBoth);
+                answer.then_some(review::MergeAnswer { choice, apply_remaining: true })
+            });
         });
-        let req = BulkRequest {
+        result
+    }
+
+    /// Run a bulk `action` of `paths` in `kit` to `destination` (none for a
+    /// Delete), knowing `known`, as the worker would: every message it sends
+    /// goes to `respond` on a thread of its own, which answers any review.
+    /// Returns the run's result and what `respond` returned.
+    fn run_with<T: Send + 'static>(
+        kit: &LooseKit,
+        paths: &[(String, PathBuf)],
+        action: BulkAction,
+        destination: Option<&Path>,
+        known: KnownEntries,
+        respond: impl FnOnce(mpsc::Receiver<WorkerMessage>) -> T + Send + 'static,
+    ) -> (Result<BulkOutcome, String>, T) {
+        let (tx, rx) = mpsc::channel();
+        let responder = std::thread::spawn(move || respond(rx));
+        let request = BulkRequest {
             destination: None,
-            stamp: KitStamp {
-                kit: KitId(0),
-                generation: 0,
-            },
+            stamp: KitStamp { kit: KitId(0), generation: 0 },
             pane: "test".into(),
             keys: paths.iter().map(|(key, _)| key.clone()).collect(),
             action,
@@ -1119,14 +1128,27 @@ mod tests {
         let result = run_files(
             BulkJob { root: &kit.root.clone(), names: &kit.names(), game: Some(kit.game_id()), context: &context(kit), tx: &tx },
             paths,
-            (action != BulkAction::Delete).then_some(destination),
-            req,
+            destination,
+            request,
             known,
             Some(kit.index()),
-            None,        );
+            None,
+        );
         drop(tx);
-        responder.join().unwrap();
-        result
+        (result, responder.join().unwrap())
+    }
+
+    /// Answer each review `rx` brings with what `answer` makes of its kind,
+    /// until the run hangs up; other messages are dropped.
+    fn reviews(
+        rx: mpsc::Receiver<WorkerMessage>,
+        mut answer: impl FnMut(&review::ReviewKind) -> Option<review::MergeAnswer>,
+    ) {
+        while let Ok(message) = rx.recv() {
+            if let WorkerMessage::FolderMergeReview(request) = message {
+                let _ = request.answer.send(answer(&request.kind));
+            }
+        }
     }
     fn mixed_kit() -> LooseKit {
         let kit = LooseKit::new("bulk-mixed-files", "halo3_mcc");
@@ -1222,8 +1244,13 @@ mod tests {
     #[test]
     fn a_free_copy_repoints_only_its_own_tags_and_never_checks_the_kit() {
         let kit = mixed_kit();
-        let (tx, rx) = mpsc::channel();
-        let phases = std::thread::spawn(move || {
+        let paths = vec![
+            (kit.key("outside/uses_a.model"), kit.path("outside/uses_a.model")),
+            (kit.key("outside/uses_b.model"), kit.path("outside/uses_b.model")),
+            (kit.key("from/a.render_model"), kit.path("from/a.render_model")),
+        ];
+        let known = KnownEntries::scanned(kit.entries());
+        let (outcome, phases) = run_with(&kit, &paths, BulkAction::Copy, Some(&kit.path("dest")), known, |rx| {
             let mut phases = Vec::new();
             while let Ok(message) = rx.recv() {
                 match message {
@@ -1238,29 +1265,7 @@ mod tests {
             }
             phases
         });
-        let paths = vec![
-            (kit.key("outside/uses_a.model"), kit.path("outside/uses_a.model")),
-            (kit.key("outside/uses_b.model"), kit.path("outside/uses_b.model")),
-            (kit.key("from/a.render_model"), kit.path("from/a.render_model")),
-        ];
-        let request = BulkRequest {
-            destination: None,
-            stamp: KitStamp { kit: KitId(0), generation: 0 },
-            pane: "test".into(),
-            keys: paths.iter().map(|(key, _)| key.clone()).collect(),
-            action: BulkAction::Copy,
-        };
-        let outcome = run_files(
-            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: Some(kit.game_id()), context: &context(&kit), tx: &tx },
-            &paths,
-            Some(&kit.path("dest")),
-            request,
-            KnownEntries::scanned(kit.entries()),
-            Some(kit.index()),
-            None,        )
-        .unwrap();
-        drop(tx);
-        let phases = phases.join().unwrap();
+        let outcome = outcome.unwrap();
         assert!(
             !phases.iter().any(|phase| phase == "review" || phase.contains("index") || phase.contains("Verifying")),
             "{phases:?}"
@@ -1380,65 +1385,43 @@ mod tests {
                 kit.path("from/group"),
             ),
         ];
-        let (tx, rx) = mpsc::channel();
-        let responder = std::thread::spawn(move || {
+        let known = KnownEntries::scanned(kit.entries());
+        let (result, seen) = run_with(&kit, &paths, BulkAction::Delete, None, known, |rx| {
             let mut seen = None;
-            while let Ok(message) = rx.recv() {
-                if let WorkerMessage::FolderMergeReview(request) = message {
-                    if let review::ReviewKind::Delete {
-                        selected,
-                        referrers,
-                        tags,
-                        files,
-                        folders,
-                        ..
-                    } = &request.kind
-                    {
-                        let selected: Vec<_> = selected
-                            .iter()
-                            .map(|(path, icon)| {
-                                (
-                                    path.replace('\\', "/"),
-                                    matches!(
-                                        icon,
-                                        crate::app::ui_kit::review_rows::RowIcon::Folder
-                                    ),
-                                )
-                            })
-                            .collect();
-                        let referrers: Vec<_> = referrers
-                            .iter()
-                            .map(|(path, _)| path.replace('\\', "/"))
-                            .collect();
-                        seen = Some((selected, referrers, *tags, *files, *folders));
-                    }
-                    let _ = request.answer.send(None);
+            reviews(rx, |kind| {
+                if let review::ReviewKind::Delete {
+                    selected,
+                    referrers,
+                    tags,
+                    files,
+                    folders,
+                    ..
+                } = kind
+                {
+                    let selected: Vec<_> = selected
+                        .iter()
+                        .map(|(path, icon)| {
+                            (
+                                path.replace('\\', "/"),
+                                matches!(
+                                    icon,
+                                    crate::app::ui_kit::review_rows::RowIcon::Folder
+                                ),
+                            )
+                        })
+                        .collect();
+                    let referrers: Vec<_> = referrers
+                        .iter()
+                        .map(|(path, _)| path.replace('\\', "/"))
+                        .collect();
+                    seen = Some((selected, referrers, *tags, *files, *folders));
                 }
-            }
+                None
+            });
             seen
         });
-        let req = BulkRequest {
-            destination: None,
-            stamp: KitStamp {
-                kit: KitId(0),
-                generation: 0,
-            },
-            pane: "test".into(),
-            keys: paths.iter().map(|(key, _)| key.clone()).collect(),
-            action: BulkAction::Delete,
-        };
-        let result = run_files(
-            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: Some(kit.game_id()), context: &context(&kit), tx: &tx },
-            &paths,
-            None,
-            req,
-            KnownEntries::scanned(kit.entries()),
-            Some(kit.index()),
-            None,        );
-        drop(tx);
         assert!(result.is_err(), "cancelling the review deletes nothing");
-        let (selected, referrers, tags, files, folders) =
-            responder.join().unwrap().expect("a delete review");
+        let (selected, referrers, tags, files, folders) = seen.expect("a delete review");
         assert_eq!(
             selected,
             vec![
@@ -1469,64 +1452,42 @@ mod tests {
                 kit.path("from/group"),
             ),
         ];
-        let (tx, rx) = mpsc::channel();
-        let responder = std::thread::spawn(move || {
+        let known = KnownEntries::scanned(kit.entries());
+        let (result, seen) = run_with(&kit, &paths, BulkAction::Move, Some(&kit.path("dest")), known, |rx| {
             let mut seen = None;
-            while let Ok(message) = rx.recv() {
-                if let WorkerMessage::FolderMergeReview(request) = message {
-                    if let review::ReviewKind::Move {
-                        selected,
-                        referrers,
-                        destination,
-                        conflicts,
-                        ..
-                    } = &request.kind
-                    {
-                        let selected: Vec<_> = selected
-                            .iter()
-                            .map(|(path, icon)| {
-                                (
-                                    path.replace('\\', "/"),
-                                    matches!(
-                                        icon,
-                                        crate::app::ui_kit::review_rows::RowIcon::Folder
-                                    ),
-                                )
-                            })
-                            .collect();
-                        let referrers: Vec<_> = referrers
-                            .iter()
-                            .map(|(path, _)| path.replace('\\', "/"))
-                            .collect();
-                        seen = Some((selected, referrers, destination.clone(), *conflicts));
-                    }
-                    let _ = request.answer.send(None);
+            reviews(rx, |kind| {
+                if let review::ReviewKind::Move {
+                    selected,
+                    referrers,
+                    destination,
+                    conflicts,
+                    ..
+                } = kind
+                {
+                    let selected: Vec<_> = selected
+                        .iter()
+                        .map(|(path, icon)| {
+                            (
+                                path.replace('\\', "/"),
+                                matches!(
+                                    icon,
+                                    crate::app::ui_kit::review_rows::RowIcon::Folder
+                                ),
+                            )
+                        })
+                        .collect();
+                    let referrers: Vec<_> = referrers
+                        .iter()
+                        .map(|(path, _)| path.replace('\\', "/"))
+                        .collect();
+                    seen = Some((selected, referrers, destination.clone(), *conflicts));
                 }
-            }
+                None
+            });
             seen
         });
-        let req = BulkRequest {
-            destination: None,
-            stamp: KitStamp {
-                kit: KitId(0),
-                generation: 0,
-            },
-            pane: "test".into(),
-            keys: paths.iter().map(|(key, _)| key.clone()).collect(),
-            action: BulkAction::Move,
-        };
-        let result = run_files(
-            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: Some(kit.game_id()), context: &context(&kit), tx: &tx },
-            &paths,
-            Some(&kit.path("dest")),
-            req,
-            KnownEntries::scanned(kit.entries()),
-            Some(kit.index()),
-            None,        );
-        drop(tx);
         assert!(result.is_err(), "cancelling the review moves nothing");
-        let (selected, referrers, destination, conflicts) =
-            responder.join().unwrap().expect("a move review");
+        let (selected, referrers, destination, conflicts) = seen.expect("a move review");
         assert_eq!(
             selected,
             vec![
@@ -1736,53 +1697,24 @@ mod tests {
             .map(|folder| (folder_pane_key(Path::new(folder)), kit.path(folder)))
             .collect();
         paths.extend(tags.iter().map(|tag| (kit.key(tag), kit.path(tag))));
-        let (tx, rx) = mpsc::channel();
-        let responder = std::thread::spawn(move || {
+        let action = if destination.is_some() { BulkAction::Move } else { BulkAction::Delete };
+        let destination = destination.map(|folder| kit.path(folder));
+        let known = KnownEntries::scanned(kit.entries());
+        let (result, seen) = run_with(kit, &paths, action, destination.as_deref(), known, move |rx| {
             let mut seen = None;
-            while let Ok(message) = rx.recv() {
-                if let WorkerMessage::FolderMergeReview(request) = message {
-                    match &request.kind {
-                        review::ReviewKind::Move { scripts, .. }
-                        | review::ReviewKind::Delete { scripts, .. } => {
-                            seen = Some(scripts.clone());
-                        }
-                        _ => {}
+            reviews(rx, |kind| {
+                match kind {
+                    review::ReviewKind::Move { scripts, .. }
+                    | review::ReviewKind::Delete { scripts, .. } => {
+                        seen = Some(scripts.clone());
                     }
-                    let _ = request.answer.send(go.then_some(review::MergeAnswer {
-                        choice: None,
-                        apply_remaining: false,
-                    }));
+                    _ => {}
                 }
-            }
+                go.then_some(review::MergeAnswer { choice: None, apply_remaining: false })
+            });
             seen
         });
-        let req = BulkRequest {
-            destination: None,
-            stamp: KitStamp {
-                kit: KitId(0),
-                generation: 0,
-            },
-            pane: "test".into(),
-            keys: paths.iter().map(|(key, _)| key.clone()).collect(),
-            action: if destination.is_some() {
-                BulkAction::Move
-            } else {
-                BulkAction::Delete
-            },
-        };
-        let result = run_files(
-            BulkJob { root: &kit.root.clone(), names: &kit.names(), game: Some(kit.game_id()), context: &context(kit), tx: &tx },
-            &paths,
-            destination.map(|folder| kit.path(folder)).as_deref(),
-            req,
-            KnownEntries::scanned(kit.entries()),
-            Some(kit.index()),
-            None,        );
-        drop(tx);
-        (
-            result.map(|outcome| outcome.done),
-            responder.join().unwrap(),
-        )
+        (result.map(|outcome| outcome.done), seen)
     }
 
     #[test]
