@@ -5,19 +5,19 @@ use crate::core::document::ops::{BlockOpKind, ModelVariantOp};
 use crate::app::ui_kit::button_icons::{
     ButtonIcon, close_menu, icon_button, icon_text_button, icon_text_dropdown_button,
 };
-use crate::app::ui_kit::style::{ICON_BUTTON_SIZE, subtle_dark, text_dark};
+use crate::app::ui_kit::style::{ICON_BUTTON_SIZE, text_dark};
 use super::rows::{CardRows, name_cell, name_column_width};
 use super::super::{
     BlockConfirm, FieldEditContext, ModelPreviewData, ModelPreviewState, ModelRegionSelection,
     ActiveVariant, ModelVariantPreview, combo_scroll_next_index, default_permutation, detect_active_variant,
     is_model_physics_overlay_region, normalized_new_variant_name,
-    picker_button, picker_popup_width, picker_results, picker_search_field,
     reset_model_preview_selection, selected_variant_regions,
 };
+use crate::app::editor::{PickerButton, PickerSearch, searchable_picker};
 use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use crate::app::ui_kit::wheel::dropdown_wheel_step;
 use eframe::egui;
-use eframe::egui::{RichText, Ui};
+use eframe::egui::Ui;
 
 /// The names of the weapons the preview was read holding: their regions
 /// are named `"{weapon}: {region}"`, and show in the Weapons card.
@@ -150,58 +150,41 @@ pub(in crate::app::model_preview) fn draw_permutation_picker(
     width: f32,
 ) -> (Option<String>, Option<usize>) {
     let popup_id = ui.make_persistent_id(("model_preview_permutation", salt));
-    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    let response = picker_button(
+    let picked = searchable_picker(
         ui,
-        popup_id,
-        selected,
-        Some(permutations.len()),
-        width,
-        text_dark(),
-        !permutations.is_empty(),
+        PickerButton {
+            popup_id,
+            label: selected,
+            count: Some(permutations.len()),
+            width,
+            foreground: text_dark(),
+            enabled: !permutations.is_empty(),
+        },
+        PickerSearch {
+            salt: "entry_search",
+            hint: "search permutations…",
+            max_height: 300.0,
+            empty: "No permutations match.",
+            clear_on_open: false,
+        },
+        |ui, rows| {
+            let mut choice = None;
+            let mut shown = 0;
+            for permutation in permutations {
+                if !rows.matches(permutation) {
+                    continue;
+                }
+                shown += 1;
+                let current = permutation == selected;
+                let row = ui.selectable_label(current, permutation);
+                if rows.pick(ui, &row, current) {
+                    choice = Some(permutation.clone());
+                }
+            }
+            (choice, shown)
+        },
     );
-    let just_opened = response.clicked() && !open;
-    if response.clicked() {
-        egui::Popup::toggle_id(ui.ctx(), popup_id);
-    }
-    let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    let mut choice = None;
-    egui::Popup::from_response(&response)
-        .id(popup_id)
-        .open_memory(None)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            picker_popup_width(ui, &response);
-            let filter_id = popup_id.with("entry_search");
-            let mut filter = ui
-                .data(|data| data.get_temp::<String>(filter_id))
-                .unwrap_or_default();
-            let changed = picker_search_field(ui, &mut filter, "search permutations…", just_opened);
-            ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-            ui.separator();
-            let query = filter.trim().to_lowercase();
-            picker_results(ui, 300.0, changed, |ui| {
-                let mut shown = 0;
-                for permutation in permutations {
-                    if !query.is_empty() && !permutation.to_lowercase().contains(&query) {
-                        continue;
-                    }
-                    shown += 1;
-                    let current = permutation == selected;
-                    let row = ui.selectable_label(current, permutation);
-                    if just_opened && query.is_empty() && current {
-                        row.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if row.clicked() {
-                        choice = Some(permutation.clone());
-                        egui::Popup::close_id(ui.ctx(), popup_id);
-                    }
-                }
-                if shown == 0 {
-                    ui.label(RichText::new("No permutations match.").color(subtle_dark()));
-                }
-            });
-        });
+    let (choice, response, popup_open) = (picked.choice, picked.response, picked.popup_open);
     let current = permutations.iter().position(|permutation| permutation == selected).unwrap_or(0);
     let wheeled = dropdown_wheel_step(ui, &response, popup_open, |delta| {
         combo_scroll_next_index(current, permutations.len(), delta)
@@ -219,67 +202,49 @@ fn draw_variant_picker(
     width: f32,
 ) -> (Option<Option<usize>>, Option<Option<usize>>) {
     let popup_id = ui.make_persistent_id(("model_preview_variant", source_key));
-    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    let response = picker_button(
+    let picked = searchable_picker(
         ui,
-        popup_id,
-        selected_label,
-        Some(variants.len()),
-        width,
-        text_dark(),
-        true,
+        PickerButton {
+            popup_id,
+            label: selected_label,
+            count: Some(variants.len()),
+            width,
+            foreground: text_dark(),
+            enabled: true,
+        },
+        PickerSearch {
+            salt: "entry_search",
+            hint: "search variants…",
+            max_height: 300.0,
+            empty: "No variants match.",
+            clear_on_open: false,
+        },
+        |ui, rows| {
+            let mut choice = None;
+            let mut shown = 0;
+            if rows.matches_lower("<none>") {
+                shown += 1;
+                // The reset row sits at the top, so it never needs scrolling to.
+                let row = ui.selectable_label(selected.is_none(), "<None>");
+                if rows.pick(ui, &row, false) {
+                    choice = Some(None);
+                }
+            }
+            for (index, variant) in variants.iter().enumerate() {
+                let label = format!("{index}. {}", variant.name);
+                if !rows.matches(&label) {
+                    continue;
+                }
+                shown += 1;
+                let row = ui.selectable_label(selected == Some(index), label);
+                if rows.pick(ui, &row, selected == Some(index)) {
+                    choice = Some(Some(index));
+                }
+            }
+            (choice, shown)
+        },
     );
-    let just_opened = response.clicked() && !open;
-    if response.clicked() {
-        egui::Popup::toggle_id(ui.ctx(), popup_id);
-    }
-    let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    let mut choice = None;
-    // Open while its id is open in memory, as the button above toggles it;
-    // left alone, a popup built from a response is always open.
-    egui::Popup::from_response(&response)
-        .id(popup_id)
-        .open_memory(None)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            picker_popup_width(ui, &response);
-            let filter_id = popup_id.with("entry_search");
-            let mut filter = ui
-                .data(|data| data.get_temp::<String>(filter_id))
-                .unwrap_or_default();
-            let changed = picker_search_field(ui, &mut filter, "search variants…", just_opened);
-            ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-            ui.separator();
-            let query = filter.trim().to_lowercase();
-            picker_results(ui, 300.0, changed, |ui| {
-                let mut shown = 0;
-                if query.is_empty() || "<none>".contains(&query) {
-                    shown += 1;
-                    if ui.selectable_label(selected.is_none(), "<None>").clicked() {
-                        choice = Some(None);
-                        egui::Popup::close_id(ui.ctx(), popup_id);
-                    }
-                }
-                for (index, variant) in variants.iter().enumerate() {
-                    let label = format!("{index}. {}", variant.name);
-                    if !query.is_empty() && !label.to_lowercase().contains(&query) {
-                        continue;
-                    }
-                    shown += 1;
-                    let row = ui.selectable_label(selected == Some(index), label);
-                    if just_opened && query.is_empty() && selected == Some(index) {
-                        row.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if row.clicked() {
-                        choice = Some(Some(index));
-                        egui::Popup::close_id(ui.ctx(), popup_id);
-                    }
-                }
-                if shown == 0 {
-                    ui.label(RichText::new("No variants match.").color(subtle_dark()));
-                }
-            });
-        });
+    let (choice, response, popup_open) = (picked.choice, picked.response, picked.popup_open);
     // Entry 0 is "no variant", so variant i sits at i + 1.
     let current = selected.map_or(0, |index| index + 1);
     let wheeled = dropdown_wheel_step(ui, &response, popup_open, |delta| {
