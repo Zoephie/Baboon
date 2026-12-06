@@ -166,12 +166,9 @@ fn folder_source_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::source::test_support::temp_dir;
     use crate::core::test_kits::unique_temp_dir;
     use std::fs;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        crate::core::test_kits::unique_temp_path(name)
-    }
 
     #[test]
     fn the_shallowest_tags_folder_is_found_whatever_the_listing_order() {

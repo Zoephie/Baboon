@@ -1152,6 +1152,8 @@ mod loading;
 mod tree;
 pub(crate) mod reads;
 pub(crate) mod watch;
+#[cfg(test)]
+mod test_support;
 
 pub(crate) use editing_kit::*;
 #[cfg(test)]
