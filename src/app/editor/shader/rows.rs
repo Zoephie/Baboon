@@ -442,6 +442,11 @@ pub(in crate::app) struct TemplateElement<'a> {
 impl TemplateElement<'_> {
     /// The template's raw short for `field`, when its `bitmap flags` has
     /// `flag_bit`: a value the template claims.
+    /// The template's raw short for `sampler`'s field, when it claims it.
+    pub(in crate::app) fn claimed_sampler(&self, sampler: &BitmapSamplerOverride) -> Option<i16> {
+        self.claimed(sampler.flag_bit, sampler.field)
+    }
+
     fn claimed(&self, flag_bit: i16, field: &str) -> Option<i16> {
         if self.flags & flag_bit == 0 {
             return None;

@@ -424,7 +424,18 @@ pub(super) fn merge_template_rows(
         let part = row.part;
         let sampler = part.and_then(bitmap_sampler_override);
         let output = part.and_then(animated_output);
-        if let (Some(sampler), Some(value)) = (sampler, value.as_deref().and_then(|value| value.parse::<i16>().ok())) {
+        // The template's own short for the part, read from its element: the y
+        // mode for an x row that shows it (as tool fills it, above).
+        let sampler_value = sampler.and_then(|sampler| {
+            let read = match part {
+                Some(LockedPart::AddressModeX) if template_y_wrap.is_some() => {
+                    bitmap_sampler_override(LockedPart::AddressModeY)?
+                }
+                _ => sampler,
+            };
+            cx.template.element(name)?.claimed_sampler(read)
+        });
+        if let (Some(sampler), Some(value)) = (sampler, sampler_value) {
             let own_flags = cx.own.map(|own| own.bitmap_flags).unwrap_or(0);
             row.edit = Some(ShaderRowEdit {
                 path: format!("create:{}", row.label),
