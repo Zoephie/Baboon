@@ -43,22 +43,53 @@ pub(crate) fn h4_shadow_caster(object: &TagFile) -> Option<H4ShadowCaster> {
     let mode = holder
         .read_enum_option("lightmap shadow mode")
         .unwrap_or_default();
-    shadow_type(&mode, object.group().tag.to_be_bytes())
-        .filter(|kind| matches!(kind, 2..=4))
-        .map(|kind| H4ShadowCaster { hires: kind == 4 })
+    let kind = shadow_type(&mode, object.group().tag.to_be_bytes());
+    kind.has_lightmap().then_some(H4ShadowCaster {
+        hires: kind == ShadowType::LightmapBlob,
+    })
 }
 
-/// The shadow type by `lightmap shadow mode` and object group.
-fn shadow_type(mode: &str, group: [u8; 4]) -> Option<u8> {
+/// `RenderObjectGetShadowTypeFromObjectDefinition`'s result (H4 X360 debug
+/// 0x8361d9a8): which of the dynamic and lightmap shadows an object casts.
+/// [`Self::LightmapBlob`] (type 4) is the one `CalculateShadowMode` gives
+/// its own high-resolution map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShadowType {
+    None = 0,
+    Dynamic = 1,
+    DynamicAndLightmap = 2,
+    /// No `lightmap shadow mode` gives it with no cinematic or object flags.
+    #[cfg_attr(not(test), expect(dead_code, reason = "named for has_lightmap; no mode the preview reads gives it"))]
+    Lightmap = 3,
+    LightmapBlob = 4,
+}
+
+impl ShadowType {
+    /// Types 2, 3 and 4: the third-person (lightmap) shadow.
+    fn has_lightmap(self) -> bool {
+        matches!(self, Self::DynamicAndLightmap | Self::Lightmap | Self::LightmapBlob)
+    }
+
+    /// Types 1 and 2: the dynamic shadow.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the preview draws no dynamic shadow; kept beside has_lightmap as 0x8361d9a8's callers read it"))]
+    fn has_dynamic(self) -> bool {
+        matches!(self, Self::Dynamic | Self::DynamicAndLightmap)
+    }
+}
+
+/// The shadow type by `lightmap shadow mode` and object group, with no
+/// cinematic and no object flags (the mapping 0x8361d9a8 makes). No mode
+/// gives type 3.
+fn shadow_type(mode: &str, group: [u8; 4]) -> ShadowType {
     match mode {
         "default" => match &group {
-            b"bipd" | b"vehi" => Some(2),
-            b"weap" | b"bloc" => Some(4),
-            b"mach" => Some(1),
-            _ => None,
+            b"bipd" | b"vehi" => ShadowType::DynamicAndLightmap,
+            b"weap" | b"bloc" => ShadowType::LightmapBlob,
+            b"mach" => ShadowType::Dynamic,
+            _ => ShadowType::None,
         },
-        "always" | "blur" => (!matches!(&group, b"eqip" | b"proj" | b"ssce")).then_some(2),
-        _ => None,
+        "always" | "blur" if !matches!(&group, b"eqip" | b"proj" | b"ssce") => ShadowType::DynamicAndLightmap,
+        _ => ShadowType::None,
     }
 }
 
@@ -154,21 +185,26 @@ mod tests {
 
     #[test]
     fn bipeds_vehicles_weapons_and_crates_cast_by_default() {
-        assert_eq!(shadow_type("default", *b"bipd"), Some(2));
+        assert_eq!(shadow_type("default", *b"bipd"), ShadowType::DynamicAndLightmap);
         assert_eq!(
             shadow_type("default", *b"weap"),
-            Some(4),
+            ShadowType::LightmapBlob,
             "weapons and crates take the high resolution map"
         );
         assert_eq!(
             shadow_type("default", *b"mach"),
-            Some(1),
+            ShadowType::Dynamic,
             "a machine's shadow is dynamic, not this one"
         );
-        assert_eq!(shadow_type("default", *b"scen"), None);
-        assert_eq!(shadow_type("always", *b"scen"), Some(2));
-        assert_eq!(shadow_type("always", *b"eqip"), None);
-        assert_eq!(shadow_type("never", *b"bipd"), None);
+        assert!(!ShadowType::Dynamic.has_lightmap() && ShadowType::Dynamic.has_dynamic());
+        assert!(ShadowType::DynamicAndLightmap.has_lightmap() && ShadowType::DynamicAndLightmap.has_dynamic());
+        assert!(ShadowType::Lightmap.has_lightmap() && !ShadowType::Lightmap.has_dynamic());
+        assert!(ShadowType::LightmapBlob.has_lightmap() && !ShadowType::LightmapBlob.has_dynamic());
+        assert!(!ShadowType::None.has_lightmap() && !ShadowType::None.has_dynamic());
+        assert_eq!(shadow_type("default", *b"scen"), ShadowType::None);
+        assert_eq!(shadow_type("always", *b"scen"), ShadowType::DynamicAndLightmap);
+        assert_eq!(shadow_type("always", *b"eqip"), ShadowType::None);
+        assert_eq!(shadow_type("never", *b"bipd"), ShadowType::None);
     }
 
     /// The sphere sits in the box: its top on the light plane at clip depth
