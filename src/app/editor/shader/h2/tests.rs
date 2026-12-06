@@ -4,9 +4,10 @@ use crate::app::editor::{
     h2_constant_color_function_data, h2_constant_scalar_function_data, h2_tag_function,
     halo2_function_bytes_from_struct,
 };
-use crate::core::document::apply::{
-    apply_field_edit, apply_one_block_op, apply_one_h2_shader_param_op,
-    replace_halo2_function_byte_block,
+use crate::core::document::apply::{apply_field_edit, apply_one_block_op, apply_one_h2_shader_param_op};
+use crate::core::document::h2_test_support::{
+    assert_h2_write_atomic_verifies, h2_classic_shader_tag, h2_shader_with_animation, seed_halo2_function_byte_block,
+    seed_halo2_raw_function_byte_block,
 };
 
 fn h2_template_parameter_rows(
@@ -342,7 +343,7 @@ fn halo2_function_byte_block_replacement_roundtrips_bytes() {
     .unwrap();
     let bytes = h2_constant_scalar_function_data(-0.25, None);
 
-    seed_halo2_function_byte_block_for_test(
+    seed_halo2_function_byte_block(
         &mut tag,
         "parameters[0]/animation properties[0]/function/data",
         &bytes,
@@ -383,7 +384,7 @@ fn classic_halo2_shader_model_exposes_byte_block_function_row() {
     )
     .unwrap();
     let bytes = h2_constant_scalar_function_data(0.75, None);
-    seed_halo2_function_byte_block_for_test(
+    seed_halo2_function_byte_block(
         &mut tag,
         "parameters[0]/animation properties[0]/function/data",
         &bytes,
@@ -736,8 +737,6 @@ fn h2_runtime_property_rows_are_read_only() {
 #[test]
 fn h2_unused_parameter_preserves_its_value_until_explicitly_cleared() {
     let mut shader = h2_classic_shader_tag();
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
     for (index, name) in ["keep_me", "unused_value"].iter().enumerate() {
         apply_one_block_op(
             &mut shader,
@@ -756,23 +755,7 @@ fn h2_unused_parameter_preserves_its_value_until_explicitly_cleared() {
         )
         .unwrap();
     }
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories[0]/parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/name", "keep_me").unwrap();
+    let template = h2_template("", &[("keep_me", &[])]);
     let unused = h2_unused_parameters(shader.root(), template.root(), &TagNameIndex::default());
     assert_eq!(unused.len(), 1);
     assert_eq!(unused[0].rows[0].label, "unused_value");
@@ -855,41 +838,10 @@ fn h2ek_shader_template_rows_drive_visible_parameters() {
     apply_field_edit(&mut shader, "parameters[0]/name", "self_illum_color").unwrap();
     apply_field_edit(&mut shader, "parameters[0]/type", "2").unwrap();
 
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/name", "transparent").unwrap();
-    for index in 0..2 {
-        apply_one_block_op(
-            &mut template,
-            &BlockOp {
-                path: "categories[0]/parameters".to_owned(),
-                kind: BlockOpKind::Add,
-            },
-        )
-        .unwrap();
-        let parameter_path = format!("categories[0]/parameters[{index}]");
-        let name = if index == 0 {
-            "noise_map1"
-        } else {
-            "plasma_mask"
-        };
-        apply_field_edit(&mut template, &format!("{parameter_path}/name"), name).unwrap();
-        apply_field_edit(&mut template, &format!("{parameter_path}/type"), "0").unwrap();
-    }
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/bitmap animation flags",
-        "6",
-    )
-    .unwrap();
+    let template = h2_template(
+        "transparent",
+        &[("noise_map1", &[("type", "0"), ("bitmap animation flags", "6")]), ("plasma_mask", &[("type", "0")])],
+    );
 
     let labels = h2_template_row_labels_for_test(&shader, &template);
 
@@ -1275,42 +1227,13 @@ fn h2ek_shader_lightmap_properties_do_not_initialize_template_rows() {
     )
     .unwrap();
 
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/name", "transparent").unwrap();
-    for (index, (name, ty, flags)) in [("noyze0", "0", "1"), ("color_sharp", "2", "1")]
-        .into_iter()
-        .enumerate()
-    {
-        apply_one_block_op(
-            &mut template,
-            &BlockOp {
-                path: "categories[0]/parameters".to_owned(),
-                kind: BlockOpKind::Add,
-            },
-        )
-        .unwrap();
-        let path = format!("categories[0]/parameters[{index}]");
-        apply_field_edit(&mut template, &format!("{path}/name"), name).unwrap();
-        apply_field_edit(&mut template, &format!("{path}/type"), ty).unwrap();
-        apply_field_edit(&mut template, &format!("{path}/flags"), flags).unwrap();
-        if name == "noyze0" {
-            apply_field_edit(
-                &mut template,
-                &format!("{path}/bitmap animation flags"),
-                "1",
-            )
-            .unwrap();
-        }
-    }
+    let template = h2_template(
+        "transparent",
+        &[
+            ("noyze0", &[("type", "0"), ("flags", "1"), ("bitmap animation flags", "1")]),
+            ("color_sharp", &[("type", "2"), ("flags", "1")]),
+        ],
+    );
 
     assert_ne!(
         h2_template_row_value_text_for_test(&shader, &template, "noyze0_scale").as_deref(),
@@ -1361,17 +1284,7 @@ fn clearing_a_value_with_both_an_instance_and_a_postprocess_slot_deletes_the_ins
     .unwrap();
     apply_field_edit(&mut shader, "postprocess definition[0]/value properties[0]/value", "7.5").unwrap();
 
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(&mut template, &BlockOp { path: "categories".to_owned(), kind: BlockOpKind::Add }).unwrap();
-    apply_field_edit(&mut template, "categories[0]/name", "illumination").unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp { path: "categories[0]/parameters".to_owned(), kind: BlockOpKind::Add },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/name", "glow").unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "1").unwrap();
+    let template = h2_template("illumination", &[("glow", &[("type", "1")])]);
 
     let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
     let glow = rows.iter().find(|row| row.label == "glow").unwrap();
@@ -1508,54 +1421,21 @@ fn h2ek_shader_legacy_animation_bytes_initialize_template_rows() {
             anim_ty,
         )
         .unwrap();
-        seed_halo2_raw_function_byte_block_for_test(
+        seed_halo2_raw_function_byte_block(
             &mut shader,
             &format!("{path}/animation properties[0]/function/data"),
             &data,
         );
     }
 
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/name", "transparent").unwrap();
-    for (index, (name, ty, flags, bitmap_flags)) in [
-        ("noyze0", "0", "1", "1"),
-        ("color_sharp", "2", "1", "0"),
-        ("noyze1", "0", "1", "4"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        apply_one_block_op(
-            &mut template,
-            &BlockOp {
-                path: "categories[0]/parameters".to_owned(),
-                kind: BlockOpKind::Add,
-            },
-        )
-        .unwrap();
-        let path = format!("categories[0]/parameters[{index}]");
-        apply_field_edit(&mut template, &format!("{path}/name"), name).unwrap();
-        apply_field_edit(&mut template, &format!("{path}/type"), ty).unwrap();
-        apply_field_edit(&mut template, &format!("{path}/flags"), flags).unwrap();
-        apply_field_edit(
-            &mut template,
-            &format!("{path}/bitmap animation flags"),
-            bitmap_flags,
-        )
-        .unwrap();
-        if name == "noyze1" {
-            apply_field_edit(&mut template, &format!("{path}/bitmap type"), "3D").unwrap();
-        }
-    }
+    let template = h2_template(
+        "transparent",
+        &[
+            ("noyze0", &[("type", "0"), ("flags", "1"), ("bitmap animation flags", "1")]),
+            ("color_sharp", &[("type", "2"), ("flags", "1"), ("bitmap animation flags", "0")]),
+            ("noyze1", &[("type", "0"), ("flags", "1"), ("bitmap animation flags", "4"), ("bitmap type", "3D")]),
+        ],
+    );
 
     assert_eq!(
         h2_template_row_value_text_for_test(&shader, &template, "noyze0_scale").as_deref(),
@@ -1683,33 +1563,7 @@ fn h2ek_shader_postprocess_color_overlay_is_not_read_or_edited() {
         &h2_constant_color_function_data(1.0, 1.0, 0.0, 1.0, None),
     );
 
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/name", "transparent").unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories[0]/parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/name",
-        "center_line",
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "2").unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/flags", "1").unwrap();
+    let template = h2_template("transparent", &[("center_line", &[("type", "2"), ("flags", "1")])]);
 
     // The overlay is tool's output, rebuilt from `parameters` on every
     // shader postprocess (MCC 0x8FA580 / 0x8D8080): the row neither shows
@@ -1796,37 +1650,7 @@ fn h2_shader_color_function_create_and_edit_reparse() {
 #[test]
 fn h2ek_shader_missing_template_value_row_is_create_editable() {
     let shader = h2_classic_shader_tag();
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories[0]/parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/name",
-        "plasma_factor",
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "1").unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/default const value",
-        "0.35",
-    )
-    .unwrap();
+    let template = h2_template("", &[("plasma_factor", &[("type", "1"), ("default const value", "0.35")])]);
 
     assert_eq!(
         h2_template_row_edit_kind_for_test(&shader, &template, "plasma_factor"),
@@ -1909,24 +1733,8 @@ fn h2_shader_template_function_create_materializes_backing_data() {
 
 #[test]
 fn h2ek_shader_function_row_exposes_byte_block_and_wrapper_paths() {
-    let mut tag = h2_classic_shader_tag();
-    apply_one_block_op(
-        &mut tag,
-        &BlockOp {
-            path: "parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
+    let (mut tag, data_path) = h2_shader_with_animation(0);
     apply_field_edit(&mut tag, "parameters[0]/name", "animated_scalar").unwrap();
-    apply_one_block_op(
-        &mut tag,
-        &BlockOp {
-            path: "parameters[0]/animation properties".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
     apply_field_edit(&mut tag, "parameters[0]/animation properties[0]/type", "8").unwrap();
     apply_field_edit(
         &mut tag,
@@ -1947,11 +1755,7 @@ fn h2ek_shader_function_row_exposes_byte_block_and_wrapper_paths() {
     )
     .unwrap();
     let bytes = h2_constant_scalar_function_data(0.75, None);
-    seed_halo2_function_byte_block_for_test(
-        &mut tag,
-        "parameters[0]/animation properties[0]/function/data",
-        &bytes,
-    );
+    seed_halo2_function_byte_block(&mut tag, &data_path, &bytes);
 
     let model = build_h2ek_shader_editor_model(
         &tag,
@@ -1991,31 +1795,8 @@ fn h2ek_shader_function_row_exposes_byte_block_and_wrapper_paths() {
 
 #[test]
 fn h2ek_shader_input_name_edit_writes_without_truncated_struct_panic() {
-    let mut tag = h2_classic_shader_tag();
-    for _ in 0..2 {
-        apply_one_block_op(
-            &mut tag,
-            &BlockOp {
-                path: "parameters".to_owned(),
-                kind: BlockOpKind::Add,
-            },
-        )
-        .unwrap();
-    }
-    apply_one_block_op(
-        &mut tag,
-        &BlockOp {
-            path: "parameters[1]/animation properties".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    let bytes = h2_constant_scalar_function_data(0.75, None);
-    seed_halo2_function_byte_block_for_test(
-        &mut tag,
-        "parameters[1]/animation properties[0]/function/data",
-        &bytes,
-    );
+    let (mut tag, data_path) = h2_shader_with_animation(1);
+    seed_halo2_function_byte_block(&mut tag, &data_path, &h2_constant_scalar_function_data(0.75, None));
 
     apply_field_edit(
         &mut tag,
@@ -2031,265 +1812,6 @@ fn h2ek_shader_input_name_edit_writes_without_truncated_struct_panic() {
             .windows("shield_strength".len())
             .any(|window| { window == "shield_strength".as_bytes() })
     );
-}
-
-#[test]
-fn halo2_function_byte_block_rejects_invalid_mapping_function_before_clear() {
-    let mut tag = h2_classic_shader_tag();
-    apply_one_block_op(
-        &mut tag,
-        &BlockOp {
-            path: "parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_one_block_op(
-        &mut tag,
-        &BlockOp {
-            path: "parameters[0]/animation properties".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    let original = h2_constant_scalar_function_data(0.25, None);
-    let block_path = "parameters[0]/animation properties[0]/function/data";
-    seed_halo2_function_byte_block_for_test(&mut tag, block_path, &original);
-
-    assert!(replace_halo2_function_byte_block(&mut tag, block_path, &[1, 2, 3]).is_err());
-
-    let mapping = tag
-        .root()
-        .descend("parameters[0]/animation properties[0]/function")
-        .unwrap();
-    assert_eq!(halo2_function_bytes_from_struct(mapping).unwrap(), original);
-}
-
-#[test]
-fn halo2_function_byte_block_same_length_edit_writes_in_place() {
-    let mut tag = h2_classic_shader_tag();
-    for _ in 0..7 {
-        apply_one_block_op(
-            &mut tag,
-            &BlockOp {
-                path: "parameters".to_owned(),
-                kind: BlockOpKind::Add,
-            },
-        )
-        .unwrap();
-    }
-    apply_one_block_op(
-        &mut tag,
-        &BlockOp {
-            path: "parameters[6]/animation properties".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    let block_path = "parameters[6]/animation properties[0]/function/data";
-    let original = h2_constant_scalar_function_data(0.25, None);
-    seed_halo2_function_byte_block_for_test(&mut tag, block_path, &original);
-    let edited = h2_constant_scalar_function_data(0.75, None);
-
-    replace_halo2_function_byte_block(&mut tag, block_path, &edited).unwrap();
-
-    let mapping = tag
-        .root()
-        .descend("parameters[6]/animation properties[0]/function")
-        .unwrap();
-    assert_eq!(halo2_function_bytes_from_struct(mapping).unwrap(), edited);
-    assert_h2_write_atomic_verifies(&tag, "h2_function_same_len");
-}
-
-#[test]
-fn damage_effect_vibration_byte_block_same_length_edit_preserves_36_bytes() {
-    let mut tag = h2_classic_shader_tag();
-    apply_one_block_op(
-        &mut tag,
-        &BlockOp {
-            path: "parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_one_block_op(
-        &mut tag,
-        &BlockOp {
-            path: "parameters[0]/animation properties".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    let block_path = "parameters[0]/animation properties[0]/function/data";
-    let mut original = vec![0; 36];
-    original[0] = 2;
-    original[1] = 0;
-    original[2] = 1;
-    original[20..24].copy_from_slice(&0.8f32.to_le_bytes());
-    original[24..28].copy_from_slice(&0.4f32.to_le_bytes());
-    original[32..36].copy_from_slice(&1.0f32.to_le_bytes());
-    seed_halo2_raw_function_byte_block_for_test(&mut tag, block_path, &original);
-    let mut edited = original.clone();
-    edited[2] = 2;
-    edited[20..24].copy_from_slice(&1.0f32.to_le_bytes());
-    edited[24..28].copy_from_slice(&0.7f32.to_le_bytes());
-
-    replace_halo2_function_byte_block(&mut tag, block_path, &edited).unwrap();
-
-    let mapping = tag
-        .root()
-        .descend("parameters[0]/animation properties[0]/function")
-        .unwrap();
-    let written = halo2_function_bytes_from_struct(mapping).unwrap();
-    assert_eq!(written.len(), 36);
-    assert_eq!(written, edited);
-    assert_eq!(&written[32..36], &original[32..36]);
-}
-
-#[test]
-fn halo2_function_byte_block_existing_length_change_rebuilds_block() {
-    let mut tag = h2_classic_shader_tag();
-    apply_one_block_op(
-        &mut tag,
-        &BlockOp {
-            path: "parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_one_block_op(
-        &mut tag,
-        &BlockOp {
-            path: "parameters[0]/animation properties".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    let block_path = "parameters[0]/animation properties[0]/function/data";
-    seed_halo2_function_byte_block_for_test(
-        &mut tag,
-        block_path,
-        &h2_constant_scalar_function_data(0.25, None),
-    );
-    let mut linear_key = vec![0u8; 32];
-    linear_key[0] = 5;
-    linear_key[4..8].copy_from_slice(&0.0f32.to_le_bytes());
-    linear_key[8..12].copy_from_slice(&1.0f32.to_le_bytes());
-    for &(x, y) in &[(0.0_f32, 0.0_f32), (0.25, 1.0), (0.75, 1.0), (1.0, 0.0)] {
-        linear_key.extend_from_slice(&x.to_le_bytes());
-        linear_key.extend_from_slice(&y.to_le_bytes());
-    }
-    for _ in 0..12 {
-        linear_key.extend_from_slice(&0.0_f32.to_le_bytes());
-    }
-
-    replace_halo2_function_byte_block(&mut tag, block_path, &linear_key).unwrap();
-
-    let mapping = tag
-        .root()
-        .descend("parameters[0]/animation properties[0]/function")
-        .unwrap();
-    assert_eq!(
-        halo2_function_bytes_from_struct(mapping).unwrap(),
-        linear_key
-    );
-    assert_h2_write_atomic_verifies(&tag, "h2_function_resize");
-}
-
-#[test]
-fn halo2_function_byte_block_empty_creation_rebuilds_block() {
-    let mut tag = h2_classic_shader_tag();
-    apply_one_block_op(
-        &mut tag,
-        &BlockOp {
-            path: "parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_one_block_op(
-        &mut tag,
-        &BlockOp {
-            path: "parameters[0]/animation properties".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    let bytes = h2_constant_scalar_function_data(0.25, None);
-    replace_halo2_function_byte_block(
-        &mut tag,
-        "parameters[0]/animation properties[0]/function/data",
-        &bytes,
-    )
-    .unwrap();
-
-    let mapping = tag
-        .root()
-        .descend("parameters[0]/animation properties[0]/function")
-        .unwrap();
-    assert_eq!(halo2_function_bytes_from_struct(mapping).unwrap(), bytes);
-    assert_h2_write_atomic_verifies(&tag, "h2_function_empty_create");
-}
-
-fn h2_classic_shader_tag() -> TagFile {
-    let mut tag = TagFile::new(test_definition_path("halo2_mcc/shader.json")).unwrap();
-    let mut header = vec![0; 64];
-    header[36..40].copy_from_slice(b"hsmr");
-    header[56..58].copy_from_slice(&0u16.to_le_bytes());
-    header[60..64].copy_from_slice(b"!MLB");
-    tag.container = blam_tags::file::TagContainer::Classic {
-        engine: blam_tags::classic::ClassicEngine::Halo2V4,
-        header,
-    };
-    tag
-}
-
-fn assert_h2_write_atomic_verifies(tag: &TagFile, name: &str) {
-    let path = crate::core::test_kits::unique_temp_path(name).with_extension("shader");
-    let _ = fs::remove_file(&path);
-    tag.write_atomic(&path).unwrap_or_else(|error| {
-        panic!(
-            "write_atomic verification failed for {}: {error}",
-            path.display()
-        )
-    });
-    let _ = fs::remove_file(&path);
-}
-
-fn seed_halo2_function_byte_block_for_test(tag: &mut TagFile, block_path: &str, data: &[u8]) {
-    h2_tag_function(data).expect("seed data is an H2 block");
-    seed_halo2_raw_function_byte_block_for_test(tag, block_path, data);
-}
-
-fn seed_halo2_raw_function_byte_block_for_test(
-    tag: &mut TagFile,
-    block_path: &str,
-    data: &[u8],
-) {
-    apply_one_block_op(
-        tag,
-        &BlockOp {
-            path: block_path.to_owned(),
-            kind: BlockOpKind::DeleteAll,
-        },
-    )
-    .unwrap();
-    for (index, byte) in data.iter().copied().enumerate() {
-        apply_one_block_op(
-            tag,
-            &BlockOp {
-                path: block_path.to_owned(),
-                kind: BlockOpKind::Add,
-            },
-        )
-        .unwrap();
-        apply_field_edit(
-            tag,
-            &format!("{block_path}[{index}]/Value"),
-            &(byte as i8).to_string(),
-        )
-        .unwrap();
-    }
 }
 
 fn seed_halo2_wrapped_function_byte_block_for_test(

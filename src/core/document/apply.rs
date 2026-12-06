@@ -1683,6 +1683,97 @@ mod tests {
     use crate::core::game::GameId;
     use crate::core::test_kits::test_definition_path;
 
+    // Halo 2's function byte blocks, written by `replace_halo2_function_byte_block`.
+
+    use crate::core::document::h2_test_support::{
+        assert_h2_write_atomic_verifies, h2_shader_with_animation, halo2_function_bytes,
+        seed_halo2_function_byte_block, seed_halo2_raw_function_byte_block,
+    };
+
+    fn h2_constant(value: f32) -> Vec<u8> {
+        blam_tags::H2Function::new_constant(value).to_bytes()
+    }
+
+    #[test]
+    fn halo2_function_byte_block_rejects_invalid_mapping_function_before_clear() {
+        let (mut tag, block_path) = h2_shader_with_animation(0);
+        let original = h2_constant(0.25);
+        seed_halo2_function_byte_block(&mut tag, &block_path, &original);
+
+        assert!(replace_halo2_function_byte_block(&mut tag, &block_path, &[1, 2, 3]).is_err());
+
+        assert_eq!(halo2_function_bytes(&tag, &block_path).unwrap(), original);
+    }
+
+    #[test]
+    fn halo2_function_byte_block_same_length_edit_writes_in_place() {
+        let (mut tag, block_path) = h2_shader_with_animation(6);
+        seed_halo2_function_byte_block(&mut tag, &block_path, &h2_constant(0.25));
+        let edited = h2_constant(0.75);
+
+        replace_halo2_function_byte_block(&mut tag, &block_path, &edited).unwrap();
+
+        assert_eq!(halo2_function_bytes(&tag, &block_path).unwrap(), edited);
+        assert_h2_write_atomic_verifies(&tag, "h2_function_same_len");
+    }
+
+    #[test]
+    fn damage_effect_vibration_byte_block_same_length_edit_preserves_36_bytes() {
+        let (mut tag, block_path) = h2_shader_with_animation(0);
+        let mut original = vec![0; 36];
+        original[0] = 2;
+        original[1] = 0;
+        original[2] = 1;
+        original[20..24].copy_from_slice(&0.8f32.to_le_bytes());
+        original[24..28].copy_from_slice(&0.4f32.to_le_bytes());
+        original[32..36].copy_from_slice(&1.0f32.to_le_bytes());
+        seed_halo2_raw_function_byte_block(&mut tag, &block_path, &original);
+        let mut edited = original.clone();
+        edited[2] = 2;
+        edited[20..24].copy_from_slice(&1.0f32.to_le_bytes());
+        edited[24..28].copy_from_slice(&0.7f32.to_le_bytes());
+
+        replace_halo2_function_byte_block(&mut tag, &block_path, &edited).unwrap();
+
+        let written = halo2_function_bytes(&tag, &block_path).unwrap();
+        assert_eq!(written.len(), 36);
+        assert_eq!(written, edited);
+        assert_eq!(&written[32..36], &original[32..36]);
+    }
+
+    #[test]
+    fn halo2_function_byte_block_existing_length_change_rebuilds_block() {
+        let (mut tag, block_path) = h2_shader_with_animation(0);
+        seed_halo2_function_byte_block(&mut tag, &block_path, &h2_constant(0.25));
+        let mut linear_key = vec![0u8; 32];
+        linear_key[0] = 5;
+        linear_key[4..8].copy_from_slice(&0.0f32.to_le_bytes());
+        linear_key[8..12].copy_from_slice(&1.0f32.to_le_bytes());
+        for &(x, y) in &[(0.0_f32, 0.0_f32), (0.25, 1.0), (0.75, 1.0), (1.0, 0.0)] {
+            linear_key.extend_from_slice(&x.to_le_bytes());
+            linear_key.extend_from_slice(&y.to_le_bytes());
+        }
+        for _ in 0..12 {
+            linear_key.extend_from_slice(&0.0_f32.to_le_bytes());
+        }
+
+        replace_halo2_function_byte_block(&mut tag, &block_path, &linear_key).unwrap();
+
+        assert_eq!(halo2_function_bytes(&tag, &block_path).unwrap(), linear_key);
+        assert_h2_write_atomic_verifies(&tag, "h2_function_resize");
+    }
+
+    #[test]
+    fn halo2_function_byte_block_empty_creation_rebuilds_block() {
+        let (mut tag, block_path) = h2_shader_with_animation(0);
+        let bytes = h2_constant(0.25);
+
+        replace_halo2_function_byte_block(&mut tag, &block_path, &bytes).unwrap();
+
+        assert_eq!(halo2_function_bytes(&tag, &block_path).unwrap(), bytes);
+        assert_h2_write_atomic_verifies(&tag, "h2_function_empty_create");
+    }
+
     fn test_tag() -> TagFile {
         TagFile::new(crate::core::test_kits::definitions().join(
             "haloreach_mcc/test_tag.json",
