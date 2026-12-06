@@ -485,10 +485,11 @@ fn scrolling_dropdown_matches_button_height() {
         },
         |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                dropdown_height = combo_box_with_scroll(
+                dropdown_height = combo_box_with_wheel_step(
                     ui,
                     crate::app::ui_kit::ValueComboBox::from_id_salt("button_height_test").selected_text("0. default"),
                     |_| {},
+                    |delta| combo_scroll_next_index(0, 1, delta),
                 )
                 .0
                 .response
