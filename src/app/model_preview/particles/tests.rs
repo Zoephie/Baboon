@@ -1746,3 +1746,42 @@ fn a_same_length_swap_starts_the_field_afresh() {
     field.advance(&still, |_| None, &mut onsets, frame(0.5 + 1.0 / 60.0), -1.0);
     assert_eq!(in_flight(&field, 0), 0, "the old system's particles ran on");
 }
+
+/// With `BLAM_TEST_HREK`: a particle whose model will not read still draws,
+/// as quads, and says why in the load's notes (WP19b-12).
+#[test]
+fn kit_a_particle_whose_model_is_missing_draws_as_quads_and_notes_why() {
+    let Some(source) = kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let path = "fx\\particles\\models\\debris\\blowing_paper\\blowing_paper";
+    let kit = crate::app::model_preview::load::TagReader::new(&source);
+    let read = kit.load(path, "particle", *b"prt3").unwrap();
+    drop(kit);
+    let mut tag = Arc::try_unwrap(read).ok().expect("the particle is held only here");
+    assert!(
+        tag.root().read_tag_ref_path("Model").is_some_and(|model| !model.is_empty()),
+        "the kit particle has a model"
+    );
+    tag.root_mut()
+        .field_path_mut("Model")
+        .unwrap()
+        .set(blam_tags::TagFieldData::TagReference(blam_tags::TagReferenceData {
+            group_tag_and_name: Some((
+                u32::from_be_bytes(*b"pmdf"),
+                "fx\\particles\\models\\missing\\missing".to_owned(),
+            )),
+        }))
+        .unwrap();
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
+    reader.seed(path, "particle", *b"prt3", Arc::new(tag));
+    let look = read_look(&reader, path).expect("the particle was dropped");
+    assert!(look.model.is_none(), "a missing model drew as a model");
+    let notes = reader.take_notes();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("fx\\particles\\models\\missing\\missing") && note.contains("quads")),
+        "no note says the model was not read: {notes:?}"
+    );
+}

@@ -342,13 +342,16 @@ pub(in crate::app::model_preview) fn plate_aspect(plate: &BitmapDefinition) -> f
     })
 }
 
-/// A `particle_model`'s meshes, each a triangle list.
+/// A `particle_model`'s meshes, each a triangle list, or why there are none.
 fn read_particle_mesh(
     reader: &TagReader,
     path: &str,
-) -> Option<Vec<Vec<blam_tags::ParticleVertex>>> {
-    let tag = reader.load(path, "particle_model", *b"pmdf").ok()?;
-    let meshes = blam_tags::particle_model_meshes(&tag, "particle_model").ok()?;
+) -> Result<Vec<Vec<blam_tags::ParticleVertex>>, String> {
+    let tag = reader
+        .load(path, "particle_model", *b"pmdf")
+        .map_err(|error| error.to_string())?;
+    let meshes =
+        blam_tags::particle_model_meshes(&tag, "particle_model").map_err(|error| error.to_string())?;
     let triangles = |mesh: &blam_tags::ParticleObjectMesh| {
         mesh.indices
             .iter()
@@ -360,34 +363,61 @@ fn read_particle_mesh(
         .map(triangles)
         .filter(|mesh: &Vec<_>| !mesh.is_empty())
         .collect();
-    (!meshes.is_empty()).then_some(meshes)
+    if meshes.is_empty() {
+        return Err("it has no triangles".to_owned());
+    }
+    Ok(meshes)
 }
 
 pub(super) fn read_look(reader: &TagReader, path: &str) -> Option<ParticleLook> {
     let tag = reader.load(path, "particle", *b"prt3").ok()?;
     let root = tag.root();
-    let model = match root
+    // A model that will not read draws the particle as quads, said in the
+    // panel's notes rather than dropping the system unexplained.
+    let model_path = root
         .read_tag_ref_path("Model")
-        .filter(|model| !model.is_empty())
-    {
-        Some(model) => Some(read_particle_mesh(reader, &model)?),
-        None => None,
-    };
+        .filter(|model| !model.is_empty());
+    let model = model_path.as_deref().and_then(|model| {
+        read_particle_mesh(reader, model)
+            .map_err(|error| {
+                reader.note(format!(
+                    "particle {path}: model {model} not read, drawn as quads: {error}"
+                ))
+            })
+            .ok()
+    });
     let rules = ParticleRules::of(reader.source.game());
     let material = match rules.read_material {
         Some(read_material) => {
-            // The GPU draws a model's strip whole, variant by variant.
-            let strip = match root
-                .read_tag_ref_path("Model")
-                .filter(|model| !model.is_empty())
-            {
-                Some(path) => {
-                    let tag = reader.load(&path, "particle_model", *b"pmdf").ok()?;
-                    Some(blam_tags::particle_model_strip(&tag).ok()?)
+            // The GPU draws a model's strip whole, variant by variant; a
+            // model that did not read draws as quads, with no strip.
+            let strip = match model_path.as_deref().filter(|_| model.is_some()) {
+                Some(model_path) => {
+                    let strip = reader
+                        .load(model_path, "particle_model", *b"pmdf")
+                        .map_err(|error| error.to_string())
+                        .and_then(|tag| {
+                            blam_tags::particle_model_strip(&tag).map_err(|error| error.to_string())
+                        });
+                    match strip {
+                        Ok(strip) => Some(strip),
+                        Err(error) => {
+                            reader.note(format!(
+                                "particle {path}: model {model_path}'s strip not read: {error}"
+                            ));
+                            return None;
+                        }
+                    }
                 }
                 None => None,
             };
-            Some(read_material(reader, root, strip.as_ref()).ok()?)
+            match read_material(reader, root, strip.as_ref()) {
+                Ok(material) => Some(material),
+                Err(error) => {
+                    reader.note(format!("particle {path}: material not drawn: {error}"));
+                    return None;
+                }
+            }
         }
         None => None,
     };
