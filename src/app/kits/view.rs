@@ -619,6 +619,30 @@ mod tests {
         assert_eq!(app.views[id].browser.sort, BrowserSort::Type);
     }
 
+    /// Closing the focused kit keeps the browser view it was left in: the
+    /// workspace that replaces it, and the prefs written after, use that view
+    /// rather than the one the app started with.
+    #[test]
+    fn closing_the_focused_kit_keeps_its_browser_view_for_the_next() {
+        let mut app = Baboon::for_test();
+        app.model.prefs.browser_mode = BrowserMode::Groups;
+        app.model.prefs.browser_sort = BrowserSort::Natural;
+        let first = app.model.kits[0].id;
+        app.views[first].browser.mode = BrowserMode::Folders;
+        app.views[first].browser.sort = BrowserSort::Type;
+        app.remove_kit(first);
+        let fresh = app.model.kits[0].id;
+        assert_eq!(app.views[fresh].browser.mode, BrowserMode::Folders);
+        assert_eq!(app.views[fresh].browser.sort, BrowserSort::Type);
+        assert_eq!(app.current_prefs().browser_mode, BrowserMode::Folders);
+        // A kit closed in the background leaves the focused one's choice.
+        let second = app.add_kit();
+        app.views[second].browser.mode = BrowserMode::Groups;
+        app.focus_kit(app.model.kit_index(fresh).unwrap());
+        app.remove_kit(second);
+        assert_eq!(app.model.prefs.browser_mode, BrowserMode::Folders);
+    }
+
     /// Loading a source into a kit starts its view over but keeps how its browser
     /// lists tags, which belongs to the workspace rather than the source.
     #[test]

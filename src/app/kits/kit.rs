@@ -405,6 +405,14 @@ impl Baboon {
         self.dialogs
             .close_where::<crate::app::import::CacheImportDialog>(|dialog| dialog.kit == id && !dialog.running);
         let closing_active = self.model.active == index;
+        // The focused kit's browser view is what the prefs remember and what
+        // the next workspace is seeded with (`current_prefs`), so it outlives
+        // the kit: without this a fresh workspace reopens in the view the app
+        // started with, and the next prefs write records that instead.
+        if closing_active {
+            self.model.prefs.browser_mode = self.views[id].browser.mode;
+            self.model.prefs.browser_sort = self.views[id].browser.sort;
+        }
         self.model.kits.remove(index);
         // A running command's output and its finish go to its own kit's
         // terminal; once that kit closes they have nowhere to show, so its
