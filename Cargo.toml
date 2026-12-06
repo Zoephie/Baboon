@@ -22,7 +22,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
-blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "b4e48a98327a8cc42363a32cc1c968ef1de3028a", features = ["audio", "iostore", "halo5"] }
+blam-tags = { git = "https://github.com/camden-smallwood/blam-tags", rev = "2e45a3ed8a1ce561e1ff0a07672edbef56f6ea92", features = ["audio", "iostore", "halo5"] }
 directories = "6"
 display-info = "0.5"
 # 0.37 made the clipboard a feature; without it copy and paste do nothing.
