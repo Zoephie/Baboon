@@ -240,10 +240,10 @@ impl Harness {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
                     edit.sound_play_request = SoundRequests::new(queued, Some(owner()));
-                    edit.sound_playback = playback.clone();
-                    edit.sound_preview = preview.clone();
-                    edit.sound_speed = speed;
-                    edit.sound_has_focus = focused;
+                    edit.sound.playback = playback.clone();
+                    edit.sound.preview = preview.clone();
+                    edit.sound.speed = speed;
+                    edit.sound.has_focus = focused;
                     draw_clip_player(ui, None, &mut edit, "test", &clips, &[], &mut |index| {
                         if reference_plays {
                             return Some(ClipPlay::CeRef(CeSoundRefRequest {
@@ -1665,7 +1665,7 @@ fn run(
 /// stamped with its clip.
 #[test]
 fn a_looping_sound_plays_its_components_through_the_clip_player() {
-    let rel = "sound/game_sfx/ui/main_menu_music/main_menu_music.sound_looping";
+    let rel = "sound/game_sfx/ui/main_menu_music/main_menu_music.sound.looping";
     let Some((root, tag)) = h3_tag(rel) else {
         return;
     };
@@ -1790,7 +1790,7 @@ fn a_campaign_evolved_reference_carries_its_clip() {
 /// with nothing played.
 #[test]
 fn opening_a_sound_previews_its_waveform_from_the_banks() {
-    let rel = "sound/game_sfx/ui/main_menu_music/main_menu_music.sound_looping";
+    let rel = "sound/game_sfx/ui/main_menu_music/main_menu_music.sound.looping";
     let Some((root, tag)) = h3_tag(rel) else {
         return;
     };

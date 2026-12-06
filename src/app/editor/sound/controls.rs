@@ -33,7 +33,7 @@ pub(in crate::app::editor) fn draw_sound_output_controls(
     languages: &[LanguageChoice],
 ) {
     let error_status = sound_error_status(edit);
-    let mut volume = edit.sound_volume;
+    let mut volume = edit.sound.volume;
     ui.spacing_mut().slider_width = 90.0;
     if plain_railed_slider(
         ui,
@@ -50,7 +50,7 @@ pub(in crate::app::editor) fn draw_sound_output_controls(
     // A slider's label sits after its value, so each icon would otherwise
     // read as the start of the control after it.
     ui.separator();
-    let mut speed = edit.sound_speed;
+    let mut speed = edit.sound.speed;
     let response = plain_railed_slider(
         ui,
         percent_slider(&mut speed, super::audio::SPEED_SLIDER_MAX, SPEED_ICON),
@@ -135,7 +135,7 @@ pub(super) fn percent_cell(
 pub(in crate::app::editor) fn draw_sound_speed_stepper(ui: &mut Ui, edit: &mut FieldEditContext<'_>) {
     const HOVER: &str = "Playback speed; pitch moves with it. Drag, type or step it; \
                          double-click Speed for 100%.";
-    let mut speed = edit.sound_speed;
+    let mut speed = edit.sound.speed;
     let before = speed;
     let label = ui
         .add(egui::Label::new(RichText::new("Speed").color(text_dark())).sense(Sense::click()))
@@ -176,7 +176,7 @@ pub(in crate::app::editor) const VOLUME_CONTROL_WIDTH: f32 = 24.0 + 110.0 + 56.0
 pub(in crate::app::editor) fn draw_sound_volume_control(ui: &mut Ui, edit: &mut FieldEditContext<'_>) {
     // What the volume was before Mute, for Unmute to put back.
     let unmuted_id = egui::Id::unique("sound_volume_before_mute");
-    let mut volume = edit.sound_volume;
+    let mut volume = edit.sound.volume;
     let before = volume;
     let muted = volume <= 0.0;
     let (icon, hover) = if muted {

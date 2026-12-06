@@ -673,6 +673,35 @@ pub(in crate::app) fn field_widget_id(
     egui::Id::unique(("field_edit", view_scope, tag_key, salt))
 }
 
+/// What a pane's sound players show of playback, read from the audio layer
+/// once a pane: only the players read it, and none of it is written back.
+#[derive(Clone)]
+pub(in crate::app) struct SoundView {
+    /// Current playback volume (linear: 1.0 is as recorded, up to the audio
+    /// layer's limit of 10), for the sound-player slider.
+    pub(in crate::app) volume: f32,
+    /// Playback speed (a multiple of the recorded rate), for its slider.
+    pub(in crate::app) speed: f32,
+    /// The sound this pane's tab has loaded (playing, paused or finished), for
+    /// the transport; `None` while the loaded sound, if any, is another tab's.
+    pub(in crate::app) playback: Option<super::audio::PlaybackView>,
+    /// Whether sounds loop, for the transport's loop toggle.
+    pub(in crate::app) looping: bool,
+    /// This tab's preview of its selected clip, for the waveform before it
+    /// plays.
+    pub(in crate::app) preview: Option<super::audio::Preview>,
+    /// Whether this pane is the focused tab, which is where the player's
+    /// keyboard shortcuts act.
+    pub(in crate::app) has_focus: bool,
+}
+
+impl Default for SoundView {
+    /// As recorded, at full speed, nothing loaded, not looping, unfocused.
+    fn default() -> Self {
+        Self { volume: 1.0, speed: 1.0, playback: None, looping: false, preview: None, has_focus: false }
+    }
+}
+
 /// Per-frame capability bundle passed through schema-driven field rendering.
 ///
 /// Renderers append deferred operations instead of mutating the borrowed tag.
@@ -750,22 +779,9 @@ pub(in crate::app) struct FieldEditContext<'a> {
     pub(in crate::app) sound_play_request: super::audio::SoundRequests<'a>,
     /// Last sound-player status line (bank/resolve/playback result), for display.
     pub(in crate::app) sound_status: Option<&'a Status>,
-    /// Current playback volume (linear: 1.0 is as recorded, up to the audio
-    /// layer's limit of 10), for the sound-player slider.
-    pub(in crate::app) sound_volume: f32,
-    /// Playback speed (a multiple of the recorded rate), for its slider.
-    pub(in crate::app) sound_speed: f32,
-    /// The sound this pane's tab has loaded (playing, paused or finished), for
-    /// the transport; `None` while the loaded sound, if any, is another tab's.
-    pub(in crate::app) sound_playback: Option<super::audio::PlaybackView>,
-    /// Whether sounds loop, for the transport's loop toggle.
-    pub(in crate::app) sound_looping: bool,
-    /// This tab's preview of its selected clip, for the waveform before it
-    /// plays.
-    pub(in crate::app) sound_preview: Option<super::audio::Preview>,
-    /// Whether this pane is the focused tab, which is where the player's
-    /// keyboard shortcuts act.
-    pub(in crate::app) sound_has_focus: bool,
+    /// What the sound players show of playback: volume, speed, the loaded
+    /// sound, looping, the preview and keyboard focus.
+    pub(in crate::app) sound: SoundView,
     pub(in crate::app) string_list_has_focus: bool,
     /// Set when the user extracts sound audio to disk (per-perm or whole-tag);
     /// the app drains it to decode + write the files.
@@ -1290,12 +1306,7 @@ impl<'a> FieldEditContext<'a> {
                 None,
             ),
             sound_status: None,
-            sound_volume: 1.0,
-            sound_speed: 1.0,
-            sound_playback: None,
-            sound_looping: false,
-            sound_preview: None,
-            sound_has_focus: false,
+            sound: SoundView::default(),
             string_list_has_focus: false,
             sound_extract_request: &mut sinks.sound_extract_request,
             sound_language: None,

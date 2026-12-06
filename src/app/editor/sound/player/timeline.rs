@@ -321,7 +321,7 @@ pub(super) fn draw_timeline(
 
     // Escape clears the region, in the focused tab.
     if region.is_some()
-        && edit.sound_has_focus
+        && edit.sound.has_focus
         && !ui.ctx().egui_wants_keyboard_input()
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {

@@ -173,7 +173,7 @@ pub(super) fn draw_play_and_stop(
 }
 
 pub(super) fn draw_loop_button(ui: &mut Ui, edit: &mut FieldEditContext<'_>) {
-    let looping = edit.sound_looping;
+    let looping = edit.sound.looping;
     if selectable_icon_button(ui, ButtonIcon::Loop, "Loop", looping, true).clicked() {
         edit.sound_play_request
             .push_back(SoundAction::SetLooping(!looping));

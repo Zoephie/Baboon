@@ -219,7 +219,7 @@ pub(super) fn draw_clip_player(
         return 0;
     };
 
-    let playback = edit.sound_playback.clone();
+    let playback = edit.sound.playback.clone();
     let loaded = playback
         .as_ref()
         .filter(|playback| playback.clip.as_deref() == Some(clip.id.as_str()));
@@ -405,7 +405,8 @@ pub(super) fn draw_clip_player(
 
     // Decode the selected clip for its waveform before anything plays.
     let preview = edit
-        .sound_preview
+        .sound
+        .preview
         .clone()
         .filter(|preview| preview.clip == clip.id);
     if loaded.is_none() && preview.is_none() {
@@ -539,7 +540,7 @@ pub(super) fn draw_clip_player(
 
     // Space plays or pauses and Enter stops, in the focused tab, when no text
     // field has the keyboard.
-    if edit.sound_has_focus && !keyboard_busy && !ui.ctx().egui_wants_keyboard_input() {
+    if edit.sound.has_focus && !keyboard_busy && !ui.ctx().egui_wants_keyboard_input() {
         let (space, enter) = ui.input_mut(|input| {
             (
                 input.consume_key(egui::Modifiers::NONE, egui::Key::Space),
@@ -607,7 +608,7 @@ fn publish_deck(
         return;
     }
     let id = deck_id(edit.tag_key);
-    if edit.sound_playback.is_none() {
+    if edit.sound.playback.is_none() {
         // Only this workspace's deck: a same-named tab in another workspace
         // may be the one playing.
         ui.data_mut(|data| {
