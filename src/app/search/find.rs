@@ -1967,23 +1967,29 @@ mod tests {
         assert_eq!(app.search.find.all_signature, None, "the next refresh searches again");
     }
 
+    /// A Campaign Evolved container set at `root` with no containers and no
+    /// tags, part-scanned: a kit Find's All Tags search can run over.
+    fn empty_container_set(root: &str) -> LoadedSourceData {
+        LoadedSourceData {
+            label: "Campaign Evolved".to_owned(),
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::IoStoreContainerSet {
+                root: PathBuf::from(root),
+                containers: Vec::new(),
+                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
+                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
+                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
+            }, Vec::new())
+        }
+    }
+
     /// Two kits of the same shape are still two kits. Find's "All Tags"
     /// signature used to leave the kit out, so switching to a kit with the same
     /// generation, entry count, first entry and open tags kept the other kit's
     /// closed-tag hits instead of searching again.
     #[test]
     fn find_all_tags_searches_again_in_another_kit_of_the_same_shape() {
-        let container = || LoadedSourceData {
-            label: "Campaign Evolved".to_owned(),
-            complete_scan: false,
-            ..LoadedSourceData::for_test(TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/find-signature-test/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
-                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            }, Vec::new())
-        };
+        let container = || empty_container_set("C:/find-signature-test/Paks");
         let mut app = Baboon::for_test();
         app.install_loaded_source(container());
         app.add_kit();
@@ -2008,17 +2014,7 @@ mod tests {
     #[test]
     fn opening_a_tag_does_not_send_the_whole_kit_back_through_the_worker() {
         let mut app = Baboon::for_test();
-        app.install_loaded_source(LoadedSourceData {
-            label: "Campaign Evolved".to_owned(),
-            complete_scan: false,
-            ..LoadedSourceData::for_test(TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/find-open-tab-test/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
-                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            }, Vec::new())
-        });
+        app.install_loaded_source(empty_container_set("C:/find-open-tab-test/Paks"));
         app.search.find.query.text = "marine".to_owned();
         let ctx = egui::Context::default();
         app.refresh_all_tag_find(&ctx);
