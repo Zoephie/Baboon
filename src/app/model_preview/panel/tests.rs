@@ -14,7 +14,7 @@ use super::super::{
     model_preview_data, reset_model_preview_selection, selected_variant_regions,
 };
 use super::animation::{
-    ANIMATION_SEARCH_SALT, advance_playback_clock, animation_header_group, draw_animation_combo, frame_tick_xs,
+    ANIMATION_SEARCH_SALT, advance_playback_clock, draw_animation_combo, frame_tick_xs,
 };
 use super::model_preview_supports_textures;
 use super::variants::{draw_variant_controls, draw_variant_selector};
@@ -29,7 +29,7 @@ use crate::app::ui_kit::checkbox::CheckboxUi as _;
 use crate::app::ui_kit::radio::RadioUi as _;
 use crate::core::game::GameId;
 use eframe::egui;
-use eframe::egui::{Sense, Vec2};
+use eframe::egui::Vec2;
 
 #[test]
 fn middle_drag_pans_model_without_starting_page_autoscroll() {
@@ -656,64 +656,64 @@ fn variant_rows_are_not_capped_shorter_than_the_setup_card() {
     );
 }
 
+/// The Animation Player card, its own header and scrubber over a few clips,
+/// stays within a narrow pane.
 #[test]
 fn animation_groups_and_scrubber_fit_narrow_cards() {
-    for width in [280.0, 360.0, 520.0, 800.0] {
-        let context = egui::Context::default();
-        context.set_fonts(foundation_fonts());
-        let _ = crate::app::run_ui_test(
-            &context,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    Vec2::new(width, 600.0),
-                )),
-                ..Default::default()
-            },
-            |context| {
-                egui::CentralPanel::default().show(context, |ui| {
-                    let available = ui.available_width();
-                    let rect =
-                        draw_model_preview_section(ui, "Animation Player", None, |ui, part| {
-                            if part == ModelPreviewSectionPart::Header {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 16.0;
-                                    animation_header_group(ui, 240.0, |ui| {
-                                        ui.add_sized(
-                                            Vec2::new(240.0, BUTTON_HEIGHT),
-                                            egui::Button::new("Animation"),
-                                        );
-                                    });
-                                    animation_header_group(ui, 112.0, |ui| {
-                                        for _ in 0..4 {
-                                            ui.add_sized(ICON_BUTTON_SIZE, egui::Button::new(""));
-                                        }
-                                    });
-                                    animation_header_group(ui, 90.0, |ui| {
-                                        ui.label("Speed");
-                                        ui.add_sized(
-                                            Vec2::new(48.0, BUTTON_HEIGHT),
-                                            egui::DragValue::new(&mut 1.0_f32),
-                                        );
-                                    });
-                                    ui.label("2 / 9");
-                                });
-                            } else {
-                                let mut frame = 2.0;
-                                ui.spacing_mut().slider_width =
-                                    (ui.available_width() - 2.0).max(1.0);
-                                ui.add(egui::Slider::new(&mut frame, 0.0..=9.0).show_value(false));
-                            }
-                        });
-                    assert!(
-                        rect.width() <= available + 1.0,
-                        "pane {width}: card {}, available {available}",
-                        rect.width()
-                    );
-                });
-            },
-        );
-    }
+    let mut data = model_preview_data(String::new(), String::new(), RenderModelPreview::default(), Vec::new());
+    data.animations = Some(std::sync::Arc::new(test_clips(9)));
+    with_fixture_panel(&data, |panel| {
+        for width in [280.0, 360.0, 520.0, 800.0] {
+            let context = egui::Context::default();
+            context.set_fonts(foundation_fonts());
+            let mut state = ModelPreviewState::default();
+            state.animation.selected = Some(2);
+            let _ = crate::app::run_ui_test(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 600.0))),
+                    ..Default::default()
+                },
+                |context| {
+                    egui::CentralPanel::default().show(context, |ui| {
+                        let available = ui.available_width();
+                        let rect = ui.scope(|ui| super::animation::draw_animation_player(ui, panel, &mut state)).response.rect;
+                        assert!(
+                            rect.width() <= available + 1.0,
+                            "pane {width}: card {}, available {available}",
+                            rect.width()
+                        );
+                    });
+                },
+            );
+        }
+    });
+}
+
+/// A [`super::layout::PreviewPanel`] over `data` with no kit: a new Halo 3
+/// biped from the bundled definitions stands in for the open tag.
+fn with_fixture_panel<R>(
+    data: &ModelPreviewData,
+    draw: impl FnOnce(&super::layout::PreviewPanel<'_>) -> R,
+) -> R {
+    use crate::app::tests::fixture::{GAME, new_tag_for};
+    let tag = new_tag_for(GAME, "biped");
+    let entry = crate::app::TagEntry {
+        key: "fixture.biped".to_owned(),
+        display_path: "fixture.biped".to_owned(),
+        group_tag: u32::from_be_bytes(*b"bipd"),
+        group_name: Some("biped".to_owned()),
+        location: crate::app::TagEntryLocation::LooseFile("fixture.biped".into()),
+    };
+    draw(&super::layout::PreviewPanel {
+        tag: &tag,
+        entry: &entry,
+        source_game: Some(GameId::Halo3),
+        supports_textures: false,
+        own_view: None,
+        data,
+        reloading: false,
+    })
 }
 
 /// The cards split the page with nothing over: the animation player along
@@ -758,7 +758,17 @@ fn panel_rects_split_the_page_and_clamp_the_sidebar() {
 /// scrolling.
 #[test]
 fn cards_fill_their_rects_at_the_header_breakpoints() {
+    let data = model_preview_data(String::new(), String::new(), RenderModelPreview::default(), Vec::new());
+    with_fixture_panel(&data, |panel| cards_fill_their_rects(panel));
+}
+
+/// The Model Preview card and the Animation Player, each drawn into its
+/// rect of [`panel_rects`], fill it.
+fn cards_fill_their_rects(panel: &super::layout::PreviewPanel<'_>) {
     for (page_width, setup_width) in [(1_600.0, 360.0), (1_600.0, 800.0), (700.0, 300.0)] {
+        let mut state = ModelPreviewState::default();
+        // Untextured, so the viewport draws rather than waiting on textures.
+        state.set_shading(crate::app::model_preview::ModelShading::Solid);
         let context = egui::Context::default();
         context.set_fonts(foundation_fonts());
         context.set_global_style(foundation_style());
@@ -776,34 +786,16 @@ fn cards_fill_their_rects_at_the_header_breakpoints() {
             },
             |context| {
                 egui::CentralPanel::default().show(context, |ui| {
-                    let preview_body = rects.preview.height() - PREVIEW_HEADER_HEIGHT;
                     drawn[0] = in_rect(ui, rects.preview, "preview", |ui| {
-                        draw_model_preview_section(
-                            ui,
-                            "Model Preview",
-                            Some(preview_body),
-                            |ui, part| {
-                                if part == ModelPreviewSectionPart::Body {
-                                    let viewport = Vec2::new(
-                                        ui.available_width(),
-                                        preview_body - MODEL_PREVIEW_STATS_FOOTER_HEIGHT,
-                                    );
-                                    ui.allocate_exact_size(viewport, Sense::hover());
-                                    ui.allocate_exact_size(
-                                        Vec2::new(viewport.x, MODEL_PREVIEW_STATS_FOOTER_HEIGHT),
-                                        Sense::hover(),
-                                    );
-                                }
-                            },
-                        )
+                        ui.scope(|ui| {
+                            let mut requests = super::layout::SetupRequests::default();
+                            super::layout::draw_preview_card(ui, panel, &mut state, &mut requests, rects.preview.height());
+                        })
+                        .response
+                        .rect
                     });
                     drawn[1] = in_rect(ui, rects.animation, "animation", |ui| {
-                        draw_model_preview_section(
-                            ui,
-                            "Animation Player",
-                            Some(super::animation::ANIMATION_BODY_HEIGHT),
-                            |_, _| {},
-                        )
+                        ui.scope(|ui| super::animation::draw_animation_player(ui, panel, &mut state)).response.rect
                     });
                 });
             },
@@ -2753,4 +2745,52 @@ fn a_still_page_adds_nothing_to_the_live_region_selections() {
     };
     assert!(drawn(false).is_empty(), "the still page wrote a selection");
     assert!(drawn(true).contains_key("old_region"));
+}
+
+/// A still page leaves the variant alone too: the live selection names the
+/// base, not the variant selected, and drawn live the selector adopts the
+/// base; drawn still it keeps the selected variant and every selection.
+#[test]
+fn a_still_page_leaves_the_selected_variant_and_selections_alone() {
+    let preview = RenderModelPreview {
+        regions: vec![RenderModelPreviewRegion {
+            name: "head".into(),
+            permutations: vec!["base".into(), "helmet".into()],
+        }],
+        ..RenderModelPreview::default()
+    };
+    let variant = super::super::ModelVariantPreview {
+        name: "helmeted".to_owned(),
+        regions: std::collections::HashMap::from([("head".to_owned(), "helmet".to_owned())]),
+        hidden_regions: Default::default(),
+        muted_nodes: Vec::new(),
+    };
+    let data = model_preview_data(String::new(), String::new(), preview, vec![variant]);
+    let drawn = |enabled: bool| {
+        let context = egui::Context::default();
+        let mut state = ModelPreviewState::default();
+        state.selected_variant = Some(0);
+        state.region_selections.insert(
+            "head".to_owned(),
+            ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
+        );
+        for _ in 0..2 {
+            let _ = crate::app::run_ui_test(&context, egui::RawInput::default(), |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    ui.add_enabled_ui(enabled, |ui| {
+                        let mut rows = super::rows::CardRows::default();
+                        draw_variant_selector(ui, &data, &mut state, &mut rows, &mut |_, _| {});
+                        draw_variant_controls(ui, &data, &mut state, &mut rows);
+                    });
+                });
+            });
+        }
+        state
+    };
+    let still = drawn(false);
+    assert_eq!(still.selected_variant, Some(0), "the still page adopted a variant");
+    assert_eq!(still.region_selections.len(), 1);
+    assert_eq!(still.region_selections["head"].permutation, "base");
+    // Drawn live, the same selection is the base's, and is adopted.
+    assert_eq!(drawn(true).selected_variant, None);
 }
