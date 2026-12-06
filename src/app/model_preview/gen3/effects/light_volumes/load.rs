@@ -146,7 +146,7 @@ pub(crate) struct Gen3LightVolumeAt {
     pub(crate) definition: Arc<Gen3VolumeDefinition>,
 }
 
-pub(super) fn read_definition(
+pub(in crate::app::model_preview) fn read_definition(
     reader: &TagReader,
     element: TagStruct<'_>,
 ) -> Option<Gen3VolumeDefinition> {

@@ -1,7 +1,7 @@
 use super::super::super::super::load_referenced_tag_from_source;
 use super::lod::{DistanceVolumeLod, lod_amount, max_profile_count, precompiles};
 use super::*;
-use crate::app::model_preview::harness::kit::{kit_source, tags_under};
+use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 use blam_tags::TagFunction;
 use std::sync::Arc;
@@ -144,7 +144,7 @@ fn h2_function(
 }
 
 /// A constant, which reads nothing.
-fn fixed(value: f32) -> Gen3VolumeProperty {
+pub(in crate::app::model_preview) fn fixed(value: f32) -> Gen3VolumeProperty {
     use blam_tags::tag_function::FunctionType;
     let function = h2_function(FunctionType::Constant, value, value);
     Gen3VolumeProperty {
@@ -154,7 +154,7 @@ fn fixed(value: f32) -> Gen3VolumeProperty {
 }
 
 /// Its input, from `low` to `high`.
-fn reading(input: Gen3VolumeInput, low: f32, high: f32) -> Gen3VolumeProperty {
+pub(in crate::app::model_preview) fn reading(input: Gen3VolumeInput, low: f32, high: f32) -> Gen3VolumeProperty {
     use blam_tags::tag_function::FunctionType;
     Gen3VolumeProperty {
         function: h2_function(FunctionType::Identity, low, high),
@@ -163,7 +163,7 @@ fn reading(input: Gen3VolumeInput, low: f32, high: f32) -> Gen3VolumeProperty {
 }
 
 /// A row of 4 profiles a unit apart, white, alpha by `alpha`.
-fn definition(reach: bool, alpha: Gen3VolumeProperty) -> Gen3VolumeDefinition {
+pub(in crate::app::model_preview) fn definition(reach: bool, alpha: Gen3VolumeProperty) -> Gen3VolumeDefinition {
     Gen3VolumeDefinition {
         length: fixed(4.0),
         offset: fixed(0.0),
@@ -187,7 +187,7 @@ fn definition(reach: bool, alpha: Gen3VolumeProperty) -> Gen3VolumeDefinition {
     }
 }
 
-fn at(definition: Gen3VolumeDefinition) -> Gen3LightVolumeAt {
+pub(in crate::app::model_preview) fn at(definition: Gen3VolumeDefinition) -> Gen3LightVolumeAt {
     Gen3LightVolumeAt {
         object: 0,
         node: 0,
@@ -204,8 +204,31 @@ fn at(definition: Gen3VolumeDefinition) -> Gen3LightVolumeAt {
     }
 }
 
+/// Whether `volume` has none of Reach's map, disc or baked rows.
+pub(in crate::app::model_preview) fn has_no_reach_parts(volume: &Gen3VolumeDefinition) -> bool {
+    volume.bitmap.is_none() && volume.circular.is_none() && volume.precompiled.is_none()
+}
+
+/// A row read from `length`, `offset`, `density` and `color`, with its own
+/// terms, as Halo 4's volumes are.
+pub(in crate::app::model_preview) fn own_row(
+    length: Gen3VolumeProperty,
+    offset: Gen3VolumeProperty,
+    density: Gen3VolumeProperty,
+    color: Gen3VolumeProperty,
+) -> Gen3VolumeDefinition {
+    Gen3VolumeDefinition {
+        length,
+        offset,
+        density,
+        color,
+        own_terms: true,
+        ..definition(true, fixed(1.0))
+    }
+}
+
 /// Side on, from 10 units out.
-fn view(distance: f32) -> ViewFrame {
+pub(in crate::app::model_preview) fn view(distance: f32) -> ViewFrame {
     ViewFrame {
         eye: [0.0, -distance, 0.0],
         forward: [0.0, 1.0, 0.0],
@@ -479,103 +502,6 @@ fn kit_halo_3_volumes_keep_their_map() {
     assert!(!volume.own_terms && volume.bitmap.is_some());
     assert!(volume.circular.is_none() && volume.depth_fade.is_none() && volume.lod.is_none());
     assert!(volume.precompiled.is_none());
-}
-
-/// Halo 4's frame: profiles placed along the direction from the offset a
-/// spacing apart, each with its own place, and the overall state the
-/// whole product of length and density, the LOD amount in state 6.
-#[test]
-fn a_halo_4_frame_places_its_profiles_and_fills_its_inputs() {
-    let color = reading(Gen3VolumeInput::Percentile, 0.0, 1.0);
-    let base = Gen3VolumeDefinition {
-        length: fixed(3.5),
-        offset: fixed(0.5),
-        density: fixed(2.0),
-        color,
-        own_terms: true,
-        ..definition(true, fixed(1.0))
-    };
-    assert!(
-        at(definition(true, fixed(1.0)))
-            .h4_draw(None, None, &view(10.0), 0.5, 0.0)
-            .is_none(),
-        "not Halo 4's"
-    );
-    let volume = at(base);
-    let draw = volume
-        .h4_frame(3, None, None, &view(10.0), 0.5, 0.0)
-        .expect("a frame");
-    // 3.5 × 2 = 7 profiles, 0.5 apart.
-    assert_eq!(draw.profiles, 7.0);
-    assert_eq!(draw.distance, 0.5);
-    assert_eq!(draw.states.len(), 7);
-    assert_eq!(draw.appearance, 3.0);
-    let x = |words: &[u32; 8]| f32::from_bits(words[0]);
-    assert_eq!(x(&draw.states[0]), 0.5);
-    assert_eq!(x(&draw.states[6]), 0.5 + 0.5 * 6.0);
-    let place = |words: &[u32; 8]| f32::from_bits(words[3]);
-    assert_eq!(place(&draw.states[0]), 0.0);
-    assert_eq!(place(&draw.states[6]), 1.0);
-    // The colour reads the place: red rises along the row.
-    let red = |words: &[u32; 8]| (words[5] >> 16) & 0xFF;
-    assert!(red(&draw.states[6]) > red(&draw.states[0]));
-    assert_eq!(draw.inputs[0], 0.0, "the place is the profile's");
-    assert_eq!(draw.inputs[6], 1.0, "no lod enabled: the full amount");
-    assert_eq!(draw.inputs[7], 1.0, "no scale named: effect a is 1");
-}
-
-/// With `BLAM_TEST_H4EK`: Halo 4's volumes draw through their
-/// material's `light_volume` pass and sort by its layer, with none of
-/// Reach's map, disc or baked rows.
-#[test]
-fn kit_halo_4_volumes_draw_through_their_material() {
-    let Some(source) = kit_source(GameId::Halo4) else {
-        return;
-    };
-    let crate::core::source::TagSource::LooseFolder { root, .. } = &source else {
-        unreachable!("a kit is a loose folder")
-    };
-    let reader = crate::app::model_preview::load::TagReader::new(&source);
-    let path = "objects\\vehicles\\covenant\\turrets\\plasma_turret\\fx\\tripod_light_volume";
-    let tag =
-        load_referenced_tag_from_source(&source, path, "light_volume_system", *b"ltvl").expect(path);
-    let volume = read_definition(&reader, elements(tag.root(), "light_volumes")[0]).expect(path);
-    let (material, _) = volume.effect_material.as_ref().expect("a material");
-    let material = (**material)
-        .of::<super::super::super::super::h4::materials::H4EffectMaterial>()
-        .expect("Halo 4's material");
-    assert!(
-        material
-            .pass
-            .vertex
-            .contains("vs_light_volume_state_buffer")
-    );
-    assert!(material.pass.vertex.contains("vs_lightVolumeOverallState"));
-    assert!(volume.bitmap.is_none() && volume.circular.is_none() && volume.precompiled.is_none());
-    let draw = at(volume)
-        .h4_draw(None, None, &view(2.0), 0.5, 0.0)
-        .expect("it draws at rest");
-    assert!(!draw.states.is_empty());
-    // Every volume in the kit reads onto its material.
-    let mut failures = Vec::new();
-    let mut read = 0;
-    for relative in tags_under(root, root, "light_volume_system") {
-        let tag =
-            load_referenced_tag_from_source(&source, &relative, "light_volume_system", *b"ltvl")
-                .unwrap();
-        for element in elements(tag.root(), "light_volumes") {
-            match read_definition(&reader, element) {
-                Some(volume) if volume.effect_material.is_some() => read += 1,
-                _ => failures.push(relative.clone()),
-            }
-        }
-    }
-    eprintln!(
-        "NOTE KIT {read} Halo 4 volumes read, {} failed: {failures:?}",
-        failures.len()
-    );
-    assert!(failures.is_empty());
-    assert!(read > 150, "volumes read: {read}");
 }
 
 #[test]

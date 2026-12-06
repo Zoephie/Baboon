@@ -34,4 +34,4 @@ pub(in crate::app::model_preview) use load::*;
 mod eval;
 pub(in crate::app::model_preview) use eval::*;
 #[cfg(test)]
-mod tests;
+pub(in crate::app::model_preview) mod tests;
