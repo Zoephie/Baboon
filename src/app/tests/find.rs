@@ -23,13 +23,18 @@ fn find_searches_a_large_tag_over_frames_and_reveals_the_first_match() {
         h.app.search.find.progress.run.as_ref().is_some_and(|run| run.worker.is_some()),
         "the rest of the walk went to a worker"
     );
-    h.frame(Vec::new());
-    assert!(h.painted.iter().any(|text| text == "Searching\u{2026}"), "{:?}", h.painted);
+    // Every frame drawn while the worker runs says Searching...; a worker
+    // that lands within the next frame (a loaded machine draws slowly)
+    // leaves none to check, so the counter is checked whenever one is busy.
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while h.app.search.find.busy() {
+    loop {
+        h.frame(Vec::new());
+        if !h.app.search.find.busy() {
+            break;
+        }
+        assert!(h.painted.iter().any(|text| text == "Searching\u{2026}"), "{:?}", h.painted);
         assert!(std::time::Instant::now() < deadline, "the search moves forward");
         std::thread::sleep(Duration::from_millis(5));
-        h.frame(Vec::new());
     }
     let first = h.app.search.find.occurrences.first().expect("matches").clone();
     assert_eq!(h.app.search.find.active, Some(0));
