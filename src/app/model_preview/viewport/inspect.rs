@@ -2,7 +2,7 @@
 //! to in a box in the viewport's bottom-left corner, as the bitmap preview
 //! names the pixel under it.
 
-use super::super::{BatchOutline, ModelPreviewData, ModelPreviewLayer, PreviewCamera, RenderModelPreview};
+use super::super::{BatchOutline, ModelGpuFrame, ModelPreviewData, ModelPreviewLayer, PreviewCamera, RenderModelPreview};
 use crate::app::ui_kit::style::{foundation_group_bg, foundation_group_edge, text_dark};
 use super::super::load::derived::{COLLISION_COLOR, PHYSICS_COLOR};
 use super::super::animation::skin_point;
@@ -45,8 +45,10 @@ fn face_under(
 ) -> Option<InspectedFace> {
     // Against the mesh placed once, with the same limits: alpha cut-outs and
     // faces drawn as lines or points are picked whole.
+    let batches = [batches, &[]];
+    let two_sided = |batch: usize| two_sided.contains(&batch);
     let placed = PlacedMesh::new(preview, batches, camera, rows);
-    face_hit_under_placed(preview, &placed, batches, camera, pointer, cull_backs, two_sided)
+    face_hit_under_placed(preview, &placed, batches, camera, pointer, cull_backs, &two_sided)
         .and_then(|(batch, face)| projected_face(preview, camera, rows, batch, face))
 }
 
@@ -61,7 +63,7 @@ struct PlacedMesh {
 }
 
 impl PlacedMesh {
-    fn new(preview: &RenderModelPreview, batches: &[usize], camera: &PreviewCamera, rows: Option<&[[f32; 4]]>) -> Self {
+    fn new(preview: &RenderModelPreview, batches: Batches<'_>, camera: &PreviewCamera, rows: Option<&[[f32; 4]]>) -> Self {
         let view = camera.view_transform();
         let positions: Vec<[f32; 3]> = preview
             .vertices
@@ -69,7 +71,7 @@ impl PlacedMesh {
             .map(|vertex| view.apply(skin_point(vertex.position, vertex.node_indices, vertex.node_weights, rows)))
             .collect();
         let mut bounds = vec![None; preview.batches.len()];
-        for &batch_index in batches {
+        for batch_index in batch_indices(batches) {
             let Some(batch) = preview.batches.get(batch_index) else {
                 continue;
             };
@@ -112,11 +114,11 @@ fn line_meets_box(origin: [f32; 3], direction: [f32; 3], near: f32, (low, high):
 fn face_hit_under_placed(
     preview: &RenderModelPreview,
     placed: &PlacedMesh,
-    batches: &[usize],
+    batches: Batches<'_>,
     camera: &PreviewCamera,
     pointer: Pos2,
     cull_backs: bool,
-    two_sided: &[usize],
+    two_sided: &dyn Fn(usize) -> bool,
 ) -> Option<(usize, [u32; 3])> {
     // A ray from the pointer into the view, tested against each face in view
     // space. Projecting the corners and testing on screen dropped every face
@@ -126,7 +128,7 @@ fn face_hit_under_placed(
     let (origin, direction, near) = camera.pointer_ray(pointer);
     let place = |index: u32| placed.positions.get(index as usize).copied();
     let mut nearest: Option<(f32, usize, [u32; 3])> = None;
-    for &batch_index in batches {
+    for batch_index in batch_indices(batches) {
         let Some(batch) = preview.batches.get(batch_index) else {
             continue;
         };
@@ -139,7 +141,7 @@ fn face_hit_under_placed(
         if !line_meets_box(origin, direction, near, *bounds) {
             continue;
         }
-        let cull = cull_backs && !is_overlay(batch.layer) && !two_sided.contains(&batch_index);
+        let cull = cull_backs && !is_overlay(batch.layer) && !two_sided(batch_index);
         let start = batch.index_start as usize;
         let end = (start + batch.index_count as usize).min(preview.indices.len());
         let Some(indices) = preview.indices.get(start..end) else {
@@ -253,18 +255,28 @@ struct LastPick {
     at: f64,
 }
 
+/// The batches a pick looks at, as two lists read one after the other (the
+/// frame's visible and overlay batches), so neither is joined into a new list
+/// every hovered frame.
+pub(in crate::app::model_preview) type Batches<'a> = [&'a [usize]; 2];
+
+fn batch_indices(batches: Batches<'_>) -> impl Iterator<Item = usize> + '_ {
+    batches.into_iter().flatten().copied()
+}
+
 /// What a face pick looks at: the mesh and the `batches` of it shown, the
 /// camera and the pose's skinning `rows`, the pointer, and whether faces seen
-/// from behind are passed over (`cull_backs`) but for those in `two_sided`.
+/// from behind are passed over (`cull_backs`) but for the batches
+/// `two_sided` holds true for.
 #[derive(Clone, Copy)]
 pub(in crate::app::model_preview) struct FacePick<'a> {
     pub(in crate::app::model_preview) preview: &'a RenderModelPreview,
-    pub(in crate::app::model_preview) batches: &'a [usize],
+    pub(in crate::app::model_preview) batches: Batches<'a>,
     pub(in crate::app::model_preview) camera: &'a PreviewCamera,
     pub(in crate::app::model_preview) rows: Option<&'a [[f32; 4]]>,
     pub(in crate::app::model_preview) pointer: Pos2,
     pub(in crate::app::model_preview) cull_backs: bool,
-    pub(in crate::app::model_preview) two_sided: &'a [usize],
+    pub(in crate::app::model_preview) two_sided: &'a dyn Fn(usize) -> bool,
 }
 
 /// How often a moving pose is picked again while the pointer and view stay
@@ -294,15 +306,18 @@ pub(in crate::app::model_preview) fn face_under_cached(
     for row in rows.unwrap_or_default() {
         row.map(f32::to_bits).hash(&mut pose);
     }
-    let list_hash = |list: &[usize]| {
+    // Hashed as they are read, so neither list is copied or joined.
+    let list_hash = |keep: &dyn Fn(usize) -> bool| {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        list.hash(&mut hasher);
+        for batch in batch_indices(batches).filter(|&batch| keep(batch)) {
+            batch.hash(&mut hasher);
+        }
         hasher.finish()
     };
     let rect = camera.rect;
     let key = PickKey {
         mesh,
-        batches: list_hash(batches),
+        batches: list_hash(&|_| true),
         view: [
             rect.min.x, rect.min.y, rect.max.x, rect.max.y,
             camera.center[0], camera.center[1], camera.center[2],
@@ -343,6 +358,51 @@ pub(in crate::app::model_preview) fn face_under_cached(
     face.and_then(|(batch, face)| projected_face(preview, camera, rows, batch, face))
 }
 
+/// Inspect mode's pick this pass: the face of `frame` under the pointer,
+/// render, collision or physics, whichever is nearest, as the frame poses
+/// it; `None` while posing a
+/// skeleton, while the pointer is off the viewport or held down, or while the
+/// camera settles.
+pub(in crate::app::model_preview) fn pick_inspected(
+    ui: &Ui,
+    response: &egui::Response,
+    data: &ModelPreviewData,
+    posing: bool,
+    frame: &ModelGpuFrame,
+    camera: &PreviewCamera,
+    camera_settling: bool,
+) -> Option<InspectedFace> {
+    let inspecting = !posing && response.hovered() && !camera_settling && !ui.input(|i| i.pointer.any_down());
+    let pointer = inspecting.then(|| ui.input(|i| i.pointer.hover_pos())).flatten()?;
+    // Posed as the frame draws it.
+    let rows = frame.bones.as_deref().map(Vec::as_slice);
+    // Faces the picture draws from both sides are picked from both.
+    let two_sided = |batch: usize| !frame.batch_culls_back(batch);
+    let pick = FacePick {
+        preview: &frame.preview,
+        batches: [&frame.visible_batches, &frame.overlay_batches],
+        camera,
+        rows,
+        pointer,
+        cull_backs: !frame.show_backfaces,
+        two_sided: &two_sided,
+    };
+    face_under_cached(ui, response.id.with("inspect"), data.mesh_id, pick)
+}
+
+/// The inspected face drawn over the viewport `rect`: its outline, and the
+/// box naming what it belongs to.
+pub(in crate::app::model_preview) fn draw_inspected(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    data: &ModelPreviewData,
+    face: &InspectedFace,
+    rect: egui::Rect,
+) {
+    draw_face_outline(painter, &data.preview, face);
+    draw_face_details(ui, data, face, rect);
+}
+
 /// The hovered face's outline in its layer's colour (the render model's
 /// green, collision's pink, physics' red), over a dark one so it reads on
 /// any surface.
@@ -368,20 +428,20 @@ fn is_overlay(layer: ModelPreviewLayer) -> bool {
 
 /// What the box's second line names.
 #[derive(Debug, Clone, PartialEq)]
-pub(in crate::app::model_preview) enum FaceMaterial {
+pub(in crate::app::model_preview) enum FaceMaterial<'a> {
     /// A render face's shader: its file name, and its group.
-    Shader(String, u32),
+    Shader(&'a str, u32),
     /// A collision face's material, by name.
-    Collision(String),
+    Collision(&'a str),
 }
 
 /// What the box says of a face: the layer it is in, its permutation and
 /// region (a physics model has neither of its own), and its shader or
 /// collision material. `None` for a batch not in the preview.
-pub(in crate::app::model_preview) fn face_details(
-    preview: &RenderModelPreview,
+pub(in crate::app::model_preview) fn face_details<'a>(
+    preview: &'a RenderModelPreview,
     face: &InspectedFace,
-) -> Option<(ModelPreviewLayer, String, Option<FaceMaterial>)> {
+) -> Option<(ModelPreviewLayer, String, Option<FaceMaterial<'a>>)> {
     let batch = preview.batches.get(face.batch)?;
     if batch.layer == ModelPreviewLayer::Physics {
         return Some((batch.layer, "Physics Model".to_owned(), None));
@@ -393,10 +453,10 @@ pub(in crate::app::model_preview) fn face_details(
         .join(" ");
     let material = preview.materials.get(usize::from(batch.material_index)).and_then(|material| {
         if !material.surface.is_empty() {
-            Some(FaceMaterial::Collision(material.surface.clone()))
+            Some(FaceMaterial::Collision(&material.surface))
         } else if !material.shader_path.is_empty() {
             let name = material.shader_path.rsplit('\\').next().unwrap_or(&material.shader_path);
-            Some(FaceMaterial::Shader(name.to_owned(), material.shader_group))
+            Some(FaceMaterial::Shader(name, material.shader_group))
         } else {
             None
         }
@@ -426,8 +486,8 @@ pub(in crate::app::model_preview) fn draw_face_details(
     });
     let mut lines = vec![(tag_icon(Some(model_group), game), part)];
     match material {
-        Some(FaceMaterial::Shader(name, group)) => lines.push((tag_icon(Some(group), game), name)),
-        Some(FaceMaterial::Collision(name)) => lines.push((MATERIAL_EFFECTS_ICON, name)),
+        Some(FaceMaterial::Shader(name, group)) => lines.push((tag_icon(Some(group), game), name.to_owned())),
+        Some(FaceMaterial::Collision(name)) => lines.push((MATERIAL_EFFECTS_ICON, name.to_owned())),
         None => {}
     }
     let font = egui::FontId::proportional(12.0);
@@ -470,7 +530,7 @@ mod tests {
         rows: Option<&'a [[f32; 4]]>,
         pointer: Pos2,
     ) -> FacePick<'a> {
-        FacePick { preview, batches: &[0, 1], camera, rows, pointer, cull_backs: false, two_sided: &[] }
+        FacePick { preview, batches: [&[0, 1], &[]], camera, rows, pointer, cull_backs: false, two_sided: &|_| false }
     }
 
     /// Two squares facing the camera, one behind the other, each its own
@@ -710,11 +770,11 @@ mod tests {
         let (layer, part, shader) = face_details(&preview, &face).expect("details");
         assert_eq!(layer, ModelPreviewLayer::Render);
         assert_eq!(part, "near helmet");
-        assert_eq!(shader, Some(FaceMaterial::Shader("masterchief".to_owned(), u32::from_be_bytes(*b"rmsh"))));
+        assert_eq!(shader, Some(FaceMaterial::Shader("masterchief", u32::from_be_bytes(*b"rmsh"))));
         // A collision face names its material, not a shader.
         let mut preview = preview;
         preview.materials[1].surface = "cyborg_armor".to_owned();
         let (_, _, material) = face_details(&preview, &face).expect("details");
-        assert_eq!(material, Some(FaceMaterial::Collision("cyborg_armor".to_owned())));
+        assert_eq!(material, Some(FaceMaterial::Collision("cyborg_armor")));
     }
 }

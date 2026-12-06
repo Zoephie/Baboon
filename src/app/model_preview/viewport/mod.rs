@@ -69,30 +69,9 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     let snapshot = ask_snapshot(ui.ctx(), state, frame.geometry_id, frame.textures_id);
     let shown = Arc::clone(&frame);
     // Inspect mode: the face under the pointer, while nothing is held.
-    let inspecting = !(state.pose.on && !data.preview.nodes.is_empty())
-        && response.hovered()
-        && !camera_settling
-        && !ui.input(|i| i.pointer.any_down());
-    let inspected = inspecting
-        .then(|| ui.input(|i| i.pointer.hover_pos()))
-        .flatten()
-        .and_then(|pointer| {
-            // Whatever is shown, render, collision or physics: the nearest.
-            let batches = [frame.visible_batches.as_slice(), &frame.overlay_batches].concat();
-            // Faces the picture draws from both sides are picked from both.
-            let two_sided: Vec<usize> =
-                batches.iter().copied().filter(|&batch| !frame.batch_culls_back(batch)).collect();
-            let pick = inspect::FacePick {
-                preview: &frame.preview,
-                batches: &batches,
-                camera: &camera,
-                rows: skinning_rows,
-                pointer,
-                cull_backs: !frame.show_backfaces,
-                two_sided: &two_sided,
-            };
-            inspect::face_under_cached(ui, response.id.with("inspect"), data.mesh_id, pick)
-        });
+    let posing = state.pose.on && !data.preview.nodes.is_empty();
+    let inspected =
+        inspect::pick_inspected(ui, &response, data, posing, &frame, &camera, camera_settling);
     let repaint = ui.ctx().clone();
     painter.add(egui::PaintCallback {
         rect,
@@ -307,8 +286,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     }
     // After the helpers kept for a snapshot: a snapshot leaves it out.
     if let Some(face) = &inspected {
-        inspect::draw_face_outline(&painter, &data.preview, face);
-        inspect::draw_face_details(ui, data, face, rect);
+        inspect::draw_inspected(ui, &painter, data, face, rect);
     }
 }
 
