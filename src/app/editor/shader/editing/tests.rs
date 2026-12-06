@@ -337,7 +337,7 @@ impl SimplifiedRow {
                         created_fields.push((field.field, field.input));
                     }
                 }
-                h2_ops.extend(edit.ops.h2_shader_param_ops.drain(..));
+                h2_ops.append(&mut edit.ops.h2_shader_param_ops);
                 *resets += edit.ops.block_ops.drain(..).count();
             });
         });
@@ -583,7 +583,7 @@ fn a_simplified_enum_row_writes_the_option_picked() {
 }
 
 /// A bitmap the template sets and the shader doesn't: Simplified shows the
-/// default as the empty box's hint, clicking in and out creates nothing, and
+/// default's name as the empty box's hint, clicking in and out creates nothing, and
 /// typing a path and pressing Enter gives the shader the parameter with that
 /// bitmap (PR142-C1-shader-14).
 #[test]
@@ -610,7 +610,10 @@ fn a_simplified_bitmap_reference_is_created_by_typing_it() {
     });
     let mut view = SimplifiedRow::new();
     view.frame(&row, Vec::new());
-    assert!(view.texts.iter().any(|text| text == default), "the default shows as the hint: {:?}", view.texts);
+    // The hint is the default's name, as an unfocused reference box shows
+    // its own path.
+    assert!(view.texts.iter().any(|text| text == "gray.bitmap"), "the default shows as the hint: {:?}", view.texts);
+    assert!(!view.texts.iter().any(|text| text == default), "the hint is the name, not the path: {:?}", view.texts);
     assert!(!view.texts.iter().any(|text| text == "Override Default"), "{:?}", view.texts);
     assert!(view.text_box.is_positive(), "the reference is a text box straight away");
 
