@@ -256,8 +256,6 @@ fn io_timings_halo3() {
             &tag,
             tag.header.group_tag,
             Some(&source),
-            &mut HashMap::new(),
-            &mut HashMap::new(),
             &mut Default::default(),
             None,
         )
