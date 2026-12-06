@@ -475,6 +475,8 @@ pub(in crate::app::model_preview) fn apply(
     matrices: &mut [Matrix4],
     edit: &PoseEdit,
 ) {
+    #[cfg(test)]
+    crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::POSE_APPLY_CALLS);
     if !edit.is_posed() {
         return;
     }

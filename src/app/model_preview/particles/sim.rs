@@ -1232,8 +1232,13 @@ impl ParticleField {
                     runs.retain_mut(|run| {
                         let age = now - run.start;
                         if let Some(followed) = run.follows {
-                            let found =
-                                tracks[run.parent].iter().find(|track| track.id == followed);
+                            #[cfg(test)]
+                            crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::PARTICLE_CHILD_LOOKUPS);
+                            let found = tracks[run.parent].iter().find(|track| {
+                                #[cfg(test)]
+                                crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::PARTICLE_CHILD_SCANNED);
+                                track.id == followed
+                            });
                             match found {
                                 Some(track) => {
                                     run.origin = track.place;
@@ -1388,13 +1393,19 @@ impl ParticleField {
 
     /// The lifespan of a live particle of system `index`, by its id.
     fn lifespan_of(&self, index: usize, id: u64) -> Option<f32> {
+        #[cfg(test)]
+        crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::PARTICLE_CHILD_LOOKUPS);
         let particles = self
             .running
             .get(index)?
             .iter()
             .flat_map(|running| &running.particles);
         particles
-            .filter(|particle| particle.id == id)
+            .filter(|particle| {
+                #[cfg(test)]
+                crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::PARTICLE_CHILD_SCANNED);
+                particle.id == id
+            })
             .map(|particle| particle.inverse_lifespan.recip())
             .next()
     }

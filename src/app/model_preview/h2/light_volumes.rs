@@ -817,17 +817,22 @@ mod tests {
         };
         let source = kit_source_at(&tags, GameId::Halo2);
         let (mut kinds, mut tables) = ([0usize; 4], 0);
+        // Each volume's read, which solves its offsets (WP15-12), for
+        // `BABOON_TIMING_LOG`.
+        let mut timed = Vec::new();
         for name in tags_under(&tags, &tags, "light_volume") {
             let tag =
                 load_referenced_tag_from_source(&source, &name, "light_volume", *b"MGS2").unwrap();
-            for volume in elements(tag.root(), "volumes") {
-                let Some(read) = read_volume(
-                    &crate::app::model_preview::load::TagReader::new(&source),
-                    volume,
-                    None,
-                ) else {
+            for (index, volume) in elements(tag.root(), "volumes").into_iter().enumerate() {
+                let reader = crate::app::model_preview::load::TagReader::new(&source);
+                let start = std::time::Instant::now();
+                let read = read_volume(&reader, volume, None);
+                let spent = start.elapsed();
+                let Some(read) = read else {
                     continue;
                 };
+                let solved = matches!(read.spacing, Spacing::Table(_));
+                timed.push((format!("{name}[{index}]{}", if solved { " (solved)" } else { "" }), spent));
                 match &read.spacing {
                     Spacing::Linear => kinds[0] += 1,
                     Spacing::Geometric => kinds[1] += 1,
@@ -854,6 +859,7 @@ mod tests {
             "linear {}, geometric {}, table {}, nowhere {}",
             kinds[0], kinds[1], kinds[2], kinds[3]
         );
+        crate::app::model_preview::harness::frame_cost::timing_log("light volume read_volume (solve_offsets)", &mut timed);
         assert!(tables > 0, "no volume needed the solver");
     }
 

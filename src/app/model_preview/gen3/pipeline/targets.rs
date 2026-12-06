@@ -43,6 +43,24 @@ pub(in crate::app::model_preview) struct Gen3Targets {
     camo_light_failed: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The format this thread's new targets give `picture` and `behind`:
+    /// `SRGB8_ALPHA8`, as the app makes them, unless the frame-cost
+    /// harness's picture-format shot sets another (WP16-a-S4-02's evidence).
+    pub(in crate::app::model_preview) static PICTURE_FORMAT: std::cell::Cell<u32> =
+        const { std::cell::Cell::new(glow::SRGB8_ALPHA8) };
+}
+
+/// The internal format of `picture` and `behind`.
+fn picture_format() -> u32 {
+    #[cfg(test)]
+    let format = PICTURE_FORMAT.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let format = glow::SRGB8_ALPHA8;
+    format
+}
+
 impl Gen3Targets {
     /// # Safety
     ///
@@ -61,8 +79,8 @@ impl Gen3Targets {
             let albedo = target(glow::RGBA16F)?;
             let normal = target(glow::RGBA16F)?;
             let accumulation = target(glow::RGBA16F)?;
-            let behind = target(glow::SRGB8_ALPHA8)?;
-            let picture = target(glow::SRGB8_ALPHA8)?;
+            let behind = target(picture_format())?;
+            let picture = target(picture_format())?;
             let picture_framebuffer = made.framebuffer(&[(glow::COLOR_ATTACHMENT0, picture)])?;
             let behind_framebuffer = made.framebuffer(&[(glow::COLOR_ATTACHMENT0, behind)])?;
             let albedo_framebuffer = made.framebuffer(&[

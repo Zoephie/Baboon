@@ -12,6 +12,8 @@ pub(in crate::app::model_preview) mod gl;
 pub(in crate::app) use gl::headless_gl;
 #[cfg(any(target_os = "macos", windows))]
 mod gl_state;
+pub(in crate::app::model_preview) mod counters;
+pub(in crate::app::model_preview) mod frame_cost;
 pub(in crate::app::model_preview) mod kit;
 
 /// Why [`gl::link::link`](super::gl::link::link) refused a vertex and pixel
