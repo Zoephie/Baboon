@@ -237,6 +237,14 @@ impl Baboon {
                     self.handle_loose_save_finished(kit, &key, *save, result);
                     false
                 }
+                WorkerMessage::NewContainerWritten { purpose, output, lease, staging, built } => {
+                    self.handle_new_container_written(&purpose, &output, lease, &staging, built);
+                    false
+                }
+                WorkerMessage::SaveAsFinished { kit, key, output, result } => {
+                    self.handle_save_as_finished(kit, &key, &output, result);
+                    false
+                }
                 WorkerMessage::CampaignProjectCaptured { revision, path, captured } => {
                     self.handle_campaign_project_captured(revision, &path, *captured)
                 }

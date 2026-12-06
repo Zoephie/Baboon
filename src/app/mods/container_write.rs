@@ -1276,6 +1276,53 @@ mod tests {
         });
     }
 
+    /// Save's in-place overwrite serializes the document on its worker. A
+    /// tag that cannot serialize is still refused before the lease and the
+    /// "Saving into" status, as when it was serialized on the UI thread; one
+    /// that can goes to the worker, which lets go of the lease whatever the
+    /// write did (the synthetic container holds no such tag, so it fails and
+    /// the tag stays modified).
+    #[test]
+    fn an_in_place_overwrite_serializes_on_its_worker() {
+        use crate::app::loose_fixture::pump_until;
+        let (scratch, utoc) = synthetic_container("baboon-in-place-worker");
+        let mut app = Baboon::for_test();
+        install_container(&mut app, &scratch, &utoc);
+        let entry = TagEntry {
+            key: "tag".to_owned(),
+            display_path: "objects\\tag.camera_track".to_owned(),
+            group_tag: 0,
+            group_name: Some("camera_track".to_owned()),
+            location: TagEntryLocation::Container {
+                container: 0,
+                rel_path: "Tags/objects/tag-camera_track.ubulk".to_owned(),
+            },
+        };
+        let source = app.model.kits[0].source.as_mut().unwrap();
+        source.entries = vec![entry.clone()].into();
+        source.all_entries = vec![entry].into();
+        let tag = TagFile::new(crate::app::test_definition_path("halo4_mcc/camera_track.json")).unwrap();
+        app.model.kits[0].parsed_tags.insert("tag".to_owned(), TagDocument::modified(tag));
+        let ctx = egui::Context::default();
+
+        app.model.kits[0].parsed_tags.get_mut("tag").unwrap().tag_mut().endian = blam_tags::Endian::Be;
+        app.begin_overwrite_current_tag_in_place("tag", &ctx);
+        assert!(app.model.status.text().starts_with("Failed to serialize tag"), "{}", app.model.status);
+        assert!(app.mods.in_place_saves_running.is_empty(), "nothing was started");
+
+        app.model.kits[0].parsed_tags.get_mut("tag").unwrap().tag_mut().endian = blam_tags::Endian::Le;
+        app.begin_overwrite_current_tag_in_place("tag", &ctx);
+        assert!(app.model.status.text().starts_with("Saving into"), "{}", app.model.status);
+        pump_until(&mut app, "the overwrite", |app| app.mods.in_place_saves_running.is_empty());
+        assert!(app.model.status.text().starts_with("Overwrite failed"), "{}", app.model.status);
+        assert!(app.model.kits[0].parsed_tags["tag"].dirty.is_set());
+        let again = app
+            .acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace)
+            .expect("the worker let go of its lease");
+        app.release_in_place_lease(again, ContainerWriteOutcome::Unchanged);
+        let _ = fs::remove_dir_all(&scratch);
+    }
+
     fn mounted_archive(app: &Baboon, kit: usize) -> std::sync::Arc<blam_tags::iostore::IoStoreArchive> {
         match &app.model.kits[kit].source.as_ref().unwrap().source {
             TagSource::IoStoreContainerSet { containers, .. } => std::sync::Arc::clone(&containers[0].archive),

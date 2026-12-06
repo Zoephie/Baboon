@@ -537,14 +537,9 @@ impl Baboon {
         self.model.kits[self.model.active].selected_key = Some(key);
     }
 
-    pub(in crate::app) fn register_saved_copy_if_in_loaded_folder(
-        &mut self,
-        path: &Path,
-    ) -> Result<Option<TagEntry>, String> {
-        self.register_saved_copy_in_kit(self.model.active, path)
-    }
-
-    /// [`Self::register_saved_copy_if_in_loaded_folder`] for kit `kit`.
+    /// Add a tag file Baboon just wrote at `path` to kit `kit`'s browser,
+    /// if it lies inside the kit's loaded tags folder; `None` when it does
+    /// not.
     pub(in crate::app) fn register_saved_copy_in_kit(&mut self, kit: usize, path: &Path) -> Result<Option<TagEntry>, String> {
         let Some(source) = self.model.kits[kit].source.as_mut() else {
             return Ok(None);

@@ -1,6 +1,7 @@
 //! Planning a poke: structure validation, patches, `Planner` and `compile_plan`.
 
 use super::*;
+use blam_tags::TagArray;
 
 pub(super) const RUNTIME_CACHE_STALE: &str = "runtime address cache is stale";
 
@@ -323,13 +324,84 @@ fn paired_fields<'a, 'b>(
     Ok(pairs)
 }
 
+/// The structure check that runs before anything is read from the game:
+/// every pair of fields matches, fixed arrays and blocks keep their counts,
+/// and no block was reordered. The same walk the planner takes
+/// ([`walk_pairs`]), with nothing read and nothing planned.
 pub(super) fn validate_poke_structure(
     baseline: TagStruct<'_>,
     edited: TagStruct<'_>,
     parent_path: &str,
 ) -> Result<(), String> {
-    for (before_field, after_field) in paired_fields(baseline, edited, parent_path)? {
+    walk_pairs(&mut StructureCheck, baseline, edited, (), parent_path)
+}
+
+/// A walk over a shipped struct and its edited copy, pair of fields by pair
+/// of fields. The structure check, which only looks, and the planner, which
+/// reads the live tag and plans writes, differ only in where a pair lives
+/// and in what they do at a block and at a leaf field; [`walk_pairs`] is the
+/// descent through structs, fixed arrays and blocks they share.
+pub(super) trait PairedWalk {
+    /// Where a struct of the pair lives: its live address to the planner,
+    /// nothing to the check.
+    type At: Copy;
+    /// Each field's offset and span in `baseline`, in field order.
+    fn spans(&self, baseline: TagStruct<'_>) -> Result<Vec<(usize, usize)>, String>;
+    /// Where the field at `offset` of a struct at `at` lives.
+    fn field(&self, at: Self::At, offset: usize) -> Result<Self::At, String>;
+    /// Where element `index`, `size` bytes each, of elements at `base` lives.
+    fn element(&self, base: Self::At, index: usize, size: usize) -> Result<Self::At, String>;
+    /// The size of a fixed array pair's elements, once it is shown to
+    /// match. Called with the counts already equal.
+    fn array_element_size(&self, before: TagArray<'_>, after: TagArray<'_>, path: &str) -> Result<usize, String>;
+    /// A block pair of `len` elements each, whose descriptor is at
+    /// `descriptor`: where its elements start and their size, or `None`
+    /// when there are none to walk.
+    fn block<'a, 'b>(
+        &mut self,
+        before: Option<TagBlock<'a>>,
+        after: Option<TagBlock<'b>>,
+        len: usize,
+        descriptor: Self::At,
+        path: &str,
+    ) -> Result<Option<PairedBlock<'a, 'b, Self::At>>, String>;
+    /// Any pair that is not a struct, fixed array or block.
+    fn leaf(&mut self, leaf: PairedLeaf<'_, '_>, at: Self::At, path: &str) -> Result<(), String>;
+}
+
+/// A block pair whose elements [`walk_pairs`] goes on into.
+pub(super) struct PairedBlock<'a, 'b, At> {
+    pub(super) before: TagBlock<'a>,
+    pub(super) after: TagBlock<'b>,
+    pub(super) base: At,
+    pub(super) element_size: usize,
+}
+
+/// A leaf pair of fields, with the structs holding them and the shipped
+/// field's offset and span there.
+#[derive(Clone, Copy)]
+pub(super) struct PairedLeaf<'a, 'b> {
+    pub(super) baseline: TagStruct<'a>,
+    pub(super) edited: TagStruct<'b>,
+    pub(super) before: TagField<'a>,
+    pub(super) after: TagField<'b>,
+    pub(super) offset: usize,
+    pub(super) span: usize,
+}
+
+/// Walk `baseline` and `edited`, at `at`, with `walk`: see [`PairedWalk`].
+pub(super) fn walk_pairs<W: PairedWalk>(
+    walk: &mut W,
+    baseline: TagStruct<'_>,
+    edited: TagStruct<'_>,
+    at: W::At,
+    parent_path: &str,
+) -> Result<(), String> {
+    let pairs = paired_fields(baseline, edited, parent_path)?;
+    let spans = walk.spans(baseline)?;
+    for ((before_field, after_field), (offset, span)) in pairs.into_iter().zip(spans) {
         let path = field_path(parent_path, before_field);
+        let field_at = walk.field(at, offset)?;
         match before_field.field_type() {
             TagFieldType::Struct => {
                 let before = before_field
@@ -338,7 +410,7 @@ pub(super) fn validate_poke_structure(
                 let after = after_field
                     .as_struct()
                     .ok_or_else(|| format!("missing edited struct at {path}"))?;
-                validate_poke_structure(before, after, &path)?;
+                walk_pairs(walk, before, after, field_at, &path)?;
             }
             TagFieldType::Array => {
                 let before = before_field
@@ -350,54 +422,100 @@ pub(super) fn validate_poke_structure(
                 if before.len() != after.len() {
                     return Err(format!("structural edit cannot be poked at {path}"));
                 }
+                let element_size = walk.array_element_size(before, after, &path)?;
                 for index in 0..before.len() {
-                    validate_poke_structure(
-                        before.element(index).unwrap(),
-                        after.element(index).unwrap(),
-                        &format!("{path}[{index}]"),
-                    )?;
+                    let before_element = before
+                        .element(index)
+                        .ok_or_else(|| format!("missing shipped array element at {path}[{index}]"))?;
+                    let after_element = after
+                        .element(index)
+                        .ok_or_else(|| format!("missing edited array element at {path}[{index}]"))?;
+                    let element_at = walk.element(field_at, index, element_size)?;
+                    walk_pairs(walk, before_element, after_element, element_at, &format!("{path}[{index}]"))?;
                 }
             }
             TagFieldType::Block => {
                 let before = before_field.as_block();
                 let after = after_field.as_block();
-                let before_len = before.map_or(0, |block| block.len());
-                let after_len = after.map_or(0, |block| block.len());
-                if before_len != after_len {
+                let len = before.map_or(0, |block| block.len());
+                if len != after.map_or(0, |block| block.len()) {
                     return Err(format!("structural edit cannot be poked at {path}"));
                 }
-                let (Some(before), Some(after)) = (before, after) else {
+                let Some(block) = walk.block(before, after, len, field_at, &path)? else {
                     continue;
                 };
-                let before_full: Vec<u64> = (0..before_len)
-                    .map(|index| element_fingerprint(before.element(index)))
-                    .collect();
-                let after_full: Vec<u64> = (0..after_len)
-                    .map(|index| element_fingerprint(after.element(index)))
-                    .collect();
-                let before_shallow: Vec<u64> = (0..before_len)
-                    .map(|index| shallow_fingerprint(before.element(index)))
-                    .collect();
-                let after_shallow: Vec<u64> = (0..after_len)
-                    .map(|index| shallow_fingerprint(after.element(index)))
-                    .collect();
-                if unique_permutation_reordered(&before_full, &after_full)
-                    || unique_permutation_reordered(&before_shallow, &after_shallow)
-                {
-                    return Err(format!("block reorder cannot be poked at {path}"));
-                }
-                for index in 0..before_len {
-                    validate_poke_structure(
-                        before.element(index).unwrap(),
-                        after.element(index).unwrap(),
+                for index in 0..len {
+                    let element_at = walk.element(block.base, index, block.element_size)?;
+                    walk_pairs(
+                        walk,
+                        block.before.element(index).unwrap(),
+                        block.after.element(index).unwrap(),
+                        element_at,
                         &format!("{path}[{index}]"),
                     )?;
                 }
             }
-            _ => {}
+            _ => walk.leaf(
+                PairedLeaf { baseline, edited, before: before_field, after: after_field, offset, span },
+                field_at,
+                &path,
+            )?,
         }
     }
     Ok(())
+}
+
+/// [`validate_poke_structure`]'s walk: nothing is read, and the only check
+/// past the shared ones is that no block was reordered.
+struct StructureCheck;
+
+impl PairedWalk for StructureCheck {
+    type At = ();
+
+    fn spans(&self, baseline: TagStruct<'_>) -> Result<Vec<(usize, usize)>, String> {
+        // Nothing here reads a span, so a malformed schema offset is left
+        // for the planner to report.
+        Ok(vec![(0, 0); baseline.fields_all().count()])
+    }
+
+    fn field(&self, (): (), _offset: usize) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn element(&self, (): (), _index: usize, _size: usize) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn array_element_size(&self, _before: TagArray<'_>, _after: TagArray<'_>, _path: &str) -> Result<usize, String> {
+        Ok(0)
+    }
+
+    fn block<'a, 'b>(
+        &mut self,
+        before: Option<TagBlock<'a>>,
+        after: Option<TagBlock<'b>>,
+        len: usize,
+        (): (),
+        path: &str,
+    ) -> Result<Option<PairedBlock<'a, 'b, ()>>, String> {
+        let (Some(before), Some(after)) = (before, after) else {
+            return Ok(None);
+        };
+        let before_full: Vec<u64> = (0..len).map(|index| element_fingerprint(before.element(index))).collect();
+        let after_full: Vec<u64> = (0..len).map(|index| element_fingerprint(after.element(index))).collect();
+        let before_shallow: Vec<u64> = (0..len).map(|index| shallow_fingerprint(before.element(index))).collect();
+        let after_shallow: Vec<u64> = (0..len).map(|index| shallow_fingerprint(after.element(index))).collect();
+        if unique_permutation_reordered(&before_full, &after_full)
+            || unique_permutation_reordered(&before_shallow, &after_shallow)
+        {
+            return Err(format!("block reorder cannot be poked at {path}"));
+        }
+        Ok(Some(PairedBlock { before, after, base: (), element_size: 0 }))
+    }
+
+    fn leaf(&mut self, _leaf: PairedLeaf<'_, '_>, (): (), _path: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// A string id a poke changes: the field's live address and path, and its
@@ -569,184 +687,46 @@ pub(super) fn prior_patch_and_original<'p>(
         .map(|(patch, original)| (patch, original.as_slice()))
 }
 
-impl Planner<'_> {
-    pub(super) fn plan_struct(
-        &mut self,
-        baseline: TagStruct<'_>,
-        edited: TagStruct<'_>,
-        live_address: u64,
-        parent_path: &str,
-    ) -> Result<(), String> {
-        let pairs = paired_fields(baseline, edited, parent_path)?;
-        let spans = field_spans(baseline)?;
-        for ((before_field, after_field), (offset, span)) in pairs.into_iter().zip(spans) {
-            let path = field_path(parent_path, before_field);
-            let field_address = checked_add(live_address, offset as u64)?;
-            match before_field.field_type() {
-                TagFieldType::Struct => {
-                    let before = before_field
-                        .as_struct()
-                        .ok_or_else(|| format!("missing shipped struct at {path}"))?;
-                    let after = after_field
-                        .as_struct()
-                        .ok_or_else(|| format!("missing edited struct at {path}"))?;
-                    self.plan_struct(before, after, field_address, &path)?;
-                }
-                TagFieldType::Array => {
-                    self.plan_array(before_field, after_field, field_address, &path)?;
-                }
-                TagFieldType::Block => {
-                    self.plan_block(before_field, after_field, field_address, &path)?;
-                }
-                TagFieldType::Data => {
-                    self.plan_data(before_field, after_field, field_address, span, &path)?;
-                }
-                TagFieldType::TagReference => {
-                    self.plan_reference(before_field, after_field, field_address, span, &path)?;
-                }
-                TagFieldType::PageableResource => {
-                    let before = before_field.as_resource();
-                    let after = after_field.as_resource();
-                    let unchanged = match (before, after) {
-                        (Some(before), Some(after)) => resources_equal(before, after),
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    if !unchanged {
-                        return Err(format!("pageable-resource edit cannot be poked at {path}"));
-                    }
-                }
-                TagFieldType::StringId | TagFieldType::OldStringId => {
-                    let before = string_id_text(before_field)?;
-                    let after = string_id_text(after_field)?;
-                    if before != after {
-                        self.writes_string_ids = true;
-                        let string_ids = self.string_ids.get()?;
-                        self.patch_string_id(
-                            &string_ids,
-                            StringIdChange { address: field_address, before: &before, after: &after, path: &path },
-                        )?;
-                    } else if let Some((_, original)) = self.prior.and_then(|last| {
-                        last.plan
-                            .patches
-                            .iter()
-                            .enumerate()
-                            .find(|(_, patch)| {
-                                patch.address == field_address
-                                    && patch.field_path == path
-                                    && patch.edited.len() == 4
-                            })
-                            .and_then(|(index, patch)| {
-                                last.originals.get(index).map(|original| (patch, original))
-                            })
-                    }) {
-                        self.writes_string_ids = true;
-                        self.patch(
-                            field_address,
-                            original,
-                            original,
-                            &path,
-                        )?;
-                    }
-                }
-                TagFieldType::ApiInterop
-                | TagFieldType::VertexBuffer
-                | TagFieldType::Pointer
-                | TagFieldType::NonCacheRuntimeValue
-                | TagFieldType::Unknown => {
-                    let before = raw_span(baseline, offset, span)?;
-                    let after = raw_span(edited, offset, span)?;
-                    if before != after
-                        || !same_field_value(before_field, after_field)
-                    {
-                        return Err(format!("unverified field representation at {path}"));
-                    }
-                }
-                TagFieldType::Pad
-                | TagFieldType::UselessPad
-                | TagFieldType::Skip
-                | TagFieldType::Explanation
-                | TagFieldType::Custom
-                | TagFieldType::Terminator => {}
-                _ => {
-                    let before = raw_span(baseline, offset, span)?;
-                    let after = raw_span(edited, offset, span)?;
-                    if before == after
-                        && !same_field_value(before_field, after_field)
-                    {
-                        return Err(format!("unverified field representation at {path}"));
-                    }
-                    self.patch(
-                        field_address,
-                        before,
-                        after,
-                        &path,
-                    )?;
-                }
-            }
-        }
-        Ok(())
+impl PairedWalk for Planner<'_> {
+    type At = u64;
+
+    fn spans(&self, baseline: TagStruct<'_>) -> Result<Vec<(usize, usize)>, String> {
+        field_spans(baseline)
     }
 
-    pub(super) fn plan_array(
-        &mut self,
-        before_field: TagField<'_>,
-        after_field: TagField<'_>,
-        live_address: u64,
-        path: &str,
-    ) -> Result<(), String> {
-        let before = before_field
-            .as_array()
-            .ok_or_else(|| format!("missing shipped fixed array at {path}"))?;
-        let after = after_field
-            .as_array()
-            .ok_or_else(|| format!("missing edited fixed array at {path}"))?;
-        if before.len() != after.len() {
-            return Err(format!("structural edit cannot be poked at {path}"));
-        }
+    fn field(&self, at: u64, offset: usize) -> Result<u64, String> {
+        checked_add(at, offset as u64)
+    }
+
+    fn element(&self, base: u64, index: usize, size: usize) -> Result<u64, String> {
+        checked_index(base, index, size)
+    }
+
+    fn array_element_size(&self, before: TagArray<'_>, after: TagArray<'_>, path: &str) -> Result<usize, String> {
         let element_size = before.definition().struct_definition().size();
         if element_size != after.definition().struct_definition().size() {
             return Err(format!("schema mismatch at {path}"));
         }
-        for index in 0..before.len() {
-            let before_element = before
-                .element(index)
-                .ok_or_else(|| format!("missing shipped array element at {path}[{index}]"))?;
-            let after_element = after
-                .element(index)
-                .ok_or_else(|| format!("missing edited array element at {path}[{index}]"))?;
-            let element_address = checked_index(live_address, index, element_size)?;
-            self.plan_struct(
-                before_element,
-                after_element,
-                element_address,
-                &format!("{path}[{index}]"),
-            )?;
-        }
-        Ok(())
+        Ok(element_size)
     }
 
-    pub(super) fn plan_block(
+    /// The live block at `descriptor_address` must hold the shipped count
+    /// and point at readable data.
+    fn block<'a, 'b>(
         &mut self,
-        before_field: TagField<'_>,
-        after_field: TagField<'_>,
+        before: Option<TagBlock<'a>>,
+        after: Option<TagBlock<'b>>,
+        len: usize,
         descriptor_address: u64,
         path: &str,
-    ) -> Result<(), String> {
-        let before = before_field.as_block();
-        let after = after_field.as_block();
-        let before_len = before.map_or(0, |block| block.len());
-        let after_len = after.map_or(0, |block| block.len());
-        if before_len != after_len {
-            return Err(format!("structural edit cannot be poked at {path}"));
-        }
+    ) -> Result<Option<PairedBlock<'a, 'b, u64>>, String> {
         let descriptor = self.memory.read(descriptor_address, 12)?;
         let live_count = le_u32(&descriptor, 0) as usize;
-        if live_count != before_len {
+        if live_count != len {
             return Err(format!("stale live block count at {path}"));
         }
-        if before_len == 0 {
-            return Ok(());
+        if len == 0 {
+            return Ok(None);
         }
         let encoded_data = le_u32(&descriptor, 4);
         let encoded_definition = le_u32(&descriptor, 8);
@@ -760,16 +740,113 @@ impl Planner<'_> {
         if before.element_size() != after.element_size() {
             return Err(format!("structural edit cannot be poked at {path}"));
         }
-        for index in 0..before_len {
-            let element_address = checked_index(data_address, index, before.element_size())?;
-            self.plan_struct(
-                before.element(index).unwrap(),
-                after.element(index).unwrap(),
-                element_address,
-                &format!("{path}[{index}]"),
-            )?;
+        let element_size = before.element_size();
+        Ok(Some(PairedBlock { before, after, base: data_address, element_size }))
+    }
+
+    fn leaf(&mut self, leaf: PairedLeaf<'_, '_>, field_address: u64, path: &str) -> Result<(), String> {
+        let PairedLeaf { baseline, edited, before: before_field, after: after_field, offset, span } = leaf;
+        match before_field.field_type() {
+            TagFieldType::Data => {
+                self.plan_data(before_field, after_field, field_address, span, path)?;
+            }
+            TagFieldType::TagReference => {
+                self.plan_reference(before_field, after_field, field_address, span, path)?;
+            }
+            TagFieldType::PageableResource => {
+                let before = before_field.as_resource();
+                let after = after_field.as_resource();
+                let unchanged = match (before, after) {
+                    (Some(before), Some(after)) => resources_equal(before, after),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !unchanged {
+                    return Err(format!("pageable-resource edit cannot be poked at {path}"));
+                }
+            }
+            TagFieldType::StringId | TagFieldType::OldStringId => {
+                let before = string_id_text(before_field)?;
+                let after = string_id_text(after_field)?;
+                if before != after {
+                    self.writes_string_ids = true;
+                    let string_ids = self.string_ids.get()?;
+                    self.patch_string_id(
+                        &string_ids,
+                        StringIdChange { address: field_address, before: &before, after: &after, path },
+                    )?;
+                } else if let Some((_, original)) = self.prior.and_then(|last| {
+                    last.plan
+                        .patches
+                        .iter()
+                        .enumerate()
+                        .find(|(_, patch)| {
+                            patch.address == field_address
+                                && patch.field_path == path
+                                && patch.edited.len() == 4
+                        })
+                        .and_then(|(index, patch)| {
+                            last.originals.get(index).map(|original| (patch, original))
+                        })
+                }) {
+                    self.writes_string_ids = true;
+                    self.patch(
+                        field_address,
+                        original,
+                        original,
+                        path,
+                    )?;
+                }
+            }
+            TagFieldType::ApiInterop
+            | TagFieldType::VertexBuffer
+            | TagFieldType::Pointer
+            | TagFieldType::NonCacheRuntimeValue
+            | TagFieldType::Unknown => {
+                let before = raw_span(baseline, offset, span)?;
+                let after = raw_span(edited, offset, span)?;
+                if before != after
+                    || !same_field_value(before_field, after_field)
+                {
+                    return Err(format!("unverified field representation at {path}"));
+                }
+            }
+            TagFieldType::Pad
+            | TagFieldType::UselessPad
+            | TagFieldType::Skip
+            | TagFieldType::Explanation
+            | TagFieldType::Custom
+            | TagFieldType::Terminator => {}
+            _ => {
+                let before = raw_span(baseline, offset, span)?;
+                let after = raw_span(edited, offset, span)?;
+                if before == after
+                    && !same_field_value(before_field, after_field)
+                {
+                    return Err(format!("unverified field representation at {path}"));
+                }
+                self.patch(
+                    field_address,
+                    before,
+                    after,
+                    path,
+                )?;
+            }
         }
         Ok(())
+    }
+}
+
+impl Planner<'_> {
+    /// Plan `edited` over `baseline`, a struct at `live_address`.
+    pub(super) fn plan_struct(
+        &mut self,
+        baseline: TagStruct<'_>,
+        edited: TagStruct<'_>,
+        live_address: u64,
+        parent_path: &str,
+    ) -> Result<(), String> {
+        walk_pairs(self, baseline, edited, live_address, parent_path)
     }
 
     pub(super) fn plan_data(

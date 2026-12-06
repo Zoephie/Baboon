@@ -12,13 +12,26 @@ impl Baboon {
     /// an old→new package redirect so existing references resolve to the
     /// renamed tag. The base game is never modified.
     ///
-    /// Returns the output path, or `None` if the save dialog was cancelled.
-    pub(in crate::app) fn export_container_override(
+    /// Everything up to the file dialog runs here; the tag is serialized and
+    /// the container built on a worker ([`Self::start_new_container_write`]),
+    /// which reports how it went. A cancelled dialog writes nothing.
+    pub(in crate::app) fn begin_export_container_override(&mut self, key: &str, new_rel: &str, redirect: bool) {
+        match self.prepare_container_override(key, new_rel, redirect) {
+            Ok(Some((write, payload))) => self.start_new_container_write(write, payload),
+            Ok(None) => {}
+            Err(e) => self.model.error(format!("Export failed: {e}")),
+        }
+    }
+
+    /// The UI-thread half of [`Self::begin_export_container_override`]: the
+    /// wrapper, the payload and the output, or `None` if the save dialog was
+    /// cancelled.
+    fn prepare_container_override(
         &mut self,
         key: &str,
         new_rel: &str,
         redirect: bool,
-    ) -> Result<Option<PathBuf>, String> {
+    ) -> Result<Option<(NewContainerWrite, ContainerTagPayload)>, String> {
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
             return Err("Tag is no longer in the source".to_owned());
         };
@@ -72,16 +85,20 @@ impl Baboon {
         let wrapper_origin =
             wrapper_origin_for(&entry.location).ok_or("Not a Campaign Evolved container tag")?;
 
-        // Tag content: current edited bytes if the tag is loaded, else the
-        // original `.ubulk`.
-        let tag_bytes = if let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(key) {
+        // Tag content: the edited document if the tag is loaded, shared for
+        // the worker to serialize (whether it can is checked here, where
+        // serializing it used to fail), else the original `.ubulk`.
+        let payload = if let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(key) {
             doc.tag()
-                .write_to_bytes()
-                .map_err(|e| format!("serialize tag: {e}"))?
+                .check_writable()
+                .map_err(|e| format!("serialize tag: {e}"))?;
+            ContainerTagPayload::Shared(doc.share().0)
         } else {
-            archive
-                .read(&rel_path)
-                .map_err(|e| format!("read tag: {e}"))?
+            ContainerTagPayload::Bytes(
+                archive
+                    .read(&rel_path)
+                    .map_err(|e| format!("read tag: {e}"))?,
+            )
         };
 
         let old_pkg = container_rel_to_package_path(&rel_path)
@@ -92,25 +109,124 @@ impl Baboon {
             return Ok(None);
         };
         super::export::ensure_export_directory(&output)?;
-        // Through the replacing write: renaming to the same name again
-        // after a reload mounted the first result picks a container
-        // that is mapped.
-        self.write_replacing_container(&output, |staging| {
-            blam_tags::iostore::container::writer::write_new_tag_container(
-                &template,
-                &tag_bytes,
-                &new_pkg,
-                if redirect {
-                    Some(old_pkg.as_str())
-                } else {
-                    None
-                },
+        Ok(Some((
+            NewContainerWrite {
+                template,
+                package: new_pkg,
+                redirect: redirect.then_some(old_pkg),
                 wrapper_origin,
-                staging,
-            )
-            .map_err(|e| format!("write container: {e}"))
-        })?;
-        Ok(Some(output))
+                output,
+                purpose: NewContainerPurpose::RenameExport,
+            },
+            payload,
+        )))
+    }
+
+    /// Build the override container `write` describes from `payload` on a
+    /// worker, through the replacing write: renaming to the same name again
+    /// after a reload mounted the first result, or saving onto an installed
+    /// mod, picks a container that is mapped. The lease on the output is
+    /// taken here and held until the build answers
+    /// ([`Self::handle_new_container_written`]).
+    pub(in crate::app) fn start_new_container_write(&mut self, write: NewContainerWrite, payload: ContainerTagPayload) {
+        let (lease, staging) = match self.begin_replacing_container(&write.output) {
+            Ok(begun) => begun,
+            Err(error) => {
+                self.report_new_container_write(&write.purpose, &write.output, Err(error));
+                return;
+            }
+        };
+        let lease = self.park_container_write_lease(lease);
+        let (panic_purpose, panic_output, panic_staging) =
+            (write.purpose.clone(), write.output.clone(), staging.clone());
+        self.spawn_job(
+            move || {
+                let built = build_new_container(&write, payload, &staging);
+                let NewContainerWrite { purpose, output, .. } = write;
+                WorkerMessage::NewContainerWritten {
+                    purpose,
+                    output,
+                    lease,
+                    staging,
+                    built,
+                }
+            },
+            move |error| WorkerMessage::NewContainerWritten {
+                purpose: panic_purpose,
+                output: panic_output,
+                lease,
+                staging: panic_staging,
+                built: Err(format!("the write crashed: {error}")),
+            },
+        );
+    }
+
+    /// Applies `WorkerMessage::NewContainerWritten`: swap the built container
+    /// over its output and report, as the write did when it ran on the UI
+    /// thread.
+    pub(in crate::app) fn handle_new_container_written(
+        &mut self,
+        purpose: &NewContainerPurpose,
+        output: &Path,
+        lease: ContainerLeaseId,
+        staging: &Path,
+        built: Result<(), String>,
+    ) {
+        // The frame's lease sweep releases a lease whose workspace has gone,
+        // and nothing was swapped then.
+        let Some(lease) = self.take_container_write_lease(lease) else {
+            discard_staging(staging);
+            self.report_new_container_write(
+                purpose,
+                output,
+                Err("its workspace closed before the container was written. Nothing was replaced".to_owned()),
+            );
+            return;
+        };
+        let replaced = self.finish_replacing_container(lease, output, staging, built);
+        self.report_new_container_write(purpose, output, replaced.map(drop));
+    }
+
+    /// Say how a new override container's write went, and for a new tag's
+    /// Save mark it saved if it still holds what was written.
+    fn report_new_container_write(
+        &mut self,
+        purpose: &NewContainerPurpose,
+        output: &Path,
+        result: Result<(), String>,
+    ) {
+        match (purpose, result) {
+            (NewContainerPurpose::RenameExport, Ok(())) => {
+                // The full path, not the stem: the containers land under a
+                // `~mods` folder when the pick was outside one, which is
+                // not where the user looked.
+                self.model.info(format!(
+                    "Exported renamed tag → {}.utoc/.ucas/.pak — copy all three into \
+                     Meteorite/Content/Paks/ (base game unchanged)",
+                    output.with_extension("").display()
+                ));
+            }
+            (NewContainerPurpose::RenameExport, Err(e)) => self.model.error(format!("Export failed: {e}")),
+            (NewContainerPurpose::SaveNew { kit, key, stamp, in_place }, Ok(())) => {
+                if let Some(kit) = self.model.resolve_kit(*kit)
+                    && let Some(doc) = self.model.kits[kit].parsed_tags.get_mut(key)
+                    && doc.content_stamp() == *stamp
+                {
+                    doc.mark_saved();
+                }
+                let stem = output.file_stem().and_then(|s| s.to_str()).unwrap_or("mod");
+                self.model.info(if *in_place {
+                    format!("Saved new tag → {}.utoc/.ucas/.pak", output.with_extension("").display())
+                } else {
+                    format!(
+                        "Saved new tag → {stem}.utoc/.ucas/.pak in {} — copy all three into \
+                         Meteorite/Content/Paks/ (base game unchanged)",
+                        output.parent().map(|folder| folder.display().to_string()).unwrap_or_default()
+                    )
+                });
+            }
+            (NewContainerPurpose::SaveNew { .. }, Err(e)) => self.model.error(format!("Save failed: {e}")),
+        }
     }
 
     /// Overwrite the current container tag inside its own pak, in place, and
@@ -120,10 +236,10 @@ impl Baboon {
     /// dirty flag before it lets the app or workspace close. Everything else
     /// uses [`Self::begin_overwrite_current_tag_in_place`].
     pub(in crate::app) fn overwrite_current_tag_in_place(&mut self, key: &str) {
-        let Some((job, lease)) = self.prepare_in_place_overwrite(key) else {
+        let Some((job, lease, tag)) = self.prepare_in_place_overwrite(key) else {
             return;
         };
-        let written = run_in_place_overwrite(&job);
+        let written = run_in_place_overwrite(&job, &tag);
         self.release_in_place_lease(lease, written.outcome());
         self.finish_in_place_overwrite(&job, written);
     }
@@ -131,7 +247,7 @@ impl Baboon {
     /// The same, with the write and the pak reopen on a worker. Only reached
     /// after the user confirms the overwrite, or has turned that off.
     pub(in crate::app) fn begin_overwrite_current_tag_in_place(&mut self, key: &str, ctx: &egui::Context) {
-        let Some((job, lease)) = self.prepare_in_place_overwrite(key) else {
+        let Some((job, lease, tag)) = self.prepare_in_place_overwrite(key) else {
             return;
         };
         let lease = self.park_container_write_lease(lease);
@@ -142,7 +258,10 @@ impl Baboon {
             &self.tx,
             ctx,
             move || {
-                let written = run_in_place_overwrite(&job);
+                let written = run_in_place_overwrite(&job, &tag);
+                // Dropped here, not with the message: the document's next
+                // edit then copies nothing.
+                drop(tag);
                 WorkerMessage::InPlaceOverwriteFinished {
                     job: Box::new(job),
                     lease,
@@ -182,13 +301,16 @@ impl Baboon {
         false
     }
 
-    /// Everything the in-place overwrite needs from the UI thread: the tag
-    /// serialized (a `TagFile` cannot be cloned), the container, and the write
-    /// lease Duplicate, Rename and Delete take on the same files.
+    /// Everything the in-place overwrite needs from the UI thread: the
+    /// container, the write lease Duplicate, Rename and Delete take on the
+    /// same files, and the document shared (it is serialized where the
+    /// write runs, on the worker for Save). Whether it serializes at all is
+    /// checked here, so a tag that cannot is refused before the lease, as it
+    /// was when it was serialized here.
     pub(in crate::app) fn prepare_in_place_overwrite(
         &mut self,
         key: &str,
-    ) -> Option<(InPlaceOverwriteJob, ContainerWriteLease)> {
+    ) -> Option<(InPlaceOverwriteJob, ContainerWriteLease, std::sync::Arc<TagFile>)> {
         if self.refuse_read_only_edit(self.model.active) {
             return None;
         }
@@ -210,14 +332,12 @@ impl Baboon {
             self.model.warning("Load the tag before saving");
             return None;
         };
-        let dirty_revision = doc.dirty.revision();
-        let bytes = match doc.tag().write_to_bytes() {
-            Ok(b) => b,
-            Err(e) => {
-                self.model.error(format!("Failed to serialize tag: {e}"));
-                return None;
-            }
-        };
+        if let Err(e) = doc.tag().check_writable() {
+            self.model.error(format!("Failed to serialize tag: {e}"));
+            return None;
+        }
+        let (tag, stamp) = doc.share();
+        let dirty_revision = stamp.revision;
         let (root, containers) = {
             let Some(source) = self.model.source() else {
                 self.model.warning("No source loaded");
@@ -258,15 +378,15 @@ impl Baboon {
                 container_idx,
                 utoc_path,
                 rel_path,
-                bytes,
             },
             lease,
+            tag,
         ))
     }
 
     /// Install the reopened pak and report. The document is marked clean only
     /// if it was not edited while the write ran: the bytes on disk are the
-    /// ones serialized before it started.
+    /// document as it was shared before it started.
     pub(in crate::app) fn finish_in_place_overwrite(&mut self, job: &InPlaceOverwriteJob, written: InPlaceOverwrite) {
         if let Err(e) = written.write {
             // A mod exported by an older build carries the tag alone, so there
@@ -326,15 +446,43 @@ impl Baboon {
     }
 
     /// Save a brand-new (in-memory) container tag as a new `_P` override
-    /// container. A new tag has no baseline in the paks to overwrite, so this
-    /// writes a standalone override package via `write_new_tag_container`,
-    /// seeded with a same-group tag's `.uasset` or, for a group the game ships
-    /// none of, one derived from the group. The base game is untouched; the
-    /// user copies the emitted `.utoc`/`.ucas`/`.pak` into `Paks/`.
+    /// container, and wait for it. A new tag has no baseline in the paks to
+    /// overwrite, so this writes a standalone override package via
+    /// `write_new_tag_container`, seeded with a same-group tag's `.uasset`
+    /// or, for a group the game ships none of, one derived from the group.
+    /// The base game is untouched; the user copies the emitted
+    /// `.utoc`/`.ucas`/`.pak` into `Paks/`.
+    ///
+    /// For the close prompt's Save, which reads the result off the
+    /// document's dirty flag. Ctrl+S uses
+    /// [`Self::begin_save_new_container_tag`].
     pub(in crate::app) fn save_new_container_tag(&mut self, key: &str) {
+        let Some((write, payload)) = self.prepare_new_container_save(key) else {
+            return;
+        };
+        let written = self.write_replacing_container(&write.output, |staging| {
+            build_new_container(&write, payload, staging)
+        });
+        self.report_new_container_write(&write.purpose, &write.output, written.map(drop));
+    }
+
+    /// The same, with the tag serialized and the container built on a
+    /// worker ([`Self::start_new_container_write`]).
+    pub(in crate::app) fn begin_save_new_container_tag(&mut self, key: &str) {
+        if let Some((write, payload)) = self.prepare_new_container_save(key) {
+            self.start_new_container_write(write, payload);
+        }
+    }
+
+    /// Everything a new container tag's Save checks and picks on the UI
+    /// thread, the file dialog included, in the order it always has. The
+    /// document is shared for the worker to serialize, except under a
+    /// derived wrapper, which is built from the tag's length before the
+    /// dialog and so needs it serialized here.
+    fn prepare_new_container_save(&mut self, key: &str) -> Option<(NewContainerWrite, ContainerTagPayload)> {
         let Some(entry) = self.model.entry_for_key(key).cloned() else {
             self.model.warning("Tag is no longer in the source");
-            return;
+            return None;
         };
         let TagEntryLocation::NewContainer {
             template,
@@ -343,39 +491,54 @@ impl Baboon {
         } = &entry.location
         else {
             self.model.warning("Not a new container tag");
-            return;
+            return None;
         };
         let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(key) else {
             self.model.warning("Load the tag before saving");
-            return;
+            return None;
         };
-        let bytes = match doc.tag().write_to_bytes() {
-            Ok(b) => b,
-            Err(e) => {
-                self.model.error(format!("Failed to serialize tag: {e}"));
-                return;
+        let stamp = doc.content_stamp();
+        let payload = if matches!(template, NewContainerTemplate::Derived { .. }) {
+            match doc.tag().write_to_bytes() {
+                Ok(b) => ContainerTagPayload::Bytes(b),
+                Err(e) => {
+                    self.model.error(format!("Failed to serialize tag: {e}"));
+                    return None;
+                }
             }
+        } else {
+            if let Err(e) = doc.tag().check_writable() {
+                self.model.error(format!("Failed to serialize tag: {e}"));
+                return None;
+            }
+            ContainerTagPayload::Shared(doc.share().0)
         };
         let template = {
             let Some(source) = self.model.source() else {
                 self.model.warning("No source loaded");
-                return;
+                return None;
             };
             let TagSource::IoStoreContainerSet { containers, .. } = &source.source else {
                 self.model.warning("Source is not a container");
-                return;
+                return None;
+            };
+            // Only a derived wrapper reads the length; a cloned one is the
+            // donor's bytes whatever the tag's size.
+            let tag_len = match &payload {
+                ContainerTagPayload::Bytes(bytes) => bytes.len() as u64,
+                ContainerTagPayload::Shared(_) => 0,
             };
             match new_container_template_bytes(
                 template,
                 containers,
                 package,
-                bytes.len() as u64,
+                tag_len,
                 || self.model.find_container_template(*group_tag),
             ) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     self.model.error(error);
-                    return;
+                    return None;
                 }
             }
         };
@@ -383,55 +546,36 @@ impl Baboon {
         // writer has to strip the donor's bindings rather than carry them.
         let Some(wrapper_origin) = wrapper_origin_for(&entry.location) else {
             self.model.warning("Not a new container tag");
-            return;
+            return None;
         };
         let leaf = package.rsplit('/').next().unwrap_or("tag");
-        let Some(output) = pick_override_utoc(&format!("{leaf}_P.utoc")) else {
-            return;
-        };
+        let output = pick_override_utoc(&format!("{leaf}_P.utoc"))?;
         if let Err(error) = super::export::ensure_export_directory(&output) {
             self.model.error(error);
-            return;
+            return None;
         }
-        // Through the replacing write: the picked path may be an installed mod
-        // that is mounted, and writing over it directly would truncate files
-        // that are mapped.
-        let package = package.clone();
-        let written = self.write_replacing_container(&output, |staging| {
-            blam_tags::iostore::container::writer::write_new_tag_container(
-                &template,
-                &bytes,
-                &package,
-                None,
+        // Picked inside the game's own Paks tree, the files are already
+        // where the game looks, and the copy instruction would be noise.
+        let in_place = self
+            .model
+            .source()
+            .is_some_and(|source| crate::core::tag_key::path_within(&output, source.source.root_path()));
+        Some((
+            NewContainerWrite {
+                template,
+                package: package.clone(),
+                redirect: None,
                 wrapper_origin,
-                staging,
-            )
-            .map_err(|e| e.to_string())
-        });
-        match written {
-            Ok(_) => {
-                if let Some(doc) = self.model.kits[self.model.active].parsed_tags.get_mut(key) {
-                    doc.mark_saved();
-                }
-                let stem = output.file_stem().and_then(|s| s.to_str()).unwrap_or("mod");
-                // Picked inside the game's own Paks tree, the files are already
-                // where the game looks, and the copy instruction would be noise.
-                let in_place = self
-                    .model
-                    .source()
-                    .is_some_and(|source| crate::core::tag_key::path_within(&output, source.source.root_path()));
-                self.model.info(if in_place {
-                    format!("Saved new tag → {}.utoc/.ucas/.pak", output.with_extension("").display())
-                } else {
-                    format!(
-                        "Saved new tag → {stem}.utoc/.ucas/.pak in {} — copy all three into \
-                         Meteorite/Content/Paks/ (base game unchanged)",
-                        output.parent().map(|folder| folder.display().to_string()).unwrap_or_default()
-                    )
-                });
-            }
-            Err(e) => self.model.error(format!("Save failed: {e}")),
-        }
+                output,
+                purpose: NewContainerPurpose::SaveNew {
+                    kit: self.model.active_kit_id(),
+                    key: key.to_owned(),
+                    stamp,
+                    in_place,
+                },
+            },
+            payload,
+        ))
     }
 }
 
@@ -448,19 +592,75 @@ pub(in crate::app) fn pick_override_utoc(default_name: &str) -> Option<PathBuf> 
     Some(mod_output_path(ensure_priority_suffix(with_utoc_extension(output))))
 }
 
+/// A tag for a new override container: the document shared, serialized
+/// where the container is built, or bytes already.
+pub(in crate::app) enum ContainerTagPayload {
+    Shared(std::sync::Arc<TagFile>),
+    Bytes(Vec<u8>),
+}
+
+/// A new override container to build: the wrapper, the package it names,
+/// the optional redirect from the old package, and where it goes.
+pub(in crate::app) struct NewContainerWrite {
+    template: Vec<u8>,
+    package: String,
+    redirect: Option<String>,
+    wrapper_origin: blam_tags::iostore::container::writer::WrapperOrigin,
+    output: PathBuf,
+    purpose: NewContainerPurpose,
+}
+
+/// What a new override container is written for, which decides what is
+/// said once it is.
+#[derive(Clone, Debug)]
+pub(in crate::app) enum NewContainerPurpose {
+    /// Save of the brand-new tag `key` in kit `kit`: clean once written if
+    /// its document still holds `stamp`. `in_place` says the output is
+    /// inside the game's own Paks tree.
+    SaveNew {
+        kit: KitId,
+        key: String,
+        stamp: crate::core::document::ContentStamp,
+        in_place: bool,
+    },
+    /// Rename of a shipped tag, exported as an override.
+    RenameExport,
+}
+
+/// Serialize `payload` and build `write`'s container at `staging`. No UI
+/// state: runs on a worker, or inline for the close prompt.
+fn build_new_container(write: &NewContainerWrite, payload: ContainerTagPayload, staging: &Path) -> Result<(), String> {
+    let bytes = match payload {
+        // Checked before the dialog, so this is not expected to fail.
+        ContainerTagPayload::Shared(tag) => tag.write_to_bytes().map_err(|e| format!("serialize tag: {e}"))?,
+        ContainerTagPayload::Bytes(bytes) => bytes,
+    };
+    blam_tags::iostore::container::writer::write_new_tag_container(
+        &write.template,
+        &bytes,
+        &write.package,
+        write.redirect.as_deref(),
+        write.wrapper_origin,
+        staging,
+    )
+    .map_err(|e| match write.purpose {
+        NewContainerPurpose::RenameExport => format!("write container: {e}"),
+        NewContainerPurpose::SaveNew { .. } => e.to_string(),
+    })
+}
+
 /// An in-place container overwrite, as the worker needs it.
 #[derive(Clone)]
 pub(in crate::app) struct InPlaceOverwriteJob {
     stamp: KitStamp,
     key: String,
-    /// The document's dirty revision when it was serialized.
+    /// The document's dirty revision when it was shared for the write.
     dirty_revision: u64,
     root: PathBuf,
     containers: Vec<crate::core::source::MountedContainer>,
     container_idx: usize,
     utoc_path: PathBuf,
     rel_path: String,
-    bytes: Vec<u8>,
 }
 
 /// What an in-place overwrite did.
@@ -482,9 +682,21 @@ impl InPlaceOverwrite {
     }
 }
 
-/// Write the tag into its container and reopen it. No UI state: runs on a
-/// worker, or inline for the close prompt.
-pub(in crate::app) fn run_in_place_overwrite(job: &InPlaceOverwriteJob) -> InPlaceOverwrite {
+/// Serialize `tag`, write it into its container and reopen it. No UI state:
+/// runs on a worker, or inline for the close prompt.
+pub(in crate::app) fn run_in_place_overwrite(job: &InPlaceOverwriteJob, tag: &TagFile) -> InPlaceOverwrite {
+    // `prepare_in_place_overwrite` checked it serializes, so a failure here
+    // touched nothing and reads as a failed overwrite.
+    let bytes = match tag.write_to_bytes() {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return InPlaceOverwrite {
+                write: Err(format!("serialize tag: {error}")),
+                reopened: None,
+                touched: false,
+            };
+        }
+    };
     // Resolve against the MOUNTED archive, not a fresh handle: an override
     // container (an exported mod the user then reloaded) ships no directory
     // index, and only the mounted handle has the rebuilt file list that can
@@ -494,7 +706,7 @@ pub(in crate::app) fn run_in_place_overwrite(job: &InPlaceOverwriteJob) -> InPla
         archive,
         &job.utoc_path,
         &job.rel_path,
-        &job.bytes,
+        &bytes,
     )
     .map_err(|error| error.to_string());
     let touched = write.is_ok();
@@ -560,7 +772,6 @@ mod tests {
             container_idx: 0,
             utoc_path: std::env::temp_dir().join("baboon-in-place-test/pakchunk0-Windows.utoc"),
             rel_path: String::new(),
-            bytes: Vec::new(),
         }
     }
 
@@ -570,6 +781,74 @@ mod tests {
             reopened: None,
             touched: true,
         }
+    }
+
+    /// A new tag in kit 0 under "tag", and a container write for it whose
+    /// wrapper is no package, so the build fails.
+    fn failing_new_container_write(app: &mut Baboon, name: &str, purpose: impl FnOnce(&Baboon) -> NewContainerPurpose) -> (NewContainerWrite, ContainerTagPayload, PathBuf) {
+        let tag = TagFile::new(crate::app::test_definition_path("halo4_mcc/camera_track.json")).unwrap();
+        app.model.kits[0].parsed_tags.insert("tag".to_owned(), TagDocument::modified(tag));
+        let folder = crate::core::test_kits::unique_temp_dir(name);
+        let output = folder.join("tag_P.utoc");
+        let write = NewContainerWrite {
+            template: vec![0xEE; 16],
+            package: "/Game/Tags/tag-camera_track".to_owned(),
+            redirect: None,
+            wrapper_origin: blam_tags::iostore::container::writer::WrapperOrigin::Template,
+            output: output.clone(),
+            purpose: purpose(app),
+        };
+        let payload = ContainerTagPayload::Shared(app.model.kits[0].parsed_tags["tag"].share().0);
+        (write, payload, folder)
+    }
+
+    /// A new tag's Save builds its container on a worker. The tag stays
+    /// modified until the swap; a failed build replaces nothing, lets go of
+    /// the output's lease and says so as the write on the UI thread did.
+    #[test]
+    fn a_new_container_save_builds_on_its_worker() {
+        use crate::app::loose_fixture::pump_until;
+        let mut app = Baboon::for_test();
+        let (write, payload, folder) = failing_new_container_write(&mut app, "new-container-worker", |app| {
+            NewContainerPurpose::SaveNew {
+                kit: app.model.active_kit_id(),
+                key: "tag".to_owned(),
+                stamp: app.model.kits[0].parsed_tags["tag"].content_stamp(),
+                in_place: false,
+            }
+        });
+        let output = write.output.clone();
+        app.start_new_container_write(write, payload);
+        assert!(app.model.kits[0].parsed_tags["tag"].dirty.is_set());
+        pump_until(&mut app, "the write", |app| app.model.status.text().starts_with("Save failed"));
+        assert!(app.model.status.text().ends_with("Nothing was replaced"), "{}", app.model.status);
+        assert!(app.model.kits[0].parsed_tags["tag"].dirty.is_set(), "nothing was saved");
+        assert!(!output.exists());
+        let again = app
+            .acquire_container_write_lease(&output, ContainerWriteMode::Replace)
+            .expect("the worker let go of its lease");
+        app.release_in_place_lease(again, ContainerWriteOutcome::Unchanged);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A rename's override export builds on the same worker and reports as
+    /// Export did.
+    #[test]
+    fn a_rename_export_builds_on_its_worker() {
+        use crate::app::loose_fixture::pump_until;
+        let mut app = Baboon::for_test();
+        let (write, payload, folder) =
+            failing_new_container_write(&mut app, "rename-export-worker", |_| NewContainerPurpose::RenameExport);
+        let output = write.output.clone();
+        app.start_new_container_write(write, payload);
+        pump_until(&mut app, "the write", |app| app.model.status.text().starts_with("Export failed"));
+        assert!(app.model.status.text().ends_with("Nothing was replaced"), "{}", app.model.status);
+        assert!(!output.exists());
+        let again = app
+            .acquire_container_write_lease(&output, ContainerWriteMode::Replace)
+            .expect("the worker let go of its lease");
+        app.release_in_place_lease(again, ContainerWriteOutcome::Unchanged);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// The write runs on a worker from bytes serialized before it started.

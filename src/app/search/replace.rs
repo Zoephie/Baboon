@@ -2,6 +2,7 @@
 use super::*;
 use blam_tags::string_list::{self as strings, StringListEdit};
 use std::fmt::Write as _;
+use crate::app::documents::undo::{HasLinkedStep, LinkedStep, LinkedStepped};
 
 /// What a locked-field confirmation agreed to. The documents are pinned by
 /// id and content stamp, which is what a real change moves; the kit's
@@ -93,9 +94,7 @@ fn field_requires_expert(tag: &TagFile, plans: &mut FindPlans<'_>, path: &str) -
 #[derive(Clone)]
 pub(in crate::app) struct ReplaceLink {
     label: &'static str,
-    documents: Vec<(KitId, String, u64)>,
-    steps: Vec<u64>,
-    redo: bool,
+    history: LinkedStep,
     capture: Arc<FindMatchingCells>,
     before: Arc<ReplaceMatches>,
     after: Arc<ReplaceMatches>,
@@ -383,10 +382,6 @@ impl Baboon {
     }
 
     /// The tag one document's part of a Replace All link restores.
-    fn replace_step_tag(&self, index: usize, key: &str, state: &crate::core::document::journal::StepState) -> Result<Arc<TagFile>, String> {
-        self.restore_step(index, key, state).map_err(|error| error.to_string())
-    }
-
     pub(in crate::app) fn replace_find_matches(&mut self, all: bool, ctx: &egui::Context) {
         if let Err(error) = self.try_replace_find_matches(all, ctx, None) {
             self.model.error(error.clone());
@@ -688,9 +683,7 @@ impl Baboon {
         let before = ReplaceMatches::capture(&self.search.find);
         let mut link = ReplaceLink {
             label: if all { "Replace All" } else { "Replace" },
-            documents: Vec::new(),
-            steps: Vec::new(),
-            redo: false,
+            history: LinkedStep::default(),
             capture: self.search.find.replace_run.as_ref().unwrap().matching_cells.clone(),
             before: before.clone(),
             after: before,
@@ -710,8 +703,8 @@ impl Baboon {
             if self.search.find.query.strings.is_some() {
                 doc.note_layout_change();
             }
-            link.documents.push((kit, key.clone(), doc.id));
-            link.steps
+            link.history.documents.push((kit, key.clone(), doc.id));
+            link.history.steps
                 .push(doc.journal.top_id().expect("original was serializable"));
             self.views[kit].edit_buffers.forget_tag(&key);
             self.invalidate_tag_caches_in(index, &key);
@@ -799,12 +792,12 @@ impl Baboon {
         }
         // Bind the search states to this exact captured pass and history step.
         // Undo restores its original ranges rather than searching inserted text.
-        if !link.documents.is_empty() {
+        if !link.history.documents.is_empty() {
             link.after = ReplaceMatches::capture(&self.search.find);
             // A new edit discards Redo, and journals evict old steps. Do not
             // retain their potentially large match snapshots indefinitely.
             let model = &self.model;
-            self.search.replace_links.retain(|link| link.documents.iter().zip(&link.steps).all(|((kit, key, id), step)| {
+            self.search.replace_links.retain(|link| link.history.documents.iter().zip(&link.history.steps).all(|((kit, key, id), step)| {
                 model.kit_index(*kit).and_then(|index| model.kits[index].parsed_tags.get(key)).is_some_and(|doc| {
                     let (undo, redo) = doc.journal.stacks();
                     doc.id == *id && undo.iter().chain(redo).any(|snapshot| snapshot.id == *step)
@@ -854,85 +847,45 @@ impl Baboon {
         }
     }
 
-    /// All peers must have this action at the top. Stage every restored tag
-    /// before moving any journal, so a failed undo cannot partially apply.
+    /// Undo (`redo` false) or Redo a Replace across tags from `key`, through
+    /// [`Self::step_linked`]: every peer must have this Replace on top and
+    /// no unfinished edit other than the Replace's own drafts. Redo puts
+    /// the drafts back, and the Find window gets back the matches it showed
+    /// on that side of the Replace when it still shows the same search.
     pub(in crate::app) fn step_linked_replace(&mut self, key: &str, redo: bool) -> bool {
-        let Some((kit_id, doc_id, step)) = self.linked_step_top(key, redo) else {
-            return false;
-        };
-        let kit = &self.model.kits[self.model.active];
-        let Some(link_index) =
-            self.search.replace_links.iter().position(|link| {
-                link.redo == redo
-                    && link.documents.iter().zip(&link.steps).any(
-                        |((id, path, document), expected)| {
-                            *id == kit_id && path == key && *document == doc_id && *expected == step
-                        },
-                    )
-            })
-        else {
-            return false;
-        };
-        let link = self.search.replace_links[link_index].clone();
-        let expected_matches = if redo { &link.before } else { &link.after };
-        let restore_matches = self.search.find.open && self.search.find.replace_mode
-            && !self.search.find.replace_needs_refresh()
-            && (Arc::ptr_eq(&self.search.find.occurrences.shared(), &expected_matches.occurrences)
-                || *self.search.find.occurrences == *expected_matches.occurrences)
-            && self.search.find.replace_run.as_ref().is_some_and(|run|
-                run.kit == kit.id && Arc::ptr_eq(&run.matching_cells, &link.capture)
-                && run.selected_tag.as_ref().is_none_or(|key| kit.selected_key.as_ref() == Some(key))
-                && run.documents.iter().all(|captured| kit.parsed_tags.get(&captured.key).is_some_and(|doc|
-                    doc.id == captured.id && doc.layout_stamp() == captured.layout
-                    && doc.content_stamp() == captured.content)));
-        let mut restored = Vec::new();
-        for ((kit, key, document), expected) in link.documents.iter().zip(&link.steps) {
-            let Some(index) = self.model.kit_index(*kit).filter(|&index| {
-                self.model.kits[index]
-                    .parsed_tags
-                    .get(key)
-                    .is_some_and(|doc| doc.id == *document)
-            }) else {
-                // Closed or reloaded documents have their own save/discard
-                // lifecycle. Preserve the surviving documents' local history.
-                self.search.replace_links.remove(link_index);
-                return false;
-            };
-            let doc = &self.model.kits[index].parsed_tags[key];
-            let stack = crate::app::documents::undo::linked_stack(&doc.journal, redo);
-            if self.model.editing_kit_is_read_only(index)
-                || stack.last().is_none_or(|snapshot| snapshot.id != *expected)
-                || self.views[*kit]
-                    .edit_buffers
-                    .has_changed_prefix_except(&format!("{key}|"), |key, text|
-                        !redo && link.drafts.iter().any(|draft| draft.key == key && draft.input == text))
-            {
-                self.model.warning("Finish current edits and step newer history in the affected tags before undoing or redoing Replace All.");
-                return true;
-            }
-            match self.replace_step_tag(index, key, &stack.last().unwrap().state) {
-                Ok(tag) => restored.push((index, tag)),
-                Err(error) => {
-                    self.model.error(format!("Could not restore Replace All: {error}"));
-                    return true;
+        let stepped = self.step_linked(
+            replace_links,
+            key,
+            redo,
+            |app, link: &ReplaceLink, place, index, stack| {
+                let (kit, key, _) = &link.history.documents[place];
+                if app.model.editing_kit_is_read_only(index)
+                    || stack.last().is_none_or(|snapshot| snapshot.id != link.history.steps[place])
+                    || app.views[*kit]
+                        .edit_buffers
+                        .has_changed_prefix_except(&format!("{key}|"), |key, text|
+                            !redo && link.drafts.iter().any(|draft| draft.key == key && draft.input == text))
+                {
+                    return Err(Status::warning("Finish current edits and step newer history in the affected tags before undoing or redoing Replace All."));
                 }
-            }
-        }
-        let mut steps = Vec::new();
-        for (((kit, key, _), _), (index, tag)) in
-            link.documents.iter().zip(&link.steps).zip(restored)
-        {
-            let (opposite, previous_layout) = self.install_linked_step(index, key, tag, redo);
-            steps.push(opposite);
-            self.preserve_replace_capture_after_history(*kit, key, previous_layout);
-            if redo {
-                for draft in link.drafts.iter().filter(|draft| draft.tag_key == *key) {
-                    draft.apply(&mut self.views[*kit].edit_buffers);
+                Ok(())
+            },
+            "Could not restore Replace All",
+            |app, link| app.replace_matches_restorable(link, redo),
+            |app, link, kit, key, previous_layout| {
+                app.preserve_replace_capture_after_history(kit, key, previous_layout);
+                if redo {
+                    for draft in link.drafts.iter().filter(|draft| draft.tag_key == key) {
+                        draft.apply(&mut app.views[kit].edit_buffers);
+                    }
                 }
-            }
-        }
-        self.search.replace_links[link_index].steps = steps;
-        self.search.replace_links[link_index].redo = !redo;
+            },
+        );
+        let (link, restore_matches) = match stepped {
+            LinkedStepped::Alone => return false,
+            LinkedStepped::Stopped => return true,
+            LinkedStepped::Stepped { link, prepared } => (link, prepared),
+        };
         if restore_matches {
             let find = &mut self.search.find;
             let matches = if redo { &link.after } else { &link.before };
@@ -948,6 +901,39 @@ impl Baboon {
         }
         self.model.info(format!("{}: {}", if redo { "Redo" } else { "Undo" }, link.label));
         true
+    }
+
+    /// Whether the Find window still shows the search and matches `link`
+    /// left on the side Undo (`redo` false) or Redo steps from, over the
+    /// same documents, so it can be given the other side's matches back.
+    fn replace_matches_restorable(&self, link: &ReplaceLink, redo: bool) -> bool {
+        let kit = &self.model.kits[self.model.active];
+        let expected_matches = if redo { &link.before } else { &link.after };
+        self.search.find.open && self.search.find.replace_mode
+            && !self.search.find.replace_needs_refresh()
+            && (Arc::ptr_eq(&self.search.find.occurrences.shared(), &expected_matches.occurrences)
+                || *self.search.find.occurrences == *expected_matches.occurrences)
+            && self.search.find.replace_run.as_ref().is_some_and(|run|
+                run.kit == kit.id && Arc::ptr_eq(&run.matching_cells, &link.capture)
+                && run.selected_tag.as_ref().is_none_or(|key| kit.selected_key.as_ref() == Some(key))
+                && run.documents.iter().all(|captured| kit.parsed_tags.get(&captured.key).is_some_and(|doc|
+                    doc.id == captured.id && doc.layout_stamp() == captured.layout
+                    && doc.content_stamp() == captured.content)))
+    }
+}
+
+/// Where the Replace links live, for [`Baboon::step_linked`].
+fn replace_links(app: &mut Baboon) -> &mut Vec<ReplaceLink> {
+    &mut app.search.replace_links
+}
+
+impl HasLinkedStep for ReplaceLink {
+    fn linked(&self) -> &LinkedStep {
+        &self.history
+    }
+
+    fn linked_mut(&mut self) -> &mut LinkedStep {
+        &mut self.history
     }
 }
 
@@ -1465,36 +1451,10 @@ mod tests {
         assert!(replace_ranges(text, &[hit(text, 1..2)], "x").is_err());
     }
 
-    #[test]
-    fn index_refresh_preserves_captured_replace_matches_and_filter() {
-        let (mut app, fixture, ctx, key) = strings_fixture("replace-index-refresh");
-        app.run_replace_find(&ctx);
-        app.search.find.active = Some(1);
-        app.search.find.filter_results = true;
-        let hits = app.search.find.occurrences.clone();
-        assert_eq!(hits.len(), 3);
-        let document_id = app.model.kits[0].parsed_tags[&key].id;
-        fixture.write_mcc("unrelated", "damage_effect", |_| {});
-        let entries = crate::core::source::scan_folder_subtree_entries(&fixture.root, std::path::Path::new(""), &fixture.names()).unwrap();
-        app.apply_entry_index_refresh(0, crate::core::source::EntryIndexRefresh {
-            entries, changed: true, added: 1, updated: 0, removed: 0,
-            touched: Vec::new(), removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new(),
-        }, &ctx.clone());
-        assert_eq!(app.model.kits[0].parsed_tags[&key].id, document_id, "the searched document is unchanged");
-        app.refresh_find(&ctx);
-        assert_eq!(*app.search.find.occurrences, hits, "index refresh must not clear captured matches");
-        assert_eq!(app.search.find.active, Some(1));
-        assert!(app.search.find.filter_results);
-        assert!(!app.search.find.replace_needs_refresh());
-        app.search.find.replacement = "fixed".into();
-        app.replace_find_matches(false, &ctx);
-        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
-        assert_eq!(list.entries[0].texts[0].as_deref(), Some("a fixed"));
-    }
-
-    #[test]
-    fn index_refresh_preserves_open_tag_field_replace_results() {
-        let fixture = LooseKit::new("replace-fields-index-refresh", "halo3_mcc");
+    /// Two damage effects, `a` and `b`, whose stun time is 17, both open,
+    /// with Find in Replace mode searching the open tags for 17.
+    fn open_tags_replace_fixture(name: &str) -> (Baboon, LooseKit, egui::Context) {
+        let fixture = LooseKit::new(name, "halo3_mcc");
         for path in ["a", "b"] {
             fixture.write_mcc(path, "damage_effect", |tag| {
                 crate::core::document::apply::apply_field_edit(tag, "stun time", "17").unwrap();
@@ -1509,17 +1469,52 @@ mod tests {
         app.search.find.query.within = FindWithin::OpenTags;
         app.search.find.query.text = "17".into();
         app.set_find_mode(true, &ctx);
+        (app, fixture, ctx)
+    }
+
+    /// Write a tag nothing searched into `fixture`'s folder and apply the
+    /// index refresh that finds it.
+    fn refresh_index_with_an_unrelated_tag(app: &mut Baboon, fixture: &LooseKit, ctx: &egui::Context) {
+        fixture.write_mcc("unrelated", "damage_effect", |_| {});
+        let entries = crate::core::source::scan_folder_subtree_entries(&fixture.root, std::path::Path::new(""), &fixture.names()).unwrap();
+        app.apply_entry_index_refresh(
+            0,
+            crate::core::source::EntryIndexRefresh { added: 1, ..crate::core::source::EntryIndexRefresh::changed(entries) },
+            ctx,
+        );
+    }
+
+    #[test]
+    fn index_refresh_preserves_captured_replace_matches_and_filter() {
+        let (mut app, fixture, ctx, key) = strings_fixture("replace-index-refresh");
+        app.run_replace_find(&ctx);
+        app.search.find.active = Some(1);
+        app.search.find.filter_results = true;
+        let hits = app.search.find.occurrences.clone();
+        assert_eq!(hits.len(), 3);
+        let document_id = app.model.kits[0].parsed_tags[&key].id;
+        refresh_index_with_an_unrelated_tag(&mut app, &fixture, &ctx);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].id, document_id, "the searched document is unchanged");
+        app.refresh_find(&ctx);
+        assert_eq!(*app.search.find.occurrences, hits, "index refresh must not clear captured matches");
+        assert_eq!(app.search.find.active, Some(1));
+        assert!(app.search.find.filter_results);
+        assert!(!app.search.find.replace_needs_refresh());
+        app.search.find.replacement = "fixed".into();
+        app.replace_find_matches(false, &ctx);
+        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
+        assert_eq!(list.entries[0].texts[0].as_deref(), Some("a fixed"));
+    }
+
+    #[test]
+    fn index_refresh_preserves_open_tag_field_replace_results() {
+        let (mut app, fixture, ctx) = open_tags_replace_fixture("replace-fields-index-refresh");
         app.run_replace_find(&ctx);
         app.search.find.active = Some(1);
         app.search.find.filter_results = true;
         let hits = app.search.find.occurrences.clone();
         assert_eq!(hits.len(), 2);
-        fixture.write_mcc("unrelated", "damage_effect", |_| {});
-        let entries = crate::core::source::scan_folder_subtree_entries(&fixture.root, std::path::Path::new(""), &fixture.names()).unwrap();
-        app.apply_entry_index_refresh(0, crate::core::source::EntryIndexRefresh {
-            entries, changed: true, added: 1, updated: 0, removed: 0,
-            touched: Vec::new(), removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new(),
-        }, &ctx.clone());
+        refresh_index_with_an_unrelated_tag(&mut app, &fixture, &ctx);
         app.refresh_find(&ctx);
         assert_eq!(*app.search.find.occurrences, hits);
         assert_eq!(app.search.find.active, Some(1));
@@ -1933,21 +1928,7 @@ mod tests {
 
     #[test]
     fn undo_and_redo_move_the_row_highlight_with_the_restored_active_match() {
-        let fixture = LooseKit::new("replace-history-row-highlight", "halo3_mcc");
-        for path in ["a", "b"] {
-            fixture.write_mcc(path, "damage_effect", |tag| {
-                crate::core::document::apply::apply_field_edit(tag, "stun time", "17").unwrap();
-            });
-        }
-        let mut app = Baboon::for_test();
-        fixture.install(&mut app);
-        fixture.open(&mut app, "a.damage_effect");
-        fixture.open(&mut app, "b.damage_effect");
-        let ctx = egui::Context::default();
-        app.open_find();
-        app.search.find.query.within = FindWithin::OpenTags;
-        app.search.find.query.text = "17".into();
-        app.set_find_mode(true, &ctx);
+        let (mut app, _fixture, ctx) = open_tags_replace_fixture("replace-history-row-highlight");
         app.search.find.replacement = "18".into();
         app.run_replace_find(&ctx);
         let first = app.search.find.active_occurrence().unwrap().clone();
@@ -1973,21 +1954,7 @@ mod tests {
 
     #[test]
     fn undoing_an_older_replacement_in_another_tag_does_not_restore_stale_matches() {
-        let fixture = LooseKit::new("replace-history-out-of-order", "halo3_mcc");
-        for path in ["a", "b"] {
-            fixture.write_mcc(path, "damage_effect", |tag| {
-                crate::core::document::apply::apply_field_edit(tag, "stun time", "17").unwrap();
-            });
-        }
-        let mut app = Baboon::for_test();
-        fixture.install(&mut app);
-        fixture.open(&mut app, "a.damage_effect");
-        fixture.open(&mut app, "b.damage_effect");
-        let ctx = egui::Context::default();
-        app.open_find();
-        app.search.find.query.within = FindWithin::OpenTags;
-        app.search.find.query.text = "17".into();
-        app.set_find_mode(true, &ctx);
+        let (mut app, _fixture, ctx) = open_tags_replace_fixture("replace-history-out-of-order");
         app.search.find.replacement = "18".into();
         app.run_replace_find(&ctx);
         let first_key = app.search.find.active_occurrence().unwrap().tag_key.clone();
