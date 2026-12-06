@@ -17,7 +17,6 @@ use super::{
 use std::sync::Arc;
 
 /// The pool every emitter writes, as the card holds it.
-#[derive(Debug)]
 pub(crate) struct CheapField {
     pub(super) clock: SimClock,
     pub(super) particles: Vec<CheapParticle>,
@@ -28,6 +27,35 @@ pub(crate) struct CheapField {
     random: Vec<Random>,
     /// Each kind of turbulence's `(u, v)` phase.
     pub(super) phases: Vec<[f32; 2]>,
+    /// Per-step working lists, kept so a frame's steps reuse them rather
+    /// than allocate their own; empty between steps and not part of the
+    /// field's state.
+    scratch: CheapScratch,
+}
+
+/// [`CheapField::advance`]'s and [`CheapField::update`]'s working lists.
+#[derive(Default)]
+struct CheapScratch {
+    /// Each emitter's onset, by the frame's clock.
+    onsets: Vec<f32>,
+    /// The emitters a step submitted, by index, and where.
+    submitted: Vec<(usize, CheapSubmission)>,
+    /// Each kind of turbulence's `(du_dp, dv_dp, phase)` for a step.
+    transforms: Vec<[f32; 4]>,
+}
+
+/// The field's state, as a derived `Debug` would print it: the scratch
+/// lists are left out, so the G-sim gate reads the same lines.
+impl std::fmt::Debug for CheapField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheapField")
+            .field("clock", &self.clock)
+            .field("particles", &self.particles)
+            .field("cursor", &self.cursor)
+            .field("random", &self.random)
+            .field("phases", &self.phases)
+            .finish()
+    }
 }
 
 impl Default for CheapField {
@@ -55,6 +83,7 @@ impl CheapField {
                 .map(|at| Random((at as u32 + 1).wrapping_mul(977)))
                 .collect(),
             phases: Vec::new(),
+            scratch: CheapScratch::default(),
         }
     }
 
@@ -62,7 +91,9 @@ impl CheapField {
     /// 0x82729774) does: the emitters alive submitted (`shown` leaves out
     /// those under hidden regions), then `s_cheap_particle_system::update`'s
     /// `update_particles` and `spawn_particles`. A new field starts a
-    /// pre-roll short, so a held pose has particles in flight.
+    /// pre-roll short, so a held pose has particles in flight, and belongs
+    /// to `to.load` from then on: the next frame of the same load carries on
+    /// from it rather than starting again.
     pub(crate) fn advance<'v>(
         &mut self,
         emitters: &[CheapEmitterAt],
@@ -74,7 +105,7 @@ impl CheapField {
         let SimFrame { bones, eye, time, load } = to;
         if self.clock.needs_reset(time, load) {
             *self = Self::fresh(emitters.len());
-            self.clock.start(time - PRE_ROLL);
+            self.clock = SimClock::starting_at(time - PRE_ROLL, load);
         }
         let (Some(now), Some(first)) = (self.clock.last(), emitters.first()) else {
             return;
@@ -86,14 +117,18 @@ impl CheapField {
         let scopes: Vec<Option<&FunctionValues>> =
             emitters.iter().map(|at| values(at.object)).collect();
         // By the frame's clock, which the steps trail.
-        let onset_of: Vec<f32> = emitters
-            .iter()
-            .zip(&scopes)
-            .map(|(at, scope)| onsets.of(at.object, &at.scale_by, *scope, time))
-            .collect();
+        let mut onset_of = std::mem::take(&mut self.scratch.onsets);
+        onset_of.clear();
+        onset_of.extend(
+            emitters
+                .iter()
+                .zip(&scopes)
+                .map(|(at, scope)| onsets.of(at.object, &at.scale_by, *scope, time)),
+        );
+        let mut submitted = std::mem::take(&mut self.scratch.submitted);
         for dt in frame_steps(now, time) {
             now += dt;
-            let mut submitted = Vec::new();
+            submitted.clear();
             for (index, at) in emitters.iter().enumerate() {
                 if !shown.get(index).copied().unwrap_or(true) {
                     continue;
@@ -112,7 +147,7 @@ impl CheapField {
                 submitted.push((index, submission));
             }
             self.update(&library, dt);
-            for (index, submission) in submitted {
+            for &(index, submission) in &submitted {
                 self.spawn(
                     &emitters[index],
                     &submission,
@@ -123,6 +158,9 @@ impl CheapField {
                 );
             }
         }
+        submitted.clear();
+        self.scratch.submitted = submitted;
+        self.scratch.onsets = onset_of;
         self.clock.record(time);
     }
 
@@ -133,20 +171,19 @@ impl CheapField {
     /// (which moves its place, not its velocity), at the shaders' step.
     pub(super) fn update(&mut self, library: &CheapLibrary, dt: f32) {
         self.phases.resize(library.turbulence.len(), [0.0; 2]);
-        let transforms: Vec<[f32; 4]> = library
-            .turbulence
-            .iter()
-            .zip(&mut self.phases)
-            .map(|(turbulence, phase)| {
+        let transforms = &mut self.scratch.transforms;
+        transforms.clear();
+        transforms.extend(library.turbulence.iter().zip(&mut self.phases).map(
+            |(turbulence, phase)| {
                 let [du_dt, dv_dt, du_dp, dv_dp] = turbulence.rates;
                 *phase = [frac(phase[0] + du_dt * dt), frac(phase[1] + dv_dt * dt)];
                 [du_dp, dv_dp, phase[0], phase[1]]
-            })
-            .collect();
+            },
+        ));
         let dt = dt.min(MOST_SHADER_STEP);
         for (index, particle) in self.particles.iter_mut().enumerate() {
             if particle.age.abs() < 1.0 {
-                update_particle(particle, index, library, &transforms, dt);
+                update_particle(particle, index, library, transforms, dt);
             }
         }
     }
