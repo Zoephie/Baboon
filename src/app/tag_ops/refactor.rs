@@ -396,20 +396,7 @@ impl Baboon {
                 return;
             }
             // A rename: the new tag plus a redirect from the old package.
-            match self.export_container_override(&key, &new_rel, true) {
-                Ok(Some(path)) => {
-                    // The full path, not the stem: the containers land under a
-                    // `~mods` folder when the pick was outside one, which is
-                    // not where the user looked.
-                    self.model.info(format!(
-                        "Exported renamed tag → {}.utoc/.ucas/.pak — copy all three into \
-                         Meteorite/Content/Paks/ (base game unchanged)",
-                        path.with_extension("").display()
-                    ));
-                }
-                Ok(None) => {}
-                Err(e) => self.model.error(format!("Export failed: {e}")),
-            }
+            self.begin_export_container_override(&key, &new_rel, true);
             return;
         }
 

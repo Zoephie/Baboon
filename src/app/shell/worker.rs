@@ -514,6 +514,22 @@ pub(in crate::app) enum WorkerMessage {
         save: Box<crate::app::documents::saving::LooseSave>,
         result: Result<crate::app::documents::saving::LooseWritten, String>,
     },
+    /// A new override container (a new Campaign Evolved tag's Save, or a
+    /// rename's export) built on a worker, to be swapped over `output`.
+    NewContainerWritten {
+        purpose: crate::app::mods::in_place::NewContainerPurpose,
+        output: PathBuf,
+        lease: ContainerLeaseId,
+        staging: PathBuf,
+        built: Result<(), String>,
+    },
+    /// A Save As copy written on a worker, routed to its kit.
+    SaveAsFinished {
+        kit: KitId,
+        key: String,
+        output: PathBuf,
+        result: Result<crate::app::documents::saving::LooseWritten, String>,
+    },
     /// An autosave serialized, hashed and (if anything moved) written on a
     /// worker; see `Baboon::handle_campaign_project_captured`.
     CampaignProjectCaptured {

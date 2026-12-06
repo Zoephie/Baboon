@@ -118,7 +118,7 @@ impl Baboon {
         self.close_tab_without_history_in(self.model.active, key);
     }
 
-    fn close_tab_without_history_in(&mut self, kit: usize, key: &str) {
+    pub(in crate::app) fn close_tab_without_history_in(&mut self, kit: usize, key: &str) {
         // `close_tag_pane` re-derives the open set and moves the selection off
         // a removed tag, so there is nothing to fix up afterwards.
         let mut both = self.kit_and_view(kit);
@@ -1609,7 +1609,7 @@ mod tests {
         let copy = kit.write_mcc("objects\\copies\\crate_copy", "model", |_| {});
 
         let key = kit.key("objects\\copies\\crate_copy.model");
-        let registered = app.register_saved_copy_if_in_loaded_folder(&copy);
+        let registered = app.register_saved_copy_in_kit(0, &copy);
         assert_eq!(registered.map(|entry| entry.map(|entry| entry.key)), Ok(Some(key.clone())));
 
         assert!(app.model.entry_for_key(&key).is_some());
@@ -1618,7 +1618,7 @@ mod tests {
         // Outside the tags folder there is nothing to register.
         let outside = kit.base.join("elsewhere.model");
         fs::copy(&copy, &outside).unwrap();
-        assert!(matches!(app.register_saved_copy_if_in_loaded_folder(&outside), Ok(None)));
+        assert!(matches!(app.register_saved_copy_in_kit(0, &outside), Ok(None)));
     }
 
     /// After Save As the editor is on the copy: the document, its tab and its
@@ -1631,6 +1631,9 @@ mod tests {
         std::fs::create_dir_all(kit.path("objects\\copies")).unwrap();
 
         app.save_tag_as_to(&key, &kit.path(COPY));
+        pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
+
+        pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
 
         let copy = kit.key(COPY);
         assert!(app.model.status.text().starts_with("Saved as"), "{}", app.model.status);
@@ -1645,6 +1648,35 @@ mod tests {
         assert_eq!(distance_in_document(&app, &copy), 0.0, "the undo history came along");
     }
 
+    /// Save As writes on a worker: until the copy lands the editor stays on
+    /// the original and the copy's path is Baboon's own write. An edit made
+    /// meanwhile moves onto the copy with the document and keeps it
+    /// modified, and a second save of the document waits for the first.
+    #[test]
+    fn an_edit_during_a_save_as_keeps_the_copy_modified() {
+        let (kit, mut app, key, _other) = edited("save-as-then-edit");
+        const COPY: &str = "objects\\copies\\crate_copy.model";
+        std::fs::create_dir_all(kit.path("objects\\copies")).unwrap();
+
+        app.save_tag_as_to(&key, &kit.path(COPY));
+        assert_eq!(
+            app.model.kits[0].disk.saving.get(&key),
+            Some(&kit.path(COPY)),
+            "the copy is Baboon's own write while it is in flight"
+        );
+        app.save_tag_as_to(&key, &kit.path(COPY));
+        assert!(app.model.status.text().contains("still being saved"), "{}", app.model.status);
+        edit_field(&mut app, &key, DISTANCE, "3");
+        pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
+
+        let copy = kit.key(COPY);
+        assert!(app.model.status.text().starts_with("Saved as"), "{}", app.model.status);
+        assert_eq!(app.model.kits[0].selected_key.as_deref(), Some(copy.as_str()));
+        assert_eq!(distance_on_disk(&kit, COPY), 12.5, "the copy holds what was saved");
+        assert_eq!(distance_in_document(&app, &copy), 3.0);
+        assert!(is_dirty(&app, &copy), "the later edit is not in the copy");
+    }
+
     /// Saving over a tag that is open with unsaved edits would close its tab
     /// and lose them, so it is refused before anything is written.
     #[test]
@@ -1653,6 +1685,9 @@ mod tests {
         edit_field(&mut app, &other, DISTANCE, "3");
 
         app.save_tag_as_to(&key, &kit.path(OTHER));
+        pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
+
+        pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
 
         assert!(app.model.status.text().contains("unsaved changes"), "{}", app.model.status);
         assert_eq!(distance_on_disk(&kit, OTHER), 0.0, "nothing was written");
@@ -1667,6 +1702,9 @@ mod tests {
         let (kit, mut app, key, other) = edited("save-as-over-clean");
 
         app.save_tag_as_to(&key, &kit.path(OTHER));
+        pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
+
+        pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
 
         assert_eq!(distance_on_disk(&kit, OTHER), 12.5);
         assert_eq!(distance_in_document(&app, &other), 12.5);
@@ -1684,6 +1722,9 @@ mod tests {
         let outside = kit.base.join("elsewhere.model");
 
         app.save_tag_as_to(&key, &outside);
+        pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
+
+        pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
 
         assert!(outside.is_file());
         assert!(app.model.status.text().contains("outside the loaded tags folder"), "{}", app.model.status);

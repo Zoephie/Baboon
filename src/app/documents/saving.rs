@@ -497,7 +497,7 @@ impl Baboon {
             self.model.entry_for_key(&key).map(|entry| &entry.location),
             Some(TagEntryLocation::NewContainer { .. })
         ) {
-            self.save_new_container_tag(&key);
+            self.begin_save_new_container_tag(&key);
             return;
         }
         // For a container tag, "Save" overwrites the tag inside the game's pak
@@ -742,8 +742,8 @@ impl Baboon {
         }
     }
 
-    /// Bring the on-disk indexes and the reference index up to date with a tag
-    /// the user just saved.
+    /// Bring the on-disk indexes and the reference index of kit `kit` up to
+    /// date with a tag the user just saved.
     ///
     /// A plain Save touched neither. The next periodic refresh then saw the
     /// file's new modified time as a change, and (before refreshes were
@@ -754,12 +754,9 @@ impl Baboon {
     /// The row and the references are written in one transaction, so a
     /// failure leaves both as they were and the refresh picks the change up;
     /// the failure goes to the terminal, with the other index warnings.
-    pub(in crate::app) fn record_saved_tag_in_indexes(&mut self, entry: &TagEntry, dependencies: Vec<DependencyRef>) {
-        self.record_saved_tag_in_kit_indexes(self.model.active, entry, dependencies);
-    }
-
-    /// [`Self::record_saved_tag_in_indexes`] for kit `kit`, which a save
-    /// finished on a worker may no longer have in front.
+    ///
+    /// For kit `kit`: a save finished on a worker may no longer have it in
+    /// front.
     fn record_saved_tag_in_kit_indexes(&mut self, kit: usize, entry: &TagEntry, dependencies: Vec<DependencyRef>) {
         let Some(source) = self.model.kits[kit].source.as_mut() else {
             return;
@@ -844,39 +841,106 @@ impl Baboon {
         self.save_tag_as_to(&key, &output);
     }
 
-    /// Save As, once the file is chosen: write the document `key` to `output`
-    /// and, when that lands in the loaded folder, carry on editing it there.
+    /// Save As, once the file is chosen: check it may, then write the
+    /// document `key` to `output` on a worker, the document shared rather
+    /// than copied. When the write lands in the loaded folder, editing
+    /// carries on there ([`Self::handle_save_as_finished`]); until then the
+    /// file it writes is Baboon's own to the changes-on-disk checks.
     pub(in crate::app) fn save_tag_as_to(&mut self, key: &str, output: &Path) {
+        let active = self.model.active;
         // The document is about to become the file it is saved as, and the tab
         // of a tag already open there gives way to it. That tag's own unsaved
         // edits would go with its tab, so saving over it is refused first.
-        if let Some(open) = self.modified_tag_open_at(output, key) {
+        if let Some(open) = self.modified_tag_open_at(active, output, key) {
             self.model.warning(format!("{open} is open with unsaved changes; save or close it first"));
             return;
         }
-        let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(key) else {
+        let Some(doc) = self.model.kits[active].parsed_tags.get(key) else {
             self.model.warning("Load the selected tag before saving");
             return;
         };
-        if let Err(error) = doc.tag().write_atomic(output) {
-            self.model.error(format!("Save As failed: {error}"));
+        // Two writes for one document in flight could land in either order.
+        if self.model.kits[active].disk.saving.contains_key(key) {
+            let name = self.model.entry_for_key(key).map_or_else(|| key.to_owned(), tag_file_name);
+            self.model.warning(format!("{name} is still being saved; try again in a moment"));
             return;
         }
-        let dependencies = {
-            let mut refs = Vec::new();
-            collect_tag_dependency_refs(doc.tag().root(), &mut refs);
-            refs
+        let (tag, stamp) = doc.share();
+        let kit = self.model.kits[active].id;
+        self.model.kits[active].disk.saving.insert(key.to_owned(), output.to_path_buf());
+        let output = output.to_path_buf();
+        let (done_key, done_output) = (key.to_owned(), output.clone());
+        let (panic_key, panic_output) = (key.to_owned(), output.clone());
+        self.spawn_job(
+            move || {
+                let result = tag
+                    .write_atomic(&output)
+                    .map(|()| LooseWritten {
+                        stamp,
+                        dependencies: dependencies_of(&tag),
+                        disk: DiskStamp::of_written(&output).ok(),
+                    })
+                    .map_err(|error| error.to_string());
+                // Dropped here, not with the message: the document's next
+                // edit then copies nothing.
+                drop(tag);
+                WorkerMessage::SaveAsFinished { kit, key: done_key, output: done_output, result }
+            },
+            move |error| WorkerMessage::SaveAsFinished {
+                kit,
+                key: panic_key,
+                output: panic_output,
+                result: Err(format!("the save crashed: {error}")),
+            },
+        );
+    }
+
+    /// Applies `WorkerMessage::SaveAsFinished`: the copy of `key` Save As
+    /// wrote to `output` on a worker landed, or failed, in kit `kit`.
+    pub(in crate::app) fn handle_save_as_finished(
+        &mut self,
+        kit: KitId,
+        key: &str,
+        output: &Path,
+        result: Result<LooseWritten, String>,
+    ) {
+        let Some(index) = self.model.resolve_kit(kit) else {
+            return;
         };
-        self.model.kits[self.model.active].disk.note_own_write(output);
+        self.model.kits[index].disk.saving.remove(key);
+        let written = match result {
+            Ok(written) => written,
+            Err(error) => {
+                self.model.error(format!("Save As failed: {error}"));
+                return;
+            }
+        };
+        self.model.kits[index].disk.note_own_write(output);
         // Written over a tag a preview draws: as for Save, it shows the new
         // file without waiting on the folder watch (or with none).
         let ctx = self.egui_ctx.clone();
-        self.reload_previews_reading(self.model.active, &Changed::Files(&[output]), &ctx);
-        let status = match self.register_saved_copy_if_in_loaded_folder(output) {
-            Ok(Some(saved)) => {
-                self.switch_to_saved_copy(key, &saved, dependencies);
+        self.reload_previews_reading(index, &Changed::Files(&[output]), &ctx);
+        // The document moves onto the copy only if it is the one that was
+        // written (it may have been closed meanwhile), and only if no other
+        // tag open at the copy's path picked up unsaved edits meanwhile:
+        // its tab would close with them.
+        let same_document = self.model.kits[index]
+            .parsed_tags
+            .get(key)
+            .is_some_and(|doc| doc.id == written.stamp.document);
+        let blocked = self.modified_tag_open_at(index, output, key);
+        let status = match self.register_saved_copy_in_kit(index, output) {
+            Ok(Some(saved)) if same_document && blocked.is_none() => {
+                self.switch_to_saved_copy(index, key, &saved, written);
                 Status::info(format!("Saved as {}", output.display()))
             }
+            Ok(Some(_)) => match blocked {
+                Some(open) => Status::warning(format!(
+                    "Saved copy to {}; {open} is open there with unsaved changes, so it was not opened",
+                    output.display()
+                )),
+                None => Status::info(format!("Saved as {}", output.display())),
+            },
             Ok(None) => Status::warning(format!(
                 "Saved copy to {}; it is outside the loaded tags folder, so it was not opened",
                 output.display()
@@ -889,57 +953,60 @@ impl Baboon {
         self.model.set_status(status);
     }
 
-    /// Make the open document `old` the tag Save As just wrote, as `saved`.
+    /// Make the open document `old` in kit `kit` the tag Save As just
+    /// wrote, as `saved`.
     ///
     /// It moves onto the copy's key whole — undo history, tab and pane — and
-    /// is clean, since it holds exactly what was written. The original file is
-    /// untouched on disk; any edits it had not saved went into the copy.
-    fn switch_to_saved_copy(&mut self, old: &str, saved: &TagEntry, dependencies: Vec<DependencyRef>) {
-        let active = self.model.active;
+    /// is clean if it still holds what was written (an edit made while the
+    /// worker wrote it keeps it modified). The original file is untouched on
+    /// disk; any edits it had not saved went into the copy.
+    fn switch_to_saved_copy(&mut self, kit: usize, old: &str, saved: &TagEntry, written: LooseWritten) {
         let new = saved.key.clone();
         if new != old {
             // Saved over another open tag: `modified_tag_open_at` has made sure
             // it holds nothing unsaved, so its tab simply closes.
-            let kit = &self.model.kits[active];
-            if kit.parsed_tags.contains_key(&new) || kit.open_tabs.contains(&new) {
-                self.close_tab_without_history(&new);
+            let open = &self.model.kits[kit];
+            if open.parsed_tags.contains_key(&new) || open.open_tabs.contains(&new) {
+                self.close_tab_without_history_in(kit, &new);
             }
-            let KitMut { kit, view } = self.kit_and_view(active);
-            // The document moved holds exactly what was just written, so a
+            let KitMut { kit: moved, view } = self.kit_and_view(kit);
+            // The document moved holds what was just written, or more, so a
             // read still in flight for the old key has nothing to add.
-            let _ = rekey_tag_in_kit(kit, view, old, &new);
+            let _ = rekey_tag_in_kit(moved, view, old, &new);
         }
-        let kit = &mut self.model.kits[active];
-        if let Some(doc) = kit.parsed_tags.get_mut(&new) {
-            doc.mark_saved();
+        let state = &mut self.model.kits[kit];
+        if let Some(doc) = state.parsed_tags.get_mut(&new) {
+            if doc.content_stamp() == written.stamp {
+                doc.mark_saved();
+            }
             doc.disk = match &saved.location {
-                TagEntryLocation::LooseFile(path) => DiskStamp::of_written(path).ok(),
+                TagEntryLocation::LooseFile(_) => written.disk,
                 _ => None,
             };
         }
         // The copy was just written from this document, so the original's
         // changed-on-disk banner or pending reload, moved here by the rekey
         // (or left here by a Save As onto its own path), says nothing true.
-        kit.disk.forget(&new);
-        kit.selected_key = Some(new);
-        self.forget_render_caches_for(active, saved.group_tag);
-        self.record_saved_tag_in_indexes(saved, dependencies);
+        state.disk.forget(&new);
+        state.selected_key = Some(new);
+        self.forget_render_caches_for(kit, saved.group_tag);
+        self.record_saved_tag_in_kit_indexes(kit, saved, written.dependencies);
     }
 
-    /// The display path of a tag other than `except` that is open with unsaved
-    /// edits and lives at `path`.
+    /// The display path of a tag in kit `kit` other than `except` that is
+    /// open with unsaved edits and lives at `path`.
     ///
     /// Either file may not exist: the output is often new, and an open tag
     /// whose file was deleted holds the only copy of its edits. Comparing only
     /// paths that canonicalize let Save As write over such a tag and then drop
     /// its document unasked.
-    fn modified_tag_open_at(&self, path: &Path, except: &str) -> Option<String> {
+    fn modified_tag_open_at(&self, kit: usize, path: &Path, except: &str) -> Option<String> {
         let target = comparable_path(path)?;
-        self.model.kits[self.model.active]
+        self.model.kits[kit]
             .parsed_tags
             .iter()
             .filter(|(key, doc)| key.as_str() != except && doc.dirty.is_set())
-            .filter_map(|(key, _)| self.model.entry_for_key(key))
+            .filter_map(|(key, _)| self.model.entry_for_key_in(kit, key))
             .find(|entry| match &entry.location {
                 TagEntryLocation::LooseFile(open) => {
                     comparable_path(open).is_some_and(|open| same_comparable_path(&open, &target))
@@ -1016,8 +1083,18 @@ mod tests {
         let key = kit.open(&mut app, "crate.model");
         app.model.kits[0].parsed_tags.get_mut(&key).unwrap().dirty.touch();
         std::fs::remove_file(&path).unwrap();
-        assert!(app.modified_tag_open_at(&path, "another tag").is_some());
-        assert!(app.modified_tag_open_at(&path, &key).is_none(), "the tag being saved is not its own clash");
+        assert!(app.modified_tag_open_at(0, &path, "another tag").is_some());
+        assert!(app.modified_tag_open_at(0, &path, &key).is_none(), "the tag being saved is not its own clash");
+    }
+
+    /// What a write of the document `key` as it stands now would have left,
+    /// for the steps after a Save As's worker.
+    fn written_as_it_stands(app: &Baboon, key: &str) -> LooseWritten {
+        LooseWritten {
+            stamp: app.model.kits[0].parsed_tags[key].content_stamp(),
+            dependencies: Vec::new(),
+            disk: None,
+        }
     }
 
     use crate::app::documents::saving::new_tag_output_path_from_dialog;
@@ -1088,7 +1165,7 @@ mod tests {
         let source = fixture.open(&mut app, "source.model");
         let saved = app.model.entry_for_key(&destination).unwrap().clone();
         let before = app.model.prefs.editing_kit_recents[0].tags.clone();
-        app.switch_to_saved_copy(&source, &saved, Vec::new());
+        app.switch_to_saved_copy(0, &source, &saved, written_as_it_stands(&app, &source));
         assert_eq!(app.model.prefs.editing_kit_recents[0].tags, before);
         assert!(app.model.kits[0].open_tabs.contains(&destination));
         assert!(!app.model.kits[0].open_tabs.contains(&source));
@@ -1109,13 +1186,13 @@ mod tests {
         let source = fixture.open(&mut app, "source.model");
         let entry = app.model.entry_for_key(&source).unwrap().clone();
         app.model.kits[0].disk.notices.insert(source.clone(), DiskNotice::Missing(entry.clone()));
-        app.switch_to_saved_copy(&source, &entry, Vec::new());
+        app.switch_to_saved_copy(0, &source, &entry, written_as_it_stands(&app, &source));
         assert!(!app.model.kits[0].disk.notices.contains_key(&source), "Save As onto its own path");
 
         let destination = fixture.key("destination.model");
         let saved = app.model.entry_for_key(&destination).unwrap().clone();
         app.model.kits[0].disk.notices.insert(source.clone(), DiskNotice::Missing(entry));
-        app.switch_to_saved_copy(&source, &saved, Vec::new());
+        app.switch_to_saved_copy(0, &source, &saved, written_as_it_stands(&app, &source));
         assert!(!app.model.kits[0].disk.notices.contains_key(&destination), "Save As elsewhere");
         assert!(!app.model.kits[0].disk.notices.contains_key(&source));
     }
@@ -1133,7 +1210,7 @@ mod tests {
         let entry = app.model.entry_for_key(&key).unwrap().clone();
         let id = app.model.kits[0].id;
         app.views[id].caches.rmop_cache.insert("rmop:shaders\\bump".to_owned(), None);
-        app.switch_to_saved_copy(&key, &entry, Vec::new());
+        app.switch_to_saved_copy(0, &key, &entry, written_as_it_stands(&app, &key));
         assert!(app.views[id].caches.rmop_cache.is_empty());
     }
 
