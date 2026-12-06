@@ -542,12 +542,7 @@ impl Baboon {
             target_game,
             target_tags_root,
             templates_root: None,
-            kit_roots: self
-                .model.prefs
-                .editing_kit_paths
-                .iter()
-                .map(|(game, root)| (game.as_str().to_owned(), import_tags_root(root)))
-                .collect(),
+            kit_roots: crate::app::kits::configured_tags_roots(&self.model.prefs),
             accept_loss: false,
             replace,
             only: None,
