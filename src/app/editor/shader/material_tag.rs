@@ -85,13 +85,17 @@ pub(in crate::app) fn build_material_tag_editor_model(
     }
     let root = tag.root();
     let mut shader_path = root.read_tag_ref_path("material shader").unwrap_or_default();
-    // A Halo 5 tag names what it references by tag id, which reads as a
-    // placeholder: id 0 is none, any other is a tag no path can be found
-    // for here.
-    let unresolved = shader_path.starts_with("<unresolved tag");
-    if shader_path == "<unresolved tag 0x00000000>" {
-        shader_path.clear();
-    }
+    // A Halo 5 tag names what it references by tag id, which the engine
+    // reads as a placeholder when no path can be found for it here: id 0 is
+    // none, any other is a tag this source can't open.
+    let unresolved = match blam_tags::halo5::unresolved_reference_id(&shader_path) {
+        Some(0) => {
+            shader_path.clear();
+            false
+        }
+        Some(_) => true,
+        None => false,
+    };
     let shader_tag = (!shader_path.is_empty() && !unresolved)
         .then(|| source.and_then(|source| templates.get_tag(source, &shader_path, "material_shader", *b"mats")))
         .flatten();
@@ -110,7 +114,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
         } else {
             "did not load: its parameters can't be listed"
         };
-        top_rows.push(shader_plain_value_row("material shader".to_owned(), String::new(), why.to_owned(), Some("note".into())));
+        top_rows.push(shader_plain_value_row("material shader".to_owned(), String::new(), why.to_owned(), Some(RowType::plain("note"))));
     }
 
     // Sections in the shader's order, named for their display groups.
@@ -143,7 +147,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
                     own.parsed.name.clone(),
                     String::new(),
                     describe_value(&own.parsed),
-                    Some(type_label(own.parsed.kind).to_owned().into()),
+                    Some(row_type(own.parsed.kind)),
                 )
             })
             .collect();
@@ -162,7 +166,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
                 own.parsed.name.clone(),
                 String::new(),
                 describe_value(&own.parsed),
-                Some(type_label(own.parsed.kind).to_owned().into()),
+                Some(row_type(own.parsed.kind)),
             )];
             mark_unused_shader_rows(&mut rows);
             UnusedShaderParameter {
@@ -227,11 +231,11 @@ fn material_shader_row(shader_path: &str) -> ShaderGridRow {
         label: "material shader".to_owned(),
         default_cell: None,
         value_cell: shader_value_cell(shown.clone()),
-        parameter_type: Some("tag reference".into()),
+        parameter_type: Some(RowType::reference("tag reference")),
         is_overridden: true,
         function: None,
         edit: Some(ShaderRowEdit {
-            path: "material shader".to_owned(),
+            path: Some("material shader".to_owned()),
             // As shown: a reference is committed as `path.extension` (or
             // `NONE`), and a bare path is refused by the reference parser.
             current: shown,
@@ -265,6 +269,11 @@ fn reference_input(path: Option<&str>, extension: &str) -> String {
         Some(path) => format!("{path}.{extension}"),
         None => "NONE".to_owned(),
     }
+}
+
+/// The row type of a parameter of `kind`; a bitmap is a reference.
+fn row_type(kind: MaterialParameterType) -> RowType {
+    RowType::new(type_label(kind), kind == MaterialParameterType::Bitmap)
 }
 
 fn type_label(kind: MaterialParameterType) -> &'static str {
@@ -469,11 +478,11 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
         format!("{label} scale u{suffix}"),
         format_shader_float(parameter.parsed.real),
         format_shader_float(effective.real),
-        Some("real".into()),
+        Some(RowType::plain("real")),
     );
     scale_u.is_overridden = holds;
     scale_u.edit = editable.then(|| ShaderRowEdit {
-        path: field_path(own.parsed.index, "real"),
+        path: Some(field_path(own.parsed.index, "real")),
         current: format_shader_float(own.parsed.real),
         kind: ShaderRowEditKind::Scalar,
     });
@@ -488,12 +497,12 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
         format!("{label} scale v, offset u, offset v{suffix}"),
         transform_vector_text(parameter.parsed.vector),
         transform_vector_text(effective.vector),
-        Some("vector".into()),
+        Some(RowType::plain("vector")),
     );
     rest.is_overridden = holds;
     // A text box: the field parser reads the three components.
     rest.edit = editable.then(|| ShaderRowEdit {
-        path: field_path(own.parsed.index, "vector"),
+        path: Some(field_path(own.parsed.index, "vector")),
         current: transform_vector_text(own.parsed.vector),
         kind: ShaderRowEditKind::Text,
     });
@@ -528,18 +537,18 @@ fn value_row(
                 label.to_owned(),
                 format!("value: {}", format_shader_float(default.real)),
                 format!("value: {}", format_shader_float(current)),
-                Some("real".into()),
+                Some(RowType::plain("real")),
             );
             row.default_cell = Some(shader_default_number_cell(default.real));
             row.is_overridden = own.is_some();
             row.edit = Some(match own {
                 Some(own) => ShaderRowEdit {
-                    path: field_path(own.parsed.index, "real"),
+                    path: Some(field_path(own.parsed.index, "real")),
                     current: format_shader_float(current),
                     kind: ShaderRowEditKind::Scalar,
                 },
                 None => ShaderRowEdit {
-                    path: String::new(),
+                    path: None,
                     current: exact_shader_float(default.real),
                     kind: ShaderRowEditKind::CreateScalarParam {
                         parameters_block_path: PARAMETERS.to_owned(),
@@ -567,17 +576,17 @@ fn value_row(
                 label.to_owned(),
                 default.int_bool.to_string(),
                 current.to_string(),
-                Some("int".into()),
+                Some(RowType::plain("int")),
             );
             row.is_overridden = own.is_some();
             row.edit = Some(match own {
                 Some(own) => ShaderRowEdit {
-                    path: field_path(own.parsed.index, "int/bool"),
+                    path: Some(field_path(own.parsed.index, "int/bool")),
                     current: current.to_string(),
                     kind: ShaderRowEditKind::Int,
                 },
                 None => ShaderRowEdit {
-                    path: String::new(),
+                    path: None,
                     current: default.int_bool.to_string(),
                     kind: ShaderRowEditKind::CreateScalarParam {
                         parameters_block_path: PARAMETERS.to_owned(),
@@ -596,11 +605,11 @@ fn value_row(
                 label.to_owned(),
                 (default.int_bool != 0).to_string(),
                 (current != 0).to_string(),
-                Some("bool".into()),
+                Some(RowType::plain("bool")),
             );
             row.is_overridden = own.is_some();
             row.edit = Some(ShaderRowEdit {
-                path: own.map(|own| field_path(own.parsed.index, "int/bool")).unwrap_or_default(),
+                path: own.map(|own| field_path(own.parsed.index, "int/bool")),
                 current: current.to_string(),
                 kind: ShaderRowEditKind::Bool {
                     create: own.is_none().then(|| create_target(parameter, "int/bool")),
@@ -620,11 +629,11 @@ fn value_row(
                 label.to_owned(),
                 shown(default),
                 current,
-                Some("bitmap".into()),
+                Some(RowType::reference("bitmap")),
             );
             row.is_overridden = own.is_some();
             row.edit = Some(ShaderRowEdit {
-                path: own.map(|own| field_path(own.parsed.index, "bitmap")).unwrap_or_default(),
+                path: own.map(|own| field_path(own.parsed.index, "bitmap")),
                 // With its extension, as the render method grid's bitmap rows
                 // write it: a bare path is not a reference the applier takes.
                 current: reference_input(
@@ -671,19 +680,19 @@ fn value_row(
                     color: Some(swatch(current)),
                     value: None,
                 },
-                parameter_type: Some("color".into()),
+                parameter_type: Some(RowType::plain("color")),
                 is_overridden: own.is_some(),
                 function: None,
                 edit: Some(match own {
                     Some(own) => ShaderRowEdit {
-                        path: field_path(own.parsed.index, "color"),
+                        path: Some(field_path(own.parsed.index, "color")),
                         current: current_text,
                         kind: ShaderRowEditKind::ColorField { argb: true },
                     },
                     // A new override is made with a constant colour function,
                     // as the kit's own materials carry their colours.
                     None => ShaderRowEdit {
-                        path: format!("create:{}", default.name),
+                        path: None,
                         current: current_text,
                         kind: ShaderRowEditKind::CreateFunctionColor {
                             target: function_target(parameter, own, MaterialFunctionType::Color),
@@ -734,11 +743,11 @@ fn function_value_row(
                 color: Some(swatch(rgba)),
                 value: None,
             },
-            parameter_type: Some("color".into()),
+            parameter_type: Some(RowType::plain("color")),
             is_overridden: true,
             function: None,
             edit: Some(ShaderRowEdit {
-                path: data_path,
+                path: Some(data_path),
                 current: h2_color_edit_current(rgba),
                 kind: ShaderRowEditKind::FunctionColor { block_path, block_index: function_index },
             }),
@@ -759,12 +768,12 @@ fn function_value_row(
             label.to_owned(),
             format!("value: {}", format_shader_float(default.real)),
             format!("value: {current}"),
-            Some("animated scalar".into()),
+            Some(RowType::plain("animated scalar")),
         );
         row.default_cell = Some(shader_default_number_cell(default.real));
         row.is_overridden = true;
         row.edit = Some(ShaderRowEdit {
-            path: data_path,
+            path: Some(data_path),
             current,
             kind: ShaderRowEditKind::FunctionScalar { block_path, block_index: function_index },
         });
@@ -848,10 +857,10 @@ fn property_rows(root: &TagStruct<'_>, docs: Option<&crate::app::help::DefDocs>)
                     clean_field_name(name),
                     String::new(),
                     raw.to_string(),
-                    Some("flags".into()),
+                    Some(RowType::plain("flags")),
                 );
                 row.is_overridden = true;
-                row.edit = Some(ShaderRowEdit { path, current: raw.to_string(), kind: ShaderRowEditKind::Flags(labels) });
+                row.edit = Some(ShaderRowEdit { path: Some(path), current: raw.to_string(), kind: ShaderRowEditKind::Flags(labels) });
                 rows.push(without_default(row));
             }
             None => match field.value() {
@@ -861,10 +870,10 @@ fn property_rows(root: &TagStruct<'_>, docs: Option<&crate::app::help::DefDocs>)
                         clean_field_name(name),
                         String::new(),
                         current.clone(),
-                        Some("real".into()),
+                        Some(RowType::plain("real")),
                     );
                     row.is_overridden = true;
-                    row.edit = Some(ShaderRowEdit { path, current, kind: ShaderRowEditKind::Scalar });
+                    row.edit = Some(ShaderRowEdit { path: Some(path), current, kind: ShaderRowEditKind::Scalar });
                     rows.push(without_default(row));
                 }
                 Some(TagFieldData::StringId(_)) => {
@@ -873,10 +882,10 @@ fn property_rows(root: &TagStruct<'_>, docs: Option<&crate::app::help::DefDocs>)
                         clean_field_name(name),
                         String::new(),
                         none_if_empty(&current),
-                        Some("string id".into()),
+                        Some(RowType::plain("string id")),
                     );
                     row.is_overridden = true;
-                    row.edit = Some(ShaderRowEdit { path, current, kind: ShaderRowEditKind::StringId });
+                    row.edit = Some(ShaderRowEdit { path: Some(path), current, kind: ShaderRowEditKind::StringId });
                     rows.push(without_default(row));
                 }
                 _ => {}
@@ -1143,7 +1152,7 @@ mod tests {
         let edit = rows
             .iter()
             .filter_map(|row| row.edit.as_ref())
-            .find(|edit| matches!(edit.kind, ShaderRowEditKind::Flags(_)) && edit.path.starts_with("flags#"))
+            .find(|edit| matches!(edit.kind, ShaderRowEditKind::Flags(_)) && edit.path.as_deref().is_some_and(|path| path.starts_with("flags#")))
             .expect("the material has a flags row");
         assert_eq!(edit.current, "129", "bit 7 has no name but is set");
     }

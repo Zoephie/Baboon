@@ -424,10 +424,21 @@ pub(super) fn merge_template_rows(
         let part = row.part;
         let sampler = part.and_then(bitmap_sampler_override);
         let output = part.and_then(animated_output);
-        if let (Some(sampler), Some(value)) = (sampler, value.as_deref().and_then(|value| value.parse::<i16>().ok())) {
+        // The template's own short for the part, read from its element: the y
+        // mode for an x row that shows it (as tool fills it, above).
+        let sampler_value = sampler.and_then(|sampler| {
+            let read = match part {
+                Some(LockedPart::AddressModeX) if template_y_wrap.is_some() => {
+                    bitmap_sampler_override(LockedPart::AddressModeY)?
+                }
+                _ => sampler,
+            };
+            cx.template.element(name)?.claimed_sampler(read)
+        });
+        if let (Some(sampler), Some(value)) = (sampler, sampler_value) {
             let own_flags = cx.own.map(|own| own.bitmap_flags).unwrap_or(0);
             row.edit = Some(ShaderRowEdit {
-                path: format!("create:{}", row.label),
+                path: None,
                 current: value.to_string(),
                 kind: ShaderRowEditKind::CreateFromAction(sampler_override_action(
                     sampler,
@@ -450,7 +461,7 @@ pub(super) fn merge_template_rows(
                 ),
             };
             row.edit = Some(ShaderRowEdit {
-                path: format!("create:{}", row.label),
+                path: None,
                 current: value,
                 kind: ShaderRowEditKind::CreateFunctionScalar { target },
             });
@@ -468,6 +479,13 @@ pub(super) fn merge_template_rows(
 /// A template's rows for one parameter of category `category`, each with the
 /// lock its author can toggle. Foundation offers a parameter's locks only
 /// inside a locked category.
+///
+/// A part's padlock on a parameter with no `locked parameters` element
+/// creates one holding just the part's bit, as ManagedBlam's set-locked does
+/// (Reach `ManagedBlam_patched.reach.dll` sub_181173230,
+/// `c_render_method_interface` vtable 0x181740AC0 slot 91: on a template it
+/// finds the element by name and type, sub_181170C30, and makes one when
+/// there is none). Tool reads no locks; they are Foundation's alone.
 pub(super) fn add_lock_toggles(
     rows: &mut [ShaderGridRow],
     method: &RenderMethod,
@@ -630,7 +648,7 @@ mod tests {
         let backed = |label: &str| {
             let mut row = grid_row(label, "value: 2", true);
             row.edit = Some(ShaderRowEdit {
-                path: "parameters[3]/animated parameters[1]/function/data".to_owned(),
+                path: Some("parameters[3]/animated parameters[1]/function/data".to_owned()),
                 current: "2".to_owned(),
                 kind: ShaderRowEditKind::FunctionScalar {
                     block_path: "parameters[3]/animated parameters".to_owned(),
@@ -778,9 +796,7 @@ mod tests {
             &tag,
             tag.header.group_tag,
             Some(&source),
-            &mut HashMap::new(),
-            &mut HashMap::new(),
-            &mut ShaderTemplateCache::default(),
+            &mut RenderMethodCaches::default(),
             None,
         )
         .unwrap();
@@ -813,7 +829,7 @@ mod tests {
         let tag = TagFile::read(root.join(child)).unwrap();
         let source = TagSource::LooseFolder { root, game: Some(GameId::HaloReach), definitions_root: locate_definitions_root() };
         let build = |open: Option<&dyn OpenTags>| {
-            build_shader_editor_model(&tag, tag.header.group_tag, Some(&source), &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(), open).unwrap()
+            build_shader_editor_model(&tag, tag.header.group_tag, Some(&source), &mut RenderMethodCaches::default(), open).unwrap()
         };
         assert_eq!(build(Some(&open)).categories[1].default_option, 1, "the open tab's edit");
         assert_eq!(build(None).categories[1].default_option, 2, "the file's, with no tab open");

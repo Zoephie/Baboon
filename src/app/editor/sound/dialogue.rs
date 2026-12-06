@@ -258,7 +258,7 @@ impl ReferencedSoundClick {
         play: &mut dyn FnMut(usize) -> Option<ClipPlay>,
     ) {
         if self.open.is_some() {
-            *edit.open_request = self.open;
+            edit.out.open_request = self.open;
         }
         if let Some(index) = self.select {
             play_clip_now(ctx, edit, id_salt, clips, index, play);

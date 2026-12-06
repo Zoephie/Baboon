@@ -1202,9 +1202,9 @@ mod tests {
         let key = fixture.open(&mut app, "shaders\\bump.render_method_option");
         let entry = app.model.entry_for_key(&key).unwrap().clone();
         let id = app.model.kits[0].id;
-        app.views[id].caches.rmop_cache.insert("rmop:shaders\\bump".to_owned(), None);
+        app.views[id].caches.render_methods.rmop.insert("rmop:shaders\\bump".to_owned(), None);
         app.switch_to_saved_copy(0, &key, &entry, written_as_it_stands(&app, &key));
-        assert!(app.views[id].caches.rmop_cache.is_empty());
+        assert!(app.views[id].caches.render_methods.rmop.is_empty());
     }
 
     /// Many exports share `ExportFinished`; one finishing while a level export
@@ -1434,13 +1434,13 @@ mod tests {
                 .parsed_tags
                 .insert(key.to_owned(), TagDocument::modified(tag));
             app.views[app.model.kits[0].id]
-                .caches.rmop_cache
+                .caches.render_methods.rmop
                 .insert("rmop:shaders\\bump".to_owned(), None);
             let epoch = app.views[app.model.kits[0].id].caches.render_method_epoch;
             let saved = app.save_tag_by_key(key);
             assert!(saved.is_ok(), "{saved:?}");
             (
-                app.views[app.model.kits[0].id].caches.rmop_cache.is_empty(),
+                app.views[app.model.kits[0].id].caches.render_methods.rmop.is_empty(),
                 app.views[app.model.kits[0].id].caches.render_method_epoch != epoch,
             )
         };

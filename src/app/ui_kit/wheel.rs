@@ -102,17 +102,6 @@ pub(in crate::app) fn combo_popup_just_opened(ui: &Ui) -> bool {
     !matches!(last, Some(previous) if previous + 1 >= now)
 }
 
-/// [`combo_box_with_wheel_step`] stepping every notch: see [`dropdown_wheel_delta`]
-/// for why callers move to the step form. Only tests still call it.
-#[cfg_attr(not(test), allow(dead_code, reason = "only tests call it; N07 removes it with dropdown_wheel_delta"))]
-pub(in crate::app) fn combo_box_with_scroll<R>(
-    ui: &mut Ui,
-    combo: ValueComboBox,
-    add_contents: impl FnOnce(&mut ValueComboUi<'_>) -> R,
-) -> (egui::InnerResponse<Option<R>>, Option<i32>) {
-    combo_box_with_wheel_step(ui, combo, add_contents, Some)
-}
-
 /// A dropdown a turn of the wheel steps through: the box, and the value
 /// `step(delta)` gives for this frame's notch (see [`dropdown_wheel_step`], which
 /// leaves the wheel to the panel when `step` has nowhere to go).
@@ -128,7 +117,7 @@ pub(in crate::app) fn combo_box_with_wheel_step<R, T>(
     (response, next)
 }
 
-/// [`combo_box_with_scroll`] without the wheel: the same box, for a dropdown a
+/// [`combo_box_with_wheel_step`] without the wheel: the same box, for a dropdown a
 /// turn of the wheel must not change (one showing a default it does not hold).
 pub(in crate::app) fn combo_box_sized<R>(
     ui: &mut Ui,
@@ -187,21 +176,6 @@ pub(in crate::app) fn combo_scroll_next_i64(
     }
     let next = (current + delta).clamp(min, max);
     (next != current).then_some(next)
-}
-
-/// [`dropdown_wheel_step`] for a caller that steps every notch it is given.
-///
-/// It claims a hovered dropdown's gesture whether or not a step is possible, so a
-/// one-option list or a list at its end still swallows the wheel: callers move to
-/// [`dropdown_wheel_step`] (the audit's WP05a-S2-03). Only tests still call this
-/// and [`combo_box_with_scroll`]; both go once those tests move to the step form.
-#[cfg_attr(not(test), allow(dead_code, reason = "only tests call it; it goes with combo_box_with_scroll"))]
-pub(in crate::app) fn dropdown_wheel_delta(
-    ui: &Ui,
-    response: &egui::Response,
-    popup_open: bool,
-) -> Option<i32> {
-    dropdown_wheel_step(ui, response, popup_open, Some)
 }
 
 /// The value one wheel notch over a hovered dropdown moves it to: `step(delta)`
@@ -555,7 +529,8 @@ mod tests {
                     let mut draw = |is_top| {
                         let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("overlapping_dropdown", is_top))
                             .max_rect(egui::Rect::from_min_size(egui::pos2(10.0, if is_top { 10.0 } else { 150.0 }), Vec2::new(280.0, 24.0))));
-                        let (output, delta) = combo_box_with_scroll(&mut child,
+                        let current = selected;
+                        let (output, next) = combo_box_with_wheel_step(&mut child,
                             ValueComboBox::from_id_salt("choices").width(280.0)
                                 .selected_text(if is_top { "Open options".into() } else { format!("Covered choice {selected}") }),
                             |ui| {
@@ -563,14 +538,15 @@ mod tests {
                                     let row = ui.selectable_label(index == 0, format!("Choice {index}"));
                                     if is_top && index == 0 { row_y = row.rect.top(); }
                                 }
-                            });
+                            },
+                            move |delta| combo_scroll_next_index(current, if is_top { 80 } else { 3 }, delta));
                         if is_top {
                             top = output.response.rect;
                             open = output.inner.is_some();
                         } else {
                             covered = output.response.rect;
                             covered_layer = output.response.layer_id;
-                            if let Some(next) = delta.and_then(|delta| combo_scroll_next_index(selected, 3, delta)) { selected = next; }
+                            if let Some(next) = next { selected = next; }
                         }
                     };
                     draw(!covered_first);
@@ -750,7 +726,8 @@ mod tests {
                 begin_wheel_gesture(ctx);
                 egui::CentralPanel::default().show(ui, |ui| {
                     let response = ui.allocate_rect(rect, egui::Sense::hover());
-                    claimed = dropdown_wheel_delta(ui, &response, false).is_some();
+                    // A step every notch yields, so the claim alone decides.
+                    claimed = dropdown_wheel_step(ui, &response, false, Some).is_some();
                 });
                 end_wheel_gesture(ctx);
             },

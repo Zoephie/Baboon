@@ -398,7 +398,7 @@ pub(in crate::app::model_preview) fn draw_variant_header_actions(
         {
             let name = create_name.expect("button enabled only when name is valid");
             state.variant_after_load = Some(name.clone());
-            edit.model_variant_ops.push(ModelVariantOp::Create {
+            edit.ops.model_variant_ops.push(ModelVariantOp::Create {
                 name,
                 regions: chosen_regions.clone(),
             });
@@ -413,7 +413,7 @@ pub(in crate::app::model_preview) fn draw_variant_header_actions(
             .on_hover_text("Replace the selected variant's region permutations.")
             .clicked()
         {
-            edit.model_variant_ops.push(ModelVariantOp::Update {
+            edit.ops.model_variant_ops.push(ModelVariantOp::Update {
                 variant_index: state
                     .selected_variant
                     .expect("button enabled only when a variant is selected"),

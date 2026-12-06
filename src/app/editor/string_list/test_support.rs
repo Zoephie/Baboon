@@ -162,12 +162,12 @@ impl Panel {
             *checkboxes = edit.string_list_checkboxes;
             *wrap_text = edit.string_list_wrap_text;
             selected = ui.data(|data| data.get_temp::<StringListView>(edit.widget_id("string list view"))).unwrap().selected;
-            orders.extend(edit.block_ops.drain(..).filter_map(|op| match op.kind {
+            orders.extend(edit.ops.block_ops.drain(..).filter_map(|op| match op.kind {
                 crate::core::document::ops::BlockOpKind::Reorder { order } => Some(order),
                 _ => None,
             }));
-            assert!(edit.string_list_ops.iter().all(|op| op.game == Some(game)), "each op names its game");
-            edits.extend(edit.string_list_ops.drain(..).map(|op| op.edit));
+            assert!(edit.ops.string_list_ops.iter().all(|op| op.game == Some(game)), "each op names its game");
+            edits.extend(edit.ops.string_list_ops.drain(..).map(|op| op.edit));
             row_request = edit.string_row_request.take();
             let key = format!("{}|strings|0|0", edit.tag_key);
             text_id = Some(edit.widget_id(("string text", &key)));

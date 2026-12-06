@@ -2,6 +2,7 @@ use crate::core::format::TagNameIndexExt as _;
 use super::*;
 use crate::app::browser::{draw_entry_row, EntryRow};
 use crate::app::editor::fields::with_test_edit_context;
+use super::super::with_test_shader_grid;
 
 /// A colour function's alpha is read by neither engine, so the picker
 /// that creates one offers no alpha and shows the colour opaque.
@@ -47,7 +48,7 @@ fn an_override_from_an_unreadable_color_is_refused_rather_than_written_black() {
     let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
     edit.status = Some(&mut status);
     let row_edit = ShaderRowEdit {
-        path: "parameters".to_owned(),
+        path: Some("parameters".to_owned()),
         current: "not a color".to_owned(),
         kind: ShaderRowEditKind::H2CreateTemplateColor {
             parameters_block_path: "parameters".to_owned(),
@@ -57,7 +58,7 @@ fn an_override_from_an_unreadable_color_is_refused_rather_than_written_black() {
         },
     };
     assert!(!push_shader_override_create(&mut edit, &row_edit));
-    assert!(edit.h2_shader_param_ops.is_empty());
+    assert!(edit.ops.h2_shader_param_ops.is_empty());
     drop(edit);
     assert!(status.text().contains("not a color"), "{status}");
 }
@@ -107,7 +108,7 @@ fn shader_function_groups_reclaim_missing_previews_and_fit_in_split_views() {
         row.label = "split_function".to_owned();
         row.is_overridden = true;
         row.edit = Some(ShaderRowEdit {
-            path: "parameters[0]/animated parameters[0]/function/data".to_owned(),
+            path: Some("parameters[0]/animated parameters[0]/function/data".to_owned()),
             current: "1.0".to_owned(),
             kind: ShaderRowEditKind::FunctionScalar {
                 block_path: "parameters[0]/animated parameters".to_owned(), block_index: 0,
@@ -120,15 +121,15 @@ fn shader_function_groups_reclaim_missing_previews_and_fit_in_split_views() {
         let _ = crate::app::run_ui_test(&ctx, egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 400.0))),
             ..Default::default()
-        }, |ui| with_test_edit_context(|edit| {
+        }, |ui| with_test_shader_grid(true, |edit| {
             let input = if graph {
                 edit.widget_id(("shader_input_name", &row.label))
             } else {
-                let buffer_key = format!("{}|{}", edit.tag_key, row.edit.as_ref().unwrap().path);
+                let buffer_key = row.edit.as_ref().unwrap().draft_key(edit.tag_key, &row.label);
                 edit.widget_id(("shader_fn_scalar", &buffer_key))
             };
             let range = edit.widget_id(("shader_range_name", &row.label));
-            let value_left = ui.cursor().left() + shader_label_width(ui) + shader_default_width(ui) + 12.0;
+            let value_left = ui.cursor().left() + shader_label_width(ui) + shader_default_width(ui, false) + 12.0;
             draw_shader_grid_row(ui, &row, 0, &mut None, &mut None, edit);
             let input = ctx.read_response(input).unwrap().rect;
             let range = ctx.read_response(range).unwrap().rect;
@@ -161,7 +162,7 @@ fn shader_graph_and_color_previews_open_their_editors() {
             row.function = Some(FunctionView::from_function(editor.function().clone()));
         } else {
             row.edit = Some(ShaderRowEdit {
-                path: "parameters[0]/color".to_owned(),
+                path: Some("parameters[0]/color".to_owned()),
                 current: "1,0,0.5,1".to_owned(),
                 kind: ShaderRowEditKind::ColorField { argb: true },
             });
@@ -175,7 +176,7 @@ fn shader_graph_and_color_previews_open_their_editors() {
                 events,
                 ..Default::default()
             },
-            |ui| with_test_edit_context(|edit| {
+            |ui| with_test_shader_grid(true, |edit| {
                 draw_shader_grid_row(ui, &row, 0, &mut color_popup, &mut function_popup, edit);
             }),
         );
@@ -222,7 +223,7 @@ fn cached_function_row_uses_the_current_theme_background() {
     editor.set_function_type(FunctionType::Linear).unwrap();
     row.function = Some(FunctionView::from_function(editor.function().clone()));
     let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-        with_test_edit_context(|edit| {
+        with_test_shader_grid(true, |edit| {
             draw_shader_grid_row(ui, &row, 0, &mut None, &mut None, edit);
         });
     });
@@ -236,9 +237,9 @@ fn cached_function_row_uses_the_current_theme_background() {
 /// Draws `row` in a Simplified grid frame by frame, as a user would see
 /// it, collecting what it asks of the tag.
 struct SimplifiedRow {
-    ctx: egui::Context,
+    /// A 900×300 focused screen at 60 frames a second.
+    driver: crate::app::test_support::HeadlessDriver,
     sinks: EditSinks,
-    time: f64,
     /// The row's text box, from the last frame.
     text_box: egui::Rect,
     /// Field edits, values given to new parameters, and resets, asked
@@ -251,17 +252,22 @@ struct SimplifiedRow {
     /// Set by [`Self::flush`]: the next frame commits what a save would, as
     /// field edits in `pending`, without the box losing focus.
     flush: bool,
+    /// Draws the Classic grid rather than the Simplified one.
+    classic: bool,
 }
 
 impl SimplifiedRow {
     fn new() -> Self {
         let ctx = egui::Context::default();
         Baboon::configure_context(&ctx);
-        set_shader_grid_simplified(&ctx, true);
         Self {
-            ctx,
+            driver: crate::app::test_support::HeadlessDriver::new()
+                .with_context(ctx)
+                .with_screen(Vec2::new(900.0, 300.0))
+                .with_time_step(1.0 / 60.0)
+                .focused(),
+            classic: false,
             sinks: EditSinks::default(),
-            time: 0.0,
             text_box: egui::Rect::NOTHING,
             pending: Vec::new(),
             created: Vec::new(),
@@ -272,62 +278,55 @@ impl SimplifiedRow {
     }
 
     fn frame(&mut self, row: &ShaderGridRow, events: Vec<egui::Event>) {
-        self.time += 1.0 / 60.0;
-        let text_box = std::cell::Cell::new(egui::Rect::NOTHING);
-        let (mut pending, mut created, mut resets) = (Vec::new(), Vec::new(), 0);
-        let sinks = &mut self.sinks;
-        let flush = std::mem::take(&mut self.flush);
-        let output = crate::app::run_ui_test(
-            &self.ctx,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 300.0))),
-                time: Some(self.time),
-                focused: true,
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    let mut edit = FieldEditContext::read_only(sinks, "test", "test");
-                    edit.game = Some(GameId::Halo3);
-                    edit.editable = true;
-                    draw_shader_grid_row(ui, row, 0, &mut None, &mut None, &mut edit);
-                    let path = &row.edit.as_ref().unwrap().path;
-                    for id in [
-                        edit.widget_id(("shader_text", &format!("test|{path}"))),
-                        edit.widget_id(("shader_create_scalar", &row.label)),
-                        edit.widget_id(("structural_ref", "text", &format!("test|{path}"))),
-                    ] {
-                        if let Some(response) = ui.ctx().read_response(id) {
-                            text_box.set(response.rect);
-                        }
+        self.drive(row, |driver, draw| {
+            driver.frame(events, draw);
+        });
+    }
+
+    /// Run `drive` against the driver, each frame it draws drawing `row`
+    /// and collecting what the row asked of the tag.
+    fn drive(
+        &mut self,
+        row: &ShaderGridRow,
+        drive: impl FnOnce(&mut crate::app::test_support::HeadlessDriver, &mut dyn FnMut(&mut egui::Ui)),
+    ) {
+        let Self { driver, sinks, text_box, pending, created, resets, texts, flush, classic } = self;
+        let classic = *classic;
+        let mut flush = std::mem::take(flush);
+        drive(driver, &mut |ui: &mut egui::Ui| {
+            *text_box = egui::Rect::NOTHING;
+            // Only the first frame commits what a save would.
+            let flush = std::mem::take(&mut flush);
+            egui::CentralPanel::default().show(ui, |ui| {
+                let mut edit = FieldEditContext::read_only(sinks, "test", "test");
+                edit.game = Some(GameId::Halo3);
+                edit.editable = true;
+                edit.shader_grid_classic = classic;
+                draw_shader_grid_row(ui, row, 0, &mut None, &mut None, &mut edit);
+                let key = row.edit.as_ref().unwrap().draft_key("test", &row.label);
+                for id in [
+                    edit.widget_id(("shader_text", &key)),
+                    edit.widget_id(("shader_create_scalar", &row.label)),
+                    edit.widget_id(("structural_ref", "text", &key)),
+                ] {
+                    if let Some(response) = ui.ctx().read_response(id) {
+                        *text_box = response.rect;
                     }
-                    if flush {
-                        for (_, ops) in edit.buffers.take_uncommitted(DraftFlush::All) {
-                            let ops = ops.expect("a flushed draft builds its edits");
-                            pending.extend(ops.pending.into_iter().map(|edit| (edit.path, edit.input)));
-                        }
+                }
+                if flush {
+                    for (_, ops) in edit.buffers.take_uncommitted(DraftFlush::All) {
+                        let ops = ops.expect("a flushed draft builds its edits");
+                        pending.extend(ops.pending.into_iter().map(|edit| (edit.path, edit.input)));
                     }
-                    pending.extend(edit.pending.drain(..).map(|edit| (edit.path, edit.input)));
-                    created.extend(edit.shader_param_ops.drain(..).flat_map(|op| {
-                        op.initial_fields.into_iter().filter(|field| field.field == "real").map(|field| field.input)
-                    }));
-                    resets += edit.block_ops.drain(..).count();
-                });
-            },
-        );
-        self.text_box = text_box.get();
-        self.pending.extend(pending);
-        self.created.extend(created);
-        self.resets += resets;
-        self.texts = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
-                _ => None,
-            })
-            .collect();
+                }
+                pending.extend(edit.ops.pending.drain(..).map(|edit| (edit.path, edit.input)));
+                created.extend(edit.ops.shader_param_ops.drain(..).flat_map(|op| {
+                    op.initial_fields.into_iter().filter(|field| field.field == "real").map(|field| field.input)
+                }));
+                *resets += edit.ops.block_ops.drain(..).count();
+            });
+        });
+        *texts = driver.labels.iter().map(|(text, _)| text.clone()).collect();
     }
 
     /// One frame that commits every uncommitted draft, as a save does.
@@ -337,18 +336,21 @@ impl SimplifiedRow {
     }
 
     fn click(&mut self, row: &ShaderGridRow, at: egui::Pos2) {
-        self.frame(row, vec![egui::Event::PointerMoved(at)]);
-        for pressed in [true, false] {
-            self.frame(row, vec![egui::Event::PointerButton {
-                pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
-            }]);
-        }
+        self.drive(row, |driver, draw| driver.click_at(at, draw));
     }
 
     fn key(&mut self, row: &ShaderGridRow, key: egui::Key) {
-        self.frame(row, vec![egui::Event::Key {
-            key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
-        }]);
+        self.drive(row, |driver, draw| driver.key(key, egui::Modifiers::NONE, draw));
+    }
+
+    /// Where the first text painted exactly `text` landed on the last frame.
+    fn find(&self, text: &str) -> egui::Rect {
+        self.driver
+            .labels
+            .iter()
+            .find(|(label, _)| label == text)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("no {text:?} in {:?}", self.texts))
     }
 }
 
@@ -361,7 +363,7 @@ fn simplified_scalar_row(current: &str, overridden: bool) -> ShaderGridRow {
     row.value_cell = shader_value_cell(current.to_owned());
     row.is_overridden = overridden;
     row.edit = Some(ShaderRowEdit {
-        path: if overridden { "parameters[0]/real".to_owned() } else { String::new() },
+        path: overridden.then(|| "parameters[0]/real".to_owned()),
         current: current.to_owned(),
         kind: if overridden {
             ShaderRowEditKind::Scalar
@@ -453,7 +455,7 @@ fn emptying_a_row_with_no_default_writes_none() {
     row.label = "definition".to_owned();
     row.value_cell = shader_value_cell("shaders\\shader".to_owned());
     row.edit = Some(ShaderRowEdit {
-        path: "definition".to_owned(),
+        path: Some("definition".to_owned()),
         current: "shaders\\shader".to_owned(),
         kind: ShaderRowEditKind::StructuralRef {
             group_tag: u32::from_be_bytes(*b"rmdf"),
@@ -501,19 +503,68 @@ fn simplified_and_classic_grids_differ_only_in_how_defaults_show() {
 
     let row = simplified_scalar_row("0.5", false);
     let mut view = SimplifiedRow::new();
-    set_shader_grid_simplified(&view.ctx, false);
+    view.classic = true;
     view.frame(&row, Vec::new());
     assert!(view.texts.iter().any(|text| text == "Override Default"), "{:?}", view.texts);
-    set_shader_grid_simplified(&view.ctx, true);
+    view.classic = false;
     view.frame(&row, Vec::new());
     assert!(!view.texts.iter().any(|text| text == "Override Default"), "{:?}", view.texts);
+}
+
+/// A string id the shader sets (its `material name`) is a text box in
+/// Simplified, and typing over it writes the field.
+#[test]
+fn a_simplified_string_id_writes_what_is_typed() {
+    let mut row = empty_shader_grid_row();
+    row.label = "material_name".to_owned();
+    row.default_cell = Some(shader_default_value_cell("default_material".to_owned()));
+    row.value_cell = shader_value_cell("metal".to_owned());
+    row.is_overridden = true;
+    row.edit = Some(ShaderRowEdit {
+        path: Some("material name".to_owned()),
+        current: "metal".to_owned(),
+        kind: ShaderRowEditKind::StringId,
+    });
+    let mut view = SimplifiedRow::new();
+    view.frame(&row, Vec::new());
+    assert!(view.text_box.is_positive(), "the string id is a text box");
+    view.click(&row, view.text_box.right_center() - Vec2::new(4.0, 0.0));
+    view.drive(&row, |driver, draw| {
+        driver.replace_text("stone", draw);
+        driver.key(egui::Key::Enter, egui::Modifiers::NONE, draw);
+    });
+    assert_eq!(view.pending, [("material name".to_owned(), "stone".to_owned())]);
+    assert_eq!(view.resets, 0);
+}
+
+/// A sampler the shader sets is a dropdown in Simplified, as in Classic:
+/// picking another option writes its index.
+#[test]
+fn a_simplified_enum_row_writes_the_option_picked() {
+    let mut row = empty_shader_grid_row();
+    row.label = "base_map_wrap_mode".to_owned();
+    row.default_cell = Some(shader_default_value_cell("wrap".to_owned()));
+    row.value_cell = shader_value_cell("wrap".to_owned());
+    row.is_overridden = true;
+    row.edit = Some(ShaderRowEdit {
+        path: Some("parameters[0]/bitmap address mode".to_owned()),
+        current: "0".to_owned(),
+        kind: ShaderRowEditKind::Enum(["wrap", "clamp", "mirror"].map(str::to_owned).into()),
+    });
+    let mut view = SimplifiedRow::new();
+    view.frame(&row, Vec::new());
+    let combo = view.find("wrap");
+    view.click(&row, combo.center());
+    let mirror = view.find("mirror");
+    view.click(&row, mirror.center());
+    assert_eq!(view.pending, [("parameters[0]/bitmap address mode".to_owned(), "2".to_owned())]);
 }
 
 fn pending_h2_scalar_row() -> ShaderGridRow {
     let mut row = empty_shader_grid_row();
     row.label = "scale".to_owned();
     row.edit = Some(ShaderRowEdit {
-        path: String::new(),
+        path: None,
         current: "1".to_owned(),
         kind: ShaderRowEditKind::H2CreateFunctionScalar {
             create_op: H2ShaderParamOp::EnsureAnimationProperty {
@@ -599,7 +650,7 @@ fn shader_range_checkbox_preserves_authored_curves_and_periodic_parameters() {
                     position.set(rect.center());
                     with_test_edit_context(|edit| {
                         draw_shader_range_checkbox(ui, rect, &control, edit);
-                        for pending in edit.pending.iter() {
+                        for pending in edit.ops.pending.iter() {
                             assert_eq!(pending.path, "function/data");
                             let bytes = decode_hex(&pending.input).unwrap();
                             control.function = TagFunction::parse(&bytes).unwrap();
@@ -675,7 +726,7 @@ fn enabling_a_missing_h2_range_uses_h2_function_encoding() {
         let H2ShaderParamOp::EnsureAnimationProperty {
             initial_function_data,
             ..
-        } = &edit.h2_shader_param_ops[0]
+        } = &edit.ops.h2_shader_param_ops[0]
         else {
             panic!("an empty H2 range must create its animation property");
         };
@@ -684,7 +735,7 @@ fn enabling_a_missing_h2_range_uses_h2_function_encoding() {
         assert!(editor.is_ranged());
         assert_eq!(editor.clamp_range(), Some((1.0, 3.5)));
         assert!(
-            edit.pending.is_empty(),
+            edit.ops.pending.is_empty(),
             "H2 must not receive H3 hex field edits"
         );
     });
@@ -704,7 +755,7 @@ fn toggling_h2_color_range_preserves_color_payload() {
         editor.set_ranged(enabled).unwrap();
         with_test_edit_context(|edit| {
             push_shader_range_edit(edit, &control, &editor.clone());
-            let H2ShaderParamOp::EditFunctionData { data, .. } = &edit.h2_shader_param_ops[0]
+            let H2ShaderParamOp::EditFunctionData { data, .. } = &edit.ops.h2_shader_param_ops[0]
             else {
                 panic!("expected H2 function data edit");
             };
@@ -742,7 +793,7 @@ fn unused_shader_parameter_label_is_red() {
         kind: BlockOpKind::Delete(0),
     };
     let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-        with_test_edit_context(|edit| {
+        with_test_shader_grid(true, |edit| {
             draw_unused_shader_grid_row(ui, &row, &mut None, &mut None, edit, &delete);
         });
     });
@@ -754,7 +805,7 @@ fn shader_row_border_is_painted_after_the_function_label_fill() {
     let ctx = egui::Context::default();
     let row = pending_h2_scalar_row();
     let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-        with_test_edit_context(|edit| {
+        with_test_shader_grid(true, |edit| {
             draw_shader_grid_row(ui, &row, 0, &mut None, &mut None, edit);
         });
     });
@@ -785,7 +836,7 @@ fn shader_function_row_keeps_right_and_vertical_padding() {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 400.0))),
         ..Default::default()
     }, |ui| {
-        with_test_edit_context(|edit| {
+        with_test_shader_grid(true, |edit| {
             draw_unused_shader_grid_row(ui, &row, &mut None, &mut None, edit, &delete);
         });
     });
@@ -870,7 +921,7 @@ fn shader_columns_do_not_resize_from_body_rows() {
         }, |ui| {
             draw_shader_columns_header(ui);
             point.set(ui.cursor().min + Vec2::new(shader_label_width(ui) + 5.0, 16.0));
-            with_test_edit_context(|edit| {
+            with_test_shader_grid(true, |edit| {
                 draw_shader_grid_row(ui, &row, 0, &mut None, &mut None, edit);
             });
         })
@@ -907,7 +958,7 @@ fn shader_column_header_resizes_field_and_default_columns_by_dragging() {
             },
             |ui| {
                 let label = shader_label_width(ui);
-                let default = shader_default_width(ui);
+                let default = shader_default_width(ui, false);
                 let x = [
                     label + 5.0,
                     label + default + 9.0,
@@ -960,7 +1011,7 @@ fn shader_flags_fill_the_column_and_keep_hidden_bits_when_clicked() {
             Baboon::configure_context(&ctx);
             let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::new(width, 60.0));
             let row_edit = ShaderRowEdit {
-                path: "flags".to_owned(), current: "128".to_owned(),
+                path: Some("flags".to_owned()), current: "128".to_owned(),
                 kind: ShaderRowEditKind::Flags(vec!["First flag".to_owned(), "Second flag".to_owned()]),
             };
             let mut commits = Vec::new();
@@ -969,7 +1020,7 @@ fn shader_flags_fill_the_column_and_keep_hidden_bits_when_clicked() {
                     with_test_edit_context(|edit| {
                         edit.editable = editable;
                         draw_shader_editable_value(ui, rect, "flags", &row_edit, edit, &mut None);
-                        commits.extend(edit.pending.iter().map(|edit| edit.input.clone()));
+                        commits.extend(edit.ops.pending.iter().map(|edit| edit.input.clone()));
                     });
                 });
             let output = frame(vec![]);
@@ -1002,7 +1053,7 @@ fn shader_flags_row_keeps_tag_spacing_at_larger_control_sizes() {
             let mut row = empty_shader_grid_row();
             row.label = "flags".to_owned();
             row.edit = Some(ShaderRowEdit {
-                path: "flags".to_owned(),
+                path: Some("flags".to_owned()),
                 current: "0".to_owned(),
                 kind: ShaderRowEditKind::Flags(
                     (0..count).map(|index| format!("flag {index}")).collect(),
@@ -1035,7 +1086,7 @@ fn shader_flags_row_keeps_tag_spacing_at_larger_control_sizes() {
 /// of `kind`, and return the field edits the cell committed.
 fn drop_onto(kind: ShaderRowEditKind, entry: &TagEntry, editable: bool) -> Vec<String> {
     let row_edit = ShaderRowEdit {
-        path: "field".to_owned(),
+        path: Some("field".to_owned()),
         current: String::new(),
         kind,
     };
@@ -1077,7 +1128,7 @@ fn drop_onto(kind: ShaderRowEditKind, entry: &TagEntry, editable: bool) -> Vec<S
                             edit,
                             &mut None,
                         );
-                        committed.extend(edit.pending.iter().map(|edit| edit.input.clone()));
+                        committed.extend(edit.ops.pending.iter().map(|edit| edit.input.clone()));
                     });
                 });
             },
@@ -1169,7 +1220,7 @@ fn pick_in(kind: ShaderRowEditKind, game: GameId, typed: &str) -> (Vec<String>, 
     }
     let definitions_root = locate_definitions_root();
     let names = crate::core::format::TagNameIndex::load_game(&definitions_root, game).unwrap();
-    let row_edit = ShaderRowEdit { path: "field".to_owned(), current: String::new(), kind };
+    let row_edit = ShaderRowEdit { path: Some("field".to_owned()), current: String::new(), kind };
     let ctx = egui::Context::default();
     let mut sinks = EditSinks::default();
     let mut committed = Vec::new();
@@ -1197,7 +1248,7 @@ fn pick_in(kind: ShaderRowEditKind, game: GameId, typed: &str) -> (Vec<String>, 
                     edit.names = Some(&names);
                     edit.editable = true;
                     draw_shader_editable_value(ui, rect, "Reference", &row_edit, &mut edit, &mut None);
-                    committed.extend(edit.pending.iter().map(|edit| edit.input.clone()));
+                    committed.extend(edit.ops.pending.iter().map(|edit| edit.input.clone()));
                 });
             },
         )
@@ -1256,7 +1307,7 @@ fn each_reference_cell_commits_a_picked_tag_in_its_own_form() {
 #[test]
 fn switching_a_template_preserves_saved_parameters() {
     let row_edit = ShaderRowEdit {
-        path: "template".to_owned(),
+        path: Some("template".to_owned()),
         current: String::new(),
         kind: ShaderRowEditKind::ShaderTemplateRef,
     };
@@ -1266,9 +1317,9 @@ fn switching_a_template_preserves_saved_parameters() {
             &row_edit,
             "shaders/other.shader_template",
         );
-        assert_eq!(edit.pending.len(), 1);
-        assert!(edit.h2_shader_param_ops.is_empty());
-        assert!(edit.block_ops.is_empty());
+        assert_eq!(edit.ops.pending.len(), 1);
+        assert!(edit.ops.h2_shader_param_ops.is_empty());
+        assert!(edit.ops.block_ops.is_empty());
     });
 }
 
@@ -1311,7 +1362,7 @@ fn a_set_material_name_clears_to_empty() {
     let mut row = empty_shader_grid_row();
     row.is_overridden = true;
     row.edit = Some(ShaderRowEdit {
-        path: "material name".to_owned(),
+        path: Some("material name".to_owned()),
         current: "hard_metal_thin".to_owned(),
         kind: ShaderRowEditKind::StringId,
     });
@@ -1333,7 +1384,7 @@ fn a_function_reset_writes_the_exact_stored_default() {
     assert_ne!(row.default_cell.as_ref().unwrap().text, format!("value: {stored}"), "the cell rounds");
     row.is_overridden = true;
     row.edit = Some(ShaderRowEdit {
-        path: "parameters[0]/animated parameters[0]/function/data".to_owned(),
+        path: Some("parameters[0]/animated parameters[0]/function/data".to_owned()),
         current: "2".to_owned(),
         kind: ShaderRowEditKind::FunctionScalar {
             block_path: "parameters[0]/animated parameters".to_owned(),
@@ -1354,7 +1405,7 @@ fn resetting_a_sampler_field_writes_its_default_instead_of_deleting_the_paramete
     row.default_cell = Some(cell("bilinear"));
     row.is_overridden = true;
     row.edit = Some(ShaderRowEdit {
-        path: "parameters[2]/bitmap filter mode".to_owned(),
+        path: Some("parameters[2]/bitmap filter mode".to_owned()),
         current: "0".to_owned(),
         kind: ShaderRowEditKind::Enum(vec!["trilinear".to_owned(), "point".to_owned(), "bilinear".to_owned()].into()),
     });
@@ -1372,7 +1423,7 @@ fn reset_op_deletes_sparse_parameter_for_scalar_override() {
     row.default_cell = Some(cell("value: 0.5"));
     row.is_overridden = true;
     row.edit = Some(ShaderRowEdit {
-        path: "parameters[0]/value".to_owned(),
+        path: Some("parameters[0]/value".to_owned()),
         current: "2.0".to_owned(),
         kind: ShaderRowEditKind::Scalar,
     });
@@ -1386,4 +1437,38 @@ fn reset_op_deletes_sparse_parameter_for_scalar_override() {
     row.is_overridden = true;
     row.edit = None;
     assert!(reset_op_for_row(&row).is_none());
+}
+
+/// A row with no field yet keys its draft by its label, so two such rows
+/// (which once both keyed `"{tag}|"`) never share a draft; a row with a
+/// field keys it by the field.
+#[test]
+fn rows_without_a_field_never_share_a_draft() {
+    let unbacked = ShaderRowEdit { path: None, current: String::new(), kind: ShaderRowEditKind::Scalar };
+    assert_ne!(unbacked.draft_key("tag", "first"), unbacked.draft_key("tag", "second"));
+    let backed = ShaderRowEdit { path: Some("parameters[0]/real".to_owned()), ..unbacked };
+    assert_eq!(backed.draft_key("tag", "first"), "tag|parameters[0]/real");
+    assert_eq!(backed.draft_key("tag", "first"), backed.draft_key("tag", "second"));
+}
+
+/// A field kind with no field to write commits nothing; a create kind's
+/// value goes to the new parameter.
+#[test]
+fn a_value_edit_without_a_field_or_a_create_target_writes_nothing() {
+    let ops = shader_value_edit_ops(None, None, "1".to_owned());
+    assert!(ops.pending.is_empty() && ops.shader_param_ops.is_empty());
+    let ops = shader_value_edit_ops(Some("parameters[0]/int\\bool"), None, "1".to_owned());
+    assert_eq!(ops.pending.len(), 1);
+}
+
+/// The reference fill follows what a row holds, not its hover text: a
+/// classic reference field and a material bitmap are references, a real
+/// is not.
+#[test]
+fn the_reference_fill_follows_the_rows_type() {
+    use blam_tags::TagFieldData;
+    assert!(super::super::classic_rows::classic_shader_value_type(&TagFieldData::TagReference(blam_tags::fields::TagReferenceData { group_tag_and_name: None })).is_reference());
+    assert!(!super::super::classic_rows::classic_shader_value_type(&TagFieldData::Real(1.0)).is_reference());
+    assert!(RowType::reference("bitmap").is_reference());
+    assert!(!RowType::plain("real").is_reference());
 }

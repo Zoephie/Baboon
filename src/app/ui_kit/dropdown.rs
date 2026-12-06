@@ -482,6 +482,7 @@ mod tests {
                         .height(self.height)
                         .selected_text(&self.options[self.selected]);
                     let tag_field = self.tag_field;
+                    let (selected, len) = (self.selected, self.options.len());
                     let contents = |ui: &mut ValueComboUi<'_>| {
                             if let Some(checks) = self.checks.as_mut() {
                                 for (index, checked) in checks.iter_mut().enumerate() {
@@ -510,7 +511,13 @@ mod tests {
                             }
                         };
                     let response = if tag_field {
-                        ui.horizontal(|ui| super::wheel::combo_box_with_scroll(ui, combo, contents).0).inner
+                        ui.horizontal(|ui| {
+                            super::wheel::combo_box_with_wheel_step(ui, combo, contents, |delta| {
+                                super::wheel::combo_scroll_next_index(selected, len, delta)
+                            })
+                            .0
+                        })
+                        .inner
                     } else {
                         combo.show_ui(ui, contents)
                     };
@@ -602,7 +609,14 @@ mod tests {
                 padding = ui.spacing().button_padding.x;
                 let combo = ValueComboBox::from_id_salt("padded_trigger").width(180.0).selected_text("constant");
                 rect = if tag_field {
-                    ui.horizontal(|ui| super::wheel::combo_box_with_scroll(ui, combo, |_| {}).0.response.rect).inner
+                    ui.horizontal(|ui| {
+                        // One option: the wheel has nowhere to step it.
+                        super::wheel::combo_box_with_wheel_step(ui, combo, |_| {}, |delta| super::wheel::combo_scroll_next_index(0, 1, delta))
+                            .0
+                            .response
+                            .rect
+                    })
+                    .inner
                 } else { combo.show_ui(ui, |_| {}).response.rect };
             });
             let text_x = output.shapes.iter().find_map(|shape| match &shape.shape {

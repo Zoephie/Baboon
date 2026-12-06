@@ -437,7 +437,6 @@ pub(in crate::app) fn draw_tag_body(
     // What the fields ask of other features, collected here and sent once
     // the pane has drawn.
     let mut status = cx.model.status.clone();
-    let mut open_request = None;
     let mut sound_queue = std::collections::VecDeque::new();
     let mut model_setup_width = cx.model.prefs.model_setup_width;
 
@@ -549,10 +548,8 @@ pub(in crate::app) fn draw_tag_body(
         string_row_document: Some(string_row_clipboard::RowDocument { kit: kit_id, key: key.clone(), id: doc.id }),
         string_row_request: None,
         buffers: &mut view.edit_buffers,
-        pending: &mut ops.pending,
-        block_ops: &mut ops.block_ops,
+        ops: &mut ops,
         out: &mut outputs,
-        open_request: &mut open_request,
         sound: SoundContext {
             volume: sound_volume,
             speed: sound_speed,
@@ -568,11 +565,6 @@ pub(in crate::app) fn draw_tag_body(
             help_requested: false,
         },
         string_list_has_focus: sound_has_focus,
-        shader_ops: &mut ops.shader_ops,
-        shader_param_ops: &mut ops.shader_param_ops,
-        h2_shader_param_ops: &mut ops.h2_shader_param_ops,
-        model_variant_ops: &mut ops.model_variant_ops,
-        string_list_ops: &mut ops.string_list_ops,
         docs: def_docs.as_deref(),
         block_clipboard: editor.block_clipboard.as_ref(),
         field_filter: field_filter.as_ref(),
@@ -684,10 +676,7 @@ pub(in crate::app) fn draw_tag_body(
             },
             &mut ShaderPageState {
                 shader_models: &mut view.caches.shader_models,
-                rmdf_cache: &mut view.caches.rmdf_cache,
-                rmop_cache: &mut view.caches.rmop_cache,
-                shader_templates: &mut view.caches.shader_templates,
-                h2_templates: &mut view.caches.h2_templates,
+                render_methods: &mut view.caches.render_methods,
                 color_popup: &mut grid_color_popup,
                 function_popup: &mut grid_function_popup,
             },
@@ -775,6 +764,7 @@ pub(in crate::app) fn draw_tag_body(
         tsv_paste_request,
         block_table_request,
         block_clip_request,
+        open_request,
     } = outputs;
     if model_setup_width != cx.model.prefs.model_setup_width {
         cx.edit_prefs(move |prefs| prefs.model_setup_width = model_setup_width);

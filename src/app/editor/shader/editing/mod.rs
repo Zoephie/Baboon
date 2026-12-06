@@ -91,7 +91,7 @@ pub(super) fn reset_op_for_row(row: &ShaderGridRow) -> Option<BlockOp> {
     if sampler_field_reset(row).is_some() {
         return None;
     }
-    shader_parameter_delete_op_from_field_path(&row_edit.path)
+    shader_parameter_delete_op_from_field_path(row_edit.path.as_deref()?)
 }
 
 /// The edit a row's Clear applies: deleting the override it derives from
@@ -126,7 +126,8 @@ fn sampler_field_reset(row: &ShaderGridRow) -> Option<PendingFieldEdit> {
         ShaderRowEditKind::Int => &[],
         _ => return None,
     };
-    let leaf = edit.path.rsplit('/').next()?;
+    let path = edit.path.as_deref()?;
+    let leaf = path.rsplit('/').next()?;
     let leaf = leaf.split_once('#').map_or(leaf, |(name, _)| name);
     if !SAMPLER_FIELDS.contains(&leaf) {
         return None;
@@ -136,7 +137,7 @@ fn sampler_field_reset(row: &ShaderGridRow) -> Option<PendingFieldEdit> {
         .iter()
         .position(|option| option == default)
         .or_else(|| default.parse::<usize>().ok())?;
-    Some(PendingFieldEdit { path: edit.path.clone(), input: index.to_string() })
+    Some(PendingFieldEdit { path: path.to_owned(), input: index.to_string() })
 }
 
 /// For a MATERIAL row the shader sets, emptying its `material name`: unset,
@@ -151,10 +152,11 @@ fn material_name_reset(row: &ShaderGridRow) -> Option<PendingFieldEdit> {
     if !matches!(edit.kind, ShaderRowEditKind::StringId) {
         return None;
     }
-    let leaf = edit.path.rsplit('/').next()?;
+    let path = edit.path.as_deref()?;
+    let leaf = path.rsplit('/').next()?;
     let leaf = leaf.split_once('#').map_or(leaf, |(name, _)| name);
     leaf.starts_with("material name")
-        .then(|| PendingFieldEdit { path: edit.path.clone(), input: String::new() })
+        .then(|| PendingFieldEdit { path: path.to_owned(), input: String::new() })
 }
 
 pub(in crate::app) enum ShaderFunctionReset {
@@ -177,12 +179,12 @@ fn apply_shader_clear(
     ui.data_mut(|data| data.insert_temp(restored_default_id, function_reset.is_some()));
     if let Some(reset) = function_reset {
         match reset {
-            ShaderFunctionReset::Field(value) => edit.pending.push(value.clone()),
-            ShaderFunctionReset::Halo2(op) => edit.h2_shader_param_ops.push(op.clone()),
+            ShaderFunctionReset::Field(value) => edit.ops.pending.push(value.clone()),
+            ShaderFunctionReset::Halo2(op) => edit.ops.h2_shader_param_ops.push(op.clone()),
             ShaderFunctionReset::Create(action) => push_shader_context_action(edit, action),
         }
     } else if let Some(reset) = reset {
-        edit.block_ops.push(reset.clone());
+        edit.ops.block_ops.push(reset.clone());
     }
 }
 

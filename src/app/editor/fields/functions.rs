@@ -525,8 +525,8 @@ impl InlineEditSession {
             && let Some(paths) = view.edit.as_ref()
         {
             let batch = push_function_edit(paths, &self.previous, view);
-            edit.pending.extend(batch.edits);
-            edit.h2_shader_param_ops.extend(batch.data_ops.into_iter().map(|op| {
+            edit.ops.pending.extend(batch.edits);
+            edit.ops.h2_shader_param_ops.extend(batch.data_ops.into_iter().map(|op| {
                 H2ShaderParamOp::EditFunctionData { block_path: op.block_path, data: op.data }
             }));
         }
@@ -905,10 +905,10 @@ mod tests {
                     edit.game = Some(game);
                     draw_foundation_wrapped_function_row_contents(ui, &field_display_meta("default function"), view.clone(), edit);
                     assert!(edit.out.function_request.is_none());
-                    assert!(edit.h2_shader_param_ops.is_empty());
-                    pending.extend(edit.pending.iter().cloned());
+                    assert!(edit.ops.h2_shader_param_ops.is_empty());
+                    pending.extend(edit.ops.pending.iter().cloned());
                     if ui.input(|input| input.pointer.primary_down()) {
-                        assert!(edit.pending.is_empty(), "the graph draft is not committed during a drag");
+                        assert!(edit.ops.pending.is_empty(), "the graph draft is not committed during a drag");
                     }
                 }));
                 frame(Vec::new());
@@ -982,7 +982,7 @@ mod tests {
                                 draw_struct_fields_inline(ui, tag.root().descend(&path).unwrap(),
                                     FieldScope { depth: 0, path_prefix: &path }, edit);
                                 assert!(edit.out.function_request.is_none());
-                                assert!(edit.pending.is_empty() && edit.h2_shader_param_ops.is_empty(),
+                                assert!(edit.ops.pending.is_empty() && edit.ops.h2_shader_param_ops.is_empty(),
                                     "drawing a fresh HUD effect must not modify it");
                             });
                         });
@@ -1103,7 +1103,7 @@ mod tests {
                 draw_struct_fields_inline(ui, tag.root().descend(&effect_path).unwrap(),
                     FieldScope { depth: 0, path_prefix: &effect_path }, edit);
                 assert!(edit.out.function_request.is_none());
-                pending.extend(edit.h2_shader_param_ops.iter().cloned());
+                pending.extend(edit.ops.h2_shader_param_ops.iter().cloned());
             });
         });
         frame(vec![]);
@@ -1157,7 +1157,7 @@ mod tests {
                     edit.docs = Some(docs);
                     draw_struct_fields_inline(ui, tag.root().descend(path).unwrap(),
                         FieldScope { depth: 0, path_prefix: path }, edit);
-                    assert!(edit.pending.is_empty() && edit.h2_shader_param_ops.is_empty(), "layout controls must not edit tag data");
+                    assert!(edit.ops.pending.is_empty() && edit.ops.h2_shader_param_ops.is_empty(), "layout controls must not edit tag data");
                 });
             });
         })
@@ -1269,7 +1269,7 @@ mod tests {
                         edit.game = Some(GameId::Halo2);
                         edit.group_tag = u32::from_be_bytes(*b"nhdt");
                         draw_field(ui, field, &path, wrapper.raw(), FieldScope { depth: 0, path_prefix: &wrapper_path }, edit, RowHints { meta_override: None, block_index: None, reference_value_width: 300.0 });
-                        pending.extend(edit.pending.iter().cloned());
+                        pending.extend(edit.ops.pending.iter().cloned());
                     });
                 });
                 let click = |frame: &mut dyn FnMut(Vec<egui::Event>) -> egui::FullOutput, pos| {
@@ -1397,9 +1397,9 @@ mod tests {
                 let id = edit.widget_id(("inline_function_selection", path));
                 draw_editable_inline_field_function(ui, view.clone(), true, edit);
                 if ui.input(|input| input.pointer.primary_down()) {
-                    assert!(edit.h2_shader_param_ops.is_empty(), "dragging only changes the live draft");
+                    assert!(edit.ops.h2_shader_param_ops.is_empty(), "dragging only changes the live draft");
                 }
-                pending.extend(edit.h2_shader_param_ops.iter().cloned());
+                pending.extend(edit.ops.h2_shader_param_ops.iter().cloned());
                 selection = ui.data(|data| data.get_temp::<(usize, usize)>(id));
             });
         });
@@ -1531,7 +1531,7 @@ mod tests {
                 crate::app::ScrollArea::vertical().vertical_scroll_offset(offset).show(ui, |ui| {
                     with_test_edit_context(|edit| {
                         draw(ui, edit);
-                        pending = std::mem::take(edit.pending);
+                        pending = std::mem::take(&mut edit.ops.pending);
                     });
                 });
             });

@@ -93,8 +93,8 @@ impl<'r> ShaderRowPlan<'r> {
         let base_label_width = shader_label_width(ui);
         let indent = (depth as f32 * 10.0).min((base_label_width - 110.0).max(0.0));
         let label_width = base_label_width - indent;
-        let default_width = shader_default_width(ui);
-        let simplified = shader_grid_simplified(ui);
+        let simplified = !edit.shader_grid_classic;
+        let default_width = shader_default_width(ui, simplified);
         let restored_default_id = edit.widget_id(("shader_restored_default", &row.label));
         // Keep optional function rows available after restoring their value. The
         // tag retains their default backing; this tracks whether to show the
@@ -355,8 +355,8 @@ pub(super) fn draw_shader_grid_row_body(
     // Set when the row draws no function button: its own menu then resets it.
     let plain_row = !draw_shader_row_function_button(ui, parts, function_popup, edit);
     draw_shader_row_menu(parts, &response, plain_row, edit);
-    if plain_row && let Some(parameter_type) = row.parameter_type.as_deref() {
-        response.on_hover_text(parameter_type);
+    if plain_row && let Some(parameter_type) = &row.parameter_type {
+        response.on_hover_text(parameter_type.name());
     }
     if let Some(items) = plan.menu_items {
         draw_shader_row_optional_arguments(ui, row, rect, cells.value_rect, items, edit);
@@ -385,10 +385,7 @@ fn draw_shader_row_label(
         .as_ref()
         .or(row.constant_function_view.as_ref())
         .is_some_and(|view| view.function.function_type() != FunctionType::Constant);
-    let bitmap = matches!(
-        row.parameter_type.as_deref(),
-        Some("bitmap" | "tag reference")
-    ) || row.edit.as_ref().is_some_and(|edit| {
+    let bitmap = row.parameter_type.as_ref().is_some_and(RowType::is_reference) || row.edit.as_ref().is_some_and(|edit| {
         matches!(
             edit.kind,
             ShaderRowEditKind::BitmapRef { .. }
@@ -484,8 +481,8 @@ fn draw_shader_row_label(
                 row.label
             )
         } else {
-            match row.parameter_type.as_deref() {
-                Some(parameter_type) => format!("{}\n{}", row.label, parameter_type),
+            match &row.parameter_type {
+                Some(parameter_type) => format!("{}\n{}", row.label, parameter_type.name()),
                 None => row.label.clone(),
             }
         };
@@ -919,7 +916,7 @@ fn draw_shader_row_menu(
             if let Some(reset) = row_reset.clone()
                 && icon_text_button(ui, ButtonIcon::Clear, plan.clear_label, true).clicked()
             {
-                edit.block_ops.push(reset);
+                edit.ops.block_ops.push(reset);
                 close_menu(ui);
             }
             let mut above = row_reset.is_some();

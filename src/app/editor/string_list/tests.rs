@@ -1594,7 +1594,7 @@ fn inserting_around_separate_groups_preserves_languages_and_selects_unique_new_e
                 StringListEdit::SetText { index: 1, language: 1, text: "Japanese B".to_owned() },
                 StringListEdit::SetText { index: 4, language: 1, text: "Japanese E".to_owned() },
             ]).unwrap();
-            let edits: Vec<_> = edit.string_list_ops.drain(..).map(|op| op.edit).collect();
+            let edits: Vec<_> = edit.ops.string_list_ops.drain(..).map(|op| op.edit).collect();
             strings::apply_string_list_edits(&mut tag, Some(GameId::Halo3), &edits).unwrap();
             let bytes = tag.write_to_bytes().unwrap();
             let reopened = TagFile::read_from_bytes(&bytes).unwrap();
@@ -2356,11 +2356,11 @@ fn removing_is_immediate_in_every_mode() {
             let remove = || ToolbarActions { remove: true, ..ToolbarActions::default() };
             let mut view = StringListView { selected: BTreeSet::from([1]), ..StringListView::default() };
             apply_actions(ui, &list, false, edit, &mut view, remove());
-            assert_eq!(edit.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![1] }]);
-            edit.string_list_ops.clear();
+            assert_eq!(edit.ops.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![1] }]);
+            edit.ops.string_list_ops.clear();
             let mut view = StringListView { selected: BTreeSet::from([0]), ..StringListView::default() };
             apply_actions(ui, &list, true, edit, &mut view, remove());
-            assert_eq!(edit.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![0] }]);
+            assert_eq!(edit.ops.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![0] }]);
         });
     });
 }
@@ -2379,10 +2379,10 @@ fn a_global_hud_lists_slots_change_only_in_expert_mode() {
             let remove = || ToolbarActions { remove: true, ..ToolbarActions::default() };
             let mut view = StringListView { selected: BTreeSet::from([1]), ..StringListView::default() };
             apply_actions(ui, &list, false, edit, &mut view, remove());
-            assert!(edit.string_list_ops.is_empty(), "locked outside expert mode");
+            assert!(edit.ops.string_list_ops.is_empty(), "locked outside expert mode");
             let mut view = StringListView { selected: BTreeSet::from([1]), ..StringListView::default() };
             apply_actions(ui, &list, true, edit, &mut view, remove());
-            assert_eq!(edit.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![1] }]);
+            assert_eq!(edit.ops.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![1] }]);
         });
     });
 }
@@ -2406,7 +2406,7 @@ fn a_structural_action_waits_for_a_held_string_draft() {
             ] {
                 let mut view = StringListView { selected: BTreeSet::from([0]), ..StringListView::default() };
                 apply_actions(ui, &list, true, edit, &mut view, actions);
-                assert!(edit.string_list_ops.is_empty(), "a structural edit moved the rows under the draft");
+                assert!(edit.ops.string_list_ops.is_empty(), "a structural edit moved the rows under the draft");
             }
         });
     });
@@ -2420,7 +2420,7 @@ fn duplicates_get_ids_of_their_own() {
         crate::app::editor::fields::with_test_edit_context(|edit| {
             let mut view = StringListView { selected: BTreeSet::from([0, 1]), ..StringListView::default() };
             apply_actions(ui, &list, false, edit, &mut view, ToolbarActions { duplicate: true, ..ToolbarActions::default() });
-            let StringListEdit::Insert { at, entries } = &edit.string_list_ops[0].edit else { panic!() };
+            let StringListEdit::Insert { at, entries } = &edit.ops.string_list_ops[0].edit else { panic!() };
             assert_eq!(*at, 2);
             let ids: Vec<_> = entries.iter().map(|entry| entry.id.clone().unwrap()).collect();
             assert_eq!(ids, ["a_copy_2", "a_copy_copy"]);

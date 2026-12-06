@@ -22,6 +22,7 @@ fn draw_shader_section(
 pub(in crate::app) fn draw_shader_scroll_area(
     ui: &mut Ui,
     scope: impl std::hash::Hash + std::fmt::Debug,
+    simplified: bool,
     contents: impl FnOnce(&mut Ui),
 ) {
     let height = ui.available_height().max(0.0);
@@ -32,7 +33,6 @@ pub(in crate::app) fn draw_shader_scroll_area(
         .show(ui, |ui| {
             ui.set_min_width(SHADER_GRID_MIN_WIDTH);
             // The Simplified grid has no column header.
-            let simplified = shader_grid_simplified(ui);
             let header_height = if simplified { 0.0 } else { TABLE_HEADER_HEIGHT };
             let header = ui.allocate_exact_size(Vec2::new(shader_grid_width(ui), header_height), Sense::hover()).0;
             let body = ScrollArea::vertical()
@@ -57,9 +57,9 @@ pub(in crate::app) fn draw_shader_scroll_area(
 pub(in crate::app) fn draw_shader_unscrolled(
     ui: &mut Ui,
     scope: impl std::hash::Hash + std::fmt::Debug,
+    simplified: bool,
     contents: impl FnOnce(&mut Ui),
 ) {
-    let simplified = shader_grid_simplified(ui);
     let header_height = if simplified { 0.0 } else { TABLE_HEADER_HEIGHT };
     let header = ui.allocate_exact_size(Vec2::new(shader_grid_width(ui), header_height), Sense::hover()).0;
     let width = ui.available_width();
@@ -263,7 +263,8 @@ pub(in crate::app) fn draw_shader_category_row(
 ) {
     let available = shader_grid_width(ui);
     let label_width = shader_label_width(ui);
-    let default_width = shader_default_width(ui);
+    let simplified = !edit.shader_grid_classic;
+    let default_width = shader_default_width(ui, simplified);
     let value_width = (available - label_width - default_width - 12.0 - SHADER_ROW_RIGHT_PADDING).max(40.0);
     let height = shader_row_height(BUTTON_HEIGHT);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(available, height), Sense::hover());
@@ -296,7 +297,6 @@ pub(in crate::app) fn draw_shader_category_row(
         color: None,
         value: None,
     };
-    let simplified = shader_grid_simplified(ui);
     let unset = category.can_unset && category.selected == -1;
     if !simplified {
         let mut no_color_popup = None;
@@ -418,7 +418,7 @@ pub(in crate::app) fn draw_shader_category_row(
             })
             .clicked()
         {
-            edit.pending.push(PendingFieldEdit { path: path.clone(), input: "-1".to_owned() });
+            edit.ops.pending.push(PendingFieldEdit { path: path.clone(), input: "-1".to_owned() });
         }
     }
 
@@ -442,6 +442,7 @@ pub(in crate::app) fn draw_material_template_summary(
     tag: &TagFile,
     names: &TagNameIndex,
     color_popup: &mut Option<MaterialColorPopup>,
+    classic: bool,
 ) {
     let mut references = Vec::new();
     collect_shader_template_references(tag.root(), names, 0, &mut references);
@@ -465,7 +466,7 @@ pub(in crate::app) fn draw_material_template_summary(
             label,
             default_cell: None,
             value_cell: cell,
-            parameter_type: Some("tag reference".into()),
+            parameter_type: Some(RowType::reference("tag reference")),
             is_overridden: true,
             function: None,
             edit: None,
@@ -477,7 +478,7 @@ pub(in crate::app) fn draw_material_template_summary(
             range_control: Default::default(),
             part: None,
         };
-        draw_shader_grid_row_readonly(ui, &row, 0, color_popup, &mut no_function_popup);
+        draw_shader_grid_row_readonly(ui, &row, 0, color_popup, &mut no_function_popup, classic);
     }
 }
 
@@ -542,13 +543,13 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                     color: None,
                     value: None,
                 },
-                parameter_type: Some("string id".into()),
+                parameter_type: Some(RowType::plain("string id")),
                 // Its own only when the shader names a material; unset,
                 // it shows the default (or the template's) as inherited.
                 is_overridden: material.set,
                 function: None,
                 edit: Some(ShaderRowEdit {
-                    path: material.edit_path.clone(),
+                    path: Some(material.edit_path.clone()),
                     current: value,
                     kind: ShaderRowEditKind::StringId,
                 }),
@@ -569,7 +570,7 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
         label: label.to_owned(),
         default_cell: None,
         value_cell: ShaderGridCell { text, color: None, value: None },
-        parameter_type: Some("tag reference".into()),
+        parameter_type: Some(RowType::reference("tag reference")),
         is_overridden: true,
         function: None,
         edit,
@@ -623,7 +624,7 @@ pub(super) fn shader_header_rows(model: &ShaderEditorModel) -> ShaderHeaderRows 
                     color: None,
                     value: None,
                 },
-                parameter_type: Some("option".into()),
+                parameter_type: Some(RowType::plain("option")),
                 is_overridden: true,
                 function: None,
                 edit: None,
@@ -665,7 +666,7 @@ fn structural_reference_edit(
         format!("{current_path}.{extension}")
     };
     Some(ShaderRowEdit {
-        path: edit_path.to_owned(),
+        path: Some(edit_path.to_owned()),
         current,
         kind: ShaderRowEditKind::StructuralRef {
             group_tag: u32::from_be_bytes(group_tag),
@@ -695,10 +696,12 @@ pub(in crate::app) fn draw_shader_grid_row_readonly(
     depth: usize,
     color_popup: &mut Option<MaterialColorPopup>,
     function_popup: &mut Option<FunctionPopup>,
+    classic: bool,
 ) {
     let mut sinks = EditSinks::default();
     // The shader grid draws no collapsible containers of its own.
     let mut ctx = FieldEditContext::read_only(&mut sinks, "readonly", "");
+    ctx.shader_grid_classic = classic;
     draw_shader_grid_row(ui, row, depth, color_popup, function_popup, &mut ctx);
 }
 
@@ -726,7 +729,8 @@ pub(in crate::app) fn draw_shader_flags_row(
 ) {
     let available = shader_grid_width(ui);
     let label_width = shader_label_width(ui);
-    let default_width = shader_default_width(ui);
+    let simplified = !edit.shader_grid_classic;
+    let default_width = shader_default_width(ui, simplified);
     let height = shader_row_height(flag_panel_height(row.options.len(), false));
     let (rect, _) = ui.allocate_exact_size(Vec2::new(available, height), Sense::hover());
     let label_rect = egui::Rect::from_min_size(
@@ -744,7 +748,7 @@ pub(in crate::app) fn draw_shader_flags_row(
         label_rect.right_top() + Vec2::new(2.0, 4.0),
         Vec2::new(default_width, shader_row_inner_height(height)),
     );
-    if !shader_grid_simplified(ui) {
+    if !simplified {
         draw_shader_grid_cell(ui, default_rect, None, "default:flags", &mut None);
     }
     let value_rect = egui::Rect::from_min_max(
@@ -768,7 +772,7 @@ pub(in crate::app) fn draw_shader_flags_row(
         let flag = FlagOption { label: &option.label, help: None, checked: row.raw & bit != 0, enabled };
         if draw_findable_flag_option(ui, value_rect, index, id, flag, FindTargetKind::FlagOption(option.bit)).clicked() {
             next_mask ^= bit;
-            edit.pending.push(PendingFieldEdit { path: row.path.clone(), input: next_mask.to_string() });
+            edit.ops.pending.push(PendingFieldEdit { path: row.path.clone(), input: next_mask.to_string() });
         }
     }
     crate::app::search::clear_find_render_cell(ui);
@@ -877,6 +881,33 @@ mod shader_section_tests {
     use super::*;
     use crate::app::editor::fields::with_test_edit_context;
 
+    /// A read-only grid row draws the grid it is told to: Classic paints the
+    /// row's default in its own column, Simplified does not (it shows the
+    /// default on hover).
+    #[test]
+    fn a_read_only_row_draws_the_grid_it_is_given() {
+        let mut row = super::super::classic_rows::empty_shader_grid_row();
+        row.label = "tint".to_owned();
+        row.is_overridden = true;
+        row.default_cell = Some(ShaderGridCell { text: "the default".to_owned(), color: None, value: None });
+        row.value_cell = ShaderGridCell { text: "its own".to_owned(), color: None, value: None };
+        let painted = |classic: bool| {
+            let ctx = egui::Context::default();
+            Baboon::configure_context(&ctx);
+            let output = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    draw_shader_grid_row_readonly(ui, &row, 0, &mut None, &mut None, classic);
+                });
+            });
+            output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        assert!(painted(true).iter().any(|text| text == "the default"), "{:?}", painted(true));
+        assert!(!painted(false).iter().any(|text| text == "the default"), "{:?}", painted(false));
+    }
+
     #[test]
     fn shader_section_preserves_last_dropdown_corners() {
         let ctx = egui::Context::default();
@@ -958,7 +989,7 @@ mod shader_section_tests {
                     ..Default::default()
                 }, |ui| {
                     let available = ui.available_width();
-                    draw_shader_scroll_area(ui, "split_width_test", |ui| {
+                    draw_shader_scroll_area(ui, "split_width_test", false, |ui| {
                         assert!(shader_grid_width(ui) <= available + 0.1,
                             "The real scroll area must fit {available}px without horizontal scrolling; got {}", shader_grid_width(ui));
                         split.set(ui.cursor().min.x + shader_label_width(ui) + 5.0);
@@ -996,7 +1027,7 @@ mod shader_section_tests {
                 },
                 |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        draw_shader_scroll_area(ui, "sticky_test", |ui| {
+                        draw_shader_scroll_area(ui, "sticky_test", false, |ui| {
                             body_y.set(ui.cursor().min.y);
                             for index in 0..40 {
                                 ui.label(format!("row {index}"));
@@ -1102,7 +1133,6 @@ mod shader_section_tests {
             let ctx = egui::Context::default();
             Baboon::configure_context(&ctx);
             crate::app::ui_kit::wheel::set_combo_scroll_cycle_enabled(&ctx, true);
-            set_shader_grid_simplified(&ctx, true);
             let category = ShaderEditorCategory {
                 index: 0,
                 name: "albedo".to_owned(),
@@ -1130,9 +1160,9 @@ mod shader_section_tests {
                     |ui| {
                         crate::app::ui_kit::wheel::begin_wheel_gesture(ui.ctx());
                         egui::CentralPanel::default().show(ui, |ui| {
-                            with_test_edit_context(|edit| {
+                            with_test_shader_grid(false, |edit| {
                                 draw_shader_category_row(ui, &category, edit);
-                                written.set(written.get() + edit.pending.len());
+                                written.set(written.get() + edit.ops.pending.len());
                             });
                         });
                         crate::app::ui_kit::wheel::end_wheel_gesture(ui.ctx());

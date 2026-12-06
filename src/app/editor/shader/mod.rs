@@ -40,6 +40,38 @@ impl ShaderGridCell {
     }
 }
 
+/// What a row holds, as its hover names it, and whether that is a tag
+/// reference (drawn on the reference fill).
+#[derive(Clone)]
+pub(in crate::app) struct RowType {
+    name: std::borrow::Cow<'static, str>,
+    reference: bool,
+}
+
+impl RowType {
+    pub(in crate::app) fn new(name: impl Into<std::borrow::Cow<'static, str>>, reference: bool) -> Self {
+        Self { name: name.into(), reference }
+    }
+
+    /// A row that holds no reference.
+    pub(in crate::app) fn plain(name: impl Into<std::borrow::Cow<'static, str>>) -> Self {
+        Self::new(name, false)
+    }
+
+    /// A row that holds a tag reference.
+    pub(in crate::app) fn reference(name: &'static str) -> Self {
+        Self::new(name, true)
+    }
+
+    pub(in crate::app) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(in crate::app) fn is_reference(&self) -> bool {
+        self.reference
+    }
+}
+
 /// One logical shader parameter row with inherited/default and current values.
 /// Creation and edit targets are mutually contextual: absent backing data uses a
 /// create operation, while explicit backing data uses `edit` and can be reset.
@@ -47,7 +79,7 @@ pub(in crate::app) struct ShaderGridRow {
     label: String,
     default_cell: Option<ShaderGridCell>,
     value_cell: ShaderGridCell,
-    parameter_type: Option<std::borrow::Cow<'static, str>>,
+    parameter_type: Option<RowType>,
     /// True when this row is backed by an explicit shader parameter/template
     /// instance. False means the visible value is inherited from the
     /// render-method option or H2 shader-template default.
@@ -145,11 +177,23 @@ pub(in crate::app) enum ShaderContextAction {
 #[derive(Clone)]
 pub(in crate::app) struct ShaderRowEdit {
     /// Full tag field path; a `/` inside a field name is spelled `\` (its
-    /// clean name), as `shader_param_field_path` builds it.
-    path: String,
+    /// clean name), as `shader_param_field_path` builds it. `None` for a row
+    /// whose field doesn't exist yet: its kind carries what creates it.
+    path: Option<String>,
     /// Clean current value used to seed/sync the in-place editor.
     current: String,
     kind: ShaderRowEditKind,
+}
+
+impl ShaderRowEdit {
+    /// The key of the row's draft text: its field path, or, for a row with
+    /// no field yet, its label (so two such rows never share a draft).
+    pub(in crate::app) fn draft_key(&self, tag_key: &str, label: &str) -> String {
+        match &self.path {
+            Some(path) => format!("{tag_key}|{path}"),
+            None => format!("{tag_key}|new:{label}"),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -424,9 +468,9 @@ impl ShaderEditorCategory {
     /// single undo step.
     fn queue_option(&self, edit: &mut FieldEditContext<'_>, input: String) {
         if let Some(path) = &self.edit_path {
-            edit.pending.push(PendingFieldEdit { path: path.clone(), input });
+            edit.ops.pending.push(PendingFieldEdit { path: path.clone(), input });
         } else if let Some(path) = &self.grow_path {
-            edit.block_ops.push(BlockOp {
+            edit.ops.block_ops.push(BlockOp {
                 path: path.clone(),
                 kind: BlockOpKind::GrowAndSet {
                     len: self.index + 1,
@@ -489,11 +533,10 @@ pub(in crate::app) fn build_shader_editor_model(
     tag: &TagFile,
     group_tag: u32,
     source: Option<&TagSource>,
-    rmdf_cache: &mut RenderMethodDefinitionCache,
-    rmop_cache: &mut RenderMethodOptionCache,
-    templates: &mut ShaderTemplateCache,
+    caches: &mut RenderMethodCaches,
     open_tags: Option<&dyn OpenTags>,
 ) -> Option<ShaderEditorModel> {
+    let RenderMethodCaches { rmdf: rmdf_cache, rmop: rmop_cache, templates, .. } = caches;
     let source = source?;
     // No `catch_unwind` here, and that is worth keeping straight: this used to be
     // guarded because a recompiled shader's animated-parameter type names made
@@ -682,11 +725,11 @@ pub(in crate::app) fn build_shader_editor_model(
             label: "is template".to_owned(),
             default_cell: None,
             value_cell: shader_value_cell(render_method.is_template.to_string()),
-            parameter_type: Some("long integer".into()),
+            parameter_type: Some(RowType::plain("long integer")),
             is_overridden: true,
             function: None,
             edit: Some(ShaderRowEdit {
-                path: append_field_path(&edit_prefix, "is template"),
+                path: Some(append_field_path(&edit_prefix, "is template")),
                 current: i32::from(render_method.is_template).to_string(),
                 kind: ShaderRowEditKind::Bool { create: None },
             }),
@@ -714,11 +757,11 @@ pub(in crate::app) fn build_shader_editor_model(
                 label: "reference".to_owned(),
                 default_cell: None,
                 value_cell: shader_value_cell(current.clone()),
-                parameter_type: Some("tag reference".into()),
+                parameter_type: Some(RowType::reference("tag reference")),
                 is_overridden: true,
                 function: None,
                 edit: Some(ShaderRowEdit {
-                    path: reference_path,
+                    path: Some(reference_path),
                     current,
                     kind: ShaderRowEditKind::StructuralRef { group_tag, extension },
                 }),
@@ -853,6 +896,16 @@ pub(in crate::app::editor::shader) fn record_test_rect(ui: &Ui, channel: &'stati
     ui.data_mut(|data| {
         data.get_temp_mut_or_default::<Vec<(String, egui::Rect)>>(egui::Id::unique(channel))
             .push((label, rect));
+    });
+}
+
+/// The test edit context with the grid it draws given: Classic (Default and
+/// Override columns) when `classic`, else Simplified.
+#[cfg(test)]
+pub(in crate::app) fn with_test_shader_grid(classic: bool, assertion: impl FnOnce(&mut FieldEditContext<'_>)) {
+    crate::app::editor::fields::with_test_edit_context(|edit| {
+        edit.shader_grid_classic = classic;
+        assertion(edit);
     });
 }
 

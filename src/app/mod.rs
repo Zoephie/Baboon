@@ -50,6 +50,8 @@ mod loose_fixture;
 mod source_scan;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod test_support;
 use crate::core::created_tags::{CreatedTagLedger, CreatedTagRecord};
 use mods::container_write::ContainerLeaseId;
 mod help;

@@ -400,7 +400,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     Some(Picked::Tag { group_tag, path: tag }) => {
                         ui.ctx().request_repaint();
                         commit_tag_reference_input(
-                            edit.pending,
+                            &mut edit.ops.pending,
                             edit.status.as_deref_mut(),
                             path,
                             &format_tag_reference_input(group_tag, &tag),
@@ -417,7 +417,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     ui.ctx().request_repaint();
                     let input = draft.text.trim().to_owned();
                     commit_tag_reference_input(
-                        edit.pending,
+                        &mut edit.ops.pending,
                         edit.status.as_deref_mut(),
                         path,
                         &input,
@@ -505,7 +505,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     // Alt-click opens the referenced tag in a floating window.
 
                     let float = ui.input(|i| i.modifiers.alt);
-                    *edit.open_request = Some(OpenTagRequest {
+                    edit.out.open_request = Some(OpenTagRequest {
                         group_tag,
                         rel_path: rel_path.clone(),
                         float,
@@ -536,7 +536,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     ) {
                         Ok(Some(input)) => {
                             draft.set_clean(input.clone());
-                            edit.pending.push(PendingFieldEdit {
+                            edit.ops.pending.push(PendingFieldEdit {
                                 path: path.to_owned(),
                                 input,
                             });
@@ -557,9 +557,9 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                 // Clicking Clear may blur the text edit and queue its draft
                 // first. Clear supersedes that edit; an already-empty stored
                 // reference needs no mutation when only a draft was discarded.
-                edit.pending.retain(|pending| pending.path != path);
+                edit.ops.pending.retain(|pending| pending.path != path);
                 if has_ref {
-                    edit.pending.push(PendingFieldEdit {
+                    edit.ops.pending.push(PendingFieldEdit {
                         path: path.to_owned(),
                         input: "NONE".to_owned(),
                     });
@@ -599,7 +599,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
         if let Some(payload) = crate::app::browser::drag_move::released_tag(&row_response)
             && accepts(&payload) {
                 draft.set_clean(payload.input.clone());
-                edit.pending.push(PendingFieldEdit {
+                edit.ops.pending.push(PendingFieldEdit {
                     path: path.to_owned(),
                     input: payload.input.clone(),
                 });
@@ -960,7 +960,7 @@ mod tests {
                 draw_foundation_tag_reference_row(ui, FieldRow { meta: &meta, depth: 0, path: "bitmap" }, "NONE", None, None, &mut edit, 320.0);
             });
         });
-        assert!(edit.pending.is_empty(), "a mismatched type must not enter the document");
+        assert!(edit.ops.pending.is_empty(), "a mismatched type must not enter the document");
         let commits = edit.buffers.take_uncommitted(DraftFlush::All);
         assert!(commits[0].1.as_ref().is_err_and(|message| message.contains("bitmap")));
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
@@ -1328,7 +1328,7 @@ mod tests {
                 for label in &not_listed {
                     assert!(drawn_at(&output, label).is_none(), "{allowed:?} must not list {label}");
                 }
-                assert!(row.edit.pending.is_empty(), "listing applies nothing");
+                assert!(row.edit.ops.pending.is_empty(), "listing applies nothing");
             });
         }
     }
@@ -1343,7 +1343,7 @@ mod tests {
             assert!(drawn_at(&output, "snow.sky").is_some(), "the one matching tag is offered");
             row.ctx.memory_mut(|memory| memory.surrender_focus(row.id));
             let output = row.frame(Vec::new());
-            assert!(row.edit.pending.is_empty(), "the path was applied without being picked");
+            assert!(row.edit.ops.pending.is_empty(), "the path was applied without being picked");
             assert!(drawn_at(&output, "invalid reference").is_some());
             assert!(drawn_at(&output, "snow.sky").is_none(), "the list closes with the box");
             assert_eq!(row.text(), r"altis\sky\snow\snow", "the text stays in the box");
@@ -1357,7 +1357,7 @@ mod tests {
         with_completion_row("enter", &[SKY], |row| {
             row.type_text(r"altis\sky\snow\snow");
             let output = row.press(egui::Key::Enter);
-            let inputs: Vec<_> = row.edit.pending.iter().map(|edit| edit.input.as_str()).collect();
+            let inputs: Vec<_> = row.edit.ops.pending.iter().map(|edit| edit.input.as_str()).collect();
             assert_eq!(inputs, [r"sky:altis\sky\snow\snow"]);
             assert_eq!(row.text(), r"altis\sky\snow\snow.sky");
             assert!(drawn_at(&output, "invalid reference").is_none());
@@ -1372,7 +1372,7 @@ mod tests {
             let output = row.type_text(r"altis\sky\snow\snow");
             let bitmap = drawn_at(&output, "snow.bitmap").expect("the bitmap is offered");
             row.click(bitmap);
-            let inputs: Vec<_> = row.edit.pending.iter().map(|edit| edit.input.as_str()).collect();
+            let inputs: Vec<_> = row.edit.ops.pending.iter().map(|edit| edit.input.as_str()).collect();
             assert_eq!(inputs, [r"bitm:altis\sky\snow\snow"], "only the picked tag is applied");
             assert_eq!(row.text(), r"altis\sky\snow\snow.bitmap");
             assert_eq!(row.status(), "", "the typing was committed (and refused) before the pick");
@@ -1385,7 +1385,7 @@ mod tests {
             assert!(!row.focused());
             assert!(row.status().contains("Invalid tag reference"), "{}", row.status());
             assert!(drawn_at(&output, "invalid reference").is_some());
-            assert!(row.edit.pending.is_empty());
+            assert!(row.edit.ops.pending.is_empty());
         });
     }
 
@@ -1414,7 +1414,7 @@ mod tests {
             assert!(drawn_at(&output, "snowy.sky").is_some());
             row.press(egui::Key::Enter);
             assert_eq!(row.text(), "altis\\sky\\snow\\", "the folder sorts first and is picked");
-            assert!(row.edit.pending.is_empty());
+            assert!(row.edit.ops.pending.is_empty());
             assert!(row.focused());
             // The list closes on the frame a row is picked, and paints
             // nothing on the frame it reopens.
@@ -1451,7 +1451,7 @@ mod tests {
             assert!(row.focused());
             row.press(egui::Key::Escape);
             assert_eq!(row.text(), "NONE", "the second Escape restores the stored value");
-            assert!(row.edit.pending.is_empty());
+            assert!(row.edit.ops.pending.is_empty());
         });
     }
 
@@ -1671,9 +1671,9 @@ mod tests {
                 frame(vec![egui::Event::PointerMoved(pos), pointer(true)], edit);
                 frame(vec![pointer(false)], edit);
                 frame(Vec::new(), edit);
-                assert_eq!(edit.pending.len(), usize::from(has_reference), "value {value:?}, draft {draft_text:?}");
+                assert_eq!(edit.ops.pending.len(), usize::from(has_reference), "value {value:?}, draft {draft_text:?}");
                 if has_reference {
-                    assert_eq!(edit.pending[0].input, "NONE");
+                    assert_eq!(edit.ops.pending[0].input, "NONE");
                 }
                 if draft_text.is_some() {
                     let draft = edit.buffers.draft_mut(&edit.buffer_key(path), value);

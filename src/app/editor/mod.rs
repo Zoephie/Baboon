@@ -102,10 +102,7 @@ pub(in crate::app) type ShaderModelCache = HashMap<String, ShaderModelMemo>;
 /// function popups.
 pub(in crate::app) struct ShaderPageState<'a> {
     pub(in crate::app) shader_models: &'a mut ShaderModelCache,
-    pub(in crate::app) rmdf_cache: &'a mut RenderMethodDefinitionCache,
-    pub(in crate::app) rmop_cache: &'a mut RenderMethodOptionCache,
-    pub(in crate::app) shader_templates: &'a mut ShaderTemplateCache,
-    pub(in crate::app) h2_templates: &'a mut H2TemplateCache,
+    pub(in crate::app) render_methods: &'a mut RenderMethodCaches,
     pub(in crate::app) color_popup: &'a mut Option<MaterialColorPopup>,
     pub(in crate::app) function_popup: &'a mut Option<FunctionPopup>,
 }
@@ -351,7 +348,7 @@ fn draw_tag_fields_scroll(
         // cells are editable inline; when the grid can't be built it falls
         // back to the standard editable field tree (inside draw_material_tag).
         let is_shader = uses_shader_grid(entry, &bundled_group_hierarchy(edit.game));
-        set_shader_grid_simplified(ui.ctx(), !edit.shader_grid_classic);
+        let simplified = !edit.shader_grid_classic;
         let scope = (edit.view_scope, "fields");
         let mut contents = |ui: &mut Ui| {
             scroll_during_drag(ui);
@@ -362,12 +359,12 @@ fn draw_tag_fields_scroll(
         };
         if !own_pane {
             if is_shader {
-                draw_shader_unscrolled(ui, scope, &mut contents);
+                draw_shader_unscrolled(ui, scope, simplified, &mut contents);
             } else {
                 contents(ui);
             }
         } else if is_shader {
-            draw_shader_scroll_area(ui, scope, &mut contents);
+            draw_shader_scroll_area(ui, scope, simplified, &mut contents);
         } else {
             ScrollArea::both().id_salt(("tag_scroll", scope)).max_height(scroll_height)
                 .auto_shrink([false, false]).show(ui, &mut contents);
@@ -594,10 +591,7 @@ mod responsive_page_tests {
         let drawn = DrawnTag { tag, revision: DrawRevision::default(), entry, names: &names, source: None, source_game: None };
         let mut state = ShaderPageState {
             shader_models: &mut HashMap::new(),
-            rmdf_cache: &mut HashMap::new(),
-            rmop_cache: &mut HashMap::new(),
-            shader_templates: &mut ShaderTemplateCache::default(),
-            h2_templates: &mut H2TemplateCache::default(),
+            render_methods: &mut RenderMethodCaches::default(),
             color_popup: &mut None,
             function_popup: &mut None,
         };
@@ -818,18 +812,12 @@ pub(in crate::app) struct EditorCaches {
     /// Each open shader's grid, built once per revision; forgotten with the
     /// document and carried by a rename.
     pub(in crate::app) shader_models: ShaderModelCache,
-    /// Source-local render-method definition cache; `None` is a cached miss.
-    pub(in crate::app) rmdf_cache: RenderMethodDefinitionCache,
-    /// Source-local render-method option cache; `None` is a cached miss.
-    pub(in crate::app) rmop_cache: RenderMethodOptionCache,
-    /// Moves on whenever `rmdf_cache` and `rmop_cache` are cleared, so the
-    /// shader grid, which memoises its model per document revision, rebuilds
-    /// from the definitions as they are now.
+    /// What the shader grid is built from.
+    pub(in crate::app) render_methods: RenderMethodCaches,
+    /// Moves on whenever `render_methods` drops its definitions, options or
+    /// templates, so the shader grid, which memoises its model per document
+    /// revision, rebuilds from them as they are now.
     pub(in crate::app) render_method_epoch: u64,
-    /// Reach shader templates the shader grid reads; dropped with the
-    /// render-method caches.
-    pub(in crate::app) shader_templates: ShaderTemplateCache,
-    pub(in crate::app) h2_templates: H2TemplateCache,
     /// Campaign Evolved Wwise bindings, cached per tag key because resolving
     /// one walks several packages.
     pub(in crate::app) ce_sound_bindings: HashMap<String, Arc<crate::core::source::ce_audio::CeSoundBinding>>,
@@ -845,16 +833,15 @@ impl EditorCaches {
     /// source was reloaded. They are pure caches: dropping them costs one
     /// re-read each and cannot be wrong.
     pub(in crate::app) fn forget_render_methods(&mut self) {
-        self.rmdf_cache.clear();
-        self.rmop_cache.clear();
-        self.forget_shader_templates();
+        self.render_methods.forget_render_methods();
+        self.render_method_epoch = self.render_method_epoch.wrapping_add(1);
     }
 
     /// Drop the cached Reach shader templates, and move the epoch on so open
     /// shader grids rebuild: a render method was saved or changed on disk,
     /// and any of them may be a template other shaders read.
     pub(in crate::app) fn forget_shader_templates(&mut self) {
-        self.shader_templates.clear();
+        self.render_methods.forget_shader_templates();
         self.render_method_epoch = self.render_method_epoch.wrapping_add(1);
     }
 }

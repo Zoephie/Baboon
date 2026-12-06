@@ -4,6 +4,8 @@
 
 pub(crate) mod apply;
 pub(crate) mod disk;
+#[cfg(test)]
+pub(crate) mod h2_test_support;
 pub(crate) mod journal;
 pub(crate) mod ops;
 pub(crate) mod value;

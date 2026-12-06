@@ -38,7 +38,7 @@ pub(super) fn id_cell(ui: &mut Ui, target: IdTarget<'_>, edit: &mut FieldEditCon
     if !valid_id(&draft.text) || (storage == Storage::HudMessages && strings::validate_hud_name(&draft.text).is_err()) {
         status = keep_refused_draft(ui, &response, draft, &current);
     } else if editable && draft.should_commit(ui, &response) {
-        edit.string_list_ops.push(StringListOp { game: edit.game, edit: StringListEdit::SetId { index, id: draft.text.clone() } });
+        edit.ops.string_list_ops.push(StringListOp { game: edit.game, edit: StringListEdit::SetId { index, id: draft.text.clone() } });
     }
     draft.keep_commit(|| {
         DraftCommit::new(&tag_key, vec![key.to_owned()], move |texts| {
@@ -344,7 +344,7 @@ pub(super) fn text_cell(
     } else if errors {
         status = keep_refused_draft(ui, &response, draft, shown);
     } else if editable && draft.should_commit(ui, &response) {
-        edit.string_list_ops.push(StringListOp { game, edit: StringListEdit::SetText { index, language, text: text.clone() } });
+        edit.ops.string_list_ops.push(StringListOp { game, edit: StringListEdit::SetText { index, language, text: text.clone() } });
     }
     draft.keep_commit(|| {
         let syntax = syntax.clone();
@@ -394,7 +394,7 @@ pub(super) fn text_cell(
             // What is typed goes to the tag first, so the picked colour lands
             // on it.
             if draft.changed && !errors {
-                edit.string_list_ops.push(StringListOp { game, edit: StringListEdit::SetText { index, language, text: text.clone() } });
+                edit.ops.string_list_ops.push(StringListOp { game, edit: StringListEdit::SetText { index, language, text: text.clone() } });
                 draft.mark_committed();
             }
             colour_request = Some(crate::app::editor::StringListColourWrite { game, index, language, text: text.clone(), colour: in_text });

@@ -442,6 +442,11 @@ pub(in crate::app) struct TemplateElement<'a> {
 impl TemplateElement<'_> {
     /// The template's raw short for `field`, when its `bitmap flags` has
     /// `flag_bit`: a value the template claims.
+    /// The template's raw short for `sampler`'s field, when it claims it.
+    pub(in crate::app) fn claimed_sampler(&self, sampler: &BitmapSamplerOverride) -> Option<i16> {
+        self.claimed(sampler.flag_bit, sampler.field)
+    }
+
     fn claimed(&self, flag_bit: i16, field: &str) -> Option<i16> {
         if self.flags & flag_bit == 0 {
             return None;
@@ -775,12 +780,12 @@ pub(in crate::app) fn shader_bitmap_row(
             color: None,
             value: None,
         },
-        parameter_type: Some("bitmap".into()),
+        parameter_type: Some(RowType::reference("bitmap")),
         is_overridden: instance.is_some(),
         function: None,
         edit: shader_param_field_path(edit_prefix, param_index, "bitmap")
             .map(|path| ShaderRowEdit {
-                path,
+                path: Some(path),
                 current: display.clone(),
                 kind: ShaderRowEditKind::BitmapRef {
                     group_tag: u32::from_be_bytes(*b"bitm"),
@@ -789,7 +794,7 @@ pub(in crate::app) fn shader_bitmap_row(
             })
             .or_else(|| {
                 Some(ShaderRowEdit {
-                    path: String::new(),
+                    path: None,
                     current: display.clone(),
                     kind: ShaderRowEditKind::BitmapRef {
                         group_tag: u32::from_be_bytes(*b"bitm"),
@@ -893,7 +898,7 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
         let mut row = shader_plain_value_row(format!("{name}_image_index"), "0".to_owned(), current.clone(), None);
         row.is_overridden = param_index.is_some();
         row.edit = shader_param_field_path(edit_prefix, param_index, "real").map(|path| ShaderRowEdit {
-            path,
+            path: Some(path),
             current,
             kind: ShaderRowEditKind::Int,
         });
@@ -917,7 +922,7 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
             row.part = sampler_field_part("bitmap sharpen mode");
             row.is_overridden = param_index.is_some();
             row.edit = shader_param_field_path(edit_prefix, param_index, "bitmap sharpen mode").map(|path| ShaderRowEdit {
-                path,
+                path: Some(path),
                 current: current.to_string(),
                 kind: ShaderRowEditKind::Int,
             });
@@ -1058,11 +1063,11 @@ pub(in crate::app) fn shader_scalar_row(
             label: parameter.parameter_name.clone(),
             default_cell: Some(shader_default_number_cell(parameter.default_real_value)),
             value_cell: shader_value_cell(format!("value: {current}")),
-            parameter_type: Some("real".into()),
+            parameter_type: Some(RowType::plain("real")),
             is_overridden: true,
             function: None,
             edit: Some(ShaderRowEdit {
-                path,
+                path: Some(path),
                 current,
                 kind: ShaderRowEditKind::Scalar,
             }),
@@ -1080,7 +1085,7 @@ pub(in crate::app) fn shader_scalar_row(
     let parameters_block_path = append_field_path(edit_prefix, "parameters");
     let edit = if !parameters_block_path.is_empty() {
         Some(ShaderRowEdit {
-            path: String::new(), // sentinel — not a direct field path
+            path: None,
             current: exact_shader_float(parameter.default_real_value),
             kind: ShaderRowEditKind::CreateScalarParam {
                 parameters_block_path,
@@ -1097,7 +1102,7 @@ pub(in crate::app) fn shader_scalar_row(
         label: parameter.parameter_name.clone(),
         default_cell: Some(shader_default_number_cell(parameter.default_real_value)),
         value_cell: shader_value_cell(format!("value: {current}")),
-        parameter_type: Some("real".into()),
+        parameter_type: Some(RowType::plain("real")),
         is_overridden: false,
         function: None,
         edit,
@@ -1124,7 +1129,7 @@ pub(in crate::app) fn shader_int_row(
         parameter.parameter_name.clone(),
         parameter.default_int_bool_value.to_string(),
         value.to_string(),
-        Some("integer".into()),
+        Some(RowType::plain("integer")),
     );
     row.is_overridden = instance.is_some();
     // With no element yet, Override Default makes one, as the real and bool
@@ -1132,14 +1137,14 @@ pub(in crate::app) fn shader_int_row(
     // only place a shader's parameters are edited, could never override.
     row.edit = shader_param_field_path(edit_prefix, param_index, "int/bool")
         .map(|path| ShaderRowEdit {
-            path,
+            path: Some(path),
             current: value.to_string(),
             kind: ShaderRowEditKind::Int,
         })
         .or_else(|| {
             let parameters_block_path = append_field_path(edit_prefix, "parameters");
             (!parameters_block_path.is_empty()).then(|| ShaderRowEdit {
-                path: String::new(),
+                path: None,
                 current: value.to_string(),
                 kind: ShaderRowEditKind::CreateScalarParam {
                     parameters_block_path,
@@ -1166,18 +1171,18 @@ pub(in crate::app) fn shader_bool_row(
         parameter.parameter_name.clone(),
         (parameter.default_int_bool_value != 0).to_string(),
         (raw != 0).to_string(),
-        Some("bool".into()),
+        Some(RowType::plain("bool")),
     );
     row.is_overridden = instance.is_some();
     row.edit = shader_param_field_path(edit_prefix, param_index, "int/bool")
         .map(|path| ShaderRowEdit {
-            path,
+            path: Some(path),
             current: raw.to_string(),
             kind: ShaderRowEditKind::Bool { create: None },
         })
         .or_else(|| {
             Some(ShaderRowEdit {
-                path: String::new(),
+                path: None,
                 current: raw.to_string(),
                 kind: ShaderRowEditKind::Bool {
                     create: Some(ShaderParamCreateTarget {
@@ -1285,14 +1290,14 @@ pub(in crate::app) fn shader_color_row(
                         color: Some(color_val),
                         value: None,
                     },
-                    parameter_type: Some("color".into()),
+                    parameter_type: Some(RowType::plain("color")),
                     is_overridden: true,
                     function: None,
                     edit: if data_path.is_empty() {
                         None
                     } else {
                         Some(ShaderRowEdit {
-                            path: data_path,
+                            path: Some(data_path),
                             current: format!("{},{},{},{}", rgba[0], rgba[1], rgba[2], rgba[3]),
                             kind: ShaderRowEditKind::FunctionColor {
                                 block_path,
@@ -1338,11 +1343,11 @@ pub(in crate::app) fn shader_color_row(
             color: Some(value_color),
             value: None,
         },
-        parameter_type: Some("color".into()),
+        parameter_type: Some(RowType::plain("color")),
         is_overridden: false,
         function: None,
         edit: Some(ShaderRowEdit {
-            path: format!("create:{}", parameter.parameter_name),
+            path: None,
             current: format!("{},{},{},{}", slot[0], slot[1], slot[2], slot[3]),
             kind: ShaderRowEditKind::CreateFunctionColor {
                 target: create_target,
@@ -1429,11 +1434,11 @@ pub(in crate::app) fn shader_alpha_row(
         label: format!("{}_alpha", parameter.parameter_name),
         default_cell: Some(shader_default_number_cell(default_alpha)),
         value_cell: shader_value_cell(format!("value: {}", format_shader_float(current_alpha))),
-        parameter_type: Some("alpha".into()),
+        parameter_type: Some(RowType::plain("alpha")),
         is_overridden: instance.is_some(),
         function: None,
         edit: Some(ShaderRowEdit {
-            path: format!("create:{}_alpha", parameter.parameter_name),
+            path: None,
             current: exact_shader_float(current_alpha),
             kind: ShaderRowEditKind::CreateFunctionScalar {
                 target: create_target,
@@ -1462,7 +1467,7 @@ pub(in crate::app) fn shader_option_value_row(
         label,
         default,
         value,
-        Some("option".into()),
+        Some(RowType::plain("option")),
     )
 }
 
@@ -1476,11 +1481,11 @@ pub(in crate::app) fn shader_int_value_row(
         label,
         default,
         value.clone(),
-        Some("integer".into()),
+        Some(RowType::plain("integer")),
     );
     if !path.is_empty() {
         row.edit = Some(ShaderRowEdit {
-            path,
+            path: Some(path),
             current: value,
             kind: ShaderRowEditKind::Int,
         });
@@ -1516,7 +1521,7 @@ pub(in crate::app) fn shader_enum_value_row(
     let mut row = shader_option_value_row(label, default, shown);
     if !path.is_empty() {
         row.edit = Some(ShaderRowEdit {
-            path,
+            path: Some(path),
             current: current.to_string(),
             kind: ShaderRowEditKind::Enum(options),
         });
@@ -1627,7 +1632,7 @@ pub(in crate::app) fn shader_sampler_enum_row(
     row.part = sampler_field_part(field);
     row.is_overridden = param_index.is_some();
     row.edit = shader_param_field_path(edit_prefix, param_index, field).map(|path| ShaderRowEdit {
-        path,
+        path: Some(path),
         current: current_index.to_string(),
         kind: ShaderRowEditKind::Enum(options),
     });
@@ -1638,7 +1643,7 @@ pub(in crate::app) fn shader_plain_value_row(
     label: String,
     default: String,
     value: String,
-    parameter_type: Option<std::borrow::Cow<'static, str>>,
+    parameter_type: Option<RowType>,
 ) -> ShaderGridRow {
     ShaderGridRow {
         label,
@@ -1682,7 +1687,7 @@ pub(in crate::app) fn shader_function_grid_row(
             color: None,
             value: None,
         },
-        parameter_type: Some("function".into()),
+        parameter_type: Some(RowType::plain("function")),
         is_overridden: true,
         function: Some(function),
         edit: None,
@@ -1726,14 +1731,14 @@ fn constant_function_scalar_row(
         label,
         default_cell: Some(shader_default_number_cell(default_value)),
         value_cell: shader_value_cell(format!("value: {current}")),
-        parameter_type: Some(parameter_type.into()),
+        parameter_type: Some(RowType::plain(parameter_type)),
         is_overridden: true,
         function: None,
         edit: if data_path.is_empty() {
             None
         } else {
             Some(ShaderRowEdit {
-                path: data_path,
+                path: Some(data_path),
                 current,
                 kind: ShaderRowEditKind::FunctionScalar {
                     block_path,

@@ -27,7 +27,7 @@ use crate::app::export::{ExtractKind, ExtractTargetPrompt};
 use crate::app::tag_ops::{ContainerFolderDialog, LooseFolderRenameState, RenameTagState, TagNameOperation};
 use crate::app::chimp::{ChimpLevelExportPrompt, ChimpMeshTexturePrompt, ChimpTextureExportPrompt};
 use crate::app::documents::{ChimpDiscardPrompt, DirtyTagEntry, SaveChangesPrompt};
-use crate::app::ui_kit::wheel::combo_box_with_scroll;
+use crate::app::ui_kit::wheel::{combo_box_with_wheel_step, combo_scroll_next_index};
 use crate::app::editor::{
     BlockConfirm, ColorPopupWindow, FunctionPopup, FunctionPopupWindow, FunctionView,
     MaterialColorPopup, TagReferencePickerState, TagReferencePickerWindow, TsvPasteState,

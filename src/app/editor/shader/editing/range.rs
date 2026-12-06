@@ -263,12 +263,14 @@ pub(in crate::app::editor::shader) fn shader_range_control(row: &ShaderGridRow) 
         // inferring one here gave the transform a Range checkbox that added
         // a `value` function the row never showed.
         ShaderRowEditKind::Scalar
-            if row_edit.path.ends_with("/real") && !super::material_tag::is_material_parameter_path(&row_edit.path) =>
+            if row_edit.path.as_deref().is_some_and(|path| {
+                path.ends_with("/real") && !super::material_tag::is_material_parameter_path(path)
+            }) =>
         {
             ShaderFunctionCreateTarget::ExistingParameter {
                 animated_block_path: format!(
                     "{}/animated parameters",
-                    row_edit.path.strip_suffix("/real")?
+                    row_edit.path.as_deref()?.strip_suffix("/real")?
                 ),
                 output: FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Value),
             }
@@ -392,7 +394,7 @@ pub(super) fn draw_shader_function_name(
         if draft.should_commit(ui, &response)
             && let Some(path) = path
         {
-            edit.pending.push(PendingFieldEdit {
+            edit.ops.pending.push(PendingFieldEdit {
                 path: path.to_owned(),
                 input: draft.text.trim().to_owned(),
             });

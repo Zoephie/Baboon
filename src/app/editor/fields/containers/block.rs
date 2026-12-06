@@ -147,7 +147,7 @@ pub(in crate::app) fn draw_foundation_block(
         let elements = clip.elements.clone();
         if actions.paste {
             let at = if count == 0 { 0 } else { sel + 1 };
-            edit.block_ops.push(BlockOp {
+            edit.ops.block_ops.push(BlockOp {
                 path: path_prefix.to_owned(),
                 kind: BlockOpKind::Paste {
                     at,
@@ -157,7 +157,7 @@ pub(in crate::app) fn draw_foundation_block(
             set_block_selected_index(ui, edit, path_prefix, at);
         }
         if actions.replace_element && count > 0 {
-            edit.block_ops.push(BlockOp {
+            edit.ops.block_ops.push(BlockOp {
                 path: path_prefix.to_owned(),
                 kind: BlockOpKind::ReplaceElement {
                     at: sel,
@@ -222,7 +222,7 @@ pub(in crate::app) fn handle_block_actions(
         set_block_selected_index(ui, edit, path, new_sel);
     }
     if actions.add {
-        edit.block_ops.push(BlockOp {
+        edit.ops.block_ops.push(BlockOp {
             path: path.to_owned(),
             kind: BlockOpKind::Add,
         });
@@ -230,14 +230,14 @@ pub(in crate::app) fn handle_block_actions(
         set_block_selected_index(ui, edit, path, count);
     }
     if actions.insert {
-        edit.block_ops.push(BlockOp {
+        edit.ops.block_ops.push(BlockOp {
             path: path.to_owned(),
             kind: BlockOpKind::Insert(sel),
         });
         set_block_selected_index(ui, edit, path, sel);
     }
     if actions.duplicate {
-        edit.block_ops.push(BlockOp {
+        edit.ops.block_ops.push(BlockOp {
             path: path.to_owned(),
             kind: BlockOpKind::Duplicate(sel),
         });
@@ -245,7 +245,7 @@ pub(in crate::app) fn handle_block_actions(
     }
     if actions.delete && count > 0 {
         if expert_mode {
-            edit.block_ops.push(BlockOp {
+            edit.ops.block_ops.push(BlockOp {
                 path: path.to_owned(),
                 kind: BlockOpKind::Delete(sel),
             });

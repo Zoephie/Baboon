@@ -224,7 +224,7 @@ pub(in crate::app) struct PickerOutput<T> {
     /// The row picked, if one was.
     pub(in crate::app) choice: Option<T>,
     /// Whether the popup was open as it drew (before a pick closed it), which
-    /// [`crate::app::ui_kit::wheel::dropdown_wheel_delta`] takes so an open list's wheel scrolls it.
+    /// [`crate::app::ui_kit::wheel::dropdown_wheel_step`] takes so an open list's wheel scrolls it.
     pub(in crate::app) popup_open: bool,
 }
 

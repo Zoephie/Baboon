@@ -9,6 +9,35 @@ pub(in crate::app) type RenderMethodDefinitionCache = HashMap<String, Option<Arc
 /// be read.
 pub(in crate::app) type RenderMethodOptionCache = HashMap<String, Option<Arc<RenderMethodOption>>>;
 
+/// What the shader grid is built from, kept between frames: render-method
+/// definitions and options, Reach shader templates, and Halo 2 shader
+/// templates.
+#[derive(Default)]
+pub(in crate::app) struct RenderMethodCaches {
+    /// Source-local render-method definitions; `None` is a cached miss.
+    pub(in crate::app) rmdf: RenderMethodDefinitionCache,
+    /// Source-local render-method options; `None` is a cached miss.
+    pub(in crate::app) rmop: RenderMethodOptionCache,
+    /// Reach shader templates the grid reads.
+    pub(in crate::app) templates: ShaderTemplateCache,
+    pub(in crate::app) h2_templates: H2TemplateCache,
+}
+
+impl RenderMethodCaches {
+    /// Drop every render-method definition, option and Reach shader
+    /// template; Halo 2's templates check their files themselves.
+    pub(in crate::app) fn forget_render_methods(&mut self) {
+        self.rmdf.clear();
+        self.rmop.clear();
+        self.forget_shader_templates();
+    }
+
+    /// Drop the Reach shader templates.
+    pub(in crate::app) fn forget_shader_templates(&mut self) {
+        self.templates.clear();
+    }
+}
+
 pub(in crate::app) fn render_method_flags_mask(render_method: &RenderMethod) -> u64 {
     let mut mask = 0u64;
     for flag in render_method.flags.get() {
@@ -375,6 +404,25 @@ pub(in crate::app) fn shader_context_action_ops(action: &ShaderContextAction) ->
 mod tests {
     use super::*;
 
+    /// Forgetting the render methods drops the definitions, options and
+    /// Reach templates; forgetting the templates drops only those.
+    #[test]
+    fn forgetting_render_methods_drops_what_the_grid_was_built_from() {
+        let mut caches = RenderMethodCaches::default();
+        let fill = |caches: &mut RenderMethodCaches| {
+            caches.rmdf.insert("rmdf".to_owned(), None);
+            caches.rmop.insert("rmop".to_owned(), None);
+            caches.templates.insert("template".to_owned(), None);
+        };
+        fill(&mut caches);
+        caches.forget_shader_templates();
+        assert!(caches.templates.is_empty());
+        assert_eq!((caches.rmdf.len(), caches.rmop.len()), (1, 1));
+        fill(&mut caches);
+        caches.forget_render_methods();
+        assert!(caches.rmdf.is_empty() && caches.rmop.is_empty() && caches.templates.is_empty());
+    }
+
 
     /// Reach's flags row offers its shield bits, and toggling a bit keeps one
     /// no option names.
@@ -557,8 +605,7 @@ mod tests {
 
         // Any shader that resolves its render-method chain will do; walk until one
         // builds a grid, so this does not hinge on one hand-picked tag.
-        let mut rmdf_cache = std::collections::HashMap::new();
-        let mut rmop_cache = std::collections::HashMap::new();
+        let mut caches = RenderMethodCaches::default();
         let mut checked = 0usize;
         for entry in walkdir_shaders(&root) {
             let Ok(tag) = blam_tags::TagFile::read(&entry) else {
@@ -568,9 +615,7 @@ mod tests {
                 &tag,
                 u32::from_be_bytes(*b"rmsh"),
                 Some(&source),
-                &mut rmdf_cache,
-                &mut rmop_cache,
-                &mut ShaderTemplateCache::default(),
+                &mut caches,
                 None,
             ) else {
                 continue;
@@ -679,8 +724,7 @@ mod tests {
             game: Some(GameId::Halo3),
             definitions_root: crate::core::bundled::locate_definitions_root(),
         };
-        let mut rmdf_cache = std::collections::HashMap::new();
-        let mut rmop_cache = std::collections::HashMap::new();
+        let mut caches = RenderMethodCaches::default();
 
         for entry in walkdir_shaders(&root) {
             let Ok(mut tag) = blam_tags::TagFile::read(&entry) else {
@@ -690,9 +734,7 @@ mod tests {
                 &tag,
                 u32::from_be_bytes(*b"rmsh"),
                 Some(&source),
-                &mut rmdf_cache,
-                &mut rmop_cache,
-                &mut ShaderTemplateCache::default(),
+                &mut caches,
                 None,
             ) else {
                 continue;

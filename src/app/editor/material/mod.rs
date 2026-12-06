@@ -21,7 +21,7 @@ pub(in crate::app) fn draw_material_tag(
     edit: &mut FieldEditContext<'_>,
 ) {
     let DrawnTag { tag, revision: document_revision, entry, names, source, .. } = drawn;
-    let ShaderPageState { shader_models, rmdf_cache, rmop_cache, shader_templates, h2_templates, color_popup, function_popup } =
+    let ShaderPageState { shader_models, render_methods, color_popup, function_popup } =
         shader_state;
     let is_shader = uses_shader_grid(entry, &bundled_group_hierarchy(edit.game));
     let is_material = is_material_tag(entry);
@@ -46,16 +46,14 @@ pub(in crate::app) fn draw_material_tag(
                     Some(hit) => hit,
                     None => {
                         let model =
-                            build_material_tag_editor_model(tag, entry.group_tag, source, h2_templates, edit.docs)
-                                .or_else(|| build_h2ek_shader_editor_model(tag, entry, names, source, h2_templates))
+                            build_material_tag_editor_model(tag, entry.group_tag, source, &mut render_methods.h2_templates, edit.docs)
+                                .or_else(|| build_h2ek_shader_editor_model(tag, entry, names, source, &mut render_methods.h2_templates))
                                 .or_else(|| {
                                     build_shader_editor_model(
                                         tag,
                                         entry.group_tag,
                                         source,
-                                        rmdf_cache,
-                                        rmop_cache,
-                                        shader_templates,
+                                        render_methods,
                                         edit.open_tags,
                                     )
                                 })
@@ -110,7 +108,7 @@ pub(in crate::app) fn draw_material_tag(
             // A shader-like tag without a grid of its own (Halo 4's
             // `material_shader`) is edited in the standard field tree, under
             // a summary of its template; like every tag, it stays editable.
-            draw_material_template_summary(ui, tag, names, color_popup);
+            draw_material_template_summary(ui, tag, names, color_popup, edit.shader_grid_classic);
             ui.add_space(2.0);
             draw_struct_fields(ui, tag.root(), 0, "", edit);
         });
@@ -321,7 +319,7 @@ mod tests {
         assert!(!is_priority_section("material parameters extra"));
     }
     use crate::app::editor::material::clean_field_key;
-    use crate::app::editor::{H2TemplateCache, canonical_field_path, clean_field_name, format_rgb_hex, parse_rgb_hex, strip_node_indices};
+    use crate::app::editor::{canonical_field_path, clean_field_name, format_rgb_hex, parse_rgb_hex, strip_node_indices};
 
     fn entry(fourcc: [u8; 4], group_name: &str) -> TagEntry {
         TagEntry {
@@ -399,8 +397,7 @@ mod tests {
         };
         let groups = bundled_group_hierarchy(Some(GameId::HaloReach));
         let names = TagNameIndex::default();
-        let mut rmdf_cache = HashMap::new();
-        let mut rmop_cache = HashMap::new();
+        let mut caches = RenderMethodCaches::default();
         let extensions = [
             "shader_screen",
             "shader_glass",
@@ -454,9 +451,7 @@ mod tests {
                 &tag,
                 entry.group_tag,
                 Some(&source),
-                &mut rmdf_cache,
-                &mut rmop_cache,
-                &mut ShaderTemplateCache::default(),
+                &mut caches,
                 None,
             ) {
                 Some(_) => built += 1,
@@ -488,9 +483,7 @@ mod tests {
             definitions_root: definitions_root.clone(),
         };
         let names = TagNameIndex::default();
-        let mut rmdf_cache = HashMap::new();
-        let mut rmop_cache = HashMap::new();
-        let mut h2_templates = H2TemplateCache::default();
+        let mut caches = RenderMethodCaches::default();
         let mut shader_models = ShaderModelCache::default();
         // A shader whose grid actually builds, so the path measured is the
         // H3+ one rather than the raw-field fallback.
@@ -511,9 +504,7 @@ mod tests {
                     &tag,
                     entry.group_tag,
                     Some(&source),
-                    &mut rmdf_cache,
-                    &mut rmop_cache,
-                    &mut ShaderTemplateCache::default(),
+                    &mut caches,
                     None,
                 )?;
                 Some((tag, entry))
@@ -525,7 +516,8 @@ mod tests {
         let mut draw = |revision: DrawRevision, shader_models: &mut ShaderModelCache| {
             let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    crate::app::editor::fields::with_test_edit_context(
+                    crate::app::editor::shader::with_test_shader_grid(
+                        true,
                         |edit| {
                             draw_material_tag(
                                 ui,
@@ -539,10 +531,7 @@ mod tests {
                                 },
                                 &mut ShaderPageState {
                                     shader_models,
-                                    rmdf_cache: &mut rmdf_cache,
-                                    rmop_cache: &mut rmop_cache,
-                                    shader_templates: &mut ShaderTemplateCache::default(),
-                                    h2_templates: &mut h2_templates,
+                                    render_methods: &mut caches,
                                     color_popup: &mut None,
                                     function_popup: &mut None,
                                 },

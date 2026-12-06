@@ -229,7 +229,7 @@ pub(super) fn draw_strings_frame(
     // ID; otherwise it stays where it is, and centring on it would jump the
     // table after every commit.
     let id_can_move_row = view.sort == StringSort::StringId || view.grouped == Some(true);
-    if id_can_move_row && view.scroll_group.is_none() && let Some(index) = edit.string_list_ops.iter().rev().find_map(|op| match op.edit {
+    if id_can_move_row && view.scroll_group.is_none() && let Some(index) = edit.ops.string_list_ops.iter().rev().find_map(|op| match op.edit {
         StringListEdit::SetId { index, .. } => Some(index), _ => None,
     }) { view.scroll_to = Some(index); }
 }
@@ -1162,7 +1162,7 @@ pub(super) fn apply_drop(
         if view.descending {ordered.reverse();}
         match super::string_group_edit::transfer(list,&ordered,before,prefix,copy) {
             Ok(plan) => {
-                edit.string_list_ops.extend(plan.edits.into_iter().map(|edit_op|StringListOp {game:edit.game,edit:edit_op}));
+                edit.ops.string_list_ops.extend(plan.edits.into_iter().map(|edit_op|StringListOp {game:edit.game,edit:edit_op}));
                 view.selected=(plan.at..plan.at+plan.count).collect();
                 view.anchor=Some(plan.at);
                 view.scroll_to=Some(plan.at);
@@ -1230,7 +1230,7 @@ pub(super) fn apply_drop(
             view.scroll_to = order.iter().position(|index| from.contains(index));
         }
         view.completion.close();
-        edit.block_ops.push(crate::core::document::ops::BlockOp {
+        edit.ops.block_ops.push(crate::core::document::ops::BlockOp {
             path: list.storage.rows_block().to_owned(),
             kind: crate::core::document::ops::BlockOpKind::Reorder { order },
         });

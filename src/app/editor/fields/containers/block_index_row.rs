@@ -134,7 +134,7 @@ pub(in crate::app) fn draw_foundation_block_index_row(
                 new_index = Some(next);
             }
             if let Some(index) = new_index {
-                edit.pending.push(PendingFieldEdit {
+                edit.ops.pending.push(PendingFieldEdit {
                     path: path.to_owned(),
                     input: index.to_string(),
                 });
