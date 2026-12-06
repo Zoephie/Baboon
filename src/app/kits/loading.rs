@@ -1353,12 +1353,30 @@ pub(in crate::app) fn paks_dir_for_folder(path: &Path, aliases: &[EkFolderAlias]
 /// and this listing.
 struct MaterializedFolderRefresh<'a> {
     root: &'a Path,
-    /// Indexed tags by their folder's exact relative path.
-    by_folder: HashMap<String, Vec<&'a TagEntry>>,
+    /// Indexed tags by their folder's exact relative path, borrowed from the
+    /// tag's own path where it is spelled plainly (see [`folder_key_of`]).
+    by_folder: HashMap<std::borrow::Cow<'a, str>, Vec<&'a TagEntry>>,
     /// The exact folder keys above, by their case-folded spelling.
     folded: HashMap<String, Vec<String>>,
     entry_indices: HashMap<&'a str, usize>,
     entries: Vec<TagEntry>,
+}
+
+/// [`exact_folder_key`] of the folder the tag at `display_path` is in. A path
+/// spelled plainly (`\`-separated, no empty, `.` or drive segments) is its
+/// own key up to its last separator, borrowed; any other goes the long way,
+/// through a relative path. Built for every tag of the kit when a refresh
+/// lands, on the UI thread, where the long way was most of 50 ms on H3EK.
+fn folder_key_of(display_path: &str) -> std::borrow::Cow<'_, str> {
+    let plain = !display_path.contains(['/', ':'])
+        && !display_path.starts_with(tag_path::SEPARATOR)
+        && !display_path.ends_with(tag_path::SEPARATOR)
+        && display_path.split(tag_path::SEPARATOR).all(|segment| !segment.is_empty() && segment != ".");
+    if plain {
+        return std::borrow::Cow::Borrowed(tag_path::parent(display_path).unwrap_or(""));
+    }
+    let relative = tag_path::to_relative(display_path);
+    std::borrow::Cow::Owned(exact_folder_key(relative.parent().unwrap_or_else(|| Path::new(""))))
 }
 
 /// A folder's relative path as spelled, the way [`extraction_scope_key`]
@@ -1399,29 +1417,27 @@ impl LoadedFolderFlags {
 
 impl<'a> MaterializedFolderRefresh<'a> {
     fn new(root: &'a Path, indexed: &'a [TagEntry]) -> Self {
-        let mut by_folder: HashMap<String, Vec<&TagEntry>> = HashMap::new();
+        let mut by_folder: HashMap<std::borrow::Cow<'a, str>, Vec<&TagEntry>> = HashMap::new();
         for entry in indexed {
-            let relative = tag_path::to_relative(&entry.display_path);
-            let folder = relative.parent().unwrap_or_else(|| Path::new(""));
-            by_folder.entry(exact_folder_key(folder)).or_default().push(entry);
+            by_folder.entry(folder_key_of(&entry.display_path)).or_default().push(entry);
         }
         let mut folded: HashMap<String, Vec<String>> = HashMap::new();
         for key in by_folder.keys() {
-            folded.entry(key.to_ascii_lowercase()).or_default().push(key.clone());
+            folded.entry(key.to_ascii_lowercase()).or_default().push(key.to_string());
         }
         Self { root, by_folder, folded, entry_indices: HashMap::new(), entries: Vec::new() }
     }
 
     fn direct_entries(&mut self, folder: &Path) -> Vec<usize> {
         let exact = exact_folder_key(folder);
-        let keys = if self.by_folder.contains_key(&exact) {
+        let keys = if self.by_folder.contains_key(exact.as_str()) {
             vec![exact]
         } else {
             self.folded.get(&exact.to_ascii_lowercase()).cloned().unwrap_or_default()
         };
         let mut indices = Vec::new();
         for key in keys {
-            let Some(entries) = self.by_folder.get(&key) else {
+            let Some(entries) = self.by_folder.get(key.as_str()) else {
                 continue;
             };
             for entry in entries {
@@ -1710,6 +1726,31 @@ mod tests {
             Some(root.join("Elsewhere").join("mods").join("Paks")),
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The borrowed folder key of a plainly spelled tag path is the one the
+    /// relative-path round trip gives, and an unusual spelling still takes
+    /// the round trip.
+    #[test]
+    fn a_tags_folder_key_is_the_round_trips() {
+        let long_way = |display: &str| {
+            let relative = tag_path::to_relative(display);
+            exact_folder_key(relative.parent().unwrap_or_else(|| Path::new("")))
+        };
+        for display in [
+            r"objects\weapons\rifle\assault_rifle.weapon",
+            "crate.scenery",
+            r"Objects\Mixed Case\ünïcode.bitmap",
+            r"objects\\doubled\x.weapon",
+            r"\leading\x.weapon",
+            r"objects/forward/x.weapon",
+            r"objects\.\x.weapon",
+            r"a\..\x.weapon",
+        ] {
+            assert_eq!(folder_key_of(display), long_way(display), "{display}");
+        }
+        assert!(matches!(folder_key_of(r"objects\x.weapon"), std::borrow::Cow::Borrowed("objects")));
+        assert!(matches!(folder_key_of(r"objects/x.weapon"), std::borrow::Cow::Owned(_)));
     }
 
     /// On a case-sensitive volume, two folders differing only in letter case
