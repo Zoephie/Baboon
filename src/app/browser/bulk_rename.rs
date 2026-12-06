@@ -161,6 +161,16 @@ fn preview(
     rows
 }
 
+/// [`path_key`] of `path`, spelled into `key` in place of a new string.
+fn path_key_into(path: &Path, key: &mut String) {
+    key.clear();
+    key.extend(
+        path.to_string_lossy()
+            .chars()
+            .map(|ch| if ch == '/' { '\\' } else { ch.to_ascii_lowercase() }),
+    );
+}
+
 /// Known referrers for the entire selection, available before editing names.
 struct RenameReferences {
     signature: (usize, usize, bool),
@@ -189,14 +199,22 @@ impl RenameReferences {
             .collect();
         let mut keys = vec![HashSet::new(); items.len()];
         let mut inside = vec![0; items.len()];
+        // Each ancestor's key is spelled into one reused buffer: a key
+        // allocated per ancestor per entry made this 83-110 ms on Reach's
+        // 62,016 tags, on the UI thread.
+        let mut key = String::new();
+        let mut selected = Vec::new();
         for entry in entries {
             let TagEntryLocation::LooseFile(path) = &entry.location else {
                 continue;
             };
-            let selected: Vec<_> = path
-                .ancestors()
-                .filter_map(|parent| owners.get(&path_key(parent)).copied())
-                .collect();
+            selected.clear();
+            for parent in path.ancestors() {
+                path_key_into(parent, &mut key);
+                if let Some(&item) = owners.get(key.as_str()) {
+                    selected.push(item);
+                }
+            }
             if selected.is_empty() {
                 continue;
             }
@@ -206,7 +224,7 @@ impl RenameReferences {
                 }
             }
             let reference = crate::app::references::dependency_entry_reference_path(entry, &source.names);
-            for item in selected {
+            for &item in &selected {
                 keys[item].extend(
                     index
                         .dependents_for(entry.group_tag, &reference)
@@ -215,15 +233,17 @@ impl RenameReferences {
                 );
             }
         }
-        let display: HashMap<_, _> = entries
-            .iter()
-            .map(|entry| {
-                (
-                    entry.key.as_str(),
-                    (entry.display_path.as_str(), entry.group_tag),
-                )
-            })
-            .collect();
+        // Only the referrers found need their paths, not every entry's.
+        let referrers: HashSet<&str> = keys.iter().flatten().copied().collect();
+        let mut display: HashMap<&str, (&str, u32)> = HashMap::new();
+        if !referrers.is_empty() {
+            for entry in entries {
+                if referrers.contains(entry.key.as_str()) {
+                    // The last entry with a key wins, as a map of them all had it.
+                    display.insert(entry.key.as_str(), (entry.display_path.as_str(), entry.group_tag));
+                }
+            }
+        }
         let mut complete =
             source.complete_scan && entries.iter().all(|entry| index.contains_tag(&entry.key));
         let by_item: Vec<Vec<(String, u32)>> = keys
@@ -1800,5 +1820,18 @@ mod tests {
             app.views[id].browser.folder_browsers[&pane].selection.keys,
             std::collections::BTreeSet::from([new])
         );
+    }
+    /// The reused key buffer spells each path as `path_key` does, and goes on
+    /// to tell different paths apart after holding a longer one.
+    #[test]
+    fn a_path_key_spelled_in_place_is_the_path_key() {
+        let mut key = String::from("left over from a longer path than any below");
+        for path in ["Objects/Characters/Elite.biped", "objects\\weapons", "Ünïcode/Ä.bitmap", "", "/Abs/Path"] {
+            let path = Path::new(path);
+            path_key_into(path, &mut key);
+            assert_eq!(key, path_key(path), "{}", path.display());
+        }
+        path_key_into(Path::new("a/b"), &mut key);
+        assert_ne!(key, path_key(Path::new("a/c")));
     }
 }
