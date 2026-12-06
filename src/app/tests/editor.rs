@@ -404,8 +404,11 @@ fn rows_out_of_view_are_skipped_while_find_filters() {
     let (culled, culled_built) = run(true);
     let (all, all_built) = run(false);
     assert_eq!(culled, all, "the same rows show at every scroll position");
+    // Most of this weapon's rows match "e", and a screenful of them is over
+    // half the tag (73-78 of 129 built): culled is a quarter fewer at least,
+    // where a pane that never culled builds all 129.
     for (culled, all) in culled_built.iter().zip(&all_built) {
-        assert!(culled * 2 < *all, "built {culled} rows of {all}");
+        assert!(culled * 4 < all * 3, "built {culled} rows of {all}");
     }
 }
 
