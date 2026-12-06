@@ -342,6 +342,16 @@ impl SimplifiedRow {
     fn key(&mut self, row: &ShaderGridRow, key: egui::Key) {
         self.drive(row, |driver, draw| driver.key(key, egui::Modifiers::NONE, draw));
     }
+
+    /// Where the first text painted exactly `text` landed on the last frame.
+    fn find(&self, text: &str) -> egui::Rect {
+        self.driver
+            .labels
+            .iter()
+            .find(|(label, _)| label == text)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("no {text:?} in {:?}", self.texts))
+    }
 }
 
 /// A number parameter: the shader's own (a field), or the default it
@@ -499,6 +509,55 @@ fn simplified_and_classic_grids_differ_only_in_how_defaults_show() {
     view.classic = false;
     view.frame(&row, Vec::new());
     assert!(!view.texts.iter().any(|text| text == "Override Default"), "{:?}", view.texts);
+}
+
+/// A string id the shader sets (its `material name`) is a text box in
+/// Simplified, and typing over it writes the field.
+#[test]
+fn a_simplified_string_id_writes_what_is_typed() {
+    let mut row = empty_shader_grid_row();
+    row.label = "material_name".to_owned();
+    row.default_cell = Some(shader_default_value_cell("default_material".to_owned()));
+    row.value_cell = shader_value_cell("metal".to_owned());
+    row.is_overridden = true;
+    row.edit = Some(ShaderRowEdit {
+        path: Some("material name".to_owned()),
+        current: "metal".to_owned(),
+        kind: ShaderRowEditKind::StringId,
+    });
+    let mut view = SimplifiedRow::new();
+    view.frame(&row, Vec::new());
+    assert!(view.text_box.is_positive(), "the string id is a text box");
+    view.click(&row, view.text_box.right_center() - Vec2::new(4.0, 0.0));
+    view.drive(&row, |driver, draw| {
+        driver.replace_text("stone", draw);
+        driver.key(egui::Key::Enter, egui::Modifiers::NONE, draw);
+    });
+    assert_eq!(view.pending, [("material name".to_owned(), "stone".to_owned())]);
+    assert_eq!(view.resets, 0);
+}
+
+/// A sampler the shader sets is a dropdown in Simplified, as in Classic:
+/// picking another option writes its index.
+#[test]
+fn a_simplified_enum_row_writes_the_option_picked() {
+    let mut row = empty_shader_grid_row();
+    row.label = "base_map_wrap_mode".to_owned();
+    row.default_cell = Some(shader_default_value_cell("wrap".to_owned()));
+    row.value_cell = shader_value_cell("wrap".to_owned());
+    row.is_overridden = true;
+    row.edit = Some(ShaderRowEdit {
+        path: Some("parameters[0]/bitmap address mode".to_owned()),
+        current: "0".to_owned(),
+        kind: ShaderRowEditKind::Enum(["wrap", "clamp", "mirror"].map(str::to_owned).into()),
+    });
+    let mut view = SimplifiedRow::new();
+    view.frame(&row, Vec::new());
+    let combo = view.find("wrap");
+    view.click(&row, combo.center());
+    let mirror = view.find("mirror");
+    view.click(&row, mirror.center());
+    assert_eq!(view.pending, [("parameters[0]/bitmap address mode".to_owned(), "2".to_owned())]);
 }
 
 fn pending_h2_scalar_row() -> ShaderGridRow {
