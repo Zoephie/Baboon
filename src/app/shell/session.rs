@@ -959,18 +959,22 @@ impl Baboon {
             return None;
         }
         let source = kit.source.as_ref()?;
-        let root = fs::canonicalize(source.source.loose_root()?).ok()?;
+        let given_root = source.source.loose_root()?.to_path_buf();
+        let root = fs::canonicalize(&given_root).ok()?;
         let path = fs::canonicalize(path).ok()?;
-        if !path.starts_with(&root) {
+        let Ok(rel) = path.strip_prefix(&root) else {
             return None;
-        }
+        };
         if let Some(current_key) = loose_entry_key_for_canonical_path(
             source.entries.iter().chain(source.all_entries.iter()),
             &path,
         ) {
             return Some(current_key);
         }
-        let entry = loose_file_entry(&root, &path, &source.names).ok()??;
+        // Keyed under the root as given, as a scan keys it: the canonical
+        // spelling differs (a verbatim `\\?\` prefix on Windows, `/private`
+        // on macOS) and its key would match none of the kit's.
+        let entry = loose_file_entry(&given_root, &given_root.join(rel), &source.names).ok()??;
         let current_key = entry.key.clone();
         let kit = &mut self.model.kits[kit_index];
         let folder_seeds = kit.folder_seeds();
