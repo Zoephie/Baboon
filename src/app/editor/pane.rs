@@ -370,15 +370,19 @@ pub(in crate::app) fn draw_tag_body(
             filter_query.whole_word,
             doc.content_stamp(),
         );
-        let cached = view
-            .find_filter_applied
-            .get(&key)
-            .filter(|applied| applied.signature == signature && match (&applied.captured_cells, &captured_cells) {
+        let cached = view.find_filter_applied.get_mut(&key).and_then(|applied| {
+            // This pane now holds collapse states the filter forced, to
+            // restore once it stops applying.
+            if !applied.panes.contains(scope) {
+                applied.panes.insert(scope.to_owned());
+            }
+            let same = applied.signature == signature && match (&applied.captured_cells, &captured_cells) {
                 (Some(old), Some(new)) => std::sync::Arc::ptr_eq(old, new),
                 (None, None) => true,
                 _ => false,
-            })
-            .map(|applied| applied.filter.clone());
+            };
+            same.then(|| applied.filter.clone())
+        });
         let filter = cached.unwrap_or_else(|| {
             let filter = std::sync::Arc::new(if let Some(cells) = &captured_cells {
                 captured_find_field_filter(cells, &key)
@@ -393,24 +397,24 @@ pub(in crate::app) fn draw_tag_body(
                 filter_query.match_case,
                 filter_query.whole_word,
             ) });
+            // The panes that drew the old filter still hold what it forced.
+            let mut panes = view.find_filter_applied.remove(&key).map(|old| old.panes).unwrap_or_default();
+            panes.insert(scope.to_owned());
             view.find_filter_applied.insert(
                 key.clone(),
                 AppliedFindFilter {
                     signature,
                     filter: filter.clone(),
                     captured_cells,
+                    panes,
                 },
             );
             filter
         });
         Some(FieldFilterAction::Apply(filter))
     } else {
-        // Every pane of this tag drawn this frame restores its defaults, not
-        // only the first: each remembers the collapse states the filter forced
-        // under its own scope.
-        let taken = view.find_filter_applied.remove(&key).map(|_| ());
-        let id = egui::Id::unique(("find_filter_restore_taken", cx.model.kits[kit_index].id, &key));
-        share_one_shot(ctx, id, taken).map(|()| FieldFilterAction::RestoreDefaults)
+        take_find_filter_restore(&mut view.find_filter_applied, &key, scope)
+            .then_some(FieldFilterAction::RestoreDefaults)
     };
 
     // Where the sound player's keyboard shortcuts act: the focused tab.
@@ -448,13 +452,8 @@ pub(in crate::app) fn draw_tag_body(
 
     // Taken rather than read: it is a one-shot, and egui remembers the
     // state each container lands in, so forcing it for a single frame is
-    // what makes it stick. Every pane of this tag drawn this frame gets it,
-    // not only the first, as each pane's containers live under its own scope.
-    let expand_all = share_one_shot(
-        ctx,
-        egui::Id::unique(("pending_expand_taken", kit_id, &key)),
-        view.pending_expand.remove(&key),
-    );
+    // what makes it stick.
+    let expand_all = take_pending_expand(&mut view.pending_expand, &key, scope);
     let sound_volume = audio.volume();
     let sound_speed = audio.speed();
     let sound_owner = crate::app::audio::SoundOwner {
@@ -898,34 +897,45 @@ pub(in crate::app) fn draw_tag_body(
     draw_material_editor_section(cx, ui, pane, &window_inputs, view, editor);
 }
 
+/// The Expand All or Collapse All asked for `key`'s pane `scope`, taken
+/// once that pane draws. A request for another pane of the tag (another tile,
+/// or the tag drawn inside a Material Editor) stays for that pane.
+fn take_pending_expand(
+    pending: &mut HashMap<String, PendingExpand>,
+    key: &str,
+    scope: &str,
+) -> Option<bool> {
+    if pending.get(key)?.pane != scope {
+        return None;
+    }
+    pending.remove(key).map(|pending| pending.open)
+}
+
+/// Whether pane `scope` of `key` drew the tag filtered and has not restored
+/// its defaults since, forgetting that it did. Each pane restores once, on
+/// its own next unfiltered draw: a pane not drawn the frame the filter turned
+/// off restores when it next is. The tag's cached filter goes once no pane
+/// holds its states.
+fn take_find_filter_restore(
+    applied: &mut HashMap<String, AppliedFindFilter>,
+    key: &str,
+    scope: &str,
+) -> bool {
+    let Some(entry) = applied.get_mut(key) else {
+        return false;
+    };
+    let restore = entry.panes.remove(scope);
+    if entry.panes.is_empty() {
+        applied.remove(key);
+    }
+    restore
+}
+
 /// Whether the focused widget is one of this pane's own (a field being
 /// edited, or a popup it opened), which keeps every row drawn so the edit
 /// survives being scrolled away. A text box anywhere else (Find's query,
 /// another window, the browser's search) leaves rows out of view skipped:
 /// with Find open on a scenario, drawing all of them cost 30 ms a frame.
-/// A per-tag one-shot, `taken` by the first pane of the tag drawn this
-/// frame, handed to every later pane of the tag drawn in the same frame too
-/// (split tiles, or a nested draw in the Material Editor), and to none after.
-/// Each pane forces its own containers, under its own scope, so a one-shot
-/// only the first pane saw left the others as they were.
-fn share_one_shot<T: Clone + Send + Sync + 'static>(
-    ctx: &egui::Context,
-    id: egui::Id,
-    taken: Option<T>,
-) -> Option<T> {
-    let frame = ctx.cumulative_frame_nr();
-    if let Some(value) = taken {
-        ctx.data_mut(|data| data.insert_temp(id, (frame, value.clone())));
-        return Some(value);
-    }
-    let held = ctx.data(|data| data.get_temp::<(u64, T)>(id))?;
-    if held.0 == frame {
-        return Some(held.1);
-    }
-    ctx.data_mut(|data| data.remove::<(u64, T)>(id));
-    None
-}
-
 fn pane_has_focus(ui: &Ui) -> bool {
     let Some(id) = ui.ctx().memory(|memory| memory.focused()) else {
         return false;
@@ -1319,25 +1329,49 @@ fn queue_ce_sound_ref(
 mod tests {
     use super::*;
 
-    /// A one-shot the first pane takes reaches every pane of the tag drawn in
-    /// that frame, no pane of another tag, and nothing in the next frame.
+    /// An Expand All asked from one tile's tab reaches that tile's pane only:
+    /// another tile of the tag, or the tag drawn in a Material Editor, leaves
+    /// it waiting, and the asking pane takes it whenever it next draws.
     #[test]
-    fn a_one_shot_reaches_every_pane_of_the_tag_in_the_frame_it_was_taken() {
-        let ctx = egui::Context::default();
-        let id = egui::Id::unique(("pending_expand_taken", "tag"));
-        let other = egui::Id::unique(("pending_expand_taken", "other"));
-        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
-            assert_eq!(share_one_shot(ui.ctx(), id, Some(true)), Some(true), "the first pane takes it");
-            assert_eq!(share_one_shot::<bool>(ui.ctx(), id, None), Some(true), "a second pane of the tag gets it too");
-            assert_eq!(share_one_shot::<bool>(ui.ctx(), other, None), None, "another tag's pane does not");
-        });
-        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
-            assert_eq!(share_one_shot::<bool>(ui.ctx(), id, None), None, "a later frame does not");
-        });
-        let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
-            assert_eq!(share_one_shot(ui.ctx(), id, Some(false)), Some(false));
-            assert_eq!(share_one_shot::<bool>(ui.ctx(), id, None), Some(false), "a new one-shot replaces the old");
-        });
+    fn an_expand_all_reaches_only_the_pane_whose_tab_asked() {
+        let mut pending = HashMap::from([(
+            "tag".to_owned(),
+            PendingExpand { open: false, pane: "kit1_tile2".to_owned() },
+        )]);
+        assert_eq!(take_pending_expand(&mut pending, "tag", "kit1_tile1"), None, "another tile's pane");
+        assert_eq!(
+            take_pending_expand(&mut pending, "tag", "kit1_tile2\u{1f}material_editor"),
+            None,
+            "the tag drawn inside the asking tile's Material Editor",
+        );
+        assert_eq!(take_pending_expand(&mut pending, "other", "kit1_tile2"), None, "another tag");
+        assert_eq!(take_pending_expand(&mut pending, "tag", "kit1_tile2"), Some(false), "the asking pane");
+        assert_eq!(take_pending_expand(&mut pending, "tag", "kit1_tile2"), None, "once");
+    }
+
+    /// Every pane that drew the tag filtered restores its defaults once, on its
+    /// own next unfiltered draw, whatever frame that is; a pane that never drew
+    /// it filtered restores nothing; the cached filter goes with the last.
+    #[test]
+    fn each_filtered_pane_restores_its_defaults_once() {
+        let mut applied = HashMap::from([(
+            "tag".to_owned(),
+            AppliedFindFilter {
+                signature: String::new(),
+                filter: Default::default(),
+                captured_cells: None,
+                panes: ["kit1_tile1".to_owned(), "kit1_tile2".to_owned()].into(),
+            },
+        )]);
+        assert!(!take_find_filter_restore(&mut applied, "tag", "kit1_tile3"), "never filtered");
+        assert!(take_find_filter_restore(&mut applied, "tag", "kit1_tile1"));
+        assert!(!take_find_filter_restore(&mut applied, "tag", "kit1_tile1"), "once");
+        assert!(applied.contains_key("tag"), "tile 2 has yet to restore");
+        // Tile 2 was not drawn the frame the filter turned off; it restores
+        // when it is.
+        assert!(take_find_filter_restore(&mut applied, "tag", "kit1_tile2"));
+        assert!(!applied.contains_key("tag"));
+        assert!(!take_find_filter_restore(&mut applied, "other", "kit1_tile1"));
     }
 
     /// One pane's play and a later pane's preview in the same frame: the

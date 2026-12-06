@@ -4,6 +4,14 @@
 use super::*;
 use crate::app::shell::frame::pane_header::centered_empty_state;
 use crate::app::shell::frame::tab_paint::wheel_scroll_tab_bar;
+use crate::app::editor::PendingExpand;
+
+/// The scope a tag tile draws its pane under. It salts every widget id under
+/// the pane, so the same tag shown in two tiles keeps independent scroll,
+/// focus and collapse state, and it names the pane a tab's Expand All is for.
+pub(in crate::app) fn tag_pane_scope(kit: KitId, tile: egui_tiles::TileId) -> String {
+    format!("kit{}_tile{}", kit.0, tile.0)
+}
 
 /// A tab-strip control with the same silhouette and hover as the tabs.
 fn navigation_pane_button(ui: &mut Ui, kit: KitId, view: &mut KitView, divider: bool) {
@@ -70,8 +78,9 @@ struct TagPaneBehavior<'a, 'c, 'p> {
     /// reaching it through Reveal in browser first is a detour.
     reveal_in_explorer: Option<String>,
     discard: Option<String>,
-    /// Tag to expand or collapse throughout, and which of the two.
-    expand: Option<(String, bool)>,
+    /// Tag to expand or collapse throughout, which of the two, and the pane
+    /// whose tab asked.
+    expand: Option<(String, PendingExpand)>,
     /// Each tab's group, as the tile ids of its members. Ids rather than
     /// keys, so drawing a frame copies no strings; the keys are read only
     /// when a close-group menu item is clicked.
@@ -196,7 +205,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
         // The scope salts every widget id under the pane, so the same tag shown
         // in two panes keeps independent scroll, focus, and collapse state
         // while both edit the one shared document.
-        let scope = format!("kit{}_tile{}", self.kit.0, tile_id.0);
+        let scope = tag_pane_scope(self.kit, tile_id);
         let caches = self.inputs.tags.get(&(self.kit, key));
         Frame::NONE
             .inner_margin(pane_content_margin())
@@ -382,11 +391,11 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             // place, so these reach groups, structs, blocks and arrays alike,
             // however deeply nested.
             if crate::app::browser::context_menu_button(ui,"Expand All").clicked() {
-                self.expand = Some((key.clone(), true));
+                self.expand = Some((key.clone(), PendingExpand { open: true, pane: tag_pane_scope(self.kit, tile_id) }));
                 close_menu(ui);
             }
             if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::Closed,"Collapse All").clicked() {
-                self.expand = Some((key.clone(), false));
+                self.expand = Some((key.clone(), PendingExpand { open: false, pane: tag_pane_scope(self.kit, tile_id) }));
                 close_menu(ui);
             }
             ui.separator();
@@ -874,8 +883,8 @@ pub(in crate::app) fn draw_tag_tiles(
     if let Some(key) = discard {
         cx.send(AppAction::DiscardChanges { kit, key });
     }
-    if let Some((key, open)) = expand {
-        parts.views[kit].pending_expand.insert(key, open);
+    if let Some((key, pending)) = expand {
+        parts.views[kit].pending_expand.insert(key, pending);
     }
     if let Some((keys,keep))=close_group {
         cx.send(AppAction::Close(PendingCloseAction::TabGroup {kit,keys,keep}));

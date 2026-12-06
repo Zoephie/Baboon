@@ -1573,6 +1573,22 @@ pub(in crate::app) struct AppliedFindFilter {
     pub(in crate::app) signature: String,
     pub(in crate::app) filter: std::sync::Arc<FieldFilter>,
     pub(in crate::app) captured_cells: Option<std::sync::Arc<crate::app::search::FindMatchingCells>>,
+    /// The scopes of the panes that drew the tag filtered and have not yet
+    /// restored their defaults since. Each pane forces its containers under
+    /// its own scope, so each restores once, on its own next unfiltered
+    /// draw, whichever frame that is.
+    pub(in crate::app) panes: std::collections::HashSet<String>,
+}
+
+/// An Expand All or Collapse All asked from a tag tab's menu, for the one
+/// pane that tab shows: the same tag in another tile, or drawn inside a
+/// model's Material Editor, keeps its own collapse state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct PendingExpand {
+    /// `true` to expand everything, `false` to collapse it.
+    pub(in crate::app) open: bool,
+    /// The scope of the pane that asked (see `tag_pane_scope`).
+    pub(in crate::app) pane: String,
 }
 
 /// Which collapsible nodes a Find query wants open. Paths are the

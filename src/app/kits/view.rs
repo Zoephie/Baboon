@@ -24,11 +24,11 @@ pub(in crate::app) struct KitView {
     /// overwritten by the document underneath it.
     pub(in crate::app) edit_buffers: EditDrafts,
     /// Pending expand/collapse-all requests, keyed by tag. Raised from the tag
-    /// tab's menu and consumed by the next draw of that tag's pane.
-    pub(in crate::app) pending_expand: HashMap<String, bool>,
-    /// Tracks panes that need their normal collapse defaults restored after
-    /// Find's visual filter stops applying to them, and caches the filter each
-    /// one last applied.
+    /// tab's menu and consumed by the next draw of the pane that tab shows.
+    pub(in crate::app) pending_expand: HashMap<String, PendingExpand>,
+    /// Tracks, per tag, the panes that need their normal collapse defaults
+    /// restored after Find's visual filter stops applying to them, and caches
+    /// the filter the tag last applied.
     pub(in crate::app) find_filter_applied: HashMap<String, AppliedFindFilter>,
     /// How this kit's browser lists its tags: mode, order and filter, the
     /// docked folder browsers, and the modified, deletable and favourite sets
@@ -627,7 +627,7 @@ mod tests {
         let id = app.model.kits[0].id;
         app.views[id].browser.mode = BrowserMode::Groups;
         app.views[id].browser.filter = "warthog".to_owned();
-        app.views[id].pending_expand.insert("tag".to_owned(), true);
+        app.views[id].pending_expand.insert("tag".to_owned(), PendingExpand { open: true, pane: "pane".to_owned() });
         app.install_loaded_source(empty_source());
         assert_in_step(&app);
         assert_eq!(app.views[id].browser.mode, BrowserMode::Groups);
@@ -652,7 +652,7 @@ mod tests {
                 .restore
                 .pending_history_identity
                 .insert(key.to_owned(), key.to_owned());
-            app.views[id].pending_expand.insert(key.to_owned(), true);
+            app.views[id].pending_expand.insert(key.to_owned(), PendingExpand { open: true, pane: "pane".to_owned() });
         }
         app.kit_and_view(0).drop_document(closed);
         let kit = &app.model.kits[0];
