@@ -108,19 +108,19 @@ fn rows_and_constants_come_from_the_pass() {
         vertex_constants: vec![
             Dx9VertexConstant {
                 parameter: "map".to_owned(),
-                bank: RegisterBank::named("Cn [0,12]"),
+                bank: RegisterBank::Cn,
                 register: 2,
                 components: ComponentMask::named("xyw row1 (2D affine xform)"),
             },
             Dx9VertexConstant {
                 parameter: "map".to_owned(),
-                bank: RegisterBank::named("Cn [0,12]"),
+                bank: RegisterBank::Cn,
                 register: 3,
                 components: ComponentMask::named("xyw row2 (2D affine xform)"),
             },
             Dx9VertexConstant {
                 parameter: "tint".to_owned(),
-                bank: RegisterBank::named("Vn [0,15]"),
+                bank: RegisterBank::Vn,
                 register: 10,
                 components: ComponentMask::named("xyzw"),
             },
@@ -161,13 +161,13 @@ fn tint_color_and_brightness_share_a_register() {
         vertex_constants: vec![
             Dx9VertexConstant {
                 parameter: "color".to_owned(),
-                bank: RegisterBank::named("Vn [0,15]"),
+                bank: RegisterBank::Vn,
                 register: 10,
                 components: ComponentMask::named("xyz/rgb (color)"),
             },
             Dx9VertexConstant {
                 parameter: "bright".to_owned(),
-                bank: RegisterBank::named("Vn [0,15]"),
+                bank: RegisterBank::Vn,
                 register: 10,
                 components: ComponentMask::named("w (value)"),
             },
@@ -541,17 +541,21 @@ fn pass_options_decode_by_name() {
         ("xyzw row2 (3D affine xform)", ComponentMask::Row2),
         ("xyzw row3 (3D affine xform)", ComponentMask::Row3),
     ];
+    // Each is read as the editors show it (`read_enum_option`), so each
+    // stored name goes through that first.
+    let shown = |stored: &str| blam_tags::field_name::option_display_name(stored).into_owned();
     for (name, mask) in masks {
-        assert_eq!(ComponentMask::named(name), mask, "{name}");
+        assert_eq!(ComponentMask::named(&shown(name)), mask, "{name}");
     }
     assert_eq!(ComponentMask::Z.value_channel(), Some(2));
     assert_eq!(ComponentMask::Rgb.value_channel(), None);
-    assert_eq!(RegisterBank::named("Vn [0,15]"), RegisterBank::Vn);
-    assert_eq!(RegisterBank::named("Cn [0,12]"), RegisterBank::Cn);
-    assert_eq!(ChannelMask::named("alpha only"), ChannelMask::AlphaOnly);
-    assert_eq!(ChannelMask::named("custom"), ChannelMask::Custom);
-    assert_eq!(ChannelMask::named("all"), ChannelMask::All);
-    assert_eq!(ParameterKind::named("color"), Some(ParameterKind::Color));
-    assert_eq!(ParameterKind::named("switch"), Some(ParameterKind::Switch));
+    // The banks' stored names end in a range, which the shown name drops.
+    assert_eq!(RegisterBank::named(&shown("Vn [0,15]")), RegisterBank::Vn);
+    assert_eq!(RegisterBank::named(&shown("Cn [0,12]")), RegisterBank::Cn);
+    assert_eq!(ChannelMask::named(&shown("alpha only")), ChannelMask::AlphaOnly);
+    assert_eq!(ChannelMask::named(&shown("custom")), ChannelMask::Custom);
+    assert_eq!(ChannelMask::named(&shown("all")), ChannelMask::All);
+    assert_eq!(ParameterKind::named(&shown("color")), Some(ParameterKind::Color));
+    assert_eq!(ParameterKind::named(&shown("switch")), Some(ParameterKind::Switch));
     assert_eq!(ParameterKind::named(""), None);
 }

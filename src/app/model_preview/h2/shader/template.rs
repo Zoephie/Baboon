@@ -82,8 +82,11 @@ pub(in crate::app) enum RegisterBank {
 }
 
 impl RegisterBank {
+    /// The bank the option `name` names, as `read_enum_option` gives it: the
+    /// name the editors show, which drops the stored name's `[0,15]` as a
+    /// range, so `Vn`.
     pub(in crate::app) fn named(name: &str) -> Self {
-        if name == "Vn [0,15]" { Self::Vn } else { Self::Cn }
+        if name == "Vn" { Self::Vn } else { Self::Cn }
     }
 }
 
