@@ -91,13 +91,10 @@ fn the_welcome_start_column_lists_the_openers_then_the_editing_kits() {
     });
     h.app.refresh_editing_kit_validation();
     h.idle(2);
-    let at = |text: &str| {
-        h.painted
-            .iter()
-            .position(|painted| painted == text)
-            .unwrap_or_else(|| panic!("{text:?} is not painted: {:?}", h.painted))
-    };
-    let order = [
+    // Each row is looked for after the one before: the menu bar paints its
+    // own "Editing Kits" ahead of the welcome card.
+    let mut after = 0;
+    for text in [
         "Start",
         "Open a tags folder…",
         "Open a single tag…",
@@ -106,9 +103,12 @@ fn the_welcome_start_column_lists_the_openers_then_the_editing_kits() {
         "Editing Kits",
         "Welcome Start Kit",
         "Recent",
-    ]
-    .map(at);
-    assert!(order.is_sorted(), "the welcome screen painted its rows out of order: {order:?}");
+    ] {
+        let found = h.painted[after..].iter().position(|painted| painted == text).unwrap_or_else(|| {
+            panic!("{text:?} is not painted after {:?}: {:?}", h.painted.get(after.wrapping_sub(1)), h.painted)
+        });
+        after += found + 1;
+    }
 }
 
 #[test]
