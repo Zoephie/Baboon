@@ -23,7 +23,7 @@ use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use blam_tags::iostore::static_mesh::StaticMesh;
+use blam_tags::iostore::asset::static_mesh::StaticMesh;
 
 use super::level::WorldMatrix;
 
@@ -294,7 +294,7 @@ pub(in crate::app) fn write_build_script(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blam_tags::iostore::static_mesh::StaticVertex;
+    use blam_tags::iostore::asset::static_mesh::StaticVertex;
 
     /// A count past the file's 32-bit field is refused rather than truncated.
     #[test]

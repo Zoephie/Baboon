@@ -614,9 +614,9 @@ fn editing_kit_menu_filters_invalid_built_ins_without_reordering_valid_ones() {
     std::fs::create_dir_all(h4.join("tags")).unwrap();
     std::fs::create_dir_all(&invalid).unwrap();
     let paths = HashMap::from([
-        ("halo2_mcc".to_owned(), h2),
-        ("halo4_mcc".to_owned(), h4),
-        ("halo3_mcc".to_owned(), invalid),
+        (GameId::Halo2, h2),
+        (GameId::Halo4, h4),
+        (GameId::Halo3, invalid),
     ]);
 
     let validation = EditingKitValidationCache::new(&paths, &[]);
@@ -658,7 +658,7 @@ fn shared_menu_entries_put_custom_profiles_first_in_creation_order() {
             data_folder: None,
         },
     ];
-    let paths = HashMap::from([("halo2_mcc".to_owned(), h2)]);
+    let paths = HashMap::from([(GameId::Halo2, h2)]);
     let validation = EditingKitValidationCache::new(&paths, &profiles);
     let entries = visible_editing_kit_menu_entries(&profiles, &validation);
 

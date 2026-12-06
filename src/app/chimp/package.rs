@@ -911,7 +911,7 @@ pub(super) fn load_chimp_usmap(path: Option<&Path>) -> Result<Usmap, String> {
         .map_err(|error| format!("Could not parse USMAP {}: {error:#}", path.display()))?;
     // A dumped mapping can never hold the editor-plugin classes the cook
     // shipped exports of; the bundled one gets them in `Usmap::meteorite`.
-    blam_tags::iostore::usmap::register_editor_plugin_classes(&mut usmap);
+    blam_tags::iostore::object::usmap::register_editor_plugin_classes(&mut usmap);
     Ok(usmap)
 }
 

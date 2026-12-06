@@ -2757,7 +2757,7 @@ mod tests {
             RefactorSnapshot {
                 root: &kit.root.clone(),
                 names: &kit.source().names,
-                game: GameId::from_id(kit.game),
+                game: Some(kit.game_id()),
                 all_entries: entries.into(),
                 reverse_dependencies: Some(index),
             },

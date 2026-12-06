@@ -1123,7 +1123,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                     h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
                 let staged = dialog.copy.staged.as_mut().unwrap();
                 for _ in 0..2 {
-                    let via = vec!["halo2_mcc".to_owned()];
+                    let via = vec![GameId::Halo2];
                     staged.routed.push(crate::app::import::Routed { output: None, via });
                 }
             },
@@ -1221,7 +1221,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             |h| {
                 // A configured kit of the same game that isn't open.
                 h.app.model.prefs.editing_kit_paths.insert(
-                    fixture::GAME.to_owned(),
+                    GameId::from_id(fixture::GAME).unwrap(),
                     std::env::temp_dir().join("baboon-smoke-other-kit"),
                 );
                 h.app.dialogs.open(crate::app::import::CopyToKitDialog {
@@ -1406,7 +1406,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                     kit: active_id(h),
                     review_only: false,
                     snapshot: CampaignProjectSnapshot {
-                        game: "haloce_evolved".to_owned(),
+                        game: GameId::CampaignEvolved,
                         source_path: PathBuf::new(),
                         selected_identity: None,
                         tabs: Vec::new(),

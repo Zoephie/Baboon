@@ -1651,17 +1651,17 @@ fn write_chimp_mesh(
             ChimpMeshFormat::Jms => chimp_skeletal_mesh_to_jms(&mesh, &materials)
                 .write(&mut writer, 8213)
                 .map_err(|error| error.to_string())?,
-            ChimpMeshFormat::Psk => blam_tags::iostore::actorx::write_skeletal_mesh(
+            ChimpMeshFormat::Psk => blam_tags::iostore::asset::actorx::write_skeletal_mesh(
                 &mesh,
                 &materials,
-                blam_tags::iostore::actorx::ActorXFormat::Psk,
+                blam_tags::iostore::asset::actorx::ActorXFormat::Psk,
                 &mut writer,
             )
             .map_err(|error| error.to_string())?,
-            ChimpMeshFormat::Pskx => blam_tags::iostore::actorx::write_skeletal_mesh(
+            ChimpMeshFormat::Pskx => blam_tags::iostore::asset::actorx::write_skeletal_mesh(
                 &mesh,
                 &materials,
-                blam_tags::iostore::actorx::ActorXFormat::Pskx,
+                blam_tags::iostore::asset::actorx::ActorXFormat::Pskx,
                 &mut writer,
             )
             .map_err(|error| error.to_string())?,
@@ -1670,17 +1670,17 @@ fn write_chimp_mesh(
             ChimpMeshFormat::Jms => chimp_static_mesh_to_jms(&mesh, &materials)
                 .write(&mut writer, 8213)
                 .map_err(|error| error.to_string())?,
-            ChimpMeshFormat::Psk => blam_tags::iostore::actorx::write_static_mesh(
+            ChimpMeshFormat::Psk => blam_tags::iostore::asset::actorx::write_static_mesh(
                 &mesh,
                 &materials,
-                blam_tags::iostore::actorx::ActorXFormat::Psk,
+                blam_tags::iostore::asset::actorx::ActorXFormat::Psk,
                 &mut writer,
             )
             .map_err(|error| error.to_string())?,
-            ChimpMeshFormat::Pskx => blam_tags::iostore::actorx::write_static_mesh(
+            ChimpMeshFormat::Pskx => blam_tags::iostore::asset::actorx::write_static_mesh(
                 &mesh,
                 &materials,
-                blam_tags::iostore::actorx::ActorXFormat::Pskx,
+                blam_tags::iostore::asset::actorx::ActorXFormat::Pskx,
                 &mut writer,
             )
             .map_err(|error| error.to_string())?,
@@ -1743,7 +1743,7 @@ pub(in crate::app) fn chimp_skeletal_mesh_to_jms(
     mesh: &SkeletalMesh,
     material_names: &[String],
 ) -> blam_tags::jms::JmsFile {
-    blam_tags::iostore::actorx::skeletal_mesh_to_jms(mesh, material_names)
+    blam_tags::iostore::asset::actorx::skeletal_mesh_to_jms(mesh, material_names)
 }
 
 /// Canonical Unreal static-mesh to JMS conversion shared by Chimp's direct
@@ -1752,7 +1752,7 @@ pub(in crate::app) fn chimp_static_mesh_to_jms(
     mesh: &StaticMesh,
     material_names: &[String],
 ) -> blam_tags::jms::JmsFile {
-    blam_tags::iostore::actorx::static_mesh_to_jms(mesh, material_names)
+    blam_tags::iostore::asset::actorx::static_mesh_to_jms(mesh, material_names)
 }
 
 pub(super) fn chimp_mesh_export_menu(
@@ -2680,13 +2680,13 @@ mod tests {
         let bulk = archive
             .read_bulk_for(chunk, 0)
             .expect("Nanite static mesh has readable bulk data");
-        let resources = blam_tags::iostore::nanite::NaniteResources::parse(
+        let resources = blam_tags::iostore::asset::nanite::NaniteResources::parse(
             &document.original,
             document.header.summary.header_size as usize,
         )
         .expect("static mesh has Nanite resources");
         let nanite =
-            blam_tags::iostore::nanite::decode_nanite(&document.original, &bulk, &resources);
+            blam_tags::iostore::asset::nanite::decode_nanite(&document.original, &bulk, &resources);
         let converted = StaticMesh::from_nanite(&nanite);
         let preview = pane
             .mesh_preview

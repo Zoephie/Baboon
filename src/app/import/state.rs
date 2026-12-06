@@ -26,7 +26,7 @@ pub(in crate::app) enum ImportMode {
     /// converted before they can land. `draft` is the analyzed conversion once
     /// one exists; `None` means it has not been run, or cannot be.
     Convert {
-        source_game: String,
+        source_game: GameId,
         draft: Option<Box<TagConversionDraft>>,
     },
 }
@@ -81,7 +81,7 @@ pub(in crate::app) struct ImportTagDialog {
     /// Every profile that defines this group, with how the imported tag's own
     /// layout fits it. Evidence rather than a decision: it seeds `mode` and
     /// lets the user correct the guess when the file is unusual.
-    pub(in crate::app) profile_verdicts: Vec<(String, ProfileFit)>,
+    pub(in crate::app) profile_verdicts: Vec<(GameId, ProfileFit)>,
     pub(in crate::app) error: Option<String>,
 }
 

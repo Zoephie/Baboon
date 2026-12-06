@@ -12,11 +12,11 @@ use super::packages::{
 };
 use crate::app::chimp::material_import_names;
 use blam_tags::TagFile;
-use blam_tags::iostore::skeletal_mesh::SkeletalMesh;
-use blam_tags::iostore::static_mesh::StaticMesh;
-use blam_tags::iostore::unversioned::{MeshRef, MeshSyncRegions, Permutation, Region};
-use blam_tags::iostore::usmap::Usmap;
-use blam_tags::iostore::zen::FZenPackageHeader;
+use blam_tags::iostore::asset::skeletal_mesh::SkeletalMesh;
+use blam_tags::iostore::asset::static_mesh::StaticMesh;
+use blam_tags::iostore::object::unversioned::{MeshRef, MeshSyncRegions, Permutation, Region};
+use blam_tags::iostore::object::usmap::Usmap;
+use blam_tags::iostore::package::zen::FZenPackageHeader;
 use blam_tags::jms::{UeMeshPart, UeStaticPart, UeWorldPart};
 use std::sync::Arc;
 use std::fmt::Write as _;
@@ -447,7 +447,7 @@ pub(super) type StaticPart = (
     std::sync::Arc<StaticMesh>,
     String,
     Vec<String>,
-    blam_tags::iostore::unversioned::MeshTransform,
+    blam_tags::iostore::object::unversioned::MeshTransform,
     Option<[f32; 3]>,
 );
 

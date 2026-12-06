@@ -1055,6 +1055,72 @@ fn halo_3s_self_shadow_reads_its_own_normals_after_another_gen3_preview() {
     );
 }
 
+/// WP16-a-S7-01, with `BLAM_TEST_H3EK`: with camo on, turning bloom on only
+/// adds light. The Phantom's gravity lift runs at rest, its particles between
+/// the eye and the hull from below, and camo is one sorted transparent at
+/// the object's origin, so they draw after it: the old `blend_func(ZERO,
+/// ZERO)` pass under the bloom erased them, and the object's own light under
+/// the camo with them, only when bloom was on. The bloom is built once, after
+/// everything, from a source the light camo lets through from the backdrop
+/// is taken out of: over the light theme's bright backdrop it adds no more
+/// than over the dark one.
+#[test]
+fn halo_3_camo_with_bloom_only_adds_light() {
+    let Some(halo3) = super::kit::kit_source(GameId::Halo3) else {
+        return;
+    };
+    let phantom = Shot {
+        model: "objects\\vehicles\\phantom\\phantom".to_owned(),
+        shaders: true,
+        lights: true,
+        yaw: 0.6,
+        pitch: -0.35,
+        kind: Some("vehicle".to_owned()),
+    };
+    let camo = |light_theme: bool, bloom: bool| ShotOptions {
+        camo: true,
+        grid: true,
+        time: 3.0,
+        light_theme,
+        bloom,
+        ..ShotOptions::new(GameId::Halo3)
+    };
+    let gl = Arc::new(headless_gl());
+    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
+    let mut take = |options: &ShotOptions| render(&gl, &mut renderer, &halo3, &phantom, options).pixels;
+    let (plain, bloomed) = (take(&camo(false, false)), take(&camo(false, true)));
+    let (light_plain, light_bloomed) = (take(&camo(true, false)), take(&camo(true, true)));
+    assert!(
+        drawn_pixels(&plain, shot_background(&camo(false, false))) > 10_000,
+        "the camo Phantom drew"
+    );
+    // Without this, a bloom that never built would pass as well.
+    assert!(changed_pixels(&plain, &bloomed) > 1_000, "bloom changed nothing under camo");
+    let darker = |before: &[u8], after: &[u8]| {
+        before
+            .chunks(4)
+            .zip(after.chunks(4))
+            .filter(|(before, after)| (0..3).any(|channel| after[channel].saturating_add(4) < before[channel]))
+            .count()
+    };
+    let darkened = darker(&plain, &bloomed);
+    assert!(darkened < 200, "bloom darkened {darkened} pixels of the camo Phantom");
+    // The light the bloom adds, summed: the backdrop seen through the camo
+    // is not in its source, so a brighter backdrop adds none.
+    let added = |before: &[u8], after: &[u8]| -> u64 {
+        before
+            .chunks(4)
+            .zip(after.chunks(4))
+            .flat_map(|(before, after)| (0..3).map(move |channel| u64::from(after[channel].saturating_sub(before[channel]))))
+            .sum()
+    };
+    let (dark_added, light_added) = (added(&plain, &bloomed), added(&light_plain, &light_bloomed));
+    assert!(
+        light_added <= dark_added + dark_added / 20 + 1_000,
+        "the light backdrop bloomed through the camo: {light_added} added over it, {dark_added} over the dark one"
+    );
+}
+
 /// `game`'s decorator sets `swaying` (in the wind) and `still`, drawn with
 /// Game Shaders at 0 and 2.5 seconds from `pitch`: both draw each time, the
 /// swaying set moves more than `min_moved` pixels, and the still set none.

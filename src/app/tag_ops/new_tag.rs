@@ -855,7 +855,7 @@ impl NewTagDialog {
     /// Load the groups the selected game's schemas define, keeping the
     /// selection in range and clearing what depended on the old list.
     fn load_groups(&mut self) {
-        match load_new_tag_groups(self.game.as_str()) {
+        match load_new_tag_groups(self.game) {
             Ok(groups) if groups.is_empty() => {
                 self.groups = groups;
                 self.selected_group = 0;
@@ -1291,7 +1291,7 @@ mod tests {
     /// and the creation path disagree about what is creatable.
     #[test]
     fn every_offered_campaign_evolved_group_has_a_schema() {
-        let groups = load_new_tag_groups("haloce_evolved").expect("the CE group table loads");
+        let groups = load_new_tag_groups(GameId::CampaignEvolved).expect("the CE group table loads");
         assert!(
             groups.len() > 100,
             "expected the full CE group table, got {}",
@@ -1559,7 +1559,7 @@ mod tests {
                 &output,
                 Some(game),
                 Some(&crate::core::bundled::locate_definitions_root()),
-                load_new_tag_groups(game.as_str())
+                load_new_tag_groups(game)
                     .unwrap()
                     .iter()
                     .find(|candidate| candidate.name == group)
@@ -1628,7 +1628,7 @@ mod tests {
         }
         assert_eq!(
             crate::app::mods::review::wrapper_origin_for(&copy.location),
-            Some(blam_tags::iostore::writer::WrapperOrigin::Copy),
+            Some(blam_tags::iostore::container::writer::WrapperOrigin::Copy),
             "the copy keeps its bindings"
         );
         assert!(app.model.kits[0].parsed_tags[&selected].dirty.is_set(), "nothing is written yet");

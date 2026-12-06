@@ -352,16 +352,16 @@ pub fn delete_entry_index_row(game: &str, root: &Path, key: &str) -> Result<bool
 /// is a file open and pragmas on the thread that draws.
 pub(crate) enum IndexRowWrite {
     /// [`upsert_entry_index_row`].
-    Upsert { game: String, root: PathBuf, entry: TagEntry },
+    Upsert { game: GameId, root: PathBuf, entry: TagEntry },
     /// [`delete_entry_index_row`].
-    Delete { game: String, root: PathBuf, key: String },
+    Delete { game: GameId, root: PathBuf, key: String },
 }
 
 impl IndexRowWrite {
     fn run(self) -> Result<bool> {
         match self {
-            IndexRowWrite::Upsert { game, root, entry } => upsert_entry_index_row(&game, &root, &entry),
-            IndexRowWrite::Delete { game, root, key } => delete_entry_index_row(&game, &root, &key),
+            IndexRowWrite::Upsert { game, root, entry } => upsert_entry_index_row(game.as_str(), &root, &entry),
+            IndexRowWrite::Delete { game, root, key } => delete_entry_index_row(game.as_str(), &root, &key),
         }
     }
 }
@@ -2408,10 +2408,12 @@ mod tests {
             loose_file_entry(&root, &path, &names).unwrap().expect("a tag")
         };
         let (first, second) = (entry("objects/first.render_model"), entry("objects/second.render_model"));
-        let game = "test-queued-row-writes";
+        // Any game: the rows are keyed by this test's own temporary root too.
+        let game_id = crate::core::game::GameId::Halo5;
+        let game = game_id.as_str();
         save_entry_index(game, &root, std::slice::from_ref(&first)).unwrap();
-        let upsert = |entry: &TagEntry| IndexRowWrite::Upsert { game: game.to_owned(), root: root.clone(), entry: entry.clone() };
-        let delete = |entry: &TagEntry| IndexRowWrite::Delete { game: game.to_owned(), root: root.clone(), key: entry.key.clone() };
+        let upsert = |entry: &TagEntry| IndexRowWrite::Upsert { game: game_id, root: root.clone(), entry: entry.clone() };
+        let delete = |entry: &TagEntry| IndexRowWrite::Delete { game: game_id, root: root.clone(), key: entry.key.clone() };
         let keys = || {
             let mut keys: Vec<_> = load_entry_index(game, &root).unwrap_or_default().into_iter().map(|entry| entry.key).collect();
             keys.sort();

@@ -68,7 +68,7 @@ pub(in crate::app) struct TutorialCatalog {
 impl TutorialCatalog {
     pub(in crate::app) fn entries_for<'a>(
         &'a self,
-        game: &'a str,
+        game: GameId,
         category: TutorialCategory,
     ) -> impl Iterator<Item = &'a TutorialEntry> {
         self.tutorials
@@ -79,7 +79,9 @@ impl TutorialCatalog {
 
 #[derive(Deserialize)]
 pub(in crate::app) struct TutorialEntry {
-    pub(in crate::app) game: String,
+    /// Read from its id; an id this build does not know fails the catalog,
+    /// naming it.
+    pub(in crate::app) game: GameId,
     pub(in crate::app) category: TutorialCategory,
     pub(in crate::app) kind: TutorialKind,
     pub(in crate::app) title: String,
@@ -138,10 +140,10 @@ fn validate_tutorial_catalog(catalog: &TutorialCatalog) -> Result<(), String> {
     for (index, tutorial) in catalog.tutorials.iter().enumerate() {
         if !EDITING_KIT_SHORTCUTS
             .iter()
-            .any(|shortcut| shortcut.game.as_str() == tutorial.game)
+            .any(|shortcut| shortcut.game == tutorial.game)
         {
             return Err(format!(
-                "tutorial {index} uses unknown game id {:?}",
+                "tutorial {index} uses {}, which has no editing kit",
                 tutorial.game
             ));
         }
@@ -329,6 +331,9 @@ mod tests {
             "\"title\": \"Tutorial\", \"title_url\": \"http://example.com\"",
         );
         assert!(parse_tutorial_catalog(&unknown_game).is_err());
+        // A game Baboon knows but has no editing kit for is refused too.
+        let kitless_game = VALID_CATALOG.replace("haloce_evolved", "halo5_guardians");
+        assert!(parse_tutorial_catalog(&kitless_game).is_err());
         assert!(parse_tutorial_catalog(&unknown_category).is_err());
         assert!(parse_tutorial_catalog(&insecure_title_link).is_err());
         assert!(parse_tutorial_catalog("{ not json }").is_err());

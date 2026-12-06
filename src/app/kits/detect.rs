@@ -8,12 +8,12 @@ const CAMPAIGN_EVOLVED_INSTALL_FOLDER: &str = "Halo Campaign Evolved";
 /// Missing installs are retained during migration; validation is a separate concern.
 pub(in crate::app) fn add_standard_editing_kit_profiles(
     profiles: &mut Vec<CustomEditingKitProfile>,
-    paths: &HashMap<String, PathBuf>,
+    paths: &HashMap<GameId, PathBuf>,
 ) -> usize {
     let mut added = 0;
     for (index, shortcut) in EDITING_KIT_SHORTCUTS.into_iter().enumerate() {
         let Some(path) = paths
-            .get(shortcut.game.as_str())
+            .get(&shortcut.game)
             .filter(|path| !path.as_os_str().is_empty())
         else {
             continue;
@@ -60,35 +60,35 @@ pub(in crate::app) fn add_standard_editing_kit_profiles(
     added
 }
 
-pub(in crate::app) fn detect_editing_kit_paths() -> HashMap<String, PathBuf> {
+pub(in crate::app) fn detect_editing_kit_paths() -> HashMap<GameId, PathBuf> {
     detect_editing_kit_paths_in_common_roots(steam_common_roots())
 }
 
 pub(in crate::app) fn detect_editing_kit_paths_in_common_roots<I>(
     common_roots: I,
-) -> HashMap<String, PathBuf>
+) -> HashMap<GameId, PathBuf>
 where
     I: IntoIterator<Item = PathBuf>,
 {
     let mut detected = HashMap::new();
     for common_root in common_roots {
         let campaign_evolved = common_root.join(CAMPAIGN_EVOLVED_INSTALL_FOLDER);
-        if !detected.contains_key(GameId::CampaignEvolved.as_str())
+        if !detected.contains_key(&GameId::CampaignEvolved)
             && crate::core::source::find_paks_dir(&campaign_evolved).is_some()
         {
-            detected.insert(GameId::CampaignEvolved.as_str().to_owned(), campaign_evolved);
+            detected.insert(GameId::CampaignEvolved, campaign_evolved);
         }
 
         for shortcut in EDITING_KIT_SHORTCUTS {
             if shortcut.game.is_campaign_evolved() {
                 continue;
             }
-            if detected.contains_key(shortcut.game.as_str()) {
+            if detected.contains_key(&shortcut.game) {
                 continue;
             }
             let candidate = common_root.join(shortcut.label());
             if candidate.is_dir() && candidate.join("tags").is_dir() {
-                detected.insert(shortcut.game.as_str().to_owned(), candidate);
+                detected.insert(shortcut.game, candidate);
             }
         }
     }
@@ -102,12 +102,12 @@ where
 /// session map, which is empty after load, so the page showed nothing even
 /// when kits had just been found.
 pub(in crate::app) fn fill_blank_editing_kit_inputs(
-    inputs: &mut HashMap<String, String>,
+    inputs: &mut HashMap<GameId, String>,
     prefs: &GuiPrefs,
 ) -> usize {
     let mut filled = 0;
     for (game, root) in crate::app::kits::configured_kit_roots(prefs) {
-        if !EDITING_KIT_SHORTCUTS.iter().any(|shortcut| shortcut.game.as_str() == game) {
+        if !EDITING_KIT_SHORTCUTS.iter().any(|shortcut| shortcut.game == game) {
             continue;
         }
         let input = inputs.entry(game).or_default();
@@ -230,7 +230,7 @@ mod tests {
             } else {
                 common.join(shortcut.label())
             };
-            assert_eq!(detected.get(shortcut.game.as_str()), Some(&expected));
+            assert_eq!(detected.get(&shortcut.game), Some(&expected));
         }
         let _ = std::fs::remove_dir_all(common);
     }
@@ -242,7 +242,7 @@ mod tests {
 
         let detected = detect_editing_kit_paths_in_common_roots(vec![common.clone()]);
 
-        assert!(!detected.contains_key("haloce_evolved"));
+        assert!(!detected.contains_key(&GameId::CampaignEvolved));
         let _ = std::fs::remove_dir_all(common);
     }
 
@@ -254,8 +254,8 @@ mod tests {
 
         let detected = detect_editing_kit_paths_in_common_roots(vec![common.clone()]);
 
-        assert!(!detected.contains_key("halo3_mcc"));
-        assert_eq!(detected.get("halo4_mcc"), Some(&common.join("H4EK")));
+        assert!(!detected.contains_key(&GameId::Halo3));
+        assert_eq!(detected.get(&GameId::Halo4), Some(&common.join("H4EK")));
         let _ = std::fs::remove_dir_all(common);
     }
 
@@ -280,15 +280,15 @@ mod tests {
             profile("h4", "halo4_mcc", "C:/Steam/H4EK"),
         ];
         let mut inputs = HashMap::from([
-            ("halo3_mcc".to_owned(), "C:/Custom/H3EK".to_owned()),
-            ("halo4_mcc".to_owned(), String::new()),
+            (GameId::Halo3, "C:/Custom/H3EK".to_owned()),
+            (GameId::Halo4, String::new()),
         ]);
 
         let filled = fill_blank_editing_kit_inputs(&mut inputs, &prefs);
 
         assert_eq!(filled, 1);
-        assert_eq!(inputs["halo3_mcc"], "C:/Custom/H3EK", "typed text is kept");
-        assert_eq!(inputs["halo4_mcc"], PathBuf::from("C:/Steam/H4EK").display().to_string());
+        assert_eq!(inputs[&GameId::Halo3], "C:/Custom/H3EK", "typed text is kept");
+        assert_eq!(inputs[&GameId::Halo4], PathBuf::from("C:/Steam/H4EK").display().to_string());
     }
 
     #[test]

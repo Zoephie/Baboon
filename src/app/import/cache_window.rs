@@ -810,8 +810,8 @@ mod tests {
 
         let mut done = dialog(Some(FolderConversionReport {
             source_root: PathBuf::from(r"objects\weapons\rifle"),
-            source_game: "haloreach_mcc".to_owned(),
-            target_game: "haloreach_mcc".to_owned(),
+            source_game: GameId::HaloReach,
+            target_game: GameId::HaloReach,
             destination_root: PathBuf::from("D:/HREK/tags"),
             files: vec![FolderConversionFileResult {
                 source: "objects/weapons/rifle/assault_rifle.weapon".to_owned(),

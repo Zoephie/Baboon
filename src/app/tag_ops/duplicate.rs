@@ -1183,14 +1183,14 @@ fn run_container_duplicate(
         .ok_or_else(|| InPlaceWriteFailure::unwritten("Container provenance is stale"))?;
     let backup = create_duplicate_backup(&target.utoc_path).map_err(InPlaceWriteFailure::unwritten)?;
     let archive = target.archive.clone();
-    let request = blam_tags::iostore::writer::InPlaceTagDuplicate {
+    let request = blam_tags::iostore::container::writer::InPlaceTagDuplicate {
         source_uasset: wrapper,
         tag_bytes: &body_bytes,
         destination_package_path: &input.paths.package,
         destination_uasset_path: &input.paths.uasset,
         destination_ubulk_path: &input.paths.ubulk,
     };
-    if let Err(error) = blam_tags::iostore::writer::duplicate_tag_in_place_with(
+    if let Err(error) = blam_tags::iostore::container::writer::duplicate_tag_in_place_with(
         &archive,
         &target.utoc_path,
         &request,
@@ -1291,7 +1291,7 @@ mod tests {
         const UBULK: &str = "Meteorite/Content/Tags/objects/copy-biped.ubulk";
         let dir = crate::core::test_kits::unique_temp_dir("duplicate-ledger");
         let utoc = dir.join("mod.utoc");
-        blam_tags::iostore::writer::write_package_mod_container(&[], &utoc).expect("an empty container");
+        blam_tags::iostore::container::writer::write_package_mod_container(&[], &utoc).expect("an empty container");
         let archive = Arc::new(blam_tags::iostore::IoStoreArchive::open(&utoc).expect("it opens"));
 
         let mut app = crate::app::loose_fixture::app();

@@ -365,8 +365,8 @@ fn available_definition_games_uncached() -> Vec<GameId> {
     games
 }
 
-pub(in crate::app) fn load_new_tag_groups(game: &str) -> Result<Vec<NewTagGroup>, String> {
-    let game_dir = locate_definitions_root().join(game);
+pub(in crate::app) fn load_new_tag_groups(game: GameId) -> Result<Vec<NewTagGroup>, String> {
+    let game_dir = locate_definitions_root().join(game.as_str());
     if !game_dir.parent().is_some_and(|root| root.is_dir()) {
         return Err(definitions_missing_message(&locate_definitions_root()));
     }
@@ -1490,7 +1490,7 @@ mod tests {
     /// scenario_hs_source_file, after the game that defines them that way.
     #[test]
     fn new_tags_take_their_games_own_extension() {
-        let groups = load_new_tag_groups(GameId::Halo4.as_str()).expect("halo4 groups");
+        let groups = load_new_tag_groups(GameId::Halo4).expect("halo4 groups");
         let extension = |fourcc: &[u8; 4]| {
             let tag = u32::from_be_bytes(*fourcc);
             groups

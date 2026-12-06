@@ -183,7 +183,7 @@ fn ce_extract_writes_a_valid_wav() {
     use crate::app::export::sound_extract::{ExtractItem, ExtractRequest, ExtractSource};
     use crate::core::source::ce_audio::{CeSoundMedia, resolve_sound_binding};
     use crate::core::source::{ContainerPackageIndex, MountedContainer, container_package_name};
-    use blam_tags::iostore::{IoStoreArchive, usmap::Usmap};
+    use blam_tags::iostore::{IoStoreArchive, object::usmap::Usmap};
     use std::path::PathBuf;
     use std::sync::Arc;
 

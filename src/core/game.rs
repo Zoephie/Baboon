@@ -35,6 +35,11 @@ pub(crate) trait GameFacts: Copy {
     /// themselves and take no option to change it (checked in IDA for the
     /// Halo 3 and Reach `tool.exe`).
     fn tools_take_folder_arguments(self) -> bool;
+    /// Which engine family the game's tags are of, for how near two games
+    /// are when Port Tags converts between them: Halo CE, Halo 2, the Halo 3
+    /// engines, then Reach and the engines built on it. `None` for a game
+    /// outside that line (Campaign Evolved, Halo 5).
+    fn engine_family(self) -> Option<u8>;
 }
 
 impl GameFacts for GameId {
@@ -126,6 +131,16 @@ impl GameFacts for GameId {
 
     fn tools_take_folder_arguments(self) -> bool {
         self.is_classic()
+    }
+
+    fn engine_family(self) -> Option<u8> {
+        match self {
+            GameId::HaloCe => Some(0),
+            GameId::Halo2 => Some(1),
+            GameId::Halo3 | GameId::Halo3Odst => Some(2),
+            GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp => Some(3),
+            GameId::CampaignEvolved | GameId::Halo5 => None,
+        }
     }
 }
 

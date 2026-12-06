@@ -10,10 +10,10 @@ use super::meshes::{
 };
 use super::packages::CevMount;
 use blam_tags::TagFile;
-use blam_tags::iostore::skeletal_mesh::SkeletalMesh;
-use blam_tags::iostore::unversioned::{PropValue, PropertyBlock};
-use blam_tags::iostore::usmap::Usmap;
-use blam_tags::iostore::zen::FZenPackageHeader;
+use blam_tags::iostore::asset::skeletal_mesh::SkeletalMesh;
+use blam_tags::iostore::object::unversioned::{PropValue, PropertyBlock};
+use blam_tags::iostore::object::usmap::Usmap;
+use blam_tags::iostore::package::zen::FZenPackageHeader;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -130,8 +130,8 @@ fn cev_decode_metahuman_table(
     let shdr =
         FZenPackageHeader::from_ce_bytes(&sbytes[..])
             .map_err(|error| format!("{struct_basename}: {error}"))?;
-    let sctx = blam_tags::iostore::unversioned::ExportContext::new(&[]);
-    let props = blam_tags::iostore::unversioned::read_userdefined_struct_layout(
+    let sctx = blam_tags::iostore::object::unversioned::ExportContext::new(&[]);
+    let props = blam_tags::iostore::object::unversioned::read_userdefined_struct_layout(
         cev_export0_bytes(&sbytes, &shdr).ok_or_else(|| no_export(struct_basename))?,
         shdr.name_map.names(),
         &usmap,
@@ -147,7 +147,7 @@ fn cev_decode_metahuman_table(
     let dhdr =
         FZenPackageHeader::from_ce_bytes(&dbytes[..])
             .map_err(|error| format!("{table_basename}: {error}"))?;
-    blam_tags::iostore::unversioned::read_datatable(
+    blam_tags::iostore::object::unversioned::read_datatable(
         cev_export0_bytes(&dbytes, &dhdr).ok_or_else(|| no_export(table_basename))?,
         dhdr.name_map.names(),
         &usmap,
@@ -161,7 +161,7 @@ fn cev_decode_metahuman_table(
 }
 
 /// A non-empty soft-object path as `(package, asset)`.
-fn cev_soft(sp: &blam_tags::iostore::unversioned::SoftObjectPath) -> Option<(String, String)> {
+fn cev_soft(sp: &blam_tags::iostore::object::unversioned::SoftObjectPath) -> Option<(String, String)> {
     (!sp.is_empty()).then(|| {
         (
             sp.package.as_str().to_string(),
@@ -449,7 +449,7 @@ pub(super) fn cev_add_metahuman_head(
                         mesh.clone(),
                         head_node.to_string(),
                         mats.clone(),
-                        blam_tags::iostore::unversioned::MeshTransform::default(),
+                        blam_tags::iostore::object::unversioned::MeshTransform::default(),
                         head_anchor,
                     ));
                 }

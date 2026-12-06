@@ -28,9 +28,9 @@ use std::sync::atomic::AtomicU64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) struct StageKey {
     pub(in crate::app) kit: KitId,
-    pub(in crate::app) target_game: String,
+    pub(in crate::app) target_game: GameId,
     pub(in crate::app) input: String,
-    pub(in crate::app) source_game: String,
+    pub(in crate::app) source_game: GameId,
     /// The source's files as they were resolved (`source_stamp`): a tag
     /// saved in the source since makes a new conversion.
     pub(in crate::app) stamp: u64,
@@ -41,9 +41,9 @@ impl Default for StageKey {
     fn default() -> Self {
         Self {
             kit: KitId(0),
-            target_game: String::new(),
+            target_game: GameId::Halo3,
             input: String::new(),
-            source_game: String::new(),
+            source_game: GameId::Halo3,
             stamp: 0,
         }
     }
@@ -154,14 +154,17 @@ pub(in crate::app) struct Routed {
     /// The converted copy in the staging folder.
     pub(in crate::app) output: Option<PathBuf>,
     /// The games it passed through, in order, not counting either end.
-    pub(in crate::app) via: Vec<String>,
+    pub(in crate::app) via: Vec<GameId>,
 }
 
 impl Routed {
     fn of(file: &FolderConversionFileResult) -> Option<Self> {
         (file.route.len() > 2).then(|| Self {
             output: file.output.clone(),
-            via: file.route[1..file.route.len() - 1].to_vec(),
+            via: file.route[1..file.route.len() - 1]
+                .iter()
+                .filter_map(|game| GameId::from_id(game))
+                .collect(),
         })
     }
 }
@@ -214,27 +217,16 @@ pub(in crate::app) enum EngineGap {
     Unsupported,
 }
 
-/// The engine family a game belongs to, in the order they descend.
-fn engine_family(game: &str) -> Option<u8> {
-    match game {
-        "haloce_mcc" => Some(0),
-        "halo2_mcc" => Some(1),
-        "halo3_mcc" | "halo3odst_mcc" => Some(2),
-        "haloreach_mcc" | "halo4_mcc" | "halo2amp_mcc" => Some(3),
-        _ => None,
-    }
-}
-
 /// How far apart `source` and `target` are. Campaign Evolved, which only
 /// converts with Reach, counts as a major difference.
-pub(in crate::app) fn engine_gap(source: &str, target: &str) -> EngineGap {
+pub(in crate::app) fn engine_gap(source: GameId, target: GameId) -> EngineGap {
     if source == target {
         return EngineGap::Same;
     }
-    if !conversion_pair_supported(source, target) {
+    if !conversion_pair_supported(source.as_str(), target.as_str()) {
         return EngineGap::Unsupported;
     }
-    match (engine_family(source), engine_family(target)) {
+    match (source.engine_family(), target.engine_family()) {
         (Some(a), Some(b)) => match a.abs_diff(b) {
             0 => EngineGap::Close,
             1 => EngineGap::Major,
@@ -381,15 +373,15 @@ impl TagImportDialog {
 
     /// Whether Baboon converts the source's game into the kit's.
     pub(in crate::app) fn conversion_supported(&self) -> bool {
-        conversion_pair_supported(&self.source_game, &self.target_game)
+        conversion_pair_supported(self.source_game.as_str(), self.target_game.as_str())
     }
 
     pub(in crate::app) fn stage_key(&self) -> StageKey {
         StageKey {
             kit: self.kit,
-            target_game: self.target_game.clone(),
+            target_game: self.target_game,
             input: self.resolved_input.clone(),
-            source_game: self.source_game.clone(),
+            source_game: self.source_game,
             stamp: self.facts.as_ref().map_or(0, |facts| facts.stamp),
         }
     }
@@ -553,8 +545,7 @@ impl Baboon {
         };
         let key = dialog.stage_key();
         let layout = facts.layout.clone();
-        let source_game = dialog.source_game.clone();
-        let target_game = dialog.target_game.clone();
+        let (source_game, target_game) = (dialog.source_game, dialog.target_game);
         let templates_root = dialog.target_tags_root.clone();
         let definitions_root = locate_definitions_root();
         // The window's own kit, which needn't be the one focused.
@@ -568,7 +559,7 @@ impl Baboon {
             .prefs
             .editing_kit_paths
             .iter()
-            .map(|(game, root)| (game.clone(), import_tags_root(root)))
+            .map(|(game, root)| (game.as_str().to_owned(), import_tags_root(root)))
             .collect();
         let cancel = Arc::new(AtomicBool::new(false));
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
@@ -630,14 +621,14 @@ impl Baboon {
             dir: staged.dir.clone(),
             source_root: staged.source_root.clone(),
             kit_root: dialog.target_tags_root.clone(),
-            source_game: dialog.source_game.clone(),
-            target_game: dialog.target_game.clone(),
+            source_game: dialog.source_game,
+            target_game: dialog.target_game,
             kit_roots: self
                 .model
                 .prefs
                 .editing_kit_paths
                 .iter()
-                .map(|(game, root)| (game.clone(), import_tags_root(root)))
+                .map(|(game, root)| (game.as_str().to_owned(), import_tags_root(root)))
                 .collect(),
             names: self
                 .model
@@ -726,8 +717,8 @@ impl Baboon {
 struct StageJob {
     key: StageKey,
     layout: crate::core::kit_import::SourceLayout,
-    source_game: String,
-    target_game: String,
+    source_game: GameId,
+    target_game: GameId,
     templates_root: PathBuf,
     kit_roots: HashMap<String, PathBuf>,
     names: TagNameIndex,
@@ -769,7 +760,7 @@ fn stage_conversion_job(job: StageJob) -> Result<Staged, String> {
         &FolderConversionJob {
             source: TagSource::LooseFolder {
                 root: plan.source_root,
-                game: GameId::from_id(&job.source_game),
+                game: Some(job.source_game),
                 definitions_root,
             },
             names: job.names,
@@ -829,8 +820,8 @@ fn stage_conversion_job(job: StageJob) -> Result<Staged, String> {
 /// landing in the reference's group.
 pub(in crate::app) struct SourceCandidates {
     root: PathBuf,
-    source_game: String,
-    target_game: String,
+    source_game: GameId,
+    target_game: GameId,
     definitions_root: PathBuf,
     /// The source game's group names, loaded on first use: built on the UI
     /// thread, asked on a worker.
@@ -840,7 +831,7 @@ pub(in crate::app) struct SourceCandidates {
 }
 
 impl SourceCandidates {
-    pub(in crate::app) fn new(root: PathBuf, source_game: String, target_game: String) -> Self {
+    pub(in crate::app) fn new(root: PathBuf, source_game: GameId, target_game: GameId) -> Self {
         Self {
             root,
             source_game,
@@ -855,8 +846,7 @@ impl SourceCandidates {
     pub(in crate::app) fn source_names(&self) -> Option<&TagNameIndex> {
         self.source_names
             .get_or_init(|| {
-                GameId::from_id(&self.source_game)
-                    .and_then(|game| TagNameIndex::load_game(&self.definitions_root, game).ok())
+                TagNameIndex::load_game(&self.definitions_root, self.source_game).ok()
             })
             .as_ref()
     }
@@ -872,8 +862,8 @@ impl SourceCandidates {
             .and_then(|_| {
                 blam_tags::convert::converted_group(
                     extension,
-                    &self.source_game,
-                    &self.target_game,
+                    self.source_game.as_str(),
+                    self.target_game.as_str(),
                     &self.definitions_root,
                 )
                 .ok()
@@ -919,8 +909,8 @@ struct IncludeJob {
     dir: Arc<StagingFolder>,
     source_root: PathBuf,
     kit_root: PathBuf,
-    source_game: String,
-    target_game: String,
+    source_game: GameId,
+    target_game: GameId,
     kit_roots: HashMap<String, PathBuf>,
     names: TagNameIndex,
     tx: std::sync::mpsc::Sender<WorkerMessage>,
@@ -935,12 +925,12 @@ fn referenced_from_source(job: &IncludeJob, staged_tags: &Path) -> Vec<String> {
     let definitions_root = locate_definitions_root();
     let staged_source = TagSource::LooseFolder {
         root: staged_tags.to_path_buf(),
-        game: GameId::from_id(&job.target_game),
+        game: Some(job.target_game),
         definitions_root: definitions_root.clone(),
     };
     let source = TagSource::LooseFolder {
         root: job.source_root.clone(),
-        game: GameId::from_id(&job.source_game),
+        game: Some(job.source_game),
         definitions_root,
     };
     let exists = |root: &Path, path: &str| root.join(tag_path::to_relative(path)).is_file();
@@ -948,8 +938,8 @@ fn referenced_from_source(job: &IncludeJob, staged_tags: &Path) -> Vec<String> {
     // named and read by the source game's own groups.
     let candidates = SourceCandidates::new(
         job.source_root.clone(),
-        job.source_game.clone(),
-        job.target_game.clone(),
+        job.source_game,
+        job.target_game,
     );
     let source_names = candidates.source_names().unwrap_or(&job.names);
     let references =
@@ -1042,7 +1032,7 @@ fn include_job(job: &IncludeJob) -> Result<Included, String> {
                 &FolderConversionJob {
                     source: TagSource::LooseFolder {
                         root: from.clone(),
-                        game: GameId::from_id(&job.source_game),
+                        game: Some(job.source_game),
                         definitions_root: locate_definitions_root(),
                     },
                     names: job.names.clone(),
@@ -1051,8 +1041,8 @@ fn include_job(job: &IncludeJob) -> Result<Included, String> {
                         destination_label: "tags".to_owned(),
                         destination_parent: job.dir.to_path_buf(),
                     },
-                    source_game: job.source_game.clone(),
-                    target_game: job.target_game.clone(),
+                    source_game: job.source_game,
+                    target_game: job.target_game,
                     target_tags_root: staged_tags.clone(),
                     templates_root: Some(job.kit_root.clone()),
                     kit_roots: job.kit_roots.clone(),
@@ -1118,17 +1108,17 @@ mod tests {
     #[test]
     fn engines_are_as_far_apart_as_their_families() {
         use super::{EngineGap::*, engine_gap};
-        assert_eq!(engine_gap("halo3_mcc", "halo3_mcc"), Same);
-        assert_eq!(engine_gap("halo3odst_mcc", "halo3_mcc"), Close);
-        assert_eq!(engine_gap("halo4_mcc", "haloreach_mcc"), Close);
-        assert_eq!(engine_gap("halo2amp_mcc", "halo4_mcc"), Close);
-        assert_eq!(engine_gap("halo2_mcc", "halo3_mcc"), Major);
-        assert_eq!(engine_gap("haloce_mcc", "halo2_mcc"), Major);
-        assert_eq!(engine_gap("halo3odst_mcc", "haloreach_mcc"), Major);
-        assert_eq!(engine_gap("haloreach_mcc", "haloce_evolved"), Major);
-        assert_eq!(engine_gap("halo2_mcc", "haloreach_mcc"), Far);
-        assert_eq!(engine_gap("haloce_mcc", "halo3_mcc"), Far);
-        assert_eq!(engine_gap("halo3_mcc", "haloce_evolved"), Unsupported);
+        assert_eq!(engine_gap(GameId::Halo3, GameId::Halo3), Same);
+        assert_eq!(engine_gap(GameId::Halo3Odst, GameId::Halo3), Close);
+        assert_eq!(engine_gap(GameId::Halo4, GameId::HaloReach), Close);
+        assert_eq!(engine_gap(GameId::Halo2Amp, GameId::Halo4), Close);
+        assert_eq!(engine_gap(GameId::Halo2, GameId::Halo3), Major);
+        assert_eq!(engine_gap(GameId::HaloCe, GameId::Halo2), Major);
+        assert_eq!(engine_gap(GameId::Halo3Odst, GameId::HaloReach), Major);
+        assert_eq!(engine_gap(GameId::HaloReach, GameId::CampaignEvolved), Major);
+        assert_eq!(engine_gap(GameId::Halo2, GameId::HaloReach), Far);
+        assert_eq!(engine_gap(GameId::HaloCe, GameId::Halo3), Far);
+        assert_eq!(engine_gap(GameId::Halo3, GameId::CampaignEvolved), Unsupported);
     }
 
     use super::*;
@@ -1146,8 +1136,8 @@ mod tests {
         fs::write(folder.join("rock.model_collision_geometry"), b"").unwrap();
         let candidates = SourceCandidates::new(
             root.clone(),
-            "haloce_mcc".to_owned(),
-            "halo3_mcc".to_owned(),
+            GameId::HaloCe,
+            GameId::Halo3,
         );
         let Some((target_group, target_name)) = blam_tags::convert::converted_group(
             "model_collision_geometry",
@@ -1187,7 +1177,7 @@ mod tests {
         app.model
             .prefs
             .editing_kit_paths
-            .insert(source.game.to_owned(), source.root.clone());
+            .insert(source.game_id(), source.root.clone());
         app.open_port_tags_dialog(None);
         app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
             source.path(picked).display().to_string();
@@ -1279,7 +1269,7 @@ mod tests {
         let mut other_kit = mine.clone();
         other_kit.kit = KitId(mine.kit.0 + 1000);
         let mut other_game = mine.clone();
-        other_game.target_game = "halo4_mcc".to_owned();
+        other_game.target_game = GameId::Halo4;
         for elsewhere in [other_kit, other_game] {
             app.dialogs.get_mut::<TagImportDialog>().unwrap().copy.staging = Some(mine.clone());
             let late = Staged::for_test(elsewhere.clone(), None, Vec::new(), Vec::new());
@@ -1430,7 +1420,7 @@ mod tests {
         app.handle_conversion_staged(key.clone(), Err("the converter broke".to_owned()));
         assert!(!dialog(&app).stage_wanted(), "not tried again for the same source");
         assert_eq!(dialog(&app).error.as_deref(), Some("the converter broke"));
-        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_game = "halo3odst_mcc".to_owned();
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_game = GameId::Halo3Odst;
         assert!(dialog(&app).stage_wanted(), "another game is tried");
 
         // Include These ran for the first source, then the window moved on
@@ -1536,7 +1526,7 @@ mod tests {
             complete_scan: true,
             chosen_kit_layout: None,
         });
-        app.model.prefs.editing_kit_paths.insert("halo3odst_mcc".to_owned(), odst.clone());
+        app.model.prefs.editing_kit_paths.insert(GameId::Halo3Odst, odst.clone());
         app.open_port_tags_dialog(None);
         app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
             odst.join(tag_path::to_relative(&folder)).display().to_string();
