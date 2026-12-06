@@ -187,7 +187,18 @@ pub struct ReviewedCatalog {
     unusable_schemas: Vec<UnusableSchema>,
     #[serde(default)]
     field_aliases: Vec<FieldAlias>,
+    /// The catalog's reviewed drops, read and matched by the engine so a
+    /// signed-off loss is recognised exactly as the converter recognises it.
+    /// Filled by [`ReviewedCatalog::parse`] from the same text.
+    #[serde(skip)]
+    accepted_drops: Option<blam_tags::convert::AcceptedDrops>,
 }
+
+/// The `rule` of a source-only field the catalog accepts as dropped (its
+/// `accepted_field_drops`, or `reference_drops` for a tag reference); the
+/// row's `detail` holds the rule's reason. The verdict stays `source_only`:
+/// the field is still lost, only reviewed.
+pub const ACCEPTED_DROP_RULE: &str = "catalog:accepted_drops";
 
 /// The scope lists have no default, as in the engine: a draft rule that
 /// leaves them out would otherwise read as "every game" here while the
@@ -269,7 +280,7 @@ impl ReviewedCatalog {
     /// so any JSON object that is not a catalog (`{}`, a `_meta.json`) fails
     /// on them rather than parsing as an empty one.
     fn parse(text: &str, origin: &str) -> Result<Self, String> {
-        let catalog: Self =
+        let mut catalog: Self =
             serde_json::from_str(text).map_err(|error| format!("{origin}: {error}"))?;
         if catalog.version != 1 {
             return Err(format!(
@@ -283,7 +294,16 @@ impl ReviewedCatalog {
                 catalog.coverage
             ));
         }
+        catalog.accepted_drops = Some(
+            blam_tags::convert::AcceptedDrops::parse(text).map_err(|error| format!("{origin}: {error}"))?,
+        );
         Ok(catalog)
+    }
+
+    /// Why dropping `source_path` (a field path from the tag root) from a
+    /// `group` tag going `source -> target` is a reviewed loss, if it is.
+    fn accepted_drop(&self, group: &str, source: &str, target: &str, source_path: &str) -> Option<&str> {
+        self.accepted_drops.as_ref()?.reason(group, source, target, source_path)
     }
 
     /// A catalog from a file, for reviewing edits before they reach the engine.
@@ -482,10 +502,23 @@ fn first_paths(comparison: &GroupComparison) -> Vec<String> {
     paths
 }
 
-/// Turn one group comparison into database rows.
-fn rows_for(
+/// A field's path from the tag root, as the catalog's `source_path` is
+/// written and the converter matches it: its struct's first path less the
+/// root struct's own name, then the field.
+fn field_path_from_root(struct_first_path: &str, field: &str) -> String {
+    match struct_first_path.split_once('/') {
+        Some((_, parent)) if !parent.is_empty() => format!("{parent}/{field}"),
+        _ => field.to_owned(),
+    }
+}
+
+/// Turn one group comparison into database rows. `accepted_drop` answers,
+/// for a source-only field's path from the root, the catalog's reason for
+/// accepting its loss.
+fn rows_for<'c>(
     comparison: &GroupComparison,
     renames: &[Rename],
+    accepted_drop: impl Fn(&str) -> Option<&'c str>,
 ) -> (Vec<StructRow>, Vec<FieldRow>) {
     let paths = first_paths(comparison);
     let mut structs = Vec::new();
@@ -538,6 +571,16 @@ fn rows_for(
                 verdict = CompatVerdict::RenamedProvable;
                 rule = "catalog:field_aliases";
             }
+            let accepted_reason = if verdict == CompatVerdict::SourceOnly {
+                row.source
+                    .as_ref()
+                    .and_then(|field| accepted_drop(&field_path_from_root(&paths[index], &field.clean_name)))
+            } else {
+                None
+            };
+            if accepted_reason.is_some() {
+                rule = ACCEPTED_DROP_RULE;
+            }
 
             let detail = match &row.verdict {
                 FieldVerdict::Renamed { alias } => format!("was `{alias}`"),
@@ -561,7 +604,7 @@ fn rows_for(
                     format!("holds up to {target_max} elements, was {source_max}")
                 }
                 FieldVerdict::Blocked(reason) => block_reason(reason),
-                _ => String::new(),
+                _ => accepted_reason.map(str::to_owned).unwrap_or_default(),
             };
             let detail = match &row.renamed_from {
                 Some(alias) if !matches!(row.verdict, FieldVerdict::Renamed { .. }) => {
@@ -768,7 +811,9 @@ pub fn analyze_pair(
         };
 
         let renames = catalog.renames(&group, source_game, target_game);
-        let (structs, fields) = rows_for(&comparison, &renames);
+        let (structs, fields) = rows_for(&comparison, &renames, |path| {
+            catalog.accepted_drop(&group, source_game, target_game, path)
+        });
 
         let size_diff_structs = structs
             .iter()
@@ -1130,9 +1175,10 @@ pub fn write_csv(reports: &[PairReport], output: &Path) -> Result<(), String> {
 
 /// Candidate `accepted_field_drops` entries for the reviewer.
 ///
-/// Every field a conversion would silently drop, in the shape
-/// `conversion_mappings.json` expects, so the review that unblocks a
-/// fail-closed group is an edit rather than a transcription exercise.
+/// Every field a conversion would silently drop and the catalog does not
+/// already accept, in the shape `conversion_mappings.json` expects, so the
+/// review that unblocks a fail-closed group is an edit rather than a
+/// transcription exercise.
 ///
 /// A group named that matches nothing, or only groups that are blocked, is
 /// an error: an empty list would read as "nothing to review".
@@ -1152,27 +1198,23 @@ pub fn suggest_drops(reports: &[PairReport], group_filter: Option<&str>) -> Resu
             matched = true;
             // The converter reads `source_path` as a field path from the tag
             // root and matches it by ancestry, so a bare field name covers
-            // nothing below the root. Each drop is written as the full path of
-            // its struct (its first path, less the root struct's own name)
-            // plus the field, and keyed by that path so same-named fields of
-            // different structs stay apart.
+            // nothing below the root. Each drop is written as its path from
+            // the root and keyed by it, so same-named fields of different
+            // structs stay apart. A drop the catalog already accepts is not
+            // suggested again.
             let struct_paths: BTreeMap<&str, &str> = group
                 .structs
                 .iter()
-                .map(|row| {
-                    let relative = row.first_path.split_once('/').map_or("", |(_, rest)| rest);
-                    (row.struct_key.as_str(), relative)
-                })
+                .map(|row| (row.struct_key.as_str(), row.first_path.as_str()))
                 .collect();
             let paths: BTreeMap<String, (&str, &str)> = group
                 .fields
                 .iter()
-                .filter(|row| row.verdict == CompatVerdict::SourceOnly)
+                .filter(|row| row.verdict == CompatVerdict::SourceOnly && row.rule != ACCEPTED_DROP_RULE)
                 .filter_map(|row| {
                     let field = row.source_name.as_deref()?;
-                    let parent = struct_paths.get(row.struct_key.as_str()).copied().unwrap_or("");
-                    let path = if parent.is_empty() { field.to_owned() } else { format!("{parent}/{field}") };
-                    Some((path, (field, row.struct_key.as_str())))
+                    let first_path = struct_paths.get(row.struct_key.as_str()).copied().unwrap_or("");
+                    Some((field_path_from_root(first_path, field), (field, row.struct_key.as_str())))
                 })
                 .collect();
             for (path, (field, structure)) in paths {
@@ -1680,43 +1722,111 @@ mod tests {
     }
 
     /// `--suggest-drops` has to emit something a reviewer can paste, for the group
-    /// whose review actually blocks the import.
+    /// whose review actually blocks the import, and must not re-suggest a drop
+    /// the catalog already accepts.
     #[test]
     fn suggested_drops_name_the_animation_graph_losses() {
-        let reports = reach_to_ce();
-        let suggestion = suggest_drops(reports, Some("model_animation_graph")).expect("jmad is compared");
-        assert!(suggest_drops(reports, Some("no_such_group")).is_err(), "a misspelt group is an error");
-        let parsed: serde_json::Value =
-            serde_json::from_str(&suggestion).expect("the suggestion is valid JSON");
-        let entries = parsed["accepted_field_drops"]
-            .as_array()
-            .expect("an accepted_field_drops array");
+        let suggested_paths = |reports: &[PairReport]| -> Vec<String> {
+            let suggestion = suggest_drops(reports, Some("model_animation_graph")).expect("jmad is compared");
+            let parsed: serde_json::Value =
+                serde_json::from_str(&suggestion).expect("the suggestion is valid JSON");
+            let entries = parsed["accepted_field_drops"]
+                .as_array()
+                .expect("an accepted_field_drops array");
+            for entry in entries {
+                assert_eq!(entry["group"], "model_animation_graph");
+                assert!(
+                    entry["reason"].as_str().is_some_and(|r| r.contains("REVIEW")),
+                    "a suggestion is a prompt to review, not a decision",
+                );
+            }
+            entries
+                .iter()
+                .filter_map(|entry| entry["source_path"].as_str().map(str::to_owned))
+                .collect()
+        };
+        assert!(suggest_drops(reach_to_ce(), Some("no_such_group")).is_err(), "a misspelt group is an error");
 
-        assert!(!entries.is_empty(), "jmad has losses to catalogue");
-        let paths: Vec<&str> = entries
-            .iter()
-            .filter_map(|entry| entry["source_path"].as_str())
-            .collect();
-        // Full paths from the root, which is what the converter's matcher
-        // reads; a bare name would cover nothing below the root.
+        // The catalog accepts both node-flag drops, so they are not suggested.
+        let paths = suggested_paths(reach_to_ce());
         assert!(
-            paths.contains(&"definitions/skeleton nodes/node joint flags"),
+            !paths.iter().any(|path| path.ends_with("/node joint flags") || path.ends_with("/additional flags")),
+            "an accepted drop is not suggested again: {paths:?}"
+        );
+
+        // The same losses with the catalog's acceptance taken away are
+        // suggested, by full path from the root, which is what the
+        // converter's matcher reads; a bare name would cover nothing below
+        // the root.
+        let mut unreviewed = analyze_reach_to_ce();
+        for group in &mut unreviewed[0].groups {
+            for row in &mut group.fields {
+                if row.rule == ACCEPTED_DROP_RULE {
+                    row.rule = "schema";
+                }
+            }
+        }
+        let paths = suggested_paths(&unreviewed);
+        assert!(
+            paths.iter().any(|path| path == "definitions/skeleton nodes/node joint flags"),
             "the node joint flags drop should be suggested by full path: {paths:?}"
         );
         assert!(
             paths.iter().any(|path| path.ends_with("/additional flags")),
             "additional flags should be suggested by full path: {paths:?}"
         );
+    }
 
-        for entry in entries {
-            assert_eq!(entry["group"], "model_animation_graph");
-            assert!(
-                entry["reason"]
-                    .as_str()
-                    .is_some_and(|r| r.contains("REVIEW")),
-                "a suggestion is a prompt to review, not a decision",
-            );
-        }
+    /// A drop the catalog accepts is tagged with the catalog rule and its
+    /// reason in the database, and keeps its `source_only` verdict: the
+    /// field is still lost, only reviewed. An unreviewed loss keeps `schema`.
+    #[test]
+    fn an_accepted_drop_is_tagged_with_the_catalogs_rule_and_reason() {
+        let reports = reach_to_ce();
+        let jmad = reports[0]
+            .groups
+            .iter()
+            .find(|group| group.group == "model_animation_graph")
+            .expect("jmad is compared");
+        let joint_flags = jmad
+            .fields
+            .iter()
+            .find(|row| row.source_name.as_deref() == Some("node joint flags"))
+            .expect("Reach's node joint flags row");
+        assert_eq!(joint_flags.verdict, CompatVerdict::SourceOnly);
+        assert_eq!(joint_flags.rule, ACCEPTED_DROP_RULE);
+        let catalog = catalog();
+        let reason = catalog
+            .accepted_drop(
+                "model_animation_graph",
+                "haloreach_mcc",
+                "haloce_evolved",
+                "definitions/skeleton nodes/node joint flags",
+            )
+            .expect("the catalog accepts the drop");
+        assert_eq!(joint_flags.detail, reason);
+
+        // A catalog that accepts nothing tags nothing.
+        let header = r#"{"version": 1, "coverage": "all_supported_groups"}"#;
+        let bare = ReviewedCatalog::parse(header, "test").expect("the bare catalog parses");
+        assert_eq!(
+            bare.accepted_drop(
+                "model_animation_graph",
+                "haloreach_mcc",
+                "haloce_evolved",
+                "definitions/skeleton nodes/node joint flags",
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_field_path_from_the_root_drops_the_root_structs_name() {
+        assert_eq!(field_path_from_root("model_animation_graph", "a"), "a");
+        assert_eq!(
+            field_path_from_root("model_animation_graph/definitions/skeleton nodes", "node joint flags"),
+            "definitions/skeleton nodes/node joint flags"
+        );
     }
 
     /// The CSV is the deliverable a reader opens outside the app, so it has to be

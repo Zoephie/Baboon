@@ -24,8 +24,19 @@ pub(crate) struct PreviewNodeTransform {
 
 impl PreviewNodeTransform {
     pub(super) fn from_node_transform(transform: &NodeTransform) -> Self {
+        // The engine decodes rotations exactly as the game does, and the game
+        // has no zero-to-identity rule: its normalize multiplies by
+        // 1/sqrt(dot(q, q)) unguarded, so a corrupt key can come out NaN. The
+        // preview must still draw, so a non-finite rotation stands as identity
+        // here, where every decoded pose enters the preview.
+        let rotation = transform.rotation.normalized().to_array();
+        let rotation = if rotation.iter().all(|value| value.is_finite()) {
+            rotation
+        } else {
+            RealQuaternion::IDENTITY.to_array()
+        };
         Self {
-            rotation: transform.rotation.normalized().to_array(),
+            rotation,
             translation: [
                 transform.translation.x,
                 transform.translation.y,
@@ -245,5 +256,26 @@ pub(super) fn quat(values: [f32; 4]) -> RealQuaternion {
         j: values[1],
         k: values[2],
         w: values[3],
+    }
+}
+
+#[cfg(test)]
+mod non_finite_rotation_tests {
+    use super::PreviewNodeTransform;
+    use blam_tags::NodeTransform;
+    use blam_tags::math::RealQuaternion;
+
+    /// A NaN rotation from the decoder draws as identity rather than
+    /// poisoning the node's matrix; a finite one passes through normalized.
+    #[test]
+    fn a_nan_rotation_enters_the_preview_as_identity() {
+        let mut transform = NodeTransform::IDENTITY;
+        transform.rotation = RealQuaternion { i: f32::NAN, j: 0.0, k: 0.0, w: f32::NAN };
+        let preview = PreviewNodeTransform::from_node_transform(&transform);
+        assert_eq!(preview.rotation, RealQuaternion::IDENTITY.to_array());
+
+        transform.rotation = RealQuaternion { i: 0.0, j: 0.0, k: 0.0, w: 2.0 };
+        let preview = PreviewNodeTransform::from_node_transform(&transform);
+        assert_eq!(preview.rotation, [0.0, 0.0, 0.0, 1.0], "a finite rotation is only normalized");
     }
 }

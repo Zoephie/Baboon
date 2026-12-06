@@ -649,8 +649,8 @@ fn shader_range_checkbox_preserves_authored_curves_and_periodic_parameters() {
         for step in 0..=100 {
             let x = step as f32 / 100.0;
             assert!(
-                (ranged.function().evaluate_shape(x, 0.0)
-                    - original.function().evaluate_shape(x, 0.0))
+                (ranged.function().evaluate_legacy(x, 0.0)
+                    - original.function().evaluate_legacy(x, 0.0))
                 .abs()
                     < 0.000001
             );

@@ -895,7 +895,6 @@ mod tests {
             index_start,
             index_count: 3,
             part_type: GeometryPartType::OpaqueNonShadowing,
-            transparent_sorting_index: -1,
             sort_position: None,
         };
         let mesh = RenderMesh {
@@ -909,13 +908,7 @@ mod tests {
             parts: vec![part(0), part(3)],
             subparts: Vec::new(),
             rigid_node_index: None,
-            water_data: None,
-            prt_vertex_type: Default::default(),
-            has_prt_vertex_stream: false,
-            prt_ambient_stream: Vec::new(),
-            has_vertex_color: false,
             use_region_index_for_sorting: false,
-            has_lightmap_uvs: false,
         };
         let mut preview = empty_preview();
 
@@ -969,7 +962,6 @@ mod tests {
             index_start,
             index_count: 3,
             part_type: GeometryPartType::Transparent,
-            transparent_sorting_index: if sort_position.is_some() { 0 } else { -1 },
             sort_position,
         };
         let mesh = |by_region| {
@@ -1029,7 +1021,6 @@ mod tests {
             index_start: 0,
             index_count: 3,
             part_type,
-            transparent_sorting_index: -1,
             sort_position: None,
         };
         let material = |shader: &str| RenderModelPreviewMaterial {

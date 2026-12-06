@@ -172,7 +172,7 @@ fn function_segment_points(
         (0..=64)
             .map(|sample| {
                 let x = egui::lerp(left..=right, sample as f32 / 64.0);
-                let y = editor.function().evaluate_shape(x, graph as f32);
+                let y = editor.function().evaluate_legacy(x, graph as f32);
                 to_screen((
                     x,
                     if editor.is_clamped() {
@@ -276,7 +276,7 @@ fn function_pointer_action(
     }
     let (graph, distance) = (0..editor.graph_count())
         .map(|graph| {
-            let y = editor.function().evaluate_shape(x, graph as f32);
+            let y = editor.function().evaluate_legacy(x, graph as f32);
             (graph, to_screen((x, y)).distance(pos))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))?;
@@ -307,7 +307,7 @@ pub(in crate::app) fn function_graph_preview_button(
     for graph in 0..if function.is_ranged() { 2 } else { 1 } {
         let samples = (0..=64).map(|step| {
             let x = step as f32 / 64.0;
-            let y = function.evaluate_shape(x, graph as f32).clamp(0.0, 1.0);
+            let y = function.evaluate_legacy(x, graph as f32).clamp(0.0, 1.0);
             egui::pos2(
                 egui::lerp(plot.left()..=plot.right(), x),
                 egui::lerp(plot.bottom()..=plot.top(), y),
@@ -902,7 +902,7 @@ fn paint_graph(ui: &Ui, rect: egui::Rect, editor: &TagFunctionEditor, space: Gra
         let samples = (0..=128)
             .map(|i| {
                 let x = i as f32 / 128.0;
-                let y = function.evaluate_shape(x, range);
+                let y = function.evaluate_legacy(x, range);
                 to_screen((
                     x,
                     if editor.is_clamped() {
@@ -1252,7 +1252,7 @@ fn build_function_output_preview_mesh(
                 // Match Guerilla: preview the curve's intensity before the
                 // scalar output Min/Max mapping, retaining the function's own
                 // amplitude bounds and the blend between ranged curves.
-                Color32::from_gray(float_channel_to_u8(function.evaluate_shape(input, range).clamp(0.0, 1.0)))
+                Color32::from_gray(float_channel_to_u8(function.evaluate_legacy(input, range).clamp(0.0, 1.0)))
             } else {
                 let color = function.evaluate_color(input, range);
                 Color32::from_rgb(
@@ -2675,7 +2675,7 @@ pub(super) mod tests {
         // The new curve rises from (0, 0) to (1, 1): near its top end, but
         // clear of the end point, so the press adds a point below the top.
         let x = 0.95;
-        let start = graph_screen((x, editor.function().evaluate_shape(x, 0.0)));
+        let start = graph_screen((x, editor.function().evaluate_legacy(x, 0.0)));
         let end = egui::pos2(start.x, to_y);
         let shift = egui::Modifiers::SHIFT;
         let button = |pos, pressed| egui::Event::PointerButton {
