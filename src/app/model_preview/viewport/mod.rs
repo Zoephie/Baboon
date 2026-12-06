@@ -127,155 +127,12 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
         draw_bounding_sphere(&painter, &camera, sphere.about_root(root.as_ref()));
     }
 
+    let view = OverlayView { painter: &painter, response: &response, camera: &camera, rows: skinning_rows };
     if state.show_armature || state.pose.on {
-        let positions = armature_node_positions(data, state);
-        let projected = positions
-            .iter()
-            .map(|&position| {
-                let projected = camera.project(position);
-                projected.in_front.then_some(projected.pos)
-            })
-            .collect::<Vec<_>>();
-        let hover_pos = response
-            .hovered()
-            .then(|| ui.input(|i| i.pointer.hover_pos()))
-            .flatten();
-        let mut hovered: Option<(usize, egui::Pos2, f32)> = None;
-        // Posing with the Armature toggle off, the joints are hidden but the
-        // selected joint's gizmo stays, and a press can still take a joint.
-        let joints_shown = state.show_armature;
-        if joints_shown {
-            for (index, node) in data.preview.nodes.iter().enumerate() {
-                let Some(&Some(joint)) = projected.get(index) else {
-                    continue;
-                };
-                // The bone only where its parent projects; the joint is drawn
-                // and hovered whatever its parent, as a press can still take it.
-                if let Some(&Some(parent)) = usize::try_from(node.parent)
-                    .ok()
-                    .and_then(|parent| projected.get(parent))
-                {
-                    painter.line_segment(
-                        [parent, joint],
-                        Stroke::new(3.5_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 180)),
-                    );
-                    painter.line_segment([parent, joint], Stroke::new(1.5_f32, ARMATURE_COLOR));
-                }
-                // Posing, joints are bigger targets, the ones selected marked,
-                // the active one, which carries the gizmo, larger.
-                let picked = state.pose.on && state.pose.is_selected(index);
-                let active = state.pose.on && state.pose.selected == Some(index);
-                if state.pose.on && state.pose.pins.contains_key(&index) {
-                    painter.circle_stroke(joint, 7.0, Stroke::new(2.0_f32, PIN_COLOR));
-                }
-                let radius = if active { 5.5 } else if state.pose.on { 4.0 } else { 2.5 };
-                painter.circle_filled(joint, radius, if picked { ARMATURE_COLOR } else { Color32::WHITE });
-                painter.circle_stroke(joint, radius, Stroke::new(1.0_f32, Color32::BLACK));
-                if let Some(distance) = hover_pos.map(|pos| screen_edge_length(pos, joint))
-                    && distance <= 6.0
-                    && hovered.is_none_or(|(_, _, closest)| distance < closest)
-                {
-                    hovered = Some((index, joint, distance));
-                }
-            }
-        }
-        // The selected joint's move gizmo, but while it twists.
-        let twisting = state.pose.dragging.is_some_and(|drag| drag.twist);
-        // A move under way keeps to the axes it began with; otherwise the
-        // gizmo runs along the active joint's axes as they now are.
-        let drawn_axes = match state.pose.dragging {
-            Some(drag) if drag.lock.is_some() => drag.axes,
-            _ => state.pose.selected.map_or(super::pose::GLOBAL_AXES, |joint| gizmo_axes(data, state, joint)),
-        };
-        if state.pose.on
-            && !twisting
-            && let Some(gizmo) = state
-                .pose
-                .selected
-                .and_then(|joint| positions.get(joint))
-                .and_then(|&joint| pose_gizmo::PoseGizmo::at(&camera, joint, &drawn_axes))
-        {
-            match state.pose.gizmo {
-                super::pose::GizmoMode::Move => {
-                    let lit = match state.pose.dragging {
-                        Some(drag) => drag.lock,
-                        None => hover_pos.and_then(|pos| gizmo.hit(pos)),
-                    };
-                    gizmo.draw(&painter, lit);
-                }
-                super::pose::GizmoMode::Rotate => {
-                    if let Some(rings) = state
-                        .pose
-                        .selected
-                        .and_then(|joint| positions.get(joint))
-                        .and_then(|&joint| pose_gizmo::PoseRings::at(&camera, joint, &drawn_axes))
-                    {
-                        let lit = match state.pose.dragging {
-                            Some(drag) => drag.ring.map(|ring| ring.axis),
-                            None => hover_pos.and_then(|pos| rings.hit(pos)).map(|hit| hit.axis),
-                        };
-                        rings.draw(&painter, lit);
-                    }
-                }
-                super::pose::GizmoMode::Scale => {
-                    if let Some(joint) = state.pose.selected
-                        && let Some(circle) = positions.get(joint).and_then(|&at| pose_gizmo::PoseScale::at(&camera, at))
-                    {
-                        let lit = match state.pose.dragging {
-                            Some(drag) => drag.scale.is_some(),
-                            None => hover_pos.is_some_and(|pos| circle.hit(pos)),
-                        };
-                        circle.draw(&painter, lit, state.pose.scale_of(joint));
-                    }
-                }
-            }
-        }
-        // The joint under the pointer names itself, but while a joint is
-        // posed or the camera moves.
-        if let Some((index, position, _)) = hovered
-            && state.pose.dragging.is_none()
-            && !camera_settling
-            && let Some(node) = data.preview.nodes.get(index)
-        {
-            draw_preview_hover_label(
-                &painter,
-                position + Vec2::new(7.0, -7.0),
-                &node.name,
-                ARMATURE_COLOR,
-            );
-        }
+        draw_armature_and_gizmo(ui, &view, data, state, camera_settling);
     }
-
     if state.show_markers {
-        let hover_pos = if response.hovered() {
-            ui.input(|i| i.pointer.hover_pos())
-        } else {
-            None
-        };
-        let marker_filter = state.marker_filter.trim();
-        for marker in &data.preview.markers {
-            // Name filter (case-insensitive substring; empty = show all),
-            // without lowercasing every name every frame.
-            if !crate::app::browser::contains_ignore_ascii_case(&marker.name, marker_filter) {
-                continue;
-            }
-            let (position, axes) = animated_marker_transform(marker, skinning_rows);
-            let projected = camera.project(position);
-            if !projected.in_front {
-                continue;
-            }
-            let axis_deltas = marker_axis_screen_deltas(&camera, axes);
-            let dimmed = !marker_shown(marker, &state.region_selections);
-            draw_marker_axes(&painter, projected.pos, axis_deltas, dimmed);
-            if hover_pos.is_some_and(|pos| marker_axes_hovered(pos, projected.pos, axis_deltas)) {
-                draw_preview_hover_label(
-                    &painter,
-                    projected.pos + Vec2::new(7.0, -7.0),
-                    &marker.name,
-                    MARKER_TOOLTIP_COLOR,
-                );
-            }
-        }
+        draw_markers(ui, &view, data, state);
     }
     // A frame whose drawing crashed is not kept, so the camera stays off: a
     // snapshot would only run the crashing paint again, three times over.
@@ -287,6 +144,177 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     // After the helpers kept for a snapshot: a snapshot leaves it out.
     if let Some(face) = &inspected {
         inspect::draw_inspected(ui, &painter, data, face, rect);
+    }
+}
+
+/// What the viewport's overlays draw over and read the pointer from: its
+/// painter and response, and the frame's camera and skinning rows.
+struct OverlayView<'a> {
+    painter: &'a egui::Painter,
+    response: &'a egui::Response,
+    camera: &'a PreviewCamera,
+    rows: Option<&'a [[f32; 4]]>,
+}
+
+/// The armature (while shown) and, posing, the selected joint's gizmo, and
+/// the name of the joint under the pointer.
+fn draw_armature_and_gizmo(
+    ui: &Ui,
+    view: &OverlayView<'_>,
+    data: &ModelPreviewData,
+    state: &ModelPreviewState,
+    camera_settling: bool,
+) {
+    let positions = armature_node_positions(data, state);
+    let projected = positions
+        .iter()
+        .map(|&position| {
+            let projected = view.camera.project(position);
+            projected.in_front.then_some(projected.pos)
+        })
+        .collect::<Vec<_>>();
+    let hover_pos = view
+        .response
+        .hovered()
+        .then(|| ui.input(|i| i.pointer.hover_pos()))
+        .flatten();
+    let mut hovered: Option<(usize, egui::Pos2, f32)> = None;
+    // Posing with the Armature toggle off, the joints are hidden but the
+    // selected joint's gizmo stays, and a press can still take a joint.
+    let joints_shown = state.show_armature;
+    if joints_shown {
+        for (index, node) in data.preview.nodes.iter().enumerate() {
+            let Some(&Some(joint)) = projected.get(index) else {
+                continue;
+            };
+            // The bone only where its parent projects; the joint is drawn
+            // and hovered whatever its parent, as a press can still take it.
+            if let Some(&Some(parent)) = usize::try_from(node.parent)
+                .ok()
+                .and_then(|parent| projected.get(parent))
+            {
+                view.painter.line_segment(
+                    [parent, joint],
+                    Stroke::new(3.5_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 180)),
+                );
+                view.painter.line_segment([parent, joint], Stroke::new(1.5_f32, ARMATURE_COLOR));
+            }
+            // Posing, joints are bigger targets, the ones selected marked,
+            // the active one, which carries the gizmo, larger.
+            let picked = state.pose.on && state.pose.is_selected(index);
+            let active = state.pose.on && state.pose.selected == Some(index);
+            if state.pose.on && state.pose.pins.contains_key(&index) {
+                view.painter.circle_stroke(joint, 7.0, Stroke::new(2.0_f32, PIN_COLOR));
+            }
+            let radius = if active { 5.5 } else if state.pose.on { 4.0 } else { 2.5 };
+            view.painter.circle_filled(joint, radius, if picked { ARMATURE_COLOR } else { Color32::WHITE });
+            view.painter.circle_stroke(joint, radius, Stroke::new(1.0_f32, Color32::BLACK));
+            if let Some(distance) = hover_pos.map(|pos| screen_edge_length(pos, joint))
+                && distance <= 6.0
+                && hovered.is_none_or(|(_, _, closest)| distance < closest)
+            {
+                hovered = Some((index, joint, distance));
+            }
+        }
+    }
+    // The selected joint's move gizmo, but while it twists.
+    let twisting = state.pose.dragging.is_some_and(|drag| drag.twist);
+    // A move under way keeps to the axes it began with; otherwise the
+    // gizmo runs along the active joint's axes as they now are.
+    let drawn_axes = match state.pose.dragging {
+        Some(drag) if drag.lock.is_some() => drag.axes,
+        _ => state.pose.selected.map_or(super::pose::GLOBAL_AXES, |joint| gizmo_axes(data, state, joint)),
+    };
+    if state.pose.on
+        && !twisting
+        && let Some(gizmo) = state
+            .pose
+            .selected
+            .and_then(|joint| positions.get(joint))
+            .and_then(|&joint| pose_gizmo::PoseGizmo::at(view.camera, joint, &drawn_axes))
+    {
+        match state.pose.gizmo {
+            super::pose::GizmoMode::Move => {
+                let lit = match state.pose.dragging {
+                    Some(drag) => drag.lock,
+                    None => hover_pos.and_then(|pos| gizmo.hit(pos)),
+                };
+                gizmo.draw(view.painter, lit);
+            }
+            super::pose::GizmoMode::Rotate => {
+                if let Some(rings) = state
+                    .pose
+                    .selected
+                    .and_then(|joint| positions.get(joint))
+                    .and_then(|&joint| pose_gizmo::PoseRings::at(view.camera, joint, &drawn_axes))
+                {
+                    let lit = match state.pose.dragging {
+                        Some(drag) => drag.ring.map(|ring| ring.axis),
+                        None => hover_pos.and_then(|pos| rings.hit(pos)).map(|hit| hit.axis),
+                    };
+                    rings.draw(view.painter, lit);
+                }
+            }
+            super::pose::GizmoMode::Scale => {
+                if let Some(joint) = state.pose.selected
+                    && let Some(circle) = positions.get(joint).and_then(|&at| pose_gizmo::PoseScale::at(view.camera, at))
+                {
+                    let lit = match state.pose.dragging {
+                        Some(drag) => drag.scale.is_some(),
+                        None => hover_pos.is_some_and(|pos| circle.hit(pos)),
+                    };
+                    circle.draw(view.painter, lit, state.pose.scale_of(joint));
+                }
+            }
+        }
+    }
+    // The joint under the pointer names itself, but while a joint is
+    // posed or the camera moves.
+    if let Some((index, position, _)) = hovered
+        && state.pose.dragging.is_none()
+        && !camera_settling
+        && let Some(node) = data.preview.nodes.get(index)
+    {
+        draw_preview_hover_label(
+            view.painter,
+            position + Vec2::new(7.0, -7.0),
+            &node.name,
+            ARMATURE_COLOR,
+        );
+    }
+}
+
+/// The markers the name filter keeps, where the pose puts them, dimmed when
+/// the selection doesn't show them, the one under the pointer named.
+fn draw_markers(ui: &Ui, view: &OverlayView<'_>, data: &ModelPreviewData, state: &ModelPreviewState) {
+    let hover_pos = if view.response.hovered() {
+        ui.input(|i| i.pointer.hover_pos())
+    } else {
+        None
+    };
+    let marker_filter = state.marker_filter.trim();
+    for marker in &data.preview.markers {
+        // Name filter (case-insensitive substring; empty = show all),
+        // without lowercasing every name every frame.
+        if !crate::app::browser::contains_ignore_ascii_case(&marker.name, marker_filter) {
+            continue;
+        }
+        let (position, axes) = animated_marker_transform(marker, view.rows);
+        let projected = view.camera.project(position);
+        if !projected.in_front {
+            continue;
+        }
+        let axis_deltas = marker_axis_screen_deltas(view.camera, axes);
+        let dimmed = !marker_shown(marker, &state.region_selections);
+        draw_marker_axes(view.painter, projected.pos, axis_deltas, dimmed);
+        if hover_pos.is_some_and(|pos| marker_axes_hovered(pos, projected.pos, axis_deltas)) {
+            draw_preview_hover_label(
+                view.painter,
+                projected.pos + Vec2::new(7.0, -7.0),
+                &marker.name,
+                MARKER_TOOLTIP_COLOR,
+            );
+        }
     }
 }
 
@@ -460,7 +488,21 @@ fn pose_drag(
     rect: egui::Rect,
     wheel: Option<f32>,
 ) -> bool {
-    use super::pose::{PoseDrag, RingGrab, ScaleGrab, chain_above, moved_with, hold_pins, reach, reach_held, resolve_limits, rotate, twist};
+    begin_pose_drag(ui, response, data, state, rect);
+    apply_pose_drag(ui, response, data, state, rect, wheel)
+}
+
+/// A pose drag's presses: a click selects (with Shift, adds or takes out),
+/// a double-click pins or selects below, and a drag's start takes the
+/// gizmo's handle under it, or the joint.
+fn begin_pose_drag(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    data: &ModelPreviewData,
+    state: &mut ModelPreviewState,
+    rect: egui::Rect,
+) {
+    use super::pose::{PoseDrag, RingGrab, ScaleGrab};
     let joint_at = |state: &ModelPreviewState, pointer: egui::Pos2| {
         let camera = PreviewCamera::new(data, state, rect);
         armature_node_positions(data, state)
@@ -588,6 +630,20 @@ fn pose_drag(
             }),
         };
     }
+}
+
+/// A pose drag under way, this pass: the held joint (and the selection with
+/// it) scaled, turned, twisted or moved, the pins held after. Whether one is
+/// under way.
+fn apply_pose_drag(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    data: &ModelPreviewData,
+    state: &mut ModelPreviewState,
+    rect: egui::Rect,
+    wheel: Option<f32>,
+) -> bool {
+    use super::pose::{chain_above, hold_pins, moved_with, reach, reach_held, resolve_limits, rotate, twist};
     if !response.dragged_by(egui::PointerButton::Primary) {
         state.pose.dragging = None;
         state.pose.scales_at_press.clear();
