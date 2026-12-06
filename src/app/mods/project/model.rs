@@ -260,7 +260,7 @@ impl Model {
                 key: crate::core::tag_key::new_tag_entry_key(&package),
                 display_path: format!("{}.{}", overlay.logical_path, extension),
                 group_tag: overlay.group_tag,
-                group_name: Some(group_name),
+                group_name: Some(crate::core::source::intern_group_name(&group_name)),
                 location: TagEntryLocation::NewContainer {
                     template,
                     package,

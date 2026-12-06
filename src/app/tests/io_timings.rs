@@ -187,7 +187,7 @@ fn io_timings_halo3() {
         key: root.join("levels/solo/100_citadel/scripts/perf_probe.hs_source_file").display().to_string(),
         display_path: script_rel.to_owned(),
         group_tag: u32::from_be_bytes(*b"hsc*"),
-        group_name: Some("hs_source_file".to_owned()),
+        group_name: Some("hs_source_file".into()),
         location: TagEntryLocation::LooseFile(root.join("levels/solo/100_citadel/scripts/perf_probe.hs_source_file")),
     };
     let script_key = script.key.clone();

@@ -1375,7 +1375,7 @@ mod tests {
         let tag = TagFile::new(crate::app::loose_fixture::definition("halo3_mcc", "bitmap")).unwrap();
         let entry = TagEntry {
             key: "bitmap_redecode_test".to_owned(), display_path: "ui/test.bitmap".to_owned(),
-            group_tag: u32::from_be_bytes(*b"bitm"), group_name: Some("bitmap".to_owned()),
+            group_tag: u32::from_be_bytes(*b"bitm"), group_name: Some("bitmap".into()),
             location: crate::core::source::TagEntryLocation::LooseFile(PathBuf::from("test.bitmap")),
         };
         let mut preview = BitmapPreviewState {
@@ -1433,7 +1433,7 @@ mod tests {
             Baboon::configure_context(&ctx);
             let entry = TagEntry {
                 key: "bitmap_header_test".to_owned(), display_path: "ui/test.bitmap".to_owned(),
-                group_tag: u32::from_be_bytes(*b"bitm"), group_name: Some("bitmap".to_owned()),
+                group_tag: u32::from_be_bytes(*b"bitm"), group_name: Some("bitmap".into()),
                 location: TagEntryLocation::LooseFile(PathBuf::from("ui/test.bitmap")),
             };
             let mut actions = Vec::new();

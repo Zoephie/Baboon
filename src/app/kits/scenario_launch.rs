@@ -468,7 +468,7 @@ mod tests {
             key: path.display().to_string(),
             display_path: "levels/test/my map/my map.scenario".to_owned(),
             group_tag: SCENARIO_GROUP_TAG,
-            group_name: Some("scenario".to_owned()),
+            group_name: Some("scenario".into()),
             location: TagEntryLocation::LooseFile(path),
         }
     }

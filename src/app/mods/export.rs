@@ -914,7 +914,7 @@ mod tests {
             key: "ublock:mymod_P:Tags/objects/copy-biped.ubulk".to_owned(),
             display_path: "objects/copy.biped".to_owned(),
             group_tag: parse_group_tag("bipd").unwrap(),
-            group_name: Some("biped".to_owned()),
+            group_name: Some("biped".into()),
             location: TagEntryLocation::Container {
                 container: 0,
                 rel_path: "Tags/objects/copy-biped.ubulk".to_owned(),

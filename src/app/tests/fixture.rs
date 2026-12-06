@@ -27,7 +27,7 @@ pub(in crate::app) fn synthetic_entries(
                     key: entry_key(&path),
                     display_path: path.clone(),
                     group_tag: u32::from_be_bytes(*b"bipd"),
-                    group_name: Some("biped".to_owned()),
+                    group_name: Some("biped".into()),
                     location: TagEntryLocation::LooseFile(tag_path::to_relative(&path)),
                 });
             }
@@ -48,7 +48,7 @@ pub(in crate::app) fn document_entry(display_path: &str, tag: &TagFile) -> TagEn
         display_path: display_path.to_owned(),
         group_tag: tag.header.group_tag,
         group_name: tag_path::split_extension(display_path)
-            .map(|(_, extension)| extension.to_owned()),
+            .map(|(_, extension)| crate::core::source::intern_group_name(extension)),
         location: TagEntryLocation::LooseFile(tag_path::to_relative(display_path)),
     }
 }

@@ -180,7 +180,7 @@ mod tests {
             // never produces.
             display_path: rel.replace('/', "\\"),
             group_tag: u32::from_be_bytes(*b"bitm"),
-            group_name: Some("bitmap".to_owned()),
+            group_name: Some("bitmap".into()),
             location: TagEntryLocation::LooseFile(tags.join(rel)),
         }
     }

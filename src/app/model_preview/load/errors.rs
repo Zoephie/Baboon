@@ -464,7 +464,7 @@ mod tests {
             // Spelled as real entries spell tag paths.
             display_path: crate::core::tag_path::relative_tag_path(Path::new(display_path)),
             group_tag: u32::from_be_bytes(*b"hlmt"),
-            group_name: Some("model".to_owned()),
+            group_name: Some("model".into()),
             location: TagEntryLocation::LooseFile(path),
         }
     }

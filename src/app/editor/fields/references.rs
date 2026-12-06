@@ -289,9 +289,7 @@ pub(super) fn bitmap_reference_hover_entry(
         key: file_entry_key(&path),
         display_path: format!("{rel_path}.bitmap"),
         group_tag,
-        group_name: names
-            .and_then(|names| names.name_for(group_tag))
-            .map(str::to_owned),
+        group_name: names.and_then(|names| crate::core::source::indexed_group_name(names, group_tag)),
         location: TagEntryLocation::LooseFile(path),
     })
 }
@@ -1141,7 +1139,7 @@ mod tests {
     fn the_pickers_matches_follow_an_entry_changed_in_place() {
         let entry = |path: &str| TagEntry {
             key: format!("ce:{path}"),
-            group_name: Some("weapon".to_owned()),
+            group_name: Some("weapon".into()),
             location: TagEntryLocation::LooseFile(path.into()),
             display_path: path.to_owned(),
             group_tag: u32::from_be_bytes(*b"weap"),
@@ -1178,7 +1176,7 @@ mod tests {
     fn tag_reference_picker_draws_only_the_rows_in_view() {
         let entry = |path: String, group: &[u8; 4]| TagEntry {
             key: format!("ce:{path}"),
-            group_name: tag_path::split_extension(&path).map(|(_, ext)| ext.to_owned()),
+            group_name: tag_path::split_extension(&path).map(|(_, ext)| crate::core::source::intern_group_name(ext)),
             location: TagEntryLocation::LooseFile(path.clone().into()),
             display_path: path,
             group_tag: u32::from_be_bytes(*group),
@@ -1732,7 +1730,7 @@ mod tests {
             key: "bitmap-key".to_owned(),
             display_path: "ui\\hud\\scope.bitmap".to_owned(),
             group_tag: bitmap_group,
-            group_name: Some("bitmap".to_owned()),
+            group_name: Some("bitmap".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from("tags/ui/hud/scope.bitmap")),
         };
 
@@ -2001,7 +1999,7 @@ mod tests {
             key: "ublock:model".to_owned(),
             display_path: "objects\\characters\\elite\\garbage\\hg_arm.render_model".to_owned(),
             group_tag: model,
-            group_name: Some("render_model".to_owned()),
+            group_name: Some("render_model".into()),
             location: TagEntryLocation::Container {
                 container: 0,
                 rel_path: "Tags/objects/characters/elite/garbage/hg_arm-render_model.ubulk"
@@ -2012,7 +2010,7 @@ mod tests {
             key: "ublock:weapon".to_owned(),
             display_path: "objects\\weapons\\rifle\\battle_rifle.weapon".to_owned(),
             group_tag: weapon,
-            group_name: Some("weapon".to_owned()),
+            group_name: Some("weapon".into()),
             location: TagEntryLocation::Container {
                 container: 0,
                 rel_path: "Tags/objects/weapons/rifle/battle_rifle-weapon.ubulk".to_owned(),

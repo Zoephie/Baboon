@@ -944,7 +944,7 @@ mod tests {
             key: "tag".to_owned(),
             display_path: "test/example.camera_track".to_owned(),
             group_tag: tag.header.group_tag,
-            group_name: Some("camera_track".to_owned()),
+            group_name: Some("camera_track".into()),
             location,
         };
         let entries = vec![entry];

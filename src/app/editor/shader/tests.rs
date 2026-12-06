@@ -204,7 +204,7 @@ impl Grid {
                 key: TAG_KEY.to_owned(),
                 display_path: "shaders/grid.shader".to_owned(),
                 group_tag: shader.header.group_tag,
-                group_name: Some("shader".to_owned()),
+                group_name: Some("shader".into()),
                 location: TagEntryLocation::LooseFile("shaders/grid.shader".into()),
             },
             doc: TagDocument::clean(shader),
@@ -1823,7 +1823,7 @@ fn a_halo_5_material_edits_in_place_in_the_grid() {
         key: TAG_KEY.to_owned(),
         display_path: "objects/h5.material".to_owned(),
         group_tag: group,
-        group_name: Some("material".to_owned()),
+        group_name: Some("material".into()),
         location: TagEntryLocation::LooseFile("objects/h5.material".into()),
     };
     grid.doc = TagDocument::clean(tag);

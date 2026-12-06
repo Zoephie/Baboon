@@ -943,8 +943,8 @@ impl Baboon {
             group_tag: entry.group_tag,
             group_name: entry
                 .group_name
-                .clone()
-                .unwrap_or_else(|| format_group_tag(entry.group_tag)),
+                .as_deref()
+                .map_or_else(|| format_group_tag(entry.group_tag), str::to_owned),
             body,
             paths,
             target_label,
@@ -1234,7 +1234,7 @@ fn run_container_duplicate(
         key: crate::core::source::container_entry_key(&chunk_label, &input.paths.ubulk),
         display_path: input.paths.display.clone(),
         group_tag: input.group_tag,
-        group_name: Some(input.group_name.clone()),
+        group_name: Some(crate::core::source::intern_group_name(&input.group_name)),
         location: TagEntryLocation::Container {
             container: input.target_container,
             rel_path: input.paths.ubulk.clone(),
@@ -1554,7 +1554,7 @@ mod tests {
             key: key.to_owned(),
             display_path: display_path.to_owned(),
             group_tag,
-            group_name: Some("camera_track".to_owned()),
+            group_name: Some("camera_track".into()),
             location: TagEntryLocation::Container {
                 container: 0,
                 rel_path: format!("Meteorite/Content/Tags/{display_path}.ubulk"),
@@ -1656,7 +1656,7 @@ mod tests {
             key: "file:source".to_owned(),
             display_path: "Old.BIPED".to_owned(),
             group_tag: test_tag().header.group_tag,
-            group_name: Some("camera_track".to_owned()),
+            group_name: Some("camera_track".into()),
             location: TagEntryLocation::LooseFile(source.clone()),
         };
         let duplicate_entry = loose_duplicate_entry(
@@ -1914,7 +1914,7 @@ mod tests {
             key: "file:old".to_owned(),
             display_path: "old.model".to_owned(),
             group_tag: test_tag().header.group_tag,
-            group_name: Some("camera_track".to_owned()),
+            group_name: Some("camera_track".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from("old.model")),
         };
         let new_entry = TagEntry {

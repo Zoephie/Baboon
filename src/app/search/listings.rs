@@ -341,7 +341,7 @@ mod tests {
             key: "file:/kit/tags/a.sound".to_owned(),
             display_path: "a.sound".to_owned(),
             group_tag: u32::from_be_bytes(*b"snd!"),
-            group_name: Some("sound".to_owned()),
+            group_name: Some("sound".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from("/kit/tags/a.sound")),
         }
     }

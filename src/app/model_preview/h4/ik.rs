@@ -239,7 +239,7 @@ mod tests {
             key: format!("{path}.biped"),
             display_path: format!("{path}.biped"),
             group_tag: u32::from_be_bytes(*b"bipd"),
-            group_name: Some("biped".to_owned()),
+            group_name: Some("biped".into()),
             location: TagEntryLocation::LooseFile(file),
         };
         let weapon = "objects\\weapons\\rifle\\storm_assault_rifle\\storm_assault_rifle".to_owned();

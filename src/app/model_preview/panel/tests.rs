@@ -702,7 +702,7 @@ fn with_fixture_panel<R>(
         key: "fixture.biped".to_owned(),
         display_path: "fixture.biped".to_owned(),
         group_tag: u32::from_be_bytes(*b"bipd"),
-        group_name: Some("biped".to_owned()),
+        group_name: Some("biped".into()),
         location: crate::app::TagEntryLocation::LooseFile("fixture.biped".into()),
     };
     draw(&super::layout::PreviewPanel {
@@ -1842,7 +1842,7 @@ fn the_preview_header_never_overlaps_itself() {
         key: format!("{path}.biped"),
         display_path: format!("{path}.biped"),
         group_tag: u32::from_be_bytes(*b"bipd"),
-        group_name: Some("biped".to_owned()),
+        group_name: Some("biped".into()),
         location: TagEntryLocation::LooseFile(root.join("objects/characters/masterchief/masterchief.biped")),
     };
     let panel = super::layout::PreviewPanel {

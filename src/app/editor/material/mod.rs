@@ -326,7 +326,7 @@ mod tests {
             key: format!("file:a.{group_name}"),
             display_path: format!("a.{group_name}"),
             group_tag: u32::from_be_bytes(fourcc),
-            group_name: Some(group_name.to_owned()),
+            group_name: Some(crate::core::source::intern_group_name(group_name)),
             location: TagEntryLocation::LooseFile(format!("a.{group_name}").into()),
         }
     }

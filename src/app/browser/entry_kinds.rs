@@ -319,7 +319,7 @@ mod tests {
         let group_tag = u32::from_be_bytes(group);
         let name = crate::app::help::bundled_group_hierarchy(Some(game))
             .name(group_tag)
-            .map(str::to_owned);
+            .map(crate::core::source::intern_group_name);
         assert!(
             name.is_some(),
             "{game:?} has no {}",
@@ -396,7 +396,7 @@ mod tests {
         // A model FOURCC its game doesn't name as one, or doesn't name at all,
         // is not a model: the FOURCC alone says nothing.
         let mut renamed = game_entry(GameId::HaloReach, *b"mode");
-        renamed.group_name = Some("structure_meta".to_owned());
+        renamed.group_name = Some("structure_meta".into());
         assert!(!supports_tag_geometry_extraction(&renamed));
         renamed.group_name = None;
         assert!(!supports_tag_geometry_extraction(&renamed));

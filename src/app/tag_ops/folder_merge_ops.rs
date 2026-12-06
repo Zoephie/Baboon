@@ -1243,7 +1243,7 @@ mod tests {
             key: format!("file:{path}"),
             display_path: display.to_owned(),
             group_tag: u32::from_be_bytes(*b"bipd"),
-            group_name: Some("biped".to_owned()),
+            group_name: Some("biped".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from(path)),
         };
         let kept = entry("/Users/Me/Tags/objects/kept.biped", r"objects\kept.biped");

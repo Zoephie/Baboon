@@ -275,7 +275,7 @@ impl Baboon {
             key,
             display_path: format!("{logical}.{extension}"),
             group_tag,
-            group_name: Some(group_name.to_owned()),
+            group_name: Some(crate::core::source::intern_group_name(group_name)),
             location: TagEntryLocation::NewContainer {
                 template,
                 package,
@@ -324,7 +324,7 @@ impl Baboon {
             key: new_tag_entry_key(&package),
             display_path: format!("{new_rel}.{extension}"),
             group_tag: entry.group_tag,
-            group_name: Some(group_name),
+            group_name: Some(crate::core::source::intern_group_name(&group_name)),
             location: TagEntryLocation::NewContainer {
                 template: NewContainerTemplate::Copy {
                     container: wrapper_container,
@@ -400,7 +400,7 @@ impl Baboon {
                     key: new_tag_entry_key(&package),
                     display_path: format!("{new_rel}.{extension}"),
                     group_tag,
-                    group_name: Some(group_name),
+                    group_name: Some(crate::core::source::intern_group_name(&group_name)),
                     location: TagEntryLocation::NewContainer {
                         template,
                         package,
@@ -797,8 +797,8 @@ pub(in crate::app) fn container_rel_to_package_path(rel: &str) -> Option<String>
 fn group_name_and_extension(entry: &TagEntry) -> (String, String) {
     let group_name = entry
         .group_name
-        .clone()
-        .unwrap_or_else(|| format_group_tag(entry.group_tag));
+        .as_deref()
+        .map_or_else(|| format_group_tag(entry.group_tag), str::to_owned);
     let extension = tag_path::split_extension(&entry.display_path)
         .map_or_else(|| group_name.clone(), |(_, ext)| ext.to_owned());
     (group_name, extension)
@@ -1077,7 +1077,7 @@ pub(in crate::app) mod tests {
             key: format!("ublock:pakchunk0:{path}"),
             display_path: format!("{path}.{group}"),
             group_tag,
-            group_name: Some(group.to_owned()),
+            group_name: Some(crate::core::source::intern_group_name(group)),
             location: TagEntryLocation::Container {
                 container,
                 rel_path: format!("Tags/{path}-{group}.ubulk"),
@@ -1831,7 +1831,7 @@ pub(in crate::app) mod tests {
             key: new_tag_entry_key(&package),
             display_path: display_path.to_owned(),
             group_tag,
-            group_name: Some(group_name.to_owned()),
+            group_name: Some(crate::core::source::intern_group_name(group_name)),
             location: TagEntryLocation::NewContainer {
                 template: NewContainerTemplate::Donor {
                     container: 0,

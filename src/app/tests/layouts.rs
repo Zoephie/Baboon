@@ -27,7 +27,7 @@ fn an_older_layout_is_noted_in_the_header_and_explained_on_click() {
         key: fixture::entry_key(display),
         display_path: display.to_owned(),
         group_tag: u32::from_be_bytes(*b"snmx"),
-        group_name: Some("sound_mix".to_owned()),
+        group_name: Some("sound_mix".into()),
         location: TagEntryLocation::LooseFile(display.into()),
     };
     fixture::install_kit_for_game(&mut h.app, vec![entry], "haloreach_mcc");
@@ -65,7 +65,7 @@ fn the_layout_badge_leaves_the_header_where_it_was() {
             key: fixture::entry_key(display),
             display_path: display.to_owned(),
             group_tag: u32::from_be_bytes(*b"snmx"),
-            group_name: Some("sound_mix".to_owned()),
+            group_name: Some("sound_mix".into()),
             location: TagEntryLocation::LooseFile(display.into()),
         };
         fixture::install_kit_for_game(&mut h.app, vec![entry], "haloreach_mcc");
@@ -109,7 +109,7 @@ fn a_field_the_definitions_dropped_is_drawn_with_the_tags_value() {
         key: fixture::entry_key(display),
         display_path: display.to_owned(),
         group_tag: u32::from_be_bytes(*b"bloc"),
-        group_name: Some("crate".to_owned()),
+        group_name: Some("crate".into()),
         location: TagEntryLocation::LooseFile(display.into()),
     };
     fixture::install_kit_for_game(&mut h.app, vec![entry], "haloreach_mcc");

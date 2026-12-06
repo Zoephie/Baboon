@@ -58,7 +58,7 @@ impl Kit {
                 key: display.to_ascii_lowercase(),
                 display_path: display.to_owned(),
                 group_tag: u32::from_be_bytes(four),
-                group_name: Some(group.to_owned()),
+                group_name: Some(crate::core::source::intern_group_name(group)),
                 location: TagEntryLocation::LooseFile(path),
             });
         };
@@ -486,7 +486,7 @@ fn halo_ce_paths_with_spaces_are_whole_paths() {
             key: display.to_ascii_lowercase(),
             display_path: display.to_owned(),
             group_tag: 0,
-            group_name: tag_path::split_extension(display).map(|(_, group)| group.to_owned()),
+            group_name: tag_path::split_extension(display).map(|(_, group)| crate::core::source::intern_group_name(group)),
             location: TagEntryLocation::LooseFile(path),
         });
     }

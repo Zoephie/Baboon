@@ -378,7 +378,7 @@ mod tests {
             key: format!("file:{display_path}"),
             display_path: display_path.to_owned(),
             group_tag: u32::from_be_bytes(group),
-            group_name: group_name.map(str::to_owned),
+            group_name: group_name.map(crate::core::source::intern_group_name),
             location: TagEntryLocation::LooseFile(tag_path::to_relative(display_path)),
         }
     }

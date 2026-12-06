@@ -1440,7 +1440,7 @@ R100	tags/c.weapon	tags/d.weapon
             key: file_entry_key(&path),
             display_path: "objects/rifle.weapon".to_owned(),
             group_tag: u32::from_be_bytes(*b"weap"),
-            group_name: Some("weapon".to_owned()),
+            group_name: Some("weapon".into()),
             location: TagEntryLocation::LooseFile(path.clone()),
         };
         let entries = vec![entry.clone()];

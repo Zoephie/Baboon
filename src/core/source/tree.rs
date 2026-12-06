@@ -556,7 +556,7 @@ fn probe_listed_file(path: &Path) -> Result<Option<u32>> {
 /// whose group is `group_tag`.
 fn walked_entry(root: &Path, path: PathBuf, group_tag: u32, names: &TagNameIndex) -> TagEntry {
     let rel = path.strip_prefix(root).unwrap_or(path.as_path());
-    let group_name = names.name_for(group_tag).map(str::to_owned);
+    let group_name = crate::core::source::indexed_group_name(names, group_tag);
     let display_path = display_path_with_friendly_extension(rel, group_tag, names);
     TagEntry {
         key: file_entry_key(&path),
@@ -1038,7 +1038,7 @@ mod tests {
             key: "file:x".to_owned(),
             display_path: r"ui\x.bitmap".to_owned(),
             group_tag: u32::from_be_bytes(*tag),
-            group_name: name.map(str::to_owned),
+            group_name: name.map(crate::core::source::intern_group_name),
             location: TagEntryLocation::LooseFile(std::path::PathBuf::from("/ek/tags/x")),
         };
         let cases: [(&[u8; 4], Option<&str>); 8] = [
@@ -1513,7 +1513,7 @@ mod tests {
             key: format!("ublock:{name}"),
             display_path: name.to_owned(),
             group_tag: u32::from_be_bytes(*b"hlmt"),
-            group_name: Some("model".to_owned()),
+            group_name: Some("model".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from(name)),
         };
         let source = || LoadedSourceData {

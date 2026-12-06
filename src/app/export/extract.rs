@@ -923,7 +923,7 @@ mod tests {
             key: "file:missing.sound".to_owned(),
             display_path: "missing.sound".to_owned(),
             group_tag: u32::from_be_bytes(*b"snd!"),
-            group_name: Some("sound".to_owned()),
+            group_name: Some("sound".into()),
             location: TagEntryLocation::LooseFile(missing),
         };
         let layout = crate::core::source::KitLayout::from_tags_folder(&tags).unwrap();
@@ -953,7 +953,7 @@ mod tests {
             key: format!("ublock:pakchunk0:{path}"),
             display_path: format!("{path}.bitmap"),
             group_tag: u32::from_be_bytes(*b"bitm"),
-            group_name: Some("bitmap".to_owned()),
+            group_name: Some("bitmap".into()),
             location: TagEntryLocation::Container {
                 container: 0,
                 rel_path: format!("Tags/{path}-bitmap.ubulk"),
@@ -968,7 +968,7 @@ mod tests {
             key: format!("ublock:new:{path}"),
             display_path: format!("{path}.bitmap"),
             group_tag: u32::from_be_bytes(*b"bitm"),
-            group_name: Some("bitmap".to_owned()),
+            group_name: Some("bitmap".into()),
             location: TagEntryLocation::NewContainer {
                 template: NewContainerTemplate::Derived {
                     group: "bitmap".to_owned(),

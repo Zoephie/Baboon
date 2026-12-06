@@ -567,7 +567,7 @@ mod tests {
                 key: format!("file:sound/row_{index}.sound"),
                 display_path: format!(r"sound\row_{index}.sound"),
                 group_tag: u32::from_be_bytes(*b"snd!"),
-                group_name: Some("sound".to_owned()),
+                group_name: Some("sound".into()),
                 location: TagEntryLocation::LooseFile(format!("sound/row_{index}.sound").into()),
             })
             .collect();
@@ -631,7 +631,7 @@ mod tests {
                 key: format!("file:sound/row_{index}.sound"),
                 display_path: format!(r"sound\row_{index}.sound"),
                 group_tag: u32::from_be_bytes(*b"snd!"),
-                group_name: Some("sound".to_owned()),
+                group_name: Some("sound".into()),
                 location: TagEntryLocation::LooseFile(format!("sound/row_{index}.sound").into()),
             })
             .collect();

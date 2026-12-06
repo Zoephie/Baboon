@@ -41,8 +41,8 @@ fn container_rename_destination(
     }
     let group_name = entry
         .group_name
-        .clone()
-        .unwrap_or_else(|| format_group_tag(entry.group_tag));
+        .as_deref()
+        .map_or_else(|| format_group_tag(entry.group_tag), str::to_owned);
     // Taken from the path the container actually holds, not from the group name:
     // the two agree for everything Baboon writes, and the container is the one
     // that has to be able to find the tag afterwards.
@@ -256,7 +256,7 @@ fn run_container_rename(mut input: ContainerRenameWorkerInput) -> ContainerRenam
         key: crate::core::source::container_entry_key(&chunk_label, &new_ubulk),
         display_path: input.new_display.clone(),
         group_tag: input.group_tag,
-        group_name: Some(input.group_name.clone()),
+        group_name: Some(crate::core::source::intern_group_name(&input.group_name)),
         location: TagEntryLocation::Container {
             container: input.target_container,
             rel_path: new_ubulk.clone(),
@@ -795,8 +795,8 @@ impl Baboon {
             group_tag: entry.group_tag,
             group_name: entry
                 .group_name
-                .clone()
-                .unwrap_or_else(|| format_group_tag(entry.group_tag)),
+                .as_deref()
+                .map_or_else(|| format_group_tag(entry.group_tag), str::to_owned),
             old_package,
             new_package: destination.package,
             old_ubulk: rel_path,
@@ -1117,7 +1117,7 @@ mod tests {
             key: "k".to_owned(),
             display_path: "objects\\old.biped".to_owned(),
             group_tag: u32::from_be_bytes(*b"bipd"),
-            group_name: Some("biped".to_owned()),
+            group_name: Some("biped".into()),
             location: TagEntryLocation::Container { container: 0, rel_path: "x".to_owned() },
         };
         let destination = container_rename_destination(
@@ -1709,7 +1709,7 @@ mod tests {
             key: format!("ublock:pakchunk240-Windows:{rel_path}"),
             display_path: "objects\\copy.biped".to_owned(),
             group_tag: 0x6269_7064,
-            group_name: Some("biped".to_owned()),
+            group_name: Some("biped".into()),
             location: TagEntryLocation::Container {
                 container: 0,
                 rel_path: rel_path.to_owned(),
@@ -1844,7 +1844,7 @@ mod tests {
             key: key.to_owned(),
             display_path: format!("{logical}.vehicle"),
             group_tag: GROUP,
-            group_name: Some("vehicle".to_owned()),
+            group_name: Some("vehicle".into()),
             location: TagEntryLocation::Container {
                 container: 0,
                 rel_path: rel_path.to_owned(),

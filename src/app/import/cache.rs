@@ -647,8 +647,8 @@ impl Baboon {
                     };
                     let extension = entry
                         .group_name
-                        .clone()
-                        .or_else(|| group_tag_to_extension(*group_tag).map(str::to_owned));
+                        .as_deref()
+                        .or_else(|| group_tag_to_extension(*group_tag));
                     let Some(extension) = extension else { continue };
                     // Appended, as the run writes it: a cache name has no
                     // extension, and a dot in it is part of the name.

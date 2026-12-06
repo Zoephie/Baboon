@@ -1286,7 +1286,7 @@ mod tests {
             key: "tag".to_owned(),
             display_path: "objects\\tag.camera_track".to_owned(),
             group_tag: 0,
-            group_name: Some("camera_track".to_owned()),
+            group_name: Some("camera_track".into()),
             location: TagEntryLocation::Container {
                 container: 0,
                 rel_path: "Tags/objects/tag-camera_track.ubulk".to_owned(),

@@ -477,7 +477,7 @@ fn each_object_type_dropdown_opens_its_own_popup() {
         key: fixture::entry_key(display),
         display_path: display.to_owned(),
         group_tag: u32::from_be_bytes(*b"motl"),
-        group_name: Some("multiplayer_object_type_list".to_owned()),
+        group_name: Some("multiplayer_object_type_list".into()),
         location: TagEntryLocation::LooseFile(display.into()),
     };
     fixture::install_kit_for_game(&mut h.app, vec![entry], "haloreach_mcc");

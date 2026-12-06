@@ -313,7 +313,7 @@ mod tests {
             key: "file:tags/objects/vehicles/creep/shadow.vehicle".to_owned(),
             display_path: r"objects\vehicles\creep\shadow.vehicle".to_owned(),
             group_tag: vehicle,
-            group_name: Some("vehicle".to_owned()),
+            group_name: Some("vehicle".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from(
                 "tags/objects/vehicles/creep/shadow.vehicle",
             )),
@@ -322,7 +322,7 @@ mod tests {
             key: "file:tags/objects/vehicles/creep/shadow.model".to_owned(),
             display_path: r"objects\vehicles\creep\shadow.model".to_owned(),
             group_tag: model,
-            group_name: Some("model".to_owned()),
+            group_name: Some("model".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from(
                 "tags/objects/vehicles/creep/shadow.model",
             )),

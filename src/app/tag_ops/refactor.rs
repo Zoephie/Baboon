@@ -2442,7 +2442,7 @@ mod tests {
             key: "file:tags/props/Crate.MODEL".to_owned(),
             display_path: "props\\Crate.model".to_owned(),
             group_tag: u32::from_be_bytes(*b"hlmt"),
-            group_name: Some("model".to_owned()),
+            group_name: Some("model".into()),
             location: TagEntryLocation::LooseFile(source.join("Crate.MODEL")),
         };
         let copied = transform_folder_entries(&root, &source, &[old], &root.join("copy"));

@@ -137,7 +137,7 @@ mod tests {
             key: "k".to_owned(),
             display_path: "cinematics\\a.cinematic_scene".to_owned(),
             group_tag,
-            group_name: Some("cinematic_scene".to_owned()),
+            group_name: Some("cinematic_scene".into()),
             location,
         };
         let entries = [
@@ -237,14 +237,14 @@ mod tests {
                     key: "a".to_owned(),
                     display_path: "a.biped".to_owned(),
                     group_tag: 0x6269_7064,
-                    group_name: Some("biped".to_owned()),
+                    group_name: Some("biped".into()),
                     location: TagEntryLocation::LooseFile(PathBuf::from("C:/a.biped")),
                 },
                 TagEntry {
                     key: "b".to_owned(),
                     display_path: "b.biped".to_owned(),
                     group_tag: 0x6269_7064,
-                    group_name: Some("biped".to_owned()),
+                    group_name: Some("biped".into()),
                     location: TagEntryLocation::LooseFile(PathBuf::from("C:/b.biped")),
                 },
             ]
@@ -265,7 +265,7 @@ mod tests {
             key: "c".to_owned(),
             display_path: "c.weapon".to_owned(),
             group_tag: 0x7765_6170,
-            group_name: Some("weapon".to_owned()),
+            group_name: Some("weapon".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from("C:/c.weapon")),
         });
         assert_eq!(shipped_count_of_group(&source, 0x6269_7064), 2);

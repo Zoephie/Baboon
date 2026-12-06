@@ -63,7 +63,7 @@ fn a_later_collapse_all_keeps_an_earlier_one_pending() {
 }
 
 fn named_entry(group: [u8; 4], name: &str) -> TagEntry {
-    TagEntry { group_name: Some(name.to_owned()), ..unnamed_entry_of(group) }
+    TagEntry { group_name: Some(crate::core::source::intern_group_name(name)), ..unnamed_entry_of(group) }
 }
 
 /// A tag with no group name is not offered Reimport on its FOURCC alone:
@@ -84,7 +84,7 @@ fn a_tag_known_by_its_extension_enables_the_extract_menu_its_folder_counts() {
     assert!(is_bitmap_tag(&bitmap));
     assert!(supports_tag_extract_menu(&bitmap, None));
     let mut include = unnamed_entry_of([0; 4]);
-    include.group_name = Some("hlsl_include".to_owned());
+    include.group_name = Some("hlsl_include".into());
     assert!(supports_tag_extract_menu(&include, None));
     let mut neither = unnamed_entry_of([0; 4]);
     neither.display_path = r"scenery\rock\rock.effect".to_owned();
@@ -248,7 +248,7 @@ fn extract_fixture() -> Vec<TagEntry> {
         fixture_entry(r"ui\i.hlsl", u32::from_be_bytes(*b"hlsl")),
         fixture_entry(r"other\c.bitmap", bitm),
     ];
-    entries[0].group_name = Some("bitmap".to_owned());
+    entries[0].group_name = Some("bitmap".into());
     entries.push(TagEntry {
         location: TagEntryLocation::Container {
             container: 0,
@@ -1321,7 +1321,7 @@ fn only_a_hovered_bitmap_row_requests_its_thumbnail() {
             key: format!("file:bitmaps/b{index:02}.bitmap"),
             display_path: format!("b{index:02}.bitmap"),
             group_tag: u32::from_be_bytes(*b"bitm"),
-            group_name: Some("bitmap".to_owned()),
+            group_name: Some("bitmap".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from(format!("b{index:02}.bitmap"))),
         })
         .collect();
@@ -1455,7 +1455,7 @@ fn a_prefiltered_tree_opens_its_folders_when_asked() {
             key: format!("file:objects/weapons/rifle_{index}.weapon"),
             display_path: format!(r"objects\weapons\rifle_{index}.weapon"),
             group_tag: u32::from_be_bytes(*b"weap"),
-            group_name: Some("weapon".to_owned()),
+            group_name: Some("weapon".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from(format!(
                 "objects/weapons/rifle_{index}.weapon"
             ))),
@@ -1648,7 +1648,7 @@ fn a_dragged_row_delivers_its_payload_to_a_reference_cell() {
         key: "objects/example.bitmap".to_owned(),
         display_path: "objects/example.bitmap".to_owned(),
         group_tag: u32::from_be_bytes(*b"bitm"),
-        group_name: Some("bitmap".to_owned()),
+        group_name: Some("bitmap".into()),
         location: TagEntryLocation::LooseFile(PathBuf::from(
             "C:/kit/tags/objects/example.bitmap",
         )),
@@ -1792,7 +1792,7 @@ fn drop_payload_forms_survive_the_reference_parser() {
         key: "objects/example.bitmap".to_owned(),
         display_path: "objects/example.bitmap".to_owned(),
         group_tag: u32::from_be_bytes(*b"bitm"),
-        group_name: Some("bitmap".to_owned()),
+        group_name: Some("bitmap".into()),
         location: TagEntryLocation::LooseFile(PathBuf::from(
             "C:/kit/tags/objects/example.bitmap",
         )),
@@ -1909,14 +1909,14 @@ fn reimport_menu_matches_the_reference_field_tag_types() {
         "model_animation_graph",
     ] {
         let candidate = TagEntry {
-            group_name: Some(group_name.to_owned()),
+            group_name: Some(crate::core::source::intern_group_name(group_name)),
             ..entry(loose.clone())
         };
         assert!(supports_tag_reimport(&candidate), "{group_name}");
     }
 
     let bitmap = TagEntry {
-        group_name: Some("bitmap".to_owned()),
+        group_name: Some("bitmap".into()),
         ..entry(loose)
     };
     assert!(!supports_tag_reimport(&bitmap));
@@ -2047,7 +2047,7 @@ fn sound_tags_are_extractable_and_collected_recursively() {
         key: key.to_owned(),
         display_path: format!("{key}.sound"),
         group_tag: u32::from_be_bytes(*b"snd!"),
-        group_name: Some("sound".to_owned()),
+        group_name: Some("sound".into()),
         location: TagEntryLocation::LooseFile(PathBuf::from(format!(
             "C:/kit/tags/{key}.sound"
         ))),
@@ -2179,7 +2179,7 @@ fn synthetic_entries() -> Vec<TagEntry> {
                     key: format!("file:{path}"),
                     display_path: format!(r"folder_{top:02}\sub_{sub:02}\tag_{tag:03}.biped"),
                     group_tag: u32::from_be_bytes(*b"bipd"),
-                    group_name: Some("biped".to_owned()),
+                    group_name: Some("biped".into()),
                     location: TagEntryLocation::LooseFile(path.into()),
                 });
             }

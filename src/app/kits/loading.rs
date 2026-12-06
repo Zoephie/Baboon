@@ -2368,7 +2368,7 @@ mod tests {
             key: path.to_owned(),
             display_path: format!("{path}.sound"),
             group_tag: u32::from_be_bytes(*b"snd!"),
-            group_name: Some("sound".to_owned()),
+            group_name: Some("sound".into()),
             location: TagEntryLocation::LooseFile(
                 PathBuf::from("C:/kit/tags").join(tag_path::to_relative(&format!("{path}.sound"))),
             ),
@@ -2494,7 +2494,7 @@ mod tests {
             key: crate::core::tag_key::file_entry_key(&root.join("gone.shader")),
             display_path: "gone.shader".to_owned(),
             group_tag: u32::from_be_bytes(*b"rmsh"),
-            group_name: Some("shader".to_owned()),
+            group_name: Some("shader".into()),
             location: TagEntryLocation::LooseFile(root.join("gone.shader")),
         };
         app.model.kits[0].active_favorite_entries = vec![gone];

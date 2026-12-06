@@ -165,7 +165,7 @@ pub(in crate::app::model_preview) fn kit_entry(
     TagEntry {
         display_path: key.clone(),
         group_tag: u32::from_be_bytes(group),
-        group_name: Some(extension.to_owned()),
+        group_name: Some(crate::core::source::intern_group_name(extension)),
         location: TagEntryLocation::LooseFile(root.join(key.replace('\\', "/"))),
         key,
     }

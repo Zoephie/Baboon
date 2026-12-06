@@ -308,7 +308,7 @@ pub(crate) fn loose_entry(
         key: key.to_owned(),
         display_path: display_path.to_owned(),
         group_tag,
-        group_name: group_name.map(str::to_owned),
+        group_name: group_name.map(crate::core::source::intern_group_name),
         location: crate::core::source::TagEntryLocation::LooseFile(PathBuf::from(key)),
     }
 }

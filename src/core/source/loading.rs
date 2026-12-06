@@ -13,7 +13,7 @@ pub fn load_single_file(path: PathBuf, names: &TagNameIndex) -> Result<LoadedSou
     // The source keeps this index, so a Halo 5 tag's own names go first.
     let halo5_first = tag.is_halo5().then(|| names.halo5_first());
     let names = halo5_first.as_ref().unwrap_or(names);
-    let group_name = names.name_for(group_tag).map(str::to_owned);
+    let group_name = crate::core::source::indexed_group_name(names, group_tag);
     let file_name = path
         .file_name()
         .map(PathBuf::from)
@@ -164,7 +164,7 @@ pub fn load_monolithic_blob_index(
         if entry.name.is_empty() {
             continue;
         }
-        let group_name = names.name_for(entry.group_tag).map(str::to_owned);
+        let group_name = crate::core::source::indexed_group_name(names, entry.group_tag);
         let display_path =
             display_str_with_friendly_extension(&entry.name, entry.group_tag, names);
         entries.push(TagEntry {
@@ -485,11 +485,15 @@ pub fn mount_additional_container(
         // that no longer existed, showing its raw key and "This tag is no longer
         // in the source", with the user's edits stranded behind it. What changed
         // is where the tag is read from, which is `location`, not what it is.
-        layer_entry(&mut source.entries, &entry, outranks);
+        //
         // The CE mount leaves `all_entries` empty and works off `entries`; an
         // empty one stays empty rather than becoming a second, partial list.
-        if !source.all_entries.is_empty() {
-            layer_entry(&mut source.all_entries, &entry, outranks);
+        // The entry is copied only when both lists keep it.
+        if source.all_entries.is_empty() {
+            layer_entry(&mut source.entries, entry, outranks);
+        } else {
+            layer_entry(&mut source.entries, entry.clone(), outranks);
+            layer_entry(&mut source.all_entries, entry, outranks);
         }
     }
     crate::core::source::rebuild_folder_tree(source, pending_folders);
@@ -499,9 +503,9 @@ pub fn mount_additional_container(
 
 /// Point `existing` at where `entry` reads the same tag from, keeping
 /// `existing`'s key (see [`layer_entry`] for why the key stays).
-fn supersede_entry(existing: &mut TagEntry, entry: &TagEntry) {
-    existing.location = entry.location.clone();
-    existing.group_name.clone_from(&entry.group_name);
+fn supersede_entry(existing: &mut TagEntry, entry: TagEntry) {
+    existing.location = entry.location;
+    existing.group_name = entry.group_name;
 }
 
 /// Lay one newly mounted entry over an existing list, in mount order: it
@@ -514,7 +518,7 @@ fn supersede_entry(existing: &mut TagEntry, entry: &TagEntry) {
 /// per-tag cache are filed under it — and it differs between a pak's copy and a
 /// mod's only in the container label baked into it. What a new layer changes is
 /// where the tag is *read from*, which is `location`, not what it is.
-fn layer_entry(entries: &mut Vec<TagEntry>, entry: &TagEntry, outranks: impl Fn(usize) -> bool) {
+fn layer_entry(entries: &mut Vec<TagEntry>, entry: TagEntry, outranks: impl Fn(usize) -> bool) {
     let superseded = entries.iter().position(|existing| {
         existing.group_tag == entry.group_tag && existing.display_path == entry.display_path
     });
@@ -529,7 +533,7 @@ fn layer_entry(entries: &mut Vec<TagEntry>, entry: &TagEntry, outranks: impl Fn(
             }
         }
         None => {
-            insert_entry_sorted(entries, entry.clone());
+            insert_entry_sorted(entries, entry);
         }
     }
 }
@@ -587,7 +591,7 @@ fn index_archive(
                 key: container_entry_key(chunk_label, &e.path),
                 display_path,
                 group_tag,
-                group_name: names.name_for(group_tag).map(str::to_owned),
+                group_name: crate::core::source::indexed_group_name(names, group_tag),
                 location: TagEntryLocation::Container {
                     container: container_index,
                     rel_path: e.path.clone(),
@@ -695,7 +699,7 @@ fn build_container_set(
                 // after an export carries the base pak's key, and the next
                 // launch's full mount files the tag under the mod's.
                 Some(&existing) => {
-                    supersede_entry(&mut entries[existing], &entry);
+                    supersede_entry(&mut entries[existing], entry);
                 }
                 None => {
                     seen.insert(dedup_key, entries.len());
@@ -1576,7 +1580,7 @@ mod tests {
             key: key.to_owned(),
             display_path: display_path.to_owned(),
             group_tag: 0x62697064,
-            group_name: Some("biped".to_owned()),
+            group_name: Some("biped".into()),
             location: TagEntryLocation::Container {
                 container,
                 rel_path: rel_path.to_owned(),
@@ -1602,7 +1606,7 @@ mod tests {
 
         layer_entry(
             &mut entries,
-            &container_entry(
+            container_entry(
                 "ublock:mymod_P:Meteorite/Content/Tags/objects/brute-biped.ubulk",
                 "objects/brute.biped",
                 4,
@@ -1632,7 +1636,7 @@ mod tests {
         let mut entries = vec![container_entry("ublock:zz_P:x.ubulk", "objects/x.biped", 3, "x.ubulk")];
         layer_entry(
             &mut entries,
-            &container_entry("ublock:my_P:x.ubulk", "objects/x.biped", 4, "x.ubulk"),
+            container_entry("ublock:my_P:x.ubulk", "objects/x.biped", 4, "x.ubulk"),
             |existing| existing == 3,
         );
         assert!(matches!(&entries[0].location, TagEntryLocation::Container { container: 3, .. }));
@@ -1682,7 +1686,7 @@ mod tests {
 
         layer_entry(
             &mut entries,
-            &container_entry("ublock:mymod_P:m.ubulk", "objects/m.biped", 4, "m.ubulk"),
+            container_entry("ublock:mymod_P:m.ubulk", "objects/m.biped", 4, "m.ubulk"),
             |_| false,
         );
 

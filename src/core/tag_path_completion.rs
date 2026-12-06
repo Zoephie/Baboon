@@ -136,7 +136,7 @@ fn list_entries_folder(entries: &[TagEntry], folder: &str) -> FolderListing {
             None => {
                 let (name, extension) = match tag_path::split_extension(rest) {
                     Some((name, extension)) => (name, extension.to_owned()),
-                    None => (rest, entry.group_name.clone().unwrap_or_default()),
+                    None => (rest, entry.group_name.as_deref().unwrap_or_default().to_owned()),
                 };
                 listing.tags.push(ListedTag {
                     name: name.to_owned(),

@@ -349,7 +349,7 @@ fn load_model_preview_derives_object_names_from_the_entry() {
         display_path: r"fx\particles\models\debris\falling_leaves\falling_leaves.particle_model"
             .to_owned(),
         group_tag: tag.header.group_tag,
-        group_name: Some("particle_model".to_owned()),
+        group_name: Some("particle_model".into()),
         location: crate::core::source::TagEntryLocation::LooseFile(path.clone()),
     };
 
@@ -408,7 +408,7 @@ fn a_shipped_render_model_previews_on_its_own() {
         key: file_entry_key(&path),
         display_path: rel.to_owned(),
         group_tag: tag.header.group_tag,
-        group_name: Some("render_model".to_owned()),
+        group_name: Some("render_model".into()),
         location: crate::core::source::TagEntryLocation::LooseFile(path.clone()),
     };
     let data = crate::app::model_preview::load::load_model_preview(
@@ -467,7 +467,7 @@ fn every_shipped_particle_model_previews() {
                     key: file_entry_key(&path),
                     display_path: display.clone(),
                     group_tag: tag.header.group_tag,
-                    group_name: Some("particle_model".to_owned()),
+                    group_name: Some("particle_model".into()),
                     location: crate::core::source::TagEntryLocation::LooseFile(path.clone()),
                 };
                 checked += 1;
@@ -538,7 +538,7 @@ fn fixture(tags: &Path, game: &str, rel: &str) -> Option<Fixture> {
         key: file_entry_key(&path),
         display_path: rel.to_owned(),
         group_tag,
-        group_name: Some(extension.to_owned()),
+        group_name: Some(crate::core::source::intern_group_name(extension)),
         location: TagEntryLocation::LooseFile(path.clone()),
     };
     let mut app = Baboon::for_test();
@@ -904,7 +904,7 @@ fn a_scenario_with_an_unloadable_bsp_previews_with_a_note() {
         key: rel.to_owned(),
         display_path: rel.to_owned(),
         group_tag: u32::from_be_bytes(*b"scnr"),
-        group_name: Some("scenario".to_owned()),
+        group_name: Some("scenario".into()),
         location: TagEntryLocation::LooseFile(root.join(rel)),
     };
     let tag = read_entry(&source, &entry).unwrap();
@@ -1114,7 +1114,7 @@ fn entry(display_path: &str, tag: &TagFile, location: TagEntryLocation) -> TagEn
         display_path: crate::core::tag_path::relative_tag_path(Path::new(display_path)),
         group_tag: tag.header.group_tag,
         group_name: crate::core::tag_path::split_extension(display_path)
-            .map(|(_, extension)| extension.to_owned()),
+            .map(|(_, extension)| crate::core::source::intern_group_name(extension)),
         location,
     }
 }
@@ -1476,7 +1476,7 @@ fn a_particle_model_stem_drops_only_its_last_extension() {
         key: "k".to_owned(),
         display_path: display_path.to_owned(),
         group_tag: u32::from_be_bytes(*b"pmdf"),
-        group_name: Some("particle_model".to_owned()),
+        group_name: Some("particle_model".into()),
         location: TagEntryLocation::LooseFile(PathBuf::from("k")),
     };
     let stem = |path: &str| super::render_model::preview_tag_stem(&entry(path));

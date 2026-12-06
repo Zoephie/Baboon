@@ -435,8 +435,8 @@ fn render_model_skeleton_nodes(model: &RenderModel) -> Vec<blam_tags::JmsNode> {
 fn entry_reference_path(source: &TagSource, entry: &TagEntry) -> Option<String> {
     let extension = entry
         .group_name
-        .clone()
-        .or_else(|| group_tag_to_extension(entry.group_tag).map(str::to_owned))?;
+        .as_deref()
+        .or_else(|| group_tag_to_extension(entry.group_tag))?;
     let strip = |path: &str| -> Option<String> {
         let reference = path
             .strip_suffix(&format!(".{extension}"))
@@ -1028,7 +1028,7 @@ pub(in crate::app) fn load_referenced_tag_from_source(
                 key: file_entry_key(&path),
                 display_path: format!("{reference}.{extension}"),
                 group_tag,
-                group_name: Some(extension.to_owned()),
+                group_name: Some(crate::core::source::intern_group_name(extension)),
                 location: TagEntryLocation::LooseFile(path.clone()),
             };
             // Flattened with the whole chain: `read_entry` already names the
@@ -1574,7 +1574,7 @@ mod tests {
             key: relative.to_owned(),
             display_path: relative.to_owned(),
             group_tag: u32::from_be_bytes(*b"coll"),
-            group_name: Some("collision_model".to_owned()),
+            group_name: Some("collision_model".into()),
             location: TagEntryLocation::LooseFile(root.join(relative)),
         };
 
@@ -1598,7 +1598,7 @@ mod tests {
             key: "cache:coll:x".to_owned(),
             display_path: "objects/gear/crate_1.collision_model".to_owned(),
             group_tag: u32::from_be_bytes(*b"coll"),
-            group_name: Some("collision_model".to_owned()),
+            group_name: Some("collision_model".into()),
             location: TagEntryLocation::Monolithic {
                 name: "objects\\gear\\crate_1.5".to_owned(),
                 group_tag: u32::from_be_bytes(*b"coll"),
@@ -1645,7 +1645,7 @@ mod tests {
                 key: file_entry_key(&path),
                 display_path: format!("{stem}.{extension}"),
                 group_tag: u32::from_be_bytes(group_tag),
-                group_name: Some(extension.to_owned()),
+                group_name: Some(crate::core::source::intern_group_name(extension)),
                 location: TagEntryLocation::LooseFile(path),
             };
 
@@ -1789,7 +1789,7 @@ mod tests {
             key: file_entry_key(&path),
             display_path: format!("{stem}.model_animation_graph"),
             group_tag: u32::from_be_bytes(*b"jmad"),
-            group_name: Some("model_animation_graph".to_owned()),
+            group_name: Some("model_animation_graph".into()),
             location: TagEntryLocation::LooseFile(path),
         };
 
@@ -1979,7 +1979,7 @@ mod tests {
                     b"jmad" => "model_animation_graph",
                     other => panic!("no group name for {other:?}"),
                 }
-                .to_owned(),
+                .into(),
             ),
             location: TagEntryLocation::LooseFile(path),
         }
@@ -2377,7 +2377,7 @@ mod tests {
             key: file_entry_key(&path),
             display_path: rel.to_owned(),
             group_tag: u32::from_be_bytes(group),
-            group_name: Some("particle_model".to_owned()),
+            group_name: Some("particle_model".into()),
             location: TagEntryLocation::LooseFile(path),
         }
     }

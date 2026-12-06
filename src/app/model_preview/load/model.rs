@@ -102,7 +102,7 @@ pub(super) fn read_model_render(
         key: file_entry_key(&path),
         display_path: format!("{normalized}.{extension}"),
         group_tag,
-        group_name: names.name_for(group_tag).map(str::to_owned),
+        group_name: crate::core::source::indexed_group_name(names, group_tag),
         location: TagEntryLocation::LooseFile(path),
     };
     let render_tag =

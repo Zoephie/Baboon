@@ -44,8 +44,41 @@ pub struct TagEntry {
     pub key: String,
     pub display_path: String,
     pub group_tag: u32,
-    pub group_name: Option<String>,
+    /// The group's definition name, shared through [`intern_group_name`]: a
+    /// kit holds tens of thousands of entries but only about 150 distinct
+    /// names, so every entry of one group points at one allocation and a
+    /// clone of the entry copies a pointer, not the name.
+    pub group_name: Option<Arc<str>>,
     pub location: TagEntryLocation,
+}
+
+/// The one shared copy of the group name `name`.
+///
+/// Process-wide, because entries of every source and kit carry names from the
+/// same small set (the definitions' group names, about 150 per game), and an
+/// entry built by one source is cloned into another's list. The set only
+/// grows by a name the first time it is seen, so it stays bounded by the
+/// names the definitions and the index rows actually hold. The string is the
+/// name exactly as given: the index, session and preferences read and write
+/// the same text they always did.
+pub fn intern_group_name(name: &str) -> Arc<str> {
+    static NAMES: std::sync::OnceLock<std::sync::Mutex<HashSet<Arc<str>>>> = std::sync::OnceLock::new();
+    let mut names = NAMES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(shared) = names.get(name) {
+        return Arc::clone(shared);
+    }
+    let shared: Arc<str> = Arc::from(name);
+    names.insert(Arc::clone(&shared));
+    shared
+}
+
+/// `group_tag`'s name in `names`, as the shared copy [`TagEntry::group_name`]
+/// holds.
+pub fn indexed_group_name(names: &TagNameIndex, group_tag: u32) -> Option<Arc<str>> {
+    names.name_for(group_tag).map(intern_group_name)
 }
 
 #[derive(Clone)]
@@ -839,45 +872,44 @@ impl LoadedSourceData {
     /// [`Self::upsert_entry`]'s lists, the loaded folder tree and the entry
     /// index, without rebuilding the group tree (or, outside a loose folder,
     /// the folder tree).
+    ///
+    /// The entry is copied once for each further place that keeps it (the
+    /// full list, the index row writer), never for the last one.
     fn place_entry(&mut self, entry: TagEntry) {
-        let key = entry.key.clone();
+        // An empty `all_entries` is a folder not scanned yet, unless its scan
+        // completed and found nothing: then this is its first tag, and leaving
+        // it out kept the list empty for good. Before a scan the scan will find
+        // it, and there is no index to add it to (`upsert_entry_index_row` will
+        // not create one).
+        let in_full_list = self.complete_scan || !self.all_entries.is_empty();
+        if in_full_list {
+            self.all_entries.retain(|existing| existing.key != entry.key);
+            insert_entry_sorted(&mut self.all_entries, entry.clone());
+        }
         if let Some(root) = self.source.loose_root() {
-            let index = match self.entries.iter().position(|existing| existing.key == key) {
+            if in_full_list && let Some(game) = self.game {
+                write_index_row_soon(
+                    IndexRowWrite::Upsert { game, root: root.to_path_buf(), entry: entry.clone() },
+                    &self.notices,
+                );
+            }
+            let index = match self.entries.iter().position(|existing| existing.key == entry.key) {
                 Some(index) => {
-                    self.entries[index] = entry.clone();
+                    self.entries[index] = entry;
                     index
                 }
                 None => {
-                    self.entries.push(entry.clone());
+                    self.entries.push(entry);
                     self.entries.len() - 1
                 }
             };
             // The loaded folders keep their rows: only the entry's own folder
             // gains it (see `insert_loaded_folder_entry`).
             tree::insert_loaded_folder_entry(&mut self.tree, root, &self.entries, index);
-            // An empty `all_entries` is a folder not scanned yet, unless its
-            // scan completed and found nothing: then this is its first tag,
-            // and leaving it out kept the list empty for good. Before a scan
-            // the scan will find it, and there is no index to add it to
-            // (`upsert_entry_index_row` will not create one).
-            if self.complete_scan || !self.all_entries.is_empty() {
-                self.all_entries.retain(|existing| existing.key != key);
-                insert_entry_sorted(&mut self.all_entries, entry.clone());
-                if let Some(game) = self.game {
-                    write_index_row_soon(
-                        IndexRowWrite::Upsert { game, root: root.to_path_buf(), entry },
-                        &self.notices,
-                    );
-                }
-            }
             return;
         }
-        self.entries.retain(|existing| existing.key != key);
-        insert_entry_sorted(&mut self.entries, entry.clone());
-        if self.complete_scan || !self.all_entries.is_empty() {
-            self.all_entries.retain(|existing| existing.key != key);
-            insert_entry_sorted(&mut self.all_entries, entry);
-        }
+        self.entries.retain(|existing| existing.key != entry.key);
+        insert_entry_sorted(&mut self.entries, entry);
     }
 
     /// Remove the entry with `key` from both lists, both trees and the on-disk
@@ -1191,6 +1223,63 @@ use tree::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    /// One name, one allocation: equal names share it, the text is kept
+    /// exactly (case and punctuation included), and different names do not
+    /// collapse into one.
+    #[test]
+    fn group_names_are_interned_by_exact_text() {
+        let first = intern_group_name("render_model");
+        let again = intern_group_name(&String::from("render_model"));
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(&*first, "render_model");
+        let other_case = intern_group_name("Render_Model");
+        assert!(!Arc::ptr_eq(&first, &other_case));
+        assert_eq!(&*other_case, "Render_Model");
+        assert!(!Arc::ptr_eq(&first, &intern_group_name("model")));
+    }
+
+    /// An indexed name is the shared copy, and a group the index does not
+    /// name has none.
+    #[test]
+    fn an_indexed_group_name_is_the_shared_copy() {
+        let names =
+            TagNameIndex::from_meta_json(&serde_json::json!({ "tag_index": { "bipd": "biped" } })).unwrap();
+        let indexed = indexed_group_name(&names, u32::from_be_bytes(*b"bipd")).unwrap();
+        assert_eq!(&*indexed, "biped");
+        assert!(Arc::ptr_eq(&indexed, &intern_group_name("biped")));
+        assert_eq!(indexed_group_name(&names, u32::from_be_bytes(*b"zzz?")), None);
+    }
+
+    /// A tag placed before the source's scan completes goes into the loaded
+    /// list only; one placed after goes into both, and a re-placed tag
+    /// replaces its entry in each list rather than adding a second.
+    #[test]
+    fn a_placed_entry_reaches_the_full_list_only_once_it_is_scanned() {
+        let named = |key: &str, name: &str| {
+            crate::core::test_kits::loose_entry(key, key, u32::from_be_bytes(*b"bipd"), Some(name))
+        };
+        let mut loaded = source(Vec::new(), Vec::new());
+        loaded.place_entry(named("a", "biped"));
+        assert_eq!(loaded.entries.len(), 1);
+        assert!(loaded.all_entries.is_empty(), "no scan yet: the scan will find it");
+
+        loaded.complete_scan = true;
+        loaded.place_entry(named("b", "biped"));
+        loaded.place_entry(named("b", "weapon"));
+        let keys = |entries: &[TagEntry]| -> Vec<(String, Option<String>)> {
+            entries
+                .iter()
+                .map(|entry| (entry.key.clone(), entry.group_name.as_deref().map(str::to_owned)))
+                .collect()
+        };
+        assert_eq!(
+            keys(&loaded.entries),
+            [("a".to_owned(), Some("biped".to_owned())), ("b".to_owned(), Some("weapon".to_owned()))]
+        );
+        assert_eq!(keys(&loaded.all_entries), [("b".to_owned(), Some("weapon".to_owned()))]);
+    }
 
     /// Campaign Evolved's cook puts a level's generated tags under
     /// `_Generated_`, but the references baked into the tag data still use the

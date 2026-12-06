@@ -371,7 +371,7 @@ mod tests {
             key: path.to_owned(),
             display_path: path.to_owned(),
             group_tag: u32::from_be_bytes(*group),
-            group_name: Some(name.to_owned()),
+            group_name: Some(crate::core::source::intern_group_name(name)),
             location: crate::core::source::TagEntryLocation::LooseFile(path.into()),
         };
         let shader = entry("a.shader", b"rmsh", "shader");

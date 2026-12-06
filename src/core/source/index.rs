@@ -837,7 +837,7 @@ fn entry_from_index_item(item: &serde_json::Value) -> Option<TagEntry> {
     let group_name = item
         .get("group_name")
         .and_then(|v| v.as_str())
-        .map(str::to_owned);
+        .map(crate::core::source::intern_group_name);
     let location = {
         let abs = file_key_path(&key)?;
         TagEntryLocation::LooseFile(abs.to_path_buf())
@@ -1048,7 +1048,7 @@ fn refresh_entry_index_remembering_non_tags(
                 // stale one broke every read of it. Worked out again
                 // from the group tag, which needs no read.
                 let mut entry = cached.clone();
-                entry.group_name = names.name_for(entry.group_tag).map(str::to_owned);
+                entry.group_name = crate::core::source::indexed_group_name(names, entry.group_tag);
                 entry.display_path = display_path_with_friendly_extension(rel, entry.group_tag, names);
                 resolved.push((slot, Some(entry), false, None));
                 continue;
@@ -1497,7 +1497,7 @@ fn load_entry_index_from_conn(
             let rel_path: String = row.get(1)?;
             let display_path: String = row.get(2)?;
             let group_tag: i64 = row.get(3)?;
-            let group_name: Option<String> = row.get(4)?;
+            let group_name = row.get::<_, Option<String>>(4)?.as_deref().map(crate::core::source::intern_group_name);
             let size: Option<i64> = row.get(5)?;
             let modified_secs: Option<i64> = row.get(6)?;
             let modified_nanos: Option<i64> = row.get(7)?;
@@ -2129,7 +2129,7 @@ mod tests {
             .unwrap();
         let fresh = loose_file_entry(&root, &path, &names).unwrap().expect("a tag");
         let mut saved = fresh.clone();
-        saved.group_name = Some("not_a_group".to_owned());
+        saved.group_name = Some("not_a_group".into());
         saved.display_path = r"objects\crate.mode".to_owned();
         let fingerprints = HashMap::from([(
             normalize_rel_path(Path::new("objects/crate.render_model")),
@@ -2695,6 +2695,47 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert!(refresh.changed, "the file changed since the JSON was written");
         assert_eq!(refresh.updated, 1);
+    }
+
+    /// Group names are shared in memory but stored as the same text: what the
+    /// index writes reads back letter for letter, an unnamed entry stays
+    /// unnamed, and a name read back is the one shared copy rather than a
+    /// fresh allocation per row.
+    #[test]
+    fn group_names_round_trip_through_the_index_as_the_same_text_and_one_shared_copy() {
+        let root = temp_dir("index_group_names");
+        let game = unique_game("index_group_names");
+        fs::create_dir_all(root.join("objects")).unwrap();
+        let entry = |file: &str, group: &[u8; 4], name: Option<&str>| {
+            let path = root.join("objects").join(file);
+            write_fake_tag(&path, *group);
+            TagEntry {
+                key: file_entry_key(&path),
+                display_path: format!(r"objects\{file}"),
+                group_tag: u32::from_be_bytes(*group),
+                group_name: name.map(crate::core::source::intern_group_name),
+                location: TagEntryLocation::LooseFile(path),
+            }
+        };
+        let saved = vec![
+            entry("a.biped", b"bipd", Some("biped")),
+            entry("b.biped", b"bipd", Some("biped")),
+            entry("c.weird", b"wrd?", Some("Not_A Group.Name")),
+            entry("d.unknown", b"unkn", None),
+        ];
+        save_entry_index(&game, &root, &saved).unwrap();
+        let mut loaded = load_entry_index(&game, &root).unwrap();
+
+        remove_test_index(&game);
+        fs::remove_dir_all(&root).unwrap();
+
+        loaded.sort_by(|a, b| a.display_path.cmp(&b.display_path));
+        let names: Vec<Option<&str>> = loaded.iter().map(|entry| entry.group_name.as_deref()).collect();
+        assert_eq!(names, [Some("biped"), Some("biped"), Some("Not_A Group.Name"), None]);
+        let shared = crate::core::source::intern_group_name("biped");
+        for entry in &loaded[..2] {
+            assert!(Arc::ptr_eq(entry.group_name.as_ref().unwrap(), &shared), "{}", entry.display_path);
+        }
     }
 
     /// A one-row upsert leaves the index's entries as a full rewrite of the

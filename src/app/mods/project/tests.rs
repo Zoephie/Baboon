@@ -11,7 +11,7 @@ fn a_project_identity_from_group_and_path_matches_the_entrys() {
         key: "ublock:pakchunk240-Windows:Tags/objects/copy-biped.ubulk".to_owned(),
         display_path: r"objects\copy.biped".to_owned(),
         group_tag: u32::from_be_bytes(*b"bipd"),
-        group_name: Some("biped".to_owned()),
+        group_name: Some("biped".into()),
         location: TagEntryLocation::Container { container: 0, rel_path: "Tags/objects/copy-biped.ubulk".to_owned() },
     };
     let (identity, ..) = campaign_entry_project_parts(&entry).unwrap();
@@ -1050,7 +1050,7 @@ fn compat_campaign_identities() {
         ),
         display_path: format!("{}.{extension}", tag_path::from_unreal(logical)),
         group_tag: u32::from_be_bytes(*group),
-        group_name: Some(extension.to_owned()),
+        group_name: Some(crate::core::source::intern_group_name(extension)),
         location: TagEntryLocation::Container {
             container: 0,
             rel_path: format!("Meteorite/Content/Tags/{logical}-{extension}.ubulk"),
@@ -1078,7 +1078,7 @@ fn compat_campaign_identities() {
         key: crate::core::tag_key::new_tag_entry_key(package),
         display_path: r"objects\foo\bar.camera_track".to_owned(),
         group_tag: u32::from_be_bytes(*b"trak"),
-        group_name: Some("camera_track".to_owned()),
+        group_name: Some("camera_track".into()),
         location: TagEntryLocation::NewContainer {
             template: crate::core::source::NewContainerTemplate::Derived {
                 group: "camera_track".to_owned(),
@@ -1209,7 +1209,7 @@ impl CeKit {
             key: format!("ublock:pakchunk0:{path}"),
             display_path: format!("{}.{GROUP}", tag_path::from_unreal(path)),
             group_tag: group_tag("haloce_evolved", GROUP),
-            group_name: Some(GROUP.to_owned()),
+            group_name: Some(crate::core::source::intern_group_name(GROUP)),
             location: TagEntryLocation::Container {
                 container: 0,
                 rel_path: format!("Tags/{path}-{GROUP}.ubulk"),
@@ -2400,7 +2400,7 @@ fn clearing_the_stash_forgets_new_tags_rows() {
         key: crate::core::tag_key::new_tag_entry_key(package),
         display_path: format!(r"objects\fresh\fresh.{GROUP}"),
         group_tag: group_tag("haloce_evolved", GROUP),
-        group_name: Some(GROUP.to_owned()),
+        group_name: Some(crate::core::source::intern_group_name(GROUP)),
         location: TagEntryLocation::NewContainer {
             template: crate::core::source::NewContainerTemplate::Derived { group: GROUP.to_owned() },
             package: package.to_owned(),
@@ -2690,7 +2690,7 @@ fn a_restored_copy_is_wrapped_in_its_source_or_not_at_all() {
         key: "ublock:pakchunk3:objects/props/crate".to_owned(),
         display_path: r"objects\props\crate.camera_track".to_owned(),
         group_tag,
-        group_name: Some("camera_track".to_owned()),
+        group_name: Some("camera_track".into()),
         location: TagEntryLocation::Container {
             container: 3,
             rel_path: "Tags/objects/props/crate-camera_track.ubulk".to_owned(),

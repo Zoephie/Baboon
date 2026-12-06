@@ -1527,7 +1527,7 @@ mod tests {
             key: r"cache:smet:ui\meter".to_owned(),
             display_path: r"ui\meter.shader_transparent_meter".to_owned(),
             group_tag: u32::from_be_bytes(*b"smet"),
-            group_name: Some("shader_transparent_meter".to_owned()),
+            group_name: Some("shader_transparent_meter".into()),
             location: TagEntryLocation::Monolithic {
                 name: r"ui\meter".to_owned(),
                 group_tag: u32::from_be_bytes(*b"smet"),
@@ -1558,7 +1558,7 @@ mod tests {
             key: r"cache:bitm:objects\sky\clouds".to_owned(),
             display_path: r"objects\sky\clouds.bitmap".to_owned(),
             group_tag: u32::from_be_bytes(*b"bitm"),
-            group_name: Some("bitmap".to_owned()),
+            group_name: Some("bitmap".into()),
             location: TagEntryLocation::Monolithic {
                 name: r"objects\sky\clouds".to_owned(),
                 group_tag: u32::from_be_bytes(*b"bitm"),
@@ -1592,7 +1592,7 @@ mod tests {
             key: r"cache:bitm:objects\sky\sky_1.0".to_owned(),
             display_path: r"objects\sky\sky_1.0.bitmap".to_owned(),
             group_tag: u32::from_be_bytes(*b"bitm"),
-            group_name: Some("bitmap".to_owned()),
+            group_name: Some("bitmap".into()),
             location: TagEntryLocation::Monolithic {
                 name: r"objects\sky\sky_1.0".to_owned(),
                 group_tag: u32::from_be_bytes(*b"bitm"),
@@ -1634,7 +1634,7 @@ mod tests {
             key: r"cache:bitm:objects\weapons\rifle\bitmaps\ar_diffuse".to_owned(),
             display_path: r"objects\weapons\rifle\bitmaps\ar_diffuse.bitmap".to_owned(),
             group_tag: u32::from_be_bytes(*b"bitm"),
-            group_name: Some("bitmap".to_owned()),
+            group_name: Some("bitmap".into()),
             location: TagEntryLocation::Monolithic {
                 name: r"objects\weapons\rifle\bitmaps\ar_diffuse".to_owned(),
                 group_tag: u32::from_be_bytes(*b"bitm"),

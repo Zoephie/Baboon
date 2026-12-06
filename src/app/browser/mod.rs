@@ -759,7 +759,7 @@ mod tests {
             key: "file:a.bitmap".to_owned(),
             display_path: "a.bitmap".to_owned(),
             group_tag: u32::from_be_bytes(*b"bitm"),
-            group_name: Some("bitmap".to_owned()),
+            group_name: Some("bitmap".into()),
             location: crate::core::source::TagEntryLocation::LooseFile(std::path::PathBuf::from("a.bitmap")),
         }];
         assert!(lazy_group_tree(&indexed, &mut group_tree).is_none());
@@ -832,7 +832,7 @@ mod tests {
             key: "file:rifle".to_owned(),
             display_path: "objects\\Weapons\\rifle.weapon".to_owned(),
             group_tag: u32::from_be_bytes(*b"weap"),
-            group_name: Some("weapon".to_owned()),
+            group_name: Some("weapon".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from("rifle.weapon")),
         });
 
