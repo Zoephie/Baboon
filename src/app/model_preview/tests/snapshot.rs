@@ -214,16 +214,24 @@ enum Between {
     LaterFrame,
 }
 
-/// The simulations and the frame after 1.5 s then `next`, with `between`
-/// drawn in between. The model loads once and both frames are built from
-/// that one load, so they share its geometry id, and so the renderer's slot
-/// and simulations the in-between draw touches are the ones compared.
-fn after(source: &TagSource, game: GameId, model: &str, kind: &str, next: f32, between: Between) -> (String, Vec<f32>) {
-    let size = SHOT_SIZE.map(|edge| edge as i32);
+/// The frame at 1.5 s of one load of `model`, which each of [`after`]'s
+/// runs draws: every clock keeps the load it runs for
+/// ([`SimClock`](super::super::common::clock::SimClock)), and Halo 4's
+/// effect materials an id no other load reuses, so runs on loads of their
+/// own would differ by those alone.
+fn first_frame(source: &TagSource, game: GameId, model: &str, kind: &str) -> ShotFrame {
     let mut options = ShotOptions::new(game);
     options.time = 1.5;
     options.bloom = true;
-    let first = shot_frame(source, &shot(model, kind, true), &options);
+    shot_frame(source, &shot(model, kind, true), &options)
+}
+
+/// The simulations and the frame after `first` then `next`, with `between`
+/// drawn in between, in a renderer of their own. Both frames are built from
+/// `first`'s load, so they share its geometry id, and so the renderer's slot
+/// and simulations the in-between draw touches are the ones compared.
+fn after(first: &ShotFrame, next: f32, between: Between) -> (String, Vec<f32>) {
+    let size = SHOT_SIZE.map(|edge| edge as i32);
     let second = super::super::frame::build_frame(&first.data, &first.state, first.rect, next, first.frame.background, &[]);
     assert_eq!(second.geometry_id, first.frame.geometry_id);
     let gl = Arc::new(headless_gl());
@@ -266,12 +274,13 @@ fn a_snapshot_leaves_the_simulations_where_the_frame_on_screen_left_them() {
     let mut moving = 0;
     for (game, model, kind) in MODELS {
         let Some(source) = kit_source(*game) else { continue };
-        let plain = after(&source, *game, model, kind, 1.6, Between::Nothing);
-        let snapped = after(&source, *game, model, kind, 1.6, Between::Snapshot);
+        let first = first_frame(&source, *game, model, kind);
+        let plain = after(&first, 1.6, Between::Nothing);
+        let snapped = after(&first, 1.6, Between::Snapshot);
         let label = format!("{game:?} {model}");
         assert_eq!(snapped.0, plain.0, "{label}: the simulations moved");
         assert!(snapped.1 == plain.1, "{label}: the next frame changed");
-        let moved = after(&source, *game, model, kind, 1.6, Between::LaterFrame);
+        let moved = after(&first, 1.6, Between::LaterFrame);
         if moved.0 != plain.0 || moved.1 != plain.1 {
             moving += 1;
         }
