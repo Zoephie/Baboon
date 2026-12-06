@@ -553,7 +553,12 @@ mod tests {
             WindowHeader::new("Header Only").show(ui.ctx(), |window| window, |_| {});
             WindowHeader::new("Shown Header").window_title("Own Window Title").show(ui.ctx(), |window| window, |_| {});
         });
-        let area = |title: &str| ctx.memory(|memory| memory.area_rect(egui::Id::unique(title)).is_some());
+        // The id egui's Window::new makes from a title: of its atoms' text,
+        // an Option<Cow<str>>, which hashes unlike the bare str.
+        let area = |title: &str| {
+            let id = egui::Id::unique(egui::IntoAtoms::into_atoms(title).text());
+            ctx.memory(|memory| memory.area_rect(id).is_some())
+        };
         assert!(area("Header Only"), "a header's title names its window");
         assert!(area("Own Window Title"), "the window's own title names it");
         assert!(!area("Shown Header"), "the header's title named a window given its own");
