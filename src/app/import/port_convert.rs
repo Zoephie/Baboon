@@ -1160,10 +1160,7 @@ mod tests {
     fn resolved_port(source: &LooseKit, destination: &LooseKit, picked: &str) -> Baboon {
         let mut app = app();
         destination.install(&mut app);
-        app.model
-            .prefs
-            .editing_kit_paths
-            .insert(source.game_id(), source.root.clone());
+        crate::app::kits::detect::configure_standard_kit(&mut app.model.prefs, source.game_id(), &source.root);
         app.open_port_tags_dialog(None);
         app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
             source.path(picked).display().to_string();
@@ -1508,7 +1505,7 @@ mod tests {
                 entries,
             )
         });
-        app.model.prefs.editing_kit_paths.insert(GameId::Halo3Odst, odst.clone());
+        crate::app::kits::detect::configure_standard_kit(&mut app.model.prefs, GameId::Halo3Odst, &odst);
         app.open_port_tags_dialog(None);
         app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
             odst.join(tag_path::to_relative(&folder)).display().to_string();

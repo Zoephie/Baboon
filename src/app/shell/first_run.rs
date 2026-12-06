@@ -119,14 +119,28 @@ impl Baboon {
                 }
                 Err(error) => self.first_run_failed(error),
             },
-            FirstRunCommand::Finish => match self.save_first_run_checkpoint(true) {
-                Ok(()) => {
-                    self.shell.first_run_pending = false;
-                    self.dialogs.close::<FirstRunWizardState>();
-                    self.model.info("Setup complete");
+            // The kit paths typed on the last page become profiles here, in
+            // the same save that finishes setup: a path that does not
+            // validate, or a save that fails, keeps the page up with the
+            // reason and the profiles as they were.
+            FirstRunCommand::Finish => {
+                let previous = match self.commit_typed_editing_kit_paths() {
+                    Ok(previous) => previous,
+                    Err(error) => return self.first_run_failed(error),
+                };
+                match self.save_first_run_checkpoint(true) {
+                    Ok(()) => {
+                        self.refresh_editing_kit_validation();
+                        self.shell.first_run_pending = false;
+                        self.dialogs.close::<FirstRunWizardState>();
+                        self.model.info("Setup complete");
+                    }
+                    Err(error) => {
+                        self.model.prefs.custom_editing_kit_profiles = previous;
+                        self.first_run_failed(error);
+                    }
                 }
-                Err(error) => self.first_run_failed(error),
-            },
+            }
             FirstRunCommand::SetEditingKitPath(shortcut, input) => {
                 self.set_editing_kit_path_input(shortcut, input)
             }
@@ -316,7 +330,7 @@ fn draw_first_run_interface(ui: &mut Ui, s: &mut FirstRunDraw) {
 
 fn draw_first_run_editing_kits(ui: &mut Ui, s: &mut FirstRunDraw) {
     ui.heading("Editing kits");
-    ui.label("Detected paths fill only empty entries. Every editing-kit path is optional.");
+    ui.label("Detected paths fill only empty entries. Every editing-kit path is optional; each becomes an editing kit when you finish.");
     ui.add_space(8.0);
     crate::app::ScrollArea::vertical()
         .max_height(360.0)
@@ -378,6 +392,90 @@ mod tests {
         let root = crate::core::storage::root_for(crate::core::storage::StorageMode::Installed);
         let text = installed_mode_description();
         assert!(text.contains(&root.display().to_string()), "{text}");
+    }
+
+    fn halo3() -> EditingKitShortcut {
+        EDITING_KIT_SHORTCUTS
+            .into_iter()
+            .find(|shortcut| shortcut.game == GameId::Halo3)
+            .unwrap()
+    }
+
+    fn wizard_on_the_kits_page() -> Baboon {
+        let mut app = Baboon::for_test();
+        app.model.prefs.custom_editing_kit_profiles.clear();
+        let mut wizard = FirstRunWizardState::new(
+            Some(crate::core::storage::StorageMode::Installed),
+            &app.model.prefs,
+        );
+        wizard.page = FirstRunPage::EditingKits;
+        app.dialogs.open(wizard);
+        app.shell.first_run_pending = true;
+        app
+    }
+
+    /// A kit path typed on the last page changes nothing while it is typed;
+    /// Finish makes it its game's standard profile, named for the kit, in the
+    /// save that finishes setup, and the kit menu lists that profile's row.
+    #[test]
+    fn finishing_the_wizard_makes_a_typed_kit_path_a_profile() {
+        let root = crate::core::test_kits::unique_temp_dir("first-run-typed-kit");
+        let kit = root.join("H3EK");
+        std::fs::create_dir_all(kit.join("tags")).unwrap();
+        let mut app = wizard_on_the_kits_page();
+
+        app.set_editing_kit_path_input(halo3(), kit.display().to_string());
+        assert!(app.model.prefs.custom_editing_kit_profiles.is_empty(), "typing alone saves nothing");
+        app.apply_first_run_command(FirstRunCommand::Finish);
+
+        assert!(app.dialogs.get::<FirstRunWizardState>().is_none(), "Finish closes the wizard");
+        assert!(!app.shell.first_run_pending);
+        let profiles = &app.model.prefs.custom_editing_kit_profiles;
+        assert_eq!(profiles.len(), 1, "{profiles:?}");
+        assert_eq!(profiles[0].game, GameId::Halo3);
+        assert_eq!(profiles[0].name, halo3().label());
+        assert!(same_recent_path(&profiles[0].root, &crate::app::kits::canonical_or_clean(&kit)));
+        assert_eq!(app.saved_prefs.custom_editing_kit_profiles, *profiles, "saved with the setup");
+        let id = profiles[0].id.clone();
+        assert!(app.kit_tools.editing_kit_validation.custom_status(&id).0.is_some());
+
+        let ctx = egui::Context::default();
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|data| data.insert_temp(crate::app::shell::menus::editing_kits_menu_drawn(), pass));
+        assert_eq!(app.menu_state(&ctx).editing_kit_ids(), [id]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A typed path that is not a kit keeps the page up with the reason, the
+    /// profiles as they were and setup unfinished.
+    #[test]
+    fn an_invalid_typed_kit_path_keeps_the_wizard_open() {
+        let root = crate::core::test_kits::unique_temp_dir("first-run-invalid-kit");
+        let mut app = wizard_on_the_kits_page();
+        app.set_editing_kit_path_input(halo3(), root.join("missing").display().to_string());
+        app.apply_first_run_command(FirstRunCommand::Finish);
+
+        let wizard = app.dialogs.get::<FirstRunWizardState>().expect("the wizard stays open");
+        let error = wizard.validation_error.as_deref().unwrap_or_default();
+        assert!(error.starts_with(halo3().label()), "{error}");
+        assert!(app.shell.first_run_pending);
+        assert!(app.model.prefs.custom_editing_kit_profiles.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A box the wizard filled from an existing profile (whatever its state
+    /// on disk) is not a new kit: Finish leaves the profiles alone.
+    #[test]
+    fn a_box_showing_an_existing_profile_adds_nothing() {
+        let mut app = wizard_on_the_kits_page();
+        let gone = std::env::temp_dir().join("baboon-first-run-gone-kit");
+        crate::app::kits::detect::configure_standard_kit(&mut app.model.prefs, GameId::Halo3, &gone);
+        let before = app.model.prefs.custom_editing_kit_profiles.clone();
+        let root = before[0].root.display().to_string();
+        app.set_editing_kit_path_input(halo3(), root);
+        app.apply_first_run_command(FirstRunCommand::Finish);
+        assert!(app.dialogs.get::<FirstRunWizardState>().is_none());
+        assert_eq!(app.model.prefs.custom_editing_kit_profiles, before);
     }
 
     #[test]

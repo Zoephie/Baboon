@@ -1569,7 +1569,6 @@ fn a_legacy_identity_overlay_is_filed_under_the_current_identity() {
 fn a_projects_install_is_looked_for_in_profiles_and_open_workspaces() {
     let kit = CeKit::new("project-source-candidates");
     let mut app = kit.app(&["objects/rock"]);
-    app.model.prefs.editing_kit_paths.clear();
     app.model.prefs.custom_editing_kit_profiles = vec![crate::app::prefs::CustomEditingKitProfile {
         recovery: Default::default(),
         read_only: false,

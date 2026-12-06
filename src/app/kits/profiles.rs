@@ -124,52 +124,6 @@ fn folder_input(folder: Option<&Path>) -> String {
 }
 
 impl Baboon {
-    /// Open the built-in kit for `shortcut`'s game. Returns false when nothing
-    /// was asked to load: the kit is not set up, or its folder failed
-    /// validation, and Settings was opened to ask for it instead.
-    pub(in crate::app) fn load_editing_kit_shortcut(
-        &mut self,
-        shortcut: EditingKitShortcut,
-        ctx: egui::Context,
-    ) -> bool {
-        let Some(path) = self.model.prefs.editing_kit_paths.get(&shortcut.game).cloned() else {
-            if let Some(profile) = self
-                .model.prefs
-                .custom_editing_kit_profiles
-                .iter()
-                .find(|profile| profile.game == shortcut.game)
-                .cloned()
-            {
-                return self.load_custom_editing_kit_profile(profile, ctx);
-            }
-            self.prompt_for_editing_kit_path(
-                shortcut,
-                format!("Set the {} path in Settings first", shortcut.label()),
-            );
-            return false;
-        };
-        let status = self
-            .kit_tools.editing_kit_validation
-            .refresh_builtin(shortcut, Some(&path));
-        let Some(layout) = status.layout().cloned() else {
-            self.prompt_for_editing_kit_path(shortcut, status.message());
-            return false;
-        };
-        if shortcut.game.is_campaign_evolved() {
-            self.begin_load_folder_path(path, ctx);
-        } else {
-            self.begin_load_editing_kit_layout(
-                layout,
-                shortcut.game,
-                shortcut.game.display_name().to_owned(),
-                None,
-                false,
-                &ctx,
-            );
-        }
-        true
-    }
-
     pub(in crate::app) fn begin_command_line_launch(
         &mut self,
         launch: CommandLineLaunch,
@@ -215,27 +169,14 @@ impl Baboon {
             }
             return;
         }
-        let from_profile = profile.is_some();
-        let Some(path) = profile
-            .map(|profile| profile.root)
-            .or_else(|| self.model.prefs.editing_kit_paths.get(&shortcut.game).cloned())
-        else {
+        let Some(path) = profile.map(|profile| profile.root) else {
             self.model.warning(format!(
-                "Command line: set the {} path in Settings before launching tags",
+                "Command line: add the {} editing kit in Settings before launching tags",
                 launch.kit_label
             ));
             return;
         };
-        // A profile's root is the profile's, not the built-in kit's: cached as
-        // the built-in's status, it listed a built-in kit in the menu with no
-        // path configured, and drawing the menu panicked.
-        let status = if from_profile {
-            validate_builtin_editing_kit(shortcut, Some(&path))
-        } else {
-            self.kit_tools
-                .editing_kit_validation
-                .refresh_builtin(shortcut, Some(&path))
-        };
+        let status = validate_builtin_editing_kit(shortcut, Some(&path));
         let Some(layout) = status.layout().cloned() else {
             self.model.info(format!("Command line: {}", status.message()));
             return;
@@ -430,6 +371,9 @@ impl Baboon {
         });
     }
 
+    /// Browse for `shortcut`'s kit in the first-run wizard. Like a typed
+    /// path, the folder picked fills the kit's box and becomes a profile
+    /// only when the wizard finishes.
     pub(in crate::app) fn choose_editing_kit_path(&mut self, shortcut: EditingKitShortcut) {
         let title = if shortcut.game.is_campaign_evolved() {
             "Select Campaign Evolved Install or Paks Folder".to_owned()
@@ -437,21 +381,23 @@ impl Baboon {
             format!("Select {} Editing Kit Folder", shortcut.label())
         };
         let mut dialog = rfd::FileDialog::new().set_title(title);
-        if let Some(path) = self.model.prefs.editing_kit_paths.get(&shortcut.game) {
+        if let Some(path) = self
+            .kit_tools
+            .editing_kit_path_inputs
+            .get(&shortcut.game)
+            .map(|input| PathBuf::from(input.trim()))
+            .filter(|path| !path.as_os_str().is_empty())
+        {
             if path.is_dir() {
-                dialog = dialog.set_directory(path);
+                dialog = dialog.set_directory(&path);
             } else if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
                 dialog = dialog.set_directory(parent);
             }
         }
         if let Some(path) = dialog.pick_folder() {
-            self.model.prefs
-                .editing_kit_paths
-                .insert(shortcut.game, path.clone());
             self.kit_tools.editing_kit_path_inputs
                 .insert(shortcut.game, path.display().to_string());
             self.model.info(format!("{} path set to {}", shortcut.label(), path.display()));
-            self.refresh_builtin_editing_kit_validation(shortcut);
         }
     }
 
@@ -480,13 +426,5 @@ impl Baboon {
         } else {
             format!("Detected {added} editing kit path(s)")
         });
-    }
-
-    pub(in crate::app) fn prompt_for_editing_kit_path(&mut self, shortcut: EditingKitShortcut, status: String) {
-        self.open_settings(Some(SettingsTab::EditingKits));
-        self.kit_tools.editing_kit_path_inputs
-            .entry(shortcut.game)
-            .or_default();
-        self.model.info(status);
     }
 }

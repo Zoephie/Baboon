@@ -6,8 +6,8 @@
 use super::*;
 use super::recents::draw_recent_folders_menu;
 use crate::app::shell::frame::kit_banner::{
-    EDITING_KIT_MENU_MIN_WIDTH, EditingKitMenuEntry, editing_kit_menu_row_with_read_only,
-    monitor_commands_for_game, visible_editing_kit_menu_entries,
+    EDITING_KIT_MENU_MIN_WIDTH, editing_kit_menu_row_with_read_only,
+    monitor_commands_for_game,
 };
 
 /// What the menus show that the model does not hold, gathered before they
@@ -34,7 +34,8 @@ pub(in crate::app) struct MenuState {
 
 /// One row of the Editing Kits menu, ready to draw.
 struct EditingKitRow {
-    kit: EditingKitMenuEntry,
+    // Boxed: a profile is hundreds of bytes (more on Windows).
+    kit: Box<CustomEditingKitProfile>,
     name: String,
     fallback: &'static str,
     texture: Option<egui::TextureHandle>,
@@ -42,6 +43,19 @@ struct EditingKitRow {
     enabled: bool,
     read_only: bool,
     tooltip: String,
+}
+
+#[cfg(test)]
+impl MenuState {
+    /// The profile ids of the Editing Kits menu's rows, in order; empty
+    /// while the menu is closed.
+    pub(in crate::app) fn editing_kit_ids(&self) -> Vec<String> {
+        self.editing_kits
+            .iter()
+            .flatten()
+            .map(|row| row.kit.id.clone())
+            .collect()
+    }
 }
 
 /// Where the Editing Kits menu records the pass it was last drawn in.
@@ -88,66 +102,41 @@ impl Baboon {
 
     /// The Editing Kits menu's rows, ready to draw.
     fn editing_kit_rows(&mut self, ctx: &egui::Context) -> Vec<EditingKitRow> {
-        let entries = visible_editing_kit_menu_entries(
-            &self.model.prefs.custom_editing_kit_profiles,
-            &self.kit_tools.editing_kit_validation,
-        );
-        entries
-            .into_iter()
-            .filter_map(|entry| match entry {
-                EditingKitMenuEntry::Custom(profile) => {
-                    // Borrowed, like the other two kit lists: a menu redraws on every
-                    // pointer move over it (WP02c-01).
-                    let (layout, error) =
-                        self.kit_tools.editing_kit_validation.custom_status(&profile.id);
-                    let enabled = layout.is_some();
-                    let tooltip = layout.map_or_else(
-                        || format!("{} is unavailable: {}", profile.name, error.unwrap_or_default()),
-                        |layout| {
-                            format!(
-                                "Load {} from {}",
-                                profile.name,
-                                profile_location(&profile, Some(layout)).display()
-                            )
-                        },
-                    );
-                    let texture = self.shell.artwork.workspace_banner(
-                        ctx,
-                        &self.model.prefs.custom_editing_kit_profiles,
-                        Some(profile.game),
-                        Some(&profile.id),
-                    );
-                    Some(EditingKitRow {
-                        name: profile.name.clone(),
-                        fallback: "EK",
-                        show_fallback: texture.is_none(),
-                        texture,
-                        enabled,
-                        read_only: profile.read_only && !profile.is_campaign_evolved(),
-                        tooltip,
-                        kit: EditingKitMenuEntry::Custom(profile),
-                    })
-                }
-                EditingKitMenuEntry::BuiltIn(shortcut) => {
-                    let texture = self.shell.artwork.game_banner(ctx, Some(shortcut.game));
-                    // The validation cache and the prefs agree today, because a
-                    // path edit refreshes the cache at once; a row whose path has
-                    // gone is left out rather than panicking the menu bar.
-                    let configured_path = self
-                        .model
-                        .prefs
-                        .editing_kit_paths
-                        .get(&shortcut.game)?;
-                    Some(EditingKitRow {
-                        name: shortcut.game.display_name().to_owned(),
-                        fallback: shortcut.fallback,
-                        texture,
-                        show_fallback: false,
-                        enabled: true,
-                        read_only: false,
-                        tooltip: format!("Load {} from {}", shortcut.label(), configured_path.display()),
-                        kit: EditingKitMenuEntry::BuiltIn(shortcut),
-                    })
+        self.model
+            .prefs
+            .custom_editing_kit_profiles
+            .iter()
+            .map(|profile| {
+                // Borrowed, like the other two kit lists: a menu redraws on every
+                // pointer move over it (WP02c-01).
+                let (layout, error) =
+                    self.kit_tools.editing_kit_validation.custom_status(&profile.id);
+                let enabled = layout.is_some();
+                let tooltip = layout.map_or_else(
+                    || format!("{} is unavailable: {}", profile.name, error.unwrap_or_default()),
+                    |layout| {
+                        format!(
+                            "Load {} from {}",
+                            profile.name,
+                            profile_location(profile, Some(layout)).display()
+                        )
+                    },
+                );
+                let texture = self.shell.artwork.workspace_banner(
+                    ctx,
+                    &self.model.prefs.custom_editing_kit_profiles,
+                    Some(profile.game),
+                    Some(&profile.id),
+                );
+                EditingKitRow {
+                    name: profile.name.clone(),
+                    fallback: "EK",
+                    show_fallback: texture.is_none(),
+                    texture,
+                    enabled,
+                    read_only: profile.read_only && !profile.is_campaign_evolved(),
+                    tooltip,
+                    kit: Box::new(profile.clone()),
                 }
             })
             .collect()
@@ -820,10 +809,7 @@ fn draw_editing_kits_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
         };
         if response.clicked() {
             close_menu(ui);
-            cx.send(match &row.kit {
-                EditingKitMenuEntry::Custom(profile) => AppAction::LoadEditingKit((**profile).clone()),
-                EditingKitMenuEntry::BuiltIn(shortcut) => AppAction::LoadBuiltInEditingKit(*shortcut),
-            });
+            cx.send(AppAction::LoadEditingKit((*row.kit).clone()));
         }
         if index + 1 < total_rows {
             ui.separator();
@@ -958,22 +944,40 @@ mod tests {
     }
 
 
-    /// A built-in kit the validation cache still lists, but whose path has
-    /// left the prefs, is left out of the menu instead of panicking it.
+    /// A kit path typed in the first-run wizard is listed, once the wizard
+    /// has made it a profile, as that profile's row: named for the kit, not
+    /// the game, and enabled while its folder validates. Its folder gone,
+    /// the disagreeing case, the row stays but is disabled and says why.
     #[test]
-    fn a_validated_built_in_kit_without_a_saved_path_is_left_out_of_the_menu() {
-        let root = crate::core::test_kits::unique_temp_dir("menu-builtin-without-path");
+    fn a_typed_kit_path_is_listed_as_its_profile_row() {
+        let root = crate::core::test_kits::unique_temp_dir("menu-typed-kit-row");
         let h2 = root.join("h2");
         std::fs::create_dir_all(h2.join("tags")).unwrap();
-        let paths = std::collections::HashMap::from([(GameId::Halo2, h2)]);
+        let shortcut = EDITING_KIT_SHORTCUTS
+            .into_iter()
+            .find(|shortcut| shortcut.game == GameId::Halo2)
+            .unwrap();
         let mut app = Baboon::for_test();
-        app.model.prefs.editing_kit_paths.clear();
-        app.kit_tools.editing_kit_validation = EditingKitValidationCache::new(&paths, &[]);
-        let listed = visible_editing_kit_menu_entries(&[], &app.kit_tools.editing_kit_validation);
-        assert!(!listed.is_empty(), "the kit must validate for this to test anything");
+        app.model.prefs.custom_editing_kit_profiles.clear();
+        assert!(crate::app::kits::detect::set_standard_editing_kit_profile(
+            &mut app.model.prefs.custom_editing_kit_profiles,
+            shortcut,
+            &h2,
+        ));
+        app.refresh_editing_kit_validation();
+        let rows = app.editing_kit_rows(&egui::Context::default());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, shortcut.label());
+        assert!(rows[0].enabled, "{}", rows[0].tooltip);
+        assert!(rows[0].tooltip.starts_with(&format!("Load {} from ", shortcut.label())), "{}", rows[0].tooltip);
+
+        std::fs::remove_dir_all(h2.join("tags")).unwrap();
+        app.refresh_editing_kit_validation();
         let rows = app.editing_kit_rows(&egui::Context::default());
         let _ = std::fs::remove_dir_all(&root);
-        assert!(rows.is_empty());
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].enabled);
+        assert!(rows[0].tooltip.contains("is unavailable"), "{}", rows[0].tooltip);
     }
 
     #[test]

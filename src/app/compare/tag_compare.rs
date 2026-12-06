@@ -400,7 +400,7 @@ pub(in crate::app) fn comparison_tree_with_missing(
 }
 
 /// The editing kits of `game` other than the one at `current_root` that a tag
-/// can be compared against: custom profiles first, then the built-in kits.
+/// can be compared against: each profile of that game.
 fn comparison_kits(
     model: &Model,
     validation: &EditingKitValidationCache,
@@ -421,22 +421,6 @@ fn comparison_kits(
                 kits.push(ComparisonKit {
                     name: profile.name.clone(),
                     tags: layout.tags,
-                });
-            }
-    }
-    for shortcut in EDITING_KIT_SHORTCUTS {
-        if shortcut.game != game {
-            continue;
-        }
-        if let Some(layout) = validation.builtin(shortcut).layout()
-            && !same_recent_path(&layout.tags, current_root)
-                && !kits
-                    .iter()
-                    .any(|kit| same_recent_path(&kit.tags, &layout.tags))
-            {
-                kits.push(ComparisonKit {
-                    name: game.display_name().to_owned(),
-                    tags: layout.tags.clone(),
                 });
             }
     }
@@ -1246,7 +1230,7 @@ mod tests {
         let root = Path::new("C:/kit/tags");
         let before = comparison_kits_key(&app.model, &validation, GameId::Halo3, root);
         assert_eq!(before, comparison_kits_key(&app.model, &validation, GameId::Halo3, root));
-        validation.refresh(&std::collections::HashMap::new(), &[]);
+        validation.refresh(&[]);
         assert_ne!(before, comparison_kits_key(&app.model, &validation, GameId::Halo3, root));
     }
 

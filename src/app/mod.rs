@@ -404,10 +404,7 @@ impl Baboon {
             dialogs.open(prompt);
         }
         let (tx, rx) = mpsc::channel();
-        let editing_kit_validation = EditingKitValidationCache::new(
-            &prefs.editing_kit_paths,
-            &prefs.custom_editing_kit_profiles,
-        );
+        let editing_kit_validation = EditingKitValidationCache::new(&prefs.custom_editing_kit_profiles);
         // What the file holds, brought into range. `saved_prefs` keeps the
         // file's own values, so a correction here is written back once.
         let mut live_prefs = prefs.clone();

@@ -140,7 +140,6 @@ pub(in crate::app) struct ShellFeature {
 #[derive(Default)]
 pub(in crate::app) struct ArtworkCache {
     game_banners: RefCell<HashMap<Option<GameId>, egui::TextureHandle>>,
-    game_emblems: RefCell<HashMap<GameId, egui::TextureHandle>>,
     custom_editing_kits: RefCell<HashMap<String, egui::TextureHandle>>,
     /// Custom editing kits whose icon would not load, so it is not retried
     /// every frame.
@@ -163,20 +162,6 @@ impl ArtworkCache {
             get_game_banner_bytes(game),
         )?;
         self.game_banners.borrow_mut().insert(game, texture.clone());
-        Some(texture)
-    }
-
-    pub(in crate::app) fn game_emblem(
-        &self,
-        ctx: &egui::Context,
-        game: GameId,
-    ) -> Option<egui::TextureHandle> {
-        if let Some(texture) = self.game_emblems.borrow().get(&game) {
-            return Some(texture.clone());
-        }
-        let bytes = get_game_emblem_bytes(game);
-        let texture = load_png_texture(ctx, &format!("game_emblem_{game}"), bytes)?;
-        self.game_emblems.borrow_mut().insert(game, texture.clone());
         Some(texture)
     }
 
@@ -240,7 +225,6 @@ impl ArtworkCache {
     /// Drop every texture, to load again at a new scale.
     pub(in crate::app) fn clear(&self) {
         self.game_banners.borrow_mut().clear();
-        self.game_emblems.borrow_mut().clear();
         self.custom_editing_kits.borrow_mut().clear();
         self.custom_editing_kit_failures.borrow_mut().clear();
     }
