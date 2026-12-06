@@ -16,7 +16,7 @@
 //! `model_preview::material_editor`'s.
 
 use super::*;
-use crate::app::ui_kit::wheel::{combo_scroll_next_index, dropdown_wheel_delta};
+use crate::app::ui_kit::wheel::{combo_scroll_next_index, dropdown_wheel_step};
 use crate::app::editor::dialogs::ShaderSwitchTarget;
 use crate::app::model_preview::material_editor::{EditorMaterial, MaterialKey, editor_materials_of};
 use crate::app::shell::AppAction;
@@ -524,9 +524,9 @@ fn draw_material_header(
         if response.hovered() && current > 0 {
             state.hovered = Some(materials[current - 1].key.clone());
         }
-        if let Some(delta) = dropdown_wheel_delta(ui, &response, popup_open)
-            && let Some(next) = combo_scroll_next_index(current, count, delta)
-        {
+        if let Some(next) = dropdown_wheel_step(ui, &response, popup_open, |delta| {
+            combo_scroll_next_index(current, count, delta)
+        }) {
             state.selected = step(next);
         }
         if icon_button(ui, ButtonIcon::ListDropdownRight, "Next material", current + 1 < count, text_dark()).clicked() {

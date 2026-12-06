@@ -388,7 +388,12 @@ fn draw_tool_command_arg(
         ui.add_space(4.0);
         match arg.kind {
             ToolCommandArgKind::Enum => {
-                let (_, wheel_delta) = combo_box_with_scroll(
+                let current = arg
+                    .values
+                    .iter()
+                    .position(|option| option == &value)
+                    .unwrap_or(0);
+                let (_, wheeled) = combo_box_with_wheel_step(
                     ui,
                     crate::app::ui_kit::ValueComboBox::from_id_salt(("tool_arg_enum", &command.name, &arg.name))
                         .selected_text(if value.is_empty() {
@@ -410,18 +415,10 @@ fn draw_tool_command_arg(
                             ui.selectable_value(&mut value, option.clone(), option);
                         }
                     },
+                    |delta| combo_scroll_next_index(current, arg.values.len(), delta),
                 );
-                if let Some(delta) = wheel_delta {
-                    let current = arg
-                        .values
-                        .iter()
-                        .position(|option| option == &value)
-                        .unwrap_or(0);
-                    if let Some(next) =
-                        combo_scroll_next_index(current, arg.values.len(), delta)
-                    {
-                        value.clone_from(&arg.values[next]);
-                    }
+                if let Some(next) = wheeled {
+                    value.clone_from(&arg.values[next]);
                 }
             }
             _ => {

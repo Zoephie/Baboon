@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::app::editor::{PickerSearch, TagPathCompletion, add_completing, picker_popup};
-use crate::app::ui_kit::wheel::{COMBO_POPUP_MAX_HEIGHT, dropdown_wheel_delta};
+use crate::app::ui_kit::wheel::{COMBO_POPUP_MAX_HEIGHT, combo_box_with_wheel_step, dropdown_wheel_step};
 use crate::core::tag_path_completion::Wanted;
 
 /// Whether the group search `query` keeps `group`: its name, extension or
@@ -122,9 +122,10 @@ fn group_picker(ui: &mut Ui, dialog: &mut NewTagDialog, width: f32) {
     if let Some(index) = picked {
         dialog.selected_group = index;
     }
-    if let Some(delta) = dropdown_wheel_delta(ui, &response, popup_open)
-        && let Some(next) = combo_scroll_next_index(dialog.selected_group, dialog.groups.len(), delta)
-    {
+    let (current, len) = (dialog.selected_group, dialog.groups.len());
+    if let Some(next) = dropdown_wheel_step(ui, &response, popup_open, |delta| {
+        combo_scroll_next_index(current, len, delta)
+    }) {
         dialog.selected_group = next;
     }
 }
@@ -182,7 +183,11 @@ impl Dialog for NewTagDialog {
                     } else {
                         let before = self.game;
                         let games = crate::app::documents::saving::available_definition_games();
-                        let (_, wheel_delta) = combo_box_with_scroll(
+                        let current = games
+                            .iter()
+                            .position(|game| game == &self.game)
+                            .unwrap_or(0);
+                        let (_, wheeled) = combo_box_with_wheel_step(
                             ui,
                             crate::app::ui_kit::ValueComboBox::from_id_salt("new_tag_game")
                                 .selected_text(self.game.as_str())
@@ -192,16 +197,10 @@ impl Dialog for NewTagDialog {
                                     ui.selectable_value(&mut self.game, game, game.as_str());
                                 }
                             },
+                            |delta| combo_scroll_next_index(current, games.len(), delta),
                         );
-                        if let Some(delta) = wheel_delta {
-                            let current = games
-                                .iter()
-                                .position(|game| game == &self.game)
-                                .unwrap_or(0);
-                            if let Some(next) = combo_scroll_next_index(current, games.len(), delta)
-                            {
-                                self.game = games[next];
-                            }
+                        if let Some(next) = wheeled {
+                            self.game = games[next];
                         }
                         if self.game != before {
                             refresh_groups = true;
