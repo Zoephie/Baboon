@@ -737,7 +737,28 @@ pub(in crate::app) struct FieldValueSearch {
     pub(in crate::app) unreadable: usize,
 }
 
+/// What a folder-operation lock is for: its title, icon and the line under
+/// its progress bar follow from it, not from its label's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum LockKind {
+    /// A folder or selection being moved, copied, renamed, merged or deleted;
+    /// titled by its label.
+    Folder,
+    /// One tag being moved.
+    Move,
+    /// One tag being renamed.
+    Rename,
+    /// A bulk delete finding its referrers before it asks; nothing is
+    /// deleted yet.
+    DeleteReview,
+    /// Tags being ported in, which Cancel takes back out.
+    Port,
+    /// A port being undone.
+    UndoPort,
+}
+
 pub(in crate::app) struct FolderRefactorProgress {
+    pub(in crate::app) kind: LockKind,
     pub(in crate::app) label: String,
     pub(in crate::app) phase: String,
     pub(in crate::app) progress: Option<f32>,

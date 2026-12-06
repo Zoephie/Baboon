@@ -2,6 +2,7 @@
 //! journalled filesystem/reference operation. No writes happen during review.
 use super::folder_merge_review::{self as review, MergeControl, MergeUi, ReviewKind};
 use super::*;
+use crate::app::shell::LockKind;
 use crate::core::{
     folder_merge::{self as disk, Choice, Inventory, Transaction},
     recovery::{self, RecoveryOrigin},
@@ -123,12 +124,13 @@ pub(in crate::app) fn run(
     source: PathBuf,
     destination: PathBuf,
     moving: bool,
+    kind: LockKind,
     label: &str,
     context: &MergeContext,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
     // What `run_many_in` does for a batch that is not an item review.
-    run_batch(snapshot, &[(source, destination)], moving, label, context, tx, BatchMode::Summary)
+    run_batch(snapshot, &[(source, destination)], moving, kind, label, context, tx, BatchMode::Summary)
 }
 
 /// Move or copy every `(source, destination)` in `roots` as one batch.
@@ -136,6 +138,7 @@ pub(in crate::app) fn run_many_in(
     snapshot: RefactorSnapshot<'_>,
     roots: &[(PathBuf, PathBuf)],
     moving: bool,
+    kind: LockKind,
     label: &str,
     context: &MergeContext,
     tx: &Sender<WorkerMessage>,
@@ -149,7 +152,7 @@ pub(in crate::app) fn run_many_in(
         (true, false) => BatchMode::ItemsCopy,
         (false, _) => BatchMode::Summary,
     };
-    run_batch(snapshot, roots, moving, label, context, tx, mode)
+    run_batch(snapshot, roots, moving, kind, label, context, tx, mode)
 }
 
 /// How a batch is reviewed before it changes files.
@@ -180,6 +183,7 @@ pub(in crate::app) fn run_renames_in(
         snapshot,
         roots,
         true,
+        LockKind::Folder,
         "Renaming Items",
         context,
         tx,
@@ -194,6 +198,7 @@ pub(in crate::app) fn run_reviewed_move(
     snapshot: RefactorSnapshot<'_>,
     source: PathBuf,
     destination: PathBuf,
+    kind: LockKind,
     label: &str,
     context: &MergeContext,
     tx: &Sender<WorkerMessage>,
@@ -203,6 +208,7 @@ pub(in crate::app) fn run_reviewed_move(
         snapshot,
         &[(source, destination)],
         true,
+        kind,
         label,
         context,
         tx,
@@ -390,6 +396,7 @@ fn moving_referrers(
 fn reference_fingerprints(
     all_before: &[TagEntry],
     referrers: &HashSet<String>,
+    kind: LockKind,
     label: &str,
     tx: &Sender<WorkerMessage>,
     cancelled: &impl Fn() -> bool,
@@ -404,6 +411,7 @@ fn reference_fingerprints(
                 if number % 100 == 0 {
                     send_folder_refactor_progress(
                         tx,
+                        kind,
                         label,
                         &format!(
                             "Checking files before review: {}/{}",
@@ -430,6 +438,7 @@ fn run_batch(
     snapshot: RefactorSnapshot<'_>,
     roots: &[(PathBuf, PathBuf)],
     moving: bool,
+    kind: LockKind,
     label: &str,
     context: &MergeContext,
     tx: &Sender<WorkerMessage>,
@@ -466,6 +475,7 @@ fn run_batch(
         same_folder,
         // Asked before anything moves: a moved folder is not there after.
         single_folder: roots.len() == 1 && roots[0].0.is_dir(),
+        kind,
         label,
         context,
         tx,
@@ -489,7 +499,7 @@ fn run_batch(
         if renaming {
             validate_rename_roots(root, roots, same_folder)?;
         }
-        send_folder_refactor_progress(tx, label, "Scanning folders and checking references", None);
+        send_folder_refactor_progress(tx, kind, label, "Scanning folders and checking references", None);
         let inventory = Inventory::scan_many(roots, &cancelled)?;
         let (all_before, mut index, index_changes) =
             refactor::prepare_refactor_index(
@@ -497,6 +507,7 @@ fn run_batch(
                 names,
                 &previous_entries,
                 previous_index.take(),
+                kind,
                 label,
                 tx,
                 &cancelled,
@@ -519,12 +530,12 @@ fn run_batch(
         // their destinations, and the whole-kit fingerprints and rescan would
         // only cost a stat or an open of every tag in the kit per rename.
         if !renaming {
-            send_folder_refactor_progress(tx, label, "Checking files before review", None);
+            send_folder_refactor_progress(tx, kind, label, "Checking files before review", None);
         }
         let reference_files = if renaming {
             Vec::new()
         } else {
-            reference_fingerprints(&all_before, &referrers, label, tx, &cancelled)?
+            reference_fingerprints(&all_before, &referrers, kind, label, tx, &cancelled)?
         };
         let plan = batch.review(&inventory, &all_before, &index, &referrers, rebuilt.take())?;
         let check = batch.revalidate(&inventory, &plan, &all_before, &reference_files)?;
@@ -540,6 +551,7 @@ fn run_batch(
             )));
             send_folder_refactor_progress(
                 tx,
+                kind,
                 label,
                 &format!("Files changed during review; rebuilding review: {reason}"),
                 None,
@@ -577,6 +589,7 @@ struct Batch<'a> {
     same_folder: bool,
     /// One item, a folder, as the job started.
     single_folder: bool,
+    kind: LockKind,
     label: &'a str,
     context: &'a MergeContext,
     tx: &'a Sender<WorkerMessage>,
@@ -714,9 +727,9 @@ impl Batch<'_> {
         all_before: &[TagEntry],
         reference_files: &[(PathBuf, bool, disk::Fingerprint)],
     ) -> Result<Revalidation, String> {
-        let Self { root, names, renaming, label, context, tx, .. } = *self;
+        let Self { root, names, renaming, kind, label, context, tx, .. } = *self;
         let cancelled = || context.control.cancelled();
-        send_folder_refactor_progress(tx, label, "Verifying reviewed files", None);
+        send_folder_refactor_progress(tx, kind, label, "Verifying reviewed files", None);
         // Without a review there is no "meanwhile" to rescan for (see above).
         let current_entries = if renaming {
             all_before.to_vec()
@@ -778,7 +791,7 @@ impl Batch<'_> {
         all_before: &[TagEntry],
         index: &ReverseDependencyIndex,
     ) -> Result<Applied, String> {
-        let Self { root, names, game, roots, moving, renaming, same_folder, label, context, tx, .. } = *self;
+        let Self { root, names, game, roots, moving, renaming, same_folder, kind, label, context, tx, .. } = *self;
         let source_kind = &self.source_kind;
         let targets: HashMap<_, _> = plan
             .files
@@ -826,6 +839,7 @@ impl Batch<'_> {
         context.control.begin_apply()?;
         send_folder_refactor_progress(
             tx,
+            kind,
             label,
             if same_folder {
                 "Applying rename (Cancel unavailable)"
@@ -889,6 +903,7 @@ impl Batch<'_> {
                 &rewrites,
                 schema.as_deref(),
                 tx,
+                kind,
                 label,
                 &mut transaction,
             )?;
@@ -896,7 +911,7 @@ impl Batch<'_> {
             // written undoes the whole batch. Scenarios that moved are
             // edited where the plan put them.
             let scripts = if moving {
-                send_folder_refactor_progress(tx, label, "Updating script paths", None);
+                send_folder_refactor_progress(tx, kind, label, "Updating script paths", None);
                 super::script_fixes::fix(
                     root,
                     context.data.as_deref(),
@@ -1106,6 +1121,7 @@ fn rewrite_transactional(
     rewrites: &HashMap<(u32, String), String>,
     schema: Option<&Path>,
     tx: &Sender<WorkerMessage>,
+    kind: LockKind,
     label: &str,
     transaction: &mut Transaction,
 ) -> Result<refactor::ReferenceRewriteResult, String> {
@@ -1126,6 +1142,7 @@ fn rewrite_transactional(
         }
         send_folder_refactor_progress(
             tx,
+            kind,
             label,
             &format!("Rewriting {}", entry.display_path),
             None,
@@ -1292,6 +1309,7 @@ mod tests {
             kit.path("objects/props"),
             outside.clone(),
             false,
+            LockKind::Folder,
             "Copying props",
             &MergeContext {
                 recovery: Err("no recovery needed".into()),
@@ -1332,6 +1350,7 @@ mod tests {
             kit.path("objects/props"),
             kit.path("levels/props"),
             moving,
+            LockKind::Folder,
             "Merging props",
             &MergeContext {
                 recovery: Ok((
@@ -1531,6 +1550,7 @@ mod tests {
             },
             &[(kit.path("objects/props"), kit.path("moved/props"))],
             true,
+            LockKind::Folder,
             "Moving Items",
             &MergeContext { recovery: Ok(( kit.base.join("recovery"), RecoveryOrigin { source: recovery::RecoverySource::TagsFolder, tags_root: kit.root.clone(), game: Some(kit.game_id()), kit_id: None, kit_name: None, }, )), control: Arc::new(MergeControl::default()), data: None, },
             &tx,

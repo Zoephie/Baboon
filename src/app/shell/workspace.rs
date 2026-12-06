@@ -992,6 +992,31 @@ pub(in crate::app) fn draw_terminal_panel(
 /// edit, save or second refactor in the meantime would be overwritten or
 /// would race it. Drawn last and in the foreground so no window or panel
 /// sits above it.
+/// A folder-operation lock's title, icon and the line under its progress
+/// bar, by what the lock is for.
+fn folder_lock_presentation(progress: &FolderRefactorUiState) -> (&str, ButtonIcon, &'static str) {
+    match progress.kind {
+        LockKind::Move => ("Moving Tag", ButtonIcon::FolderClosed, FOLDER_LOCK_NOTE),
+        LockKind::Rename => ("Renaming Tag", ButtonIcon::FolderClosed, FOLDER_LOCK_NOTE),
+        LockKind::Folder => (&progress.label, ButtonIcon::FolderClosed, FOLDER_LOCK_NOTE),
+        // Preparing the bulk delete review only reads; say so, so it doesn't
+        // look like the delete has already started.
+        LockKind::DeleteReview => (
+            &progress.label,
+            ButtonIcon::Garbage,
+            "Finding the tags that reference these items. Nothing is deleted until you confirm.",
+        ),
+        LockKind::Port => (
+            &progress.label,
+            ButtonIcon::Port,
+            "Baboon is locked until the port finishes. Cancel takes out every tag ported so far.",
+        ),
+        LockKind::UndoPort => (&progress.label, ButtonIcon::Port, "Baboon is locked until the port is undone."),
+    }
+}
+
+const FOLDER_LOCK_NOTE: &str = "Baboon is locked until the folder operation finishes.";
+
 pub(in crate::app) fn draw_folder_refactor_lock(ctx: &egui::Context, folder_refactor: Option<&FolderRefactorUiState>, control: Option<&crate::app::tag_ops::folder_merge_review::MergeControl>) {
     let Some(progress) = folder_refactor else {
         return;
@@ -1009,37 +1034,13 @@ pub(in crate::app) fn draw_folder_refactor_lock(ctx: &egui::Context, folder_refa
             ui.scope_builder(egui::UiBuilder::new().max_rect(panel), |ui| {
                 Frame::window(&ctx.global_style()).show(ui, |ui| {
                     ui.set_width(panel.width());
-                    let title = match progress.label.as_str() {
-                        "Moving tag" => "Moving Tag",
-                        "Renaming tag" => "Renaming Tag",
-                        label => label,
-                    };
-                    // Preparing the bulk delete review only reads; say so, so it
-                    // doesn't look like the delete has already started.
-                    let reviewing_delete = title == crate::app::tag_ops::folder_merge_review::DELETE_REVIEW_TITLE;
-                    let porting = title == crate::app::import::PORT_LOCK_TITLE;
-                    let undoing_port = title == crate::app::import::UNDO_PORT_LOCK_TITLE;
-                    let icon = if reviewing_delete {
-                        ButtonIcon::Garbage
-                    } else if porting || undoing_port {
-                        ButtonIcon::Port
-                    } else {
-                        ButtonIcon::FolderClosed
-                    };
+                    let (title, icon, note) = folder_lock_presentation(progress);
                     crate::app::search::draw_icon_window_header_without_close(ui, title, icon);
                     ui.add_space(4.0);
                     ui.add(folder_refactor_bar(progress).text(RichText::new(&progress.phase).color(text_dark())));
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(if reviewing_delete {
-                            "Finding the tags that reference these items. Nothing is deleted until you confirm."
-                        } else if porting {
-                            "Baboon is locked until the port finishes. Cancel takes out every tag ported so far."
-                        } else if undoing_port {
-                            "Baboon is locked until the port is undone."
-                        } else {
-                            "Baboon is locked until the folder operation finishes."
-                        })
+                        RichText::new(note)
                         .color(subtle_dark())
                         .small(),
                     );
@@ -1188,6 +1189,7 @@ pub(in crate::app) mod tests {
         );
         if locked {
             app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+                kind: crate::app::shell::LockKind::Folder,
                 label: "Renaming creep to shadow".to_owned(),
                 phase: "Moving files".to_owned(),
                 progress: Some(0.5),
@@ -1282,12 +1284,36 @@ pub(in crate::app) mod tests {
         assert!(app.terminal().lines.is_empty());
     }
 
+    /// The lock is titled and explained by its kind, not by its label's
+    /// words: a folder that happens to be named "tag" moving is a folder
+    /// move, and a tag move is titled as one whatever its label says.
+    #[test]
+    fn the_folder_lock_reads_its_kind_not_its_label() {
+        let lock = |kind, label: &str| FolderRefactorUiState {
+            kind,
+            label: label.to_owned(),
+            phase: String::new(),
+            progress: None,
+        };
+        let moving_tag = lock(LockKind::Move, "Moving tag");
+        assert_eq!(folder_lock_presentation(&moving_tag).0, "Moving Tag");
+        let folder_named_tag = lock(LockKind::Folder, "Moving tag");
+        assert_eq!(folder_lock_presentation(&folder_named_tag).0, "Moving tag");
+        let review = lock(LockKind::DeleteReview, "Deleting Items");
+        assert!(folder_lock_presentation(&review).2.contains("Nothing is deleted"));
+        let port = lock(LockKind::Port, crate::app::import::PORT_LOCK_TITLE);
+        assert!(folder_lock_presentation(&port).2.contains("Cancel takes out"));
+        let titled_like_a_port = lock(LockKind::Folder, crate::app::import::PORT_LOCK_TITLE);
+        assert_eq!(folder_lock_presentation(&titled_like_a_port).2, FOLDER_LOCK_NOTE);
+    }
+
     /// A folder phase with no fraction does not keep the app redrawing every
     /// frame behind the lock: it waits the progress pace between frames.
     #[test]
     fn an_indeterminate_folder_phase_redraws_at_the_progress_pace() {
         let mut app = Baboon::for_test();
         app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Folder,
             label: "Moving folder".to_owned(),
             phase: "Moving folder to deleted-tags".to_owned(),
             progress: None,

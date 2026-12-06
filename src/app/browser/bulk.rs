@@ -378,6 +378,10 @@ impl Baboon {
         // A new file operation: the last import can no longer be undone.
         self.forget_import_undo();
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: match request.action {
+                BulkAction::Delete => crate::app::shell::LockKind::DeleteReview,
+                _ => crate::app::shell::LockKind::Folder,
+            },
             label: match request.action {
                 BulkAction::Delete => review::DELETE_REVIEW_TITLE.into(),
                 BulkAction::Move => "Moving Items".into(),
@@ -637,6 +641,7 @@ fn run_files(
             },
             &roots.clone(),
             moving,
+            crate::app::shell::LockKind::Folder,
             if moving {
                 "Moving Items"
             } else {
@@ -862,6 +867,7 @@ fn delete_files(
             names,
             &previous,
             previous_index.take(),
+            crate::app::shell::LockKind::DeleteReview,
             review::DELETE_REVIEW_TITLE,
             tx,
             &cancelled,
@@ -993,6 +999,7 @@ fn delete_files(
         }
         let _ = tx.send(WorkerMessage::FolderRefactorProgress(
             crate::app::shell::FolderRefactorProgress {
+                kind: crate::app::shell::LockKind::Folder,
                 label: "Deleting Items".into(),
                 phase: "Preserving and deleting files (Cancel unavailable)".into(),
                 progress: None,

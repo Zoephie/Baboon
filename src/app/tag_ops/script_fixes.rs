@@ -400,6 +400,7 @@ mod tests {
             None,
             &entry(&kit, "objects/characters/grunt/grunt.biped"),
             COVENANT,
+            crate::app::shell::LockKind::Move,
             "Moving tag".into(),
             &tx,
         )

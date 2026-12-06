@@ -575,6 +575,7 @@ mod tests {
         app.model.kits[0].disk.folder = None;
         let key = fixture.open(&mut app, "warthog.model");
         app.tag_ops.folder_refactor = Some(crate::app::shell::worker::FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Folder,
             label: "Moving".to_owned(),
             phase: "Moving files".to_owned(),
             progress: None,

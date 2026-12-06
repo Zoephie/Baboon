@@ -85,6 +85,7 @@ impl Baboon {
         // Locked as the port was: a save, edit or rename meanwhile would race
         // the files going back.
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::UndoPort,
             label: UNDO_PORT_LOCK_TITLE.to_owned(),
             phase: "Taking the ported tags back out".to_owned(),
             progress: None,
@@ -205,6 +206,7 @@ mod tests {
     fn an_undo_refused_by_another_file_operation_says_why() {
         let mut app = Baboon::for_test();
         app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Folder,
             label: "Rename Folder".to_owned(),
             phase: String::new(),
             progress: None,

@@ -1,5 +1,6 @@
 //! Confirm and recoverably delete a loose folder, without rebuilding the tag set.
 use super::*;
+use crate::app::shell::LockKind;
 use super::folder_rename::outside_referrer_paths;
 
 pub(in crate::app) struct DeleteFolderConfirm {
@@ -172,6 +173,7 @@ impl Baboon {
         // A new file operation: the last import can no longer be undone.
         self.forget_import_undo();
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Folder,
             label: format!("Deleting {}", tag_path::relative_tag_path(&confirm.relative)),
             phase: "Moving folder to deleted-tags".into(), progress: None,
         });
@@ -303,7 +305,7 @@ fn move_folder_to_trash(root: &Path, relative: &Path, destination: &Path,
     // Another drive: copy everything to recovery, then remove the originals
     // through the same rollback journal as Delete Selected Items, so a file
     // that can't be removed partway puts every removed one back.
-    send_folder_refactor_progress(tx, "Deleting folder", "Copying to the recovery folder", None);
+    send_folder_refactor_progress(tx, LockKind::Folder, "Deleting folder", "Copying to the recovery folder", None);
     fs::create_dir(destination).map_err(|error| error.to_string())?;
     for item in walkdir::WalkDir::new(&folder).follow_links(false).min_depth(1) {
         let item = item.map_err(|error| error.to_string())?;

@@ -1464,6 +1464,7 @@ mod tests {
     fn the_app_does_not_close_while_a_folder_refactor_runs() {
         let mut app = app();
         app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Folder,
             label: "Renaming".to_owned(),
             phase: "Moving files".to_owned(),
             progress: None,

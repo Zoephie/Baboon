@@ -1906,6 +1906,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.model.kits[0].scanning_entries = false;
         app.tag_ops.folder_refactor = Some(crate::app::shell::FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Folder,
             label: "Moving".to_owned(),
             phase: "Moving files".to_owned(),
             progress: None,

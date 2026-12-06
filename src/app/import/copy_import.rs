@@ -909,6 +909,7 @@ impl Baboon {
         // The whole window locks while the tags are written, as for a folder
         // move: an edit, save or reload meanwhile would race the port.
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Port,
             label: PORT_LOCK_TITLE.to_owned(),
             phase: "Getting ready".to_owned(),
             progress: Some(0.0),
@@ -932,6 +933,7 @@ impl Baboon {
                     &|phase, progress| {
                         let _ = progress_tx.send(WorkerMessage::FolderRefactorProgress(
                             FolderRefactorProgress {
+                                kind: crate::app::shell::LockKind::Port,
                                 label: PORT_LOCK_TITLE.to_owned(),
                                 phase,
                                 progress: Some(progress),

@@ -158,6 +158,7 @@ fn a_running_port_shows_the_lock_in_place_of_port_tags() {
     dialog.copy.applying = true;
     dialog.copy.cancel = Some(control.clone());
     h.app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+        kind: crate::app::shell::LockKind::Port,
         label: crate::app::import::PORT_LOCK_TITLE.to_owned(),
         phase: "Copying 3 of 10 tags".to_owned(),
         progress: Some(0.15),

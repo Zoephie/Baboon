@@ -803,6 +803,7 @@ fn app_shots_of_port_tags() {
                 dialog.copy.cancel =
                     Some(std::sync::Arc::new(crate::app::tag_ops::folder_merge_review::MergeControl::default()));
                 h.app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+                    kind: crate::app::shell::LockKind::Port,
                     label: crate::app::import::PORT_LOCK_TITLE.to_owned(),
                     phase: "Copying 58 of 145 tags".to_owned(),
                     progress: Some(0.2),

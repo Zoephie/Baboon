@@ -2,6 +2,7 @@
 //! rewrite every reference to what moved.
 
 use super::*;
+use crate::app::shell::LockKind;
 use crate::app::documents::saving::lexical_normalize_path;
 use std::fmt::Write as _;
 use crate::app::browser::{FilterCache, FolderDateCache};
@@ -114,6 +115,7 @@ impl Baboon {
         let stamp = self.model.kit_stamp();
         let tx = self.tx.clone();
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: LockKind::Folder,
             label: job_label.clone(),
             phase: "Preparing".to_owned(),
             progress: None,
@@ -422,7 +424,7 @@ impl Baboon {
             return;
         };
         self.dialogs.close::<RenameTagState>();
-        self.start_tag_rename_job(root, entry, new_rel, "Renaming tag");
+        self.start_tag_rename_job(root, entry, new_rel, LockKind::Rename, "Renaming tag");
     }
 
     /// Moves the tag at `key` to another folder. A tag inside a pak opens the
@@ -498,7 +500,7 @@ impl Baboon {
         let folder_rel = tag_path::relative_tag_path(&folder_rel);
         let stem = tag_path::without_extension(tag_path::name(&entry.display_path));
         let new_rel = tag_path::join(&folder_rel, stem);
-        self.start_tag_rename_job(root, entry, new_rel, "Moving tag");
+        self.start_tag_rename_job(root, entry, new_rel, LockKind::Move, "Moving tag");
     }
 
     pub(in crate::app) fn start_tag_rename_job(
@@ -506,6 +508,7 @@ impl Baboon {
         root: PathBuf,
         entry: TagEntry,
         new_rel: String,
+        kind: LockKind,
         job_label: &str,
     ) {
         let names = self.model.names().clone();
@@ -529,6 +532,7 @@ impl Baboon {
         // `refactor_apply`).
         self.tag_ops.refactor_apply = Some(context.control.clone());
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind,
             label: job_label.clone(),
             phase: "Preparing".to_owned(),
             progress: None,
@@ -548,6 +552,7 @@ impl Baboon {
                     &context,
                     &entry,
                     &new_rel,
+                    kind,
                     job_label,
                     &tx,
                 ),
@@ -629,11 +634,12 @@ pub(in crate::app) fn run_tag_rename_job_in(
     data: Option<PathBuf>,
     entry: &TagEntry,
     new_rel: &str,
+    kind: LockKind,
     job_label: String,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
     let context = super::folder_merge_ops::MergeContext::unreviewed().with_data(data);
-    run_tag_rename_job_with(snapshot, &context, entry, new_rel, job_label, tx)
+    run_tag_rename_job_with(snapshot, &context, entry, new_rel, kind, job_label, tx)
 }
 
 /// [`run_tag_rename_job_in`] under `context`, whose control the job marks as
@@ -644,6 +650,7 @@ pub(in crate::app) fn run_tag_rename_job_with(
     context: &super::folder_merge_ops::MergeContext,
     entry: &TagEntry,
     new_rel: &str,
+    kind: LockKind,
     job_label: String,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
@@ -655,7 +662,7 @@ pub(in crate::app) fn run_tag_rename_job_with(
         reverse_dependencies: existing_reverse_dependencies,
     } = snapshot;
     let label = job_label;
-    send_folder_refactor_progress(tx, &label, "Preparing", None);
+    send_folder_refactor_progress(tx, kind, &label, "Preparing", None);
     // The root and the tag's path as the kit spells them, never normalized:
     // the new key is built from them, and has to be the key the next scan
     // makes (see `core::tag_key`). Path comparisons go by component, which
@@ -727,6 +734,7 @@ pub(in crate::app) fn run_tag_rename_job_with(
         },
         old_path,
         new_path,
+        kind,
         &label,
         context,
         tx,
@@ -748,6 +756,7 @@ pub(in crate::app) fn prepare_refactor_index(
     names: &TagNameIndex,
     previous_entries: &[TagEntry],
     existing: Option<ReverseDependencyIndex>,
+    kind: LockKind,
     label: &str,
     tx: &Sender<WorkerMessage>,
     cancelled: &(impl Fn() -> bool + Sync),
@@ -758,7 +767,7 @@ pub(in crate::app) fn prepare_refactor_index(
     if cancelled() {
         return Err("Folder operation cancelled; no files changed".into());
     }
-    send_folder_refactor_progress(tx, label, "Checking tag index for changes", None);
+    send_folder_refactor_progress(tx, kind, label, "Checking tag index for changes", None);
     let mut index = existing
         .or_else(|| {
             game.and_then(|game| {
@@ -789,6 +798,7 @@ pub(in crate::app) fn prepare_refactor_index(
                     };
                     send_folder_refactor_progress(
                         tx,
+                        kind,
                         label,
                         &phase,
                         (progress.total > 0)
@@ -867,6 +877,7 @@ pub(in crate::app) fn prepare_refactor_index(
         if number % 50 == 0 {
             send_folder_refactor_progress(
                 tx,
+                kind,
                 label,
                 &format!(
                     "Refreshing dependency records {}/{}",
@@ -932,6 +943,8 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
     merge_context: Option<super::folder_merge_ops::MergeContext>,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
+    // A folder job, whichever way it was asked for.
+    let kind = LockKind::Folder;
     let RefactorSnapshot {
         root,
         names,
@@ -940,7 +953,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
         reverse_dependencies: existing_reverse_dependencies,
     } = snapshot;
     let FolderMove { rel_path, destination_parent, new_name, move_folder } = folder;
-    send_folder_refactor_progress(tx, label, "Preparing", None);
+    send_folder_refactor_progress(tx, kind, label, "Preparing", None);
     // The root as the kit spells it, never normalized: every key this job
     // hands back is built from it, and has to be the key the next scan makes
     // (see `core::tag_key`). Only the relative parts are normalized.
@@ -1009,6 +1022,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
                 source,
                 actual_destination,
                 move_folder,
+                kind,
                 label,
                 &context,
                 tx,
@@ -1045,6 +1059,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
             },
             source,
             destination,
+            kind,
             label,
             &context,
             tx,
@@ -1068,7 +1083,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
 
     // A copy leaves the originals alone: a reference left unrewritten in a
     // copied tag still names the original, which still exists.
-    send_folder_refactor_progress(tx, label, "Scanning selected folder", None);
+    send_folder_refactor_progress(tx, kind, label, "Scanning selected folder", None);
     let old_entries =
         scan_folder_subtree_entries(&root, &source_rel, names).map_err(|e| e.to_string())?;
     let rewrites =
@@ -1147,7 +1162,7 @@ fn finish_copy(
         mut lines,
     } = copy;
     let undo = |error: String| take_back_copy(&error, made);
-    send_folder_refactor_progress(tx, label, "Rewriting copied references", None);
+    send_folder_refactor_progress(tx, LockKind::Folder, label, "Rewriting copied references", None);
     let definitions_root = locate_definitions_root();
     let dependency_schema_path = game
         .map(|game| crate::core::bundled::dependency_schema_path(&definitions_root, game.as_str()))
@@ -1161,13 +1176,14 @@ fn finish_copy(
         &rewrite_source,
         &new_entries,
         rewrites,
+        LockKind::Folder,
         label,
         tx,
         dependency_schema_path.as_deref(),
     )
     .map_err(undo)?;
 
-    send_folder_refactor_progress(tx, label, "Refreshing browser", None);
+    send_folder_refactor_progress(tx, LockKind::Folder, label, "Refreshing browser", None);
     let tree = crate::core::source::build_folder_directory_tree(root).map_err(|e| undo(e.to_string()))?;
     let all_entries = if existing_entries.is_empty() {
         Vec::new()
@@ -1247,7 +1263,7 @@ pub(in crate::app) fn copy_items_to_free_targets_in(
             return Ok(None);
         }
     }
-    send_folder_refactor_progress(tx, label, "Reading the selected items", None);
+    send_folder_refactor_progress(tx, LockKind::Folder, label, "Reading the selected items", None);
     // Only the selected files are looked up. An identity keeps its key's
     // length, so entries of any other length are passed over without
     // spelling out an identity for every tag in the kit.
@@ -1315,7 +1331,7 @@ pub(in crate::app) fn copy_items_to_free_targets_in(
         return Err("Folder operation cancelled; no files changed".into());
     }
     context.control.begin_apply()?;
-    send_folder_refactor_progress(tx, label, "Copying items", None);
+    send_folder_refactor_progress(tx, LockKind::Folder, label, "Copying items", None);
     // What this copy made, folders it had to create included, removed
     // again if anything after fails.
     let mut made: Vec<PathBuf> = Vec::new();
@@ -1374,12 +1390,14 @@ pub(in crate::app) fn copy_items_to_free_targets_in(
 
 pub(in crate::app) fn send_folder_refactor_progress(
     tx: &Sender<WorkerMessage>,
+    kind: LockKind,
     label: &str,
     phase: &str,
     progress: Option<f32>,
 ) {
     let _ = tx.send(WorkerMessage::FolderRefactorProgress(
         FolderRefactorProgress {
+            kind,
             label: label.to_owned(),
             phase: phase.to_owned(),
             progress,
@@ -1476,6 +1494,7 @@ pub(in crate::app) fn copy_folder_recursive_progress(
                 };
                 send_folder_refactor_progress(
                     tx,
+                    LockKind::Folder,
                     label,
                     &format!("Copying files {copied}/{file_total}"),
                     progress,
@@ -1640,6 +1659,7 @@ pub(in crate::app) fn rewrite_references_in_entries(
     source: &TagSource,
     entries: &[TagEntry],
     rewrites: &HashMap<(u32, String), String>,
+    kind: LockKind,
     label: &str,
     tx: &Sender<WorkerMessage>,
     dependency_schema_path: Option<&Path>,
@@ -1663,6 +1683,7 @@ pub(in crate::app) fn rewrite_references_in_entries(
             };
             send_folder_refactor_progress(
                 tx,
+                kind,
                 label,
                 &format!("Rewriting affected references {}/{}", index + 1, total),
                 progress,
@@ -1687,6 +1708,7 @@ pub(in crate::app) fn rewrite_references_in_entries(
         }
         send_folder_refactor_progress(
             tx,
+            kind,
             label,
             &format!(
                 "Rewriting {}",
@@ -2377,6 +2399,7 @@ mod tests {
             &kit.names(),
             &entries,
             Some(index),
+            LockKind::Folder,
             "Merging hud",
             &tx,
             &|| checks.load(std::sync::atomic::Ordering::Relaxed) > 0,
@@ -2433,6 +2456,7 @@ mod tests {
         let mut app = app();
         kit.install_indexed(&mut app);
         app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Move,
             label: "Moving tag".into(),
             phase: "Moving files".into(),
             progress: None,
@@ -2469,6 +2493,7 @@ mod tests {
             .unwrap();
         let entry = app.model.entry_for_key(&old_key).unwrap().clone();
         app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Move,
             label: "Moving tag".into(),
             phase: "Moving files".into(),
             progress: None,
@@ -2485,6 +2510,7 @@ mod tests {
             None,
             &entry,
             "testing\\example",
+            LockKind::Move,
             "Moving tag".into(),
             &tx,
         )
@@ -2585,6 +2611,7 @@ mod tests {
                 kit.root.clone(),
                 entry,
                 tag_path::from_input(destination_ref),
+                LockKind::Move,
                 "Moving tag",
             );
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -2745,6 +2772,7 @@ mod tests {
             None,
             &entry,
             "objects\\props\\renamed",
+            LockKind::Rename,
             "Renaming tag".into(),
             &tx,
         );
@@ -2805,6 +2833,7 @@ mod tests {
                         None,
                         &entry,
                         &new_rel,
+                        if moving { LockKind::Move } else { LockKind::Rename },
                         if moving { "Moving tag" } else { "Renaming tag" }.into(),
                         &tx,
                     ).unwrap();
@@ -2861,6 +2890,7 @@ mod tests {
             None,
             &entry,
             "moved\\crate",
+            LockKind::Move,
             "Moving tag".into(),
             &tx,
         ).unwrap();
@@ -2975,6 +3005,7 @@ mod tests {
 
         app.model.kits[0].parsed_tags.get_mut(&key).unwrap().dirty.clear();
         app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            kind: crate::app::shell::LockKind::Folder,
             label: "Moving".to_owned(),
             phase: "Preparing".to_owned(),
             progress: None,
@@ -3028,6 +3059,7 @@ mod tests {
             None,
             &entry,
             "objects\\moved\\crate",
+            LockKind::Move,
             "Moving tag".to_owned(),
             &tx,
         )
@@ -3053,12 +3085,12 @@ mod tests {
         // The destination is taken by another tag: refused before any write.
         let destination = kit.path("objects\\props\\taken.render_model");
         fs::copy(kit.path(RENDER), &destination).unwrap();
-        app.start_tag_rename_job(kit.root.clone(), entry.clone(), "objects\\props\\taken".to_owned(), "Moving tag");
+        app.start_tag_rename_job(kit.root.clone(), entry.clone(), "objects\\props\\taken".to_owned(), LockKind::Move, "Moving tag");
         settle(&mut app, "the refused move");
         assert!(!app.import.undo_lost, "a refused move keeps the import's undo");
         fs::remove_file(&destination).unwrap();
 
-        app.start_tag_rename_job(kit.root.clone(), entry, "objects\\moved\\crate".to_owned(), "Moving tag");
+        app.start_tag_rename_job(kit.root.clone(), entry, "objects\\moved\\crate".to_owned(), LockKind::Move, "Moving tag");
         settle(&mut app, "the move");
         assert!(kit.path("objects\\moved\\crate.render_model").is_file());
         assert!(app.import.undo_lost, "a move that went ahead takes the undo away");
@@ -3088,6 +3120,7 @@ mod tests {
             None,
             &entry,
             "objects\\moved\\crate",
+            LockKind::Move,
             "Moving tag".to_owned(),
             &tx,
         )
@@ -3139,6 +3172,7 @@ mod tests {
             None,
             &entry,
             "objects\\props\\Crate",
+            LockKind::Rename,
             "Renaming tag".to_owned(),
             &tx,
         );
@@ -3193,6 +3227,7 @@ mod tests {
             None,
             &entry,
             "objects\\props\\crate2",
+            LockKind::Rename,
             "Renaming tag".to_owned(),
             &tx,
         );
@@ -3244,6 +3279,7 @@ mod tests {
             None,
             &entry,
             "objects\\props\\crate2",
+            LockKind::Rename,
             "Renaming tag".to_owned(),
             &tx,
         )
@@ -3292,6 +3328,7 @@ mod tests {
             None,
             &entry,
             "objects\\props\\crate2",
+            LockKind::Rename,
             "Renaming tag".to_owned(),
             &tx,
         )
@@ -3345,6 +3382,7 @@ mod tests {
             None,
             &entry,
             "objects\\props\\crate2",
+            LockKind::Rename,
             "Renaming tag".to_owned(),
             &tx,
         );

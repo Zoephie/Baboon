@@ -868,6 +868,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             memory_kit,
             |h| {
                 h.app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+                    kind: crate::app::shell::LockKind::Folder,
                     label: "Renaming smoke to fog".to_owned(),
                     phase: "Moving files".to_owned(),
                     progress: Some(0.5),
@@ -882,6 +883,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             memory_kit,
             |h| {
                 h.app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+                    kind: crate::app::shell::LockKind::DeleteReview,
                     label: crate::app::tag_ops::folder_merge_review::DELETE_REVIEW_TITLE.to_owned(),
                     phase: "Checking references".to_owned(),
                     progress: None,

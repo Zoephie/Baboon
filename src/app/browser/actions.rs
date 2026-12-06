@@ -1902,6 +1902,7 @@ mod tests {
                 },
                 setup: |app, _| {
                     app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+                        kind: crate::app::shell::LockKind::Folder,
                         label: "Moving".to_owned(),
                         phase: "Preparing".to_owned(),
                         progress: None,
