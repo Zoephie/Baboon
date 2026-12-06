@@ -579,6 +579,27 @@ impl std::ops::DerefMut for RevisedEntries {
     }
 }
 
+/// What a source carried on past without telling anyone: a game's group
+/// names that would not load, an entry-index row that could not be written.
+///
+/// Shared between the source and the index row writer's thread, so a write
+/// queued for a source can report back to it; the app takes them each frame
+/// and shows them ([`Self::take`]). Each clone adds to the same list.
+#[derive(Clone, Debug, Default)]
+pub struct SourceNotices(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl SourceNotices {
+    /// Report `notice`.
+    pub fn push(&self, notice: impl Into<String>) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(notice.into());
+    }
+
+    /// Every notice reported since the last take, oldest first.
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+}
+
 pub struct LoadedSourceData {
     pub label: String,
     pub source: TagSource,
@@ -611,6 +632,9 @@ pub struct LoadedSourceData {
     /// data folder. `None` derives them from the tags folder; see
     /// [`Self::kit_layout`].
     pub chosen_kit_layout: Option<KitLayout>,
+    /// Problems the load and the source's later index writes went past; see
+    /// [`SourceNotices`].
+    pub notices: SourceNotices,
 }
 
 #[cfg(test)]
@@ -724,6 +748,7 @@ impl LoadedSourceData {
             key_hints: Default::default(),
             complete_scan: true,
             chosen_kit_layout: None,
+            notices: SourceNotices::default(),
         }
     }
 
@@ -839,11 +864,10 @@ impl LoadedSourceData {
                 self.all_entries.retain(|existing| existing.key != key);
                 insert_entry_sorted(&mut self.all_entries, entry.clone());
                 if let Some(game) = self.game {
-                    write_index_row_soon(IndexRowWrite::Upsert {
-                        game,
-                        root: root.to_path_buf(),
-                        entry,
-                    });
+                    write_index_row_soon(
+                        IndexRowWrite::Upsert { game, root: root.to_path_buf(), entry },
+                        &self.notices,
+                    );
                 }
             }
             return;
@@ -872,11 +896,10 @@ impl LoadedSourceData {
         if let (TagSource::LooseFolder { root, .. }, Some(game)) =
             (&self.source, self.game)
         {
-            write_index_row_soon(IndexRowWrite::Delete {
-                game,
-                root: root.clone(),
-                key: key.to_owned(),
-            });
+            write_index_row_soon(
+                IndexRowWrite::Delete { game, root: root.clone(), key: key.to_owned() },
+                &self.notices,
+            );
         }
         if loose {
             // Deleting a file leaves its directories intact. Rebuilding the

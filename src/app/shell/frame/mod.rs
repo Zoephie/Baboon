@@ -56,6 +56,7 @@ impl Baboon {
         self.window_state.observe(ctx);
         if self.dialogs.get::<FirstRunWizardState>().is_none() {
             self.process_worker_messages(ctx);
+            self.show_source_notices();
             self.refresh_string_row_cut(ctx);
             self.check_open_tags_on_focus(ctx);
             self.check_open_tags_on_watch(ctx);

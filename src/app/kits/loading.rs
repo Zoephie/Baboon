@@ -197,6 +197,27 @@ impl Baboon {
         false
     }
 
+    /// Put what any kit's source went past ([`SourceNotices`]) on the status
+    /// line: a game's group names that would not load, an index row that
+    /// could not be written. Each frame, as an index write reports from its
+    /// own thread; the latest shows, with how many came with it.
+    ///
+    /// [`SourceNotices`]: crate::core::source::SourceNotices
+    pub(in crate::app) fn show_source_notices(&mut self) {
+        let mut notices = Vec::new();
+        for kit in &self.model.kits {
+            if let Some(source) = &kit.source {
+                notices.extend(source.notices.take());
+            }
+        }
+        let Some(last) = notices.pop() else { return };
+        self.model.warning(match notices.len() {
+            0 => last,
+            1 => format!("{last} (and 1 more)"),
+            more => format!("{last} (and {more} more)"),
+        });
+    }
+
     /// Apply the per-kit identity that follows from the freshly installed
     /// source: where its terminal runs, whether the terminal starts open for
     /// this game, and which keyword sidecar it uses. `kit_index` is the kit
@@ -1977,6 +1998,27 @@ mod tests {
     #[test]
     fn campaign_evolved_projects_open_on_tags() {
         assert_eq!(campaign_evolved_surface_on_load(), KitSurface::Tags);
+    }
+
+    /// A notice a source reports reaches the status line once, and a frame
+    /// with none leaves the status line alone.
+    #[test]
+    fn a_source_notice_reaches_the_status_line_once() {
+        let mut app = loose_kit_at(Path::new("/notices/tags"));
+        app.model.info("loaded");
+        app.show_source_notices();
+        assert_eq!(app.model.status.text(), "loaded", "no notice, no change");
+
+        let notices = app.model.kits[0].source.as_ref().unwrap().notices.clone();
+        notices.push("first");
+        notices.push("second");
+        app.show_source_notices();
+        assert_eq!(app.model.status.text(), "second (and 1 more)");
+        assert!(app.model.status.kind() == crate::app::status::StatusKind::Warning);
+
+        app.model.info("later");
+        app.show_source_notices();
+        assert_eq!(app.model.status.text(), "later", "a notice shows once");
     }
 
     fn loose_kit_at(tags: &Path) -> Baboon {

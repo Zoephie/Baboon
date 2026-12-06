@@ -42,6 +42,7 @@ pub fn load_single_file(path: PathBuf, names: &TagNameIndex) -> Result<LoadedSou
         key_hints: Default::default(),
         complete_scan: false,
         chosen_kit_layout: None,
+        notices: SourceNotices::default(),
     })
 }
 
@@ -90,8 +91,21 @@ fn load_resolved_folder(
     fallback_names: &TagNameIndex,
     definitions_root: &Path,
 ) -> Result<LoadedSourceData> {
+    let notices = SourceNotices::default();
     let names = game
-        .and_then(|g| TagNameIndex::load_game(definitions_root, g).ok())
+        .and_then(|g| match TagNameIndex::load_game(definitions_root, g) {
+            Ok(names) => Some(names),
+            // A known game falls back to every game's names, which can give
+            // its tags another game's extensions: say so.
+            Err(error) => {
+                notices.push(format!(
+                    "Could not read the {} group names from {} ({error:#}); tags show the names every game shares.",
+                    g.as_str(),
+                    definitions_root.display()
+                ));
+                None
+            }
+        })
         .unwrap_or_else(|| {
             if game.is_none() && super::tree::folder_holds_halo5_tags(&scan_root) {
                 fallback_names.halo5_first()
@@ -129,6 +143,7 @@ fn load_resolved_folder(
         initial_tag: None,
         key_hints: Default::default(),
         chosen_kit_layout: None,
+        notices,
     })
 }
 
@@ -185,6 +200,7 @@ pub fn load_monolithic_blob_index(
         complete_scan: false,
         reverse_dependencies: None,
         chosen_kit_layout: None,
+        notices: SourceNotices::default(),
     })
 }
 
@@ -750,6 +766,7 @@ fn build_container_set(
         complete_scan: false,
         reverse_dependencies: None,
         chosen_kit_layout: None,
+        notices: SourceNotices::default(),
     })
 }
 
@@ -1480,6 +1497,28 @@ mod tests {
             checked,
             "expected an hlmt carrying both animation and skeleton model refs"
         );
+    }
+
+    /// A known game whose group names cannot be read falls back to the
+    /// shared names and says so; one whose names load says nothing.
+    #[test]
+    fn a_kit_whose_group_names_fail_to_load_reports_a_notice() {
+        let root = temp_dir("group_names_notice").join("tags");
+        std::fs::create_dir_all(&root).unwrap();
+        let fallback = TagNameIndex::default();
+        let missing = root.join("no-definitions-here");
+        let failed = load_editing_kit_layout(root.clone(), "kit".to_owned(), GameId::Halo3, &fallback, &missing)
+            .unwrap()
+            .notices
+            .take();
+        let loaded = load_editing_kit_layout(root.clone(), "kit".to_owned(), GameId::Halo3, &fallback, &locate_definitions_root())
+            .unwrap()
+            .notices
+            .take();
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].contains("halo3"), "{failed:?}");
+        assert!(loaded.is_empty(), "{loaded:?}");
     }
 
     fn temp_dir(name: &str) -> PathBuf {

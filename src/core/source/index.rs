@@ -364,10 +364,26 @@ impl IndexRowWrite {
             IndexRowWrite::Delete { game, root, key } => delete_entry_index_row(game.as_str(), &root, &key),
         }
     }
+
+    /// Run it, and report a failure to `notices`. The row is a cache: a
+    /// failed write leaves it stale until the next refresh rewrites it from
+    /// the files, which is what the notice says.
+    fn run_reporting(self, notices: &super::SourceNotices) {
+        let what = match &self {
+            IndexRowWrite::Upsert { entry, .. } => entry.display_path.clone(),
+            IndexRowWrite::Delete { key, .. } => key.clone(),
+        };
+        if let Err(error) = self.run() {
+            notices.push(format!(
+                "Could not update the tag index for {what} ({error:#}); it catches up at the next refresh."
+            ));
+        }
+    }
 }
 
 enum IndexRowMessage {
-    Write(IndexRowWrite),
+    /// A write, and the notices of the source it was made for.
+    Write(IndexRowWrite, super::SourceNotices),
     /// Answered once every write sent before it has run.
     Flush(std::sync::mpsc::Sender<()>),
 }
@@ -396,10 +412,7 @@ fn index_row_writer() -> &'static IndexRowWriter {
             .spawn(move || {
                 for message in receiver {
                     match message {
-                        // The row is a cache: a failed write leaves it stale
-                        // until the next refresh rewrites it from the files,
-                        // as it did when this ran on the UI thread.
-                        IndexRowMessage::Write(write) => _ = write.run(),
+                        IndexRowMessage::Write(write, notices) => write.run_reporting(&notices),
                         IndexRowMessage::Flush(done) => _ = done.send(()),
                     }
                 }
@@ -409,12 +422,14 @@ fn index_row_writer() -> &'static IndexRowWriter {
 }
 
 /// Run `write` on the index row writer's thread, after every write queued
-/// before it.
-pub(crate) fn queue_index_row_write(write: IndexRowWrite) {
+/// before it; a failure is reported to `notices`.
+pub(crate) fn queue_index_row_write(write: IndexRowWrite, notices: &super::SourceNotices) {
     let sender = index_row_writer().sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Err(std::sync::mpsc::SendError(IndexRowMessage::Write(write))) = sender.send(IndexRowMessage::Write(write)) {
+    if let Err(std::sync::mpsc::SendError(IndexRowMessage::Write(write, notices))) =
+        sender.send(IndexRowMessage::Write(write, notices.clone()))
+    {
         drop(sender);
-        let _ = write.run();
+        write.run_reporting(&notices);
     }
 }
 
@@ -422,11 +437,11 @@ pub(crate) fn queue_index_row_write(write: IndexRowWrite) {
 /// that changes a source reads its index row straight after.
 /// `queued_index_row_writes_land_in_order_before_a_flush_returns` covers the
 /// queue itself.
-pub(crate) fn write_index_row_soon(write: IndexRowWrite) {
+pub(crate) fn write_index_row_soon(write: IndexRowWrite, notices: &super::SourceNotices) {
     #[cfg(not(test))]
-    queue_index_row_write(write);
+    queue_index_row_write(write, notices);
     #[cfg(test)]
-    let _ = write.run();
+    write.run_reporting(notices);
 }
 
 /// Wait until every queued [`IndexRowWrite`] has run. Cheap when nothing was
@@ -2418,27 +2433,29 @@ mod tests {
         save_entry_index(game, &root, std::slice::from_ref(&first)).unwrap();
         let upsert = |entry: &TagEntry| IndexRowWrite::Upsert { game: game_id, root: root.clone(), entry: entry.clone() };
         let delete = |entry: &TagEntry| IndexRowWrite::Delete { game: game_id, root: root.clone(), key: entry.key.clone() };
+        let notices = super::super::SourceNotices::default();
         let keys = || {
             let mut keys: Vec<_> = load_entry_index(game, &root).unwrap_or_default().into_iter().map(|entry| entry.key).collect();
             keys.sort();
             keys
         };
 
-        queue_index_row_write(delete(&first));
-        queue_index_row_write(upsert(&second));
-        queue_index_row_write(upsert(&first));
+        queue_index_row_write(delete(&first), &notices);
+        queue_index_row_write(upsert(&second), &notices);
+        queue_index_row_write(upsert(&first), &notices);
         let mut both = vec![first.key.clone(), second.key.clone()];
         both.sort();
         let after_upserts = keys();
 
-        queue_index_row_write(upsert(&first));
-        queue_index_row_write(delete(&first));
+        queue_index_row_write(upsert(&first), &notices);
+        queue_index_row_write(delete(&first), &notices);
         let after_delete = keys();
 
         remove_test_index_rows(game);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(after_upserts, both, "the upsert after the delete wins");
         assert_eq!(after_delete, vec![second.key], "the delete after the upsert wins");
+        assert!(notices.take().is_empty(), "writes that land report nothing");
     }
 
     #[test]
