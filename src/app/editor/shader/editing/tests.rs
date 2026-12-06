@@ -590,7 +590,7 @@ fn a_simplified_enum_row_writes_the_option_picked() {
 fn a_simplified_bitmap_reference_is_created_by_typing_it() {
     let mut row = empty_shader_grid_row();
     row.label = "base_map".to_owned();
-    let default = r"shaders\default_bitmaps\bitmaps\gray_50_percent.bitmap";
+    let default = r"shaders\gray.bitmap";
     row.default_cell = Some(shader_default_value_cell(default.to_owned()));
     row.value_cell = shader_value_cell(default.to_owned());
     row.is_overridden = false;
@@ -621,7 +621,7 @@ fn a_simplified_bitmap_reference_is_created_by_typing_it() {
     view.frame(&row, Vec::new());
     assert!(view.created_fields.is_empty() && view.pending.is_empty(), "{:?} {:?}", view.created_fields, view.pending);
 
-    let typed = r"objects\weapons\rifle\bitmaps\rifle.bitmap";
+    let typed = r"objects\rifle.bitmap";
     view.click(&row, inside);
     view.frame(&row, vec![egui::Event::Text(typed.to_owned())]);
     view.key(&row, egui::Key::Enter);
