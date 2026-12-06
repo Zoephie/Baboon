@@ -9,18 +9,15 @@ impl Dialog for OperationNotice {
         let notice = &*self;
         let mut open = true;
         let mut dismiss = false;
-        egui::Window::new(notice.title.as_str())
+        WindowHeader::new(&notice.title).close(&mut open).show(ctx, |window| window
             // Each notice is its own window: with one id, a second notice
             // drawn while the first was open would be the same egui area.
             .id(egui::Id::unique(("operation_notice", notice.instance())))
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 620.0))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_window_header(ui, &notice.title, &mut open);
-                ui.add_space(8.0);
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]),
+            |ui| {
                 if let Some(note) = notice.failure_note {
                     ui.label(RichText::new(note).color(text_dark()));
                     ui.add_space(7.0);

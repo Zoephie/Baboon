@@ -26,16 +26,14 @@ impl Dialog for ContentExplorer {
         let game = cx.model.kits[explorer_kit_index].source.as_ref().and_then(|source| source.source.game());
         {
             let explorer = &*self;
-            egui::Window::new("Content Explorer")
+            WindowHeader::new("Content Explorer").icon(ButtonIcon::Find).close(&mut open).no_gap().show(ctx, |window| window
                 .constrain_to(window_work_area(ctx))
                 .id(egui::Id::unique("content_explorer"))
-                .title_bar(false)
                 .frame(egui::Frame::window(&ctx.global_style()))
                 .resizable(true)
                 .default_width(window_width(ctx, 720.0))
-                .default_height(560.0)
-                .show(ctx, |ui| {
-                    crate::app::search::draw_icon_window_header(ui, "Content Explorer", ButtonIcon::Find, &mut open);
+                .default_height(560.0),
+                |ui| {
                     // The tag being explored, on the band the Move and Rename
                     // windows show their folder on.
                     draw_tag_band(ui, explorer.focus.group_tag, game, &explorer.focus.display_path);

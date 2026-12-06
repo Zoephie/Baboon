@@ -71,13 +71,9 @@ pub(in crate::app) fn draw_single_rename(
     rename: SingleRename,
 ) -> SingleRenameResponse {
     let mut result = SingleRenameResponse::default();
-    if crate::app::search::draw_icon_window_header_with_help(
-        ui,
-        "Rename",
-        ButtonIcon::Rename,
-        open,
-        ("About Renaming", rename.field_id.with("about")),
-    ) {
+    if WindowHeader::new("Rename").icon(ButtonIcon::Rename).close(open)
+        .help("About Renaming", rename.field_id.with("about")).no_gap().draw(ui)
+    {
         cx.send(crate::app::help::HelpCommand::ShowDocSection(
             crate::app::help::RENAMING_HELP_SECTION,
         ));

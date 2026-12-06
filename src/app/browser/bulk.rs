@@ -28,13 +28,8 @@ impl Dialog for BulkPrompt {
         let modal = egui::Modal::new(egui::Id::unique("bulk_browser_prompt"))
             .frame(egui::Frame::window(&cx.egui.global_style()))
             .show(cx.egui, |ui| {
-                ui.set_width(window_width(cx.egui, 480.0));
-                crate::app::search::draw_icon_window_header_without_close(
-                    ui,
-                    "Confirm Selection Action",
-                    ButtonIcon::FolderClosed,
-                );
-                ui.add_space(12.0);
+                WindowHeader::new("Confirm Selection Action").icon(ButtonIcon::FolderClosed)
+                    .width(window_width(cx.egui, 480.0)).gap(12.0).draw(ui);
                 ui.label(&self.message);
                 ui.add_space(12.0);
                 popup_footer(ui, |ui| {

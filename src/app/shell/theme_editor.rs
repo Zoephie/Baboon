@@ -264,13 +264,9 @@ impl Dialog for ThemeEditorWindow {
                 Ok(draft) => format!("Theme Editor - {}", draft.name()),
                 Err(_) => "Theme Editor".to_owned(),
             };
-            crate::app::search::draw_icon_window_header_with_toggle(
-                ui,
-                &title,
-                ButtonIcon::ColorPicker,
-                &mut open,
-                ("Show or hide the gallery", ButtonIcon::View, &mut self.show_gallery),
-            );
+            WindowHeader::new(&title).icon(ButtonIcon::ColorPicker).close(&mut open)
+                .toggle("Show or hide the gallery", ButtonIcon::View, &mut self.show_gallery)
+                .no_gap().draw(ui);
             if self.show_gallery {
                 egui::Panel::right("theme_editor_gallery")
                     .resizable(true)

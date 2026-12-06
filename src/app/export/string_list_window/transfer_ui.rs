@@ -28,13 +28,10 @@ impl Dialog for StringTransferWindow {
         let action_icon = if self.import { ButtonIcon::Import } else { ButtonIcon::Export };
         let mut open = true;
         if document.is_none() {
-            egui::Window::new(title)
+            WindowHeader::new(title).icon(ButtonIcon::UnicodeStringList).close(&mut open).show(cx.egui, |window| window
                 .id(egui::Id::unique("string_list_transfer"))
-                .title_bar(false)
-                .default_width(window_width(cx.egui, 420.0))
-                .show(cx.egui, |ui| {
-                    crate::app::search::draw_icon_window_header(ui, title, ButtonIcon::UnicodeStringList, &mut open);
-                    ui.add_space(8.0);
+                .default_width(window_width(cx.egui, 420.0)),
+                |ui| {
                     ui.label("The source or tag is no longer available. Close this window and reopen it from the intended tag.");
                 });
             return open;
@@ -97,16 +94,16 @@ impl Dialog for StringTransferWindow {
         // the file(s) it names, so it waits until the box is let go rather
         // than doing that once per keystroke on this thread.
         let mut typing_path = false;
-        egui::Window::new(title).id(egui::Id::unique("string_list_transfer"))
-            .collapsible(false).resizable([true, false]).title_bar(false)
-            .frame(egui::Frame::window(&cx.egui.global_style()).inner_margin(egui::Margin {
-                left: 20, right: 20, top: 0, bottom: 0,
-            }))
+        let margin = egui::Margin { left: 20, right: 20, top: 0, bottom: 0 };
+        WindowHeader::new(title).icon(action_icon).margin(margin).no_gap().show(cx.egui, |window| window
+            .id(egui::Id::unique("string_list_transfer"))
+            .collapsible(false)
+            .resizable([true, false])
+            .frame(egui::Frame::window(&cx.egui.global_style()).inner_margin(margin))
             .min_width(window_width(cx.egui, 460.0))
-            .default_width(window_width(cx.egui, 500.0)).constrain_to(window_work_area(cx.egui))
-            .show(cx.egui, |ui| {
-                ui.spacing_mut().window_margin = egui::Margin { left: 20, right: 20, top: 0, bottom: 0 };
-                crate::app::search::draw_icon_window_header_without_close(ui, title, action_icon);
+            .default_width(window_width(cx.egui, 500.0))
+            .constrain_to(window_work_area(cx.egui)),
+            |ui| {
                 // The string list, on the band other windows show their tag on.
                 crate::app::ui_kit::review_rows::draw_tag_band(
                     ui, document.tag().group().tag, game, &self.display_path,

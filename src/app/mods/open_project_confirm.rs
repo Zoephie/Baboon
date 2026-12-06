@@ -12,21 +12,14 @@ impl Dialog for OpenProjectConfirm {
         let ctx = cx.egui;
         let mut open = true;
         let mut choice = None;
-        egui::Window::new("Keep this workspace's stashed modifications?")
+        WindowHeader::new("Keep this workspace's stashed modifications?").icon(ButtonIcon::Open)
+            .close(&mut open).show(ctx, |window| window
             .id(egui::Id::unique("open_project_confirm"))
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 560.0))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(
-                    ui,
-                    "Keep this workspace's stashed modifications?",
-                    ButtonIcon::Open,
-                    &mut open,
-                );
-                ui.add_space(8.0);
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]),
+            |ui| {
                 ui.label(
                     RichText::new(format!(
                         "{} replaces this workspace's stash, which holds {} modified tag(s) the \

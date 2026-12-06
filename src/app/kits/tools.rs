@@ -14,11 +14,7 @@ fn draw_bitmap_reimport_confirmation(ctx: &egui::Context, folder: &Path) -> Opti
     let response = egui::Modal::new(egui::Id::unique("halo2_bitmap_reimport_confirm"))
         .frame(egui::Frame::window(&ctx.global_style()))
         .show(ctx, |ui| {
-            ui.set_width(460.0);
-            crate::app::search::draw_icon_window_header_without_close(
-                ui, "Reimport Bitmap Folder?", ButtonIcon::Import,
-            );
-            ui.add_space(12.0);
+            WindowHeader::new("Reimport Bitmap Folder?").icon(ButtonIcon::Import).width(460.0).gap(12.0).draw(ui);
             ui.label("Halo 2's Tool reimports every bitmap in the entire data folder below, including other bitmaps alongside the selected one.");
             ui.add_space(8.0);
             ui.label(RichText::new(folder.display().to_string()).monospace());

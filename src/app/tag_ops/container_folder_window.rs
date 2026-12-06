@@ -153,19 +153,15 @@ impl Dialog for ContainerFolderDialog {
             } else {
                 "New Folder"
             };
-            egui::Window::new(title)
+            WindowHeader::new(title).icon(if renaming { ButtonIcon::Rename } else { ButtonIcon::Add })
+                .close(&mut open).margin(WINDOW_SIDE_MARGIN).gap(10.0).show(ctx, |window| window
                 .constrain_to(window_work_area(ctx))
                 .id(egui::Id::unique("container_folder"))
                 .collapsible(false)
-                .title_bar(false)
                 .frame(side_margin_window_frame(ctx))
                 .default_width(window_width(ctx, 440.0))
-                .resizable(false)
-                .show(ctx, |ui| {
-                    ui.spacing_mut().window_margin = WINDOW_SIDE_MARGIN;
-                    crate::app::search::draw_icon_window_header(ui, title,
-                        if renaming { ButtonIcon::Rename } else { ButtonIcon::Add }, &mut open);
-                    ui.add_space(10.0);
+                .resizable(false),
+                |ui| {
                     ui.label(RichText::new("Parent Folder").strong());
                     let parent = match state.parent_rel.as_deref() {
                         Some(parent) if !parent.is_empty() => parent.to_owned(),
