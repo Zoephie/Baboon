@@ -159,7 +159,7 @@ fn a_play_opens_its_fmod_banks_on_a_worker_and_waits_for_them() {
     audio.process(&egui::Context::default());
     assert_eq!(crate::app::shell::worker::workers_spawned_on_this_thread(), spawned + 1, "the open went to a worker");
     assert!(audio.fmod_deferred.is_some(), "the play waits for its banks");
-    assert_eq!(audio.status_text().as_deref(), Some("loading sound banks\u{2026}"));
+    assert_eq!(audio.status_text(), Some("loading sound banks\u{2026}"));
     process_until_fmod_opened(&mut audio);
     assert!(audio.fmod_deferred.is_none());
     assert!(audio.status_text().is_some_and(|status| status.starts_with("FMOD audio unavailable:")), "{:?}", audio.status);

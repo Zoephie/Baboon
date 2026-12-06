@@ -1096,7 +1096,7 @@ mod tests {
     ) -> Result<BulkOutcome, String> {
         let destination = (action != BulkAction::Delete).then_some(destination);
         let (result, ()) = run_with(kit, paths, action, destination, known, move |rx| {
-            reviews(rx, |kind| {
+            reviews(&rx, |kind| {
                 let choice = matches!(kind, review::ReviewKind::Conflict { .. })
                     .then_some(disk::Choice::KeepBoth);
                 answer.then_some(review::MergeAnswer { choice, apply_remaining: true })
@@ -1142,7 +1142,7 @@ mod tests {
     /// Answer each review `rx` brings with what `answer` makes of its kind,
     /// until the run hangs up; other messages are dropped.
     fn reviews(
-        rx: mpsc::Receiver<WorkerMessage>,
+        rx: &mpsc::Receiver<WorkerMessage>,
         mut answer: impl FnMut(&review::ReviewKind) -> Option<review::MergeAnswer>,
     ) {
         while let Ok(message) = rx.recv() {
@@ -1389,7 +1389,7 @@ mod tests {
         let known = KnownEntries::scanned(kit.entries());
         let (result, seen) = run_with(&kit, &paths, BulkAction::Delete, None, known, |rx| {
             let mut seen = None;
-            reviews(rx, |kind| {
+            reviews(&rx, |kind| {
                 if let review::ReviewKind::Delete {
                     selected,
                     referrers,
@@ -1456,7 +1456,7 @@ mod tests {
         let known = KnownEntries::scanned(kit.entries());
         let (result, seen) = run_with(&kit, &paths, BulkAction::Move, Some(&kit.path("dest")), known, |rx| {
             let mut seen = None;
-            reviews(rx, |kind| {
+            reviews(&rx, |kind| {
                 if let review::ReviewKind::Move {
                     selected,
                     referrers,
@@ -1703,7 +1703,7 @@ mod tests {
         let known = KnownEntries::scanned(kit.entries());
         let (result, seen) = run_with(kit, &paths, action, destination.as_deref(), known, move |rx| {
             let mut seen = None;
-            reviews(rx, |kind| {
+            reviews(&rx, |kind| {
                 match kind {
                     review::ReviewKind::Move { scripts, .. }
                     | review::ReviewKind::Delete { scripts, .. } => {

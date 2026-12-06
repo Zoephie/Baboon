@@ -42,6 +42,7 @@ use crate::app::model_preview::gen3::render::Gen3BatchRef;
 use crate::app::model_preview::renderer::{SlotSimulations, particle_ground};
 use crate::app::tests::counting_alloc::ALLOCATIONS;
 use crate::core::game::GameId;
+#[cfg(target_os = "macos")]
 use crate::core::source::TagSource;
 use eframe::egui;
 use std::fmt::Write as _;
@@ -355,7 +356,9 @@ fn frame_cost_pose_drag() {
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
-    let slide = |frame: &mut dyn FnMut(&mut ModelPreviewState, Vec<egui::Event>) -> (egui::Rect, Cost),
+    /// A frame drawn with these events: where the viewport sat, and its cost.
+    type DrawFrame<'f> = dyn FnMut(&mut ModelPreviewState, Vec<egui::Event>) -> (egui::Rect, Cost) + 'f;
+    let slide = |frame: &mut DrawFrame<'_>,
                      state: &mut ModelPreviewState,
                      from: egui::Pos2,
                      to: egui::Pos2,
@@ -412,7 +415,7 @@ pub(in crate::app::model_preview) fn timing_log(label: &str, timed: &mut [(Strin
         return;
     }
     let total: Duration = timed.iter().map(|(_, time)| *time).sum();
-    timed.sort_by(|a, b| b.1.cmp(&a.1));
+    timed.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
     eprintln!("TIMING {label}: {} items, {:.3} ms in all; the slowest:", timed.len(), total.as_secs_f64() * 1000.0);
     for (name, time) in timed.iter().take(20) {
         eprintln!("TIMING {label}   {:.3} ms  {name}", time.as_secs_f64() * 1000.0);

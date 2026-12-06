@@ -927,7 +927,7 @@ pub(in crate::app) mod tests {
             &Arc::new(keywords.clone()),
         );
         assert!(cache.entries.is_empty());
-        keywords.insert(e.key.clone(), vec!["wip".into()]);
+        keywords.insert(e.key, vec!["wip".into()]);
         search_until_published(
             &mut cache,
             1,

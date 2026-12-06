@@ -652,7 +652,7 @@ impl Baboon {
                     let Some(extension) = extension else { continue };
                     // Appended, as the run writes it: a cache name has no
                     // extension, and a dot in it is part of the name.
-                    let relative = append_extension(destination.place(name), &extension);
+                    let relative = append_extension(destination.place(name), extension);
                     if !tags_root.join(&relative).exists() {
                         continue;
                     }

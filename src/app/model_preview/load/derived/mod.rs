@@ -18,6 +18,10 @@ use super::TagReader;
 use blam_tags::JmsFile;
 use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
 
+/// A derived surface's triangle corners, three per face, each a position
+/// and its normal.
+pub(super) type CornerList = Vec<([f32; 3], [f32; 3])>;
+
 mod collision;
 pub(in crate::app::model_preview) use collision::*;
 mod physics;
@@ -103,7 +107,7 @@ fn push_derived_batch(
 /// pointer. All in the one `collision` region, whose toggle shows them all.
 fn push_collision_surface_batches(
     preview: &mut RenderModelPreview,
-    by_surface: Vec<(String, Vec<([f32; 3], [f32; 3])>)>,
+    by_surface: Vec<(String, CornerList)>,
 ) {
     for (surface, triples) in by_surface {
         let color = collision_material_color(&surface);
@@ -250,7 +254,7 @@ fn append_jms_triangles(
 /// takes no surface. Normals are the faces' own: the collision JMS writes a
 /// constant one.
 fn append_jms_collision_by_material(preview: &mut RenderModelPreview, jms: &JmsFile) {
-    let mut by_surface: Vec<(String, Vec<([f32; 3], [f32; 3])>)> = Vec::new();
+    let mut by_surface: Vec<(String, CornerList)> = Vec::new();
     for triangle in &jms.triangles {
         let corners = triangle.v.map(|index| jms.vertices.get(index as usize));
         let [Some(a), Some(b), Some(c)] = corners else {

@@ -1865,9 +1865,9 @@ mod tests {
         // `far` was skipped, so it stays skipped with focus too.
         assert_eq!(skipped(&mut rows, true, 0.0), (false, true));
         // Scrolled `near` out of view: kept with focus, as drawn before...
-        assert_eq!(skipped(&mut rows, true, 500.0).0, false, "the focused row was culled");
+        assert!(!skipped(&mut rows, true, 500.0).0, "the focused row was culled");
         // ...and skipped without it: the disagreeing case.
-        assert_eq!(skipped(&mut rows, false, 500.0).0, true);
+        assert!(skipped(&mut rows, false, 500.0).0);
     }
 
     #[test]

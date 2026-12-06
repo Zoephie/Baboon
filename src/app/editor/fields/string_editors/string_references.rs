@@ -186,11 +186,14 @@ fn entry_button(
     }
 }
 
+/// One list's prefix groups, per `(start, end)` entry range.
+type GroupsByRange = HashMap<(usize, usize), Rc<Vec<StringIdGroup>>>;
+
 thread_local! {
     /// The prefix groups of the list a popup shows, per entry range, made
     /// once for the list rather than twice a frame while its popup is open.
     /// The list is held so its address names no other list while cached.
-    static GROUPINGS: RefCell<Option<(Arc<StringReferenceList>, HashMap<(usize, usize), Rc<Vec<StringIdGroup>>>)>> =
+    static GROUPINGS: RefCell<Option<(Arc<StringReferenceList>, GroupsByRange)>> =
         const { RefCell::new(None) };
 }
 

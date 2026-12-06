@@ -788,13 +788,12 @@ mod tests {
         let tag = TagFile::new(crate::app::test_definition_path("halo4_mcc/camera_track.json")).unwrap();
         app.model.kits[0].parsed_tags.insert("tag".to_owned(), TagDocument::modified(tag));
         let folder = crate::core::test_kits::unique_temp_dir(name);
-        let output = folder.join("tag_P.utoc");
         let write = NewContainerWrite {
             template: vec![0xEE; 16],
             package: "/Game/Tags/tag-camera_track".to_owned(),
             redirect: None,
             wrapper_origin: blam_tags::iostore::container::writer::WrapperOrigin::Template,
-            output: output.clone(),
+            output: folder.join("tag_P.utoc"),
             purpose: purpose(app),
         };
         let payload = ContainerTagPayload::Shared(app.model.kits[0].parsed_tags["tag"].share().0);

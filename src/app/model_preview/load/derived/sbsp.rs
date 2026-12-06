@@ -385,7 +385,7 @@ fn append_sbsp_portals(root: &TagStruct<'_>, preview: &mut RenderModelPreview) {
 /// the `collision materials` entry's render method; a surface whose index
 /// names no entry takes no name.
 fn append_sbsp_collision(root: &TagStruct<'_>, preview: &mut RenderModelPreview) {
-    let mut by_material: std::collections::BTreeMap<i128, Vec<([f32; 3], [f32; 3])>> = Default::default();
+    let mut by_material: std::collections::BTreeMap<i128, super::CornerList> = Default::default();
     for name in ["collision bsp", "large collision bsp"] {
         let Some(block) = root
             .field_path(&format!(
@@ -409,7 +409,7 @@ fn append_sbsp_collision(root: &TagStruct<'_>, preview: &mut RenderModelPreview)
             .unwrap_or_default()
     };
     // Two entries can share a render method: one batch per name.
-    let mut by_surface: Vec<(String, Vec<([f32; 3], [f32; 3])>)> = Vec::new();
+    let mut by_surface: Vec<(String, super::CornerList)> = Vec::new();
     for (material, triples) in by_material {
         let surface = name_of(material);
         match by_surface.iter_mut().find(|(name, _)| *name == surface) {
@@ -427,7 +427,7 @@ fn append_sbsp_collision(root: &TagStruct<'_>, preview: &mut RenderModelPreview)
 /// Returns how many surfaces closed their ring.
 pub(super) fn append_collision_bsp_triangles(
     bsp: &TagStruct<'_>,
-    by_material: &mut std::collections::BTreeMap<i128, Vec<([f32; 3], [f32; 3])>>,
+    by_material: &mut std::collections::BTreeMap<i128, super::CornerList>,
 ) -> usize {
     let (Some(surfaces), Some(edges), Some(vertices)) = (
         bsp.field_path("surfaces")

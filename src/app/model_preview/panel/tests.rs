@@ -755,7 +755,7 @@ fn panel_rects_split_the_page_and_clamp_the_sidebar() {
 #[test]
 fn cards_fill_their_rects_at_the_header_breakpoints() {
     let data = model_preview_data(String::new(), String::new(), RenderModelPreview::default(), Vec::new());
-    with_fixture_panel(&data, |panel| cards_fill_their_rects(panel));
+    with_fixture_panel(&data, cards_fill_their_rects);
 }
 
 /// The Model Preview card and the Animation Player, each drawn into its
@@ -1986,8 +1986,7 @@ fn a_still_page_leaves_the_selected_variant_and_selections_alone() {
     let data = model_preview_data(String::new(), String::new(), preview, vec![variant]);
     let drawn = |enabled: bool| {
         let context = egui::Context::default();
-        let mut state = ModelPreviewState::default();
-        state.selected_variant = Some(0);
+        let mut state = ModelPreviewState { selected_variant: Some(0), ..Default::default() };
         state.region_selections.insert(
             "head".to_owned(),
             ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
