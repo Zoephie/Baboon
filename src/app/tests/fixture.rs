@@ -326,7 +326,7 @@ pub(in crate::app) fn install_render_method(
                     help_text: String::new(),
                 })
                 .collect();
-            view.caches.rmop_cache.insert(
+            view.caches.render_methods.rmop.insert(
                 format!("rmop:{option_path}"),
                 Some(Arc::new(RenderMethodOption {
                     parameters: option_parameters,
@@ -342,7 +342,7 @@ pub(in crate::app) fn install_render_method(
             options,
         });
     }
-    view.caches.rmdf_cache.insert(
+    view.caches.render_methods.rmdf.insert(
         format!("rmdf:{}", render_method.definition_path),
         Some(Arc::new(RenderMethodDefinition {
             global_options_path: String::new(),

@@ -371,7 +371,7 @@ pub(in crate::app) fn rekey_tags_in_kit(
     // cached hit under a path that no longer resolves. They are pure caches, so
     // dropping them costs one re-resolve and cannot be wrong.
     view.caches.forget_render_methods();
-    view.caches.h2_templates = H2TemplateCache::default();
+    view.caches.render_methods.h2_templates = H2TemplateCache::default();
 
     // `modified_tags` maps keys to entries, so it has to be rebuilt; its
     // signature holds the generation moved below, which sees to that.
@@ -1255,8 +1255,8 @@ mod tests {
             tag_tree_id(kit.id),
             vec![OLD.to_owned(), BYSTANDER.to_owned()],
         );
-        view.caches.rmdf_cache.insert("shaders\\foo".to_owned(), None);
-        view.caches.rmop_cache.insert("shaders\\bar".to_owned(), None);
+        view.caches.render_methods.rmdf.insert("shaders\\foo".to_owned(), None);
+        view.caches.render_methods.rmop.insert("shaders\\bar".to_owned(), None);
         view.browser.modified_signature = Some(1);
         (kit, view)
     }
@@ -1612,11 +1612,8 @@ mod tests {
             shader_models: _,
             ce_sound_bindings: _,
             // Dropped or invalidated by it, deliberately.
-            rmdf_cache: _,
-            rmop_cache: _,
+            render_methods: _,
             render_method_epoch: _,
-            shader_templates: _,
-            h2_templates: _,
         } = EditorCaches::default();
     }
 

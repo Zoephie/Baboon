@@ -796,9 +796,7 @@ mod tests {
             &tag,
             tag.header.group_tag,
             Some(&source),
-            &mut HashMap::new(),
-            &mut HashMap::new(),
-            &mut ShaderTemplateCache::default(),
+            &mut RenderMethodCaches::default(),
             None,
         )
         .unwrap();
@@ -831,7 +829,7 @@ mod tests {
         let tag = TagFile::read(root.join(child)).unwrap();
         let source = TagSource::LooseFolder { root, game: Some(GameId::HaloReach), definitions_root: locate_definitions_root() };
         let build = |open: Option<&dyn OpenTags>| {
-            build_shader_editor_model(&tag, tag.header.group_tag, Some(&source), &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(), open).unwrap()
+            build_shader_editor_model(&tag, tag.header.group_tag, Some(&source), &mut RenderMethodCaches::default(), open).unwrap()
         };
         assert_eq!(build(Some(&open)).categories[1].default_option, 1, "the open tab's edit");
         assert_eq!(build(None).categories[1].default_option, 2, "the file's, with no tab open");

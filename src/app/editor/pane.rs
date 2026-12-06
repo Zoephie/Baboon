@@ -684,10 +684,7 @@ pub(in crate::app) fn draw_tag_body(
             },
             &mut ShaderPageState {
                 shader_models: &mut view.caches.shader_models,
-                rmdf_cache: &mut view.caches.rmdf_cache,
-                rmop_cache: &mut view.caches.rmop_cache,
-                shader_templates: &mut view.caches.shader_templates,
-                h2_templates: &mut view.caches.h2_templates,
+                render_methods: &mut view.caches.render_methods,
                 color_popup: &mut grid_color_popup,
                 function_popup: &mut grid_function_popup,
             },

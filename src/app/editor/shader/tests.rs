@@ -58,12 +58,7 @@ fn synthetic_shader(categories: usize) -> TagFile {
     tag
 }
 
-/// The definition and option caches a shader grid reads, by tag path.
-type RenderMethodCaches = (
-    RenderMethodDefinitionCache,
-    RenderMethodOptionCache,
-);
-
+/// The definition and option caches a shader grid reads, by tag path:
 /// `categories` categories of two options each; every option declares one
 /// parameter of each kind in [`KINDS`], named `p{category}_{kind index}`.
 fn render_method_caches(categories: usize) -> RenderMethodCaches {
@@ -131,7 +126,7 @@ fn render_method_caches(categories: usize) -> RenderMethodCaches {
             version: 0,
         })),
     );
-    (rmdf, rmop)
+    RenderMethodCaches { rmdf, rmop, ..RenderMethodCaches::default() }
 }
 
 /// What one frame painted: each text with its screen rectangle.
@@ -147,10 +142,7 @@ struct Grid {
     entry: TagEntry,
     names: TagNameIndex,
     source: TagSource,
-    rmdf: RenderMethodDefinitionCache,
-    rmop: RenderMethodOptionCache,
-    templates: ShaderTemplateCache,
-    h2_templates: H2TemplateCache,
+    caches: RenderMethodCaches,
     shader_models: ShaderModelCache,
     buffers: EditDrafts,
     ops: DeferredOps,
@@ -193,7 +185,7 @@ impl Grid {
     }
 
     fn new(categories: usize) -> Self {
-        let (rmdf, rmop) = render_method_caches(categories);
+        let caches = render_method_caches(categories);
         let shader = synthetic_shader(categories);
         let ctx = egui::Context::default();
         ctx.set_fonts(foundation_fonts());
@@ -214,10 +206,7 @@ impl Grid {
             source: TagSource::SingleFile {
                 path: PathBuf::from("grid-synthetic"),
             },
-            rmdf,
-            rmop,
-            templates: ShaderTemplateCache::default(),
-            h2_templates: H2TemplateCache::default(),
+            caches,
             shader_models: ShaderModelCache::default(),
             buffers: EditDrafts::default(),
             ops: DeferredOps::default(),
@@ -253,10 +242,7 @@ impl Grid {
             entry,
             names,
             source,
-            rmdf,
-            rmop,
-            templates,
-            h2_templates,
+            caches,
             shader_models,
             buffers,
             ops,
@@ -300,10 +286,7 @@ impl Grid {
                     },
                     &mut ShaderPageState {
                         shader_models,
-                        rmdf_cache: rmdf,
-                        rmop_cache: rmop,
-                        shader_templates: templates,
-                        h2_templates,
+                        render_methods: caches,
                         color_popup,
                         function_popup,
                     },
@@ -1108,7 +1091,7 @@ fn option_switch_keeps_unused_function_values_until_clear_removes_the_parameter(
     grid.click_at(rightmost_on_row(&grid, "p0_2", "range:").center());
     grid.apply();
     let saved = RenderMethod::from_tag(grid.doc.tag()).unwrap().parameters[0].animated_parameters[0].function.as_ref().unwrap().to_bytes();
-    let option = grid.rmop.get_mut("rmop:shaders\\grid_options\\cat0_opt1").unwrap().as_mut().unwrap();
+    let option = grid.caches.rmop.get_mut("rmop:shaders\\grid_options\\cat0_opt1").unwrap().as_mut().unwrap();
     Arc::make_mut(option).parameters.retain(|parameter| parameter.parameter_name != "p0_2");
     grid.ops.pending.push(PendingFieldEdit { path: "render_method/options[0]/short".to_owned(), input: "1".to_owned() });
     grid.apply();
@@ -1235,7 +1218,7 @@ fn known_unused_fields_resolve_to_categories_in_h3_and_reach_kits() {
         if !path.exists() { eprintln!("skipping: {} not found", path.display()); continue; }
         let tag = TagFile::read(&path).unwrap();
         let source = TagSource::LooseFolder { root, game: Some(game), definitions_root: locate_definitions_root() };
-        let model = build_shader_editor_model(&tag, tag.header.group_tag, Some(&source), &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(), None).unwrap();
+        let model = build_shader_editor_model(&tag, tag.header.group_tag, Some(&source), &mut RenderMethodCaches::default(), None).unwrap();
         let unused = model.unused_parameters.iter().find(|parameter| parameter.name == name).unwrap();
         assert_eq!(unused.category.as_deref(), Some(category), "{relative}: {name}");
         assert!(model.sections.iter().any(|section| section.title == category));
@@ -1248,10 +1231,10 @@ fn ambiguous_unused_parameter_keeps_the_fallback_section() {
     grid.idle(2);
     grid.click_at(rightmost_on_row(&grid, "p0_2", "Override Default").center());
     grid.apply();
-    let copied = grid.rmop.get("rmop:shaders\\grid_options\\cat0_opt0").unwrap().as_ref().unwrap().parameters.iter().find(|parameter| parameter.parameter_name == "p0_2").unwrap().clone();
-    let other_category = grid.rmop.get_mut("rmop:shaders\\grid_options\\cat1_opt1").unwrap().as_mut().unwrap();
+    let copied = grid.caches.rmop.get("rmop:shaders\\grid_options\\cat0_opt0").unwrap().as_ref().unwrap().parameters.iter().find(|parameter| parameter.parameter_name == "p0_2").unwrap().clone();
+    let other_category = grid.caches.rmop.get_mut("rmop:shaders\\grid_options\\cat1_opt1").unwrap().as_mut().unwrap();
     Arc::make_mut(other_category).parameters.push(copied);
-    let selected = grid.rmop.get_mut("rmop:shaders\\grid_options\\cat0_opt1").unwrap().as_mut().unwrap();
+    let selected = grid.caches.rmop.get_mut("rmop:shaders\\grid_options\\cat0_opt1").unwrap().as_mut().unwrap();
     Arc::make_mut(selected).parameters.retain(|parameter| parameter.parameter_name != "p0_2");
     grid.ops.pending.push(PendingFieldEdit { path: "render_method/options[0]/short".to_owned(), input: "1".to_owned() });
     grid.apply();
@@ -1266,7 +1249,7 @@ fn missing_option_definitions_do_not_mark_parameters_unused() {
     grid.idle(2);
     grid.click_at(rightmost_on_row(&grid, "p0_2", "Override Default").center());
     grid.apply();
-    grid.rmop.insert("rmop:shaders\\grid_options\\cat0_opt0".to_owned(), None);
+    grid.caches.rmop.insert("rmop:shaders\\grid_options\\cat0_opt0".to_owned(), None);
     grid.revision += 1;
     grid.idle(2);
     assert_eq!(grid.count("UNUSED PARAMETERS"), 0);

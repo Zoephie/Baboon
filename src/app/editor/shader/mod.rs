@@ -533,11 +533,10 @@ pub(in crate::app) fn build_shader_editor_model(
     tag: &TagFile,
     group_tag: u32,
     source: Option<&TagSource>,
-    rmdf_cache: &mut RenderMethodDefinitionCache,
-    rmop_cache: &mut RenderMethodOptionCache,
-    templates: &mut ShaderTemplateCache,
+    caches: &mut RenderMethodCaches,
     open_tags: Option<&dyn OpenTags>,
 ) -> Option<ShaderEditorModel> {
+    let RenderMethodCaches { rmdf: rmdf_cache, rmop: rmop_cache, templates, .. } = caches;
     let source = source?;
     // No `catch_unwind` here, and that is worth keeping straight: this used to be
     // guarded because a recompiled shader's animated-parameter type names made
