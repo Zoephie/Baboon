@@ -936,7 +936,7 @@ fn icon_text_dropdown_button_sized<R>(
     // font's space. A truncated label stops short of the chevron.
     let padding = ui.spacing().button_padding.x;
     let gap = ui.spacing().icon_spacing;
-    let icon_room = chevron_room(DROPDOWN_ICON_INSET + BUTTON_ICON_SIZE / 2.0 + DROPDOWN_ICON_GAP - padding - gap);
+    let icon_room = icon_room(DROPDOWN_ICON_INSET + BUTTON_ICON_SIZE / 2.0 + DROPDOWN_ICON_GAP - padding - gap);
     let button = egui::Button::new((icon_room, label))
         .right_text(chevron_room(DROPDOWN_CHEVRON_INSET + BUTTON_ICON_SIZE / 2.0 - padding));
     let button = match width {
@@ -994,6 +994,13 @@ fn paint_icon_and_chevron(ui: &Ui, rect: egui::Rect, icon: Option<ButtonIcon>) {
 /// of it. A run of spaces kept the room only as wide as the font made it.
 pub(in crate::app) fn chevron_room(width: f32) -> egui::Atom<'static> {
     egui::Atom::custom(egui::IdSalt::new("dropdown chevron room"), Vec2::new(width.max(0.0), 0.0))
+}
+
+/// [`chevron_room`]'s twin at a trigger's left, for its leading icon. Its own
+/// id: one button holds both, and egui requires its custom atoms' ids to
+/// differ (a debug assertion; release builds never checked it).
+fn icon_room(width: f32) -> egui::Atom<'static> {
+    egui::Atom::custom(egui::IdSalt::new("dropdown icon room"), Vec2::new(width.max(0.0), 0.0))
 }
 
 /// An icon-and-text dropdown whose popup is anchored to the trigger's right
@@ -1357,7 +1364,7 @@ mod tests {
     fn a_colorized_icon_is_made_once_per_color() {
         let ctx = egui::Context::default();
         let mut textures = Vec::new();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
             let rect = egui::Rect::from_min_size(egui::pos2(4.0, 4.0), Vec2::splat(BUTTON_ICON_SIZE));
             for color in [Color32::from_rgb(1, 2, 3), Color32::from_rgb(1, 2, 3), Color32::from_rgb(4, 5, 6)] {
                 paint_button_icon_at(ui, ButtonIcon::Open, rect, color);
@@ -1384,7 +1391,7 @@ mod tests {
             let ctx = egui::Context::default();
             ctx.set_pixels_per_point(scale);
             let mut pixels = [0, 0];
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
                 let image = button_icon_image(ui, ButtonIcon::FolderOpen, Color32::WHITE, size);
                 let egui::ImageSource::Texture(texture) = image.source(ui.ctx()) else {
                     panic!("drawn from the icon cache");
