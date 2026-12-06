@@ -164,11 +164,64 @@ fn preview(
 /// [`path_key`] of `path`, spelled into `key` in place of a new string.
 fn path_key_into(path: &Path, key: &mut String) {
     key.clear();
-    key.extend(
-        path.to_string_lossy()
-            .chars()
-            .map(|ch| if ch == '/' { '\\' } else { ch.to_ascii_lowercase() }),
-    );
+    key.push_str(&path.to_string_lossy());
+    key.make_ascii_lowercase();
+    if key.contains('/') {
+        // Both separators are one byte, so the swap keeps the text UTF-8.
+        let mut bytes = std::mem::take(key).into_bytes();
+        for byte in &mut bytes {
+            if *byte == b'/' {
+                *byte = b'\\';
+            }
+        }
+        *key = String::from_utf8(bytes).expect("one ASCII byte swapped for another");
+    }
+}
+
+/// The longest leading text all of `keys` share (empty for none).
+fn common_prefix<'a>(mut keys: impl Iterator<Item = &'a str>) -> &'a str {
+    let Some(first) = keys.next() else {
+        return "";
+    };
+    keys.fold(first, |common, key| {
+        let mut end = common.bytes().zip(key.bytes()).take_while(|(a, b)| a == b).count();
+        while !common.is_char_boundary(end) {
+            end -= 1;
+        }
+        &common[..end]
+    })
+}
+
+/// Whether [`path_key`] of the path spelled `text` starts with `prefix` (a
+/// key), compared in place.
+fn starts_with_key(text: &str, prefix: &str) -> bool {
+    text.len() >= prefix.len()
+        && text.bytes().zip(prefix.bytes()).all(|(byte, wanted)| {
+            (if byte == b'/' { b'\\' } else { byte.to_ascii_lowercase() }) == wanted
+        })
+}
+
+/// The lengths of the keys of `key`'s path and of each of its ancestors,
+/// longest first, as `Path::ancestors` gives them: each ancestor's key is the
+/// leading part of its path's key. `None` for a path spelled other than
+/// plainly (not absolute, or with an empty or `.` segment or a separator at
+/// the end), whose ancestors are left to `Path::ancestors`.
+fn ancestor_key_ends(key: &str) -> Option<impl Iterator<Item = usize> + '_> {
+    // Where the root ends: `\` (from `/`), or a drive's `c:\`.
+    let root = if key.starts_with('\\') {
+        1
+    } else if key.as_bytes().get(1..3) == Some(b":\\") {
+        3
+    } else {
+        return None;
+    };
+    let rest = &key[root..];
+    let plain = !rest.is_empty() && !rest.ends_with('\\') && rest.split('\\').all(|segment| !segment.is_empty() && segment != ".");
+    if !plain {
+        return None;
+    }
+    let separators = rest.match_indices('\\').map(move |(at, _)| root + at).rev();
+    Some(std::iter::once(key.len()).chain(separators).chain(std::iter::once(root)))
 }
 
 /// Known referrers for the entire selection, available before editing names.
@@ -199,20 +252,41 @@ impl RenameReferences {
             .collect();
         let mut keys = vec![HashSet::new(); items.len()];
         let mut inside = vec![0; items.len()];
-        // Each ancestor's key is spelled into one reused buffer: a key
-        // allocated per ancestor per entry made this 83-110 ms on Reach's
-        // 62,016 tags, on the UI thread.
+        // Each entry's key is spelled once, into one reused buffer, and its
+        // ancestors' keys are its prefixes, down to the shortest selected
+        // item's: a key allocated per ancestor per entry made this 83-110 ms
+        // on Reach's 62,016 tags, on the UI thread.
+        let shortest = owners.keys().map(String::len).min().unwrap_or(0);
+        // Every selected item's key starts with this; an entry whose path
+        // does not is under none of them, and is passed over unspelled.
+        let common = common_prefix(owners.keys().map(String::as_str));
         let mut key = String::new();
+        let mut ancestor_key = String::new();
         let mut selected = Vec::new();
         for entry in entries {
             let TagEntryLocation::LooseFile(path) = &entry.location else {
                 continue;
             };
+            if path.to_str().is_some_and(|text| !starts_with_key(text, common)) {
+                continue;
+            }
             selected.clear();
-            for parent in path.ancestors() {
-                path_key_into(parent, &mut key);
-                if let Some(&item) = owners.get(key.as_str()) {
-                    selected.push(item);
+            path_key_into(path, &mut key);
+            match ancestor_key_ends(&key) {
+                Some(ends) => {
+                    for end in ends.take_while(|&end| end >= shortest) {
+                        if let Some(&item) = owners.get(&key[..end]) {
+                            selected.push(item);
+                        }
+                    }
+                }
+                None => {
+                    for parent in path.ancestors() {
+                        path_key_into(parent, &mut ancestor_key);
+                        if let Some(&item) = owners.get(ancestor_key.as_str()) {
+                            selected.push(item);
+                        }
+                    }
                 }
             }
             if selected.is_empty() {
@@ -234,18 +308,24 @@ impl RenameReferences {
             }
         }
         // Only the referrers found need their paths, not every entry's.
+        // Found in the same pass as whether the index holds every entry.
         let referrers: HashSet<&str> = keys.iter().flatten().copied().collect();
         let mut display: HashMap<&str, (&str, u32)> = HashMap::new();
-        if !referrers.is_empty() {
+        let mut complete = source.complete_scan;
+        if complete || !referrers.is_empty() {
             for entry in entries {
-                if referrers.contains(entry.key.as_str()) {
+                if complete && !index.contains_tag(&entry.key) {
+                    complete = false;
+                    if referrers.is_empty() {
+                        break;
+                    }
+                }
+                if !referrers.is_empty() && referrers.contains(entry.key.as_str()) {
                     // The last entry with a key wins, as a map of them all had it.
                     display.insert(entry.key.as_str(), (entry.display_path.as_str(), entry.group_tag));
                 }
             }
         }
-        let mut complete =
-            source.complete_scan && entries.iter().all(|entry| index.contains_tag(&entry.key));
         let by_item: Vec<Vec<(String, u32)>> = keys
             .into_iter()
             .map(|keys| {
@@ -1833,5 +1913,38 @@ mod tests {
         }
         path_key_into(Path::new("a/b"), &mut key);
         assert_ne!(key, path_key(Path::new("a/c")));
+    }
+
+    /// The ancestors' keys taken as leading parts of a path's key are the
+    /// keys of the paths `Path::ancestors` gives; an unusual spelling is left
+    /// to `Path::ancestors`.
+    #[test]
+    fn ancestor_keys_are_leading_parts_of_the_paths_key() {
+        let root = std::env::temp_dir().join("Kit Root").join("tags");
+        for rel in ["objects/characters/Elite.biped", "a", "Ünï/cödé/x.bitmap"] {
+            let path = root.join(rel);
+            let key = path_key(&path);
+            let ends: Vec<usize> = ancestor_key_ends(&key).expect("a plain absolute path").collect();
+            let expected: Vec<String> = path.ancestors().map(path_key).collect();
+            let got: Vec<String> = ends.iter().map(|&end| key[..end].to_owned()).collect();
+            assert_eq!(got, expected, "{}", path.display());
+        }
+        for unusual in ["relative/path", "/doubled//sep", "/trailing/", "/dot/./x"] {
+            assert!(ancestor_key_ends(&path_key(Path::new(unusual))).is_none(), "{unusual}");
+        }
+    }
+
+    /// The selection's shared key prefix, and the in-place test of a path
+    /// against it, agree with spelling the path's key.
+    #[test]
+    fn a_path_is_passed_over_only_when_its_key_misses_the_selections_prefix() {
+        let keys = [path_key(Path::new("/Kit/Tags/Objects/Elite")), path_key(Path::new("/Kit/Tags/Objects/Grunt.biped"))];
+        let common = common_prefix(keys.iter().map(String::as_str));
+        assert_eq!(common, path_key(Path::new("/kit/tags/objects/")));
+        assert_eq!(common_prefix(["ünï", "üna"].into_iter()), "ün");
+        for (text, under) in [("/KIT/tags/objects/elite/x.biped", true), ("/kit/tags/objectsx/y", false), ("/kit/tags/obj", false), ("/kit/other/x", false)] {
+            assert_eq!(starts_with_key(text, common), under, "{text}");
+            assert_eq!(starts_with_key(text, common), path_key(Path::new(text)).starts_with(common), "{text}");
+        }
     }
 }
