@@ -398,7 +398,7 @@ fn draw_planned_rows(
                 };
                 // Only Find and a field link ask what a section holds.
                 let mut field_paths = Vec::new();
-                if edit.is_active_filter() || edit.field_nav.is_some() {
+                if edit.is_active_filter() || edit.rows.nav.is_some() {
                     section_field_paths(&rows, path_prefix, &mut field_paths);
                 }
                 // While Find filters, a section with no match inside is gone,
@@ -438,7 +438,7 @@ fn draw_planned_field(
     let field_path = append_field_path_for(path_prefix, &field);
     // A row wholly out of view stands in as the space it took last time.
     if let Some((height, trailing_gap)) = edit
-        .row_heights
+        .rows.heights
         .as_deref_mut()
         .and_then(|heights| heights.skip(ui, &field_path))
     {
@@ -451,7 +451,7 @@ fn draw_planned_field(
         return;
     }
     let top = ui.cursor().min.y;
-    if let Some(heights) = edit.row_heights.as_deref_mut() {
+    if let Some(heights) = edit.rows.heights.as_deref_mut() {
         heights.enter(&field_path, top);
     }
     // Resolve a block-index field's target block (sibling or ancestor) for
@@ -474,7 +474,7 @@ fn draw_planned_field(
     });
     let height = ui.cursor().min.y - top;
     let trailing_gap = (ui.cursor().top() - ui.min_rect().bottom()).max(0.0);
-    if let Some(heights) = edit.row_heights.as_deref_mut() {
+    if let Some(heights) = edit.rows.heights.as_deref_mut() {
         heights.record(&field_path, height, trailing_gap);
     }
 }
@@ -605,7 +605,7 @@ pub(in crate::app) fn draw_field(
     // jump landed on. The input clock and temp-data are only touched while a nav
     // is actually in flight.
     let glow = edit
-        .field_nav
+        .rows.nav
         .is_some_and(|_| edit.field_nav_glow(field_path, ui.input(|i| i.time)));
     let glow_fill = jump_glow();
     // A function field's row is measured, culled and parsed together: see

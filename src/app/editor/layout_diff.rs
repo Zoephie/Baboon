@@ -237,8 +237,8 @@ fn draw_field_pane(
             let filter = FieldFilterAction::Apply(std::sync::Arc::new(FieldFilter { visible_paths }));
             let mut sinks = EditSinks::default();
             let mut edit = FieldEditContext::read_only(&mut sinks, scope, scope);
-            edit.expand_all = Some(true);
-            edit.nested_default = NestedDefault::Expanded;
+            edit.rows.expand_all = Some(true);
+            edit.rows.nested_default = NestedDefault::Expanded;
             edit.group_tag = preview.group_tag;
             edit.root = Some(root);
             edit.game = Some(preview.game);
@@ -246,7 +246,7 @@ fn draw_field_pane(
             edit.names = Some(preview.names);
             edit.docs = preview.docs;
             edit.expert_mode = preview.expert_mode;
-            edit.field_filter = Some(&filter);
+            edit.rows.filter = Some(&filter);
             crate::app::ScrollArea::horizontal()
                 .id_salt((scope, names, change.name.as_str()))
                 .auto_shrink([false, true])

@@ -14,7 +14,7 @@ pub(super) fn id_cell(ui: &mut Ui, target: IdTarget<'_>, edit: &mut FieldEditCon
     let game = edit.game;
     let scope = edit.view_scope.to_owned();
     let storage = list.storage;
-    let wrap = edit.string_list_wrap_text;
+    let wrap = edit.string_list.wrap_text;
     let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, width: f32| {
         let mut job = egui::text::LayoutJob::default();
         let color = if id_has_problem(list, ids, index, buffer.as_str()) { invalid_value_text() } else { text_dark() };
@@ -286,7 +286,7 @@ pub(super) fn text_cell(
 
     let font_id = ui.style().text_styles[&TextStyle::Monospace].clone();
     let colors = TokenColors::new();
-    let wrap = edit.string_list_wrap_text;
+    let wrap = edit.string_list.wrap_text;
     // The layouter's last analysis and the text it read, reused below when
     // the text is still that: analysing it twice a frame per cell was waste.
     let mut laid_out = None;

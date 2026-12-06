@@ -150,17 +150,17 @@ impl Panel {
             edit.root = Some(tag.root());
             edit.game = Some(game);
             edit.editable = editable;
-            edit.string_list_has_focus = true;
+            edit.string_list.has_focus = true;
             edit.hud_message_usage = hud_usage;
             edit.expert_mode = expert;
-            edit.string_list_checkboxes = *checkboxes;
-            edit.string_list_wrap_text = *wrap_text;
-            edit.find_marks = find_marks.as_ref().map(|(occurrences, active)| FindScrollMarks { occurrences, generation: 0, active: *active });
-            edit.string_row_document = Some(row_clipboard::RowDocument { kit: KitId(1), key: edit.tag_key.to_owned(), id: document_revision });
+            edit.string_list.checkboxes = *checkboxes;
+            edit.string_list.wrap_text = *wrap_text;
+            edit.rows.find_marks = find_marks.as_ref().map(|(occurrences, active)| FindScrollMarks { occurrences, generation: 0, active: *active });
+            edit.string_list.document = Some(row_clipboard::RowDocument { kit: KitId(1), key: edit.tag_key.to_owned(), id: document_revision });
             edit.buffers.begin_pass(ui.ctx().cumulative_pass_nr());
             draw_string_list_tag(ui, tag, revision, Some(game), expert, &mut edit);
-            *checkboxes = edit.string_list_checkboxes;
-            *wrap_text = edit.string_list_wrap_text;
+            *checkboxes = edit.string_list.checkboxes;
+            *wrap_text = edit.string_list.wrap_text;
             selected = ui.data(|data| data.get_temp::<StringListView>(edit.widget_id("string list view"))).unwrap().selected;
             orders.extend(edit.ops.block_ops.drain(..).filter_map(|op| match op.kind {
                 crate::core::document::ops::BlockOpKind::Reorder { order } => Some(order),
@@ -168,7 +168,7 @@ impl Panel {
             }));
             assert!(edit.ops.string_list_ops.iter().all(|op| op.game == Some(game)), "each op names its game");
             edits.extend(edit.ops.string_list_ops.drain(..).map(|op| op.edit));
-            row_request = edit.string_row_request.take();
+            row_request = edit.out.string_row_request.take();
             let key = format!("{}|strings|0|0", edit.tag_key);
             text_id = Some(edit.widget_id(("string text", &key)));
             colour_picker = edit.out.color_request.take();

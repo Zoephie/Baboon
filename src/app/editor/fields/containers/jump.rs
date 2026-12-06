@@ -76,7 +76,7 @@ pub(in crate::app::editor::fields) fn consume_field_jump(
     path: &str,
     row_height: f32,
 ) -> bool {
-    if edit.field_nav.is_none() {
+    if edit.rows.nav.is_none() {
         return false;
     }
     let targeted = ui

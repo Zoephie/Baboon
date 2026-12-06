@@ -274,7 +274,7 @@ pub(super) fn apply_actions(
         actions.group_duplicate = None;
     }
     let count = list.entries.len();
-    if row_clipboard::cut(ui.ctx()).is_some_and(|active| edit.string_row_document.as_ref() == Some(&active.source))
+    if row_clipboard::cut(ui.ctx()).is_some_and(|active| edit.string_list.document.as_ref() == Some(&active.source))
         && edit.buffers.has_changed_prefix(&string_draft_prefix(edit.tag_key)) {
         row_clipboard::cancel_cut(ui.ctx());
         set_status(edit, Status::warning("Cut cancelled because the source changed. The clipboard can still be pasted as a copy."));
@@ -366,10 +366,10 @@ pub(super) fn apply_actions(
         remove_selected(edit, view);
     }
     if actions.copy || actions.cut {
-        edit.string_row_request = Some(RowRequest { action: RowAction::Copy { cut: actions.cut }, selected: view.selected.clone(), language: view.language, scope: edit.view_scope.to_owned() });
+        edit.out.string_row_request = Some(RowRequest { action: RowAction::Copy { cut: actions.cut }, selected: view.selected.clone(), language: view.language, scope: edit.view_scope.to_owned() });
     }
     if let Some((mode, data)) = actions.paste {
-        edit.string_row_request = Some(RowRequest { action: RowAction::Paste { mode, data }, selected: view.selected.clone(), language: view.language, scope: edit.view_scope.to_owned() });
+        edit.out.string_row_request = Some(RowRequest { action: RowAction::Paste { mode, data }, selected: view.selected.clone(), language: view.language, scope: edit.view_scope.to_owned() });
     }
 
 }

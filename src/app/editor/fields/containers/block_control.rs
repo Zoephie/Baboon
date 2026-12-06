@@ -727,7 +727,7 @@ pub(in crate::app) fn block_selected_index(
     // A field navigation selects the element holding its target, once per
     // pane: after that the user's own paging through the block wins, even
     // while the target is still glowing.
-    if let Some((nav, index)) = edit.field_nav.and_then(|nav| {
+    if let Some((nav, index)) = edit.rows.nav.and_then(|nav| {
         (nav.tag_key == edit.tag_key)
             .then(|| nav.block_indices.iter().find(|(block, _)| block == path))
             .flatten()

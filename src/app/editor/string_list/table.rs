@@ -56,8 +56,8 @@ pub(super) fn draw_strings_frame(
                     }
                 });
                 ui.separator();
-                ui.baboon_checkbox(&mut edit.string_list_checkboxes, "Show Selection Checkboxes");
-                ui.baboon_checkbox(&mut edit.string_list_wrap_text, "Wrap Text");
+                ui.baboon_checkbox(&mut edit.string_list.checkboxes, "Show Selection Checkboxes");
+                ui.baboon_checkbox(&mut edit.string_list.wrap_text, "Wrap Text");
                 ui.add_enabled_ui(view.grouped == Some(true), |ui| {
                     ui.baboon_checkbox(&mut view.collect_ungrouped,"Group Ungrouped Strings")
                         .on_hover_text("Collect strings without a shared prefix in Ungrouped Strings. Their String IDs stay unchanged.");
@@ -138,7 +138,7 @@ pub(super) fn draw_strings_frame(
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.set_height(BUTTON_HEIGHT);
-                edit.string_list_help_requested |= icon_button(
+                edit.out.string_list_help_requested |= icon_button(
                     ui, ButtonIcon::About, "Open Strings Editor documentation", true, text_dark(),
                 ).clicked();
                 let shown = cache.visible.len();
@@ -177,14 +177,14 @@ pub(super) fn draw_strings_frame(
     // A focused text field continues to own its standard text shortcuts.
     let focus_id = egui::Id::unique("active string table");
     let pane = edit.widget_id("string table focus");
-    if edit.string_list_has_focus {
+    if edit.string_list.has_focus {
         let previous = ui.data(|data| data.get_temp::<StringTableFocus>(focus_id));
-        if previous.as_ref().is_none_or(|focus| focus.document != edit.string_row_document)
+        if previous.as_ref().is_none_or(|focus| focus.document != edit.string_list.document)
             || (ui.rect_contains_pointer(ui.min_rect()) && ui.input(|input| input.pointer.any_pressed())) {
-            ui.data_mut(|data| data.insert_temp(focus_id, StringTableFocus { document: edit.string_row_document.clone(), pane }));
+            ui.data_mut(|data| data.insert_temp(focus_id, StringTableFocus { document: edit.string_list.document.clone(), pane }));
         }
     }
-    let active_table = edit.string_list_has_focus && ui.data(|data| data.get_temp::<StringTableFocus>(focus_id)).is_some_and(|focus| focus.pane == pane);
+    let active_table = edit.string_list.has_focus && ui.data(|data| data.get_temp::<StringTableFocus>(focus_id)).is_some_and(|focus| focus.pane == pane);
     if active_table && view.group_rename.is_none() && ui.memory(|memory| memory.focused().is_none()) {
         if let Some(key) = crate::app::ui_kit::scroll::scroll_key(ui) {
             match key {
@@ -401,8 +401,8 @@ pub(super) fn draw_table_contents(
     let mut checkbox_center_x = None;
     let mut header_bottom = top.y;
     let mut out = RowOutputs::default();
-    let checkboxes = edit.string_list_checkboxes;
-    let wrap = edit.string_list_wrap_text;
+    let checkboxes = edit.string_list.checkboxes;
+    let wrap = edit.string_list.wrap_text;
     let handles = view.sort == StringSort::Index;
     let reorder = structural && cache.filter_key.is_none() && handles && view.group_rename.is_none();
     let index_label_width = ui.painter().layout_no_wrap("Index".to_owned(), TextStyle::Body.resolve(ui.style()), text_dark()).size().x;
@@ -412,7 +412,7 @@ pub(super) fn draw_table_contents(
     let autoscroll_offset = crate::app::ui_kit::autoscroll::offset(ui, site);
     // While Find's field holds text, its matches are marked along the
     // table's scroll bar: rows' places from the body, painted after it.
-    let find_marks = edit.find_marks;
+    let find_marks = edit.rows.find_marks;
     let find_tag = edit.tag_key;
     let previous_scroll = ui.spacing().scroll;
     if find_marks.is_some() { super::show_find_scroll_bar(ui); }
@@ -973,7 +973,7 @@ pub(super) fn draw_entry_row(
         row_painter.hline(current_rect.x_range(), current_rect.bottom(), Stroke::new(1.0, foundation_block_edge()));
     }
     if let Some(active) = row_clipboard::active(ctx).filter(|active| {
-        edit.string_row_document.as_ref() == Some(&active.source)
+        edit.string_list.document.as_ref() == Some(&active.source)
             && active.revision == cache.revision.edit
             && active.indices.contains(&index)
     }) {
