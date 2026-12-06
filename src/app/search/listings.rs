@@ -184,7 +184,7 @@ pub(in crate::app) fn listing_map_ids(source: &TagSource, listed: &[TagEntry], u
         if &entry.group_tag.to_be_bytes() != b"scnr" {
             continue;
         }
-        let Ok(tag) = crate::core::source::read_entry(source, entry) else {
+        let Ok(tag) = crate::core::source::read_entry_shared(source, entry) else {
             *unreadable += 1;
             continue;
         };
@@ -219,7 +219,7 @@ fn scan_sound_tags(source: &TagSource, listed: &[TagEntry], unreadable: &mut usi
         if &entry.group_tag.to_be_bytes() != b"snd!" {
             continue;
         }
-        let Ok(tag) = crate::core::source::read_entry(source, entry) else {
+        let Ok(tag) = crate::core::source::read_entry_shared(source, entry) else {
             *unreadable += 1;
             continue;
         };

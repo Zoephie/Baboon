@@ -683,7 +683,7 @@ pub(in crate::app) fn read_entry_dependencies(
         // payload to read here, and it is not yet referenced by anything.
         TagEntryLocation::NewContainer { .. } => return Ok(Vec::new()),
     }
-    let tag = read_entry(source, entry).map_err(|error| format!("Could not parse tag: {error}"))?;
+    let tag = crate::core::source::read_entry_shared(source, entry).map_err(|error| format!("Could not parse tag: {error}"))?;
     let mut refs = Vec::new();
     collect_tag_dependency_refs(tag.root(), &mut refs);
     Ok(refs)

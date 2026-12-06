@@ -128,7 +128,7 @@ pub(in crate::app) fn run_field_value_search(
         if matches.len() >= FIELD_SEARCH_CAP {
             break;
         }
-        let Ok(tag) = crate::core::source::read_entry(source, entry) else {
+        let Ok(tag) = crate::core::source::read_entry_shared(source, entry) else {
             unreadable += 1;
             continue;
         };
@@ -148,7 +148,7 @@ pub(in crate::app) fn build_field_value_index(
 ) -> Vec<(String, String)> {
     let mut blobs = Vec::new();
     for entry in entries {
-        let Ok(tag) = crate::core::source::read_entry(source, entry) else {
+        let Ok(tag) = crate::core::source::read_entry_shared(source, entry) else {
             continue;
         };
         let mut blob = String::new();

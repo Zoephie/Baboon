@@ -518,7 +518,7 @@ fn collect(
         }
         let mut current = entry.clone();
         current.location = TagEntryLocation::LooseFile(path.clone());
-        let tag = match read_entry(kit.source, &current) {
+        let tag = match super::source::read_entry_shared(kit.source, &current) {
             Ok(tag) => tag,
             Err(error) => {
                 unreadable.push((path, error.to_string()));

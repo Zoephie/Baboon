@@ -163,7 +163,7 @@ impl Baboon {
             .filter(|entry| {
                 let listed = match kit.parsed_tags.get(&entry.key) {
                     Some(document) => listed_scripts(document.tag()),
-                    None => read_entry(&source.source, entry).map(|tag| listed_scripts(&tag)).unwrap_or_default(),
+                    None => crate::core::source::read_entry_shared(&source.source, entry).map(|tag| listed_scripts(&tag)).unwrap_or_default(),
                 };
                 listed.iter().any(|listed| listed.eq_ignore_ascii_case(&script.display_path))
             })

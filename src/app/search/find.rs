@@ -1594,7 +1594,7 @@ impl Baboon {
                                     .or_insert_with(|| build_def_docs(root, *game, group)),
                             )
                         });
-                        match crate::core::source::read_entry(&tag_source, entry) {
+                        match crate::core::source::read_entry_shared(&tag_source, entry) {
                             Ok(tag) => occurrences.extend(collect_find_occurrences(
                                 FindSource { tag: &tag, tag_key: &entry.key, names: &names, docs: docs.map(|docs| &*docs), labels: Some(FindLabels { definitions_root: label_root.as_deref(), game: label_game }) },
                                 &FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit: None },
