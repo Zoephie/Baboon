@@ -35,13 +35,11 @@ pub(super) type ReferenceCommitOps = Box<dyn Fn(&str) -> Result<DeferredOps, Str
 pub(super) fn draw_shader_reference_cell(
     ui: &mut Ui,
     edit: &mut FieldEditContext<'_>,
-    rect: egui::Rect,
-    buffer_key: &str,
-    row_edit: &ShaderRowEdit,
+    value: &ShaderValueCell<'_>,
     cell: &ShaderReferenceCell<'_>,
     commit_ops: &dyn Fn(&FieldEditContext<'_>) -> ReferenceCommitOps,
-    hint: Option<&ShaderValueHint>,
 ) -> Option<String> {
+    let ShaderValueCell { rect, buffer_key, row_edit, hint, .. } = *value;
     let current = row_edit.current.clone();
     let extension = cell.extension;
     // Browse fits its label and shared icon/text padding; every gap is 4px.

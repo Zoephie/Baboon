@@ -97,7 +97,7 @@ pub(in crate::app) fn draw_foundation_block(
                 draw_struct_fields_inline(
                     ui,
                     element,
-                    FieldScope { depth: depth + 1, path_prefix: &element_path, ..scope },
+                    FieldScope { depth: depth + 1, path_prefix: &element_path },
                     edit,
                 );
             }

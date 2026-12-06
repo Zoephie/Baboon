@@ -1342,7 +1342,7 @@ impl Baboon {
             git_tracked: draft.git_tracked && !game.is_campaign_evolved(),
             id: id.clone(),
             name: name.clone(),
-            game: game,
+            game,
             root: layout.root,
             icon,
             tags_folder,

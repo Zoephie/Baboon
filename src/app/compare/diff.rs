@@ -643,16 +643,16 @@ fn diff_structs(
                     },
                 });
             }
-        } else if let (Some(va), Some(vb)) = (fa.value(), fb.value()) {
-            if stored_values_differ(&va, &vb) {
-                let (ta, tb) = changed_value_texts(names, &va, &vb);
-                out.push(TagFieldDiff {
-                    path: field_path,
-                    base_path: Some(base_field_path),
-                    a: ta,
-                    b: tb,
-                });
-            }
+        } else if let (Some(va), Some(vb)) = (fa.value(), fb.value())
+            && stored_values_differ(&va, &vb)
+        {
+            let (ta, tb) = changed_value_texts(names, &va, &vb);
+            out.push(TagFieldDiff {
+                path: field_path,
+                base_path: Some(base_field_path),
+                a: ta,
+                b: tb,
+            });
         }
     }
 }

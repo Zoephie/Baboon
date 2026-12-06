@@ -1537,7 +1537,7 @@ mod tests {
         pump_until(&mut app, "the save", |app| app.model.kits[0].disk.saving.is_empty());
         assert_eq!(distance_on_disk(&kit, MODEL), 12.5, "the file holds what was saved");
         assert!(is_dirty(&app, &key), "the later edit is not in the file");
-        assert!(app.model.kits[0].disk.notices.get(&key).is_none(), "Baboon's own write is no change on disk");
+        assert!(!app.model.kits[0].disk.notices.contains_key(&key), "Baboon's own write is no change on disk");
     }
 
     #[test]
@@ -2050,7 +2050,7 @@ mod tests {
         fn doc<'a>(app: &'a Baboon, key: &str) -> &'a crate::core::document::TagDocument {
             &app.model.kits[0].parsed_tags[key]
         }
-        let friction = |app: &Baboon| real_of(&doc(app, &key).tag(), "air friction");
+        let friction = |app: &Baboon| real_of(doc(app, &key).tag(), "air friction");
 
         edit_field(&mut app, &key, "air friction", "0");
         assert!(!doc(&app, &key).dirty.is_set(), "the same value is no edit");

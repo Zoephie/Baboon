@@ -420,6 +420,10 @@ pub(in crate::app) struct FindLabels<'a> {
     pub(in crate::app) game: Option<GameId>,
 }
 
+/// A block-flags field's element labels, each with its bit, shared among the
+/// fields whose target block and width match.
+type ElementLabels = std::rc::Rc<[(u32, String)]>;
+
 /// What a walk labels block-flags fields with: the tag's root, the
 /// index-target table that finds a field's target block, the editor's
 /// element labeller, and the labels already built for each target block.
@@ -427,7 +431,7 @@ struct FindBlockFlags<'a> {
     root: TagStruct<'a>,
     targets: std::sync::Arc<blam_tags::index_targets::IndexTargets>,
     labeler: crate::app::editor::BlockLabeler<'a>,
-    built: HashMap<(String, u8), std::rc::Rc<[(u32, String)]>>,
+    built: HashMap<(String, u8), ElementLabels>,
 }
 
 /// What a walk looks for, as one value: [`collect_find_occurrences`]'s
@@ -642,7 +646,9 @@ impl FindWalk<'_> {
                 match crate::app::editor::flag_value_parts(&value) {
                     Some((raw, _)) => {
                         let element_labels = if field_plan.block_flags {
-                            self.block_flags_labels(&field, &self.path[..parent_len].to_owned(), &value)
+                            // Owned: the labeller borrows `self` mutably.
+                            let struct_path = self.path[..parent_len].to_owned();
+                            self.block_flags_labels(&field, &struct_path, &value)
                         } else {
                             None
                         };
@@ -723,7 +729,7 @@ impl FindWalk<'_> {
         field: &TagField<'_>,
         struct_path: &str,
         value: &TagFieldData,
-    ) -> Option<std::rc::Rc<[(u32, String)]>> {
+    ) -> Option<ElementLabels> {
         let labels = self.block_flags.as_mut()?;
         let target = crate::app::editor::block_index_target_options(
             &labels.root,
@@ -741,7 +747,7 @@ impl FindWalk<'_> {
         if let Some(built) = labels.built.get(&key) {
             return Some(built.clone());
         }
-        let built: std::rc::Rc<[(u32, String)]> =
+        let built: ElementLabels =
             crate::app::editor::block_flags_labels(Some(labels.root), &labels.labeler, &target, value).into();
         labels.built.insert(key, built.clone());
         Some(built)
@@ -2536,10 +2542,13 @@ mod tests {
         assert!(!query_fits_alphabet("marine", b"-.0123456789infNa", false));
     }
 
+    /// A flags option: its bit, stored name and label.
+    type FlagOption = (u32, String, String);
+
     /// A weapon's first root flags field with two options the panel lists
     /// outside expert mode: its stored name, its path segment, and the bit
     /// and label of those two options.
-    fn weapon_flags_field(tag: &TagFile) -> (String, String, (u32, String, String), (u32, String, String)) {
+    fn weapon_flags_field(tag: &TagFile) -> (String, String, FlagOption, FlagOption) {
         tag.root()
             .fields()
             .find_map(|field| {

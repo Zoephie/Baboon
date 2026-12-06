@@ -1266,10 +1266,8 @@ fn draw_save_palette_format_dialog(ctx: &egui::Context, color: &mut MaterialColo
                     )
                     .clicked()
                 {
-                    match {
-                        let swatches = palette.swatches().to_vec();
-                        save_custom_palette(&swatches, palette.last_dir_mut())
-                    } {
+                    let swatches = palette.swatches().to_vec();
+                    match save_custom_palette(&swatches, palette.last_dir_mut()) {
                         Ok(Some(path)) => {
                             color.palette_status =
                                 Some(format!("Saved palette: {}", path.display()));
@@ -1300,10 +1298,8 @@ fn draw_save_palette_format_dialog(ctx: &egui::Context, color: &mut MaterialColo
                     )
                     .clicked()
                 {
-                    match {
-                        let swatches = palette.swatches().to_vec();
-                        save_halo3_palette(&swatches, palette.last_dir_mut())
-                    } {
+                    let swatches = palette.swatches().to_vec();
+                    match save_halo3_palette(&swatches, palette.last_dir_mut()) {
                         Ok(Some(path)) => {
                             color.palette_status = Some(format!(
                                 "Saved Halo 3 RGB palette: {}",

@@ -108,7 +108,7 @@ fn draw_foundation_function_row_contents(
     }
     let view = FunctionView::from_function(function.clone())
         .with_edit(foundation_function_edit_paths(path, function.encoding()));
-    draw_function_surface(ui, meta, view, path, ("function_surface", "function"), edit);
+    draw_function_surface(ui, meta, &view, path, ("function_surface", "function"), edit);
 }
 
 /// The boxed, Guerilla-style surface of a function row: the grid text and the f() button
@@ -119,7 +119,7 @@ fn draw_foundation_function_row_contents(
 fn draw_function_surface(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
-    view: FunctionView,
+    view: &FunctionView,
     path: &str,
     (surface_salt, preview_salt): (&'static str, &'static str),
     edit: &mut FieldEditContext<'_>,
@@ -307,7 +307,7 @@ fn draw_foundation_wrapped_function_row_contents(
         draw_function_under_labels(ui, id, view, can_edit, edit);
         return;
     }
-    draw_function_surface(ui, meta, view, &path, ("wrapped_function_surface", "wrapped_function"), edit);
+    draw_function_surface(ui, meta, &view, &path, ("wrapped_function_surface", "wrapped_function"), edit);
 }
 
 #[cfg(test)]

@@ -1072,7 +1072,7 @@ impl Batch<'_> {
             },
             moved_folder: (single_folder && moving && !source.exists()).then(|| {
                 (
-                    inside_root(root, &source).to_owned(),
+                    inside_root(root, source).to_owned(),
                     inside_root(root, plan.directories.first().map_or(destination, PathBuf::as_path)).to_owned(),
                 )
             }),

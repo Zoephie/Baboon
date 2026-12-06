@@ -252,6 +252,12 @@ fn claimed_history_target(ctx: &egui::Context) -> Option<(KitId, String)> {
         .map(|(kit, key, _)| (kit, key))
 }
 
+/// The stack Undo (`redo` false) or Redo takes its step from.
+pub(in crate::app) fn linked_stack(journal: &crate::core::document::journal::EditJournal, redo: bool) -> &[crate::core::document::journal::Snapshot] {
+    let (undo, redo_stack) = journal.stacks();
+    if redo { redo_stack } else { undo }
+}
+
 #[cfg(test)]
 mod tests {
     //! Undo and redo on the Chimp surface.
@@ -339,10 +345,4 @@ mod tests {
         assert!(!journal.can_redo(), "nothing was stepped past");
         assert_eq!(journal.peek_undo().map(|state| state.test_bytes()), Some(b"not a tag".to_vec()));
     }
-}
-
-/// The stack Undo (`redo` false) or Redo takes its step from.
-pub(in crate::app) fn linked_stack(journal: &crate::core::document::journal::EditJournal, redo: bool) -> &[crate::core::document::journal::Snapshot] {
-    let (undo, redo_stack) = journal.stacks();
-    if redo { redo_stack } else { undo }
 }

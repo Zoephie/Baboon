@@ -2434,6 +2434,6 @@ mod tests {
         remove_test_index_rows(game);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(after_upserts, both, "the upsert after the delete wins");
-        assert_eq!(after_delete, vec![second.key.clone()], "the delete after the upsert wins");
+        assert_eq!(after_delete, vec![second.key], "the delete after the upsert wins");
     }
 }

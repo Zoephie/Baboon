@@ -462,12 +462,12 @@ impl Baboon {
             &mut self.model.prefs.custom_editing_kit_profiles,
             &detected,
         );
-        if added > 0 {
-            if let Err(error) = self.write_profile_prefs() {
-                self.model.prefs.custom_editing_kit_profiles = previous;
-                self.model.error(error);
-                return;
-            }
+        if added > 0
+            && let Err(error) = self.write_profile_prefs()
+        {
+            self.model.prefs.custom_editing_kit_profiles = previous;
+            self.model.error(error);
+            return;
         }
         self.refresh_editing_kit_validation();
         // Show what was found (or saved by an earlier run) in the path boxes.

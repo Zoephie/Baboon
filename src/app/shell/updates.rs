@@ -3,6 +3,7 @@
 //! build, and applying the result to the status line and status bar.
 
 use super::*;
+#[cfg(not(target_os = "windows"))]
 use std::process::Command;
 
 impl Baboon {

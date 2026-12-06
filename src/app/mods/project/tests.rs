@@ -510,7 +510,7 @@ fn an_autosave_that_panics_is_no_longer_in_flight() {
     let mut app = Baboon::for_test();
     let recovery = temp_project("panicking-autosave");
     let _recovery_cleanup = crate::core::test_kits::TempDirGuard::adopt(recovery.clone());
-    let mut project = ActiveCampaignProject::adopted(recovery.clone(), &snapshot_of(Vec::new()), 0.0);
+    let mut project = ActiveCampaignProject::adopted(recovery, &snapshot_of(Vec::new()), 0.0);
     project.save_in_flight = Some(3);
     project.latest_write_revision.store(3, Ordering::SeqCst);
     let write = autosave_of(&project, 3);

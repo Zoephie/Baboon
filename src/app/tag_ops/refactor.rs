@@ -558,7 +558,7 @@ impl Baboon {
                         all_entries,
                         reverse_dependencies,
                     },
-                    context,
+                    &context,
                     &entry,
                     &new_rel,
                     job_label,
@@ -646,7 +646,7 @@ pub(in crate::app) fn run_tag_rename_job_in(
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
     let context = super::folder_merge_ops::MergeContext::unreviewed().with_data(data);
-    run_tag_rename_job_with(snapshot, context, entry, new_rel, job_label, tx)
+    run_tag_rename_job_with(snapshot, &context, entry, new_rel, job_label, tx)
 }
 
 /// [`run_tag_rename_job_in`] under `context`, whose control the job marks as
@@ -654,7 +654,7 @@ pub(in crate::app) fn run_tag_rename_job_in(
 /// refusal that changed nothing from a move that began.
 pub(in crate::app) fn run_tag_rename_job_with(
     snapshot: RefactorSnapshot<'_>,
-    context: super::folder_merge_ops::MergeContext,
+    context: &super::folder_merge_ops::MergeContext,
     entry: &TagEntry,
     new_rel: &str,
     job_label: String,
@@ -741,7 +741,7 @@ pub(in crate::app) fn run_tag_rename_job_with(
         old_path,
         new_path,
         &label,
-        &context,
+        context,
         tx,
     )
 }
@@ -1159,7 +1159,7 @@ fn finish_copy(
         existing_index,
         mut lines,
     } = copy;
-    let undo = |error: String| take_back_copy(error, made);
+    let undo = |error: String| take_back_copy(&error, made);
     send_folder_refactor_progress(tx, label, "Rewriting copied references", None);
     let definitions_root = locate_definitions_root();
     let dependency_schema_path = game
@@ -1355,7 +1355,7 @@ pub(in crate::app) fn copy_items_to_free_targets_in(
         Ok(())
     })();
     if let Err(error) = copy_all {
-        return Err(take_back_copy(error, &made));
+        return Err(take_back_copy(&error, &made));
     }
     let lines = roots
         .iter()
@@ -1903,7 +1903,7 @@ pub(in crate::app) fn rewrite_references_and_dependencies(
 
 /// Remove what a failed copy made and say so after `error`: "no files
 /// changed", or the paths that could not be removed.
-fn take_back_copy(error: String, made: &[PathBuf]) -> String {
+fn take_back_copy(error: &str, made: &[PathBuf]) -> String {
     let left = remove_made_paths(made);
     if left.is_empty() {
         format!("{error}; no files changed")

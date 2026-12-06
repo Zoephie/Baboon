@@ -105,7 +105,7 @@ impl TypedEdit {
     }
 
     fn radius(&self) -> Option<f32> {
-        real_of(&self.doc()?.tag(), RADIUS)
+        real_of(self.doc()?.tag(), RADIUS)
     }
 
     fn dirty(&self) -> bool {
