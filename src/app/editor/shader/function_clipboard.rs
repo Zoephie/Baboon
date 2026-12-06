@@ -123,27 +123,26 @@ fn paste_into_new_function(
         let default = TagFunction::parse(default).map_err(|_| UNREADABLE)?;
         function_for_row(&copied.function, &default, ColorTypeChoices::All)
     };
-    let adapt_hex = |hex: &str| adapt(&decode_hex(hex).map_err(|_| UNREADABLE)?);
     match create {
         ShaderContextAction::AnimatedParameter(op) => {
-            let (function, keeps) = adapt_hex(&op.initial_function_hex)?;
+            let (function, keeps) = adapt(&op.initial_function)?;
             let mut op = op.clone();
-            op.initial_function_hex = encode_hex(&function.to_bytes());
+            op.initial_function = function.to_bytes();
             op.wrapper_fields = copied.wrapper_fields();
             Ok((ShaderContextAction::AnimatedParameter(op), keeps))
         }
         ShaderContextAction::ParameterOp(op) if op.animated_parameters.len() == 1 => {
-            let (function, keeps) = adapt_hex(&op.animated_parameters[0].initial_function_hex)?;
+            let (function, keeps) = adapt(&op.animated_parameters[0].initial_function)?;
             let mut op = op.clone();
-            op.animated_parameters[0].initial_function_hex = encode_hex(&function.to_bytes());
+            op.animated_parameters[0].initial_function = function.to_bytes();
             op.animated_parameters[0].wrapper_fields = copied.wrapper_fields();
             Ok((ShaderContextAction::ParameterOp(op), keeps))
         }
         ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
-            animation_type_index,
+            parameter_type,
+            animation_type,
             initial_function_data,
             ..
         }) => {
@@ -152,8 +151,8 @@ fn paste_into_new_function(
                 ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
                     parameters_block_path: parameters_block_path.clone(),
                     parameter_name: parameter_name.clone(),
-                    parameter_type_index: *parameter_type_index,
-                    animation_type_index: *animation_type_index,
+                    parameter_type: *parameter_type,
+                    animation_type: *animation_type,
                     initial_function_data: function.to_bytes(),
                     wrapper_fields: copied.wrapper_fields(),
                 }),
@@ -280,7 +279,7 @@ mod tests {
     use super::*;
 
     fn scalar(value: f32) -> TagFunction {
-        TagFunction::parse(&decode_hex(&constant_function_hex(value)).unwrap()).unwrap()
+        TagFunction::parse(&constant_function_data(value)).unwrap()
     }
 
     /// A later Copy Shape of another graph makes the whole-function copy stale:
@@ -301,7 +300,7 @@ mod tests {
     }
 
     fn color(r: f32, g: f32, b: f32) -> TagFunction {
-        TagFunction::parse(&decode_hex(&constant_color_function_hex(r, g, b, 1.0)).unwrap()).unwrap()
+        TagFunction::parse(&constant_color_function_data(r, g, b, 1.0)).unwrap()
     }
 
     fn view(function: TagFunction, edit: Option<FunctionEditPaths>) -> FunctionView {
@@ -371,15 +370,15 @@ mod tests {
         let copied = CopiedFunction::of(&copied_view);
         let create = ShaderContextAction::AnimatedParameter(ShaderOp {
             animated_block_path: "render_method/parameters[0]/animated parameters".to_owned(),
-            output_type_index: 1,
-            initial_function_hex: constant_function_hex(1.0),
+            output: FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Color),
+            initial_function: constant_function_data(1.0),
             wrapper_fields: Vec::new(),
         });
         let (action, keeps) = paste_into_new_function(&copied, &create).unwrap();
         assert_eq!(keeps, PasteKeeps::Nothing);
         let ShaderContextAction::AnimatedParameter(op) = action else { panic!("an animated parameter") };
-        assert_eq!(op.initial_function_hex, encode_hex(&scalar(0.25).to_bytes()));
-        assert_eq!(op.output_type_index, 1, "the row's own output");
+        assert_eq!(op.initial_function, scalar(0.25).to_bytes());
+        assert_eq!(op.output, FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Color), "the row's own output");
         let fields: Vec<_> = op.wrapper_fields.iter().map(|field| (field.field.as_str(), field.input.as_str())).collect();
         assert_eq!(fields, [("input name", "time")], "empty range and period are left out");
     }
@@ -393,8 +392,9 @@ mod tests {
         assert_eq!(paste_into_new_function(&copied, &unsupported).err(), Some("This row can't take a pasted function"));
         let unreadable = ShaderContextAction::AnimatedParameter(ShaderOp {
             animated_block_path: "render_method/parameters[0]/animated parameters".to_owned(),
-            output_type_index: 1,
-            initial_function_hex: "zz".to_owned(),
+            output: FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Color),
+            // Not a function: two bytes no format reads.
+            initial_function: vec![0xAB, 0xCD],
             wrapper_fields: Vec::new(),
         });
         assert_eq!(paste_into_new_function(&copied, &unreadable).err(), Some("This row's starting function couldn't be read"));

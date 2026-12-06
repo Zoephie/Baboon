@@ -120,13 +120,13 @@ impl<'r> ShaderRowPlan<'r> {
             match &row_edit.kind {
                 ShaderRowEditKind::CreateFunctionScalar { target } => Some(shader_function_action(
                     target,
-                    constant_function_hex(row_edit.current.parse::<f32>().ok()?),
+                    constant_function_data(row_edit.current.parse::<f32>().ok()?),
                 )),
                 ShaderRowEditKind::CreateFunctionColor { target } => {
                     let [r, g, b, a] = parse_shader_rgba(&row_edit.current)?;
                     Some(shader_function_action(
                         target,
-                        constant_color_function_hex(r, g, b, a),
+                        constant_color_function_data(r, g, b, a),
                     ))
                 }
                 _ => None,

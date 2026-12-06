@@ -800,12 +800,15 @@ fn a_color_is_overridden_and_repicked_through_the_color_picker() {
     assert_eq!(grid.ops.shader_param_ops.len(), 1);
     let op = &grid.ops.shader_param_ops[0];
     assert_eq!(op.parameter_name, "p0_1");
-    assert_eq!(op.initial_fields.len(), 1, "only the parameter type");
-    assert_eq!(op.initial_fields[0].field, "parameter type");
+    assert!(op.initial_fields.is_empty(), "nothing beside the parameter type");
+    assert_eq!(
+        op.parameter_type,
+        Some(ShaderParameterKind::RenderMethod(RenderMethodParameterType::Color))
+    );
     assert_eq!(op.animated_parameters.len(), 1);
     assert_eq!(
-        op.animated_parameters[0].output_type_index,
-        RenderMethodAnimatedParameterType::Color as i32
+        op.animated_parameters[0].output,
+        FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Color)
     );
     grid.apply();
     let parameters = grid.parameters();
@@ -1749,11 +1752,11 @@ fn a_halo_4_override_made_with_a_function_lands_in_function_parameters() {
         &ShaderFunctionCreateTarget::NewParameter {
             parameters_block_path: "material parameters".to_owned(),
             parameter_name: "albedo_tint_two".to_owned(),
-            parameter_type_index: 4,
-            output_type_index: 1,
+            parameter_type: ShaderParameterKind::Material(blam_tags::material::MaterialParameterType::Color),
+            output: FunctionOutput::Material(blam_tags::material::MaterialFunctionType::Color),
             seed: Vec::new(),
         },
-        constant_color_function_hex(1.0, 0.5, 0.25, 1.0),
+        constant_color_function_data(1.0, 0.5, 0.25, 1.0),
     );
     grid.ops = shader_context_action_ops(&action);
     grid.apply();
@@ -1846,8 +1849,10 @@ fn halo_2_anniversary_materials_take_the_grid() {
                 &ShaderParamOp {
                     parameters_block_path: "material parameters".to_owned(),
                     parameter_name: "tint".to_owned(),
-                    // `material_shader_parameter_type_enum`: colour.
-                    initial_fields: vec![shader_parameter_type_initial_field(4)],
+                    parameter_type: Some(ShaderParameterKind::Material(
+                        blam_tags::material::MaterialParameterType::Color,
+                    )),
+                    initial_fields: Vec::new(),
                     animated_parameters: Vec::new(),
                 },
             )
@@ -1872,7 +1877,7 @@ fn halo_2_anniversary_materials_take_the_grid() {
         let mut document = TagDocument::clean(tag);
         apply_deferred_ops(
             &mut document,
-            shader_context_action_ops(&shader_function_action(target, constant_color_function_hex(1.0, 0.0, 0.0, 1.0))),
+            shader_context_action_ops(&shader_function_action(target, constant_color_function_data(1.0, 0.0, 0.0, 1.0))),
             "test",
             game_id,
         );

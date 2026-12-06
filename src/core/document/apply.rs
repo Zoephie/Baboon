@@ -17,10 +17,12 @@ use blam_tags::string_list::StringListEdit;
 use blam_tags::{H2Function, TagFieldData, TagFieldType, TagFile};
 
 use crate::core::document::ops::{
-    BlockOp, BlockOpKind, FunctionDataOp, H2ShaderParamOp, ModelVariantOp,
+    BlockOp, BlockOpKind, FunctionDataOp, FunctionOutput, H2ShaderParamOp, ModelVariantOp,
     ModelVariantRegionChoice, PendingFieldEdit, ShaderOp, ShaderParamInitialField, ShaderParamOp,
-    StringListOp,
+    ShaderParameterKind, StringListOp,
 };
+use blam_tags::render_method::{Halo2ShaderAnimationType, Halo2ShaderParameterType};
+use blam_tags::typed_enums::SchemaEnum;
 use crate::core::document::value::{escape_field_path_segment, parse_gui_field_value_in_game};
 use crate::core::document::{Dirty, TagDocument};
 
@@ -702,7 +704,7 @@ fn h2_shader_param_op_failure_may_change(tag: &TagFile, op: &H2ShaderParamOp) ->
         H2ShaderParamOp::EnsureAnimationProperty {
             parameters_block_path,
             parameter_name,
-            animation_type_index,
+            animation_type,
             initial_function_data,
             ..
         } => {
@@ -712,7 +714,7 @@ fn h2_shader_param_op_failure_may_change(tag: &TagFile, op: &H2ShaderParamOp) ->
                         h2_animation_property_index(
                             tag,
                             &format!("{parameters_block_path}[{parameter}]/animation properties"),
-                            *animation_type_index,
+                            *animation_type,
                         )
                         .is_some()
                     },
@@ -738,8 +740,8 @@ pub(crate) fn apply_one_h2_shader_param_op(
         H2ShaderParamOp::EnsureAnimationProperty {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
-            animation_type_index,
+            parameter_type,
+            animation_type,
             initial_function_data,
             wrapper_fields,
         } => {
@@ -747,7 +749,7 @@ pub(crate) fn apply_one_h2_shader_param_op(
                 tag,
                 parameters_block_path,
                 parameter_name,
-                *parameter_type_index,
+                *parameter_type,
             )?;
             let mut animation = None;
             let result = (|| {
@@ -755,7 +757,7 @@ pub(crate) fn apply_one_h2_shader_param_op(
                     tag,
                     parameters_block_path,
                     parameter.index,
-                    *animation_type_index,
+                    *animation_type,
                 )?;
                 animation = Some(property);
                 let data_path = format!(
@@ -791,7 +793,8 @@ pub(crate) fn apply_one_h2_shader_param_op(
             result?;
             Ok(format!(
                 "Created H2 function row '{}' type {}",
-                parameter_name, animation_type_index
+                parameter_name,
+                animation_type.schema_name()
             ))
         }
         H2ShaderParamOp::EditFunctionData { block_path, data } => {
@@ -801,7 +804,7 @@ pub(crate) fn apply_one_h2_shader_param_op(
         H2ShaderParamOp::EditTemplateBackedValue {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
+            parameter_type,
             field,
             input,
         } => {
@@ -809,7 +812,7 @@ pub(crate) fn apply_one_h2_shader_param_op(
                 tag,
                 parameters_block_path,
                 parameter_name,
-                *parameter_type_index,
+                *parameter_type,
             )?;
             let path = format!(
                 "{}[{}]/{}",
@@ -838,7 +841,7 @@ fn ensure_h2_shader_parameter(
     tag: &mut TagFile,
     parameters_block_path: &str,
     parameter_name: &str,
-    parameter_type_index: i32,
+    parameter_type: Halo2ShaderParameterType,
 ) -> Result<Ensured, String> {
     if let Some(index) = h2_shader_parameter_index(tag, parameters_block_path, parameter_name) {
         return Ok(Ensured {
@@ -852,10 +855,10 @@ fn ensure_h2_shader_parameter(
             &format!("{parameters_block_path}[{index}]/name"),
             parameter_name,
         )?;
-        apply_field_edit(
+        apply_enum_field_edit(
             tag,
             &format!("{parameters_block_path}[{index}]/type"),
-            &parameter_type_index.to_string(),
+            parameter_type,
         )?;
         Ok(index)
     })?;
@@ -883,12 +886,12 @@ fn ensure_h2_animation_property(
     tag: &mut TagFile,
     parameters_block_path: &str,
     parameter_index: usize,
-    animation_type_index: i32,
+    animation_type: Halo2ShaderAnimationType,
 ) -> Result<Ensured, String> {
     let animation_block_path =
         format!("{parameters_block_path}[{parameter_index}]/animation properties");
     if let Some(index) =
-        h2_animation_property_index(tag, &animation_block_path, animation_type_index)
+        h2_animation_property_index(tag, &animation_block_path, animation_type)
     {
         return Ok(Ensured {
             index,
@@ -896,10 +899,10 @@ fn ensure_h2_animation_property(
         });
     }
     let index = with_new_element(tag, &animation_block_path, |tag, index| {
-        apply_field_edit(
+        apply_enum_field_edit(
             tag,
             &format!("{animation_block_path}[{index}]/type"),
-            &animation_type_index.to_string(),
+            animation_type,
         )?;
         Ok(index)
     })?;
@@ -909,11 +912,12 @@ fn ensure_h2_animation_property(
     })
 }
 
+/// The animation property of `animation_type`, found by the name its `type`
+/// stores, as the grid finds it (`h2_find_animation_by_type`).
 fn h2_animation_property_index(
     tag: &TagFile,
-
     animation_block_path: &str,
-    animation_type_index: i32,
+    animation_type: Halo2ShaderAnimationType,
 ) -> Option<usize> {
     let block = tag
         .root()
@@ -921,9 +925,9 @@ fn h2_animation_property_index(
         .and_then(|field| field.as_block())?;
     block.iter().enumerate().find_map(|(index, element)| {
         (element
-            .read_int_any("type")
-            .and_then(|value| i32::try_from(value).ok())
-            == Some(animation_type_index))
+            .read_enum_name("type")
+            .and_then(|name| Halo2ShaderAnimationType::from_schema_name(&name))
+            == Some(animation_type))
         .then_some(index)
     })
 }
@@ -1242,6 +1246,73 @@ pub(crate) fn apply_field_edit_in_game(
     field.set(value).map_err(|error| format!("{error:?}"))
 }
 
+/// Set the enum field at `path` to `variant`: the option of the tag's own
+/// list whose name is `variant`'s, matched as [`SchemaEnum::from_schema_name`]
+/// matches (markup and the enum's aliases, such as a render method's
+/// `value` for `real`). Never by index: the same option sits at different
+/// indices in different enums and schema revisions. An option the list
+/// lacks is an error.
+fn apply_enum_field_edit<T: SchemaEnum + PartialEq>(
+    tag: &mut TagFile,
+    path: &str,
+    variant: T,
+) -> Result<(), String> {
+    let mut root = tag.root_mut();
+    let mut field = root
+        .field_path_mut(path)
+        .ok_or_else(|| "field path no longer resolves".to_owned())?;
+    let field_ref = field.as_ref();
+    let Some(blam_tags::TagOptions::Enum { names, .. }) = field_ref.options() else {
+        return Err(format!("{path} is not an enum"));
+    };
+    let index = names
+        .iter()
+        .position(|name| T::from_schema_name(name) == Some(variant))
+        .ok_or_else(|| format!("{path} has no option {:?}", variant.schema_name()))?;
+    let value = parse_gui_field_value_in_game(&field_ref, &index.to_string(), None)?;
+    field.set(value).map_err(|error| format!("{error:?}"))
+}
+
+/// Write a parameter's `parameter type` by name ([`apply_enum_field_edit`]).
+fn write_parameter_kind(tag: &mut TagFile, path: &str, kind: ShaderParameterKind) -> Result<(), String> {
+    match kind {
+        ShaderParameterKind::RenderMethod(kind) => apply_enum_field_edit(tag, path, kind),
+        ShaderParameterKind::Material(kind) => apply_enum_field_edit(tag, path, kind),
+    }
+}
+
+/// Write a function's `type` by name ([`apply_enum_field_edit`]). A render
+/// method's output in a material's block (or the other way round) finds no
+/// option of its name past `value` and `color`, which mean the same in both,
+/// and fails rather than landing on whatever shares its index.
+fn write_function_output(tag: &mut TagFile, path: &str, output: FunctionOutput) -> Result<(), String> {
+    match output {
+        FunctionOutput::RenderMethod(kind) => apply_enum_field_edit(tag, path, kind),
+        FunctionOutput::Material(kind) => apply_enum_field_edit(tag, path, kind),
+        FunctionOutput::Halo2(kind) => apply_enum_field_edit(tag, path, kind),
+    }
+}
+
+/// Set the `data` field at `path` to `bytes`: the edit typing their hex
+/// would make, without the hex. A blob the tag version has no data for is
+/// refused, as [`apply_field_edit_in_game`] refuses it.
+fn apply_data_field_edit(tag: &mut TagFile, path: &str, bytes: &[u8]) -> Result<(), String> {
+    let mut root = tag.root_mut();
+    let mut field = root
+        .field_path_mut(path)
+        .ok_or_else(|| "field path no longer resolves".to_owned())?;
+    let field_ref = field.as_ref();
+    if field_ref.field_type() != TagFieldType::Data {
+        return Err(format!("{path} is a {} field, not data", field_ref.type_name()));
+    }
+    if field_ref.value().is_none() {
+        return Err("field data is absent in this tag version".to_owned());
+    }
+    field
+        .set(TagFieldData::Data(bytes.to_vec()))
+        .map_err(|error| format!("{error:?}"))
+}
+
 /// Set the field at `path` to `value`, already parsed for it.
 fn set_field_value(tag: &mut TagFile, path: &str, value: TagFieldData) -> Result<(), String> {
     let mut root = tag.root_mut();
@@ -1469,6 +1540,9 @@ pub(crate) fn apply_one_shader_param_op(
     with_new_element(tag, block_path, |tag, new_idx| {
         let name_path = format!("{block_path}[{new_idx}]/parameter name");
         apply_field_edit(tag, &name_path, &op.parameter_name)?;
+        if let Some(kind) = op.parameter_type {
+            write_parameter_kind(tag, &format!("{block_path}[{new_idx}]/parameter type"), kind)?;
+        }
         for initial in &op.initial_fields {
             let field = escape_field_path_segment(&initial.field);
             apply_field_edit(
@@ -1482,8 +1556,8 @@ pub(crate) fn apply_one_shader_param_op(
                 tag,
                 &ShaderOp {
                     animated_block_path: format!("{block_path}[{new_idx}]/animated parameters"),
-                    output_type_index: animated.output_type_index,
-                    initial_function_hex: animated.initial_function_hex.clone(),
+                    output: animated.output,
+                    initial_function: animated.initial_function.clone(),
                     wrapper_fields: animated.wrapper_fields.clone(),
                 },
             )?;
@@ -1527,14 +1601,14 @@ pub(crate) fn apply_one_shader_op(
     let block_path = &parameter_function_block(tag, &op.animated_block_path);
     with_new_element(tag, block_path, |tag, new_idx| {
         let type_path = format!("{block_path}[{new_idx}]/type");
-        apply_field_edit(tag, &type_path, &op.output_type_index.to_string())?;
+        write_function_output(tag, &type_path, op.output)?;
         // The initial `mapping_function` blob goes into `function/data`.
         let data_path = format!("{block_path}[{new_idx}]/function/data");
-        apply_field_edit(tag, &data_path, &op.initial_function_hex)?;
+        apply_data_field_edit(tag, &data_path, &op.initial_function)?;
         write_function_wrapper_fields(tag, &format!("{block_path}[{new_idx}]"), &op.wrapper_fields)?;
         Ok(format!(
             "Added animated parameter (type {}) at {block_path}[{new_idx}]",
-            op.output_type_index
+            op.output.name()
         ))
     })
 }
@@ -1985,6 +2059,7 @@ mod tests {
             &ShaderParamOp {
                 parameters_block_path: PARAMETERS.to_owned(),
                 parameter_name: "specular_coefficient".to_owned(),
+                parameter_type: None,
                 initial_fields: vec![ShaderParamInitialField {
                     field: "real".to_owned(),
                     input: "not a number".to_owned(),
@@ -2002,6 +2077,7 @@ mod tests {
             &ShaderParamOp {
                 parameters_block_path: PARAMETERS.to_owned(),
                 parameter_name: "specular_coefficient".to_owned(),
+                parameter_type: None,
                 initial_fields: vec![ShaderParamInitialField {
                     field: "real".to_owned(),
                     input: "0.5".to_owned(),
@@ -2011,6 +2087,74 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parameter_count(&tag), before + 1);
+    }
+
+    /// A new parameter's `parameter type` and its function's `type` are
+    /// written by option name, and the function's bytes as they are: the tag
+    /// reads back the options named, not whatever an index meant.
+    #[test]
+    fn a_shader_parameter_op_writes_its_kinds_by_name_and_its_function_bytes_as_given() {
+        use blam_tags::render_method::{RenderMethodAnimatedParameterType, RenderMethodParameterType};
+        let schema = locate_definitions_root().join("halo3_mcc/shader.json");
+        let mut tag = TagFile::new(schema).unwrap();
+        let bytes = blam_tags::tag_function::BlobFunction::new_constant(0.25).to_bytes();
+        apply_one_shader_param_op(
+            &mut tag,
+            &ShaderParamOp {
+                parameters_block_path: PARAMETERS.to_owned(),
+                parameter_name: "tint".to_owned(),
+                parameter_type: Some(ShaderParameterKind::RenderMethod(RenderMethodParameterType::ArgbColor)),
+                initial_fields: Vec::new(),
+                animated_parameters: vec![crate::core::document::ops::ShaderParamInitialAnimated {
+                    output: FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Alpha),
+                    initial_function: bytes.clone(),
+                    wrapper_fields: Vec::new(),
+                }],
+            },
+        )
+        .unwrap();
+        let root = tag.root();
+        let parameter = root
+            .field_path(&format!("{PARAMETERS}[0]"))
+            .and_then(|field| field.as_struct())
+            .unwrap();
+        assert_eq!(parameter.read_enum_option("parameter type").as_deref(), Some("argb color"));
+        let function = root
+            .field_path(&format!("{PARAMETERS}[0]/animated parameters[0]"))
+            .and_then(|field| field.as_struct())
+            .unwrap();
+        assert_eq!(function.read_enum_option("type").as_deref(), Some("alpha"));
+        let data = root
+            .field_path(&format!("{PARAMETERS}[0]/animated parameters[0]/function/data"))
+            .and_then(|field| field.value());
+        assert_eq!(data, Some(TagFieldData::Data(bytes)));
+    }
+
+    /// The disagreeing case: a material's output has no option of its name in
+    /// a render method's `animated parameter type` (`scale u` is a render
+    /// method's `scale x` by index), so the op fails, and takes the parameter
+    /// it made with it, rather than writing the index.
+    #[test]
+    fn a_material_output_in_a_render_method_block_is_refused_not_written_by_index() {
+        let schema = locate_definitions_root().join("halo3_mcc/shader.json");
+        let mut tag = TagFile::new(schema).unwrap();
+        let before = parameter_count(&tag);
+        let result = apply_one_shader_param_op(
+            &mut tag,
+            &ShaderParamOp {
+                parameters_block_path: PARAMETERS.to_owned(),
+                parameter_name: "base_map".to_owned(),
+                parameter_type: None,
+                initial_fields: Vec::new(),
+                animated_parameters: vec![crate::core::document::ops::ShaderParamInitialAnimated {
+                    output: FunctionOutput::Material(blam_tags::material::MaterialFunctionType::ScaleU),
+                    initial_function: blam_tags::tag_function::BlobFunction::new_constant(1.0).to_bytes(),
+                    wrapper_fields: Vec::new(),
+                }],
+            },
+        );
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(parameter_count(&tag), before);
     }
 
     /// A shader op addresses the parameter the pane drew. A Delete of an
@@ -2028,8 +2172,10 @@ mod tests {
             block_ops: vec![BlockOp { path: PARAMETERS.to_owned(), kind: BlockOpKind::Delete(0) }],
             shader_ops: vec![ShaderOp {
                 animated_block_path: format!("{PARAMETERS}[1]/animated parameters"),
-                output_type_index: 0,
-                initial_function_hex: format!("01{}", "00".repeat(31)),
+                output: FunctionOutput::RenderMethod(
+                    blam_tags::render_method::RenderMethodAnimatedParameterType::Value,
+                ),
+                initial_function: [vec![1], vec![0; 31]].concat(),
                 wrapper_fields: Vec::new(),
             }],
             ..Default::default()

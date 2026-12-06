@@ -262,84 +262,92 @@ pub(in crate::app) fn animated_param_paths(
 pub(in crate::app) fn existing_shader_function_target(
     edit_prefix: &str,
     param_index: usize,
-    output_type_index: i32,
+    output: RenderMethodAnimatedParameterType,
 ) -> ShaderFunctionCreateTarget {
     ShaderFunctionCreateTarget::ExistingParameter {
         animated_block_path: append_field_path(
             edit_prefix,
             &format!("parameters[{param_index}]/animated parameters"),
         ),
-        output_type_index,
+        output: FunctionOutput::RenderMethod(output),
     }
 }
 
 pub(in crate::app) fn new_shader_function_target(
     edit_prefix: &str,
     parameter_name: &str,
-    parameter_type_index: i32,
-    output_type_index: i32,
+    parameter_type: ShaderParameterKind,
+    output: RenderMethodAnimatedParameterType,
 ) -> ShaderFunctionCreateTarget {
     ShaderFunctionCreateTarget::NewParameter {
         parameters_block_path: append_field_path(edit_prefix, "parameters"),
         parameter_name: parameter_name.to_owned(),
-        parameter_type_index,
-        output_type_index,
+        parameter_type,
+        output: FunctionOutput::RenderMethod(output),
         seed: Vec::new(),
     }
 }
 
-pub(in crate::app) fn shader_parameter_type_index(parameter: &RenderMethodOptionParameter) -> i32 {
-    // Canonical schema index, consumed only as an internal selector by
-    // shader_parameter_type_initial_field's write (which routes through the
-    // edit system's declaration-index == wire assumption). Avoids exposing
-    // the raw wire value.
-    parameter
-        .parameter_type
-        .map(|kind| kind.get() as i32)
-        .unwrap_or(RenderMethodParameterType::Real as i32)
+/// The `parameter type` a new element for `parameter` gets: the option's
+/// own, else `real` (an option whose type did not read). Written by name.
+pub(in crate::app) fn shader_parameter_kind(parameter: &RenderMethodOptionParameter) -> ShaderParameterKind {
+    ShaderParameterKind::RenderMethod(
+        parameter
+            .parameter_type
+            .map_or(RenderMethodParameterType::Real, |kind| kind.get()),
+    )
 }
 
-pub(in crate::app) fn shader_parameter_type_initial_field(
-    parameter_type_index: i32,
-) -> ShaderParamInitialField {
-    ShaderParamInitialField {
-        field: "parameter type".to_owned(),
-        input: parameter_type_index.to_string(),
-    }
+/// The op that creates a function from `target`: on the parameter that
+/// exists, or on a new parameter made with it.
+pub(in crate::app) enum ShaderFunctionCreateOp {
+    Existing(ShaderOp),
+    New(ShaderParamOp),
 }
 
-pub(in crate::app) fn shader_function_action(
+/// [`ShaderFunctionCreateOp`] for `target`, starting at `initial_function`.
+pub(in crate::app) fn shader_function_create_op(
     target: &ShaderFunctionCreateTarget,
-    initial_function_hex: String,
-) -> ShaderContextAction {
+    initial_function: Vec<u8>,
+) -> ShaderFunctionCreateOp {
     match target {
         ShaderFunctionCreateTarget::ExistingParameter {
             animated_block_path,
-            output_type_index,
-        } => ShaderContextAction::AnimatedParameter(ShaderOp {
+            output,
+        } => ShaderFunctionCreateOp::Existing(ShaderOp {
             animated_block_path: animated_block_path.clone(),
-            output_type_index: *output_type_index,
-            initial_function_hex,
+            output: *output,
+            initial_function,
             wrapper_fields: Vec::new(),
         }),
         ShaderFunctionCreateTarget::NewParameter {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
-            output_type_index,
+            parameter_type,
+            output,
             seed,
-        } => ShaderContextAction::ParameterOp(ShaderParamOp {
+        } => ShaderFunctionCreateOp::New(ShaderParamOp {
             parameters_block_path: parameters_block_path.clone(),
             parameter_name: parameter_name.clone(),
-            initial_fields: std::iter::once(shader_parameter_type_initial_field(*parameter_type_index))
-                .chain(seed.iter().cloned())
-                .collect(),
+            parameter_type: Some(*parameter_type),
+            initial_fields: seed.clone(),
             animated_parameters: vec![ShaderParamInitialAnimated {
-                output_type_index: *output_type_index,
-                initial_function_hex,
+                output: *output,
+                initial_function,
                 wrapper_fields: Vec::new(),
             }],
         }),
+    }
+}
+
+/// [`shader_function_create_op`] as the grid's context action.
+pub(in crate::app) fn shader_function_action(
+    target: &ShaderFunctionCreateTarget,
+    initial_function: Vec<u8>,
+) -> ShaderContextAction {
+    match shader_function_create_op(target, initial_function) {
+        ShaderFunctionCreateOp::Existing(op) => ShaderContextAction::AnimatedParameter(op),
+        ShaderFunctionCreateOp::New(op) => ShaderContextAction::ParameterOp(op),
     }
 }
 
@@ -462,12 +470,8 @@ mod tests {
             let op = ShaderParamOp {
                 parameters_block_path: block.clone(),
                 parameter_name: name.to_owned(),
+                parameter_type: Some(ShaderParameterKind::RenderMethod(RenderMethodParameterType::Bool)),
                 initial_fields: vec![
-                    ShaderParamInitialField {
-                        field: "parameter type".to_owned(),
-                        // `bool` in the parameter-type enum.
-                        input: "4".to_owned(),
-                    },
                     ShaderParamInitialField {
                         field: "int/bool".to_owned(),
                         input: "1".to_owned(),

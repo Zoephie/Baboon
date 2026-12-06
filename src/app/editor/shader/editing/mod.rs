@@ -207,7 +207,7 @@ pub(in crate::app) fn shader_function_default_edit(
         let value = row.default_cell.as_ref()?.number()?;
         return Some(ShaderFunctionReset::Create(shader_function_action(
             target,
-            constant_function_hex(value),
+            constant_function_data(value),
         )));
     }
     let storage = match row.edit.as_ref().map(|edit| &edit.kind) {

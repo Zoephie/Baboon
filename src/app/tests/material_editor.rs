@@ -568,6 +568,7 @@ fn add_shader_param_op(h: &mut Harness, material: &str, name: &str) {
         shader_param_ops: vec![crate::core::document::ops::ShaderParamOp {
             parameters_block_path: "material parameters".to_owned(),
             parameter_name: name.to_owned(),
+            parameter_type: None,
             initial_fields: Vec::new(),
             animated_parameters: Vec::new(),
         }],

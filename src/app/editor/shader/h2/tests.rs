@@ -975,8 +975,8 @@ fn a_pasted_h2_function_is_created_with_its_input_range_and_time_period() {
         &H2ShaderParamOp::EnsureAnimationProperty {
             parameters_block_path: "parameters".to_owned(),
             parameter_name: "noyze0".to_owned(),
-            parameter_type_index: 0,
-            animation_type_index: 0,
+            parameter_type: Halo2ShaderParameterType::Bitmap,
+            animation_type: Halo2ShaderAnimationType::BitmapScaleUniform,
             initial_function_data: h2_constant_scalar_function_data(7.5, None),
             wrapper_fields: vec![
                 field("input name", "time"),
@@ -1004,8 +1004,8 @@ fn h2ek_shader_existing_constant_function_rows_stay_numeric() {
         &H2ShaderParamOp::EnsureAnimationProperty {
             parameters_block_path: "parameters".to_owned(),
             parameter_name: "noyze0".to_owned(),
-            parameter_type_index: 0,
-            animation_type_index: 0,
+            parameter_type: Halo2ShaderParameterType::Bitmap,
+            animation_type: Halo2ShaderAnimationType::BitmapScaleUniform,
             initial_function_data: h2_constant_scalar_function_data(7.5, None),
             wrapper_fields: Vec::new(),
         },
@@ -1128,23 +1128,22 @@ fn h2ek_shader_color_parameters_use_one_row_with_color_animation_type() {
 
 #[test]
 fn h2ek_shader_scalar_parameters_use_one_row_with_the_effective_value() {
-    for parameter_type in [1, 3] {
+    for (parameter_type, kind) in [(Halo2ShaderParameterType::Value, "1"), (Halo2ShaderParameterType::Switch, "3")] {
         let mut shader = h2_classic_shader_tag();
         apply_one_h2_shader_param_op(&mut shader, &H2ShaderParamOp::EnsureAnimationProperty {
             parameters_block_path: "parameters".to_owned(),
             parameter_name: "example".to_owned(),
-            parameter_type_index: parameter_type,
-            animation_type_index: 11,
+            parameter_type,
+            animation_type: Halo2ShaderAnimationType::Value,
             initial_function_data: h2_constant_scalar_function_data(2.5, None),
             wrapper_fields: Vec::new(),
         }, Some(crate::core::game::GameId::Halo2)).unwrap();
         apply_one_h2_shader_param_op(&mut shader, &H2ShaderParamOp::EditTemplateBackedValue {
             parameters_block_path: "parameters".to_owned(),
             parameter_name: "example".to_owned(),
-            parameter_type_index: parameter_type,
+            parameter_type,
             field: "const value".to_owned(), input: "7".to_owned(),
         }, Some(crate::core::game::GameId::Halo2)).unwrap();
-        let kind = if parameter_type == 1 { "1" } else { "3" };
         let template = h2_template("", &[("example", &[("type", kind), ("flags", "1"), ("default const value", "0.35")])]);
         let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
         assert_eq!(rows.iter().filter(|row| row.label == "example").count(), 1);
@@ -1160,15 +1159,14 @@ fn h2ek_shader_scalar_parameters_use_one_row_with_the_effective_value() {
 
 #[test]
 fn h2_animated_scalar_with_only_a_const_value_shows_the_instance_value() {
-    for parameter_type in [1, 3] {
+    for (parameter_type, kind) in [(Halo2ShaderParameterType::Value, "1"), (Halo2ShaderParameterType::Switch, "3")] {
         let mut shader = h2_classic_shader_tag();
         apply_one_h2_shader_param_op(&mut shader, &H2ShaderParamOp::EditTemplateBackedValue {
             parameters_block_path: "parameters".to_owned(),
             parameter_name: "example".to_owned(),
-            parameter_type_index: parameter_type,
+            parameter_type,
             field: "const value".to_owned(), input: "7".to_owned(),
         }, Some(crate::core::game::GameId::Halo2)).unwrap();
-        let kind = if parameter_type == 1 { "1" } else { "3" };
         let template = h2_template("", &[("example", &[("type", kind), ("flags", "1"), ("default const value", "0.35")])]);
         let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
         let row = rows.iter().find(|row| row.label == "example").unwrap();
@@ -1186,8 +1184,8 @@ fn h2ek_shader_existing_constant_color_functions_render_swatch() {
         &H2ShaderParamOp::EnsureAnimationProperty {
             parameters_block_path: "parameters".to_owned(),
             parameter_name: "color_sharp".to_owned(),
-            parameter_type_index: 2,
-            animation_type_index: 12,
+            parameter_type: Halo2ShaderParameterType::Color,
+            animation_type: Halo2ShaderAnimationType::Color,
             initial_function_data: h2_constant_color_function_data(1.0, 0.0, 0.0, 1.0, None),
             wrapper_fields: Vec::new(),
         },
@@ -1336,9 +1334,9 @@ fn h2ek_shader_lightmap_properties_do_not_initialize_template_rows() {
     }
     let color = rows.iter().find(|row| row.label == "color_sharp").unwrap();
     let Some(ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
-        animation_type_index, initial_function_data, ..
+        animation_type, initial_function_data, ..
     })) = color.create_anim_op.as_ref() else { panic!("the color row can still add an animation"); };
-    assert_eq!(*animation_type_index, 12);
+    assert_eq!(*animation_type, Halo2ShaderAnimationType::Color);
     assert_ne!(
         extract_constant_color(&h2_tag_function(initial_function_data).unwrap()),
         Some([1.0, 0.0, 0.0, 1.0]),
@@ -1744,8 +1742,8 @@ fn h2_shader_color_function_create_and_edit_reparse() {
         &H2ShaderParamOp::EnsureAnimationProperty {
             parameters_block_path: "parameters".to_owned(),
             parameter_name: "center_line".to_owned(),
-            parameter_type_index: 2,
-            animation_type_index: 12,
+            parameter_type: Halo2ShaderParameterType::Color,
+            animation_type: Halo2ShaderAnimationType::Color,
             initial_function_data: red,
             wrapper_fields: Vec::new(),
         },
@@ -1843,7 +1841,7 @@ fn h2_shader_template_value_edit_creates_single_parameter() {
         &H2ShaderParamOp::EditTemplateBackedValue {
             parameters_block_path: "parameters".to_owned(),
             parameter_name: "plasma_brightness".to_owned(),
-            parameter_type_index: 1,
+            parameter_type: Halo2ShaderParameterType::Value,
             field: "const value".to_owned(),
             input: "1.25".to_owned(),
         },
@@ -1874,8 +1872,8 @@ fn h2_shader_template_function_create_materializes_backing_data() {
         &H2ShaderParamOp::EnsureAnimationProperty {
             parameters_block_path: "parameters".to_owned(),
             parameter_name: "noise_map1".to_owned(),
-            parameter_type_index: 0,
-            animation_type_index: 5,
+            parameter_type: Halo2ShaderParameterType::Bitmap,
+            animation_type: Halo2ShaderAnimationType::BitmapTranslationY,
             initial_function_data: bytes.clone(),
             wrapper_fields: Vec::new(),
         },
@@ -2384,4 +2382,31 @@ fn h2_shader_entry(group_tag: u32) -> TagEntry {
         group_name: Some("shader".into()),
         location: TagEntryLocation::LooseFile(PathBuf::from("example.shader")),
     }
+}
+
+/// A Halo 2 parameter's `type` and its animation property's are written by
+/// option name, and a second op finds the property by the name its `type`
+/// stores rather than adding another.
+#[test]
+fn an_h2_animation_property_is_written_and_found_by_its_type_name() {
+    let mut shader = h2_classic_shader_tag();
+    let op = |value: f32| H2ShaderParamOp::EnsureAnimationProperty {
+        parameters_block_path: "parameters".to_owned(),
+        parameter_name: "tint".to_owned(),
+        parameter_type: Halo2ShaderParameterType::Color,
+        animation_type: Halo2ShaderAnimationType::Color,
+        initial_function_data: h2_constant_color_function_data(value, value, value, 1.0, None),
+        wrapper_fields: Vec::new(),
+    };
+    for value in [0.25, 0.5] {
+        apply_one_h2_shader_param_op(&mut shader, &op(value), Some(crate::core::game::GameId::Halo2)).unwrap();
+    }
+    let root = shader.root();
+    let parameters = root.field("parameters").and_then(|field| field.as_block()).unwrap();
+    assert_eq!(parameters.len(), 1);
+    let parameter = parameters.element(0).unwrap();
+    assert_eq!(parameter.read_enum_option("type").as_deref(), Some("color"));
+    let properties = parameter.field("animation properties").and_then(|field| field.as_block()).unwrap();
+    assert_eq!(properties.len(), 1, "the second op found the first's property");
+    assert_eq!(properties.element(0).unwrap().read_enum_option("type").as_deref(), Some("color"));
 }

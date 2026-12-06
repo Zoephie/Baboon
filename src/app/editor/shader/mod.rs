@@ -1,6 +1,7 @@
 //! Shader editor models, engine-specific parameter mapping, and grid widgets.
 
 use super::*;
+use blam_tags::render_method::Halo2ShaderParameterType;
 
 mod h2;
 pub(in crate::app) use h2::*;
@@ -241,7 +242,7 @@ pub(in crate::app) enum ShaderRowEditKind {
     CreateScalarParam {
         parameters_block_path: String,
         parameter_name: String,
-        parameter_type_index: i32,
+        parameter_type: ShaderParameterKind,
         /// The value field the new element's number goes in: `real` for a
         /// render method's, `real` or `int/bool` for a Halo 4 material's.
         field: &'static str,
@@ -256,13 +257,13 @@ pub(in crate::app) enum ShaderRowEditKind {
     H2CreateTemplateValue {
         parameters_block_path: String,
         parameter_name: String,
-        parameter_type_index: i32,
+        parameter_type: Halo2ShaderParameterType,
         field: String,
     },
     H2CreateTemplateColor {
         parameters_block_path: String,
         parameter_name: String,
-        parameter_type_index: i32,
+        parameter_type: Halo2ShaderParameterType,
         field: String,
     },
 }
@@ -272,7 +273,7 @@ pub(in crate::app) enum ShaderRowEditKind {
 pub(in crate::app) struct ShaderParamCreateTarget {
     parameters_block_path: String,
     parameter_name: String,
-    parameter_type_index: i32,
+    parameter_type: ShaderParameterKind,
     field: &'static str,
     /// Other fields the new element starts with, ahead of `field`.
     seed: Vec<ShaderParamInitialField>,
@@ -284,13 +285,13 @@ pub(in crate::app) struct ShaderParamCreateTarget {
 pub(in crate::app) enum ShaderFunctionCreateTarget {
     ExistingParameter {
         animated_block_path: String,
-        output_type_index: i32,
+        output: FunctionOutput,
     },
     NewParameter {
         parameters_block_path: String,
         parameter_name: String,
-        parameter_type_index: i32,
-        output_type_index: i32,
+        parameter_type: ShaderParameterKind,
+        output: FunctionOutput,
         /// Other fields the new element starts with, copied from the shader
         /// default: a material colour's `color`, whose alpha the bake reads
         /// where the colour function carries none.

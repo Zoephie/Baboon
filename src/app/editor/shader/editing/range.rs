@@ -195,7 +195,7 @@ impl<'a> ShaderFunctionCreate<'a> {
     /// The action that creates the function.
     pub(in crate::app::editor::shader) fn action(self) -> ShaderContextAction {
         match self {
-            Self::Range(target, function) => shader_function_action(target, encode_hex(&function.to_bytes())),
+            Self::Range(target, function) => shader_function_action(target, function.to_bytes()),
             Self::Halo2(op, data) => {
                 let mut op = op.clone();
                 if let H2ShaderParamOp::EnsureAnimationProperty { initial_function_data, .. } = &mut op {
@@ -229,11 +229,11 @@ pub(in crate::app::editor::shader) fn shader_range_control(row: &ShaderGridRow) 
         });
     }
     if let Some(ShaderContextAction::AnimatedParameter(op)) = row.create_anim_op.as_ref() {
-        let function = TagFunction::parse(&decode_hex(&op.initial_function_hex).ok()?).ok()?;
+        let function = TagFunction::parse(&op.initial_function).ok()?;
         return Some(ShaderRangeControl {
             owner: ShaderRangeOwner::Create(ShaderFunctionCreateTarget::ExistingParameter {
                 animated_block_path: op.animated_block_path.clone(),
-                output_type_index: op.output_type_index,
+                output: op.output,
             }),
             function,
         });
@@ -247,14 +247,14 @@ pub(in crate::app::editor::shader) fn shader_range_control(row: &ShaderGridRow) 
         ShaderRowEditKind::CreateScalarParam {
             parameters_block_path,
             parameter_name,
-            parameter_type_index,
+            parameter_type,
             field: "real",
             ..
         } => ShaderFunctionCreateTarget::NewParameter {
             parameters_block_path: parameters_block_path.clone(),
             parameter_name: parameter_name.clone(),
-            parameter_type_index: *parameter_type_index,
-            output_type_index: RenderMethodAnimatedParameterType::Value as i32,
+            parameter_type: *parameter_type,
+            output: FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Value),
             seed: Vec::new(),
         },
         // A render method's `real` stands for its value. A material's does
@@ -270,18 +270,18 @@ pub(in crate::app::editor::shader) fn shader_range_control(row: &ShaderGridRow) 
                     "{}/animated parameters",
                     row_edit.path.strip_suffix("/real")?
                 ),
-                output_type_index: RenderMethodAnimatedParameterType::Value as i32,
+                output: FunctionOutput::RenderMethod(RenderMethodAnimatedParameterType::Value),
             }
         }
         _ => return None,
     };
-    let hex = if matches!(row_edit.kind, ShaderRowEditKind::CreateFunctionColor { .. }) {
+    let data = if matches!(row_edit.kind, ShaderRowEditKind::CreateFunctionColor { .. }) {
         let [r, g, b, a] = crate::core::color::parse_rgba_text(&row_edit.current).ok()?;
-        constant_color_function_hex(r, g, b, a)
+        constant_color_function_data(r, g, b, a)
     } else {
-        constant_function_hex(row_edit.current.parse::<f32>().ok()?)
+        constant_function_data(row_edit.current.parse::<f32>().ok()?)
     };
-    let function = TagFunction::parse(&decode_hex(&hex).ok()?).ok()?;
+    let function = TagFunction::parse(&data).ok()?;
     Some(ShaderRangeControl {
         owner: ShaderRangeOwner::Create(target),
         function,
@@ -302,7 +302,7 @@ pub(super) fn shader_range_ops(control: &ShaderRangeControl, editor: &TagFunctio
         ShaderRangeOwner::Halo2(owner) => h2_range_data_ops(owner, data),
         ShaderRangeOwner::Field(path) => field_edit_ops(path, &encode_hex(&data)),
         ShaderRangeOwner::Create(target) => {
-            shader_context_action_ops(&shader_function_action(target, encode_hex(&data)))
+            shader_context_action_ops(&shader_function_action(target, data))
         }
     }
 }

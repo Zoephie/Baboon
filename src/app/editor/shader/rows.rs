@@ -218,10 +218,16 @@ pub(in crate::app) fn shader_param_field_path(
     ))
 }
 
-/// The `mapping_function` blob, as hex, of a new `Constant(v)`
-/// (blam-tags `BlobFunction::new_constant`).
+/// The `mapping_function` blob of a new `Constant(v)` (blam-tags
+/// `BlobFunction::new_constant`).
+pub(in crate::app) fn constant_function_data(v: f32) -> Vec<u8> {
+    blam_tags::tag_function::BlobFunction::new_constant(v).to_bytes()
+}
+
+/// [`constant_function_data`] as hex, the text a field edit of a `data`
+/// field takes.
 pub(in crate::app) fn constant_function_hex(v: f32) -> String {
-    crate::core::document::value::encode_hex(&blam_tags::tag_function::BlobFunction::new_constant(v).to_bytes())
+    crate::core::document::value::encode_hex(&constant_function_data(v))
 }
 
 /// Halo 2 constant-scalar bytes for `value`. An existing scalar constant is
@@ -304,15 +310,21 @@ pub(in crate::app) fn extract_constant_color(f: &TagFunction) -> Option<[f32; 4]
     Some(crate::core::color::unpack_argb(argb, crate::core::color::AlphaRule::ZeroIsOpaque))
 }
 
-/// The `mapping_function` blob, as hex, of a new constant one-colour
-/// function (blam-tags `BlobFunction::new_constant_color`).
+/// [`constant_color_function_data`] as hex, the text a field edit of a
+/// `data` field takes.
 pub(in crate::app) fn constant_color_function_hex(r: f32, g: f32, b: f32, a: f32) -> String {
+    crate::core::document::value::encode_hex(&constant_color_function_data(r, g, b, a))
+}
+
+/// The `mapping_function` blob of a new constant one-colour function
+/// (blam-tags `BlobFunction::new_constant_color`).
+pub(in crate::app) fn constant_color_function_data(r: f32, g: f32, b: f32, a: f32) -> Vec<u8> {
     let a8 = crate::app::editor::material::float_channel_to_u8(a);
     let r8 = crate::app::editor::material::float_channel_to_u8(r);
     let g8 = crate::app::editor::material::float_channel_to_u8(g);
     let b8 = crate::app::editor::material::float_channel_to_u8(b);
     let argb = ((a8 as u32) << 24) | ((r8 as u32) << 16) | ((g8 as u32) << 8) | (b8 as u32);
-    crate::core::document::value::encode_hex(&blam_tags::tag_function::BlobFunction::new_constant_color(argb).to_bytes())
+    blam_tags::tag_function::BlobFunction::new_constant_color(argb).to_bytes()
 }
 
 /// The optional bitmap-transform output types, in Guerilla `sub_140651C30`
@@ -536,7 +548,7 @@ pub(in crate::app) fn sampler_override_action(
             },
         ]);
     }
-    let mut initial_fields = vec![shader_parameter_type_initial_field(shader_parameter_type_index(parameter))];
+    let mut initial_fields = Vec::new();
     if let Some(bitmap) = bitmap {
         initial_fields.push(ShaderParamInitialField { field: "bitmap".to_owned(), input: bitmap });
     }
@@ -545,6 +557,7 @@ pub(in crate::app) fn sampler_override_action(
     ShaderContextAction::ParameterOp(ShaderParamOp {
         parameters_block_path: append_field_path(edit_prefix, "parameters"),
         parameter_name: parameter.parameter_name.clone(),
+        parameter_type: Some(shader_parameter_kind(parameter)),
         initial_fields,
         animated_parameters: Vec::new(),
     })
@@ -595,7 +608,7 @@ pub(in crate::app) fn shader_bitmap_row(
     // The bitmap is shown WITH its .bitmap extension so the editor round-trips
     // the same string format as a normal tag-reference field.
     let display = bitmap_reference_text(value);
-    let parameter_type_index = shader_parameter_type_index(parameter);
+    let parameter_type = shader_parameter_kind(parameter);
 
     // Every optional argument stays in the menu so it can be toggled off again.
     // Without an element, the ones that create it leave its bitmap empty: an
@@ -610,7 +623,6 @@ pub(in crate::app) fn shader_bitmap_row(
                 &format!("parameters[{pidx}]/animated parameters"),
             );
             for &(kind, suffix, start) in BITMAP_TRANSFORM_TYPES {
-                let hex = constant_function_hex(start);
                 let existing: Vec<_> = instance.iter()
                     .flat_map(|inst| inst.animated_parameters.iter().enumerate())
                     .filter(|(_, animated)| animated.parameter_type.map(|ty| ty.get()) == Some(kind))
@@ -632,8 +644,8 @@ pub(in crate::app) fn shader_bitmap_row(
                     confirm_disable,
                     action: ShaderContextAction::AnimatedParameter(ShaderOp {
                         animated_block_path: animated_block_path.clone(),
-                        output_type_index: kind as i32,
-                        initial_function_hex: hex,
+                        output: FunctionOutput::RenderMethod(kind),
+                        initial_function: constant_function_data(start),
                         wrapper_fields: Vec::new(),
                     }),
                 });
@@ -648,10 +660,11 @@ pub(in crate::app) fn shader_bitmap_row(
                     action: ShaderContextAction::ParameterOp(ShaderParamOp {
                         parameters_block_path: parameters_block_path.clone(),
                         parameter_name: parameter.parameter_name.clone(),
-                        initial_fields: vec![shader_parameter_type_initial_field(parameter_type_index)],
+                        parameter_type: Some(parameter_type),
+                        initial_fields: Vec::new(),
                         animated_parameters: vec![ShaderParamInitialAnimated {
-                            output_type_index: kind as i32,
-                            initial_function_hex: constant_function_hex(start),
+                            output: FunctionOutput::RenderMethod(kind),
+                            initial_function: constant_function_data(start),
                             wrapper_fields: Vec::new(),
                         }],
                     }),
@@ -732,8 +745,8 @@ pub(in crate::app) fn shader_bitmap_row(
                     action: ShaderContextAction::ParameterOp(ShaderParamOp {
                         parameters_block_path: append_field_path(edit_prefix, "parameters"),
                         parameter_name: parameter.parameter_name.clone(),
+                        parameter_type: Some(parameter_type),
                         initial_fields: vec![
-                            shader_parameter_type_initial_field(parameter_type_index),
                             ShaderParamInitialField {
                                 field: "bitmap flags".to_owned(),
                                 input: BITMAP_FLAG_EXTERN.to_string(),
@@ -783,7 +796,7 @@ pub(in crate::app) fn shader_bitmap_row(
                         create: Some(ShaderParamCreateTarget {
                             parameters_block_path: append_field_path(edit_prefix, "parameters"),
                             parameter_name: parameter.parameter_name.clone(),
-                            parameter_type_index,
+                            parameter_type,
                             field: "bitmap",
                             seed: Vec::new(),
                         }),
@@ -1072,7 +1085,7 @@ pub(in crate::app) fn shader_scalar_row(
             kind: ShaderRowEditKind::CreateScalarParam {
                 parameters_block_path,
                 parameter_name: parameter.parameter_name.clone(),
-                parameter_type_index: shader_parameter_type_index(parameter),
+                parameter_type: shader_parameter_kind(parameter),
                 field: "real",
                 seed: Vec::new(),
             },
@@ -1131,7 +1144,7 @@ pub(in crate::app) fn shader_int_row(
                 kind: ShaderRowEditKind::CreateScalarParam {
                     parameters_block_path,
                     parameter_name: parameter.parameter_name.clone(),
-                    parameter_type_index: shader_parameter_type_index(parameter),
+                    parameter_type: shader_parameter_kind(parameter),
                     field: "int/bool",
                     seed: Vec::new(),
                 },
@@ -1170,7 +1183,7 @@ pub(in crate::app) fn shader_bool_row(
                     create: Some(ShaderParamCreateTarget {
                         parameters_block_path: append_field_path(edit_prefix, "parameters"),
                         parameter_name: parameter.parameter_name.clone(),
-                        parameter_type_index: shader_parameter_type_index(parameter),
+                        parameter_type: shader_parameter_kind(parameter),
                         field: "int/bool",
                         seed: Vec::new(),
                     }),
@@ -1205,25 +1218,25 @@ pub(in crate::app) fn shader_color_row(
         slot[3],
     )
     .with_alpha_available(is_argb_parameter);
-    let default_function_hex =
-        default_shader_color_function_hex(parameter.default_color.0, is_argb_parameter);
+    let default_function =
+        default_shader_color_function_data(parameter.default_color.0, is_argb_parameter);
     let create_target = param_index
         .map(|pidx| {
             existing_shader_function_target(
                 edit_prefix,
                 pidx,
-                RenderMethodAnimatedParameterType::Color as i32,
+                RenderMethodAnimatedParameterType::Color,
             )
         })
         .unwrap_or_else(|| {
             new_shader_function_target(
                 edit_prefix,
                 &parameter.parameter_name,
-                shader_parameter_type_index(parameter),
-                RenderMethodAnimatedParameterType::Color as i32,
+                shader_parameter_kind(parameter),
+                RenderMethodAnimatedParameterType::Color,
             )
         });
-    let create_action = shader_function_action(&create_target, default_function_hex);
+    let create_action = shader_function_action(&create_target, default_function);
 
     // If a Color animated parameter already exists, use that as the editable
     // backing. Editing the plain fallback color while function data is present
@@ -1345,10 +1358,10 @@ pub(in crate::app) fn shader_color_row(
     }
 }
 
-fn default_shader_color_function_hex(argb: u32, is_argb_parameter: bool) -> String {
+fn default_shader_color_function_data(argb: u32, is_argb_parameter: bool) -> Vec<u8> {
     let [r, g, b, a] = crate::core::color::unpack_argb(argb, crate::core::color::AlphaRule::AsStored);
     let function_alpha = if is_argb_parameter { a } else { 1.0 };
-    constant_color_function_hex(r, g, b, function_alpha)
+    constant_color_function_data(r, g, b, function_alpha)
 }
 
 pub(in crate::app) fn shader_alpha_row(
@@ -1401,15 +1414,15 @@ pub(in crate::app) fn shader_alpha_row(
             existing_shader_function_target(
                 edit_prefix,
                 pidx,
-                RenderMethodAnimatedParameterType::Alpha as i32,
+                RenderMethodAnimatedParameterType::Alpha,
             )
         })
         .unwrap_or_else(|| {
             new_shader_function_target(
                 edit_prefix,
                 &parameter.parameter_name,
-                shader_parameter_type_index(parameter),
-                RenderMethodAnimatedParameterType::Alpha as i32,
+                shader_parameter_kind(parameter),
+                RenderMethodAnimatedParameterType::Alpha,
             )
         });
     ShaderGridRow {
