@@ -2,6 +2,7 @@
 //! start through the Last Opened Windows prompt.
 
 use super::*;
+use crate::app::ui_kit::window_header::WINDOW_HEADER_HEIGHT;
 use crate::app::kits::loading::loose_entry_key_for_canonical_path;
 use crate::app::prefs::{
     browser_mode_from_str, browser_mode_str, browser_sort_from_str, browser_sort_str,
@@ -1140,6 +1141,11 @@ fn restore_workspace_row(ui: &mut Ui, kit: &mut LastOpenedWindowsKit) -> (egui::
     (rect, text_rect)
 }
 
+/// What the restore prompt keeps off its list's height beside the window
+/// header: the two lines above the list, the footer band, the window's
+/// margins and room to the screen's edges.
+const RESTORE_PROMPT_CHROME_HEIGHT: f32 = 152.0;
+
 pub(in crate::app) fn render_last_opened_windows_prompt(
     ctx: &egui::Context,
     prompt: Option<&mut LastOpenedWindowsPrompt>,
@@ -1168,7 +1174,10 @@ pub(in crate::app) fn render_last_opened_windows_prompt(
                 });
             // The list's height budget is independent of the window's previous
             // size. Short sessions hug their contents; long sessions scroll.
-            let list_height = (ctx.content_rect().height() - 180.0).clamp(64.0, 560.0);
+            let list_height = (ctx.content_rect().height()
+                - WINDOW_HEADER_HEIGHT
+                - RESTORE_PROMPT_CHROME_HEIGHT)
+                .clamp(64.0, 560.0);
             let list_rect = egui::Rect::from_min_size(
                 ui.cursor().min, Vec2::new(ui.available_width(), list_height),
             );
