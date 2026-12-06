@@ -180,6 +180,8 @@ impl ObjectFunctions {
         clock: Clock,
         depth: usize,
     ) -> (f32, bool) {
+        #[cfg(test)]
+        crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::FUNCTION_VALUE_EVALS);
         if let Some(value) = scripted.get(name) {
             return (*value, true);
         }

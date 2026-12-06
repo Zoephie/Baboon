@@ -23,6 +23,7 @@ use super::super::{
     particles,
 };
 use super::view::ViewFrame;
+use super::super::renderer::SlotSimulations;
 use crate::app::model_preview::common;
 
 impl RenderCore {
@@ -266,69 +267,94 @@ pub(in crate::app::model_preview) fn advance_sprite_simulations(
     if std::mem::replace(advanced, true) {
         return;
     }
+    let ground = uploaded.particle_ground;
     let simulations = &mut uploaded.simulations;
-    if !frame.preview.particles.is_empty() {
-        let systems = &frame.preview.particles;
-        let values = |object: u8| frame.function_values_of_object(object);
-        let ground = uploaded.particle_ground;
-        simulations.particles.advance(
-            systems,
-            values,
-            &mut simulations.effect_onsets,
-            SimFrame {
-                bones,
-                eye: view.eye,
-                time: frame.time,
-                load: frame.geometry_id,
-            },
-            ground,
-        );
+    advance_particles(simulations, ground, frame, bones, view);
+    advance_cheap_particles(simulations, frame, bones, view);
+    advance_strips(simulations, frame, bones, view);
+}
+
+/// The frame's clock for a simulation stepped to `frame`, seen from `view`.
+fn sim_frame<'a>(frame: &ModelGpuFrame, bones: Option<&'a [[f32; 4]]>, view: &ViewFrame) -> SimFrame<'a> {
+    SimFrame {
+        bones,
+        eye: view.eye,
+        time: frame.time,
+        load: frame.geometry_id,
     }
-    if !frame.preview.gen3.cheap_emitters.is_empty() {
-        let values = |object: u8| frame.function_values_of_object(object);
-        let (emitters, shown) = (
-            &frame.preview.gen3.cheap_emitters,
-            frame
-                .shown
-                .list(super::features::paths::GEN3_CHEAP_EMITTERS),
-        );
-        simulations.cheap.advance(
-            emitters,
-            shown,
-            values,
-            &mut simulations.effect_onsets,
-            SimFrame {
-                bones,
-                eye: view.eye,
-                time: frame.time,
-                load: frame.geometry_id,
-            },
-        );
+}
+
+/// Halo 2's and the gen3 games' particle systems stepped to `frame`, landing
+/// on `ground`: [`advance_sprite_simulations`]'s first part, which the
+/// frame-cost harness times on its own.
+pub(in crate::app::model_preview) fn advance_particles(
+    simulations: &mut SlotSimulations,
+    ground: f32,
+    frame: &ModelGpuFrame,
+    bones: Option<&[[f32; 4]]>,
+    view: &ViewFrame,
+) {
+    if frame.preview.particles.is_empty() {
+        return;
     }
-    if !frame.preview.gen3.strips.is_empty() {
-        let values = |object: u8| frame.function_values_of_object(object);
-        let (systems, particles) = (&frame.preview.particles, &simulations.particles);
-        let tracks =
-            |strip: &std::sync::Arc<gen3::effects::strips::Gen3StripAt>| -> Vec<(u64, [f32; 3])> {
-                particles
-                    .tracks_of(systems, strip)
-                    .into_iter()
-                    .map(|track| (track.id, track.place))
-                    .collect()
-            };
-        simulations.strips.advance(
-            &frame.preview.gen3.strips,
-            values,
-            &mut simulations.effect_onsets,
-            tracks,
-            SimFrame {
-                bones,
-                eye: view.eye,
-                time: frame.time,
-                load: frame.geometry_id,
-            },
-        );
+    let values = |object: u8| frame.function_values_of_object(object);
+    simulations.particles.advance(
+        &frame.preview.particles,
+        values,
+        &mut simulations.effect_onsets,
+        sim_frame(frame, bones, view),
+        ground,
+    );
+}
+
+/// Reach's and Halo 4's cheap particles stepped to `frame`, those under
+/// hidden regions left out: [`advance_sprite_simulations`]' second part.
+pub(in crate::app::model_preview) fn advance_cheap_particles(
+    simulations: &mut SlotSimulations,
+    frame: &ModelGpuFrame,
+    bones: Option<&[[f32; 4]]>,
+    view: &ViewFrame,
+) {
+    if frame.preview.gen3.cheap_emitters.is_empty() {
+        return;
     }
+    let values = |object: u8| frame.function_values_of_object(object);
+    simulations.cheap.advance(
+        &frame.preview.gen3.cheap_emitters,
+        frame.shown.list(super::features::paths::GEN3_CHEAP_EMITTERS),
+        values,
+        &mut simulations.effect_onsets,
+        sim_frame(frame, bones, view),
+    );
+}
+
+/// The gen3 strips stepped to `frame`, along the particles' tracks:
+/// [`advance_sprite_simulations`]' last part, after the particles.
+pub(in crate::app::model_preview) fn advance_strips(
+    simulations: &mut SlotSimulations,
+    frame: &ModelGpuFrame,
+    bones: Option<&[[f32; 4]]>,
+    view: &ViewFrame,
+) {
+    if frame.preview.gen3.strips.is_empty() {
+        return;
+    }
+    let values = |object: u8| frame.function_values_of_object(object);
+    let (systems, particles) = (&frame.preview.particles, &simulations.particles);
+    let tracks = |strip: &std::sync::Arc<gen3::effects::strips::Gen3StripAt>| -> Vec<(u64, [f32; 3])> {
+        particles
+            .tracks_of(systems, strip)
+            .into_iter()
+            .map(|track| (track.id, track.place))
+            .collect()
+    };
+    simulations.strips.advance(
+        &frame.preview.gen3.strips,
+        values,
+        &mut simulations.effect_onsets,
+        tracks,
+        sim_frame(frame, bones, view),
+    );
 }
 
 /// The frame's antennas: Halo 2's and Halo 3's, and Reach's and Halo 4's,

@@ -216,6 +216,8 @@ impl FeatureShown {
         preview: &RenderModelPreview,
         selections: &HashMap<String, ModelRegionSelection>,
     ) -> Self {
+        #[cfg(test)]
+        crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::FEATURE_SHOWN_CALLS);
         let mut lists = Vec::new();
         preview.each_feature(&mut |path, list| lists.push((path, list.shown(selections))));
         Self { lists }

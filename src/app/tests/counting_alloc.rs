@@ -12,7 +12,7 @@ use std::cell::Cell;
 struct Counting;
 
 thread_local! {
-    pub(super) static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    pub(in crate::app) static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
 }
 
 // SAFETY: every call forwards to `System` unchanged; the count is a thread-local `Cell`

@@ -301,10 +301,16 @@ pub(crate) fn apply_reach_ik(
 /// Where `nodes` has `track`'s effector: at the graph skeleton's index when
 /// the node there has its name, else wherever the name is, else nowhere.
 fn effector_index(nodes: &[RenderModelPreviewNode], track: &ReachIkTrack) -> Option<usize> {
+    #[cfg(test)]
+    crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::IK_EFFECTOR_LOOKUPS);
     track
         .effector_node
         .filter(|at| nodes.get(*at).is_some_and(|node| node.name == track.effector))
-        .or_else(|| nodes.iter().position(|node| node.name == track.effector))
+        .or_else(|| {
+            #[cfg(test)]
+            crate::app::model_preview::harness::counters::bump(&crate::app::model_preview::harness::counters::IK_EFFECTOR_SCANS);
+            nodes.iter().position(|node| node.name == track.effector)
+        })
 }
 
 /// A clip's IK chains, solved after its IK set.

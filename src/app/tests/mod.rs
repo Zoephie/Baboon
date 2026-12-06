@@ -51,7 +51,7 @@ use crate::core::source::{LoadedSourceData, TagEntry, TagEntryLocation, TagSourc
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-mod counting_alloc;
+pub(in crate::app) mod counting_alloc;
 mod harness;
 use harness::*;
 mod perf;

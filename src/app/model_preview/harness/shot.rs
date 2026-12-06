@@ -45,6 +45,7 @@
 //! | `H2_SHOT_VISION` | VISR on, its ping counted from a frame before |
 //! | `H2_SHOT_NO_GAME` | The preview keeps no game, as one from a source that names none |
 //! | `H4_TEXTURES` | Reports each pass's samplers, and whether one is bound |
+//! | `H3_PICTURE_FORMAT_SHOT=<folder>` | Not a shot's: `frame_cost_picture_format` writes WP16-a-S4-02's pair there, an ODST snapshot matte (fit and close-up) and a light-theme shot with `picture`/`behind` as `SRGB8_ALPHA8` and as `RGBA16F`, and their channel deltas; `H3_PICTURE_FORMAT_TARGET=<path>\|<kind>` picks the object |
 //!
 //! The `shot` and `imposter_shots` tools are `#[ignore]`d, so a plain run
 //! reports them as ignored: run one with `cargo test --release <name> --
