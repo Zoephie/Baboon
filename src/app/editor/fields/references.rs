@@ -315,9 +315,13 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     let hierarchy = edit.group_hierarchy();
     let draft = edit.buffers.draft_mut(&buffer_key, value);
 
-    let accepted = tag_reference_accepted_groups(meta, &hierarchy);
+    // The groups the field takes, expanded through the hierarchy only when
+    // something reads them: typing, a commit, a drop or Browse, not every
+    // reference row on screen every frame.
+    let accepted_groups = std::cell::OnceCell::new();
+    let accepted = || accepted_groups.get_or_init(|| tag_reference_accepted_groups(meta, &hierarchy)).as_deref();
     let mut rejected = (draft.text.trim() != value.trim()).then(|| {
-        tag_reference_input_ops(path, &draft.text, accepted.as_deref(), edit.names, edit.game).err().map(|reason| {
+        tag_reference_input_ops(path, &draft.text, accepted(), edit.names, edit.game).err().map(|reason| {
             let wrong_type = parse_tag_reference(&tag_reference_input_in_game(&draft.text, edit.game))
                 .ok().and_then(|reference| reference.group_tag_and_name)
                 .is_some_and(|(group, _)| hierarchy.name(group).is_some()
@@ -328,13 +332,9 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     }).flatten();
     // The kit's folders and tags of the groups the field takes, offered
     // under the box once its text has been changed.
-    let completion = TagPathCompletion::for_kit(
-        edit.tag_reference_catalog.map(|catalog| catalog.entries),
-        edit.tags_root,
-        edit.names,
-        Wanted::Tags(accepted.as_deref()),
-        edit.game,
-    );
+    let (catalog, tags_root, names, game) =
+        (edit.tag_reference_catalog.map(|catalog| catalog.entries), edit.tags_root, edit.names, edit.game);
+    let completion = || TagPathCompletion::for_kit(catalog, tags_root, names, Wanted::Tags(accepted()), game);
     // Escape in an open list only closes it.
     if rejected.is_some() && ui.memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id))
         && !completion_list_open(ui, id)
@@ -349,7 +349,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     let editing_draft = draft.changed && ui.memory(|memory| memory.has_focus(id));
     let unfinished_extension = editing_draft && rejected.is_some() && tag_path::split_extension(&tag_path::from_input(draft.text.trim())).is_some_and(|(_, extension)| {
         let prefix = extension.to_ascii_lowercase();
-        accepted.as_ref().is_some_and(|groups| groups.iter().any(|group| {
+        accepted().is_some_and(|groups| groups.iter().any(|group| {
             hierarchy.name(*group)
                 .or_else(|| edit.names.and_then(|names| names.name_for(*group)))
                 .or_else(|| blam_tags::paths::group_tag_to_extension(*group))
@@ -382,14 +382,14 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
             let is_bitmap_reference = icon_group == Some(u32::from_be_bytes(*b"bitm"));
             let icon = tag_icon(icon_group, edit.game);
             let value_response = if editable {
-                let offer = Offer::new(draft.changed, &draft.text);
+                let changed = draft.changed;
                 let (response, picked) = foundation_tag_reference_text_edit_cell(
                     ui,
                     &mut draft.text,
                     TagReferenceBox { width: value_width, icon, missing },
                     id,
                     rejected.as_ref().map(|(label, reason)| (*label, reason.as_str())),
-                    completion.as_ref().map(|completion| (completion, &offer)),
+                    Some(LazyCompletion { changed, build: &completion }),
                 );
 
                 if response.changed() { ui.ctx().request_repaint(); }
@@ -404,7 +404,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                             edit.status.as_deref_mut(),
                             path,
                             &format_tag_reference_input(group_tag, &tag),
-                            accepted.as_deref(),
+                            accepted(),
                             edit.names,
                             edit.game,
                         );
@@ -421,13 +421,13 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                         edit.status.as_deref_mut(),
                         path,
                         &input,
-                        accepted.as_deref(),
+                        accepted(),
                         edit.names,
                         edit.game,
                     );
                 }
                 draft.keep_commit(|| {
-                    let (path, accepted, game) = (path.to_owned(), accepted.clone(), edit.game);
+                    let (path, accepted, game) = (path.to_owned(), accepted().map(<[u32]>::to_vec), edit.game);
                     // Named with this kit's index now: the commit may run at
                     // Save, where it is not at hand.
                     let label = accepted.as_deref().map(|accepted| accepted_groups_label(accepted, edit.names)).unwrap_or_default();
@@ -529,7 +529,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     match choose_tag_reference_input(
                         tags_root,
                         start_ref,
-                        accepted.as_deref(),
+                        accepted(),
                         edit.names,
                         edit.definitions_root,
                         edit.game,
@@ -581,9 +581,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
         let own_kit = edit.kit;
         let accepts = |payload: &DraggedTagRef| {
             payload.fits_kit(own_kit)
-                && accepted
-                    .as_ref()
-                    .is_none_or(|accepted| accepted.contains(&payload.group_tag))
+                && accepted().is_none_or(|accepted| accepted.contains(&payload.group_tag))
         };
         if let Some(drag) = crate::app::browser::drag_move::hovered_tag(&row_response) {
             let color = match drag {
