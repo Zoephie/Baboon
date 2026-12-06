@@ -186,67 +186,109 @@ fn entry_button(
     }
 }
 
+thread_local! {
+    /// The prefix groups of the list a popup shows, per entry range, made
+    /// once for the list rather than twice a frame while its popup is open.
+    /// The list is held so its address names no other list while cached.
+    static GROUPINGS: RefCell<Option<(Arc<StringReferenceList>, HashMap<(usize, usize), Rc<Vec<StringIdGroup>>>)>> =
+        const { RefCell::new(None) };
+}
+
+/// `list`'s entries in `range` grouped by prefix, as `group_string_ids`
+/// groups them.
+fn groups_of(list: &Arc<StringReferenceList>, range: std::ops::Range<usize>) -> Rc<Vec<StringIdGroup>> {
+    GROUPINGS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.as_ref().is_some_and(|(cached, _)| Arc::ptr_eq(cached, list)) {
+            *cache = Some((list.clone(), HashMap::new()));
+        }
+        let (_, groups) = cache.as_mut().expect("set above");
+        groups
+            .entry((range.start, range.end))
+            .or_insert_with(|| Rc::new(group_string_ids(list.entries[range].iter().map(|entry| entry.id.as_str()))))
+            .clone()
+    })
+}
+
+use crate::app::editor::string_groups::{StringIdGroup, group_string_ids};
+
+/// The entries of one source, drawn by prefix group: `groups` is
+/// [`groups_of`] for the same `entries`.
 fn grouped_entries(
     ui: &mut Ui,
     entries: &[blam_tags::string_editor::StringReferenceEntry],
+    groups: &[StringIdGroup],
     filter: &EntryQuery<'_>,
     popup_id: egui::Id,
     enabled: bool,
     picked: &mut Option<String>,
 ) {
-    use crate::app::editor::string_groups::{StringIdGroup, group_string_ids};
-    for group in group_string_ids(entries.iter().map(|entry| entry.id.as_str())) {
-        match group {
-            StringIdGroup::Entry(index) => {
-                let entry = &entries[index];
-                if matches(entry, filter) {
-                    entry_button(ui, entry, enabled, picked);
-                }
+    for group in groups {
+        group_row(ui, entries, group, filter, popup_id, enabled, picked);
+    }
+}
+
+/// One prefix group, or one entry without a group, as [`grouped_entries`]
+/// draws it. Unfiltered, each is one button high, so a list of them can be
+/// drawn a screenful at a time.
+fn group_row(
+    ui: &mut Ui,
+    entries: &[blam_tags::string_editor::StringReferenceEntry],
+    group: &StringIdGroup,
+    filter: &EntryQuery<'_>,
+    popup_id: egui::Id,
+    enabled: bool,
+    picked: &mut Option<String>,
+) {
+    match group {
+        &StringIdGroup::Entry(index) => {
+            let entry = &entries[index];
+            if matches(entry, filter) {
+                entry_button(ui, entry, enabled, picked);
             }
-            StringIdGroup::Prefix { prefix, indices } => {
-                // Group membership comes from the full source, not the filtered
-                // result, so a group doesn't disappear when one member matches.
-                let entries: Vec<_> = indices
-                    .iter()
-                    .map(|&index| &entries[index])
-                    .filter(|entry| matches(entry, filter))
-                    .collect();
-                if entries.is_empty() {
-                    continue;
-                }
-                let caption = string_picker::group_caption(ui, &prefix, entries.len());
-                if filter.is_empty() {
-                    let group_id = popup_id.with(&prefix);
-                    string_picker::submenu(ui, group_id, caption, |ui| {
-                        let width = string_picker::menu_width(ui, entries.iter().map(|entry| (entry.id.clone(), false)));
-                        ui.set_width(width);
-                        string_picker::scroll(ui, group_id.with("choices")).show(ui, |ui| {
-                            for entry in entries {
-                                entry_button(ui, entry, enabled, picked);
-                            }
-                        });
-                    });
-                } else {
-                    // Search shows every matching member inline beneath its group.
-                    string_picker::group_heading(ui, caption);
-                    ui.indent((popup_id, &prefix, "search"), |ui| {
+        }
+        StringIdGroup::Prefix { prefix, indices } => {
+            // Group membership comes from the full source, not the filtered
+            // result, so a group doesn't disappear when one member matches.
+            let entries: Vec<_> = indices
+                .iter()
+                .map(|&index| &entries[index])
+                .filter(|entry| matches(entry, filter))
+                .collect();
+            if entries.is_empty() {
+                return;
+            }
+            let caption = string_picker::group_caption(ui, prefix, entries.len());
+            if filter.is_empty() {
+                let group_id = popup_id.with(prefix);
+                string_picker::submenu(ui, group_id, caption, |ui| {
+                    let width = string_picker::menu_width(ui, entries.iter().map(|entry| (entry.id.clone(), false)));
+                    ui.set_width(width);
+                    string_picker::scroll(ui, group_id.with("choices")).show(ui, |ui| {
                         for entry in entries {
                             entry_button(ui, entry, enabled, picked);
                         }
                     });
-                }
+                });
+            } else {
+                // Search shows every matching member inline beneath its group.
+                string_picker::group_heading(ui, caption);
+                ui.indent((popup_id, prefix, "search"), |ui| {
+                    for entry in entries {
+                        entry_button(ui, entry, enabled, picked);
+                    }
+                });
             }
         }
     }
 }
 
-fn choice_rows(entries: &[blam_tags::string_editor::StringReferenceEntry], filter: &EntryQuery<'_>, grouped: bool) -> Vec<(String, bool, usize)> {
-    use crate::app::editor::string_groups::{StringIdGroup, group_string_ids};
+fn choice_rows(entries: &[blam_tags::string_editor::StringReferenceEntry], groups: &[StringIdGroup], filter: &EntryQuery<'_>, grouped: bool) -> Vec<(String, bool, usize)> {
     let mut rows = Vec::new();
     if grouped {
-        for group in group_string_ids(entries.iter().map(|entry| entry.id.as_str())) {
+        for group in groups {
             match group {
-                StringIdGroup::Entry(index) => {
+                &StringIdGroup::Entry(index) => {
                     let entry = &entries[index];
                     if matches(entry, filter) { rows.push((entry.id.clone(), false, 0)); }
                 }
@@ -276,21 +318,21 @@ fn source_label(list: &StringReferenceList, group: &blam_tags::string_editor::St
     } else { name }
 }
 
-fn popup_width(ui: &Ui, list: &StringReferenceList, filter: &EntryQuery<'_>, grouped: bool) -> f32 {
+fn popup_width(ui: &Ui, list: &Arc<StringReferenceList>, filter: &EntryQuery<'_>, grouped: bool) -> f32 {
     let rows = if list.groups.len() > 1 {
         list.groups.iter().flat_map(|group| {
             let entries = &list.entries[group.entries.clone()];
             let count = entries.iter().filter(|e| matches(e, filter)).count();
             if !filter.is_empty() && count == 0 { return Vec::new(); }
             let mut rows = vec![(format!("{} ({count})", source_label(list, group)), filter.is_empty(), 0)];
-            if !filter.is_empty() { rows.extend(choice_rows(entries, filter, grouped).into_iter().map(|(s,b,d)|(s,b,d+1))); }
+            if !filter.is_empty() { rows.extend(choice_rows(entries, &groups_of(list, group.entries.clone()), filter, grouped).into_iter().map(|(s,b,d)|(s,b,d+1))); }
             rows
         }).collect()
-    } else { choice_rows(&list.entries, filter, grouped) };
+    } else { choice_rows(&list.entries, &groups_of(list, 0..list.entries.len()), filter, grouped) };
     string_picker::popup_width(ui, rows)
 }
 
-fn source_entries(ui: &mut Ui, list: &StringReferenceList, filter: &EntryQuery<'_>, grouped: bool, popup_id: egui::Id, enabled: bool, picked: &mut Option<String>) {
+fn source_entries(ui: &mut Ui, list: &Arc<StringReferenceList>, filter: &EntryQuery<'_>, grouped: bool, popup_id: egui::Id, enabled: bool, picked: &mut Option<String>) {
     if !filter.is_empty() && !list.entries.iter().any(|entry| matches(entry, filter)) {
         ui.label("No matching String IDs.");
         return;
@@ -303,20 +345,21 @@ fn source_entries(ui: &mut Ui, list: &StringReferenceList, filter: &EntryQuery<'
         let group_id = popup_id.with(("source", index));
         if filter.is_empty() {
             string_picker::submenu(ui, group_id, caption, |ui| {
-                ui.set_width(string_picker::popup_width(ui, choice_rows(entries, &EntryQuery::new(""), grouped)));
+                let groups = groups_of(list, group.entries.clone());
+                ui.set_width(string_picker::popup_width(ui, choice_rows(entries, &groups, &EntryQuery::new(""), grouped)));
                 ui.label(RichText::new(&group.source.path).small().color(subtle_dark()));
                 ui.separator();
                 string_picker::scroll(ui, group_id.with(("choices", grouped))).show(ui, |ui| {
                     if let Some(reason) = &group.unavailable { ui.label(reason); }
                     else if entries.is_empty() { ui.label("The source string list is empty."); }
-                    else if grouped { grouped_entries(ui, entries, &EntryQuery::new(""), group_id, enabled, picked); }
+                    else if grouped { grouped_entries(ui, entries, &groups, &EntryQuery::new(""), group_id, enabled, picked); }
                     else { for entry in entries { entry_button(ui, entry, enabled, picked); } }
                 });
             });
         } else {
             string_picker::group_heading(ui, caption);
             ui.indent(group_id.with("search"), |ui| {
-                if grouped { grouped_entries(ui, entries, filter, group_id, enabled, picked); }
+                if grouped { grouped_entries(ui, entries, &groups_of(list, group.entries.clone()), filter, group_id, enabled, picked); }
                 else { for entry in entries.iter().filter(|e| matches(e, filter)) { entry_button(ui, entry, enabled, picked); } }
             });
         }
@@ -354,6 +397,7 @@ pub(super) fn draw_row(
     let popup_id = edit.widget_id(("string references", path));
     let filter_id = popup_id.with("filter");
     let was_open_id = popup_id.with("was open");
+    let width_id = popup_id.with("width");
     let grouping_id = egui::Id::unique("HUD message picker prefix grouping");
     let can_group = editor == "hud_message";
     let mut grouped = can_group
@@ -417,7 +461,19 @@ pub(super) fn draw_row(
                     refresh = true;
                     filter.clear();
                 }
-                let width = popup_width(ui, &list, &EntryQuery::new(&filter), grouped);
+                // The width measures every row's label, so it is worked out
+                // when the list, the search or the grouping changes, not
+                // every frame the popup is open.
+                let width_key = (Arc::as_ptr(&list) as usize, grouped, ui.ctx().pixels_per_point().to_bits());
+                let width = match ui.data(|data| data.get_temp::<(usize, bool, u32, String, f32)>(width_id)) {
+                    Some((list_at, cached_grouped, ppp, cached_filter, width))
+                        if !just_opened && (list_at, cached_grouped, ppp) == width_key && cached_filter == filter => width,
+                    _ => {
+                        let width = popup_width(ui, &list, &EntryQuery::new(&filter), grouped);
+                        ui.data_mut(|data| data.insert_temp(width_id, (width_key.0, width_key.1, width_key.2, filter.clone(), width)));
+                        width
+                    }
+                };
                 string_picker::search(ui, &mut filter, filter_id, just_opened, width, "Search String IDs or Text");
                 if can_group {
                     ui.baboon_checkbox(&mut grouped, "Group by Prefix");
@@ -443,12 +499,22 @@ pub(super) fn draw_row(
                     };
                     if list.groups.len() > 1 {
                         scroll.show(ui, |ui| source_entries(ui, &list, &query, grouped, popup_id, enabled, &mut picked));
+                    } else if grouped && query.is_empty() && !list.entries.is_empty() {
+                        // Every group shows, each a button high: drawn a
+                        // screenful at a time. Drawing all of H3's HUD
+                        // messages every frame made 16,000 allocations.
+                        let groups = groups_of(&list, 0..list.entries.len());
+                        scroll.show_rows(ui, BUTTON_HEIGHT, groups.len(), |ui, range| {
+                            for group in &groups[range] {
+                                group_row(ui, &list.entries, group, &query, popup_id, enabled, &mut picked);
+                            }
+                        });
                     } else if grouped {
                         scroll.show(ui, |ui| {
                             if entries.is_empty() && list.unavailable.is_none() {
                                 ui.label(empty_message);
                             } else {
-                                grouped_entries(ui, &list.entries, &query, popup_id, enabled, &mut picked);
+                                grouped_entries(ui, &list.entries, &groups_of(&list, 0..list.entries.len()), &query, popup_id, enabled, &mut picked);
                             }
                         });
                     } else {
@@ -515,6 +581,7 @@ pub(super) fn draw_row(
         } else {
             data.remove::<String>(filter_id);
             data.remove::<bool>(was_open_id);
+            data.remove::<(usize, bool, u32, String, f32)>(width_id);
         }
         if can_group {
             data.insert_temp(grouping_id, grouped);
