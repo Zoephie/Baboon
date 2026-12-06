@@ -63,12 +63,13 @@ pub(in crate::app::model_preview) fn since(before: [u64; 7]) -> [u64; 7] {
 fn a_count_is_this_threads_alone() {
     let before = snapshot();
     bump(&POSE_APPLY_CALLS);
-    std::thread::spawn(|| {
-        bump(&POSE_APPLY_CALLS);
-        bump(&FUNCTION_VALUE_EVALS);
-    })
-    .join()
-    .unwrap();
+    // A scoped thread, joined before the scope ends: not background work.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            bump(&POSE_APPLY_CALLS);
+            bump(&FUNCTION_VALUE_EVALS);
+        });
+    });
     let gained = since(before);
     assert_eq!(gained[6], 1, "the other thread's bump stays there");
     assert_eq!(gained[0], 0);
