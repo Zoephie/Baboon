@@ -1313,4 +1313,23 @@ mod tests {
         app.handle_unit_weapons_listed(stamp, &key.clone(), geometry_id, Some(ListedWeapons::Unit(Vec::new())));
         assert_eq!(listed(&app), (false, Some(0)), "its own lands");
     }
+
+    /// A model preview's texture resolve that lands after a generation bump
+    /// still clears `textures_pending`: a stale result left it set, and the
+    /// preview showed "Loading shaders…" and repainted every frame for good.
+    #[test]
+    fn a_stale_texture_resolve_clears_textures_pending() {
+        let mut app = Baboon::for_test();
+        let stamp = app.model.kit_stamp();
+        let state = app.views[app.model.kits[0].id]
+            .caches.model_previews
+            .entry("file:a.model".to_owned())
+            .or_default();
+        state.textures_pending = true;
+        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+
+        app.handle_model_textures_resolved(stamp, "file:a.model", 1, false, Vec::new());
+
+        assert!(!app.views[app.model.kits[0].id].caches.model_previews["file:a.model"].textures_pending);
+    }
 }

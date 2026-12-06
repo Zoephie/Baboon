@@ -175,3 +175,61 @@ pub(in crate::app) fn collect_hlsl_include_keys_into(
 ) {
     collect_keys_where(node, entries, &is_hlsl_include_tag, keys);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::browser::filter::tests::entry;
+
+    #[test]
+    fn folder_hlsl_include_collector_finds_nested_include_entries() {
+        let entries = vec![
+            entry("rasterizer\\hlsl\\ssao.hlsl_include", *b"hlsl"),
+            entry("rasterizer\\hlsl\\post\\tonemap.hlsl_include", *b"hlsl"),
+            entry("rasterizer\\bitmaps\\noise.bitmap", *b"bitm"),
+        ];
+        let tree = crate::core::source::build_tree(&entries);
+        let rasterizer = tree
+            .children
+            .iter()
+            .find(|node| node.label == "rasterizer")
+            .expect("rasterizer folder");
+
+        assert_eq!(
+            collect_hlsl_include_keys(rasterizer, &entries),
+            vec![
+                "rasterizer\\hlsl\\ssao.hlsl_include".to_owned(),
+                "rasterizer\\hlsl\\post\\tonemap.hlsl_include".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn folder_material_shader_collector_finds_nested_material_shader_entries() {
+        let entries = vec![
+            entry(
+                "shaders\\material_shaders\\decals\\base.material_shader",
+                *b"mats",
+            ),
+            entry(
+                "shaders\\material_shaders\\decals\\palette\\palette.material_shader",
+                *b"mats",
+            ),
+            entry("shaders\\material_shaders\\decals\\noise.bitmap", *b"bitm"),
+        ];
+        let tree = crate::core::source::build_tree(&entries);
+        let shaders = tree
+            .children
+            .iter()
+            .find(|node| node.label == "shaders")
+            .expect("shaders folder");
+
+        assert_eq!(
+            collect_material_shader_keys(shaders, &entries),
+            vec![
+                "shaders\\material_shaders\\decals\\base.material_shader".to_owned(),
+                "shaders\\material_shaders\\decals\\palette\\palette.material_shader".to_owned(),
+            ]
+        );
+    }
+}
