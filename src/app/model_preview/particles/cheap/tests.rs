@@ -811,6 +811,37 @@ fn no_more_than_200_emitters_spawn_a_frame() {
     assert_eq!(count(250), 200);
 }
 
+/// A field started for a load carries on into that load's next frame:
+/// starting again there would replay the six second pre-roll every frame.
+/// Under any load but the clock's default 0, which the other tests run
+/// under and which hid this; another load does start again.
+#[test]
+fn a_new_field_keeps_its_load_and_carries_on_the_next_frame() {
+    let one = emitter(
+        definition(library(vec![kind(0.0, 0.0, 0.0)], [0.0; 4])),
+        times(0.0, 100.0),
+    );
+    let all = vec![one];
+    let mut onsets = EffectOnsets::default();
+    let mut field = CheapField::default();
+    let mut step = |field: &mut CheapField, time: f32, load: u64| {
+        field.advance(&all, &[], |_| None, &mut onsets, SimFrame { bones: None, eye: [0.0; 3], time, load });
+    };
+    step(&mut field, 0.0, 7);
+    assert!(live(&field) > 0, "the pre-roll spawned");
+    // A mark no step writes: the ring's last slot, dead past any age a
+    // spawn gives, far beyond where one emitter's spawns reach. A field
+    // started again empties it.
+    let last = MOST_PARTICLES - 1;
+    assert!(field.cursor < last);
+    field.particles[last].age = 5.0;
+    step(&mut field, 1.0 / 60.0, 7);
+    assert_eq!(field.particles[last].age, 5.0, "the same load's next frame carried on");
+    assert_eq!(field.clock.last(), Some(1.0 / 60.0));
+    step(&mut field, 2.0 / 60.0, 8);
+    assert_eq!(field.particles[last], EMPTY, "another load started again");
+}
+
 /// Facing the velocity, a quad stretches along it by its speed; facing
 /// the screen it lies in the camera's right and up and flips v; a quad
 /// at rest facing its velocity draws nothing.
