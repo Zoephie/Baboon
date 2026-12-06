@@ -378,8 +378,10 @@ mod stage_option_tests {
         reach.categories[1].options[1].name = "ADDITIVE".to_owned();
         assert_eq!(reach.blend(&[0, 1]), Gen3Blend::Opaque, "Reach minds case");
         assert_eq!(reach.blend(&[0, 3]), Gen3Blend::AlphaBlend);
+        // Halo 3's `blend_mode_from_string` is a `strncmp` loop: it minds
+        // case too (E08a-14).
         reach.dialect = RenderMethodDialect::Halo3;
-        assert_eq!(reach.blend(&[0, 1]), Gen3Blend::Additive, "Halo 3 does not");
+        assert_eq!(reach.blend(&[0, 1]), Gen3Blend::Opaque, "Halo 3 minds case too");
 
         let mut glass = definition(false, &[]);
         glass.categories.truncate(1);
