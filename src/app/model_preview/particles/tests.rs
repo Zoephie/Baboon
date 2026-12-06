@@ -1758,7 +1758,9 @@ fn kit_a_particle_whose_model_is_missing_draws_as_quads_and_notes_why() {
     let kit = crate::app::model_preview::load::TagReader::new(&source);
     let read = kit.load(path, "particle", *b"prt3").unwrap();
     drop(kit);
-    let mut tag = Arc::try_unwrap(read).ok().expect("the particle is held only here");
+    let Ok(mut tag) = Arc::try_unwrap(read) else {
+        panic!("the particle is held only here");
+    };
     assert!(
         tag.root().read_tag_ref_path("Model").is_some_and(|model| !model.is_empty()),
         "the kit particle has a model"

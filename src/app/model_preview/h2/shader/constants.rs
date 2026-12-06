@@ -412,22 +412,22 @@ fn vertex_constants(
         let Some(row) = texture_rows.get_mut(constant.register.max(0) as usize) else {
             continue;
         };
-        if stage.takes_row_values() {
-            if let Some(channel) = constant.components.value_channel() {
-                let value = lookup(&constant.parameter).map_or(0.0, |value| {
-                    parameter_vector(value, specular_brightness)[channel]
-                });
-                row[channel] = value;
-                let animations = animations_of(pass, &constant.parameter);
-                if animations.iter().any(|animation| !animation.is_transform()) {
-                    animated_row_values.push((
-                        constant.register.max(0) as usize,
-                        channel,
-                        animations,
-                    ));
-                }
-                continue;
+        if stage.takes_row_values()
+            && let Some(channel) = constant.components.value_channel()
+        {
+            let value = lookup(&constant.parameter).map_or(0.0, |value| {
+                parameter_vector(value, specular_brightness)[channel]
+            });
+            row[channel] = value;
+            let animations = animations_of(pass, &constant.parameter);
+            if animations.iter().any(|animation| !animation.is_transform()) {
+                animated_row_values.push((
+                    constant.register.max(0) as usize,
+                    channel,
+                    animations,
+                ));
             }
+            continue;
         }
         let [x, y] = scale(&constant.parameter);
         let Some(form) = scale_row(row, constant.components, [x, y]) else {

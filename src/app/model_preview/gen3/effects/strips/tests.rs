@@ -6,7 +6,7 @@ use super::contrail::RunningContrail;
 use super::geometry::*;
 use super::*;
 use crate::app::model_preview::harness::kit::kit_source;
-use crate::app::model_preview::particles::ParticleDraw;
+use crate::app::model_preview::particles::{ParticleDraw, SimFrame};
 use crate::core::game::GameId;
 use std::sync::Arc;
 
@@ -252,7 +252,8 @@ fn a_carried_contrail_trails_its_particle_and_fades_after_it_dies() {
     let lighting = [[0.0; 4]; 10];
     let mut advance = |field: &mut Gen3StripField, place: Option<[f32; 3]>, time: f32| {
         let tracks = |_: &Arc<Gen3StripAt>| place.map(|place| (7, place)).into_iter().collect();
-        field.advance(&strips, |_| None, &mut onsets, tracks, None, time, 0);
+        let to = SimFrame { bones: None, eye: view.eye, time, load: 0 };
+        field.advance(&strips, |_| None, &mut onsets, tracks, to);
     };
     advance(&mut field, Some([0.0; 3]), 0.0);
     for step in 1..=10 {

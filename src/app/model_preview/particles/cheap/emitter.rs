@@ -327,10 +327,8 @@ impl CheapEmitterDefinition {
     fn read(
         reader: &TagReader,
         path: &str,
-        (global, libraries): (
-            Option<&Arc<CheapLibrary>>,
-            &mut HashMap<String, Option<Arc<CheapLibrary>>>,
-        ),
+        global: Option<&Arc<CheapLibrary>>,
+        libraries: &mut HashMap<String, Option<Arc<CheapLibrary>>>,
         maps: &mut HashMap<String, Option<Arc<CheapTexels>>>,
     ) -> Option<Self> {
         let tag = reader.load(path, "cheap_particle_emitter", *b"cpem").ok()?;
@@ -520,8 +518,8 @@ pub(in crate::app::model_preview) fn read_reach_cheap_emitters(
         let definition = definitions
             .entry(part.path.to_ascii_lowercase())
             .or_insert_with(|| {
-                let libraries = (global.as_ref(), &mut libraries);
-                CheapEmitterDefinition::read(reader, &part.path, libraries, &mut maps).map(Arc::new)
+                CheapEmitterDefinition::read(reader, &part.path, global.as_ref(), &mut libraries, &mut maps)
+                    .map(Arc::new)
             })
             .clone();
         let Some(definition) = definition else {

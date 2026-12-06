@@ -686,9 +686,11 @@ impl Gen3State {
             }
             // The bloom, once, after everything that lights the scene, camo
             // among it, as `c_player_view::render` builds it.
-            let source = (drawing.bloomed && camo_light && !core.held_bloom)
-                .then(|| self.camo_bloom_source(&drawing))
-                .unwrap_or(drawing.accumulation);
+            let source = if drawing.bloomed && camo_light && !core.held_bloom {
+                self.camo_bloom_source(&drawing)
+            } else {
+                drawing.accumulation
+            };
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(drawing.framebuffer));
             let bloom = if drawing.bloomed {
                 self.bloom(core, game, FrameSlot { gl, frame, slot }, drawing.framebuffer, source, drawing.size)

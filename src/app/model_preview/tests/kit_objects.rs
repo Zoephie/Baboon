@@ -880,7 +880,8 @@ fn particle_systems_make_only_what_the_shared_array_has_room_for() {
     let on = |_: u8| ([1.0; 4], [true; 4], [[1.0; 3]; 4]);
     let made = |others: usize| {
         let mut field = CeParticleSystemField::default();
-        field.advance(systems, on, None, 0.0, 10.0, 0, others);
+        let to = super::super::ce::effects::CeAdvanceTo { bones: None, ground: 0.0, time: 10.0, load: 0 };
+        field.advance(systems, on, to, others);
         field.particle_count()
     };
     let left = 10;

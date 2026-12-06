@@ -308,10 +308,12 @@ impl Gen3Game for H4Game {
                 tracers,
                 values,
                 cx.onsets,
-                cx.bones,
-                cx.view.eye,
-                frame.time,
-                frame.geometry_id,
+                SimFrame {
+                    bones: cx.bones,
+                    eye: cx.view.eye,
+                    time: frame.time,
+                    load: frame.geometry_id,
+                },
             );
         }
     }

@@ -344,7 +344,7 @@ impl PartSort {
             .and_then(|field| field.as_struct())
             .and_then(|geometry| geometry.field("per mesh node map"))
             .and_then(|field| field.as_block());
-        let has_node_maps = node_maps.as_ref().is_some_and(|maps| maps.len() > 0);
+        let has_node_maps = node_maps.as_ref().is_some_and(|maps| !maps.is_empty());
         let first_mapped = |mesh: usize| -> Option<u8> {
             let map = node_maps.as_ref()?.element(mesh)?;
             let nodes = map.field("node map")?.as_block()?;

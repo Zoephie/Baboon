@@ -71,8 +71,7 @@ impl Gen3State {
             let uploaded = &mut core.slots[slot];
             let Some(flares) = RenderCore::begin_sprites(
                 &mut core.sprite_gl,
-                &mut core.particle_gl,
-                &mut core.notes,
+                (&mut core.particle_gl, &mut core.notes),
                 uploaded,
                 core.program,
                 gen3,

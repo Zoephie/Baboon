@@ -243,7 +243,7 @@ impl H4EffectGl {
         gl: &glow::Context,
         material: &H4EffectMaterial,
         uniform: &str,
-        kind: &TextureKind,
+        kind: TextureKind,
     ) -> Option<glow::NativeTexture> {
         let key = material.id;
         if let Some(known) = self.textures.get(&key).and_then(|by_name| by_name.get(uniform)) {
@@ -254,7 +254,7 @@ impl H4EffectGl {
             .iter()
             .find(|texture| texture.uniform == uniform);
         let uploaded = texture.and_then(|texture| unsafe {
-            if *kind == TextureKind::FlatArray {
+            if kind == TextureKind::FlatArray {
                 let layers: Vec<&Image> = if texture.frames.is_empty() {
                     vec![&*texture.image]
                 } else {
@@ -373,7 +373,7 @@ impl H4EffectGl {
                         gl.bind_texture(glow::TEXTURE_2D, depth.or(placeholder))
                     }
                     _ => {
-                        let texture = self.texture(gl, material, name, kind);
+                        let texture = self.texture(gl, material, name, *kind);
                         bind_sampler(gl, *kind, texture, fallbacks);
                     }
                 }
@@ -458,14 +458,19 @@ pub(in crate::app::model_preview) fn strip_rows() -> [f32; ROWS_PER_STRIP] {
 /// states, its overall state's uniform and the members `each_member` hands
 /// over in `SetMaterialState`'s order, its strip's uniform and that
 /// strip's first row, and its instanced triangle strip.
+#[derive(Clone, Copy)]
 pub(in crate::app::model_preview) struct StateEffect<'a, const WORDS: usize> {
     pub(in crate::app::model_preview) states: EffectStates<'a, WORDS>,
     pub(in crate::app::model_preview) overall: &'a str,
-    pub(in crate::app::model_preview) each_member: &'a dyn Fn(&mut dyn FnMut(&'static str, &[f32])),
+    pub(in crate::app::model_preview) each_member: EachMember<'a>,
     pub(in crate::app::model_preview) strip: [&'a str; 2],
     pub(in crate::app::model_preview) vertices: i32,
     pub(in crate::app::model_preview) instances: i32,
 }
+
+/// Hands each member of an effect's overall state, by name, to the visitor
+/// it is given.
+pub(in crate::app::model_preview) type EachMember<'a> = &'a dyn Fn(&mut dyn FnMut(&'static str, &[f32]));
 
 /// Draw a state-strip effect through `material` into the bound light
 /// target: begin, bind its states and maps, then each of the pass's

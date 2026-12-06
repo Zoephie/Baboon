@@ -250,7 +250,7 @@ fn drawing_a_frame_twice_leaves_the_simulation_where_drawing_it_once_does() {
         for frame in 0..40 {
             let time = 10.0 + frame as f32 / 30.0;
             field.advance(effects, &plays, inputs, to(time), 0);
-            pctl.advance(systems, system_inputs, None, -1000.0, time, 0, 0);
+            pctl.advance(systems, system_inputs, to(time), 0);
             for _ in 0..draws {
                 drawn += field.quads(effects, None, &view, |_, radius| radius * size).len();
                 drawn += field.system_quads(effects, &view, |_| 0.001).len();

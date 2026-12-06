@@ -331,7 +331,17 @@ pub(in crate::app::model_preview) fn ce_groups(
         let others = ce.simulations.particles.system_particle_count();
         ce.simulations
             .pctl
-            .advance(systems, inputs, bones, ground, frame.time, frame.geometry_id, others);
+            .advance(
+                systems,
+                inputs,
+                ce::effects::CeAdvanceTo {
+                    bones,
+                    ground,
+                    time: frame.time,
+                    load: frame.geometry_id,
+                },
+                others,
+            );
         let pixel = |center: [f32; 3]| 2.0 / pixels(center, 1.0).max(0.0001);
         for quad in ce.simulations.pctl.quads(systems, view, pixel) {
             let texture = ce

@@ -1151,8 +1151,8 @@ impl Particle {
     }
 }
 
-/// The frame a particle field advances to, or a Halo 4 tracer's trail is
-/// drawn at: its object's bones, the eye (which picks a system's level of
+/// The frame a particle field, a strip field or a Halo 4 tracer's trail
+/// advances to: its object's bones, the eye (which picks a system's level of
 /// detail) and the time.
 #[derive(Clone, Copy)]
 pub(crate) struct SimFrame<'a> {

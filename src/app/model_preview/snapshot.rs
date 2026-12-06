@@ -133,11 +133,11 @@ impl SnapshotImage {
 /// `top` over `under`, both straight-alpha RGBA of one size, into `under`:
 /// what drawing `top`'s shapes over `under` and matting the two would make.
 fn over_straight(under: &mut [u8], top: &[u8]) {
-    for (under, top) in under.chunks_exact_mut(4).zip(top.chunks_exact(4)) {
+    for (under, top) in under.as_chunks_mut::<4>().0.iter_mut().zip(top.as_chunks::<4>().0) {
         match top[3] {
             0 => continue,
             255 => {
-                under.copy_from_slice(top);
+                *under = *top;
                 continue;
             }
             _ => {}

@@ -1,6 +1,7 @@
 //! Running particle systems: their types' states, emission and particles, a tick at a time.
 
 use super::super::super::{SimClock, frame_steps, resume_point};
+use super::super::effects::CeAdvanceTo;
 use super::super::ticks::{PRE_ROLL, STEP};
 use super::draw::{CePctlQuad, SeenAt, system_quads};
 use super::read::{
@@ -101,8 +102,8 @@ pub(super) struct StateList<B: Fn(usize, bool) -> [f32; 2]> {
 /// time within that state's duration. `entered` hears the transition each
 /// change leaves running, after its time is drawn.
 pub(super) fn advance_state<B: Fn(usize, bool) -> [f32; 2]>(
-    run: StateRun<'_>,
-    list: StateList<B>,
+    run: &mut StateRun<'_>,
+    list: &StateList<B>,
     random: &mut CeRandom,
     mut entered: impl FnMut(Option<usize>, &mut CeRandom),
 ) {
@@ -266,19 +267,17 @@ impl CeParticleSystemField {
             .sum()
     }
 
-    /// Step every system to `time`, a frame at a time as `game_frame` runs
+    /// Step every system to `to.time`, a frame at a time as `game_frame` runs
     /// `particle_systems_update`; `others` particles of the shared array are
     /// in effects' systems.
     pub(crate) fn advance(
         &mut self,
         systems: &[CeParticleSystemAt],
         inputs: impl Fn(u8) -> ([f32; 4], [bool; 4], [[f32; 3]; 4]),
-        bones: Option<&[[f32; 4]]>,
-        ground: f32,
-        time: f32,
-        load: u64,
+        to: CeAdvanceTo<'_>,
         others: usize,
     ) {
+        let CeAdvanceTo { bones, ground, time, load } = to;
         if self.clock.needs_reset(time, load) {
             self.random = CeRandom(0x5eed_1234);
             self.draw_random = CeRandom(0x5eed_d4a4);
@@ -501,14 +500,14 @@ fn step_types(
         }
         run.time_left -= dt;
         advance_state(
-            StateRun {
+            &mut StateRun {
                 state: &mut run.state,
                 transition: &mut run.transition,
                 forward: &mut run.forward,
                 time_left: &mut run.time_left,
                 length: &mut run.length,
             },
-            StateList {
+            &StateList {
                 count: kind.states.len(),
                 // A system on no object never goes round again.
                 looping: kind.flags.type_states_loop && attached,
@@ -734,14 +733,14 @@ fn update_particles(
         let (variables, transition_variables) =
             (&mut particle.variables, &mut particle.transition_variables);
         advance_state(
-            StateRun {
+            &mut StateRun {
                 state: &mut particle.state,
                 transition: &mut particle.transition,
                 forward: &mut particle.forward,
                 time_left: &mut particle.time_left,
                 length: &mut particle.length,
             },
-            StateList {
+            &StateList {
                 count: states.len(),
                 looping: kind.flags.particle_states_loop,
                 bounce: kind.flags.particle_states_bounce,

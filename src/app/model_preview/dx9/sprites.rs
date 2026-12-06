@@ -31,8 +31,7 @@ impl RenderCore {
             let gen3 = self.gen3_draws(frame);
             if RenderCore::begin_sprites(
                 &mut self.sprite_gl,
-                &mut self.particle_gl,
-                &mut self.notes,
+                (&mut self.particle_gl, &mut self.notes),
                 &mut self.slots[slot],
                 self.program,
                 gen3,

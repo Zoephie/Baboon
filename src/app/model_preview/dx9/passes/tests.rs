@@ -126,7 +126,9 @@ fn only_a_non_constant_function_moves() {
     // Asked again, the kept answer stands, and a clone keeps it.
     let value = ramping(Dx9AnimationKind::Value);
     assert!(value.moves() && value.moves());
-    assert_eq!(value.clone().moves.get(), Some(&true));
+    let cloned = value.clone();
+    assert_eq!(cloned.moves.get(), value.moves.get());
+    assert_eq!(cloned.moves.get(), Some(&true));
 }
 
 #[test]

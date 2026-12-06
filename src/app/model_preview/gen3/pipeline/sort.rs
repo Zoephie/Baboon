@@ -101,7 +101,8 @@ fn batch_centroid(preview: &RenderModelPreview, batch: &RenderModelPreviewBatch)
         sum = std::array::from_fn(|axis| sum[axis] + vertex.position[axis]);
         count += 1.0;
         for (node, weight) in vertex.node_indices.iter().zip(vertex.node_weights) {
-            if weight <= 0.0 || !(*node >= 0.0) {
+            // A NaN node is no node, as a negative one is.
+            if weight <= 0.0 || node.is_nan() || *node < 0.0 {
                 continue;
             }
             let node = *node as usize;

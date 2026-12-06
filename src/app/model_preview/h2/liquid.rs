@@ -201,7 +201,7 @@ pub(in crate::app::model_preview) fn read_h2_liquids(
         let (place, node) = frame(&marker);
         found.push(H2LiquidAt {
             object: owner,
-            only_under: marker.only_under.clone(),
+            only_under: marker.only_under,
             node,
             position: place.position,
             forward: place.axes[0],

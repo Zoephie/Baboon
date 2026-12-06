@@ -263,18 +263,16 @@ pub(crate) struct H4TracerField {
 }
 
 impl H4TracerField {
-    /// Run the trailing tracers up to `time`, their locations where `bones`
-    /// has them: `PulseAll`, then each one's update.
+    /// Run the trailing tracers up to `to.time`, their locations where
+    /// `to.bones` has them: `PulseAll`, then each one's update.
     pub(crate) fn advance<'v>(
         &mut self,
         tracers: &[H4TracerAt],
         values: impl Fn(u8) -> Option<&'v FunctionValues>,
         onsets: &mut EffectOnsets,
-        bones: Option<&[[f32; 4]]>,
-        eye: [f32; 3],
-        time: f32,
-        load: u64,
+        to: SimFrame<'_>,
     ) {
+        let SimFrame { bones, eye, time, load } = to;
         if self.clock.needs_reset(time, load) {
             self.running = (0..tracers.len())
                 .map(|at| RunningTracer {

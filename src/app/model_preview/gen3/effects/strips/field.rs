@@ -3,7 +3,7 @@
 use super::contrail::RunningContrail;
 use super::load::{Gen3StripAt, StripKind, StripState};
 use super::{EffectOnsets, FunctionValues, ParticleCorner, attached, dot, minus};
-use crate::app::model_preview::particles::ParticleDraw;
+use crate::app::model_preview::particles::{ParticleDraw, SimFrame};
 use crate::app::model_preview::common::clock::SimClock;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -19,17 +19,17 @@ pub(crate) struct Gen3StripField {
 }
 
 impl Gen3StripField {
-    /// Run contrails up to `time`, with their locations where `bones` has them.
+    /// Run contrails up to `to.time`, with their locations where `to.bones`
+    /// has them; no strip reads the eye.
     pub(crate) fn advance<'v>(
         &mut self,
         strips: &[Arc<Gen3StripAt>],
         values: impl Fn(u8) -> Option<&'v FunctionValues>,
         onsets: &mut EffectOnsets,
         tracks: impl Fn(&Arc<Gen3StripAt>) -> Vec<(u64, [f32; 3])>,
-        bones: Option<&[[f32; 4]]>,
-        time: f32,
-        load: u64,
+        to: SimFrame<'_>,
     ) {
+        let SimFrame { bones, time, load, .. } = to;
         if self.clock.needs_reset(time, load) {
             self.running = (0..strips.len())
                 .map(|at| RunningContrail {

@@ -723,7 +723,7 @@ impl CeGlowField {
             // update, draws them unplaced, and places them on the next; here
             // they are placed at once.
             if !running.initialized && count > 1 {
-                running.initialize(glow, &markers, MOST_GLOW_PARTICLES.saturating_sub(used));
+                running.initialize(glow, markers, MOST_GLOW_PARTICLES.saturating_sub(used));
             }
             let mut velocity = 0.0;
             let mut rotation = 0.0;
@@ -738,7 +738,7 @@ impl CeGlowField {
                     running.move_normal(
                         glow,
                         outputs,
-                        &markers,
+                        markers,
                         particle,
                         seconds * velocity,
                         rotation,
@@ -778,7 +778,7 @@ impl CeGlowField {
                 let period = (TICKS_PER_SECOND / glow.generation).max(1.0);
                 while running.accumulated_ticks as f32 > period {
                     if used + running.particles.len() < MOST_GLOW_PARTICLES {
-                        let particle = running.trailing_particle(glow, &markers);
+                        let particle = running.trailing_particle(glow, markers);
                         running.particles.push(particle);
                     }
                     running.accumulated_ticks -= period as i32;

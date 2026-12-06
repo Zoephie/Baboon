@@ -342,7 +342,7 @@ pub(in crate::app::model_preview) fn read_particles(
                             parts,
                             (&place, node, marker),
                             owner,
-                            (Arc::clone(&times), at),
+                            (Arc::clone(times), at),
                             location_seed,
                         )
                     });

@@ -31,14 +31,14 @@ fn a_state_runs_into_its_transition_then_the_next_state() {
     let mut step = |owed: f32, heard: &mut Vec<Option<usize>>| {
         time_left -= owed;
         advance_state(
-            StateRun {
+            &mut StateRun {
                 state: &mut state,
                 transition: &mut transition,
                 forward: &mut forward,
                 time_left: &mut time_left,
                 length: &mut length,
             },
-            StateList {
+            &StateList {
                 count: 2,
                 looping: false,
                 bounce: false,
