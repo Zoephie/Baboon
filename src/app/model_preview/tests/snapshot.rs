@@ -338,7 +338,7 @@ fn the_snapshot_has_the_helpers_shown_over_the_frame() {
     options.time = 1.5;
     let ShotFrame { frame, .. } = shot_frame(&source, &shot("objects\\characters\\masterchief\\masterchief", "biped", true), &options);
     let ctx = eframe::egui::Context::default();
-    let _ = ctx.run_ui(Default::default(), |_| {});
+    let _ = crate::app::run_ui_test(&ctx, Default::default(), |_| {});
     let corner = eframe::egui::Rect::from_min_size(eframe::egui::pos2(10.0, 10.0), eframe::egui::vec2(40.0, 30.0));
     let shape = eframe::egui::Shape::rect_filled(corner, 0.0, eframe::egui::Color32::from_rgb(255, 128, 0));
     let helpers = ctx.tessellate(
@@ -385,7 +385,7 @@ fn a_tiled_snapshot_puts_the_helpers_where_an_untiled_one_does() {
     options.time = 1.5;
     let ShotFrame { frame, .. } = shot_frame(&source, &shot("objects\\characters\\masterchief\\masterchief", "biped", true), &options);
     let ctx = eframe::egui::Context::default();
-    let _ = ctx.run_ui(Default::default(), |_| {});
+    let _ = crate::app::run_ui_test(&ctx, Default::default(), |_| {});
     let corner = eframe::egui::Rect::from_min_size(eframe::egui::pos2(10.0, 10.0), eframe::egui::vec2(40.0, 30.0));
     let shape = eframe::egui::Shape::rect_filled(corner, 0.0, eframe::egui::Color32::from_rgb(255, 128, 0));
     let helpers = ctx.tessellate(vec![eframe::egui::epaint::ClippedShape::new(eframe::egui::Rect::EVERYTHING, shape)], 2.0);

@@ -258,7 +258,10 @@ mod gl_tests {
         PICTURE_FORMAT.with(|held| held.set(glow::RGBA16F));
         let float = picture_and_behind_formats(&gl);
         PICTURE_FORMAT.with(|held| held.set(glow::SRGB8_ALPHA8));
-        let rgba16f = glow::RGBA16F as i32;
-        assert_eq!(float, (rgba16f, rgba16f));
+        // The disagreeing case: asked for float, the query reports float. A
+        // driver may hand back a wider float than it was asked for (CI's
+        // macOS GPU gives RGBA32F), which is still not the sRGB target.
+        let is_float = |format: i32| format == glow::RGBA16F as i32 || format == glow::RGBA32F as i32;
+        assert!(is_float(float.0) && is_float(float.1), "{float:?}");
     }
 }

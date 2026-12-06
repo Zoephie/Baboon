@@ -783,7 +783,7 @@ mod tests {
             let ctx = egui::Context::default();
             ctx.set_pixels_per_point(scale);
             let mut size = [0, 0];
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
                 let image = tag_icon_image(ui.ctx(), DEFAULT_ICON, 16.0);
                 let egui::ImageSource::Texture(texture) = image.source(ui.ctx()) else {
                     panic!("drawn from the icon cache");

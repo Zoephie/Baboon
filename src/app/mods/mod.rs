@@ -311,6 +311,7 @@ mod tests {
         let mut app = Baboon::for_test();
         let folder = crate::core::test_kits::unique_temp_dir("export-in-flight");
         let flight = export_in_flight(&mut app, &folder.join("first_P.utoc"), 7);
+        let kit = flight.kit;
         app.mods.mod_export_in_flight = Some(flight);
         let included = HashSet::from(["anything".to_owned()]);
         let started = app.write_reviewed_mod(
@@ -322,6 +323,9 @@ mod tests {
         assert!(!started);
         assert_eq!(app.model.status, "An Export Mod is already being written");
         assert_eq!(app.mods.mod_export_in_flight.as_ref().map(|flight| flight.request), Some(7));
+        // The first export's answer lets go of its lease, as a real build's does.
+        app.handle_mod_export_built(kit, 7, Err("finished elsewhere".to_owned()), &egui::Context::default());
+        assert!(app.mods.container_write_leases.is_empty());
         let _ = std::fs::remove_dir_all(&folder);
     }
 

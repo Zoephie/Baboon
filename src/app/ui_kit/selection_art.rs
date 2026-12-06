@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn selection_art_paints_from_the_icon_cache() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
             for dark in [false, true] {
                 for hovered in [false, true] {
                     for state in [

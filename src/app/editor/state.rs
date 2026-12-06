@@ -1876,7 +1876,7 @@ mod tests {
         // `scrolled`, so its rows start that far above the view's top.
         let skipped = |rows: &mut RowHeights, keep: bool, scrolled: f32| -> (bool, bool) {
             let mut answer = (false, false);
-            let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
                 rows.begin(basis, true);
                 if keep {
                     rows.keep_drawn_rows();

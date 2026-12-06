@@ -255,7 +255,7 @@ mod tests {
         let ctx = egui::Context::default();
         icon_texture(&ctx, key(Color32::WHITE, 16), close_svg);
         for _ in 0..=UNUSED_PASSES {
-            let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |_| {});
         }
         icon_texture(&ctx, key(Color32::BLACK, 16), close_svg);
         let keys: Vec<IconKey> = cached(&ctx).into_iter().map(|(key, _)| key).collect();
