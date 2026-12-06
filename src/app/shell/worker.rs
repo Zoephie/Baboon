@@ -61,6 +61,11 @@ pub(in crate::app) struct ContainerRenameResult {
     /// not locked while the write runs, so the document is marked saved only
     /// if it still has this stamp.
     pub(in crate::app) carried_stamp: Option<crate::core::document::ContentStamp>,
+    /// The tag's bytes for the Export Mod stash, serialized on the worker,
+    /// with the stamp of the document version they came from: the carried
+    /// edits, or the open document when it had none. Taken by the finish
+    /// when the document still has that stamp.
+    pub(in crate::app) stash: Option<(crate::core::document::ContentStamp, Vec<u8>)>,
 }
 
 /// How a container rename ended. Both sides are boxed: each is hundreds of bytes,
@@ -502,6 +507,20 @@ pub(in crate::app) enum WorkerMessage {
         /// can be offered again. `None` whenever the undo ran to an answer.
         unapplied: Option<LastPoke>,
     },
+    /// A loose save written on a worker (Ctrl+S), routed to its kit.
+    LooseSaveFinished {
+        kit: KitId,
+        key: String,
+        save: Box<crate::app::documents::saving::LooseSave>,
+        result: Result<crate::app::documents::saving::LooseWritten, String>,
+    },
+    /// An autosave serialized, hashed and (if anything moved) written on a
+    /// worker; see `Baboon::handle_campaign_project_captured`.
+    CampaignProjectCaptured {
+        revision: u64,
+        path: PathBuf,
+        captured: Box<crate::app::mods::project::CapturedAutosave>,
+    },
     CampaignProjectSaved {
         revision: u64,
         path: PathBuf,
@@ -648,6 +667,15 @@ pub(in crate::app) enum WorkerMessage {
         total: usize,
     },
     /// Exact closed-document occurrences from an all-tag Find scan.
+    /// The worker half of a Find run over open documents, by the run's
+    /// hand-off id and results key.
+    FindRunFinished {
+        kit: KitId,
+        id: u64,
+        key: crate::app::search::FindResultsKey,
+        occurrences: Vec<FindOccurrence>,
+        capped: bool,
+    },
     FindAllFinished {
         stamp: KitStamp,
         request_id: u64,

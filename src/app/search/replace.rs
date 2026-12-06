@@ -382,8 +382,9 @@ impl Baboon {
         if strings { true } else { self.publish_find_snapshot(ctx); false }
     }
 
-    fn parse_replace_tag(&self, index: usize, key: &str, bytes: &[u8]) -> Result<TagFile, String> {
-        self.reparse_snapshot(index, key, bytes).map_err(|error| error.to_string())
+    /// The tag one document's part of a Replace All link restores.
+    fn replace_step_tag(&self, index: usize, key: &str, state: &crate::core::document::journal::StepState) -> Result<Arc<TagFile>, String> {
+        self.restore_step(index, key, state).map_err(|error| error.to_string())
     }
 
     pub(in crate::app) fn replace_find_matches(&mut self, all: bool, ctx: &egui::Context) {
@@ -901,7 +902,6 @@ impl Baboon {
             let stack = crate::app::documents::undo::linked_stack(&doc.journal, redo);
             if self.model.editing_kit_is_read_only(index)
                 || stack.last().is_none_or(|snapshot| snapshot.id != *expected)
-                || doc.tag().check_writable().is_err()
                 || self.views[*kit]
                     .edit_buffers
                     .has_changed_prefix_except(&format!("{key}|"), |key, text|
@@ -910,7 +910,7 @@ impl Baboon {
                 self.model.warning("Finish current edits and step newer history in the affected tags before undoing or redoing Replace All.");
                 return true;
             }
-            match self.parse_replace_tag(index, key, &stack.last().unwrap().bytes) {
+            match self.replace_step_tag(index, key, &stack.last().unwrap().state) {
                 Ok(tag) => restored.push((index, tag)),
                 Err(error) => {
                     self.model.error(format!("Could not restore Replace All: {error}"));
@@ -1536,7 +1536,7 @@ mod tests {
         app.run_replace_find(&ctx);
         assert!(!app.search.find.occurrences.is_empty());
         let bytes = app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap();
-        let reloaded = app.parse_replace_tag(0, &key, &bytes).unwrap();
+        let reloaded = app.reparse_snapshot(0, &key, &bytes).unwrap();
         app.model.kits[0].parsed_tags.insert(key, TagDocument::clean(reloaded));
         app.refresh_find(&ctx);
         assert!(app.search.find.occurrences.is_empty());
@@ -1796,10 +1796,15 @@ mod tests {
         app.run_replace_find(&ctx);
         assert!(app.search.find.replace_run.is_none(), "nothing captured in the press's frame");
         assert!(app.search.find.busy(), "the search goes on over the next frames");
+        // The walk outgrew its first slice, so the rest runs on a worker
+        // whose answer arrives through the worker channel.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut frames = 0;
         while app.search.find.replace_pending.is_some() {
             frames += 1;
-            assert!(frames < 5_000, "the search moves forward");
+            assert!(std::time::Instant::now() < deadline, "the search moves forward");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.process_worker_messages(&ctx);
             app.refresh_find(&ctx);
         }
 

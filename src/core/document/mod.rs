@@ -13,7 +13,7 @@ use std::sync::Arc;
 use blam_tags::TagFile;
 
 use disk::DiskStamp;
-use journal::EditJournal;
+use journal::{EditJournal, StepState};
 
 /// Whether a document diverges from its last save, and how many times it has
 /// been changed.
@@ -67,7 +67,7 @@ pub(crate) struct LayoutStamp {
     pub(crate) revision: u64,
 }
 
-/// Parsed tag plus its unsaved-state and byte-snapshot edit history.
+/// Parsed tag plus its unsaved-state and its edit history of tag versions.
 /// `dirty` reflects divergence from the last successful save, while journal
 /// entries may still exist after saving to support later undo operations.
 pub(crate) struct TagDocument {
@@ -192,22 +192,36 @@ impl TagDocument {
         self.tag = Arc::new(tag);
     }
 
+    /// [`Self::replace`] with a version already shared: an undo or redo
+    /// step swapped back in, kept as the journal held it.
+    pub(crate) fn replace_shared(&mut self, tag: Arc<TagFile>) {
+        self.tag = tag;
+    }
+
     /// Open (or join) an undo step for an edit about to land, from the tag
-    /// as it stands; see [`EditJournal::begin_edit`].
+    /// as it stands (shared, not copied: the edit's own `make_mut` copies
+    /// it); see [`EditJournal::begin_edit`]. Always records for a tag.
     pub(crate) fn journal_begin_edit(&mut self, label: &str) -> bool {
-        self.journal.begin_edit(&*self.tag, label)
+        self.journal.begin_edit(&self.tag, label)
     }
 
     /// Step the journal back, recording the tag as it stands for redo; see
-    /// [`EditJournal::undo`]. The caller restores the returned bytes.
-    pub(crate) fn journal_undo(&mut self) -> Option<(Arc<Vec<u8>>, String)> {
-        self.journal.undo(&*self.tag)
+    /// [`EditJournal::undo`]. The caller restores the returned state.
+    pub(crate) fn journal_undo(&mut self) -> Option<(StepState, String)> {
+        self.journal.undo(&self.tag)
     }
 
     /// Step the journal forward, recording the tag as it stands for undo;
-    /// see [`EditJournal::redo`]. The caller restores the returned bytes.
-    pub(crate) fn journal_redo(&mut self) -> Option<(Arc<Vec<u8>>, String)> {
-        self.journal.redo(&*self.tag)
+    /// see [`EditJournal::redo`]. The caller restores the returned state.
+    pub(crate) fn journal_redo(&mut self) -> Option<(StepState, String)> {
+        self.journal.redo(&self.tag)
+    }
+
+    /// Record the tag as it stood before an edit already made in place, as
+    /// an undo step of its own; see [`EditJournal::record_step`]. `before`
+    /// is what [`Self::share`] gave before the edit.
+    pub(crate) fn journal_record_step(&mut self, before: Arc<TagFile>, label: &str) {
+        self.journal.record_step(StepState::Tag(before), label);
     }
 
     /// Changes whenever this document's contents may have: any edit, undo or

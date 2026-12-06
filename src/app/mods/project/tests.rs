@@ -1777,6 +1777,45 @@ fn autosave_writes_only_when_due_and_changed() {
     assert!(app.model.kits[0].project.active.is_none());
 }
 
+/// An autosave with an edit to serialize does that on a worker, the
+/// project taking the overlay once it lands; a document reloaded (discarded)
+/// while the worker ran does not get those bytes back.
+#[test]
+fn an_autosave_serializes_on_a_worker_and_a_discard_meanwhile_wins() {
+    let _session = session_file_lock();
+    let kit = CeKit::new("project-autosave-worker");
+    let mut app = kit.app(&["objects/rock"]);
+    let ctx = egui::Context::default();
+    autosave_at(&mut app, &ctx, 10.0);
+    autosave_at(&mut app, &ctx, 11.0);
+    pump_until(&mut app, "the first autosave", |app| project(app).save_in_flight.is_none());
+    let rock = kit.identity("objects/rock");
+
+    edit_field(&mut app, &key("objects/rock"), FRICTION, "0.75");
+    autosave_at(&mut app, &ctx, 12.0);
+    assert!(project(&app).save_in_flight.is_some(), "written on a worker");
+    assert!(!project(&app).overlays.contains_key(&rock), "the overlay is made there too");
+    pump_until(&mut app, "the autosave", |app| project(app).save_in_flight.is_none());
+    assert_eq!(friction_in(&project(&app).overlays[&rock].bytes), Some(0.75));
+    assert!(project(&app).captured_revisions.contains_key(&key("objects/rock")));
+    assert_eq!(
+        friction_in(&load_campaign_project(&kit.recovery()).unwrap().overlays[&rock].bytes),
+        Some(0.75)
+    );
+
+    edit_field(&mut app, &key("objects/rock"), FRICTION, "1");
+    autosave_at(&mut app, &ctx, 13.0);
+    assert!(project(&app).save_in_flight.is_some());
+    let tag = TagFile::new(definition("haloce_evolved", GROUP)).unwrap();
+    app.model.kits[0].parsed_tags.insert(key("objects/rock"), TagDocument::clean(tag));
+    pump_until(&mut app, "the second autosave", |app| project(app).save_in_flight.is_none());
+    assert_eq!(
+        friction_in(&project(&app).overlays[&rock].bytes),
+        Some(0.75),
+        "the edit made for a document that no longer holds it is not put back"
+    );
+}
+
 /// A recovery file that cannot be written is tried again less and less
 /// often, not captured and rewritten every 0.75 s; a write that succeeds
 /// brings back the usual interval.

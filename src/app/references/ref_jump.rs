@@ -221,7 +221,7 @@ impl Baboon {
                 ctx,
                 move || {
                     let target = query_target;
-                    let result = read_entry(&source_kind, &entry)
+                    let result = crate::core::source::read_entry_shared(&source_kind, &entry)
                         .map(|tag| ref_occurrences_in(&tag, target.0, &normalized))
                         .map_err(|error| format!("{error:#}"));
                     WorkerMessage::RefJumpOccurrences {

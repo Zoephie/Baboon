@@ -413,7 +413,7 @@ fn group_grabber_moves_or_copies_three_whole_groups_and_excludes_partial_rows() 
                 }).collect(),..Default::default()
             },"Drag selected groups", None);
             let (snapshot,_)=doc.journal_undo().unwrap();
-            assert_eq!(snapshot.as_slice(),original.as_slice());
+            assert_eq!(snapshot.test_bytes().as_slice(),original.as_slice());
             assert!(!doc.journal.can_undo(),"moving or copying several groups is one undo step");
         }
     }
@@ -438,8 +438,8 @@ fn undo_and_redo_of_group_moves_clear_selection_without_resetting_view_options()
     for redo in [false,true] {
         if redo {set_selection(&panel,&[0,1,2,3,5,6]);}
         let (snapshot,_)=if redo {doc.journal_redo()}else{doc.journal_undo()}.unwrap();
-        doc.replace(TagFile::read_from_bytes(&snapshot).unwrap());
-        panel.tag=TagFile::read_from_bytes(&snapshot).unwrap();
+        doc.replace(snapshot.test_tag());
+        panel.tag=snapshot.test_tag();
         panel.content_revision+=1;
         bump_history_epoch(&panel.ctx,original_doc);
         let frame=panel.frame(vec![]);
@@ -530,7 +530,7 @@ fn inline_group_rename_commits_all_members_as_one_undo_and_preserves_disclosure(
     assert_eq!(list.entries[1].id.as_deref(),Some("plain"));
     assert_eq!(list.entries[0].texts[0].as_deref(),Some("Message text"));
     let (snapshot,_)=doc.journal_undo().unwrap();
-    assert_eq!(snapshot.as_slice(),original.as_slice());
+    assert_eq!(snapshot.test_bytes().as_slice(),original.as_slice());
     assert!(!doc.journal.can_undo());
     panel.tag=doc.tag().clone();
     let cache_id=panel_cache_id();
@@ -1059,7 +1059,7 @@ fn dragging_into_another_group_replaces_prefix_reveals_destination_and_is_one_un
                 assert_eq!(list.entries.len(),if copy {5}else{4});
                 assert_eq!(list.entries.iter().any(|entry|entry.id.as_deref()==Some("A_pickup")),copy);
                 let (snapshot,_)=doc.journal_undo().unwrap();
-                assert_eq!(snapshot.as_slice(),original.as_slice());
+                assert_eq!(snapshot.test_bytes().as_slice(),original.as_slice());
                 assert!(!doc.journal.can_undo());
             }
         }
@@ -1117,7 +1117,7 @@ fn control_drag_copies_rows_or_groups_at_the_drop_boundary_with_all_languages() 
                 },"Duplicate strings by dragging", None);
                 assert_eq!(strings::read_string_list(doc.tag()).unwrap().entries.len(),if whole_group {7}else{6});
                 let (snapshot,_)=doc.journal_undo().unwrap();
-                assert_eq!(snapshot.as_slice(),original.as_slice());
+                assert_eq!(snapshot.test_bytes().as_slice(),original.as_slice());
                 assert!(!doc.journal.can_undo(),"a copied range must be one undo step");
             }
         }
@@ -1211,7 +1211,7 @@ fn mixed_group_row_drag_includes_collapsed_selection_and_preserves_destination_i
                 assert!(display::prefix_for(&list,5).is_none(),"a lone remaining member becomes ungrouped");
             }
             let (snapshot,_)=doc.journal_undo().unwrap();
-            assert_eq!(snapshot.as_slice(),original.as_slice());
+            assert_eq!(snapshot.test_bytes().as_slice(),original.as_slice());
             assert!(!doc.journal.can_undo(),"a multi-group drag is one undo step");
           }
         }
@@ -1439,7 +1439,7 @@ fn dragging_an_interleaved_group_compacts_only_its_members_in_one_operation() {
             assert_eq!(reordered.entries.iter().map(|entry|entry.texts[1].clone().unwrap()).collect::<Vec<_>>(),
                 vec!["Japanese 1","Japanese 3","Japanese 4","Japanese 0","Japanese 2"]);
             let (snapshot,_) = doc.journal_undo().expect("one group move has an undo step");
-            assert_eq!(snapshot.as_slice(),original.as_slice());
+            assert_eq!(snapshot.test_bytes().as_slice(),original.as_slice());
             assert!(!doc.journal.can_undo(),"the group move must be one atomic operation");
             panel.tag = doc.tag().clone();
             let cache_id = panel_cache_id();

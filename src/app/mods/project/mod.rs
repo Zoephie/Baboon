@@ -859,6 +859,8 @@ mod open_save;
 mod overlays;
 
 use background::*;
+pub(in crate::app) use autosave::CapturedAutosave;
+use capture::{EncodedOverlay, FinishedCapture, ProjectCapture};
 pub(in crate::app) use file::*;
 pub(in crate::app) use identity::*;
 pub(in crate::app) use model::*;

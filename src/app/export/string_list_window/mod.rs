@@ -364,7 +364,7 @@ mod tests {
         assert_eq!(list.entries[0].texts[0].as_deref(), Some("Unsaved text"));
         assert_eq!(list.entries[0].texts[1].as_deref(), Some("Edited translation"));
         assert_eq!(fs::read(&disk_path).unwrap(), disk_before, "import never saves the tag behind the user's back");
-        assert_eq!(*doc.journal_undo().unwrap().0, before);
+        assert_eq!(doc.journal_undo().unwrap().0.test_bytes(), before);
         fs::remove_dir_all(directory).unwrap();
         // Opening options requires no native picker and preserves the selected language.
         crate::app::search::publish_string_find_context(&ctx, &key, crate::app::search::StringFindContext {
@@ -501,7 +501,7 @@ mod tests {
         let list = strings::read_string_list(doc.tag()).unwrap();
         assert_eq!(list.entries[0].id.as_deref(), Some("new_id"));
         assert_eq!(list.entries[1].texts[1].as_deref(), Some("日本語"));
-        assert_eq!(*doc.journal_undo().unwrap().0, before);
+        assert_eq!(doc.journal_undo().unwrap().0.test_bytes(), before);
         assert!(!doc.journal.can_undo());
         assert_eq!(fs::read(kit.path("ui\\messages.multilingual_unicode_string_list")).unwrap(), disk_before);
         fs::remove_file(path).unwrap();

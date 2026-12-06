@@ -48,6 +48,9 @@ impl Baboon {
                     processed,
                     total,
                 } => self.handle_find_all_progress(stamp, request_id, processed, total),
+                WorkerMessage::FindRunFinished { kit, id, key, occurrences, capped } => {
+                    self.handle_find_run_finished(kit, id, &key, occurrences, capped)
+                }
                 WorkerMessage::FindAllFinished {
                     stamp,
                     request_id,
@@ -229,6 +232,13 @@ impl Baboon {
                 WorkerMessage::PokeUndoFinished { result, unapplied } => {
                     self.handle_poke_undo(result, unapplied);
                     false
+                }
+                WorkerMessage::LooseSaveFinished { kit, key, save, result } => {
+                    self.handle_loose_save_finished(kit, &key, *save, result);
+                    false
+                }
+                WorkerMessage::CampaignProjectCaptured { revision, path, captured } => {
+                    self.handle_campaign_project_captured(revision, &path, *captured)
                 }
                 WorkerMessage::CampaignProjectSaved {
                     revision,

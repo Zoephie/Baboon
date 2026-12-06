@@ -1369,7 +1369,7 @@ mod tests {
     /// and one idle (an empty batch), in the order given. Returns how many
     /// undo steps the drag took.
     fn drag_steps_with_two_panes(idle_first: bool) -> usize {
-        let tag = blam_tags::TagFile::new("definitions/halo2_mcc/model.json").unwrap();
+        let tag = std::sync::Arc::new(blam_tags::TagFile::new("definitions/halo2_mcc/model.json").unwrap());
         let mut journal = crate::core::document::journal::EditJournal::default();
         let mut window = PaneUndoWindow::default();
         // What `apply_deferred_ops` does with each batch it is given.
@@ -1403,7 +1403,7 @@ mod tests {
 
     #[test]
     fn a_pass_with_no_edits_from_any_pane_still_ends_the_undo_step() {
-        let tag = blam_tags::TagFile::new("definitions/halo2_mcc/model.json").unwrap();
+        let tag = std::sync::Arc::new(blam_tags::TagFile::new("definitions/halo2_mcc/model.json").unwrap());
         let mut journal = crate::core::document::journal::EditJournal::default();
         let mut window = PaneUndoWindow::default();
         assert!(!window.before_batch(&mut journal, 1, false));

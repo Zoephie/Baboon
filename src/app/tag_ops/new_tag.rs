@@ -541,12 +541,17 @@ impl Baboon {
         &mut self,
         path: &Path,
     ) -> Result<Option<TagEntry>, String> {
-        let Some(source) = self.source_mut() else {
+        self.register_saved_copy_in_kit(self.model.active, path)
+    }
+
+    /// [`Self::register_saved_copy_if_in_loaded_folder`] for kit `kit`.
+    pub(in crate::app) fn register_saved_copy_in_kit(&mut self, kit: usize, path: &Path) -> Result<Option<TagEntry>, String> {
+        let Some(source) = self.model.kits[kit].source.as_mut() else {
             return Ok(None);
         };
         let registered = register_saved_copy_in_loaded_source(source, path)?;
         if registered.is_some() {
-            self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
+            self.model.kits[kit].generation = self.model.kits[kit].generation.wrapping_add(1);
         }
         Ok(registered)
     }

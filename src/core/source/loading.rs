@@ -1028,7 +1028,19 @@ pub fn read_entry_stamped(source: &TagSource, entry: &TagEntry) -> Result<(TagFi
 
 /// Reads an entry using the storage and parsing rules of its owning source.
 /// Mismatched source/location pairs are rejected rather than guessed.
+///
+/// The caller's own tag, to change as it likes: a loose tag open in the
+/// editor is the document copied. A reader that only looks asks
+/// [`read_entry_shared`] instead.
 pub fn read_entry(source: &TagSource, entry: &TagEntry) -> Result<TagFile> {
+    read_entry_shared(source, entry).map(Arc::unwrap_or_clone)
+}
+
+/// [`read_entry`] for a reader that only looks: a loose tag open in the
+/// editor comes back as the document's own version, shared rather than
+/// copied (a whole copy of a large tag was hundreds of milliseconds). Drop
+/// it once read, so the document's next edit does not pay for a copy.
+pub fn read_entry_shared(source: &TagSource, entry: &TagEntry) -> Result<Arc<TagFile>> {
     match (&entry.location, source) {
         (
             TagEntryLocation::LooseFile(path),
@@ -1039,13 +1051,13 @@ pub fn read_entry(source: &TagSource, entry: &TagEntry) -> Result<TagFile> {
             },
         ) => read_loose_tag(path, entry, *game, definitions_root)
             .with_context(|| format!("failed to load {}", path.display())),
-        (TagEntryLocation::LooseFile(path), _) => {
-            read_non_classic_tag(path).with_context(|| format!("failed to load {}", path.display()))
-        }
+        (TagEntryLocation::LooseFile(path), _) => read_non_classic_tag(path)
+            .map(Arc::new)
+            .with_context(|| format!("failed to load {}", path.display())),
         (
             TagEntryLocation::Monolithic { name, group_tag },
             TagSource::MonolithicCache { cache, .. },
-        ) => cache.read_tag_by_name(*group_tag, name).with_context(|| {
+        ) => cache.read_tag_by_name(*group_tag, name).map(Arc::new).with_context(|| {
             format!(
                 "failed to load {} from monolithic cache",
                 entry.display_path
@@ -1065,6 +1077,7 @@ pub fn read_entry(source: &TagSource, entry: &TagEntry) -> Result<TagFile> {
                 .get(*container)
                 .context("container index out of range")?
                 .read_tag(rel_path, &entry.display_path)
+                .map(Arc::new)
         }
         (TagEntryLocation::Container { .. }, _) => {
             anyhow::bail!("container entry selected outside a container source")
@@ -1160,13 +1173,11 @@ fn read_loose_tag(
     entry: &TagEntry,
     game: Option<GameId>,
     definitions_root: &Path,
-) -> Result<TagFile> {
-    // Work drawing from open tags reads the document instead: a copy of it,
-    // as this read hands out its own tag (a reader that can share it asks
-    // `reads::note_read` itself).
+) -> Result<Arc<TagFile>> {
+    // Work drawing from open tags reads the document instead, shared.
     match super::reads::note_read(path) {
-        Some(open) => Ok(TagFile::clone(&open)),
-        None => parse_loose_tag(&std::fs::read(path)?, entry, game, definitions_root),
+        Some(open) => Ok(open),
+        None => parse_loose_tag(&std::fs::read(path)?, entry, game, definitions_root).map(Arc::new),
     }
 }
 

@@ -117,8 +117,24 @@ impl Baboon {
             return;
         }
         if due {
+            let Some(capture) = self.gather_campaign_project(kit, now) else {
+                return;
+            };
+            // Something to serialize (an edited tag, a new undo step): that
+            // and the hashing, the fingerprint and the write go to a worker,
+            // with the same results. A capture with nothing to make finishes
+            // here, as cheap as comparing fingerprints.
+            if capture.needs_encoding() {
+                self.capture_campaign_project_in_background(kit, capture, now, ctx);
+                if let Some(project) = self.model.kits[kit].project.active.as_ref() {
+                    let wait = (project.next_autosave_at - now).max(0.0);
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                }
+                return;
+            }
             let mut failures = Vec::new();
-            let captured = self.capture_campaign_project_past_failures(kit, now, &mut failures);
+            let captured: Result<Option<CampaignProjectSnapshot>, String> =
+                Ok(Some(self.finish_campaign_capture_here(kit, capture, &mut failures)));
             if !failures.is_empty() {
                 // The rest of the project is still stashed; this says which
                 // tag's latest edits are not.
@@ -188,6 +204,150 @@ impl Baboon {
         }
     }
 
+    /// Autosave a capture that has documents or steps to serialize: the
+    /// project takes the overlays it carries now (a shipped tag undone back
+    /// to the original drops its own), and a worker serializes and hashes
+    /// the rest, compares the fingerprint with the last write's and writes
+    /// the recovery file if it moved, all as the UI thread did. The save is
+    /// in flight from here: a checkpoint meanwhile takes it, and this answer
+    /// is then dropped whole (see [`Self::handle_campaign_project_captured`]).
+    fn capture_campaign_project_in_background(
+        &mut self,
+        kit: usize,
+        capture: ProjectCapture,
+        now: f64,
+        ctx: &egui::Context,
+    ) {
+        let Some(project) = self.model.kits[kit].project.active.as_mut() else {
+            return;
+        };
+        project.overlays.clone_from(&capture.overlays);
+        project.captured_revisions.clone_from(&capture.now_captured);
+        project.revision = project.revision.wrapping_add(1);
+        let revision = project.revision;
+        let path = project.recovery_path.clone();
+        let write_lock = project.write_lock.clone();
+        let latest_write_revision = project.latest_write_revision.clone();
+        latest_write_revision.store(revision, Ordering::SeqCst);
+        project.save_in_flight = Some(revision);
+        project.pending_digests = None;
+        project.next_autosave_at = now + autosave_delay(project.failed_writes);
+        let on_disk = project.saved_digests.clone();
+        let last_fingerprint = project.last_saved_fingerprint.clone();
+        let panic_path = path.clone();
+        spawn_worker(
+            &self.tx,
+            ctx,
+            move || {
+                let FinishedCapture { snapshot, encoded, failures } = capture.finish();
+                let encoded = encoded
+                    .into_iter()
+                    .filter_map(|encoded| {
+                        let overlay = snapshot.overlays.get(&encoded.identity)?.clone();
+                        Some((encoded, overlay))
+                    })
+                    .collect();
+                let fingerprint = snapshot.fingerprint();
+                let outcome = if fingerprint == last_fingerprint && path.is_file() {
+                    AutosaveOutcome::Unchanged
+                } else {
+                    let digests = snapshot.digests();
+                    let result = {
+                        let _guard = lock_campaign_project_writer(&write_lock);
+                        if latest_write_revision.load(Ordering::SeqCst) != revision {
+                            Ok(())
+                        } else {
+                            save_campaign_project(&path, &snapshot, on_disk.as_ref(), ProjectScope::Session)
+                        }
+                    };
+                    AutosaveOutcome::Written { fingerprint, digests, result }
+                };
+                // The journals' steps and the documents go here, before the
+                // answer waits in the channel.
+                drop(snapshot);
+                WorkerMessage::CampaignProjectCaptured {
+                    revision,
+                    path,
+                    captured: Box::new(CapturedAutosave { encoded, failures, outcome }),
+                }
+            },
+            move |error| WorkerMessage::CampaignProjectCaptured {
+                revision,
+                path: panic_path,
+                captured: Box::new(CapturedAutosave {
+                    encoded: Vec::new(),
+                    failures: Vec::new(),
+                    outcome: AutosaveOutcome::Written {
+                        fingerprint: Vec::new(),
+                        digests: SavedProjectState::default(),
+                        result: Err(format!("Saving the project failed: {error}")),
+                    },
+                }),
+            },
+        );
+    }
+
+    /// Applies `WorkerMessage::CampaignProjectCaptured`: an autosave whose
+    /// serializing ran on a worker. Kept only while its save is still the
+    /// one in flight for that recovery file. The overlays it made go into
+    /// the project for the documents that still hold what was serialized;
+    /// then it ends as an autosave written on a worker always has.
+    pub(in crate::app) fn handle_campaign_project_captured(
+        &mut self,
+        revision: u64,
+        path: &Path,
+        captured: CapturedAutosave,
+    ) -> bool {
+        let Some(kit) = self.model.kits.iter().position(|kit| {
+            kit.project.active.as_ref().is_some_and(|project| {
+                project.recovery_path == path && project.save_in_flight == Some(revision)
+            })
+        }) else {
+            return true;
+        };
+        let CapturedAutosave { encoded, failures, outcome } = captured;
+        if !failures.is_empty() {
+            // The rest of the project is still stashed; this says which
+            // tag's latest edits are not.
+            self.model.warning(format!(
+                "Campaign project autosave left out a tag: {}",
+                failures.join("; ")
+            ));
+        }
+        let kit_state = &mut self.model.kits[kit];
+        let Some(project) = kit_state.project.active.as_mut() else {
+            return true;
+        };
+        for (encoded, overlay) in encoded {
+            // Discarded, reloaded or edited again meanwhile: these bytes are
+            // not what the document holds, and the next capture makes its own.
+            if kit_state
+                .parsed_tags
+                .get(&encoded.key)
+                .is_some_and(|document| document.content_stamp() == encoded.stamp)
+            {
+                project.overlays.insert(encoded.identity, overlay);
+                if encoded.record {
+                    project.captured_revisions.insert(encoded.key, encoded.stamp);
+                }
+            }
+        }
+        match outcome {
+            AutosaveOutcome::Unchanged => {
+                project.save_in_flight = None;
+                // Due at the usual interval from when it started, as an
+                // unchanged capture on the UI thread was.
+                let started = project.next_autosave_at - autosave_delay(project.failed_writes);
+                project.next_autosave_at = started + CAMPAIGN_PROJECT_AUTOSAVE_SECS;
+                false
+            }
+            AutosaveOutcome::Written { fingerprint, digests, result } => {
+                project.pending_digests = Some(digests);
+                self.handle_campaign_project_saved(revision, path, fingerprint, result)
+            }
+        }
+    }
+
     pub(in crate::app) fn handle_campaign_project_saved(
         &mut self,
         revision: u64,
@@ -236,4 +396,22 @@ impl Baboon {
         }
         false
     }
+}
+
+/// What an autosave serialized on a worker sends back.
+pub(in crate::app) struct CapturedAutosave {
+    /// The overlays it made, with the documents and stamps they came from.
+    encoded: Vec<(EncodedOverlay, CampaignProjectOverlay)>,
+    /// Why a document would not serialize.
+    failures: Vec<String>,
+    outcome: AutosaveOutcome,
+}
+
+/// Whether an autosave on a worker wrote the recovery file.
+enum AutosaveOutcome {
+    /// The fingerprint matched the last write's and the file is there.
+    Unchanged,
+    /// It wrote (or skipped for a newer write): the fingerprint and digests
+    /// of what it wrote, and how the write went.
+    Written { fingerprint: Vec<u8>, digests: SavedProjectState, result: Result<(), String> },
 }

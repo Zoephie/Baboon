@@ -894,7 +894,7 @@ mod tests {
         assert!(doc.dirty.is_set());
         let (undo, label) = doc.journal_undo().unwrap();
         assert!(
-            undo.as_ref() == &before,
+            undo.test_bytes() == before,
             "undo restores the exact original bytes"
         );
         assert_eq!(label, "Reorganize Block Entries");
@@ -902,9 +902,9 @@ mod tests {
             !doc.journal.can_undo(),
             "the entire staged session is one step"
         );
-        doc.replace(TagFile::read_from_bytes(&undo).unwrap());
+        doc.replace(undo.test_tag());
         let (redo, _) = doc.journal_redo().unwrap();
-        assert!(redo.as_ref() == &after, "redo restores the staged commit");
+        assert!(redo.test_bytes() == after, "redo restores the staged commit");
 
         let mut doc = TagDocument::clean(fixture());
         let before_failed_name = doc.tag().write_to_bytes().unwrap();

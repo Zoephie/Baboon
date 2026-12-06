@@ -67,10 +67,10 @@ impl Baboon {
         // The tag as it was, so the fix is an undo step of its own like any
         // other edit; without it Undo either took the fix back together with
         // the edit before it, or could not take it back at all.
-        let before = doc.tag().write_to_bytes().ok();
+        let (before, _) = doc.share();
         let report = fix_tag_dependencies_in_tag(doc.tag_mut(), &root, &names, &index);
         if report.fixed > 0 {
-            doc.journal.record_step(before, "Fix Tag Dependencies");
+            doc.journal_record_step(before, "Fix Tag Dependencies");
             doc.dirty.touch();
             // A draft still holding a fixed field's old path would write it
             // back when committed; and previews drawn from the old references
@@ -683,7 +683,7 @@ pub(in crate::app) fn read_entry_dependencies(
         // payload to read here, and it is not yet referenced by anything.
         TagEntryLocation::NewContainer { .. } => return Ok(Vec::new()),
     }
-    let tag = read_entry(source, entry).map_err(|error| format!("Could not parse tag: {error}"))?;
+    let tag = crate::core::source::read_entry_shared(source, entry).map_err(|error| format!("Could not parse tag: {error}"))?;
     let mut refs = Vec::new();
     collect_tag_dependency_refs(tag.root(), &mut refs);
     Ok(refs)

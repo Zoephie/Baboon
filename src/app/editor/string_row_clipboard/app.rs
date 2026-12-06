@@ -253,8 +253,9 @@ impl Baboon {
         crate::app::strings_syntax::text_syntax(definitions, source.and_then(|source| source.game))
     }
 
-    fn row_parse(&self, index: usize, key: &str, bytes: &[u8]) -> Result<TagFile, String> {
-        self.reparse_snapshot(index, key, bytes).map_err(|error| error.to_string())
+    /// The tag one document's part of a linked move restores.
+    fn row_step_tag(&self, index: usize, key: &str, state: &crate::core::document::journal::StepState) -> Result<std::sync::Arc<TagFile>, String> {
+        self.restore_step(index, key, state).map_err(|error| error.to_string())
     }
 
     fn row_candidate(&self, index: usize, key: &str, list: &StringList, rows: Vec<StringEntry>, game: Option<GameId>) -> Result<TagFile, String> {
@@ -312,11 +313,7 @@ impl Baboon {
                 self.model.warning("One of the tags is reloading; try again in a moment.");
                 return true;
             }
-            if doc.tag().check_writable().is_err() {
-                self.model.warning("Finish correcting the tag before undoing this linked move.");
-                return true;
-            }
-            match self.row_parse(indices[i], &link.documents[i].key, &stack.last().unwrap().bytes) {
+            match self.row_step_tag(indices[i], &link.documents[i].key, &stack.last().unwrap().state) {
                 Ok(tag) => tags.push(tag),
                 Err(error) => { self.model.error(format!("Could not restore the linked move: {error}")); return true; }
             }

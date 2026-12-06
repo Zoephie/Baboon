@@ -1051,7 +1051,7 @@ fn undoing_clear_restores_an_explicit_default_valued_override() {
     grid.apply();
     assert!(grid.parameters().is_empty());
     let (snapshot, _) = grid.doc.journal_undo().unwrap();
-    grid.doc.replace(TagFile::read_from_bytes(&snapshot).unwrap());
+    grid.doc.replace(snapshot.test_tag());
     grid.doc.note_layout_change();
     grid.revision += 1;
     grid.idle(2);

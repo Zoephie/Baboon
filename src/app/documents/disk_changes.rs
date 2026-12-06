@@ -75,6 +75,10 @@ pub(in crate::app) struct DiskWatch {
     /// The burst they cause is not a change: the save already updated the
     /// browser, the tag and its previews.
     pub(in crate::app) own_writes: HashMap<String, DiskStamp>,
+    /// Loose saves being written on a worker, tag key to file. The file is
+    /// Baboon's own while it is written, and its document is left out of
+    /// the checks against disk until the save lands and restamps it.
+    pub(in crate::app) saving: HashMap<String, PathBuf>,
 }
 
 impl DiskWatch {
@@ -102,6 +106,9 @@ impl DiskWatch {
             return true;
         }
         let key = file_key(path);
+        if self.saving.values().any(|saving| file_key(saving) == key) {
+            return true;
+        }
         if let Some(stamp) = self.own_writes.get(&key) {
             return stamp.check(path) == DiskCheck::Same;
         }
@@ -237,6 +244,7 @@ impl Baboon {
             .open_tabs
             .iter()
             .chain(kit.held_documents.keys().filter(|key| !kit.open_tabs.contains(key)))
+            .filter(|key| !kit.disk.saving.contains_key(*key))
             .filter_map(|key| {
                 let stamp = kit.parsed_tags.get(key)?.disk?;
                 let TagEntryLocation::LooseFile(path) = &kit.entry_for_key(key)?.location else {
@@ -289,9 +297,10 @@ impl Baboon {
             let Some(doc) = kit.parsed_tags.get_mut(&key) else {
                 continue;
             };
-            // Saved, reloaded or closed and reopened while the check ran:
-            // the answer is about a file the document no longer stands for.
-            if doc.disk != Some(checked) {
+            // Saved (or being saved), reloaded or closed and reopened while
+            // the check ran: the answer is about a file the document no
+            // longer stands for.
+            if doc.disk != Some(checked) || kit.disk.saving.contains_key(&key) {
                 continue;
             }
             // The file is back: whatever it holds is answered below.
