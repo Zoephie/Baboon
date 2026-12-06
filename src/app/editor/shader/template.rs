@@ -479,6 +479,13 @@ pub(super) fn merge_template_rows(
 /// A template's rows for one parameter of category `category`, each with the
 /// lock its author can toggle. Foundation offers a parameter's locks only
 /// inside a locked category.
+///
+/// A part's padlock on a parameter with no `locked parameters` element
+/// creates one holding just the part's bit, as ManagedBlam's set-locked does
+/// (Reach `ManagedBlam_patched.reach.dll` sub_181173230,
+/// `c_render_method_interface` vtable 0x181740AC0 slot 91: on a template it
+/// finds the element by name and type, sub_181170C30, and makes one when
+/// there is none). Tool reads no locks; they are Foundation's alone.
 pub(super) fn add_lock_toggles(
     rows: &mut [ShaderGridRow],
     method: &RenderMethod,
