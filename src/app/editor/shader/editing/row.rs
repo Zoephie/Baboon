@@ -93,8 +93,8 @@ impl<'r> ShaderRowPlan<'r> {
         let base_label_width = shader_label_width(ui);
         let indent = (depth as f32 * 10.0).min((base_label_width - 110.0).max(0.0));
         let label_width = base_label_width - indent;
-        let default_width = shader_default_width(ui);
-        let simplified = shader_grid_simplified(ui);
+        let simplified = !edit.shader_grid_classic;
+        let default_width = shader_default_width(ui, simplified);
         let restored_default_id = edit.widget_id(("shader_restored_default", &row.label));
         // Keep optional function rows available after restoring their value. The
         // tag retains their default backing; this tracks whether to show the

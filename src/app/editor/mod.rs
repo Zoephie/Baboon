@@ -351,7 +351,7 @@ fn draw_tag_fields_scroll(
         // cells are editable inline; when the grid can't be built it falls
         // back to the standard editable field tree (inside draw_material_tag).
         let is_shader = uses_shader_grid(entry, &bundled_group_hierarchy(edit.game));
-        set_shader_grid_simplified(ui.ctx(), !edit.shader_grid_classic);
+        let simplified = !edit.shader_grid_classic;
         let scope = (edit.view_scope, "fields");
         let mut contents = |ui: &mut Ui| {
             scroll_during_drag(ui);
@@ -362,12 +362,12 @@ fn draw_tag_fields_scroll(
         };
         if !own_pane {
             if is_shader {
-                draw_shader_unscrolled(ui, scope, &mut contents);
+                draw_shader_unscrolled(ui, scope, simplified, &mut contents);
             } else {
                 contents(ui);
             }
         } else if is_shader {
-            draw_shader_scroll_area(ui, scope, &mut contents);
+            draw_shader_scroll_area(ui, scope, simplified, &mut contents);
         } else {
             ScrollArea::both().id_salt(("tag_scroll", scope)).max_height(scroll_height)
                 .auto_shrink([false, false]).show(ui, &mut contents);

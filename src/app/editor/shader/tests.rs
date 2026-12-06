@@ -271,6 +271,8 @@ impl Grid {
             egui::CentralPanel::default().show(ui, |ui| {
                 let mut sinks = EditSinks::default();
                 let mut edit = FieldEditContext::read_only(&mut sinks, "test", TAG_KEY);
+                // The grid these tests drive: Classic, its Default and Override columns.
+                edit.shader_grid_classic = true;
                 edit.group_tag = doc.tag().header.group_tag;
                 edit.root = Some(doc.tag().root());
                 edit.game = GameId::from_id(game);

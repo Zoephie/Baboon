@@ -31,24 +31,6 @@ pub(super) fn shader_label_width_id() -> egui::Id {
     egui::Id::unique("shader_grid_label_width")
 }
 
-pub(super) fn shader_grid_simplified_id() -> egui::Id {
-    egui::Id::unique("shader_grid_simplified")
-}
-
-/// Set which grid the shader drawn next shows: Simplified (one Value
-/// column) or Classic (Default and Override columns). A page sets it before
-/// drawing its shader, so a tab and the Material Editor drawn in the same
-/// frame each draw their own.
-pub(in crate::app) fn set_shader_grid_simplified(ctx: &egui::Context, simplified: bool) {
-    ctx.data_mut(|data| data.insert_temp(shader_grid_simplified_id(), simplified));
-}
-
-/// Whether the shader being drawn shows the Simplified grid. Classic until a
-/// page says otherwise.
-pub(in crate::app) fn shader_grid_simplified(ui: &Ui) -> bool {
-    ui.data(|data| data.get_temp::<bool>(shader_grid_simplified_id())).unwrap_or(false)
-}
-
 pub(super) fn shader_grid_template_strip_id() -> egui::Id {
     egui::Id::unique("shader_grid_template_strip")
 }
@@ -88,11 +70,13 @@ pub(super) fn shader_column_widths(ui: &Ui) -> (f32, f32) {
 }
 
 pub(in crate::app::editor::shader) fn shader_label_width(ui: &Ui) -> f32 { shader_column_widths(ui).0 }
-/// The Default column's width. The Simplified grid shows defaults in the
-/// Value column, so its Default column is only the strip that holds a
-/// template's mark, on a shader with any, and is otherwise empty.
-pub(in crate::app::editor::shader) fn shader_default_width(ui: &Ui) -> f32 {
-    if !shader_grid_simplified(ui) {
+/// The Default column's width in the grid `simplified` says (Simplified, one
+/// Value column, or Classic, Default and Override columns). The Simplified
+/// grid shows defaults in the Value column, so its Default column is only
+/// the strip that holds a template's mark, on a shader with any, and is
+/// otherwise empty.
+pub(in crate::app::editor::shader) fn shader_default_width(ui: &Ui, simplified: bool) -> f32 {
+    if !simplified {
         shader_column_widths(ui).1
     } else if shader_grid_template_strip(ui) {
         SHADER_VALUE_MARK_WIDTH
@@ -105,9 +89,10 @@ pub(in crate::app::editor::shader) fn shader_grid_width(ui: &Ui) -> f32 {
     ui.available_width().max(SHADER_GRID_MIN_WIDTH)
 }
 
+/// The Classic grid's column header (the Simplified grid has none).
 pub(in crate::app::editor::shader) fn draw_shader_columns_header(ui: &mut Ui) {
     let label = shader_label_width(ui);
-    let default = shader_default_width(ui);
+    let default = shader_default_width(ui, false);
     let width = shader_grid_width(ui);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TABLE_HEADER_HEIGHT), Sense::hover());
     ui.painter().add(table_header_background(rect));

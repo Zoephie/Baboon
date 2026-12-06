@@ -110,7 +110,7 @@ pub(in crate::app) fn draw_material_tag(
             // A shader-like tag without a grid of its own (Halo 4's
             // `material_shader`) is edited in the standard field tree, under
             // a summary of its template; like every tag, it stays editable.
-            draw_material_template_summary(ui, tag, names, color_popup);
+            draw_material_template_summary(ui, tag, names, color_popup, edit.shader_grid_classic);
             ui.add_space(2.0);
             draw_struct_fields(ui, tag.root(), 0, "", edit);
         });
@@ -525,7 +525,8 @@ mod tests {
         let mut draw = |revision: DrawRevision, shader_models: &mut ShaderModelCache| {
             let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    crate::app::editor::fields::with_test_edit_context(
+                    crate::app::editor::shader::with_test_shader_grid(
+                        true,
                         |edit| {
                             draw_material_tag(
                                 ui,

@@ -2,6 +2,7 @@ use crate::core::format::TagNameIndexExt as _;
 use super::*;
 use crate::app::browser::{draw_entry_row, EntryRow};
 use crate::app::editor::fields::with_test_edit_context;
+use super::super::with_test_shader_grid;
 
 /// A colour function's alpha is read by neither engine, so the picker
 /// that creates one offers no alpha and shows the colour opaque.
@@ -120,7 +121,7 @@ fn shader_function_groups_reclaim_missing_previews_and_fit_in_split_views() {
         let _ = crate::app::run_ui_test(&ctx, egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 400.0))),
             ..Default::default()
-        }, |ui| with_test_edit_context(|edit| {
+        }, |ui| with_test_shader_grid(true, |edit| {
             let input = if graph {
                 edit.widget_id(("shader_input_name", &row.label))
             } else {
@@ -128,7 +129,7 @@ fn shader_function_groups_reclaim_missing_previews_and_fit_in_split_views() {
                 edit.widget_id(("shader_fn_scalar", &buffer_key))
             };
             let range = edit.widget_id(("shader_range_name", &row.label));
-            let value_left = ui.cursor().left() + shader_label_width(ui) + shader_default_width(ui) + 12.0;
+            let value_left = ui.cursor().left() + shader_label_width(ui) + shader_default_width(ui, false) + 12.0;
             draw_shader_grid_row(ui, &row, 0, &mut None, &mut None, edit);
             let input = ctx.read_response(input).unwrap().rect;
             let range = ctx.read_response(range).unwrap().rect;
@@ -175,7 +176,7 @@ fn shader_graph_and_color_previews_open_their_editors() {
                 events,
                 ..Default::default()
             },
-            |ui| with_test_edit_context(|edit| {
+            |ui| with_test_shader_grid(true, |edit| {
                 draw_shader_grid_row(ui, &row, 0, &mut color_popup, &mut function_popup, edit);
             }),
         );
@@ -222,7 +223,7 @@ fn cached_function_row_uses_the_current_theme_background() {
     editor.set_function_type(FunctionType::Linear).unwrap();
     row.function = Some(FunctionView::from_function(editor.function().clone()));
     let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-        with_test_edit_context(|edit| {
+        with_test_shader_grid(true, |edit| {
             draw_shader_grid_row(ui, &row, 0, &mut None, &mut None, edit);
         });
     });
@@ -251,15 +252,17 @@ struct SimplifiedRow {
     /// Set by [`Self::flush`]: the next frame commits what a save would, as
     /// field edits in `pending`, without the box losing focus.
     flush: bool,
+    /// Draws the Classic grid rather than the Simplified one.
+    classic: bool,
 }
 
 impl SimplifiedRow {
     fn new() -> Self {
         let ctx = egui::Context::default();
         Baboon::configure_context(&ctx);
-        set_shader_grid_simplified(&ctx, true);
         Self {
             ctx,
+            classic: false,
             sinks: EditSinks::default(),
             time: 0.0,
             text_box: egui::Rect::NOTHING,
@@ -277,6 +280,7 @@ impl SimplifiedRow {
         let (mut pending, mut created, mut resets) = (Vec::new(), Vec::new(), 0);
         let sinks = &mut self.sinks;
         let flush = std::mem::take(&mut self.flush);
+        let classic = self.classic;
         let output = crate::app::run_ui_test(
             &self.ctx,
             egui::RawInput {
@@ -291,6 +295,7 @@ impl SimplifiedRow {
                     let mut edit = FieldEditContext::read_only(sinks, "test", "test");
                     edit.game = Some(GameId::Halo3);
                     edit.editable = true;
+                    edit.shader_grid_classic = classic;
                     draw_shader_grid_row(ui, row, 0, &mut None, &mut None, &mut edit);
                     let key = row.edit.as_ref().unwrap().draft_key("test", &row.label);
                     for id in [
@@ -501,10 +506,10 @@ fn simplified_and_classic_grids_differ_only_in_how_defaults_show() {
 
     let row = simplified_scalar_row("0.5", false);
     let mut view = SimplifiedRow::new();
-    set_shader_grid_simplified(&view.ctx, false);
+    view.classic = true;
     view.frame(&row, Vec::new());
     assert!(view.texts.iter().any(|text| text == "Override Default"), "{:?}", view.texts);
-    set_shader_grid_simplified(&view.ctx, true);
+    view.classic = false;
     view.frame(&row, Vec::new());
     assert!(!view.texts.iter().any(|text| text == "Override Default"), "{:?}", view.texts);
 }
@@ -742,7 +747,7 @@ fn unused_shader_parameter_label_is_red() {
         kind: BlockOpKind::Delete(0),
     };
     let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-        with_test_edit_context(|edit| {
+        with_test_shader_grid(true, |edit| {
             draw_unused_shader_grid_row(ui, &row, &mut None, &mut None, edit, &delete);
         });
     });
@@ -754,7 +759,7 @@ fn shader_row_border_is_painted_after_the_function_label_fill() {
     let ctx = egui::Context::default();
     let row = pending_h2_scalar_row();
     let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
-        with_test_edit_context(|edit| {
+        with_test_shader_grid(true, |edit| {
             draw_shader_grid_row(ui, &row, 0, &mut None, &mut None, edit);
         });
     });
@@ -785,7 +790,7 @@ fn shader_function_row_keeps_right_and_vertical_padding() {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 400.0))),
         ..Default::default()
     }, |ui| {
-        with_test_edit_context(|edit| {
+        with_test_shader_grid(true, |edit| {
             draw_unused_shader_grid_row(ui, &row, &mut None, &mut None, edit, &delete);
         });
     });
@@ -870,7 +875,7 @@ fn shader_columns_do_not_resize_from_body_rows() {
         }, |ui| {
             draw_shader_columns_header(ui);
             point.set(ui.cursor().min + Vec2::new(shader_label_width(ui) + 5.0, 16.0));
-            with_test_edit_context(|edit| {
+            with_test_shader_grid(true, |edit| {
                 draw_shader_grid_row(ui, &row, 0, &mut None, &mut None, edit);
             });
         })
@@ -907,7 +912,7 @@ fn shader_column_header_resizes_field_and_default_columns_by_dragging() {
             },
             |ui| {
                 let label = shader_label_width(ui);
-                let default = shader_default_width(ui);
+                let default = shader_default_width(ui, false);
                 let x = [
                     label + 5.0,
                     label + default + 9.0,

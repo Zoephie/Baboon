@@ -900,6 +900,16 @@ pub(in crate::app::editor::shader) fn record_test_rect(ui: &Ui, channel: &'stati
     });
 }
 
+/// The test edit context with the grid it draws given: Classic (Default and
+/// Override columns) when `classic`, else Simplified.
+#[cfg(test)]
+pub(in crate::app) fn with_test_shader_grid(classic: bool, assertion: impl FnOnce(&mut FieldEditContext<'_>)) {
+    crate::app::editor::fields::with_test_edit_context(|edit| {
+        edit.shader_grid_classic = classic;
+        assertion(edit);
+    });
+}
+
 /// The rects [`record_test_rect`] kept under `channel`, taken out.
 #[cfg(test)]
 fn take_test_rects(ctx: &egui::Context, channel: &'static str) -> Vec<(String, egui::Rect)> {
